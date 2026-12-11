@@ -54,7 +54,7 @@ def _patch_bnb_8bit_everywhere():
     # bitsandbytes keeps 32-bit state below min_8bit_size (4096) elements: every tiny LoRA factor would.
     # transformers builds optim = "adamw_8bit" as bitsandbytes.optim.AdamW(optim_bits = 8).
     import bitsandbytes as bnb
-    for cls in (bnb.optim.AdamW, bnb.optim.AdamW8bit):
+    for cls in (bnb.optim.AdamW, bnb.optim.AdamW8bit, bnb.optim.Lion, bnb.optim.AdEMAMix):
         init = cls.__init__
 
         def patched(
@@ -278,7 +278,8 @@ def _case_env(
         trainer_b, _ = run(os.path.join(tmp, "b"), **save)
         trainer_b.train(resume_from_checkpoint = ckpt2)
         res["b"] = summary(trainer_b)
-        if layout is not None:
+        # The 1-GPU optimizer.pt is written for Adam state only (portable_resume): Lion resumes on its own layout.
+        if layout is not None and "optimizer.pt" in res["ckpt_files"]:
             # A checkpoint written on another layout without the 1-GPU optimizer.pt (an older Unsloth) is refused
             # before anything is loaded; with it, it resumes resharded (test_layout_portable_resume_gloo).
             bad = os.path.join(tmp, "bad")
@@ -319,10 +320,17 @@ def _case_env(
         res["evaluate"] = _raised(
             lambda: res.__setitem__("eval_loss", trainer.evaluate(data)["eval_loss"])
         )
-        res["lion"] = _raised(
+        res["lion"] = _raised(  # Lion steps the tp DTensors' local shards, as AdamW 8-bit does
             lambda: SequentialTrainer(
                 model = model,
                 args = _trainer_args(os.path.join(tmp, "li"), bs, optim = "lion_8bit"),
+                train_dataset = data,
+            )
+        )
+        res["lomo"] = _raised(
+            lambda: SequentialTrainer(
+                model = model,
+                args = _trainer_args(os.path.join(tmp, "lo"), bs, optim = "lomo"),
                 train_dataset = data,
             )
         )
@@ -755,7 +763,8 @@ def test_env_tp2_trainer_matches_one_process(four_bit):
         hint = "UNSLOTH_TP_SIZE=2: unset it"
         assert "map-style dataset" in res["iterable"] and hint in res["iterable"], res["iterable"]
         assert res["eval"] is None and res["evaluate"] is None, (res["eval"], res["evaluate"])
-        assert "lion_8bit" in res["lion"], res["lion"]
+        assert res["lion"] is None, res["lion"]
+        assert "lomo" in res["lomo"], res["lomo"]
         assert res["generate"] is None, res["generate"]  # a whole replica per rank (tp_replica.py)
     assert results[0]["seen"] == results[1]["seen"]  # both tp ranks read the same batches
     assert results[0]["eval_loss"] == results[1]["eval_loss"]
@@ -797,18 +806,25 @@ def _bnb_cpu():
 
 @pytest.mark.skipif(not _bnb_cpu(), reason = "bitsandbytes not installed")
 @pytest.mark.parametrize(
-    "world,env", [(2, {}), (4, {"UNSLOTH_FSDP2": "1"})], ids = ["tp2", "tp2_fsdp2_dp2"]
+    "world,env,optim",
+    [
+        (2, {}, "adamw_8bit"),
+        (4, {"UNSLOTH_FSDP2": "1"}, "adamw_8bit"),
+        (2, {}, "lion_8bit"),
+        (4, {"UNSLOTH_FSDP2": "1"}, "ademamix_8bit"),
+    ],
+    ids = ["tp2", "tp2_fsdp2_dp2", "tp2_lion_8bit", "tp2_fsdp2_dp2_ademamix_8bit"],
 )
-def test_env_tp_adamw_8bit_steps_local_shards(world, env):
-    ref = _ref(2 * (world // 2), optim = "adamw_8bit", bnb_8bit = True)
+def test_env_tp_adamw_8bit_steps_local_shards(world, env, optim):
+    ref = _ref(2 * (world // 2), optim = optim, bnb_8bit = True)
     if not ref["optimizer"].startswith("bitsandbytes"):
         pytest.skip(f"bitsandbytes cannot step CPU tensors here ({ref['optimizer']})")
     assert ref["optim_bits"] == 8 and "torch.uint8" in ref["state_dtypes"], ref
     results = _spawn(
-        "env", world, {"UNSLOTH_TP_SIZE": "2", **env}, bs = 2, optim = "adamw_8bit", bnb_8bit = True
+        "env", world, {"UNSLOTH_TP_SIZE": "2", **env}, bs = 2, optim = optim, bnb_8bit = True
     )
     for rank, res in enumerate(results):
-        assert res["optim_arg"] == "adamw_8bit" and res["local_shard_bnb"], res["optimizer"]
+        assert res["optim_arg"] == optim and res["local_shard_bnb"], res["optimizer"]
         assert res["optim_bits"] == 8 and "torch.uint8" in res["state_dtypes"], res["state_dtypes"]
         # 8-bit state is quantized per 256-element block of each local shard (one GPU: of the whole
         # tensor), so the run matches one process within the 8-bit band, not bitwise.
@@ -828,11 +844,12 @@ def test_env_tp_adamw_8bit_steps_local_shards(world, env):
         (4, {"UNSLOTH_FSDP2": "1"}, "adamw_torch"),
         (4, {}, "adamw_torch"),
         (2, {}, "adamw_8bit"),
+        (2, {}, "lion_8bit"),
     ],
-    ids = ["tp2", "tp2_fsdp2_dp2", "tp2_ddp_dp2", "tp2_adamw_8bit"],
+    ids = ["tp2", "tp2_fsdp2_dp2", "tp2_ddp_dp2", "tp2_adamw_8bit", "tp2_lion_8bit"],
 )
 def test_env_tp_checkpoint_resume_equals_uninterrupted(world, env, optim):
-    if optim == "adamw_8bit" and not _bnb_cpu():
+    if optim.endswith("_8bit") and not _bnb_cpu():
         pytest.skip("bitsandbytes not installed")
     results = _spawn(
         "env",
@@ -841,7 +858,7 @@ def test_env_tp_checkpoint_resume_equals_uninterrupted(world, env, optim):
         bs = 2,
         optim = optim,
         resume = True,
-        bnb_8bit = optim == "adamw_8bit",
+        bnb_8bit = optim.endswith("_8bit"),
     )
     for rank, res in enumerate(results):
         a, b = res["a"], dict(res["b"])
@@ -855,6 +872,9 @@ def test_env_tp_checkpoint_resume_equals_uninterrupted(world, env, optim):
         assert b["grad_norms"] == a["grad_norms"][2:], (rank, b["grad_norms"], a["grad_norms"])
         for key, value in a["state"].items():
             assert torch.equal(b["state"][key], value), key
+        if optim == "lion_8bit":
+            assert "optimizer.pt" not in res["ckpt_files"], res["ckpt_files"]
+            continue
         assert "written on another layout" in (res["bad_layout"] or ""), res["bad_layout"]
 
 

@@ -2214,6 +2214,10 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
+# Dense self-check result; False while a packed first batch defers it.
+_GDN_DENSE = [True]
+_GDN_DENSE_INPUTS = [None]
+_GDN_DENSE_CHECK_SHAPE = (2, 512)
 _GDN_STATS = {
     "self_check": None,
     "routed": 0,
@@ -2301,8 +2305,7 @@ def _gdn_chunk_adapter(original):
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
-            # Only the self-checked default; packed batches only if their self-check passed.
-            and (cu_seqlens is None or (_GDN_VARLEN[0] and q.shape[0] == 1))
+            and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False
                 for key, value in kwargs.items()
@@ -2701,10 +2704,97 @@ def _conv_self_check_for(hidden_states):
         pass
 
 
-def _prepare_gdn(layer, hidden_states):
-    """Self-check fla's opaque op on this layer's shapes, then point the GatedDeltaNet forward's
-    chunk kernel at the adapter. Runs eagerly, before the first trace; later instances (a second
-    load in the same process) are routed the same way."""
+def _gdn_check_inputs(
+    gdn,
+    hidden_states,
+    shape = None,
+):
+    heads, dk, dv = gdn.num_v_heads, gdn.head_k_dim, gdn.head_v_dim
+    # transformers >= 5.23 passes q / k unrepeated.
+    qk_heads = getattr(gdn, "num_k_heads", heads)
+    if not qk_heads or heads % qk_heads:
+        qk_heads = heads
+    B, T = shape if shape is not None else (hidden_states.shape[0], hidden_states.shape[1])
+    dev, dt = hidden_states.device, hidden_states.dtype
+
+    def make_inputs():
+        gen = torch.Generator(device = dev).manual_seed(0)
+        r = lambda *s, dtype = dt: torch.randn(*s, device = dev, dtype = dtype, generator = gen)
+        g = -torch.rand(B, T, heads, device = dev, generator = gen) * 0.1
+        return (
+            r(B, T, qk_heads, dk),
+            r(B, T, qk_heads, dk),
+            r(B, T, heads, dv),
+            g,
+            r(B, T, heads).sigmoid(),
+        )
+
+    return make_inputs
+
+
+def _gdn_dense_pending(layer, hidden_states, kwargs):
+    if not _GDN_OP[0] or _GDN_DENSE[0] or getattr(layer, "linear_attn", None) is None:
+        return False
+    if _packed_kwargs(kwargs) and hidden_states.shape[0] == 1:
+        return False
+    from ._gdn_op import dense_pending
+
+    return dense_pending()
+
+
+def _dense_check_inputs(gdn, hidden_states):
+    # Bounded: the deferred check must not add a full-batch peak on top of training's.
+    max_b, max_t = _GDN_DENSE_CHECK_SHAPE
+    shape = (max_b, max(1, min(int(hidden_states.shape[1]), max_t)))
+    return _gdn_check_inputs(gdn, hidden_states, shape)
+
+
+def _check_gdn_dense(layer, hidden_states):
+    try:
+        from ._gdn_op import dense_ok
+        make_inputs = _GDN_DENSE_INPUTS[0] or _dense_check_inputs(layer.linear_attn, hidden_states)
+        _GDN_DENSE[0] = dense_ok(make_inputs)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:
+        _GDN_DENSE[0] = False
+
+
+def _check_gdn_dense_now(ctx = None):
+    make_inputs = _GDN_DENSE_INPUTS[0]
+    if make_inputs is None or not _GDN_OP[0] or _GDN_DENSE[0]:
+        return
+    try:
+        from ._gdn_op import dense_ok, dense_pending
+        if dense_pending():
+            _GDN_DENSE[0] = dense_ok(make_inputs)
+    except torch.OutOfMemoryError:
+        pass  # still pending: the next eager dense call or trace checks again
+    except Exception:
+        _GDN_DENSE[0] = False
+
+
+_check_gdn_dense_eager = torch.compiler.disable(_check_gdn_dense_now)
+
+
+def _check_gdn_dense_at_trace(layer, hidden_states, kwargs):
+    # Read nothing the check changes before it runs: a stale read would guard on the old value.
+    if getattr(layer, "linear_attn", None) is None or (
+        _packed_kwargs(kwargs) and hidden_states.shape[0] == 1
+    ):
+        return
+    if _comptime is not None:
+        _comptime(_check_gdn_dense_now, _check_gdn_dense_now)
+    else:
+        _check_gdn_dense_eager()
+
+
+def _prepare_gdn(
+    layer,
+    hidden_states,
+    packed = False,
+):
+    """Runs eagerly, before the first trace."""
     gdn = getattr(layer, "linear_attn", None)
     if gdn is None:
         return
@@ -2722,34 +2812,18 @@ def _prepare_gdn(layer, hidden_states):
     except Exception:
         pass
     try:
-        from ._gdn_op import _fla_ops, varlen_ok
-
-        heads, dk, dv = gdn.num_v_heads, gdn.head_k_dim, gdn.head_v_dim
-        # transformers >= 5.23 passes q / k unrepeated (huggingface/transformers#49141).
-        qk_heads = getattr(gdn, "num_k_heads", heads)
-        if not qk_heads or heads % qk_heads:
-            qk_heads = heads
-        B, T = hidden_states.shape[0], hidden_states.shape[1]
-        dev, dt = hidden_states.device, hidden_states.dtype
-
-        def make_inputs():
-            gen = torch.Generator(device = dev).manual_seed(0)
-            r = lambda *s, dtype = dt: torch.randn(*s, device = dev, dtype = dtype, generator = gen)
-            g = -torch.rand(B, T, heads, device = dev, generator = gen) * 0.1
-            return (
-                r(B, T, qk_heads, dk),
-                r(B, T, qk_heads, dk),
-                r(B, T, heads, dv),
-                g,
-                r(B, T, heads).sigmoid(),
-            )
+        from ._gdn_op import _fla_ops, dense_ok, varlen_ok
 
         _conv_self_check_for(hidden_states)
-        if not _fla_ops(make_inputs):
+        make_inputs = _gdn_check_inputs(gdn, hidden_states)
+        if not (_fla_ops(make_inputs, packed = True) if packed else _fla_ops(make_inputs)):
             _GDN_STATS["self_check"] = False
             return
         _GDN_STATS["self_check"] = True
         _GDN_VARLEN[0] = varlen_ok()
+        _GDN_DENSE[0] = dense_ok()
+        if not _GDN_DENSE[0]:
+            _GDN_DENSE_INPUTS[0] = _dense_check_inputs(gdn, hidden_states)
         routed = _route_fla_kernel()
         _GDN_STATS["routed"] += routed
         _GDN_OP[0] = routed > 0
@@ -4009,13 +4083,21 @@ def _wrap(
             # (forbidden while tracing) and no nested compiled call, but the same in-block state.
             if _eager_setup_pending(self):
                 _eager_setup(self, hidden_states)
+            elif _GDN_OP[0]:
+                _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
         if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)
         if not self.__dict__.get("_unsloth_block_moe_warm", False):
             _warm_moe_configs(self, hidden_states)
         if _gdn_setup_pending(self):
-            _prepare_gdn(self, hidden_states)
+            _prepare_gdn(
+                self,
+                hidden_states,
+                packed = _packed_kwargs(kwargs) and hidden_states.shape[0] == 1,
+            )
+        elif _gdn_dense_pending(self, hidden_states, kwargs):
+            _check_gdn_dense(self, hidden_states)
         trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)

@@ -4,7 +4,7 @@
 // Turn-taking in a character chat, free of app state so it can be tested on its own.
 
 import { lastSpeakerId, roleplayMetaOf, roundPlanOf, type MessageLike } from "../meta.ts";
-import type { Character, ChatScene } from "../types";
+import type { Character, ChatScene, ReplyOrder } from "../types";
 import { planReplies } from "./speakers.ts";
 
 export type RoundMessage = MessageLike & {
@@ -45,6 +45,7 @@ export function resolveSpeaker(input: {
   cast: Character[];
   messages: readonly RoundMessage[];
   requested?: string | null;
+  defaults?: { replyOrder?: ReplyOrder; allowSelfReplies?: boolean };
 }): { speakerId: string; plan?: string[] } | null {
   const { scene, cast, messages } = input;
   if (cast.length === 0) return null;
@@ -58,10 +59,10 @@ export function resolveSpeaker(input: {
   const muted = new Set(scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const plan = planReplies({
     cast: cast.map((c) => ({ id: c.id, name: c.name, talkativeness: c.talkativeness, muted: muted.has(c.id) })),
-    order: scene.settings.replyOrder ?? "natural",
+    order: scene.settings.replyOrder ?? input.defaults?.replyOrder ?? "natural",
     userText: last ? textOf(last) : "",
     lastSpeakerId: lastSpeakerId(messages),
-    allowSelfReplies: scene.settings.allowSelfReplies,
+    allowSelfReplies: scene.settings.allowSelfReplies ?? input.defaults?.allowSelfReplies,
     seed: last?.id ?? "",
   });
   const speakerId = plan[0] ?? cast.find((c) => !muted.has(c.id))?.id ?? cast[0].id;

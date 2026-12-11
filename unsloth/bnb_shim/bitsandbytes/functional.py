@@ -166,12 +166,16 @@ class QuantState:
         qs_dict = {k.split(".")[-1]: v for k, v in qs_dict.items()}
         assert set(qs_dict.keys()).issubset(cls.valid_qs_keys)
         if "nested_absmax" in qs_dict:
-            offset = torch.tensor(float(qs_dict["nested_offset"])).to(device)
+            nested_dtype = getattr(torch, qs_dict["nested_dtype"])
+            # Keep the offset in nested_dtype: a bfloat16 default dtype would round it and shift every absmax.
+            offset = torch.tensor(
+                float(qs_dict["nested_offset"]), dtype = nested_dtype, device = device
+            )
             state2 = cls(
                 absmax = qs_dict["nested_absmax"].to(device),
                 blocksize = qs_dict["nested_blocksize"],
                 code = qs_dict["nested_quant_map"].to(device),
-                dtype = getattr(torch, qs_dict["nested_dtype"]),
+                dtype = nested_dtype,
             )
         else:
             offset, state2 = None, None

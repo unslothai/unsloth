@@ -255,6 +255,9 @@ def test_hosted_preview_shares_frames_with_signed_in_owner_only(app, monkeypatch
     ) as socket:
         assert socket.accepted_subprotocol == editor_preview.SOCKET_PROTOCOL
         assert socket.receive_bytes() == response.content
+        if editor == "blender":
+            # One idle wait must leave the viewer connected for its next input.
+            time.sleep(0.65)
         socket.send_json({"pan_y": 0.13})
         for _ in range(10):
             if local.get(endpoint + "/input", headers = headers).json()["pan_y"] == 0.13:

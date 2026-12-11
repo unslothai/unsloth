@@ -12,6 +12,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import contextlib
+import math
 import os
 import struct
 
@@ -53,6 +54,7 @@ _SCALAR_SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12
 _GGUF_STRING = 8
 _GGUF_ARRAY = 9
 _GGUF_UINT32 = 4
+_GGUF_BOOL = 7
 _CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
 _TOKENS_KEY = "tokenizer.ggml.tokens"
 _MERGES_KEY = "tokenizer.ggml.merges"
@@ -216,17 +218,49 @@ def _string_kv(key, value):
     )
 
 
-def _rewritten_header(layout, chat_template):
+def _bool_kv(key, value):
+    key_bytes = key.encode("utf-8")
+    return (
+        struct.pack("<Q", len(key_bytes))
+        + key_bytes
+        + struct.pack("<I", _GGUF_BOOL)
+        + struct.pack("<?", bool(value))
+    )
+
+
+def _added_kvs(layout, flags):
+    """Encoded boolean keys the header lacks (keys it already has are left alone)."""
+    present = {key for key, *_ in layout["kvs"]}
+    return [_bool_kv(key, value) for key, value in (flags or {}).items() if key not in present]
+
+
+def _rewritten_header(
+    layout,
+    chat_template,
+    flags = None,
+):
     header = layout["header"]
-    if chat_template is None or layout["values"].get(_CHAT_TEMPLATE_KEY) == chat_template:
+    added = _added_kvs(layout, flags)
+    if chat_template is not None and layout["values"].get(_CHAT_TEMPLATE_KEY) != chat_template:
+        encoded = _string_kv(_CHAT_TEMPLATE_KEY, chat_template)
+        for key, _, start, end in layout["kvs"]:
+            if key == _CHAT_TEMPLATE_KEY:
+                header = header[:start] + encoded + header[end:]
+                break
+        else:
+            added.append(encoded)
+    if not added:
         return header
-    encoded = _string_kv(_CHAT_TEMPLATE_KEY, chat_template)
-    for key, _, start, end in layout["kvs"]:
-        if key == _CHAT_TEMPLATE_KEY:
-            return header[:start] + encoded + header[end:]
-    kv_end = layout["tensor_info_start"]
-    n_kv = len(layout["kvs"]) + 1
-    return header[:16] + struct.pack("<Q", n_kv) + header[24:kv_end] + encoded + header[kv_end:]
+    # Appended after the last key: the tensor table starts where the keys end, so it moves by the added bytes.
+    kv_end = layout["tensor_info_start"] + len(header) - len(layout["header"])
+    n_kv = len(layout["kvs"]) + len(added)
+    return (
+        header[:16]
+        + struct.pack("<Q", n_kv)
+        + header[24:kv_end]
+        + b"".join(added)
+        + header[kv_end:]
+    )
 
 
 def _normalized_methods(quantization_method):
@@ -274,7 +308,9 @@ _SPLIT_KEY_PREFIX = "split."
 def _read_source_layout(paths):
     """Split keys are dropped from the output: the unsplit header is written from the first shard's metadata."""
     if len(paths) == 1:
-        return read_gguf_layout(paths[0])
+        layout = read_gguf_layout(paths[0])
+        _refuse_duplicate_tensors(layout["tensors"])
+        return layout
     shards = [read_gguf_layout(path) for path in paths]
     first = shards[0]
     tensors = []
@@ -283,7 +319,17 @@ def _read_source_layout(paths):
             raise StreamMergeFallback("the GGUF shards use different alignments")
         for info in shard["tensors"]:
             tensors.append(dict(info, shard = index))
+    _refuse_duplicate_tensors(tensors)
     return dict(first, tensors = tensors, shards = shards)
+
+
+def _refuse_duplicate_tensors(tensors):
+    # GGUF readers reject a file naming one tensor twice; the copy would write every record it reads.
+    seen = set()
+    for info in tensors:
+        if info["name"] in seen:
+            raise StreamMergeFallback(f"the source GGUF holds {info['name']} more than once")
+        seen.add(info["name"])
 
 
 def _file_identity(st):
@@ -305,7 +351,7 @@ def _tensor_fingerprint(
     value = tensor.detach()
     if value.dtype != dtype:
         value = value.to(dtype)
-    method = method or ("crc32" if value.device.type == "cpu" else "sums")
+    method = method or ("crc32" if value.device.type == "cpu" else "weighted")
     if value.numel() == 0:
         return "empty", ()
     bits = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[value.element_size()]
@@ -313,15 +359,40 @@ def _tensor_fingerprint(
     if method == "crc32":
         import zlib
         return method, zlib.crc32(value.cpu().numpy().reshape(-1).view("u1"))
+    if method != "weighted":
+        raise ValueError(f"unknown fingerprint {method!r}")
+    # Column sums of the bit patterns, and row sums with each element weighted by a pseudo-random odd multiplier
+    # of its column. Plain row and column sums both miss a balanced edit (+d, -d / -d, +d in a 2 x 2 block); the
+    # weighted row sums change unless an edit cancels against these 64-bit multipliers. int64 wraps the same on
+    # every device, so chunking and the reduction order do not change the result. One in-place multiply over the
+    # plain sums: about the same memory traffic.
     value = value.reshape(value.shape[0], -1) if value.dim() > 1 else value.reshape(1, -1)
     step = max(1, (1 << 22) // max(1, value.shape[1]))
+    column_weights = _fingerprint_weights(0, value.shape[1], value.device)
     columns = torch.zeros(value.shape[1], dtype = torch.int64, device = value.device)
     rows = []
     for start in range(0, value.shape[0], step):
-        part = value[start : start + step].to(torch.int64)
+        # copy = True: 8-byte weights view as int64 already, and the multiply below must not write into them.
+        part = value[start : start + step].to(torch.int64, copy = True)
         columns += part.sum(0)
+        part *= column_weights
         rows.append(part.sum(1))
+        del part
     return method, (columns.cpu(), torch.cat(rows).cpu())
+
+
+_FINGERPRINT_MIX = -7046029254386353131  # 0x9E3779B97F4A7C15 as a signed int64
+
+
+def _fingerprint_weights(start, count, device):
+    """Odd int64 multipliers for positions start .. start + count - 1 (a SplitMix64-style mix of the position)."""
+    x = (
+        torch.arange(start, start + count, dtype = torch.int64, device = device) + 1
+    ) * _FINGERPRINT_MIX
+    x = x ^ (x >> 31)
+    x = x * -4658895280553007687  # 0xBF58476D1CE4E5B9 as a signed int64
+    x = x ^ (x >> 29)
+    return x | 1
 
 
 def _same_fingerprint(a, b):
@@ -455,24 +526,14 @@ def _tokenizer_mismatch(
             return f"the tokenizer's {attribute} differs from the source GGUF's"
     # llama.cpp adds BOS / EOS from these keys; the header is copied, so the tokenizer must agree with it.
     try:
-        plain = tokenizer("a", add_special_tokens = False)["input_ids"]
-        special = tokenizer("a", add_special_tokens = True)["input_ids"]
+        adds = _automatic_special_tokens(tokenizer)
     except Exception as error:
         return f"the tokenizer could not be run ({type(error).__name__})"
-    longer = len(special) > len(plain)
-    bos_id = getattr(tokenizer, "bos_token_id", None)
-    eos_id = getattr(tokenizer, "eos_token_id", None)
-    adds = {
-        "bos": longer and bos_id is not None and special[0] == bos_id and plain[:1] != special[:1],
-        "eos": longer
-        and eos_id is not None
-        and special[-1] == eos_id
-        and plain[-1:] != special[-1:],
-    }
     for key in ("bos", "eos"):
         source = values.get(f"tokenizer.ggml.add_{key}_token")
         if source is None:
-            # Without the key llama.cpp picks a per-vocabulary default; only a tokenizer adding nothing is safe.
+            # Without the key llama.cpp picks a per-vocabulary default (BOS on for SentencePiece). A tokenizer
+            # adding nothing gets the key written as false (`_header_flags`); one adding the token falls back.
             if adds[key]:
                 return f"the tokenizer adds {key.upper()} and the source GGUF does not say so"
         elif bool(source) != adds[key]:
@@ -490,6 +551,35 @@ def _tokenizer_mismatch(
         ):
             return "the tokenizer's BPE merges differ from the source GGUF's"
     return None
+
+
+def _automatic_special_tokens(tokenizer):
+    """Whether the tokenizer prepends BOS / appends EOS on its own: {"bos": bool, "eos": bool}."""
+    plain = tokenizer("a", add_special_tokens = False)["input_ids"]
+    special = tokenizer("a", add_special_tokens = True)["input_ids"]
+    longer = len(special) > len(plain)
+    bos_id = getattr(tokenizer, "bos_token_id", None)
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    return {
+        "bos": longer and bos_id is not None and special[0] == bos_id and plain[:1] != special[:1],
+        "eos": longer
+        and eos_id is not None
+        and special[-1] == eos_id
+        and plain[-1:] != special[-1:],
+    }
+
+
+def _header_flags(tokenizer, values):
+    """Boolean keys to add: an absent add_bos / add_eos key, for a tokenizer that adds neither, is written as false."""
+    if tokenizer is None:
+        return {}
+    missing = [
+        key for key in ("bos", "eos") if values.get(f"tokenizer.ggml.add_{key}_token") is None
+    ]
+    if not missing:
+        return {}
+    adds = _automatic_special_tokens(getattr(tokenizer, "tokenizer", tokenizer))
+    return {f"tokenizer.ggml.add_{key}_token": False for key in missing if not adds[key]}
 
 
 def _header_strings(
@@ -709,7 +799,10 @@ def plan_stream_merge(
     path, reason = _source_gguf_path(model)
     if path is None:
         return None, reason
-    layout = _read_source_layout(gguf_split_paths(path))
+    try:
+        layout = _read_source_layout(gguf_split_paths(path))
+    except StreamMergeFallback as error:
+        return None, str(error)
     values = layout["values"]
     methods = _normalized_methods(quantization_method)
     if len(methods) != 1:
@@ -788,10 +881,12 @@ def plan_stream_merge(
             return None, "the embedding was resized"
     if tokenizer is not None and embed is not None and len(tokenizer) > int(embed["ne"][-1]):
         return None, "the tokenizer has tokens the GGUF does not"
+    header_flags = {}
     if tokenizer is not None:
         reason = _tokenizer_mismatch(tokenizer, values, layout)
         if reason is not None:
             return None, reason
+        header_flags = _header_flags(tokenizer, values)
     reason = _rope_mismatch(base.config, layout)
     if reason is not None:
         return None, reason
@@ -804,6 +899,7 @@ def plan_stream_merge(
         "targets": sorted(targets, key = lambda t: t[0]["offset"]),
         "config": base.config,
         "base": base,
+        "header_flags": header_flags,
         "source_identity": base.__dict__.get("_unsloth_gguf_source_identity"),
         "shard_identities": [
             recorded for _, recorded in base.__dict__.get("_unsloth_gguf_shard_identities") or ()
@@ -867,6 +963,11 @@ def _float32_math(device):
 
 
 _MERGE_CHUNK_ELEMENTS = 1 << 24
+# Largest merged |weight| each requantized type stores without an infinity. The block types keep their scales and
+# minimums in float16, each bounded by the block's largest |weight|, so float16's maximum is a safe bound for them;
+# float32 holds any finite value and bfloat16 shares float32's exponent range (its largest finite value is below).
+_FP16_MAX = 65504.0
+_ENCODABLE_MAGNITUDE = {0: math.inf, 30: 3.3895313892515355e38}
 
 
 def _row_order(packed, source, rows, config, name):
@@ -932,8 +1033,14 @@ def _merged_tensor_bytes(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
             weight += _lora_delta(layer, adapters, device, part)
-            if not bool(torch.isfinite(weight).all()):
+            low, high = torch.aminmax(weight)
+            magnitude = max(-float(low), float(high))
+            if not math.isfinite(magnitude):
                 raise StreamMergeFallback(f"{info['name']}: the merged weight is not finite")
+            if magnitude > _ENCODABLE_MAGNITUDE.get(info["type"], _FP16_MAX):
+                raise StreamMergeFallback(
+                    f"{info['name']}: the merged weight ({magnitude:.3g}) overflows its GGUF type's scales"
+                )
             blocks[part] = quantize_rows(weight, info["type"])
             del weight
     if order is not None:
@@ -950,7 +1057,11 @@ def _gguf_string(value):
     return struct.pack("<Q", len(data)) + data
 
 
-def _unsplit_header(layout, chat_template):
+def _unsplit_header(
+    layout,
+    chat_template,
+    flags = None,
+):
     header = layout["header"]
     kvs = []
     seen_template = False
@@ -965,6 +1076,7 @@ def _unsplit_header(layout, chat_template):
         kvs.append(header[start:end])
     if chat_template is not None and not seen_template:
         kvs.append(_string_kv(_CHAT_TEMPLATE_KEY, chat_template))
+    kvs.extend(_added_kvs(layout, flags))
     infos = []
     offsets = []
     offset = 0
@@ -985,7 +1097,7 @@ def _write_split_source(plan, output_path, chat_template):
     layout = plan["layout"]
     shards = layout["shards"]
     alignment = layout["alignment"]
-    header, offsets = _unsplit_header(layout, chat_template)
+    header, offsets = _unsplit_header(layout, chat_template, plan.get("header_flags"))
     targets = {
         info["name"]: (info, layer, adapters, name)
         for info, name, layer, adapters in plan["targets"]
@@ -1048,7 +1160,7 @@ def write_stream_merged_gguf(
     if layout.get("shards"):
         _write_split_source(plan, output_path, chat_template)
         return output_path
-    header = _rewritten_header(layout, chat_template)
+    header = _rewritten_header(layout, chat_template, plan.get("header_flags"))
     alignment = layout["alignment"]
     data_start = -(-len(header) // alignment) * alignment
     identity = plan.get("source_identity")

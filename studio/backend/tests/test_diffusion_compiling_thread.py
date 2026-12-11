@@ -102,6 +102,12 @@ def test_eager_checks_read_false_on_the_render_thread(parked_compile):
     assert dp._is_compiling() is False
 
 
+def test_wan_fused_trace_check_reads_false_on_the_render_thread(parked_compile):
+    from core.inference import video_wan_fused as wf
+    assert wf._traced(torch.zeros(2, 4)) is False
+    assert parked_compile == {"global": True, "thread": True}
+
+
 def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
     from core.inference.diffusion_compiling import is_compiling
 

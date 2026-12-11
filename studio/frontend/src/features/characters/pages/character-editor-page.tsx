@@ -12,7 +12,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { useLoadedContextLength } from "@/hooks/use-loaded-context-length";
 import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
-import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
+import {
+  BookOpen01Icon,
+  BubbleChatIcon,
+  MaskTheater01Icon,
+  Mic01Icon,
+  QuillWrite02Icon,
+  SourceCodeIcon,
+  UserGroupIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { ClampedNumberInput } from "../components/clamped-number-input";
@@ -20,10 +29,15 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
-import { addTags, MAX_TAG_CHARS, permanentPromptText } from "../draft";
+import { VoiceEditor } from "../components/editor/voice-editor";
+import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
+import { cn } from "@/lib/utils";
+
+const BAR_PILL =
+  "flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
 
 export function CharacterEditorPage({ characterId }: { characterId: string | null }) {
   const t = useT();
@@ -36,7 +50,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
 
   if (!draft) {
     return (
-      <main className="mx-auto w-full max-w-6xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip w-full max-w-6xl px-6 pt-8 font-heading sm:px-10">
         <Skeleton className="h-9 w-56 rounded-xl" />
         <div className="mt-8 grid gap-8 md:grid-cols-[260px_1fr]">
           <Skeleton className="aspect-[2/3] w-full rounded-[24px]" />
@@ -50,7 +64,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
   const nameMissing = !draft.name.trim();
   const title = original ? t("characters.editor.editTitle", { name: original.name }) : t("characters.editor.newTitle");
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10">
+    <main className="mx-auto overflow-x-clip w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
       <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"
@@ -59,7 +73,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
           aria-label={t("characters.editor.back")}
           onClick={() => window.history.length > 1 ? window.history.back() : void navigate({ to: "/characters" })}
         >
-          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-icon" />
+          <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-icon" />
         </Button>
         <h1 className="min-w-0 flex-1 truncate text-ui-28 font-semibold tracking-[-0.025em] text-foreground">{title}</h1>
       </div>
@@ -117,11 +131,20 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             onAlternates={(alternates) => set("alternateGreetings", alternates)}
           />
 
+          <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
+            <VoiceEditor
+              voice={draft.voice}
+              name={draft.name}
+              greeting={draft.firstMes}
+              onChange={(voice) => set("voice", voice)}
+            />
+          </EditorSection>
+
           <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             {t("characters.editor.advanced")}
           </h2>
 
-          <EditorSection title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
+          <EditorSection icon={MaskTheater01Icon} title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
             <EditorField label={t("characters.editor.personality")} htmlFor="character-personality" hint={t("characters.editor.personalityHint")}>
               <Textarea id="character-personality" value={draft.personality} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("personality", event.target.value)} />
             </EditorField>
@@ -130,20 +153,20 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             </EditorField>
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
-            <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")}>
+          <EditorSection icon={BubbleChatIcon} title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
+            <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")} hideLabel={true}>
               <Textarea
                 id="character-examples"
                 value={draft.mesExample}
                 placeholder={"<START>\n{{user}}: ...\n{{char}}: ..."}
-                className="max-h-[55vh] min-h-28 font-mono text-ui-13"
+                className="max-h-[55vh] min-h-28 font-mono text-ui-11 md:text-ui-11 placeholder:text-ui-11"
                 onChange={(event) => set("mesExample", event.target.value)}
               />
             </EditorField>
           </EditorSection>
 
           <EditorSection
-            title={t("characters.editor.promptSection")}
+            icon={SourceCodeIcon} title={t("characters.editor.promptSection")}
             defaultOpen={Boolean(draft.systemPrompt || draft.postHistoryInstructions || draft.depthPrompt?.prompt)}
           >
             <EditorField label={t("characters.editor.systemPrompt")} htmlFor="character-system-prompt" hint={t("characters.editor.systemPromptHint")}>
@@ -183,7 +206,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             </EditorField>
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.lorebookSection")} defaultOpen={Boolean(draft.characterBook?.entries.length)}
+          <EditorSection icon={BookOpen01Icon} title={t("characters.editor.lorebookSection")} defaultOpen={Boolean(draft.characterBook?.entries.length)}
             badge={draft.characterBook?.entries.length
               ? draft.characterBook.entries.length === 1
                 ? t("characters.lorebook.entriesOne")
@@ -193,7 +216,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.groupSection")}>
+          <EditorSection icon={UserGroupIcon} title={t("characters.editor.groupSection")}>
             <EditorField label={t("characters.editor.talkativeness")} hint={t("characters.editor.talkativenessHint")}>
               <div className="flex items-center gap-3">
                 <span className="text-ui-12 text-muted-foreground">{t("characters.editor.quiet")}</span>
@@ -211,7 +234,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             </EditorField>
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.creatorSection")} defaultOpen={Boolean(draft.creatorNotes || draft.creator)}>
+          <EditorSection icon={QuillWrite02Icon} title={t("characters.editor.creatorSection")} defaultOpen={Boolean(draft.creatorNotes || draft.creator)}>
             <EditorField label={t("characters.editor.creator")} htmlFor="character-creator">
               <Input id="character-creator" value={draft.creator} maxLength={200} onChange={(event) => set("creator", event.target.value)} />
             </EditorField>
@@ -222,20 +245,25 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
         </div>
       </div>
 
-      <div className="sticky bottom-4 z-30 mt-10">
-        <div className="flex w-full items-center gap-3 rounded-full bg-popover/95 py-2 pl-5 pr-2 shadow-[0_16px_40px_-18px_rgb(0_0_0/0.45)] ring-1 ring-border backdrop-blur">
-          <span className="min-w-0 flex-1 truncate text-ui-13 text-muted-foreground" data-testid="editor-token-estimate">
+      <div data-floating-bar={true} className="pointer-events-none sticky bottom-2 z-30 mt-10 flex justify-center">
+        <div data-testid="editor-save-bar" className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 has-[>span:empty]:pl-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
+          <span className="mr-4 min-w-0 truncate text-sm font-medium empty:hidden" data-testid="editor-token-estimate">
             {permanent > 0 ? t("characters.editor.tokens", { count: formatNumber(permanent, locale, {}) }) : null}
             {permanent > 0 && contextLength
               ? ` · ${t("characters.editor.tokensOfContext", { percent: Math.max(1, Math.round((permanent / contextLength) * 100)) })}`
               : ""}
           </span>
-          <Button variant="ghost" className="rounded-full" disabled={saving} onClick={() => void save(true)}>
+          <button type="button" className={cn(BAR_PILL, "btn-fill transition-colors")} disabled={saving} onClick={() => void save(true)}>
             {t("characters.editor.saveAndChat")}
-          </Button>
-          <Button variant="dark" className="rounded-full px-5" disabled={saving} onClick={() => void save(false)}>
+          </button>
+          <button
+            type="button"
+            className={cn(BAR_PILL, "bg-action px-4 text-background transition-opacity hover:opacity-85")}
+            disabled={saving}
+            onClick={() => void save(false)}
+          >
             {saving ? t("common.saving") : t("common.save")}
-          </Button>
+          </button>
         </div>
       </div>
 

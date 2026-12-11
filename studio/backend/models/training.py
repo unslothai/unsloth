@@ -670,17 +670,20 @@ class TrainingStartRequest(BaseModel):
             "free VRAM covers the int8 copy of the weights), 'on' whenever the GPU can run it, 'off' never"
         ),
     )
-    lora_base_precision: Literal["default", "fp8", "fp8_block", "fp8_lora", "nvfp4", "mxfp4"] = (
-        Field(
-            "default",
-            description = (
-                "LoRA base weights, quantized while a 16-bit checkpoint loads. 'default' keeps load_in_4bit "
-                "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (Unsloth's FP8 "
-                "upload of the model where one exists, else quantized on the fly on compute capability 9.0+). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
-                "run in fp8 (compute capability 8.9+). 'nvfp4' / 'mxfp4': load_in_4bit = 'nvfp4' / 'mxfp4' "
-                "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
-            ),
-        )
+    lora_base_precision: Literal[
+        "default", "fp8", "fp8_block", "fp8_block_experts", "fp8_lora", "nvfp4", "mxfp4"
+    ] = Field(
+        "default",
+        description = (
+            "LoRA base weights, quantized while a 16-bit checkpoint loads. 'default' keeps load_in_4bit "
+            "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (Unsloth's FP8 "
+            "upload of the model where one exists, else quantized on the fly on compute capability 9.0+). "
+            "'fp8_block_experts': 'fp8_block' plus the 16-bit routed experts of an MoE in block FP8 too "
+            "(UNSLOTH_MOE_EXPERTS_QUANTIZE = 'fp8_block'; about half their memory, measured faster on larger "
+            "MoE steps and slower on small ones). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
+            "run in fp8 (compute capability 8.9+). 'nvfp4' / 'mxfp4': load_in_4bit = 'nvfp4' / 'mxfp4' "
+            "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
+        ),
     )
     full_finetuning_precision: Literal["default", "int8"] = Field(
         "default",
@@ -715,6 +718,14 @@ class TrainingStartRequest(BaseModel):
             "Write periodic checkpoints in a background thread while training continues "
             "(UNSLOTH_ASYNC_CHECKPOINT). Only applies when save_steps saves checkpoints; FSDP2, tensor, pipeline "
             "and expert parallel runs save synchronously, so it is refused there"
+        ),
+    )
+    nvtx_ranges: bool = Field(
+        False,
+        description = (
+            "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
+            "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
+            "unless a profiler is attached"
         ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
@@ -790,6 +801,15 @@ class TrainingStartRequest(BaseModel):
         None,
         max_length = 200,
         description = 'With parallel_mode "custom": the UNSLOTH_PARALLEL layout, e.g. "dp=2,tp=2".',
+    )
+    fsdp2_row_sharded_embedding: bool = Field(
+        False,
+        description = (
+            "Native FSDP2 runs only: serve a trainable input embedding from each rank's own rows "
+            "(UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1), so the whole table is never all-gathered. Off by default as "
+            "in Unsloth; Unsloth ignores it, with a log line, where the embedding unit is CPU offloaded or not a "
+            "plain nn.Embedding."
+        ),
     )
 
     s3_config: Optional[S3Config] = Field(

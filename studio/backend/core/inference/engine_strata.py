@@ -8,12 +8,16 @@ import json
 import logging
 import os
 import platform
+import re
+import subprocess
 import sys
 from pathlib import Path
 
-from .engine_specs import Command, Launch, ServerEngine, register
+from .engine_specs import Command, INSTALLED_MARKER, Launch, ServerEngine, register
 
 _LISTENER_FILE = "listener.json"
+# "Downloading the model files: 12.3 of 66.4 GB"; SHA-256 checks print figures after "Checking".
+_DOWNLOADED_GB = re.compile(r"^\s*Downloading\b.*?\b(\d+(?:\.\d+)?) of (\d+(?:\.\d+)?) GB\b")
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
 # Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.
@@ -42,6 +46,16 @@ def _homes(env_path: Path) -> dict:
         # Windows Strata keeps settings.json and profiles under %APPDATA%, shared with a standalone Strata.
         homes["APPDATA"] = homes["XDG_CONFIG_HOME"]
     return homes
+
+
+def _cli(env_path: Path) -> list[Path]:
+    if platform.system() != "Windows":
+        return [env_path / "bin" / "strata"]
+    current = env_path / "share/strata/terminal/current"
+    pointer = current / "current.txt"
+    if pointer.is_file():
+        current = Path(pointer.read_text(encoding = "utf-8", errors = "replace").strip())
+    return [current / "python" / "python.exe", current / "strata.py"]
 
 
 # Pins and canonical names from Strata 0.2.28's qwen4_family.gguf_files.
@@ -99,6 +113,31 @@ def _original_data_dir(env_path: Path, windows: bool) -> Path:
     return env_path / "models" if windows else env_path / "share" / "strata"
 
 
+def _has_model_data(data: Path) -> bool:
+    # Strata's setup.DATA_ITEMS. These may contain prepared files or partial downloads.
+    for name in ("models", "packs", "mtp"):
+        try:
+            if next((data / name).iterdir(), None) is not None:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def has_install_model_data(env_path: Path) -> bool:
+    try:
+        original = _original_data_dir(env_path, platform.system() == "Windows")
+        # Without --data-dir Strata keeps its library in Strata-data and saves that path.
+        dirs = [original, original / "Strata-data"]
+        saved = _saved_data_dir(env_path)
+        if saved is not None and saved.is_relative_to(env_path):
+            dirs.append(saved)
+        return any(_has_model_data(d) for d in dirs)
+    except OSError:
+        # A transient read error must not authorize pruning a model library.
+        return True
+
+
 def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
     # A prepared profile can outlive its download.
     profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
@@ -115,6 +154,7 @@ def _has_legacy_model(
     build: str | None,
     env_path: Path,
     shared = False,
+    partial = True,
 ) -> bool:
     models = data / "models"
     try:
@@ -124,10 +164,11 @@ def _has_legacy_model(
             names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in builds]
             names += [_TABLE[0], _READER[0]] if shared else []
             folder = models / _FAMILY
-            if any((folder / (n + s)).is_file() for n in names for s in ("", ".part")):
+            suffixes = ("", ".part") if partial else ("",)
+            if any((folder / (n + s)).is_file() for n in names for s in suffixes):
                 return True
             return any(_prepared_in(data, env_path, b) for b in builds)
-        return models.is_dir() and next(models.iterdir(), None) is not None
+        return _has_model_data(data)
     except OSError:
         return False
 
@@ -196,6 +237,39 @@ def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path)
     return reused
 
 
+def _count_message(message: dict) -> dict:
+    role = message.get("role")
+    content = message.get("content") or ""
+    if role == "tool":
+        block = {
+            "type": "tool_result",
+            "tool_use_id": message.get("tool_call_id"),
+            "content": content,
+        }
+        return {"role": "user", "content": [block]}
+    if role == "assistant" and (message.get("tool_calls") or message.get("reasoning_content")):
+        blocks = []
+        if message.get("reasoning_content"):
+            blocks.append({"type": "thinking", "thinking": message["reasoning_content"]})
+        if isinstance(content, list):
+            blocks.extend(content)
+        elif content:
+            blocks.append({"type": "text", "text": content})
+        for call in message.get("tool_calls") or ():
+            fn = call.get("function", call)
+            # The pinned endpoint parses serialized arguments like chat, even for truncated replayed calls.
+            blocks.append(
+                {
+                    "type": "tool_use",
+                    "id": call.get("id"),
+                    "name": fn["name"],
+                    "input": fn.get("arguments"),
+                }
+            )
+        return {"role": role, "content": blocks}
+    return message
+
+
 FULL_INSTALL_REQUIRED = (
     "Strata needs the full Unsloth install. In the desktop app, open "
     "Settings > General > Install type > Upgrade to full install."
@@ -210,6 +284,8 @@ class Strata(ServerEngine):
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
+    # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
+    sets_device_mask = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 
@@ -254,16 +330,48 @@ class Strata(ServerEngine):
             env["STRATA_RUNTIME_DIR"] = str(env_path / "runtime")
         run([*argv, installer], env = env)
 
+    def check_model(self, model_dir, config) -> None:
+        if model_dir is None:
+            return
+        from utils.native_path_leases import redact_native_paths
+        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+        from .engine_install import engine_lease, installed, install_environment
+
+        with engine_lease(self.id):
+            info = installed(self.id)
+            if info is None:
+                raise ValueError("Install Strata before loading a local model.")
+            env_path = Path(info["path"])
+            selected = Path(getattr(config, "gguf_file", None) or model_dir).expanduser().absolute()
+            env = {**install_environment(), **_homes(env_path), "PYTHONIOENCODING": "utf-8"}
+            if platform.system() == "Windows":
+                env.update(
+                    STRATA_COMPONENTS_DIR = str(env_path / "components"),
+                    LOCALAPPDATA = str(env_path / "state"),
+                )
+            try:
+                check = subprocess.run(
+                    [*_cli(env_path), "models", "import", "--plan", "--", selected],
+                    env = env,
+                    stdin = subprocess.DEVNULL,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.PIPE,
+                    encoding = "utf-8",
+                    errors = "replace",
+                    timeout = 60,
+                    **windows_hidden_subprocess_kwargs(),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError("Strata timed out inspecting the selected model files.") from exc
+            if check.returncode:
+                detail = redact_native_paths(check.stderr.strip())[-1200:]
+                raise ValueError(detail or "Strata could not validate the selected model files.")
+
     def command(self, launch: Launch) -> Command:
         windows = platform.system() == "Windows"
         env = _homes(launch.env_path)
-        cli = [launch.env_path / "bin" / "strata"]
+        cli = _cli(launch.env_path)
         if windows:
-            current = Path(env["STRATA_DATA_DIR"]) / "terminal" / "current"
-            pointer = current / "current.txt"
-            if pointer.is_file():
-                current = Path(pointer.read_text(encoding = "utf-8", errors = "replace").strip())
-            cli = [current / "python" / "python.exe", current / "strata.py"]
             env["STRATA_COMPONENTS_DIR"] = str(launch.env_path / "components")
             # Scope launch --stop to this load, including when another terminal is serving.
             env["LOCALAPPDATA"] = str(launch.workdir)
@@ -279,14 +387,29 @@ class Strata(ServerEngine):
         catalog = build and not launch.model_path
         # Links must live on the cache's volume; they outlive the HF snapshot they came from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
-        roots = (legacy, saved, original, linked) if catalog else (legacy,)
-        roots = [d for d in dict.fromkeys(roots) if d]
+        current_roots = (
+            (legacy, saved, original, linked) if catalog else (legacy, launch.model_data_dir)
+        )
+        roots = [(d, launch.env_path) for d in current_roots if d]
+        # Older env-* installs may own weights; finished downloads beat partial, ties go to this install.
+        if launch.env_path.name.startswith("env-"):
+            for prior in sorted(launch.env_path.parent.glob("env-*")):
+                if (
+                    prior == launch.env_path
+                    or prior.is_symlink()
+                    or not (prior / INSTALLED_MARKER).is_file()
+                ):
+                    continue
+                for d in (_saved_data_dir(prior), _original_data_dir(prior, windows)):
+                    if d:
+                        roots.append((d, prior))
+        roots = list(dict.fromkeys(roots))
         keep = next(
             (
                 d
-                for shared in (False, True)
-                for d in roots
-                if _has_legacy_model(d, build, launch.env_path, shared)
+                for shared, partial in ((False, False), (False, True), (True, True))
+                for d, owner in roots
+                if _has_legacy_model(d, build if catalog else None, owner, shared, partial)
             ),
             None,
         )
@@ -344,6 +467,21 @@ class Strata(ServerEngine):
         except (OSError, ValueError, KeyError, TypeError, psutil.Error):
             return False
 
+    def download(self, line):
+        found = _DOWNLOADED_GB.search(line)
+        if found is None:
+            return None
+        done, total = (int(float(figure) * 1e9) for figure in found.groups())
+        return (min(done, total), total) if total > 0 else None
+
+    def progress(self, line):
+        if self.download(line) is not None:
+            return "downloading"
+        # "Downloading the engine… 40%" is not the weights loading.
+        if "loading" in line.lower().replace("downloading", ""):
+            return "loading_weights"
+        return None
+
     def ready(self, health, get) -> bool:
         return (
             isinstance(health, dict) and health.get("status") == "ok" and bool(health.get("loaded"))
@@ -359,7 +497,17 @@ class Strata(ServerEngine):
             for m in messages
             if m.get("role") == "system" and isinstance(m.get("content"), str)
         )
-        request = {"model": model, "messages": [m for m in messages if m.get("role") != "system"]}
+        request = {
+            "model": model,
+            "messages": [_count_message(m) for m in messages if m.get("role") != "system"],
+        }
+        template = body.get("chat_template_kwargs") or {}
+        if template.get("enable_thinking") is False:
+            request["thinking"] = {"type": "disabled"}
+        elif effort := template.get("reasoning_effort") or body.get("reasoning_effort"):
+            request["output_config"] = {"effort": effort}
+        elif template.get("enable_thinking"):
+            request["thinking"] = {"type": "enabled"}
         if system:
             request["system"] = system
         if body.get("tools"):

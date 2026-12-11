@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from core.characters import cards
@@ -16,7 +17,21 @@ from utils.image_files import sniff_image_type
 logger = logging.getLogger(__name__)
 
 STARTER_DIR = Path(__file__).resolve().parents[2] / "assets" / "characters"
-STARTERS = ("leo", "rin-takeda")
+# Seeded in this order; the library lists newest first, so the last entry shows first.
+STARTERS = (
+    "valentin-ashcombe",
+    "vivienne-hart",
+    "julian-cross",
+    "ashvin-varendra",
+    "brannoc-steele",
+    "sloane-mercer",
+    "kael-ardent",
+    "elowen",
+    "leo",
+    "magnus-fairweather",
+    "kip",
+    "rin-takeda",
+)
 # Accounts already holding every starter, so a list GET skips the query.
 _fully_seeded_db_paths: set = set()
 
@@ -35,6 +50,8 @@ def seed_starters() -> None:
         _fully_seeded_db_paths.add(db_path)
         return
     for starter in (s for s in STARTERS if s not in seeded):
+        # A fresh millisecond each, or same-timestamp starters fall back to name order in the library.
+        time.sleep(0.002)
         try:
             parsed = cards.parse_card_file(
                 (STARTER_DIR / f"{starter}.json").read_bytes(), f"{starter}.json"

@@ -8,7 +8,8 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { PencilEdit02Icon, PlayIcon } from "@hugeicons/core-free-icons";
+import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { PlayIcon } from "@/lib/play-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { useEffect, useRef, useState } from "react";
@@ -17,12 +18,14 @@ import { roleplayMetaOf } from "../meta";
 import { shortName } from "../prompt/speakers";
 import { writeMyReply } from "./write-my-reply";
 import { useAskToReply } from "./ask-bridge";
+import { useCharacterPreferences } from "../preferences-store";
 import { useCharacterChat } from "./character-chat-context";
 
+// A foreground wash, not a theme fill, so the chips read on the plain, glass and wallpaper composers alike.
 const CHIP =
-  "flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-muted py-0.5 text-ui-13 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60 dark:bg-card";
+  "flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] py-0.5 text-ui-13 font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60";
 
-/** Above the composer in a character chat: who replies next, and a draft of your own reply. */
+/** Inside the empty composer of a character chat: who replies next, and a draft of your own reply. */
 export function CharacterSpeakerBar() {
   const t = useT();
   const aui = useAui();
@@ -39,12 +42,16 @@ export function CharacterSpeakerBar() {
     const meta = roleplayMetaOf(last);
     return meta?.kind === "reply" ? meta.speakerId : null;
   });
+  const suggestions = useCharacterPreferences((s) => s.replySuggestions);
+  const hasDraft = useAuiState(({ composer }) => active && composer.text.length > 0);
   const ask = useAskToReply();
   const [writing, setWriting] = useState(false);
   const abort = useRef<AbortController | null>(null);
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
-  if (!thread || !threadId) return null;
+  if (!thread || !threadId || !suggestions) return null;
+  // Typing fades the row but keeps its space, so the composer never changes height; a running draft keeps it.
+  const faded = hasDraft && !writing;
   const muted = new Set(thread.scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const canWrite = Boolean(checkpoint) && !isExternalModelId(checkpoint);
 
@@ -77,8 +84,14 @@ export function CharacterSpeakerBar() {
   const solo = !thread.isGroup ? thread.cast[0] : null;
   return (
     <div
-      className="character-speaker-bar relative mb-2 flex items-center gap-1.5 px-1 pb-0.5"
+      className={cn(
+        "character-speaker-bar flex min-w-0 items-center gap-1.5 px-0.5 pb-1.5 transition-opacity duration-150",
+        faded && "pointer-events-none opacity-0",
+      )}
       aria-label={t("characters.chat.nextReply")}
+      aria-hidden={faded || undefined}
+      inert={faded || undefined}
+      data-faded={faded || undefined}
       data-testid="speaker-bar"
     >
       {solo ? (
@@ -86,18 +99,18 @@ export function CharacterSpeakerBar() {
           type="button"
           disabled={running}
           onClick={() => ask(solo.id, solo.name)}
-          className={cn(CHIP, "pl-1 pr-3")}
+          className={cn(CHIP, "min-w-0 pl-1 pr-3")}
           title={t("characters.chat.continueScene", { name: shortName(solo.name) })}
         >
-          <Portrait subject={solo} className="size-7 rounded-full text-[0.7rem]" />
-          <HugeiconsIcon icon={PlayIcon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
+          <Portrait subject={solo} className="size-6 shrink-0 rounded-full text-[0.65rem]" />
+          <PlayIcon strokeWidth={2} className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">{t("characters.chat.letContinue", { name: shortName(solo.name) })}</span>
         </button>
       ) : (
         <>
           <span className="mr-1 shrink-0 text-ui-12 font-medium text-muted-foreground max-sm:hidden">{t("characters.chat.nextReply")}</span>
           {/* Only the chips scroll, so Write my reply stays in reach however long the names are. */}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] [scrollbar-width:none]">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!">
           {thread.cast.map((character) => {
             const speaking = runningSpeakerId === character.id;
             const isMuted = muted.has(character.id);
@@ -118,7 +131,7 @@ export function CharacterSpeakerBar() {
                   >
                     <Portrait
                       subject={character}
-                      className={cn("size-7 rounded-full text-[0.7rem]", speaking && "animate-pulse")}
+                      className={cn("size-6 rounded-full text-[0.65rem]", speaking && "animate-pulse")}
                     />
                     <span className="max-w-40 truncate">{character.name}</span>
                   </button>
@@ -137,12 +150,16 @@ export function CharacterSpeakerBar() {
           type="button"
           disabled={running && !writing}
           onClick={() => void write()}
-          className={cn(CHIP, "ml-auto shrink-0 px-3", writing && "bg-primary/12 text-foreground")}
+          className={cn(CHIP, "ml-auto shrink-0 px-3 @max-md:size-8 @max-md:justify-center @max-md:px-0", writing && "bg-primary/12 text-foreground")}
           title={t("characters.chat.writeHint", { name: thread.persona.name })}
+          aria-label={writing ? t("characters.chat.writing") : t("characters.chat.writeMyReply")}
           data-testid="write-my-reply"
         >
           <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.8} className={cn("size-3.5", writing && "animate-pulse")} />
-          {writing ? t("characters.chat.writing") : t("characters.chat.writeMyReply")}
+          {/* A narrow composer keeps the icon, so the chips never wrap onto a second row. */}
+          <span className="@max-md:hidden">
+            {writing ? t("characters.chat.writing") : t("characters.chat.writeMyReply")}
+          </span>
         </button>
       ) : null}
     </div>

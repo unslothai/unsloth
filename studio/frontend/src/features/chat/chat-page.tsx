@@ -715,23 +715,9 @@ const ARTIFACT_SURFACE_POP_DELAY_MS = 150;
 
 const SingleContent = memo(function SingleContent({
   threadId,
-  editorPreviewOpen,
-  previewChatKey,
-  previewThreadId,
-  closeEditorPreview,
 }: {
   threadId?: string;
-} & ({
-  editorPreviewOpen?: never;
-  previewChatKey?: never;
-  previewThreadId?: never;
-  closeEditorPreview?: never;
-} | {
-  previewChatKey: string;
-  previewThreadId?: string | null;
-  editorPreviewOpen: boolean;
-  closeEditorPreview: () => void;
-})): ReactElement {
+}): ReactElement {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
@@ -760,7 +746,6 @@ const SingleContent = memo(function SingleContent({
       ? state.sessions[openResearchRunId]?.run.threadId
       : undefined,
   );
-  const showEditorPreview = editorPreviewOpen && chatActive && !isMobile;
   const artifactPanelRef = useRef<PanelImperativeHandle | null>(null);
   // Sampled on drag end, not onResize: that fires through the open/close animations too.
   const artifactPanelWidthRef = useRef<string | null>(null);
@@ -775,22 +760,19 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const showResearchPanel = researchMatchesThread && !showEditorPreview && !isMobile;
+  const showResearchPanel = researchMatchesThread && !isMobile;
   const browserOverlaid = useContext(BrowserOverlaidContext);
-  const showBrowserPanel = !showEditorPreview && !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
+  const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
   const handledBrowserOpenRef = useRef(browserOpenSequence);
   useEffect(() => {
     if (handledBrowserOpenRef.current === browserOpenSequence) return;
     handledBrowserOpenRef.current = browserOpenSequence;
     if (!browserOpen || browserOverlaid) return;
-    if (showEditorPreview) closeEditorPreview();
     if (researchMatchesThread && !isMobile) closeResearchPanel();
   }, [
     browserOpenSequence,
     browserOpen,
     browserOverlaid,
-    showEditorPreview,
-    closeEditorPreview,
     researchMatchesThread,
     isMobile,
     closeResearchPanel,
@@ -810,13 +792,12 @@ const SingleContent = memo(function SingleContent({
     const size = artifactPanelRef.current?.getSize().asPercentage;
     if (size == null) return;
     if (size <= 5) {
-      if (showEditorPreview) closeEditorPreview();
-      else closeOrFloatBrowser();
+      closeOrFloatBrowser();
       return;
     }
     artifactPanelWidthRef.current = `${size}%`;
     if (browserDocked) useBrowserPrefsStore.getState().setDockWidth(size);
-  }, [browserDocked, closeEditorPreview, showEditorPreview]);
+  }, [browserDocked]);
   const defaultPanelSizeRef = useRef(ARTIFACT_PANEL_DEFAULT_SIZE);
   useEffect(() => {
     const dockWidth = useBrowserPrefsStore.getState().dockWidth;
@@ -826,7 +807,7 @@ const SingleContent = memo(function SingleContent({
         ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
         : `${dockWidth}%`;
   });
-  const showContextPanel = showEditorPreview || showResearchPanel || browserDocked;
+  const showContextPanel = showResearchPanel || browserDocked;
 
   const artifactLayoutActive =
     showContextPanel || (!IMMEDIATE_CONTEXT_PANEL && isArtifactPanelLayoutActive);
@@ -1141,7 +1122,7 @@ const SingleContent = memo(function SingleContent({
                 ? "70%"
                 : "0%"
           }
-          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel || showEditorPreview}
+          collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}
           collapsedSize="0%"
           className={cn(
             "h-full min-h-0 min-w-0 overflow-visible",
@@ -1158,18 +1139,14 @@ const SingleContent = memo(function SingleContent({
             {...{ "data-browser-floating": browserFloating ? "" : undefined }}
             className={cn(
               "chat-artifact-pop-surface flex h-full min-h-0 min-w-0 flex-col overflow-visible",
-              (showEditorPreview || showResearchPanel || browserDocked) &&
+              (showResearchPanel || browserDocked) &&
                 (chatOnRight ? "border-r" : "border-l"),
-              (showEditorPreview || showResearchPanel || browserDocked) && "border-border/70",
-              showEditorPreview &&
-                "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))]",
+              (showResearchPanel || browserDocked) && "border-border/70",
               browserFloating && "chat-browser-floating",
             )}
             style={showBrowserPanel ? { transform: "none" } : undefined}
           >
-             {showEditorPreview ? (
-               <EditorPreviewPanel key={previewChatKey} threadId={previewThreadId} onClose={closeEditorPreview} />
-             ) : showResearchPanel && openResearchRunId ? (
+             {showResearchPanel && openResearchRunId ? (
                <ResearchActivityPanel
                  key={openResearchRunId}
                  runId={openResearchRunId}
@@ -3046,10 +3023,8 @@ export function ChatPage({
   );
   const navigate = useNavigate();
 
-  const [editorPreviewOpen, setEditorPreviewOpen] = useState(Boolean(search.live));
-  useEffect(() => {
-    if (active && search.live) setEditorPreviewOpen(true);
-  }, [active, search.live]);
+  // Mobile only; elsewhere it is a browser tab.
+  const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
   const setSettingsOpen = useChatRuntimeStore((s) => s.setSettingsPanelOpen);
@@ -4874,6 +4849,12 @@ export function ChatPage({
   );
 
   const { isMobile, pinned } = useSidebar();
+  // After the chat key effect, so the tab lands in the chat on screen.
+  useEffect(() => {
+    if (!active || !search.live) return;
+    if (isMobile) setEditorPreviewOpen(true);
+    else useBrowserStore.getState().openInternal("editor");
+  }, [active, search.live, isMobile]);
   // The tour hold is never persisted, so a tour cannot rewrite the user's pin.
   const showSidebarForTour = holdSidebarPinned;
   const restoreSidebarAfterTour = releaseSidebarPinned;
@@ -5509,7 +5490,7 @@ export function ChatPage({
             (view.mode === "project" && projectChatShownId != null) ? (
               <ChatFilesMenu />
             ) : null}
-            {view.mode === "single" ? (
+            {view.mode === "single" && isMobile ? (
               <Tooltip>
                 <TooltipPrimitive.Trigger asChild={true}>
                   <button
@@ -5715,13 +5696,7 @@ export function ChatPage({
                       ) : (
                         <>
                           <TemporaryChatSaveBridge />
-                          <SingleContent
-                            threadId={baseView.threadId}
-                            previewChatKey={previewChatKey}
-                            previewThreadId={previewThreadId}
-                            editorPreviewOpen={editorPreviewOpen}
-                            closeEditorPreview={closeEditorPreview}
-                          />
+                          <SingleContent threadId={baseView.threadId} />
                         </>
                       )}
                     </NativeAttachmentOwnerScopeContext.Provider>

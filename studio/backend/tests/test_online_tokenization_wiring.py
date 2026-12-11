@@ -621,14 +621,23 @@ def test_the_eager_path_still_pulls_exactly_one_batch():
     assert not getattr(trainer.trainer, "_unsloth_online_memoized", False)
 
 
-def test_the_prewarm_drains_the_requested_depth_and_keeps_the_loader():
+def test_the_online_preflight_pulls_one_batch_and_keeps_the_loader():
     import torch
 
     batch = {"input_ids": torch.ones(1, 4, dtype = torch.long)}
+    pulled: list = []
+
+    class _Counting:
+        def __iter__(self):
+            for _ in range(32):
+                pulled.append(1)
+                yield batch
+
     calls: list = []
-    trainer = _preflight_self(calls, [batch] * 32)
+    trainer = _preflight_self(calls, _Counting())
     trainer._online_prewarm_batches = 16
     assert trainer._preflight_first_batch() is None
+    assert len(pulled) == 1
     # transformers rebuilds the train loader each call; without the memo a second worker set forks.
     assert trainer.trainer._unsloth_online_memoized is True
     assert trainer.trainer.get_train_dataloader() is trainer.trainer.loader

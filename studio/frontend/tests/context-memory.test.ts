@@ -91,7 +91,7 @@ test("settings can read the original memory response", async () => {
 
 test("a standalone consumer renders its own categories and memory without a chat runtime", () => {
   const ui = { react: React, "react/jsx-runtime": jsxRuntime };
-  const { ContextSummary } = loadWithStubs<
+  const ContextSummaryModule = loadWithStubs<
     typeof import("../src/components/context-summary.tsx")
   >(new URL("../src/components/context-summary.tsx", import.meta.url), {
     ...ui,
@@ -103,12 +103,15 @@ test("a standalone consumer renders its own categories and memory without a chat
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
     "@/lib/copy-to-clipboard": {},
-    "lucide-react": {},
+    "@/lib/chevron-icons": {},
+    "@hugeicons/react": { HugeiconsIcon: () => null },
   });
+  const { ContextSummary } = ContextSummaryModule;
   const { ContextMemorySection } = loadWithStubs<
     typeof import("../src/components/context-memory-section.tsx")
   >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
     ...ui,
+    "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
     "@/components/ui/switch": {},
     "@/i18n": { useT: () => (key: string) => key },
   });

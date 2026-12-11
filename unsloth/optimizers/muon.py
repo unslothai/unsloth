@@ -590,7 +590,7 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
 # half-Gram card table): every product runs on m x m symmetric matrices through the half-Gram kernel, so a 5-step
 # 2048 x 6144 stack drops from ~25 m^3 to ~19 m^3 multiply-adds. float16 inside, restarted every
 # _GRAM_GPU_BLOCK steps (3-step blocks: ~16 m^3, but low-rank inputs lost up to ~5% accuracy to the a^3 gain on
-# float16 roundoff). Off by default; UNSLOTH_MUON_GRAM_NS=1 turns it on.
+# float16 roundoff). On by default; UNSLOTH_MUON_GRAM_NS=0 keeps the direct path.
 _GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
 _GRAM_GPU_MIN_ASPECT = 1.5
 _GRAM_GPU_BLOCK = 2
@@ -600,9 +600,10 @@ _GRAM_GPU_MAX_STEPS = 5
 
 
 def _gram_gpu_enabled():
-    """Opt-in (UNSLOTH_MUON_GRAM_NS=1): float16 inside, so gradients with rows many orders of magnitude below the
-    largest, or a step running out of memory after its first block, fare worse than on the default direct path."""
-    return os.environ.get(_GRAM_GPU_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
+    """On by default; UNSLOTH_MUON_GRAM_NS=0 keeps the direct path. float16 inside: each matrix is scaled to norm ~1
+    by its own power of two first (muon_half_gram._kappa), so rows many orders of magnitude below the largest and
+    near-zero momenta keep an fp64-oracle error at or below the direct bfloat16 path's."""
+    return os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 # Gated on stack work (count * m * m * n), not rows: a stack of MoE experts (512 / 768 x 2048) fills the card, a lone
@@ -638,8 +639,14 @@ def _gram_gpu_rows_ok(Y):
     return work is not None and m >= _GRAM_GPU_MIN_SIDE and count * m * m * n >= work
 
 
-def _gram_stack_bytes(device, m, n, dtype):
-    """Stack cap for (m, n) matrices the Gram-space path may take on this device, else 0 (the usual cap)."""
+def _gram_stack_bytes(
+    device,
+    m,
+    n,
+    dtype,
+    count = None,
+):
+    """Gram-space stack cap for (m, n) matrices, else 0 (the usual cap); also 0 when count cannot reach the work gate."""
     if dtype != torch.bfloat16 or device.type != "cuda" or torch.version.hip is not None:
         return 0
     lo, hi = min(m, n), max(m, n)
@@ -647,17 +654,26 @@ def _gram_stack_bytes(device, m, n, dtype):
         return 0
     if os.environ.get(_HALF_GRAM_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return 0
+    # Traced steps never take the Gram-space path (_use_gram_gpu), and Dynamo cannot trace the device queries below.
+    if _compiling():
+        return 0
     if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
         return 0
     try:
-        listed = _gram_gpu_min_work(device) is not None
+        work = _gram_gpu_min_work(device)
         rows = _half_gram_rows(device)
-        if listed and _half_gram_kernel() is None:
+        if work is not None and _half_gram_kernel() is None:
             return 0
     except Exception:
         return 0
+    if work is None:
+        return 0
+    if count is not None:
+        fits = max(1, _GRAM_GPU_STACK_BYTES // max(1, m * n * torch.bfloat16.itemsize))
+        if min(count, fits) * lo * lo * hi < work:
+            return 0
     # Shapes already past the row gate keep their cap: bigger stacks of them measured slower (L4 2048 x 6144 +3%).
-    return _GRAM_GPU_STACK_BYTES if listed and (rows is None or lo < rows) else 0
+    return _GRAM_GPU_STACK_BYTES if rows is None or lo < rows else 0
 
 
 def _gram_gpu_blocks(ns_steps):
@@ -724,32 +740,46 @@ def _gram_gpu_planned_rows(device):
 
 
 def _gram_gpu_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back) when the kernel fails before the input is consumed, as _half_gram_ns."""
+    """(result, 0), or (None, steps left) with the input or a partial iterate handed back in box for the direct path:
+    a failure before the input is consumed leaves every step, one in a later Gram block (GramPartial) the steps after
+    its completed blocks. Out of memory sends that matrix shape to the direct path from then on."""
+    kernel = _half_gram_kernel()
     shape = _half_gram_shape(box[0])
     try:
-        out = _half_gram_kernel().gram_newton_schulz_sym(
-            box, ns_coefficients, _gram_gpu_blocks(ns_steps)
-        )
+        out = kernel.gram_newton_schulz_sym(box, ns_coefficients, _gram_gpu_blocks(ns_steps))
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
-        _HALF_GRAM_OOM_SHAPES.add(shape)
-        if not _HALF_GRAM_OOM_SEEN:
-            _HALF_GRAM_OOM_SEEN.append(repr(exc))
-            print(
-                f"Unsloth: Muon Gram Newton-Schulz ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
-            )
-        return None
+        _gram_oom(shape, exc)
+        return None, ns_steps
     except Exception as exc:
         if not box:
             raise
-        _HALF_GRAM_BROKEN.append(repr(exc))
-        print(
-            f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on."
-        )
-        return None
+        partial = getattr(kernel, "GramPartial", None)
+        if partial is not None and isinstance(exc, partial):
+            if exc.oom:
+                _gram_oom(shape, exc)
+            else:
+                _gram_broken(exc)
+            return None, ns_steps - exc.steps_done
+        _gram_broken(exc)
+        return None, ns_steps
     _GRAM_GPU_CALLS["triton"] += 1
-    return out
+    return out, 0
+
+
+def _gram_oom(shape, exc):
+    _HALF_GRAM_OOM_SHAPES.add(shape)
+    if not _HALF_GRAM_OOM_SEEN:
+        _HALF_GRAM_OOM_SEEN.append(repr(exc))
+        print(
+            f"Unsloth: Muon Gram Newton-Schulz ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
+        )
+
+
+def _gram_broken(exc):
+    _HALF_GRAM_BROKEN.append(repr(exc))
+    print(f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on.")
 
 
 def _zeropower_2d(
@@ -780,7 +810,7 @@ def _zeropower_2d(
         if _use_gram_gpu(ortho_grad, dtype, ns_steps, ns_coefficients):
             box = [ortho_grad[None]]
             del ortho_grad
-            out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+            out, ns_steps = _gram_gpu_ns(box, ns_coefficients, ns_steps)
             if out is not None:
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
@@ -864,7 +894,7 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
     if _use_gram_gpu(Y, dtype, ns_steps, ns_coefficients):
         box = [Y]
         del Y
-        out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+        out, ns_steps = _gram_gpu_ns(box, ns_coefficients, ns_steps)
         if out is not None:
             return out.mT if transpose else out
         Y = box.pop()
@@ -937,11 +967,12 @@ def _per_stack(
     dtype,
     stack_dtype,
     gram = True,
+    count = None,
 ):
-    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    itemsize = stack_dtype.itemsize  # no scalar tensor per bucket
     cap = _stack_bytes(device)
     if gram:
-        cap = max(cap, min(_gram_stack_bytes(device, m, n, dtype), _MAX_STACK_BYTES))
+        cap = max(cap, min(_gram_stack_bytes(device, m, n, dtype, count), _MAX_STACK_BYTES))
     per_stack = max(1, cap // max(1, m * n * itemsize))
     if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
         per_stack = 1
@@ -964,26 +995,66 @@ def _chunk_layout(
     for (device, (m, n)), members in buckets.items():
         dtype = _ns_dtype(device, ns_dtype)
         stack_dtype = torch.float32 if dtype == torch.float16 else dtype
-        per_stack = _per_stack(device, m, n, dtype, stack_dtype, gram)
-        pieces = []
-        for i in members:
-            g = grads[i]
-            if g.ndim == 3 and g.size(0) > per_stack:
-                for e in range(0, g.size(0), per_stack):
-                    pieces.append((i, e, min(per_stack, g.size(0) - e)))
+        total = sum(grads[i].numel() // (m * n) for i in members)
+        per_stack = _per_stack(device, m, n, dtype, stack_dtype, gram, total)
+        usual = _per_stack(device, m, n, dtype, stack_dtype, False) if gram else per_stack
+        pieces = [(i, None, grads[i].numel() // (m * n)) for i in members]
+        for chunk, count in _pack(_cut(pieces, per_stack), per_stack):
+            if count > usual and not _gram_stack_works(device, m, n, count):
+                # The bucket passed the work gate but this packed stack does not: it would take the direct path
+                # on a Gram-size workspace, so it gets the usual cap's stacks.
+                for part in _pack(_cut(chunk, usual), usual):
+                    out.append((*part, m, n, device, dtype, stack_dtype))
             else:
-                pieces.append((i, None, g.numel() // (m * n)))
-        start = 0
+                out.append((chunk, count, m, n, device, dtype, stack_dtype))
+    return out
+
+
+def _cut(pieces, per):
+    """(index, start or None, count) pieces of at most per matrices each."""
+    out = []
+    for i, e, k in pieces:
+        if k <= per:
+            out.append((i, e, k))
+            continue
+        base = e or 0
+        for j in range(0, k, per):
+            out.append((i, base + j, min(per, k - j)))
+    return out
+
+
+def _pack(pieces, per):
+    """Consecutive pieces grouped into (chunk, count) stacks of at most per matrices."""
+    out, start = [], 0
+    while start < len(pieces):
+        chunk, count = [], 0
         while start < len(pieces):
-            chunk, count = [], 0
-            while start < len(pieces):
-                k = pieces[start][2]
-                if chunk and count + k > per_stack:
-                    break
-                chunk.append(pieces[start])
-                count += k
-                start += 1
-            out.append((chunk, count, m, n, device, dtype, stack_dtype))
+            k = pieces[start][2]
+            if chunk and count + k > per:
+                break
+            chunk.append(pieces[start])
+            count += k
+            start += 1
+        out.append((chunk, count))
+    return out
+
+
+def _gram_stack_works(device, m, n, count):
+    """A stack of count (m, n) matrices clears the Gram-space work gate (only asked of Gram-cap stacks)."""
+    work = _gram_gpu_min_work(device)
+    lo, hi = min(m, n), max(m, n)
+    return work is not None and count * lo * lo * hi >= work
+
+
+def _stack_spans(size, per, usual, works):
+    """(start, count) stacks over size matrices: per at a time, a Gram-cap stack below the work gate at usual."""
+    out = []
+    for e in range(0, size, per):
+        k = min(per, size - e)
+        if k > usual and not works(k):
+            out.extend((e + j, min(usual, k - j)) for j in range(0, k, usual))
+        else:
+            out.append((e, k))
     return out
 
 
@@ -1785,7 +1856,71 @@ class UnslothMuon(torch.optim.Optimizer):
         if pg is not None:
             return self._ns_owned(chunks, ns, apply, pg)
         for c in chunks:
-            self._ns_apply(c, self._ns_chunk(c, ns), apply)
+            if _compiling():
+                self._ns_apply(c, self._ns_chunk(c, ns), apply)
+            else:
+                self._ns_or_split(c, ns, apply)
+
+    def _ns_or_split(
+        self,
+        c,
+        ns,
+        apply,
+        advanced = False,
+        retry = False,
+        journal = None,
+    ):
+        """One stack's update; a Gram-cap stack out of memory anywhere before its weights change (the stack, the
+        Nesterov temporary, Newton-Schulz) retries on the usual cap's smaller stacks, as without the Gram-space path.
+        The momentum already advanced (8-bit: in the fill) is read back, never advanced twice. A retried stack out of
+        memory halves again, down to one matrix, so the retry cannot stop with its momentum advanced and some of its
+        weights unchanged where one more split would fit. A stack that cannot split re-raises: the same allocation
+        would fail again. A failed retry restores what it wrote, so the stack is as its first attempt left it."""
+        filled = [0, False]
+        mark = weights = None if journal is None else len(journal)
+        try:
+            if journal is not None:
+                # Before the stack: a backup then never sits beside the Newton-Schulz output, and one that runs out
+                # of memory splits this stack like any other allocation here.
+                if not advanced and isinstance(c[0][0][2], _Q8Momentum):
+                    journal.extend(_host_copies(t for _, _, buf, *_ in c[0] for t in buf[:2]))
+                weights = len(journal)
+                journal.extend(_host_copies(p for p, *_ in c[0]))
+            O = self._ns_chunk(c, ns, filled = filled, advanced = advanced)
+        except torch.cuda.OutOfMemoryError:
+            parts = _oom_parts(c, *filled, advanced = advanced, retry = retry)
+            if parts is None:
+                raise
+            if mark is not None:
+                # No weight changed (and no momentum, before the fill): the smaller stacks back up their own parts.
+                del journal[(weights if filled[0] else mark) :]
+            O = None
+        if O is not None:
+            self._ns_apply(c, O, apply)
+            return
+        # Out of the except block: its traceback no longer holds the failed stack.
+        torch.cuda.empty_cache()
+        advanced = advanced or filled[1]
+        if journal is not None:
+            for part in parts:
+                self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
+            return
+        journal = []
+        try:
+            for part in parts:
+                self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
+        except BaseException:
+            torch.cuda.empty_cache()
+            with torch.no_grad():
+                for t, saved in reversed(journal):
+                    try:
+                        t.copy_(saved)
+                    except torch.cuda.OutOfMemoryError:
+                        # Restore the rest; the original error is re-raised below.
+                        pass
+            raise
+        finally:
+            del journal
 
     def _split_fused(self, params, grads, bufs, sr_steps):
         """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
@@ -1925,19 +2060,50 @@ class UnslothMuon(torch.optim.Optimizer):
             dtype = _ns_dtype(lp.device, self.ns_dtype)
             # Bounded Newton-Schulz workspace, as _chunk_layout splits stacks.
             stack_dtype = torch.float32 if dtype == torch.float16 else dtype
-            per = _per_stack(lp.device, m, n, dtype, stack_dtype, gram = not replicated)
-            for e in range(0, lp.size(0), per):
-                b = lb[e : e + per]
-                update = lg[e : e + per].lerp(b, momentum) if nesterov else b
+            per = _per_stack(
+                lp.device, m, n, dtype, stack_dtype, gram = not replicated, count = lp.size(0)
+            )
+            usual = _per_stack(lp.device, m, n, dtype, stack_dtype, gram = False)
+            device = lp.device
+
+            def ns(e, k):
+                b = lb[e : e + k]
+                update = lg[e : e + k].lerp(b, momentum) if nesterov else b
                 with contextlib.nullcontext() if replicated else _single_owner_newton_schulz():
-                    update = zeropower_via_newtonschulz(
+                    return zeropower_via_newtonschulz(
                         update, group["ns_coefficients"], group["ns_steps"], group["eps"], dtype,
                         self.ns_fp16_accumulate,
                     )  # fmt: skip
-                sr.update_(
-                    self, p, lp[e : e + per], update, (start + e) * m * n, decay, alpha,
-                    sr_steps[id(p)],
-                )  # fmt: skip
+
+            spans = (
+                _stack_spans(lp.size(0), per, usual, lambda k: _gram_stack_works(device, m, n, k))
+                if per > usual
+                else [(e, min(per, lp.size(0) - e)) for e in range(0, lp.size(0), per)]
+            )
+            for e, k in spans:
+                # The momentum advanced above: a Gram-cap stack out of memory before its weights change retries
+                # on the usual cap's stacks, which read it again.
+                try:
+                    update = ns(e, k)
+                except torch.cuda.OutOfMemoryError:
+                    if k <= usual:
+                        raise
+                    update = None
+                if update is not None:
+                    sr.update_(
+                        self, p, lp[e : e + k], update, (start + e) * m * n, decay, alpha,
+                        sr_steps[id(p)],
+                    )  # fmt: skip
+                    # Not alive through the next stack's Newton-Schulz.
+                    del update
+                    continue
+                torch.cuda.empty_cache()
+                for j in range(e, e + k, usual):
+                    kj = min(usual, e + k - j)
+                    sr.update_(
+                        self, p, lp[j : j + kj], ns(j, kj), (start + j) * m * n, decay, alpha,
+                        sr_steps[id(p)],
+                    )  # fmt: skip
 
     def _fit_rounds(self, shapes, owners, world, pg, device, stack_dtype, dtype, gather_temp):
         """Owner rounds at the configured size, split into more rounds when their buffers would not fit the free
@@ -2226,7 +2392,13 @@ class UnslothMuon(torch.optim.Optimizer):
             deferred.append(lambda: apply(pending_back))
 
     @staticmethod
-    def _ns_chunk(c, ns):
+    def _ns_chunk(
+        c,
+        ns,
+        filled = None,
+        advanced = False,
+    ):
+        """filled: [8-bit fills started, all of them finished]; advanced: they already were (an out of memory retry)."""
         chunk, count, m, n, device, dtype, stack_dtype, _ = c
         coefficients, ns_steps, eps, momentum, nesterov, fp16_acc = ns
         X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
@@ -2239,7 +2411,16 @@ class UnslothMuon(torch.optim.Optimizer):
         chunk_bufs = [buf for _, _, buf, *_ in chunk]
         if isinstance(chunk_bufs[0], _Q8Momentum):
             for view, g, buf in zip(views, chunk_grads, chunk_bufs):
+                if advanced:
+                    _q8_read(g, buf, momentum, nesterov, view)
+                    continue
+                if filled is not None:
+                    # Counted before the call: the PyTorch fallback writes codes block by block, so a fill that
+                    # raises may have advanced part of its momentum.
+                    filled[0] += 1
                 _q8_update(g, buf, momentum, nesterov, out = view)
+            if filled is not None:
+                filled[1] = True
         elif not nesterov:
             torch._foreach_copy_(views, chunk_bufs)
         elif all(g.dtype == stack_dtype for g in chunk_grads):
@@ -2639,7 +2820,7 @@ def _graph_sizes(grads, ns_dtype):
     if len({str(c[6]) for c in layout}) != 1:
         return None
     stack_dtype, device = layout[0][6], layout[0][4]
-    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    itemsize = stack_dtype.itemsize  # no scalar tensor per bucket
     segments, size = [], 0
     for c in layout:
         numel = c[1] * c[2] * c[3]
@@ -2985,6 +3166,82 @@ def _q8_update(
 def _static_shapes_traced():
     config = getattr(getattr(torch, "_dynamo", None), "config", None)
     return bool(getattr(config, "assume_static_by_default", True))
+
+
+def _oom_parts(
+    c,
+    started = 0,
+    done = False,
+    advanced = False,
+    retry = False,
+):
+    """The smaller stacks for a chunk that ran out of memory, or None: it cannot split (the same allocations would
+    fail again), or its 8-bit fill stopped partway (some momenta may have advanced). A first failure splits to the
+    usual cap; a stack already in a retry halves."""
+    chunk, count, m, n, device, dtype, stack_dtype, _ = c
+    if started and not done and not advanced:
+        return None
+    per = count // 2 if retry else _per_stack(device, m, n, dtype, stack_dtype, gram = False)
+    if per < 1 or count <= per:
+        return None
+    return _split_chunk(c, per)
+
+
+@_compiler_disable
+def _q8_read(grad, buf, momentum, nesterov, out):
+    """q8_update's output from momentum it already advanced, in bounded passes (no float32 copy of the stack)."""
+    from .muon_8bit import q8_read
+
+    codes, absmax, _, _ = buf
+    q8_read(grad, codes, absmax, momentum, nesterov, out)
+
+
+def _host_copies(tensors):
+    """Copies to restore on an out of memory retry, kept in host memory since the device is short. A tensor with gaps
+    (a slice of a permuted expert stack) is copied one matrix at a time: a device copy goes through a contiguous
+    device buffer of the whole tensor otherwise, in both directions."""
+    out = []
+    for t in tensors:
+        t = t.detach()
+        if t.ndim > 2 and not _gapless(t):
+            out += [(u, u.to("cpu", copy = True)) for u in t.unbind(0)]
+        else:
+            out.append((t, t.to("cpu", copy = True)))
+    return out
+
+
+def _gapless(t):
+    """No gaps: the strides, in decreasing order, tile the storage (a permuted dense tensor copies in one piece)."""
+    size = 1
+    for stride, dim in sorted((st, d) for st, d in zip(t.stride(), t.shape) if d != 1):
+        if stride != size:
+            return False
+        size *= dim
+    return True
+
+
+def _split_chunk(c, per):
+    chunk, count, m, n, device, dtype, stack_dtype, alpha = c
+    parts, cur, k_cur = [], [], 0
+    for p, g, buf, owner, base in chunk:
+        k = g.numel() // (m * n)
+        if g.ndim == 2:
+            pieces = [(p, g, buf, owner, base, 1)]
+        else:
+            pieces = []
+            for e in range(0, k, per):
+                j = min(per, k - e)
+                piece = _q8_slice(buf, e, j) if isinstance(buf, _Q8Momentum) else buf[e : e + j]
+                pieces.append((p[e : e + j], g[e : e + j], piece, owner, base + e * m * n, j))
+        for *entry, j in pieces:
+            if cur and k_cur + j > per:
+                parts.append((cur, k_cur, m, n, device, dtype, stack_dtype, alpha))
+                cur, k_cur = [], 0
+            cur.append(tuple(entry))
+            k_cur += j
+    if cur:
+        parts.append((cur, k_cur, m, n, device, dtype, stack_dtype, alpha))
+    return parts
 
 
 def _compiling():

@@ -99,7 +99,33 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
     except Exception:  # noqa: BLE001
         rm_stock = not row_mod_enabled()
     rm = "#rmstock" if rm_stock else ""
-    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}"
+    # the streamed int8 GEMM changes the bytes and speed a verdict was raced on: its own verdict
+    i8 = ""
+    try:
+        from .diffusion_minimax_h3_image_speed import speed_levers
+
+        pipe = getattr(state, "pipe", None)
+        if "h3_int8_gemm_streamed" in (speed_levers(pipe) or ()):
+            i8 = "#i8s"
+            # a Linear left the GEMM mid-session (per-call swap): a mixed route
+            if any(
+                int(getattr(s, "left_gemm", 0) or 0) > 0
+                for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()
+            ):
+                i8 = "#i8sx"
+        # the pageable DiT stream copies on the compute stream: its timing is not the pinned prefetch's
+        from .diffusion_minimax_h3_image import ModuleListStreamer
+
+        if any(
+            isinstance(s, ModuleListStreamer)
+            and getattr(s, "_unsloth_role", None) == "transformer"
+            and int(getattr(s, "streamed", 0) or 0) > 0
+            for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()
+        ):
+            i8 += "#pg"
+    except Exception:  # noqa: BLE001
+        pass
+    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}{i8}"
 
 
 def lookup(state: Any, width: Any, height: Any, steps: Any, size: int) -> Optional[dict]:
