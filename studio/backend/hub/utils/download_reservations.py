@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Callable, Optional
 
 from hub.utils import state_dir
 
@@ -18,26 +19,29 @@ def claim(
     repo_type: str,
     repo_id: str,
     root: Path,
-    size_by_hash: dict[str, int],
-    unhashed_bytes: int,
+    commit_hash: Optional[str],
+    files: list[tuple[Optional[str], Optional[str], int]],
     remaining: int,
-    free: int,
-) -> int:
+    free_bytes: Callable[[], int],
+) -> tuple[int, int]:
     from filelock import FileLock, SoftFileLock, Timeout
 
     from hub.utils.download_registry import existing_blob_bytes
+    from hub.utils.snapshot_reuse import paths_in_snapshot
 
     parent = state_dir.reservations_dir()
     if parent is None:
-        return 0
+        return 0, free_bytes()
     device = os.stat(root).st_dev
     ledger = FileLock(parent / "ledger.lock")
     # A soft lock outlives a killed worker, so it cannot tell a live reservation from a dead one.
     if isinstance(ledger, SoftFileLock):
-        return 0
+        return 0, free_bytes()
     with ledger.acquire(timeout = _LEDGER_LOCK_TIMEOUT_SECONDS):
         reserved = 0
-        counted = {(str(root), repo_type, repo_id.lower(), blob_hash) for blob_hash in size_by_hash}
+        counted = {
+            (str(root), repo_type, repo_id.lower(), blob_hash) for blob_hash, _, _ in files if blob_hash
+        }
         for path in parent.glob("*.json"):
             owner = FileLock(f"{path}.lock")
             try:
@@ -53,11 +57,17 @@ def claim(
             if entry["device"] != device:
                 continue
             repo = (entry["root"], entry["repo_type"], entry["repo_id"].lower())
-            sizes = {
-                blob_hash: size
-                for blob_hash, size in entry["sizes"].items()
-                if (*repo, blob_hash) not in counted
-            }
+            # A no-symlink cache moves each finished file into snapshots/ and leaves no blob behind.
+            finished = paths_in_snapshot(
+                entry["repo_type"],
+                entry["repo_id"],
+                entry["commit_hash"],
+                [path for _, path, _ in entry["files"]],
+                hub_cache = entry["root"],
+            )
+            pending = [(h, p, size) for h, p, size in entry["files"] if p not in finished]
+            sizes = {h: size for h, _, size in pending if h and (*repo, h) not in counted}
+            unhashed_bytes = sum(size for h, _, size in pending if not h)
             counted.update((*repo, blob_hash) for blob_hash in sizes)
             have = existing_blob_bytes(
                 entry["repo_type"],
@@ -65,7 +75,9 @@ def claim(
                 frozenset(sizes),
                 root = Path(entry["root"]),
             )
-            reserved += max(0, sum(sizes.values()) + entry["unhashed_bytes"] - have)
+            reserved += max(0, sum(sizes.values()) + unhashed_bytes - have)
+        # Sampled after the tally: a peer's bytes written mid-scan then shrink both sides alike.
+        free = free_bytes()
         if free - reserved >= remaining:
             path = parent / f"{os.getpid()}.json"
             owner = FileLock(f"{path}.lock")
@@ -78,10 +90,10 @@ def claim(
                         "root": str(root),
                         "repo_type": repo_type,
                         "repo_id": repo_id,
-                        "sizes": size_by_hash,
-                        "unhashed_bytes": unhashed_bytes,
+                        "commit_hash": commit_hash,
+                        "files": files,
                     }
                 ),
                 encoding = "utf-8",
             )
-    return reserved
+    return reserved, free

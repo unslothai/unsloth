@@ -27,6 +27,7 @@ MB = 1_000_000
 FREE = 60 * MB
 Q8 = {"a" * 64: 39 * MB}
 OTHER_Q8 = {"b" * 64: 27 * MB}
+COMMIT = "1" * 40
 
 _WORKER = """
 import json, shutil, sys
@@ -39,8 +40,11 @@ from hub.workers import hf_download
 root, free, repo_id, sizes = sys.argv[1:]
 cache_state.hf_cache_root = lambda **k: Path(root)
 shutil.disk_usage = lambda _p: SimpleNamespace(free = int(free))
-files = [SimpleNamespace(size = size, sha256 = sha) for sha, size in json.loads(sizes).items()]
-hf_download._preflight_disk_space("model", repo_id, files)
+files = [
+    SimpleNamespace(size = size, sha256 = sha, path = f"{sha[:8]}.gguf")
+    for sha, size in json.loads(sizes).items()
+]
+hf_download._preflight_disk_space("model", repo_id, files, "1" * 40)
 print("downloading", flush = True)
 sys.stdin.read()
 """
@@ -84,6 +88,13 @@ def _preflight(
     monkeypatch.setattr(shutil, "disk_usage", lambda _p: SimpleNamespace(free = free))
     files = [SimpleNamespace(size = size, sha256 = sha) for sha, size in sizes.items()]
     hf_download._preflight_disk_space(repo_type, repo_id, files)
+
+
+def _finished_snapshot_file(root, repo_id, sha, size):
+    snapshot = Path(root) / f"models--{repo_id.replace('/', '--')}" / "snapshots" / COMMIT
+    snapshot.mkdir(parents = True, exist_ok = True)
+    with open(snapshot / f"{sha[:8]}.gguf", "wb") as file:
+        file.truncate(size)
 
 
 def _finished_blob(root, repo_id, sha, size):
@@ -149,6 +160,39 @@ def test_bytes_the_other_download_already_wrote_are_not_held_twice(
     with pytest.raises(SystemExit):
         _preflight(monkeypatch, tmp_path, "org/second-GGUF", OTHER_Q8, free = 30 * MB)
     _preflight(monkeypatch, tmp_path, "org/third-GGUF", {"c" * 64: 20 * MB}, free = 30 * MB)
+
+
+def test_finished_files_on_a_no_symlink_cache_are_not_held_twice(
+    monkeypatch, tmp_path, running_download
+):
+    done, pending = "d" * 64, "e" * 64
+    running_download(tmp_path, "org/first-GGUF", {done: 30 * MB, pending: 9 * MB})
+    _finished_snapshot_file(tmp_path, "org/first-GGUF", done, 30 * MB)
+
+    _preflight(monkeypatch, tmp_path, "org/third-GGUF", {"c" * 64: 20 * MB}, free = 30 * MB)
+
+
+def test_free_space_is_read_after_counting_what_the_other_download_wrote(
+    monkeypatch, tmp_path, running_download
+):
+    done, pending = "d" * 64, "e" * 64
+    running_download(tmp_path, "org/first-GGUF", {done: 10 * MB, pending: 29 * MB})
+    written = []
+    scan = download_registry.existing_blob_bytes
+
+    def peer_writes_during_scan(repo_type, repo_id, *args, **kwargs):
+        if repo_id == "org/first-GGUF" and not written:
+            _finished_blob(tmp_path, repo_id, done, 10 * MB)
+            written.append(done)
+        return scan(repo_type, repo_id, *args, **kwargs)
+
+    monkeypatch.setattr(download_registry, "existing_blob_bytes", peer_writes_during_scan)
+    monkeypatch.setattr(
+        download_capacity, "download_free_bytes", lambda _p: FREE - 10 * MB * len(written)
+    )
+
+    with pytest.raises(SystemExit):
+        _preflight(monkeypatch, tmp_path, "org/second-GGUF", OTHER_Q8)
 
 
 def test_a_file_two_variants_share_is_counted_once(monkeypatch, tmp_path, running_download):
