@@ -32,8 +32,7 @@ function openNewTab(layout: Layout) {
   if (layout === "fullView") state.setFullView(true);
 }
 
-/** The chat header's new tab button: a click opens a tab in the current layout, hovering offers the others
- *  and the editor preview tab.
+/** The chat header's new tab button: a click opens a tab in the current layout, hovering offers the others.
  *  Hidden while the panel is open, unless `hideWhenOpen` is false: a project's overlay may not be showing it. */
 export function BrowserToggleButton({
   active = true,

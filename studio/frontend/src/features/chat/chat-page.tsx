@@ -3023,7 +3023,7 @@ export function ChatPage({
   );
   const navigate = useNavigate();
 
-  // Mobile only: off mobile the preview is a browser tab.
+  // Mobile only; elsewhere it is a browser tab.
   const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
@@ -5490,7 +5490,6 @@ export function ChatPage({
             (view.mode === "project" && projectChatShownId != null) ? (
               <ChatFilesMenu />
             ) : null}
-            {/* Off mobile it is a browser tab, from the browser button's menu; mobile has no browser. */}
             {view.mode === "single" && isMobile ? (
               <Tooltip>
                 <TooltipPrimitive.Trigger asChild={true}>

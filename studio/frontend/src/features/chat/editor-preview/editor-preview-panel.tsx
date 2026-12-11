@@ -85,7 +85,6 @@ function sessionPath(session: Session, action: string, params?: Record<string, s
   return "/host/sessions/" + session.id + action + "?" + query;
 }
 
-/** Without `onClose` it is a browser tab, which the tab strip closes. */
 export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void; threadId?: string | null }) {
   const titleId = useId();
   const controlsId = useId();
@@ -446,7 +445,6 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
       aria-labelledby={titleId}
       className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground"
     >
-      {/* In a tab with nothing live, the tab already names it: the bare title row would repeat it. */}
       <header
         className={cn(
           "flex min-h-11 shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5",

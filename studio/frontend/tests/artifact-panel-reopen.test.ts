@@ -126,7 +126,6 @@ test("opening the browser closes Research, which would otherwise hide it in the 
   const page = read("../src/features/chat/chat-page.tsx");
   assert.match(page, /if \(handledBrowserOpenRef\.current === browserOpenSequence\) return;/);
   assert.match(page, /if \(!browserOpen \|\| browserOverlaid\) return;/);
-  // The editor preview is a browser tab now, so it no longer competes for the side pane.
   assert.doesNotMatch(page, /showEditorPreview/);
   assert.match(page, /if \(researchMatchesThread && !isMobile\) closeResearchPanel\(\);/);
 });

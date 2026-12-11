@@ -98,7 +98,6 @@ test("the editor preview tab stays mounted past the mounted tab limit, as its li
   const mounted = visit([editor, ...pages]);
   assert.ok(mounted.includes(editor));
   assert.ok(liveTabIds(mounted, tabs(), pages[pages.length - 1]).has(editor));
-  // Once it moves on to a page it is an ordinary tab again.
   useBrowserStore.getState().navigate(editor, { url: "https://e.example/" });
   assert.ok(!visit([editor, ...pages]).includes(editor));
 });
