@@ -265,13 +265,20 @@ pub async fn verify_remote_hub(base_url: String) -> Result<VerifiedStudioHub, St
         .json()
         .await
         .map_err(|error| format!("The Studio hub health response was not JSON: {error}"))?;
+    verified_hub_from_payload(&payload)
+}
+
+/// The identity decision on a health payload, pure so it is testable without a hub.
+fn verified_hub_from_payload(payload: &serde_json::Value) -> Result<VerifiedStudioHub, String> {
     let service = payload.get("service").and_then(|value| value.as_str());
     let studio_root_id = payload
         .get("studio_root_id")
         .and_then(|value| value.as_str());
     if payload.get("status").and_then(|value| value.as_str()) != Some("healthy")
         || service != Some(STUDIO_SERVICE)
-        || studio_root_id.is_none()
+        // An empty id is a launcher-less backend with no install identity:
+        // there is nothing to pin a profile's credentials to.
+        || studio_root_id.is_none_or(|id| id.trim().is_empty())
     {
         return Err("The selected URL is not a healthy Unsloth Studio hub.".to_string());
     }
@@ -301,6 +308,31 @@ mod tests {
                 "https://studio.example.com".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn hub_verification_requires_a_non_empty_install_identity() {
+        let healthy = serde_json::json!({
+            "status": "healthy",
+            "service": STUDIO_SERVICE,
+            "studio_root_id": "a".repeat(64),
+        });
+        let verified = verified_hub_from_payload(&healthy).unwrap();
+        assert_eq!(verified.studio_root_id, "a".repeat(64));
+
+        // A launcher-less backend reports an empty id: nothing to pin to.
+        let anonymous = serde_json::json!({
+            "status": "healthy",
+            "service": STUDIO_SERVICE,
+            "studio_root_id": "",
+        });
+        assert!(verified_hub_from_payload(&anonymous).is_err());
+
+        let missing = serde_json::json!({
+            "status": "healthy",
+            "service": STUDIO_SERVICE,
+        });
+        assert!(verified_hub_from_payload(&missing).is_err());
     }
 
     #[test]

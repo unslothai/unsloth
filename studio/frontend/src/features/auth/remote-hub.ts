@@ -37,8 +37,11 @@ export async function verifyStudioHub(
     if (
       payload?.status !== "healthy" ||
       payload.service !== STUDIO_SERVICE ||
-      typeof payload.studio_root_id !== "string"
+      typeof payload.studio_root_id !== "string" ||
+      !payload.studio_root_id.trim()
     ) {
+      // An empty id is a launcher-less backend with no install identity: there
+      // is nothing to pin this profile's credentials to, so it cannot be a hub.
       throw new Error("The selected URL is not a healthy Unsloth Studio hub.");
     }
     return { service: payload.service, studioRootId: payload.studio_root_id };
