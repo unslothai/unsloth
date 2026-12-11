@@ -1804,7 +1804,9 @@ def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype)
     torch = pytest.importorskip("torch")
     # Repo tests (CPU) select `not server and not e2e`, so this gpu-marked test is collected there: skip, not fail.
     if not has_real_cuda():
-        pytest.skip("needs a real CUDA device")
+        pytest.skip(
+            reason = "needs a real CUDA device: this gpu-marked test is collected on CPU-only shards"
+        )
     dtype = getattr(torch, dtype) if dtype else None
     tensors = {f"layer{i}.lora_A": torch.randn(1024, 1024, device = "cuda") for i in range(64)}
     expected = _snapshot_reference(tensors, dtype)
