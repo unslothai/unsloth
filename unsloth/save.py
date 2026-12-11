@@ -7665,7 +7665,6 @@ def _merge_base_model_name(model_name, load_in_4bit = True):
 
 
 def _merge_reads_live_4bit_base(model, save_method):
-    """True iff unsloth_zoo's merge decodes the live 4-bit base (dequant merge base) instead of the 16-bit checkpoint."""
     if save_method != "merged_16bit":
         return False
     try:

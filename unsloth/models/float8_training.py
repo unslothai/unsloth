@@ -2299,7 +2299,6 @@ def _prepare_fp8_lora_loss(model):
 
 @contextlib.contextmanager
 def int8_nf4_masters_resident(model):
-    """Restore int8-LoRA bases' NF4 masters to GPU for merge/export reads that decode them; offload again after."""
     restored = []
     try:
         owner = _fp8_lora_owner(model)

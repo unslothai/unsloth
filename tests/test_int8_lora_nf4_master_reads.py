@@ -179,7 +179,6 @@ def test_legacy_merged_save_after_conversion_is_bitwise_the_unconverted_save(cpu
 
 
 def test_generic_merge_reads_the_master_beside_its_quant_state(cpu_dequant, tmp_path, monkeypatch):
-    """unsloth_zoo's generic merge decodes a live 4-bit base itself, so its master must sit beside its quant state."""
     import unsloth_zoo.saving_utils as zoo_saving
 
     from unsloth import save
@@ -216,7 +215,7 @@ def test_masters_resident_round_trip(cpu_dequant, monkeypatch):
     from unsloth.kernels import fp8_lora
     from unsloth.models.float8_training import int8_nf4_masters_resident
 
-    monkeypatch.setattr(fp8_lora, "_OFFLOAD_CPU_WEIGHTS", True)  # a CPU stand-in for the GPU master
+    monkeypatch.setattr(fp8_lora, "_OFFLOAD_CPU_WEIGHTS", True)
 
     model, proj = _qlora_proj()
     state = _attach_cpu_state(proj.base_layer, model)
@@ -269,5 +268,5 @@ def test_masters_resident_skips_a_state_detached_inside(cpu_dequant, monkeypatch
     )
     with int8_nf4_masters_resident(model):
         assert state.offloaded is False
-        proj.base_layer.__dict__.pop("_unsloth_fp8_lora")  # what merge_and_unload's detach leaves
+        proj.base_layer.__dict__.pop("_unsloth_fp8_lora")
     assert offloads == []
