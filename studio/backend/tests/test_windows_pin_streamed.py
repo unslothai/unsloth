@@ -116,3 +116,21 @@ def test_h3_encoder_pin_gate_follows_the_budget_on_windows(host, monkeypatch):
     assert te.h3_te_pin_allowed(8 << 30) is True
     monkeypatch.setenv(dm.WINDOWS_PIN_STREAMED_ENV, "0")
     assert te.h3_te_pin_allowed(8 << 30) is False
+
+
+def test_an_unreadable_commit_headroom_does_not_pin_the_list_streamer(host, monkeypatch):
+    import torch
+
+    from core.inference import diffusion_offload_prefetch as op
+
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    host["commit"] = None  # K32GetPerformanceInfo failed
+    monkeypatch.setattr(op, "_list_stream_refusal", lambda device: None)
+    monkeypatch.setattr(op, "_go", lambda: type("_Go", (), {"ModuleGroup": object}))
+    went_on = []
+    monkeypatch.setattr(
+        dm, "install_group_offload_buffer_restore", lambda: went_on.append(1) or 1 / 0
+    )
+    stack = torch.nn.ModuleList(torch.nn.Linear(64, 64) for _ in range(6))
+    assert op.stream_module_list(stack, stack, "cuda", 2) is None
+    assert not went_on, "pinning started with no readable pin budget"
