@@ -583,6 +583,8 @@ export interface ApiMonitorEntry {
   ttft_ms?: number | null;
   tok_per_sec?: number | null;
   prompt_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas per second, until the engine's own timing lands. */
+  live_tok_per_sec?: number | null;
   stop_reason?: string | null;
 }
 

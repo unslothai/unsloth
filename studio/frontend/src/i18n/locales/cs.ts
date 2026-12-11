@@ -1190,6 +1190,7 @@ export const cs = {
       tasks: "Naplánované",
       translate: "Překlad",
       characters: "Postavy",
+      monitor: "Monitor",
       imagesDescription: "Generovat obrázky",
       videoDescription: "Generovat videa",
       audioDescription: "Generovat zvuk",

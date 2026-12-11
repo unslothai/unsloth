@@ -1181,6 +1181,7 @@ export const fa = {
       tasks: "زمان‌بندی‌شده",
       translate: "ترجمه",
       characters: "شخصیت‌ها",
+      monitor: "پایش",
       imagesDescription: "تولید تصویر",
       videoDescription: "تولید ویدیو",
       audioDescription: "تولید صدا",

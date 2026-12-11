@@ -1088,6 +1088,7 @@ export const ja = {
       tasks: "スケジュール済み",
       translate: "翻訳",
       characters: "キャラクター",
+      monitor: "モニター",
       imagesDescription: "画像を生成",
       videoDescription: "動画を生成",
       audioDescription: "音声を生成",

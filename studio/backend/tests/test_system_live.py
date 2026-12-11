@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Monitor page counters: /api/system/live rates and the API monitor's live streaming rate."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import core.inference.api_monitor as api_monitor_module
+import routes.system_live as system_live
+from auth.authentication import get_current_subject
+from core.inference.api_monitor import ApiMonitor
+from routes.system_live import _Sample, build_reading
+
+
+def _sample(
+    at,
+    *,
+    cores,
+    disk = (0, 0),
+    network = (0, 0),
+    cpu_s = 0.0,
+):
+    return _Sample(
+        at = at,
+        cores = cores,
+        disk = disk,
+        network = network,
+        process_cpu_s = cpu_s,
+        process_threads = 12,
+    )
+
+
+def test_first_reading_is_a_baseline_with_no_rates():
+    reading = build_reading(_sample(10.0, cores = [(1.0, 2.0)]), None)
+    assert reading["interval_s"] is None
+    assert reading["cpu"]["per_core_percent"] is None
+    assert reading["disk"] is None
+    assert reading["network"] is None
+    assert reading["process"] == {"cpu_percent": None, "threads": 12}
+
+
+def test_rates_are_deltas_over_the_window():
+    before = _sample(
+        10.0, cores = [(10.0, 100.0), (50.0, 100.0)], disk = (1_000, 2_000), network = (0, 0)
+    )
+    now = _sample(
+        12.0,
+        cores = [(60.0, 200.0), (50.0, 200.0)],
+        disk = (5_000, 2_000),
+        network = (4_000, 1_000),
+        cpu_s = 1.0,
+    )
+    reading = build_reading(now, before)
+    assert reading["interval_s"] == 2.0
+    assert reading["cpu"]["per_core_percent"] == [50.0, 0.0]
+    assert reading["disk"] == {"read_bytes_per_s": 2000.0, "write_bytes_per_s": 0.0}
+    assert reading["network"] == {"recv_bytes_per_s": 2000.0, "sent_bytes_per_s": 500.0}
+    # One CPU-second over two seconds on two logical cores is a quarter of the machine.
+    assert reading["process"]["cpu_percent"] == 25.0
+
+
+def test_a_counter_reset_reads_zero_not_negative():
+    before = _sample(1.0, cores = [(5.0, 10.0)], disk = (9_000, 9_000))
+    now = _sample(2.0, cores = [(6.0, 20.0)], disk = (10, 10))
+    assert build_reading(now, before)["disk"] == {"read_bytes_per_s": 0.0, "write_bytes_per_s": 0.0}
+
+
+def test_a_core_count_change_drops_per_core_figures():
+    before = _sample(1.0, cores = [(1.0, 2.0)])
+    now = _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)])
+    assert build_reading(now, before)["cpu"]["per_core_percent"] is None
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(system_live, "_previous", None)
+    monkeypatch.setattr(system_live, "_reading", None)
+    app = FastAPI()
+    app.include_router(system_live.router, prefix = "/api/system")
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    return TestClient(app)
+
+
+def test_route_reads_real_counters_and_shares_one_window(client, monkeypatch):
+    first = client.get("/api/system/live")
+    assert first.status_code == 200
+    assert first.json()["interval_s"] is None
+
+    clock = {"now": system_live._previous.at + 1.0}
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
+    second = client.get("/api/system/live").json()
+    assert second["interval_s"] == pytest.approx(1.0)
+    assert isinstance(second["cpu"]["per_core_percent"], list)
+    assert all(0 <= value <= 100 for value in second["cpu"]["per_core_percent"])
+
+    # A second tab inside the window gets the same reading, not a sliver of its own.
+    clock["now"] += 0.1
+    assert client.get("/api/system/live").json() == second
+
+
+def test_route_requires_auth():
+    app = FastAPI()
+    app.include_router(system_live.router, prefix = "/api/system")
+    assert TestClient(app).get("/api/system/live").status_code in (401, 403)
+
+
+def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    monitor.append_reply(entry_id, "a")
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+    for _ in range(20):
+        clock["now"] += 0.05
+        monitor.append_reply(entry_id, "b")
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
+
+    # A full-response append is not a streamed delta.
+    monitor.append_reply(entry_id, "rest", stamp_first_token = False)
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
+
+    monitor.finish(entry_id)
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None

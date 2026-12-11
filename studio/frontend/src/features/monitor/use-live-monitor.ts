@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { authFetch } from "@/features/auth";
+import { getApiMonitor } from "@/features/chat/api/chat-api";
+import type { ApiMonitorResponse } from "@/features/chat/types/api";
+import {
+  type GpuDevice,
+  type SystemGpuInfo,
+  type SystemInfoResponse,
+  fetchSystemInfo,
+} from "@/hooks/use-system";
+import { useEffect } from "react";
+import { create } from "zustand";
+import {
+  type GpuSample,
+  type LiveCounters,
+  type MonitorSample,
+  appendSample,
+  throughputAt,
+} from "./live-history";
+
+const REQUEST_TIMEOUT_MS = 10_000;
+
+interface LiveMonitorState {
+  samples: MonitorSample[];
+  system: SystemInfoResponse | null;
+  counters: LiveCounters | null;
+  api: ApiMonitorResponse | null;
+  failures: number;
+}
+
+// Module scope: leaving the page and coming back keeps the history of this session.
+export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
+  samples: [],
+  system: null,
+  counters: null,
+  api: null,
+  failures: 0,
+}));
+
+export function displayedGpu(
+  system: SystemInfoResponse | null,
+): SystemGpuInfo | null {
+  if (!system) {
+    return null;
+  }
+  return system.gpu?.available
+    ? system.gpu
+    : (system.inference_gpu ?? system.gpu ?? null);
+}
+
+export function gpuKey(device: GpuDevice, position: number): string {
+  return String(device.visible_ordinal ?? device.index ?? position);
+}
+
+function finite(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function gpuSamples(system: SystemInfoResponse | null): GpuSample[] {
+  const gpu = displayedGpu(system);
+  if (!gpu?.available) {
+    return [];
+  }
+  return gpu.devices.map((device, position) => ({
+    key: gpuKey(device, position),
+    load: finite(device.gpu_utilization_pct),
+    vramUsedGb: finite(device.vram_used_gb),
+    temperatureC: finite(device.temperature_c),
+    powerW: finite(device.power_draw_w),
+  }));
+}
+
+async function fetchCounters(): Promise<LiveCounters> {
+  const response = await authFetch("/api/system/live", {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return (await response.json()) as LiveCounters;
+}
+
+function settled<T>(result: PromiseSettledResult<T | null>): T | null {
+  return result.status === "fulfilled" ? result.value : null;
+}
+
+async function poll(intervalMs: number): Promise<void> {
+  const [systemResult, countersResult, apiResult] = await Promise.allSettled([
+    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
+    fetchCounters(),
+    getApiMonitor(),
+  ]);
+  const system = settled(systemResult);
+  const counters = settled(countersResult);
+  const api = settled(apiResult);
+  useLiveMonitorStore.setState((state) => {
+    if (!(system || counters || api)) {
+      return { failures: state.failures + 1 };
+    }
+    const rates = throughputAt(api, state.api);
+    const memory = system?.memory;
+    const sample: MonitorSample = {
+      t: Date.now(),
+      cpu: system ? finite(system.cpu?.usage_percent) : null,
+      ramUsedGb:
+        memory && memory.total_gb > 0
+          ? Math.max(0, memory.total_gb - memory.available_gb)
+          : null,
+      gpus: gpuSamples(system),
+      decode: rates.decode,
+      prefill: rates.prefill,
+      diskRead: counters?.disk?.read_bytes_per_s ?? null,
+      diskWrite: counters?.disk?.write_bytes_per_s ?? null,
+      netRecv: counters?.network?.recv_bytes_per_s ?? null,
+      netSent: counters?.network?.sent_bytes_per_s ?? null,
+    };
+    return {
+      samples: appendSample(state.samples, sample),
+      // A failed source keeps its last reading; the page dims it as stale.
+      system: system ?? state.system,
+      counters: counters ?? state.counters,
+      api: api ?? state.api,
+      failures: 0,
+    };
+  });
+}
+
+/** Polls every source together so one sample lines them up; never overlaps, stops while hidden. */
+export function useLiveMonitorPolling(
+  intervalMs: number,
+  paused: boolean,
+): void {
+  useEffect(() => {
+    if (paused) {
+      return;
+    }
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight = false;
+
+    const tick = () => {
+      timer = null;
+      if (cancelled || document.hidden) {
+        return;
+      }
+      inFlight = true;
+      void poll(intervalMs).finally(() => {
+        inFlight = false;
+        if (!(cancelled || document.hidden)) {
+          timer = window.setTimeout(tick, intervalMs);
+        }
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.hidden || inFlight || cancelled) {
+        return;
+      }
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      tick();
+    };
+
+    tick();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [intervalMs, paused]);
+}

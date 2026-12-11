@@ -1093,6 +1093,7 @@ export const de = {
       tasks: "Geplant",
       translate: "Übersetzen",
       characters: "Charaktere",
+      monitor: "Monitor",
       imagesDescription: "Bilder erzeugen",
       videoDescription: "Videos erzeugen",
       audioDescription: "Audio erzeugen",

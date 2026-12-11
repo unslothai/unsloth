@@ -1132,6 +1132,7 @@ export const zhTW = {
       tasks: "排程",
       translate: "翻譯",
       characters: "角色",
+      monitor: "監控",
       imagesDescription: "生成圖片",
       videoDescription: "生成影片",
       audioDescription: "生成音訊",

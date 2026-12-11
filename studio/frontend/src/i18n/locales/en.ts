@@ -1091,6 +1091,7 @@ export const en = {
       tasks: "Scheduled",
       translate: "Translate",
       characters: "Characters",
+      monitor: "Monitor",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
       videoDescription: "Generate videos",

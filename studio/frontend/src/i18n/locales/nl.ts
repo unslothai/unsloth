@@ -1200,6 +1200,7 @@ export const nl = {
       tasks: "Gepland",
       translate: "Vertalen",
       characters: "Personages",
+      monitor: "Monitor",
       imagesDescription: "Afbeeldingen genereren",
       videoDescription: "Video's genereren",
       audioDescription: "Audio genereren",

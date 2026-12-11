@@ -1084,6 +1084,7 @@ export const zhCN = {
       tasks: "定时任务",
       translate: "翻译",
       characters: "角色",
+      monitor: "监控",
       imagesDescription: "生成图像",
       videoDescription: "生成视频",
       audioDescription: "生成音频",

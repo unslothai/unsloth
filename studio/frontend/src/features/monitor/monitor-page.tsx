@@ -1,0 +1,1534 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  formatGiB,
+  formatTemperature,
+  temperatureLevel,
+} from "@/components/monitor-details";
+import { SegmentedPill } from "@/components/segmented-control";
+import { Button } from "@/components/ui/button";
+import type {
+  ApiMonitorEntry,
+  ApiMonitorResponse,
+} from "@/features/chat/types/api";
+import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
+import { PauseIcon } from "@/lib/media-control-icons";
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { cn } from "@/lib/utils";
+import {
+  ArrowRight01Icon,
+  CpuIcon,
+  DashboardSpeed01Icon,
+  GpuIcon,
+  HardDriveIcon,
+  PlayIcon,
+  RamMemoryIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { Link } from "@tanstack/react-router";
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+  useId,
+  useMemo,
+  useState,
+} from "react";
+import {
+  type ContextFill,
+  MONITOR_WINDOWS_MS,
+  type ModelPhase,
+  type MonitorSample,
+  type MonitorWindowMs,
+  contextFill,
+  energyWh,
+  formatRate,
+  formatTokens,
+  modelPhase,
+  niceCeiling,
+  recentRequests,
+  samplesInWindow,
+} from "./live-history";
+import { type ChartSeries, TimeSeriesChart } from "./time-series";
+import {
+  displayedGpu,
+  gpuKey,
+  useLiveMonitorPolling,
+  useLiveMonitorStore,
+} from "./use-live-monitor";
+
+const POLL_MS = 1000;
+const SURFACE = "elevated-card bg-card";
+const DIVIDER = "glass-divider border-border/60 dark:border-background";
+const COLORS = {
+  primary: "var(--chart-1)",
+  secondary: "var(--chart-3)",
+  tertiary: "var(--chart-5)",
+  warm: "var(--chart-4)",
+} as const;
+
+const WINDOW_LABELS: Record<MonitorWindowMs, string> = {
+  60000: "1m",
+  300000: "5m",
+  900000: "15m",
+};
+
+function clampPercent(value: number): number {
+  return Math.max(0, Math.min(100, value));
+}
+
+function formatClock(t: number, seconds = true): string {
+  return new Date(t).toLocaleTimeString(
+    [],
+    withTimeFormat(
+      seconds
+        ? { hour: "numeric", minute: "2-digit", second: "2-digit" }
+        : { hour: "numeric", minute: "2-digit" },
+    ),
+  );
+}
+
+function formatTokPerSec(value: number | null | undefined, digits = 1): string {
+  return value == null ? "–" : value.toFixed(value >= 100 ? 0 : digits);
+}
+
+function formatMs(value: number | null | undefined): string {
+  if (value == null) {
+    return "–";
+  }
+  if (value < 1000) {
+    return `${Math.round(value)} ms`;
+  }
+  if (value < 60_000) {
+    return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1)} s`;
+  }
+  const minutes = Math.floor(value / 60_000);
+  return `${minutes}m ${Math.round((value % 60_000) / 1000)}s`;
+}
+
+function latest<T>(values: readonly T[]): T | undefined {
+  return values[values.length - 1];
+}
+
+function IconChip({
+  icon,
+  tint,
+}: { icon: IconSvgElement; tint: string }): ReactElement {
+  return (
+    <span
+      className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full"
+      style={{ "--chip-tint": tint } as CSSProperties}
+    >
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.6}
+        className="size-[calc(15px*var(--ui-space-scale,1))]"
+      />
+    </span>
+  );
+}
+
+function LiveDot({
+  tone,
+}: { tone: "live" | "busy" | "warn" | "idle" | "error" }): ReactElement {
+  return (
+    <span className="relative inline-flex size-2 shrink-0" aria-hidden={true}>
+      {(tone === "live" || tone === "busy") && (
+        <span
+          className={cn(
+            "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
+            tone === "busy" ? "bg-blue-500" : "bg-emerald-500",
+          )}
+        />
+      )}
+      <span
+        className={cn(
+          "relative inline-flex size-2 rounded-full",
+          tone === "live" && "bg-emerald-500",
+          tone === "busy" && "bg-blue-500",
+          tone === "warn" && "bg-amber-500",
+          tone === "idle" && "bg-muted-foreground/50",
+          tone === "error" && "bg-red-500",
+        )}
+      />
+    </span>
+  );
+}
+
+function MetricCard({
+  icon,
+  tint,
+  title,
+  badge,
+  value,
+  unit,
+  caption,
+  children,
+  chart,
+  testId,
+  className,
+}: {
+  icon: IconSvgElement;
+  tint: string;
+  title: string;
+  badge?: ReactNode;
+  value?: string;
+  unit?: string;
+  caption?: ReactNode;
+  children?: ReactNode;
+  chart?: ReactNode;
+  testId?: string;
+  className?: string;
+}): ReactElement {
+  const muted = value === "–";
+  return (
+    <section
+      data-testid={testId}
+      aria-label={title}
+      className={cn(
+        SURFACE,
+        "flex min-w-0 flex-col overflow-hidden",
+        className,
+      )}
+    >
+      <div className="flex items-center gap-2.5 px-4 pt-4">
+        <IconChip icon={icon} tint={tint} />
+        <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
+          {title}
+        </h2>
+        {badge && (
+          <span className="ml-auto shrink-0 text-ui-11 text-muted-foreground">
+            {badge}
+          </span>
+        )}
+      </div>
+      {value !== undefined && (
+        <div className="flex items-baseline gap-1 px-4 pt-3">
+          <span
+            className={cn(
+              "font-heading text-ui-30 font-semibold leading-none tracking-[-0.03em] tabular-nums",
+              muted ? "text-muted-foreground/60" : "text-foreground",
+            )}
+          >
+            {value}
+          </span>
+          {unit && !muted && (
+            <span className="text-ui-13 text-muted-foreground">{unit}</span>
+          )}
+        </div>
+      )}
+      {caption && (
+        <div className="min-h-[1lh] truncate px-4 pt-1.5 text-ui-12 text-muted-foreground">
+          {Array.isArray(caption)
+            ? caption.map((part, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional.
+                <Fragment key={index}>
+                  {index > 0 && " · "}
+                  {part}
+                </Fragment>
+              ))
+            : caption}
+        </div>
+      )}
+      {children && (
+        <div className="flex flex-col gap-2.5 px-4 pt-3.5">{children}</div>
+      )}
+      {chart ? (
+        <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3">
+          {chart}
+        </div>
+      ) : (
+        <div className="pb-4" />
+      )}
+    </section>
+  );
+}
+
+function Meter({
+  label,
+  readout,
+  percent,
+  color = COLORS.primary,
+}: {
+  label: string;
+  readout: string;
+  percent: number | null;
+  color?: string;
+}): ReactElement {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-3 text-ui-11">
+        <span className="truncate text-muted-foreground">{label}</span>
+        <span className="shrink-0 tabular-nums text-foreground">{readout}</span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+        {percent !== null && (
+          <div
+            className="h-full rounded-full transition-[width] duration-500 ease-out"
+            style={{
+              width: `${clampPercent(percent)}%`,
+              backgroundColor: color,
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CardChart({
+  samples,
+  windowMs,
+  series,
+  max,
+  formatValue,
+  label,
+}: {
+  samples: readonly MonitorSample[];
+  windowMs: number;
+  series: ChartSeries[];
+  max: number;
+  formatValue: (value: number | null) => string;
+  label: string;
+}): ReactElement {
+  return (
+    <TimeSeriesChart
+      ariaLabel={label}
+      className="min-h-14 w-full flex-1"
+      times={samples.map((sample) => sample.t)}
+      series={series}
+      windowMs={windowMs}
+      max={max}
+      formatValue={formatValue}
+      formatTime={(t) => formatClock(t)}
+    />
+  );
+}
+
+type HeaderStatus = {
+  label: string;
+  tone: "live" | "busy" | "warn" | "idle" | "error";
+};
+
+function headerStatus(
+  phase: ModelPhase,
+  failures: number,
+  paused: boolean,
+): HeaderStatus {
+  if (paused) {
+    return { label: "Paused", tone: "idle" };
+  }
+  if (failures >= 2) {
+    return { label: "Reconnecting", tone: "error" };
+  }
+  switch (phase.kind) {
+    case "generating":
+      return { label: "Generating", tone: "busy" };
+    case "prefill":
+      return { label: "Reading prompt", tone: "busy" };
+    case "loading":
+      return { label: "Loading model", tone: "warn" };
+    case "queued":
+      return { label: "Starting", tone: "busy" };
+    case "ready":
+      return { label: "Ready", tone: "live" };
+    default:
+      return { label: "Live", tone: "live" };
+  }
+}
+
+function WindowToggle({
+  value,
+  onChange,
+}: {
+  value: MonitorWindowMs;
+  onChange: (value: MonitorWindowMs) => void;
+}): ReactElement {
+  const group = useId();
+  return (
+    <fieldset className="flex min-w-0">
+      <legend className="sr-only">Time window</legend>
+      <div className="hub-tab-toggle inline-flex h-8 items-center rounded-full">
+        {MONITOR_WINDOWS_MS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={value === option}
+            onClick={() => onChange(option)}
+            className={cn(
+              "relative inline-flex h-8 items-center rounded-full px-3 text-ui-12 font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              value === option
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {value === option && <SegmentedPill group={`${group}-window`} />}
+            {WINDOW_LABELS[option]}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function PhaseReadout({ phase }: { phase: ModelPhase }): ReactElement {
+  if (phase.kind === "prefill") {
+    const percent = phase.percent;
+    return (
+      <div className="flex w-full max-w-72 flex-col gap-1.5">
+        <div className="flex items-baseline justify-between gap-3 text-ui-12">
+          <span className="text-foreground">Reading the prompt</span>
+          <span className="tabular-nums text-muted-foreground">
+            {phase.processed != null && phase.total != null
+              ? `${formatTokens(phase.processed)} / ${formatTokens(phase.total)}`
+              : percent != null
+                ? `${Math.round(percent)}%`
+                : ""}
+          </span>
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className={cn(
+              "h-full rounded-full transition-[width] duration-500",
+              percent == null && "w-1/3 animate-pulse",
+            )}
+            style={{
+              backgroundColor: COLORS.secondary,
+              ...(percent != null
+                ? { width: `${clampPercent(percent)}%` }
+                : {}),
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+  const text =
+    phase.kind === "generating"
+      ? phase.streams > 1
+        ? `${phase.streams} replies streaming`
+        : "Streaming a reply"
+      : phase.kind === "loading"
+        ? phase.progress != null
+          ? `Loading ${Math.round(phase.progress)}%`
+          : "Loading the model"
+        : phase.kind === "queued"
+          ? "Starting a request"
+          : phase.kind === "ready"
+            ? "Waiting for a request"
+            : "Load a model to see it work";
+  return (
+    <span
+      className={cn(
+        "flex items-center gap-2 text-ui-12",
+        phase.kind === "generating"
+          ? "text-foreground"
+          : "text-muted-foreground",
+      )}
+      aria-live="polite"
+    >
+      {phase.kind === "generating" && <LiveDot tone="busy" />}
+      {phase.kind === "loading" && <LiveDot tone="warn" />}
+      {text}
+    </span>
+  );
+}
+
+function StatTile({
+  label,
+  value,
+  unit,
+  hint,
+  accent,
+}: {
+  label: string;
+  value: string;
+  unit?: string;
+  hint?: string;
+  accent?: string;
+}): ReactElement {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 bg-card px-5 py-3.5">
+      <span className="flex items-center gap-1.5 truncate text-ui-12 text-muted-foreground">
+        {accent && (
+          <span
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: accent }}
+          />
+        )}
+        {label}
+      </span>
+      <span className="flex items-baseline gap-1">
+        <span
+          className={cn(
+            "truncate font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] tabular-nums",
+            value === "–" ? "text-muted-foreground/60" : "text-foreground",
+          )}
+        >
+          {value}
+        </span>
+        {unit && value !== "–" && (
+          <span className="text-ui-12 text-muted-foreground">{unit}</span>
+        )}
+      </span>
+      <span className="min-h-[1lh] truncate text-ui-11 text-muted-foreground">
+        {hint}
+      </span>
+    </div>
+  );
+}
+
+function lastFinished(
+  api: ApiMonitorResponse | null,
+): ApiMonitorEntry | undefined {
+  return recentRequests(api, Number.POSITIVE_INFINITY).find(
+    (entry) =>
+      entry.status === "completed" &&
+      (entry.tok_per_sec != null || entry.ttft_ms != null),
+  );
+}
+
+function ModelCard({
+  api,
+  phase,
+  samples,
+  windowMs,
+}: {
+  api: ApiMonitorResponse | null;
+  phase: ModelPhase;
+  samples: readonly MonitorSample[];
+  windowMs: number;
+}): ReactElement {
+  const decode = samples.map((sample) => sample.decode);
+  const prefill = samples.map((sample) => sample.prefill);
+  // Prompt reading runs tens of times faster than generation, so it gets the tile, not this axis.
+  const peak = Math.max(0, ...decode.map((v) => v ?? 0));
+  const max = niceCeiling(peak * 1.1, 10);
+  const finished = lastFinished(api);
+  const now = latest(samples)?.t ?? Date.now();
+  const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
+    (entry) => entry.started_at * 1000 >= now - windowMs,
+  );
+  const outputInWindow = inWindow.reduce(
+    (sum, entry) => sum + (entry.completion_tokens ?? 0),
+    0,
+  );
+  const liveDecode = phase.kind === "generating" ? phase.rate : null;
+  const livePrefill =
+    phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
+  const queue = api?.queue;
+  const facts = [
+    api?.context_length ? `${formatTokens(api.context_length)} context` : null,
+    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
+    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
+  ].filter(Boolean);
+
+  return (
+    <section
+      aria-label="Model"
+      className={cn(SURFACE, "flex flex-col overflow-hidden")}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <IconChip icon={DashboardSpeed01Icon} tint="var(--control-accent)" />
+          <div className="flex min-w-0 flex-col">
+            <span className="text-ui-11 text-muted-foreground">Model</span>
+            <span
+              className={cn(
+                "truncate font-mono text-ui-14 font-medium",
+                api?.active_model ? "text-foreground" : "text-muted-foreground",
+              )}
+              title={api?.active_model ?? undefined}
+            >
+              {api?.active_model ?? "No model loaded"}
+            </span>
+            {facts.length > 0 && (
+              <span className="truncate text-ui-11 text-muted-foreground tabular-nums">
+                {facts.join(" · ")}
+              </span>
+            )}
+          </div>
+        </div>
+        <PhaseReadout phase={phase} />
+      </div>
+
+      <div className="flex flex-col gap-2 px-5 pb-4">
+        <div className="flex items-center gap-4 text-ui-11 text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <span
+              className="h-0.5 w-3 rounded-full"
+              style={{ backgroundColor: COLORS.primary }}
+            />
+            Generation speed
+          </span>
+          <span className="ml-auto tabular-nums">
+            {formatTokens(max)} tok/s
+          </span>
+        </div>
+        <div className="relative">
+          <TimeSeriesChart
+            ariaLabel="Generation tokens per second over time"
+            className="h-36 w-full rounded-lg"
+            times={samples.map((sample) => sample.t)}
+            series={[
+              { label: "Generation", color: COLORS.primary, values: decode },
+            ]}
+            windowMs={windowMs}
+            max={max}
+            gridLines={3}
+            formatValue={(value) =>
+              value == null ? "–" : `${formatTokPerSec(value)} tok/s`
+            }
+            formatTime={(t) => formatClock(t)}
+          />
+          {peak === 0 && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-12 text-muted-foreground">
+              {api?.active_model
+                ? "Send a chat or an API request to see tokens per second"
+                : "No tokens yet"}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <dl
+        className={cn(
+          "grid grid-cols-2 gap-px border-t bg-border/60 @3xl/page:grid-cols-4 dark:bg-background",
+          DIVIDER,
+        )}
+      >
+        <StatTile
+          label="Generation"
+          accent={COLORS.primary}
+          value={formatTokPerSec(liveDecode ?? finished?.tok_per_sec)}
+          unit="tok/s"
+          hint={
+            liveDecode != null ? "live" : finished ? "last reply" : undefined
+          }
+        />
+        <StatTile
+          label="Prompt reading"
+          accent={COLORS.secondary}
+          value={formatTokPerSec(
+            livePrefill ?? finished?.prompt_tok_per_sec,
+            0,
+          )}
+          unit="tok/s"
+          hint={
+            livePrefill != null
+              ? "live"
+              : finished?.prompt_tok_per_sec != null
+                ? "last reply"
+                : undefined
+          }
+        />
+        <StatTile
+          label="Time to first token"
+          value={formatMs(finished?.ttft_ms)}
+          hint={finished ? "last reply" : undefined}
+        />
+        <StatTile
+          label="Requests"
+          value={String(inWindow.length)}
+          hint={`${formatTokens(outputInWindow)} tokens out in ${WINDOW_LABELS[windowMs as MonitorWindowMs]}`}
+        />
+      </dl>
+    </section>
+  );
+}
+
+function CpuCard({
+  system,
+  counters,
+  samples,
+  windowMs,
+}: {
+  system: SystemInfoResponse | null;
+  counters: ReturnType<typeof useLiveMonitorStore.getState>["counters"];
+  samples: readonly MonitorSample[];
+  windowMs: number;
+}): ReactElement {
+  const usage = system?.cpu?.usage_percent ?? null;
+  const cores = counters?.cpu.per_core_percent ?? null;
+  const load = counters?.cpu.load_average;
+  const logical = system?.cpu?.logical_count ?? cores?.length ?? 0;
+  const physical = system?.cpu?.physical_count ?? 0;
+  const name = counters?.cpu.name;
+  const caption = [
+    name,
+    physical > 0 && physical !== logical
+      ? `${physical} cores · ${logical} threads`
+      : logical > 0
+        ? `${logical} cores`
+        : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const process = counters?.process?.cpu_percent;
+  return (
+    <MetricCard
+      testId="monitor-cpu"
+      icon={CpuIcon}
+      tint={COLORS.primary}
+      title="CPU"
+      badge={load ? `load ${load[0].toFixed(2)}` : undefined}
+      value={usage == null ? "–" : String(Math.round(usage))}
+      unit="%"
+      caption={<span title={caption}>{caption || " "}</span>}
+      chart={
+        <CardChart
+          label="CPU use over time"
+          samples={samples}
+          windowMs={windowMs}
+          max={100}
+          series={[
+            {
+              label: "CPU",
+              color: COLORS.primary,
+              values: samples.map((s) => s.cpu),
+            },
+          ]}
+          formatValue={(value) =>
+            value == null ? "–" : `${Math.round(value)}%`
+          }
+        />
+      }
+    >
+      {cores && cores.length > 0 && (
+        <div
+          role="img"
+          aria-label={`Per core: ${cores.map((value) => `${Math.round(value)}%`).join(", ")}`}
+          className="flex h-8 items-end gap-[2px]"
+        >
+          {cores.map((value, index) => (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: cores are positional.
+              key={index}
+              title={`Core ${index + 1}: ${Math.round(value)}%`}
+              className="relative h-full min-w-[2px] flex-1 overflow-hidden rounded-[2px] bg-muted"
+            >
+              <div
+                className="absolute inset-x-0 bottom-0 rounded-[2px] transition-[height] duration-500 ease-out"
+                style={{
+                  height: `${Math.max(4, clampPercent(value))}%`,
+                  backgroundColor: COLORS.primary,
+                  opacity: 0.35 + clampPercent(value) / 160,
+                }}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+      {process != null && (
+        <div className="flex justify-between text-ui-11 text-muted-foreground">
+          <span>Unsloth</span>
+          <span className="tabular-nums text-foreground">
+            {process.toFixed(1)}% of the machine
+          </span>
+        </div>
+      )}
+    </MetricCard>
+  );
+}
+
+function MemoryCard({
+  system,
+  unified,
+  samples,
+  windowMs,
+}: {
+  system: SystemInfoResponse | null;
+  unified: boolean;
+  samples: readonly MonitorSample[];
+  windowMs: number;
+}): ReactElement {
+  const memory = system?.memory;
+  const total = memory?.total_gb ?? 0;
+  const used = memory ? Math.max(0, total - memory.available_gb) : null;
+  const processMb = memory?.process_tree_used_mb ?? memory?.process_used_mb;
+  const unsloth =
+    processMb != null ? Math.min(processMb / 1024, used ?? 0) : null;
+  const swapTotal = memory?.swap_total_gb ?? 0;
+  const swapUsed = memory?.swap_used_gb ?? 0;
+  const usedPct = used != null && total > 0 ? (used / total) * 100 : null;
+  const unslothPct = unsloth != null && total > 0 ? (unsloth / total) * 100 : 0;
+  return (
+    <MetricCard
+      testId="monitor-memory"
+      icon={RamMemoryIcon}
+      tint={COLORS.secondary}
+      title={unified ? "Unified memory" : "Memory"}
+      badge={usedPct != null ? `${Math.round(usedPct)}% used` : undefined}
+      value={used == null || total === 0 ? "–" : used.toFixed(1)}
+      unit={`/ ${formatGiB(total)}`}
+      caption={
+        unified
+          ? "Shared by the CPU and GPU"
+          : memory
+            ? `${formatGiB(memory.available_gb)} available`
+            : undefined
+      }
+      chart={
+        <CardChart
+          label="Memory in use over time"
+          samples={samples}
+          windowMs={windowMs}
+          max={total || 1}
+          series={[
+            {
+              label: "In use",
+              color: COLORS.secondary,
+              values: samples.map((s) => s.ramUsedGb),
+            },
+          ]}
+          formatValue={(value) => (value == null ? "–" : formatGiB(value))}
+        />
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="h-full transition-[width] duration-500"
+            style={{
+              width: `${clampPercent(unslothPct)}%`,
+              backgroundColor: "var(--control-accent)",
+            }}
+          />
+          <div
+            className="h-full transition-[width] duration-500"
+            style={{
+              width: `${clampPercent((usedPct ?? 0) - unslothPct)}%`,
+              backgroundColor: COLORS.secondary,
+              opacity: 0.55,
+            }}
+          />
+        </div>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-ui-11 text-muted-foreground">
+          {unsloth != null && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-1.5 rounded-full bg-control-accent" />
+              Unsloth{" "}
+              <span className="tabular-nums text-foreground">
+                {formatGiB(unsloth)}
+              </span>
+            </span>
+          )}
+          {used != null && unsloth != null && (
+            <span className="flex items-center gap-1.5">
+              <span
+                className="size-1.5 rounded-full opacity-55"
+                style={{ backgroundColor: COLORS.secondary }}
+              />
+              Other apps{" "}
+              <span className="tabular-nums text-foreground">
+                {formatGiB(Math.max(0, used - unsloth))}
+              </span>
+            </span>
+          )}
+        </div>
+      </div>
+      {swapTotal > 0 && (
+        <Meter
+          label="Swap"
+          readout={`${formatGiB(swapUsed)} / ${formatGiB(swapTotal)}`}
+          percent={(swapUsed / swapTotal) * 100}
+          color={COLORS.tertiary}
+        />
+      )}
+    </MetricCard>
+  );
+}
+
+function GpuCard({
+  device,
+  sampleKey,
+  unified,
+  samples,
+  windowMs,
+}: {
+  device: GpuDevice;
+  sampleKey: string;
+  unified: boolean;
+  samples: readonly MonitorSample[];
+  windowMs: number;
+}): ReactElement {
+  const load = device.gpu_utilization_pct ?? null;
+  const vramUsed = device.vram_used_gb ?? null;
+  const vramTotal = device.memory_total_gb ?? 0;
+  const temperature = device.temperature_c ?? null;
+  const power = device.power_draw_w ?? null;
+  const energy = useMemo(
+    () => energyWh(samples, sampleKey),
+    [samples, sampleKey],
+  );
+  const series = (
+    pick: (gpu: MonitorSample["gpus"][number]) => number | null,
+  ) =>
+    samples.map((sample) => {
+      const gpu = sample.gpus.find((entry) => entry.key === sampleKey);
+      return gpu ? pick(gpu) : null;
+    });
+  const showsLoad = load != null;
+  const vramPct =
+    vramUsed != null && vramTotal > 0 ? (vramUsed / vramTotal) * 100 : null;
+  const level = temperature != null ? temperatureLevel(temperature) : "ok";
+  const link =
+    device.pcie_link_gen && device.pcie_link_width
+      ? `PCIe ${device.pcie_link_gen}.0 x${device.pcie_link_width}`
+      : null;
+  return (
+    <MetricCard
+      testId="monitor-gpu"
+      icon={GpuIcon}
+      tint={COLORS.warm}
+      title={device.name ?? "GPU"}
+      badge={link ?? undefined}
+      value={
+        showsLoad
+          ? String(Math.round(load))
+          : vramUsed != null
+            ? vramUsed.toFixed(1)
+            : "–"
+      }
+      unit={showsLoad ? "% load" : `/ ${formatGiB(vramTotal)}`}
+      caption={[
+        temperature != null ? (
+          <span
+            key="temp"
+            className={cn(
+              level === "warm" && "text-amber-600 dark:text-amber-400",
+              level === "hot" && "text-red-600 dark:text-red-400",
+            )}
+          >
+            {formatTemperature(temperature)}
+          </span>
+        ) : null,
+        power != null ? (
+          <span key="power">{`${Math.round(power)} W`}</span>
+        ) : null,
+        energy != null ? (
+          <span key="energy">{`${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`}</span>
+        ) : null,
+      ].filter(Boolean)}
+      chart={
+        <CardChart
+          label="GPU over time"
+          samples={samples}
+          windowMs={windowMs}
+          max={showsLoad ? 100 : vramTotal || 1}
+          series={[
+            showsLoad
+              ? {
+                  label: "Load",
+                  color: COLORS.warm,
+                  values: series((gpu) => gpu.load),
+                }
+              : {
+                  label: "Memory",
+                  color: COLORS.warm,
+                  values: series((gpu) => gpu.vramUsedGb),
+                },
+          ]}
+          formatValue={(value) =>
+            value == null
+              ? "–"
+              : showsLoad
+                ? `${Math.round(value)}%`
+                : formatGiB(value)
+          }
+        />
+      }
+    >
+      {showsLoad && vramTotal > 0 && !unified && (
+        <Meter
+          label="VRAM"
+          readout={
+            vramUsed != null
+              ? `${formatGiB(vramUsed)} / ${formatGiB(vramTotal)}`
+              : `${formatGiB(vramTotal)}`
+          }
+          percent={vramPct}
+          color={COLORS.warm}
+        />
+      )}
+      {unified && vramUsed != null && (
+        <div className="flex justify-between text-ui-11 text-muted-foreground">
+          <span>GPU memory in use</span>
+          <span className="tabular-nums text-foreground">
+            {formatGiB(vramUsed)}
+          </span>
+        </div>
+      )}
+    </MetricCard>
+  );
+}
+
+function NoGpuCard({
+  system,
+}: { system: SystemInfoResponse | null }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-gpu"
+      icon={GpuIcon}
+      tint={COLORS.warm}
+      title="GPU"
+      value="–"
+      caption={
+        system
+          ? "No GPU found. Models run on the CPU."
+          : "Checking this machine..."
+      }
+    />
+  );
+}
+
+function IoRow({
+  label,
+  first,
+  second,
+  samples,
+  windowMs,
+  pick,
+}: {
+  label: string;
+  first: { label: string; value: number | null };
+  second: { label: string; value: number | null };
+  samples: readonly MonitorSample[];
+  windowMs: number;
+  pick: (sample: MonitorSample) => [number | null, number | null];
+}): ReactElement {
+  const pairs = samples.map(pick);
+  const peak = Math.max(0, ...pairs.flatMap(([a, b]) => [a ?? 0, b ?? 0]));
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-ui-11 text-muted-foreground">{label}</span>
+      <div className="grid grid-cols-2 gap-2">
+        {[
+          { ...first, color: COLORS.secondary },
+          { ...second, color: COLORS.tertiary },
+        ].map((side) => (
+          <div key={side.label} className="flex min-w-0 flex-col">
+            <span className="flex items-center gap-1.5 text-ui-11 text-muted-foreground">
+              <span
+                className="size-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: side.color }}
+              />
+              {side.label}
+            </span>
+            <span
+              className={cn(
+                "truncate font-heading text-ui-17 font-semibold tabular-nums",
+                side.value == null
+                  ? "text-muted-foreground/60"
+                  : "text-foreground",
+              )}
+            >
+              {formatRate(side.value)}
+            </span>
+          </div>
+        ))}
+      </div>
+      <TimeSeriesChart
+        ariaLabel={`${label} over time`}
+        className="h-10 w-full"
+        times={samples.map((sample) => sample.t)}
+        windowMs={windowMs}
+        max={niceCeiling(peak * 1.1, 1024)}
+        series={[
+          {
+            label: first.label,
+            color: COLORS.secondary,
+            values: pairs.map(([a]) => a),
+          },
+          {
+            label: second.label,
+            color: COLORS.tertiary,
+            values: pairs.map(([, b]) => b),
+            fill: false,
+          },
+        ]}
+        formatValue={(value) => formatRate(value)}
+        formatTime={(t) => formatClock(t)}
+      />
+    </div>
+  );
+}
+
+function IoCard({
+  system,
+  counters,
+  samples,
+  windowMs,
+}: {
+  system: SystemInfoResponse | null;
+  counters: ReturnType<typeof useLiveMonitorStore.getState>["counters"];
+  samples: readonly MonitorSample[];
+  windowMs: number;
+}): ReactElement {
+  const disk = system?.models_disk ?? system?.disk;
+  const read = counters?.disk?.read_bytes_per_s ?? null;
+  return (
+    <MetricCard
+      testId="monitor-io"
+      icon={HardDriveIcon}
+      tint={COLORS.tertiary}
+      title="Disk and network"
+      badge={
+        disk && disk.total_gb > 0
+          ? `${Math.round(disk.free_gb)} GB free`
+          : undefined
+      }
+    >
+      <IoRow
+        label="Disk"
+        first={{ label: "Read", value: read }}
+        second={{
+          label: "Write",
+          value: counters?.disk?.write_bytes_per_s ?? null,
+        }}
+        samples={samples}
+        windowMs={windowMs}
+        pick={(sample) => [sample.diskRead, sample.diskWrite]}
+      />
+      <IoRow
+        label="Network"
+        first={{
+          label: "In",
+          value: counters?.network?.recv_bytes_per_s ?? null,
+        }}
+        second={{
+          label: "Out",
+          value: counters?.network?.sent_bytes_per_s ?? null,
+        }}
+        samples={samples}
+        windowMs={windowMs}
+        pick={(sample) => [sample.netRecv, sample.netSent]}
+      />
+    </MetricCard>
+  );
+}
+
+function ContextRing({ fill }: { fill: ContextFill | null }): ReactElement {
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const segments = fill
+    ? [
+        {
+          key: "cached",
+          label: "Cached prompt",
+          value: fill.cached,
+          color: COLORS.tertiary,
+        },
+        {
+          key: "prompt",
+          label: "New prompt",
+          value: fill.prompt,
+          color: COLORS.secondary,
+        },
+        {
+          key: "output",
+          label: "Output",
+          value: fill.output,
+          color: COLORS.primary,
+        },
+      ]
+    : [];
+  const used = segments.reduce((sum, segment) => sum + segment.value, 0);
+  const percent = fill
+    ? Math.min(100, (used / fill.contextLength) * 100)
+    : null;
+  let offset = 0;
+  return (
+    <section
+      aria-label="Context window"
+      className={cn(SURFACE, "flex flex-col gap-4 p-5")}
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-ui-13 font-medium text-foreground">
+          Context window
+        </h2>
+        <span className="text-ui-11 text-muted-foreground">
+          {fill
+            ? fill.live
+              ? "Live request"
+              : `Request at ${formatClock(fill.entry.started_at * 1000, false)}`
+            : ""}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-6">
+        <div className="relative size-32 shrink-0">
+          <svg
+            viewBox="0 0 120 120"
+            className="size-full -rotate-90"
+            aria-hidden={true}
+          >
+            <circle
+              cx="60"
+              cy="60"
+              r={radius}
+              fill="none"
+              strokeWidth="9"
+              className="stroke-muted"
+            />
+            {fill &&
+              segments.map((segment) => {
+                const length =
+                  (Math.min(segment.value, fill.contextLength) /
+                    fill.contextLength) *
+                  circumference;
+                const dash = Math.max(
+                  0,
+                  Math.min(length, circumference - offset),
+                );
+                const element = (
+                  <circle
+                    key={segment.key}
+                    cx="60"
+                    cy="60"
+                    r={radius}
+                    fill="none"
+                    strokeWidth="9"
+                    stroke={segment.color}
+                    strokeDasharray={`${dash} ${circumference}`}
+                    strokeDashoffset={-offset}
+                    className="transition-[stroke-dasharray,stroke-dashoffset] duration-500"
+                  />
+                );
+                offset += dash;
+                return element;
+              })}
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <span
+              className={cn(
+                "font-heading text-ui-25 font-semibold leading-none tabular-nums",
+                percent == null
+                  ? "text-muted-foreground/60"
+                  : "text-foreground",
+              )}
+            >
+              {percent == null
+                ? "–"
+                : `${percent < 10 ? percent.toFixed(1) : Math.round(percent)}%`}
+            </span>
+            <span className="mt-1 text-ui-11 text-muted-foreground">
+              {fill
+                ? `of ${formatTokens(fill.contextLength)}`
+                : "no request yet"}
+            </span>
+          </div>
+        </div>
+        <ul className="flex min-w-36 flex-1 flex-col gap-2 text-ui-12">
+          {(fill
+            ? segments
+            : [
+                {
+                  key: "cached",
+                  label: "Cached prompt",
+                  value: null,
+                  color: COLORS.tertiary,
+                },
+                {
+                  key: "prompt",
+                  label: "New prompt",
+                  value: null,
+                  color: COLORS.secondary,
+                },
+                {
+                  key: "output",
+                  label: "Output",
+                  value: null,
+                  color: COLORS.primary,
+                },
+              ]
+          ).map((segment) => (
+            <li key={segment.key} className="flex items-center gap-2">
+              <span
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: segment.color }}
+              />
+              <span className="text-muted-foreground">{segment.label}</span>
+              <span className="ml-auto tabular-nums text-foreground">
+                {formatTokens(segment.value)}
+              </span>
+            </li>
+          ))}
+          <li className={cn("flex items-center gap-2 border-t pt-2", DIVIDER)}>
+            <span className="size-2 shrink-0 rounded-full bg-muted" />
+            <span className="text-muted-foreground">Free</span>
+            <span className="ml-auto tabular-nums text-foreground">
+              {fill
+                ? formatTokens(Math.max(0, fill.contextLength - used))
+                : "–"}
+            </span>
+          </li>
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+const STATUS_STYLE: Record<
+  ApiMonitorEntry["status"],
+  { label: string; dot: string }
+> = {
+  running: { label: "Running", dot: "bg-blue-500 animate-pulse" },
+  completed: { label: "Done", dot: "bg-emerald-500" },
+  cancelled: { label: "Stopped", dot: "bg-muted-foreground/60" },
+  error: { label: "Error", dot: "bg-red-500" },
+};
+
+function RequestsCard({
+  api,
+  entries,
+}: {
+  api: ApiMonitorResponse | null;
+  entries: ApiMonitorEntry[];
+}): ReactElement {
+  useTimeFormat();
+  const recordingOff = api?.logging_enabled === false;
+  const headers = [
+    "Time",
+    "Status",
+    "Prompt",
+    "Cached",
+    "Output",
+    "Tok/s",
+    "First token",
+    "Duration",
+  ];
+  return (
+    <section
+      aria-label="Recent requests"
+      className={cn(SURFACE, "flex min-w-0 flex-col overflow-hidden")}
+    >
+      <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
+        <h2 className="text-ui-13 font-medium text-foreground">
+          Recent requests
+        </h2>
+        <Link
+          to="/api-monitor"
+          className="group/link inline-flex items-center gap-1 text-ui-12 text-muted-foreground transition-colors hover:text-foreground"
+        >
+          Open API monitor
+          <HugeiconsIcon
+            icon={ArrowRight01Icon}
+            strokeWidth={1.75}
+            className="size-3.5 transition-transform group-hover/link:translate-x-0.5"
+          />
+        </Link>
+      </div>
+      {entries.length === 0 ? (
+        <p className="px-5 pb-8 pt-6 text-center text-ui-12 text-muted-foreground">
+          {recordingOff
+            ? "Request recording is off in API settings."
+            : "Chats and API calls show up here as they run."}
+        </p>
+      ) : (
+        <div className="min-w-0 overflow-x-auto pb-2">
+          <table className="w-full min-w-[calc(640px*var(--ui-space-scale,1))] border-collapse text-ui-12">
+            <thead>
+              <tr className="text-left text-ui-11 text-muted-foreground">
+                {headers.map((header, index) => (
+                  <th
+                    key={header}
+                    scope="col"
+                    className={cn(
+                      "px-3 pb-2 font-normal first:pl-5 last:pr-5",
+                      index >= 2 && "text-right",
+                    )}
+                  >
+                    {header}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((entry) => {
+                const status = STATUS_STYLE[entry.status];
+                const rate =
+                  entry.status === "running"
+                    ? entry.live_tok_per_sec
+                    : entry.tok_per_sec;
+                return (
+                  <tr
+                    key={entry.id}
+                    className={cn(
+                      "border-t tabular-nums transition-colors hover:bg-muted/40",
+                      DIVIDER,
+                    )}
+                  >
+                    <td className="whitespace-nowrap py-2 pr-3 pl-5 text-muted-foreground">
+                      {formatClock(entry.started_at * 1000)}
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className="flex items-center gap-1.5 whitespace-nowrap">
+                        <span
+                          className={cn("size-1.5 rounded-full", status.dot)}
+                        />
+                        <span className="text-foreground">{status.label}</span>
+                        <span
+                          className="max-w-40 truncate font-mono text-ui-11 text-muted-foreground"
+                          title={entry.model}
+                        >
+                          {entry.model}
+                        </span>
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right text-foreground">
+                      {formatTokens(entry.prompt_tokens)}
+                    </td>
+                    <td className="px-3 py-2 text-right text-muted-foreground">
+                      {formatTokens(entry.cached_prompt_tokens)}
+                    </td>
+                    <td className="px-3 py-2 text-right text-foreground">
+                      {formatTokens(entry.completion_tokens)}
+                    </td>
+                    <td className="px-3 py-2 text-right text-foreground">
+                      {formatTokPerSec(rate)}
+                    </td>
+                    <td className="px-3 py-2 text-right text-muted-foreground">
+                      {formatMs(entry.ttft_ms)}
+                    </td>
+                    <td className="py-2 pr-5 pl-3 text-right text-muted-foreground">
+                      {formatMs(entry.duration_ms)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function MonitorPage(): ReactElement {
+  useTimeFormat();
+  const [paused, setPaused] = useState(false);
+  const [windowMs, setWindowMs] = useState<MonitorWindowMs>(
+    MONITOR_WINDOWS_MS[1],
+  );
+  useLiveMonitorPolling(POLL_MS, paused);
+  const {
+    samples: allSamples,
+    system,
+    counters,
+    api,
+    failures,
+  } = useLiveMonitorStore();
+  const now = latest(allSamples)?.t ?? Date.now();
+  const samples = useMemo(
+    () => samplesInWindow(allSamples, now, windowMs),
+    [allSamples, now, windowMs],
+  );
+  const phase = modelPhase(api);
+  const status = headerStatus(phase, failures, paused);
+  const gpu = displayedGpu(system);
+  const devices = gpu?.available ? gpu.devices : [];
+  const unified =
+    devices.length > 0 &&
+    devices.every((device) => device.shared_memory || device.unified_memory);
+  const requests = recentRequests(api, 8);
+  const fill = contextFill(api);
+  const stale = failures >= 2;
+
+  return (
+    <main className="monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 sm:px-10">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="font-heading text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+              Monitor
+            </h1>
+            <span
+              className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
+              aria-live="polite"
+            >
+              <LiveDot tone={status.tone} />
+              {status.label}
+            </span>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Live hardware and model activity on this machine.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <WindowToggle value={windowMs} onChange={setWindowMs} />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setPaused((value) => !value)}
+            aria-pressed={paused}
+            className="h-8 gap-1.5 rounded-full"
+          >
+            <HugeiconsIcon
+              icon={paused ? PlayIcon : PauseIcon}
+              strokeWidth={1.75}
+              className="size-3.5"
+            />
+            {paused ? "Resume" : "Pause"}
+          </Button>
+        </div>
+      </header>
+
+      <div
+        className={cn(
+          "flex flex-col gap-5 transition-opacity",
+          stale && "opacity-60",
+        )}
+      >
+        <ModelCard
+          api={api}
+          phase={phase}
+          samples={samples}
+          windowMs={windowMs}
+        />
+
+        <div className="grid grid-cols-1 gap-5 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4">
+          <CpuCard
+            system={system}
+            counters={counters}
+            samples={samples}
+            windowMs={windowMs}
+          />
+          <MemoryCard
+            system={system}
+            unified={unified}
+            samples={samples}
+            windowMs={windowMs}
+          />
+          {devices.length > 0 ? (
+            devices.map((device, position) => (
+              <GpuCard
+                key={gpuKey(device, position)}
+                device={device}
+                sampleKey={gpuKey(device, position)}
+                unified={unified}
+                samples={samples}
+                windowMs={windowMs}
+              />
+            ))
+          ) : (
+            <NoGpuCard system={system} />
+          )}
+          <IoCard
+            system={system}
+            counters={counters}
+            samples={samples}
+            windowMs={windowMs}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 @4xl/page:grid-cols-[minmax(0,calc(320px*var(--ui-space-scale,1)))_minmax(0,1fr)]">
+          <ContextRing fill={fill} />
+          <RequestsCard api={api} entries={requests} />
+        </div>
+      </div>
+    </main>
+  );
+}

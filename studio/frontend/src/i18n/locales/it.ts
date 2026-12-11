@@ -937,6 +937,7 @@ export const it = {
       tasks: "Pianificate",
       translate: "Traduci",
       characters: "Personaggi",
+      monitor: "Monitor",
       imagesDescription: "Genera immagini",
       videoDescription: "Genera video",
       audioDescription: "Genera audio",

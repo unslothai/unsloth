@@ -1086,6 +1086,7 @@ export const ko = {
       tasks: "예약됨",
       translate: "번역",
       characters: "캐릭터",
+      monitor: "모니터",
       imagesDescription: "이미지 생성",
       videoDescription: "동영상 생성",
       audioDescription: "오디오 생성",

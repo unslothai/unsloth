@@ -1183,6 +1183,7 @@ export const tr = {
       tasks: "Zamanlanmış",
       translate: "Çeviri",
       characters: "Karakterler",
+      monitor: "İzleme",
       imagesDescription: "Görsel üret",
       videoDescription: "Video üret",
       audioDescription: "Ses üret",

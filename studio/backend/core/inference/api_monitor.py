@@ -217,6 +217,8 @@ class ApiMonitorEntry:
     first_token_monotonic: Optional[float] = None
     # Tool cards count for TTFT but not the token-rate clock.
     first_decode_monotonic: Optional[float] = None
+    # Streamed deltas since the first; a live rate for the Monitor page until engine timings land.
+    stream_deltas: int = 0
     prompt_ms: Optional[float] = None
     tok_per_sec: Optional[float] = None
     prompt_tok_per_sec: Optional[float] = None
@@ -255,6 +257,16 @@ class ApiMonitorEntry:
             ttft_ms = max(0, int((self.first_token_monotonic - self.started_monotonic) * 1000))
         elif self.prompt_ms is not None:
             ttft_ms = max(0, int(self.prompt_ms))
+        live_tok_per_sec = None
+        if (
+            self.status == "running"
+            and self.first_decode_monotonic is not None
+            and self.stream_deltas > 1
+        ):
+            # A delta is about one token on llama-server; streamers that batch tokens read low.
+            gen_s = time.monotonic() - self.first_decode_monotonic
+            if gen_s > 0.25:
+                live_tok_per_sec = (self.stream_deltas - 1) / gen_s
         tok_per_sec = self.tok_per_sec
         if (
             tok_per_sec is None
@@ -325,6 +337,9 @@ class ApiMonitorEntry:
             ),
             # Engine decode span, not the streamed window, which reasoning tokens inflate.
             "decode_ms": int(self.decode_ms) if self.decode_ms is not None else None,
+            "live_tok_per_sec": (
+                round(live_tok_per_sec, 2) if live_tok_per_sec is not None else None
+            ),
             "stop_reason": self.stop_reason,
         }
         if include_details:
@@ -577,6 +592,7 @@ class ApiMonitor:
                     entry.first_token_monotonic = now
                 if entry.first_decode_monotonic is None:
                     entry.first_decode_monotonic = now
+                entry.stream_deltas += 1
             # Once the ... marker is present the head is frozen and the re-concat skipped; a reply exactly at the cap still needs one append to add the marker
             if len(entry.reply) >= _MAX_REPLY_CHARS:
                 if not entry.reply.endswith("..."):

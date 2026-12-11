@@ -1188,6 +1188,7 @@ export const vi = {
       tasks: "Đã lên lịch",
       translate: "Dịch",
       characters: "Nhân vật",
+      monitor: "Giám sát",
       imagesDescription: "Tạo hình ảnh",
       videoDescription: "Tạo video",
       audioDescription: "Tạo âm thanh",

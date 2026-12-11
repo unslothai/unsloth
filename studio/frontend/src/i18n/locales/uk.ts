@@ -1195,6 +1195,7 @@ export const uk = {
       tasks: "Заплановані",
       translate: "Переклад",
       characters: "Персонажі",
+      monitor: "Монітор",
       imagesDescription: "Генерувати зображення",
       videoDescription: "Генерувати відео",
       audioDescription: "Генерувати аудіо",

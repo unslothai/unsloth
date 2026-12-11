@@ -1189,6 +1189,7 @@ export const id = {
       tasks: "Terjadwal",
       translate: "Terjemahkan",
       characters: "Karakter",
+      monitor: "Monitor",
       imagesDescription: "Hasilkan gambar",
       videoDescription: "Hasilkan video",
       audioDescription: "Hasilkan audio",
