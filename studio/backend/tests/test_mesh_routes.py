@@ -497,3 +497,110 @@ def test_managed_lifecycle_uses_the_connection_model_allowlist(monkeypatch):
 
     assert caught.value.status_code == 403
     assert "not enabled" in caught.value.detail
+
+
+def test_managed_lifecycle_requires_a_ui_session(monkeypatch):
+    monkeypatch.setattr(
+        mesh_route.providers_db,
+        "get_provider",
+        lambda _id: _probe_row(id = "mac01"),
+    )
+    monkeypatch.setattr(
+        mesh_route.nodes_db,
+        "get_registration",
+        lambda provider_id: {"provider_id": provider_id, "remote_id": "remote"},
+    )
+    monkeypatch.setattr(
+        mesh_route,
+        "ExternalProviderClient",
+        lambda **_kwargs: pytest.fail("an API-key caller must be refused before any node call"),
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            mesh_route.manage_mesh_model(
+                "studio-node:mac01",
+                "load",
+                mesh_route.MeshModelAction(model = "qwen3"),
+                True,
+            )
+        )
+
+    assert caught.value.status_code == 403
+    assert "UI session" in caught.value.detail
+
+
+def test_managed_lifecycle_refuses_an_owner_shared_connection(monkeypatch):
+    monkeypatch.setattr(
+        mesh_route.providers_db,
+        "get_provider",
+        lambda _id: _probe_row(id = "mac01"),
+    )
+    monkeypatch.setattr(
+        mesh_route.providers_db,
+        "is_owner_shared_provider",
+        lambda _id: True,
+    )
+    monkeypatch.setattr(
+        mesh_route.nodes_db,
+        "get_registration",
+        lambda provider_id: {"provider_id": provider_id, "remote_id": "remote"},
+    )
+    monkeypatch.setattr(
+        mesh_route,
+        "ExternalProviderClient",
+        lambda **_kwargs: pytest.fail("a shared connection must be refused before any node call"),
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            mesh_route.manage_mesh_model(
+                "studio-node:mac01",
+                "unload",
+                mesh_route.MeshModelAction(model = "qwen3"),
+                False,
+            )
+        )
+
+    assert caught.value.status_code == 403
+    assert "shared by the installation owner" in caught.value.detail
+
+
+def test_register_managed_studio_node_refuses_a_hub_without_an_install_identity(monkeypatch):
+    monkeypatch.setattr(
+        mesh_route, "validate_provider_base_url", lambda value: value.strip().rstrip("/")
+    )
+    monkeypatch.setattr(mesh_route, "resolve_provider_api_key_or_400", lambda *_args, **_kwargs: "")
+
+    class AnonymousClient:
+        async def studio_health(self):
+            # A launcher-less backend reports an empty install identity.
+            return {"service": "Unsloth UI Backend", "studio_root_id": ""}
+
+        async def list_models(self):
+            return [{"id": "m"}]
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(mesh_route, "ExternalProviderClient", lambda **_kwargs: AnonymousClient())
+    monkeypatch.setattr(
+        mesh_route,
+        "create_provider_config",
+        lambda *_args: pytest.fail("an unidentifiable hub must not become a saved connection"),
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            mesh_route.register_mesh_node(
+                mesh_route.MeshNodeRegister(
+                    display_name = "Remote Studio", base_url = "http://studio.example"
+                ),
+                "owner",
+                ("owner", None),
+                False,
+            )
+        )
+
+    assert caught.value.status_code == 400
+    assert "install identity" in caught.value.detail

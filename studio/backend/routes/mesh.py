@@ -170,6 +170,15 @@ async def register_mesh_node(
     finally:
         await client.close()
 
+    # Registration pins this identity and every lifecycle action rechecks it; a hub
+    # with no install identity (a launcher-less backend) can never be rechecked, so
+    # it cannot be registered at all.
+    if not health.get("studio_root_id"):
+        raise HTTPException(
+            status_code = 400,
+            detail = "The Studio node did not report an install identity, so it cannot be registered.",
+        )
+
     available = list(
         dict.fromkeys(
             model_id
@@ -232,7 +241,16 @@ async def manage_mesh_model(
 ):
     """Apply a lifecycle action only to a verified, registered Studio node."""
 
+    # Same guards as registration: lifecycle control spends the connection's saved
+    # credential, so it stays behind an interactive UI session, and a connection the
+    # owner shared with this account is read-only here as everywhere else.
+    require_ui_session(via_api_key)
     row = _external_provider(node_id)
+    if providers_db.is_owner_shared_provider(row["id"]):
+        raise HTTPException(
+            status_code = 403,
+            detail = "This connection is shared by the installation owner. Only they can change it.",
+        )
     registration = nodes_db.get_registration(row["id"])
     if not node_id.startswith("studio-node:") or registration is None:
         raise HTTPException(
