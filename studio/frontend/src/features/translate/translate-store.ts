@@ -114,6 +114,7 @@ type TranslateState = {
     opened?: boolean,
     inputType?: string,
     overflow?: boolean,
+    whole?: boolean,
   ) => void;
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
@@ -495,15 +496,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   clipped: false,
   readyModels: [],
 
-  setSource: (source, opened = false, inputType, overflow = false) => {
+  setSource: (source, opened = false, inputType, overflow = false, whole) => {
     const { source: previous, clipped } = get();
     // The textarea normalizes line endings on its first edit of an opened file.
     const before = previous.replace(/\r\n?/g, "\n");
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
     const { start, end } = changedRange(before, next);
     const replaces =
-      !inputType?.startsWith("delete") &&
-      before.length - start - end > before.length / 2;
+      whole ??
+      (!inputType?.startsWith("delete") &&
+        before.length - start - end > before.length / 2);
     let cut =
       next.trim() !== "" &&
       (overflow || next !== source || (clipped && !opened && !replaces));

@@ -1289,6 +1289,10 @@ function useRunStatusText(phase: TranslatePhase | null, model: string) {
   return t("translate.status.preparing");
 }
 
+function selectsAll(box: HTMLTextAreaElement): boolean {
+  return box.selectionStart === 0 && box.selectionEnd === box.value.length;
+}
+
 export function TranslatePage() {
   const t = useT();
   const locale = useLocale();
@@ -1379,6 +1383,7 @@ export function TranslatePage() {
   >(null);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const overflowingPaste = useRef(false);
+  const wholeSelected = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const sourceScrollRef = useRef<HTMLDivElement>(null);
@@ -1823,12 +1828,15 @@ export function TranslatePage() {
                       false,
                       inputType,
                       overflowingPaste.current,
+                      wholeSelected.current,
                     );
                     overflowingPaste.current = false;
+                    wholeSelected.current = false;
                   }}
                   onPaste={(event) => {
                     const box = event.currentTarget;
                     const before = box.value;
+                    wholeSelected.current = selectsAll(box);
                     const pasted = event.clipboardData
                       .getData("text")
                       .replace(/\r\n?/g, "\n");
@@ -1848,7 +1856,11 @@ export function TranslatePage() {
                       overflowingPaste.current = false;
                     });
                   }}
+                  onDrop={() => {
+                    wholeSelected.current = false;
+                  }}
                   onKeyDown={(event) => {
+                    wholeSelected.current = selectsAll(event.currentTarget);
                     if (
                       event.key === "Enter" &&
                       (event.metaKey || event.ctrlKey) &&

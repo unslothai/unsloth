@@ -543,6 +543,16 @@ test("deleting most of a cut draft keeps it marked as cut", () => {
   assert.equal(state().clipped, true);
 });
 
+test("only a paste over the whole draft clears the cut flag", () => {
+  const cut = "x".repeat(30_000) + "y".repeat(30_000);
+  state().setSource(cut, true);
+  state().setSource(`short cue\n${state().source.slice(30_000)}`, false, "insertFromPaste", false, false);
+  assert.equal(state().clipped, true, "pasted over the first part");
+  state().setSource(cut, true);
+  state().setSource(`${"x".repeat(30_000)}end`, false, "insertFromPaste", false, true);
+  assert.equal(state().clipped, false, "select all and paste a file sharing its start");
+});
+
 test("a one-character textarea edit of an opened CRLF file preserves clipping in History", async () => {
   const file = "1\r\n00:00:00,000 --> 00:00:01,000\r\nHello\r\n\r\n".repeat(1_300);
   state().setSource(file, true);
