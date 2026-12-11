@@ -94,6 +94,12 @@ def test_pipeline_parallel_runs_do_not_capture(monkeypatch):
     trainer = SimpleNamespace(is_audio = False, is_audio_vlm = False)
     config = {"enable_activation_capture": True}
     with patch("core.training.parallel_launch.rank", return_value = 0):
-        for spec, expected in (("pp=2", False), ("dp=2,pp=2", False), ("dp=2", True), ("tp=2", True), ("", True)):
+        for spec, expected in (
+            ("pp=2", False),
+            ("dp=2,pp=2", False),
+            ("dp=2", True),
+            ("tp=2", True),
+            ("", True),
+        ):
             monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
             assert worker._activation_capture_on_this_rank(config, trainer) is expected, spec
