@@ -183,3 +183,33 @@ def test_a_clean_cold_probe_is_still_raced_and_stored(monkeypatch):
     got = R._persisted_check(0, "cpu", torch.float32, 16)
     assert got == {"exact": True, "use": True, "ms": {"stock": 1.0, "fused": 0.5}}
     assert len(store.put_calls) == 1
+
+
+def test_a_failed_cold_probe_is_retried_at_the_next_install(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import contextlib
+    from core.inference import video_minimax_h3_rowmod as R
+
+    monkeypatch.setattr(R, "_VERDICTS", {})
+    monkeypatch.setattr(R, "_ERRORED", set())
+    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    calls = []
+
+    def check(device, dtype, dim):
+        calls.append(dim)
+        if len(calls) == 1:
+            R._CHECK_ERRORS[0] += 1
+            return {"exact": False, "use": False, "ms": {}}
+        return {"exact": True, "use": True, "ms": {"stock": 1.0, "fused": 0.5}}
+
+    monkeypatch.setattr(R, "_check", check)
+    monkeypatch.setattr(R, "_STORE", _Store())
+    x = torch.zeros(1, 2, 16)
+    assert R.verdict(x)["use"] is False
+    assert R.verdict(x)["use"] is False and len(calls) == 1
+    R.install(None)
+    assert R.verdict(x)["use"] is True and len(calls) == 2
+    R.install(None)
+    assert R.verdict(x)["use"] is True and len(calls) == 2

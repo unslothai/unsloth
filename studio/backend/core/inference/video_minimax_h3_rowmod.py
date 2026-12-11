@@ -35,6 +35,7 @@ STATS = {"fused": 0, "stock": 0}
 _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
 _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
+_ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
 
 
 def row_mod_enabled() -> bool:
@@ -391,7 +392,10 @@ def verdict(x: Any) -> Optional[dict]:
             return None
         with _LOCK:
             if key not in _VERDICTS:
+                errors = _CHECK_ERRORS[0]
                 _VERDICTS[key] = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                if _CHECK_ERRORS[0] != errors:
+                    _ERRORED.add(key)
     return _VERDICTS[key]
 
 
@@ -520,6 +524,10 @@ def matches_stock_block(block: Any) -> bool:
 
 def install(transformer: Any, logger: Any = None) -> int:
     """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
+    with _LOCK:
+        for key in _ERRORED:
+            _VERDICTS.pop(key, None)
+        _ERRORED.clear()
     if not row_mod_enabled():
         return 0
     try:
