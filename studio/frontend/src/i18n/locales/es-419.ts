@@ -6562,6 +6562,8 @@ export const es419 = {
       deleteAttachment: "También se quitará del chat al que estaba adjunto.",
       deleteImage: "También se quitará de tu galería de Imágenes.",
       deleteVideo: "También se quitará de tu galería de Video.",
+      deleteChatImage: "También se quitará de tu galería de Imágenes y del chat donde se creó.",
+      deleteChatVideo: "También se quitará de tu galería de Video y del chat donde se creó.",
       deleteAudio: "También se quitará de tu galería de Audio.",
       deleteSandbox: "También se quitará del chat que lo creó.",
       deleteModel: "Esto elimina el modelo del disco de forma permanente.",

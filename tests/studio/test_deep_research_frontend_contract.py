@@ -262,11 +262,10 @@ def test_research_presentation_is_integrated() -> None:
     assert "MutationObserver" in activity
     assert "[overflow-anchor:none]" in activity
     assert 'behavior: "smooth"' not in activity
-    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854).
-    assert (
-        "collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel || showEditorPreview}"
-        in page
-    )
+    # Off WebKitGTK the panel collapses with the browser; WebKitGTK keeps it registered (#16854). The editor
+    # preview is a browser tab since #22785, so the browser panel alone decides.
+    assert "collapsible={IMMEDIATE_CONTEXT_PANEL ? !showResearchPanel : showBrowserPanel}" in page
+    assert "showEditorPreview" not in page
     assert "(!artifactLayoutActive || browserFullView) &&" in page
     assert '? "30%"' in page
     assert '? "58%"' in page

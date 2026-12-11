@@ -889,6 +889,17 @@ def _base_model_source(value: Optional[str], adapter_dir: Path) -> Optional[str]
     return "unknown"
 
 
+_STRATA_PLE_FILENAMES = {"qwen4-35b-a3b-ple-q4.gguf", "qwen4-35b-a3b-ple-q8_0.gguf"}
+
+
+def _has_strata_ple_header(path: Path) -> bool:
+    from utils.models.gguf_metadata import read_gguf_architecture
+    from utils.paths.path_utils import file_contents_available_locally
+    return (
+        file_contents_available_locally(path) and read_gguf_architecture(str(path)) == "strata-ple"
+    )
+
+
 def _local_model_info(
     *,
     scan_path: Path,
@@ -943,6 +954,12 @@ def _local_model_info(
         partial = partial,
         model_format = model_format,
         artifact_kind = artifact_kind,
+        is_strata_ple = (
+            model_format == "gguf"
+            and scan_path.name.lower() in _STRATA_PLE_FILENAMES
+            and not requires_variant
+            and _has_strata_ple_header(scan_path)
+        ),
         runtime = _runtime_for_format(model_format),
         format_variant = format_variant,
         capabilities = _capabilities_for_format(

@@ -3055,22 +3055,33 @@ def _rows_sum(rows, index, src):
     return _rows_add_(src.new_zeros((rows, *src.shape[1:])), index, src)
 
 
+def _slot_weights(shard, index, weights):
+    """Gather dense [tokens, E] weights into slot order; an id of E masks its slot (clamped, owned by no rank)."""
+    return weights.gather(1, index.clamp(max = shard.experts - 1))
+
+
 def _sharded_experts(shard, prior, hidden, index, weights):
     dense = weights.dim() == 2
     if dense:
-        rows = weights.shape[0]
-        width = (
-            -1 if rows else (index.shape[-1] if index.dim() > 1 else 1)
-        )  # -1 is ambiguous when rows is 0
-        slots = index.reshape(rows, width)
+        slots = index
+        if index.dim() != 2:
+            rows = weights.shape[0]
+            width = (
+                -1 if rows else (index.shape[-1] if index.dim() > 1 else 1)
+            )  # -1 is ambiguous when rows is 0
+            slots = index.reshape(rows, width)
         dense = _dense_routing(shard, slots, weights)
-    if dense:
-        # Slot order, so checkpoint replay pairs each weight with its own expert.
-        weights = weights.gather(1, slots)
+        index = slots
+    gather = dense and index.shape[-1] == shard.experts
+    if gather:
+        # At top_k == E, dense [tokens, E] weights look slot-ordered to replay, so convert before routing.
+        weights = _slot_weights(shard, index, weights)
     routing = _moe_checkpoint_routing()
     if routing is not None:
         # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
         index, weights = routing(shard.leaf, index, weights)
+    if dense and not gather:
+        weights = _slot_weights(shard, index, weights)
     shape, group = hidden.shape, shard.group
     x = hidden.reshape(-1, shape[-1])
     tokens = x.shape[0]

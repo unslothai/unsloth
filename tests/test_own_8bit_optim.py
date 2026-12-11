@@ -93,6 +93,9 @@ def _fake_bnb():
 def env(monkeypatch):
     spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_under_test", PATH)
     own = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(
+        sys.modules, spec.name, own
+    )  # Dynamo looks traced functions' modules up by name
     spec.loader.exec_module(own)
     root, F, opt, calls = _fake_bnb()
     for name, module in (
@@ -706,19 +709,27 @@ def test_paged_alias_cache_lets_the_state_go(env, monkeypatch):
 
 
 def test_paged_alias_never_copies_and_tries_once(env, monkeypatch):
+    # torch < 2.9 imports managed memory on the device it was allocated under, then copies it to the requested one:
+    # only memory of the weight's device is imported, always with that device explicit (never a default device)
     own = env.own
     monkeypatch.setattr(own, "_CAI_ON_REQUESTED_DEVICE", False, raising = False)
-    calls = _alias_importer(
-        monkeypatch, own, lambda kwargs: "copy" if "device" in kwargs else "alias"
-    )
+    calls = _alias_importer(monkeypatch, own, lambda kwargs: "alias")
+    allocated_on = {}
+    monkeypatch.setattr(own, "_pointer_device", lambda ptr: allocated_on.get(ptr), raising = False)
     t = torch.arange(64, dtype = torch.float32)
-    other = torch.device("meta")
+    allocated_on[t.data_ptr()] = 1
+    weight_device = torch.device("cuda", 0)
     for _ in range(3):
-        assert own._paged_alias(t, other) is None
-    assert calls == [{}]
+        assert own._paged_alias(t, weight_device) is None
+    assert calls == []  # never imported, so never copied
     u = torch.arange(64, dtype = torch.float32)
-    alias = own._paged_alias(u, u.device)
-    assert alias is not None and alias.data_ptr() == u.data_ptr()
+    allocated_on[u.data_ptr()] = None  # cannot be queried: left to bitsandbytes
+    assert own._paged_alias(u, weight_device) is None and calls == []
+    v = torch.arange(64, dtype = torch.float32)
+    allocated_on[v.data_ptr()] = v.device.index
+    alias = own._paged_alias(v, v.device)
+    assert calls == [{"device": v.device}]
+    assert alias is not None and alias.data_ptr() == v.data_ptr()
 
 
 def test_paged_alias_out_of_memory_propagates(env, monkeypatch):

@@ -191,14 +191,15 @@ def test_tiles_are_views_and_leave_the_quant_state_alone():
 
 
 def test_bitsandbytes_quantized_weight_tiles_bitwise(monkeypatch):
+    w = torch.randn(2 * ROWS + 40, 128, dtype = torch.bfloat16)
     try:
-        w = torch.randn(2 * ROWS + 40, 128, dtype = torch.bfloat16)
         packed, qs = bnb_functional.quantize_4bit(
             w, blocksize = 64, compress_statistics = True, quant_type = "nf4"
         )
-        full = bnb_functional.dequantize_4bit(packed, qs)
     except Exception as error:  # pragma: no cover - backend specific
         pytest.skip(f"bitsandbytes CPU NF4 unavailable: {error}")
+    # Outside the skip: a failing decode is a regression, not a missing backend.
+    full = bnb_functional.dequantize_4bit(packed, qs)
     monkeypatch.setattr(
         int8_lora, "_nf4_dense", lambda p, q, d: bnb_functional.dequantize_4bit(p, q)
     )

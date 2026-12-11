@@ -6494,6 +6494,8 @@ export const cs = {
       deleteAttachment: "Odstraní se také z chatu, ke kterému byl připojen.",
       deleteImage: "Odstraní se také z vaší galerie Obrázky.",
       deleteVideo: "Odstraní se také z vaší galerie Video.",
+      deleteChatImage: "Obrázek se odstraní také z galerie Obrázky a z chatu, ve kterém vznikl.",
+      deleteChatVideo: "Video se odstraní také z galerie Video a z chatu, ve kterém vzniklo.",
       deleteAudio: "Odstraní se také z vaší galerie Zvuk.",
       deleteSandbox: "Odstraní se také z chatu, který ho vytvořil.",
       deleteModel: "Tímto bude model trvale smazán z disku.",

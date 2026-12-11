@@ -6068,6 +6068,8 @@ export const ko = {
       deleteAttachment: "첨부되어 있던 채팅에서도 제거됩니다.",
       deleteImage: "이미지 갤러리에서도 제거됩니다.",
       deleteVideo: "동영상 갤러리에서도 제거됩니다.",
+      deleteChatImage: "이미지 갤러리와 이 이미지를 만든 채팅에서도 삭제됩니다.",
+      deleteChatVideo: "동영상 갤러리와 이 동영상을 만든 채팅에서도 삭제됩니다.",
       deleteAudio: "오디오 갤러리에서도 제거됩니다.",
       deleteSandbox: "이 파일을 만든 채팅에서도 제거됩니다.",
       deleteModel: "모델이 디스크에서 영구적으로 삭제됩니다.",

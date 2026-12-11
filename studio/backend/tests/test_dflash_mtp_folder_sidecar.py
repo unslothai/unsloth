@@ -479,11 +479,20 @@ def test_qwen4_auto_gate_applies_to_the_mtp_folder_sidecar(tmp_path):
                 os.environ["UNSLOTH_AUTO_DFLASH"] = opt_in
             return route._estimate_gguf_required_gb(cfg, speculative_type = spec)
 
-    assert _estimate(True, "auto") == pytest.approx(5000 / 1024**3)
-    assert _estimate(True, "auto", opt_in = None) == pytest.approx(2000 / 1024**3)
-    assert _estimate(True, "dflash", opt_in = None) == pytest.approx(5000 / 1024**3)
-    assert _estimate(False, "auto") == pytest.approx(2000 / 1024**3)
-    assert _estimate(False, "dflash") == pytest.approx(5000 / 1024**3)
+    # (build has the tap fix, speculative type, UNSLOTH_AUTO_DFLASH) -> bytes charged: target 2000, + sidecar 3000.
+    # Unset (#22765): Qwen4 Auto may pick DFlash2 at load by free VRAM, so the estimate charges the drafter; "0"
+    # keeps Auto on MTP. Without the tap fix Auto never loads DFlash; choosing DFlash always charges it.
+    expected = {
+        (True, "auto", "1"): 5000,
+        (True, "auto", None): 5000,
+        (True, "auto", "0"): 2000,
+        (False, "auto", "1"): 2000,
+        (False, "auto", None): 2000,
+        (False, "auto", "0"): 2000,
+        **{(fixed, "dflash", opt): 5000 for fixed in (True, False) for opt in ("1", None, "0")},
+    }
+    got = {key: round(_estimate(*key[:2], opt_in = key[2]) * 1024**3) for key in expected}
+    assert got == expected
     with patch.object(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: True):
         assert not llama_cpp_module._qwen4_dflash2_lacks_tap_fix("/x/server", str(target))
     with patch.object(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: False):
