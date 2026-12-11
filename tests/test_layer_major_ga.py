@@ -1717,6 +1717,51 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
     _same(base, run)
 
 
+@pytest.mark.parametrize("window_s, windows, off", [(0.5, 7, False), (1.3, 3, True)])
+def test_auto_timing_keeps_the_first_compile_free_standard_step(
+    ga, tmp_path, monkeypatch, capsys, window_s, windows, off
+):
+    """torch.compile builds graphs in steps 1 and 2, so step 3 is the only standard step timed before windows start
+    at step 4. It is the timing baseline (only step 1 is warm-up): clearly faster windows keep going with no
+    standard control steps, slower ones still go off after the controls."""
+    import types
+
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    if getattr(mod, "compile_epoch", None) is None:
+        pytest.skip("unsloth_zoo without compile watching")
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 10)
+
+    def epoch():
+        trainer = _LAST[0] if _LAST else None
+        step = trainer.state.global_step if trainer is not None else 0
+        return (min(step, 2),)  # graphs built during steps 1 and 2, nothing after
+
+    monkeypatch.setattr(mod, "compile_epoch", epoch)
+    monkeypatch.setattr(mod, "_compiled_code", lambda layers: True)
+    clock = [0.0]
+
+    def perf_counter():
+        state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
+        if (
+            sys._getframe(1).f_code.co_name != "_timing_step_begin"
+            and state is not None
+            and state["end"] is None
+        ):
+            clock[0] += window_s if state["kind"] == "win" else 1.0
+        return clock[0]
+
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _train(mod, tmp_path, monkeypatch, "auto", steps = 10, stall = 50.0)
+    out = capsys.readouterr().out
+    assert _windows(engine) == windows, out
+    assert ("layer-major steps took" in out) == off, out
+    assert ("to time them against the layer-major steps" in out) == off, out
+    _same(base, run)
+
+
 def test_auto_timing_skips_short_remainder_steps(ga, tmp_path, monkeypatch, capsys):
     """An epoch's last step with one micro-batch (14 rows: 3, 3, then 1 micro-batch) runs standard and fast; timing
     it beside full steps would make clearly faster windows look slower and turn them off."""
