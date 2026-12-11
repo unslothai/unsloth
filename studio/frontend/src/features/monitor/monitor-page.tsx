@@ -50,6 +50,7 @@ import {
   contextFill,
   formatRate,
   formatTokens,
+  gpuLabel,
   modelPhase,
   modelRows,
   niceCeiling,
@@ -1538,10 +1539,7 @@ export function MonitorPage(): ReactElement {
   if (devices.length > 0) {
     devices.forEach((device, position) => {
       const key = gpuKey(device, position);
-      const label =
-        devices.length > 1
-          ? `GPU ${device.visible_ordinal ?? device.index ?? position}`
-          : undefined;
+      const label = devices.length > 1 ? gpuLabel(device, position) : undefined;
       widgets.push({
         id: `gpu-${key}`,
         title: label ?? device.name ?? "GPU",

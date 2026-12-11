@@ -142,6 +142,18 @@ def test_route_reads_real_counters_and_shares_one_window(client, monkeypatch):
     assert client.get("/api/system/live").json() == second
 
 
+def test_route_retakes_the_baseline_after_a_long_gap(client, monkeypatch):
+    client.get("/api/system/live")
+    clock = {"now": system_live._previous.at + system_live.MAX_WINDOW_S + 60.0}
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
+    stale = client.get("/api/system/live").json()
+    assert stale["interval_s"] is None
+    assert stale["disk"] is None and stale["cpu"]["per_core_percent"] is None
+
+    clock["now"] += 1.0
+    assert client.get("/api/system/live").json()["interval_s"] == pytest.approx(1.0)
+
+
 def test_route_requires_auth():
     app = FastAPI()
     app.include_router(system_live.router, prefix = "/api/system")

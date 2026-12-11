@@ -60,13 +60,23 @@ export function moveWidget(
   return next;
 }
 
+/** Cards this view does not show stay after the saved card they followed, not at the end. */
 export function mergeOrder(
   saved: readonly string[],
   arranged: readonly string[],
 ): string[] {
   const shown = new Set(arranged);
-  const absent = saved.filter((id) => !shown.has(id));
-  return [...arranged, ...absent];
+  const result = [...arranged];
+  let at = 0;
+  for (const id of new Set(saved)) {
+    if (shown.has(id)) {
+      at = result.indexOf(id) + 1;
+    } else {
+      result.splice(at, 0, id);
+      at += 1;
+    }
+  }
+  return result;
 }
 
 type MonitorLayoutState = {

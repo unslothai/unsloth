@@ -72,6 +72,14 @@ export interface MonitorSample {
   netSent: number | null;
 }
 
+/** Same numbering as the rest of Studio, so every card for one device shares a name. */
+export function gpuLabel(
+  device: { visible_ordinal?: number; index?: number },
+  position: number,
+): string {
+  return `GPU ${device.visible_ordinal ?? device.index ?? position}`;
+}
+
 export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
 const RETAIN_MS = MONITOR_WINDOWS_MS[MONITOR_WINDOWS_MS.length - 1];
 

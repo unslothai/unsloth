@@ -16,6 +16,7 @@ import {
   type MonitorSample,
   type RequestTotals,
   formatTokens,
+  gpuLabel,
 } from "./live-history";
 import type { MonitorWidget } from "./monitor-grid";
 import {
@@ -110,7 +111,7 @@ export function sensorWidgets({
   }
   devices.forEach((device, position) => {
     const key = gpuKey(device, position);
-    const name = many ? `GPU ${position + 1}` : "GPU";
+    const name = many ? gpuLabel(device, position) : "GPU";
     const temperature = device.temperature_c ?? null;
     const power = device.power_draw_w ?? null;
     const limit = device.power_limit_w ?? null;

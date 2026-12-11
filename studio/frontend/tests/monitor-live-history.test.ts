@@ -14,6 +14,7 @@ import {
   appendSample,
   contextFill,
   formatRate,
+  gpuLabel,
   modelPhase,
   modelRows,
   niceCeiling,
@@ -433,4 +434,10 @@ test("the copied summary names the model, the last reply and the hardware", () =
       "- Versions: Studio 2026.12.1, llama.cpp b9585",
     ].join("\n"),
   );
+});
+
+test("gpuLabel numbers devices the way the rest of Studio does", () => {
+  assert.equal(gpuLabel({ visible_ordinal: 0, index: 2 }, 0), "GPU 0");
+  assert.equal(gpuLabel({ index: 1 }, 0), "GPU 1");
+  assert.equal(gpuLabel({}, 1), "GPU 1");
 });

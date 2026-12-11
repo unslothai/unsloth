@@ -74,6 +74,35 @@ test("mergeOrder keeps cards that are not shown in this view", () => {
   ]);
 });
 
+test("reordering Overview leaves Detailed-only cards where they were", () => {
+  const detailed = [
+    "model",
+    "cpu",
+    "memory",
+    "gpu",
+    "io",
+    "cpu-temp",
+    "session",
+    "context",
+    "requests",
+    "system",
+  ];
+  const overview = arrangeWidgets(DEFAULTS, detailed);
+  const saved = mergeOrder(detailed, moveWidget(overview, "context", "cpu"));
+  assert.deepEqual(arrangeWidgets(detailed, saved), [
+    "model",
+    "context",
+    "cpu",
+    "memory",
+    "gpu",
+    "io",
+    "cpu-temp",
+    "session",
+    "requests",
+    "system",
+  ]);
+});
+
 test("clampSpan stays within the grid", () => {
   assert.equal(clampSpan(0), 1);
   assert.equal(clampSpan(2.4), 2);

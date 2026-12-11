@@ -25,6 +25,8 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 MIN_WINDOW_S = 0.5
+# Past this the page was closed or hidden: a rate over the gap is an average, not a live reading.
+MAX_WINDOW_S = 15.0
 SOFTWARE_TTL_S = 300.0
 
 
@@ -387,7 +389,8 @@ def get_live_counters(current_subject: str = Depends(get_current_subject)) -> di
     with _lock:
         if _reading is None or _previous is None or time.monotonic() - _previous.at >= MIN_WINDOW_S:
             sample = _take_sample()
-            _reading = build_reading(sample, _previous)
+            fresh = _previous is not None and sample.at - _previous.at <= MAX_WINDOW_S
+            _reading = build_reading(sample, _previous if fresh else None)
             _previous = sample
         reading = _reading
     # Outside the lock: the first nvidia-smi read is slow.

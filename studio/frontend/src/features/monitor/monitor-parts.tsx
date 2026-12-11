@@ -54,8 +54,8 @@ export function formatMs(value: number | null | undefined): string {
   if (value < 60_000) {
     return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1)} s`;
   }
-  const minutes = Math.floor(value / 60_000);
-  return `${minutes}m ${Math.round((value % 60_000) / 1000)}s`;
+  const seconds = Math.round(value / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 export function latest<T>(values: readonly T[]): T | undefined {
