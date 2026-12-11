@@ -7040,10 +7040,24 @@ def _native_optimizer(optimizer):
 
 
 # bitsandbytes optimizers (transformers' OptimizerNames) step plain tensors through custom ops with no
-# DTensor sharding strategy. Adam / AdamW step each DTensor's local shard (fsdp2_bnb_optim), keeping
-# their 8-bit state as on one GPU; the others with a torch equivalent are switched to it (as are Adam /
-# AdamW with UNSLOTH_FSDP2_BNB_LOCAL=0); the rest are refused.
-_BNB_LOCAL_SHARD_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit", "paged_adamw_32bit")
+# DTensor sharding strategy. Adam / AdamW, Lion and AdEMAMix (elementwise updates) step each DTensor's
+# local shard (fsdp2_bnb_optim), keeping their 8-bit state as on one GPU; the others with a torch
+# equivalent are switched to it (as are Adam / AdamW with UNSLOTH_FSDP2_BNB_LOCAL=0); the rest are refused
+# (Lion / AdEMAMix too when the local shards cannot be stepped).
+_BNB_LOCAL_SHARD_OPTIMS = (
+    "adamw_8bit",
+    "adamw_bnb_8bit",
+    "paged_adamw_8bit",
+    "paged_adamw_32bit",
+    "lion_8bit",
+    "lion_32bit",
+    "paged_lion_8bit",
+    "paged_lion_32bit",
+    "ademamix",
+    "ademamix_8bit",
+    "paged_ademamix_32bit",
+    "paged_ademamix_8bit",
+)
 _BNB_OPTIMS = {
     "adamw_8bit": "adamw_torch_fused",
     "adamw_bnb_8bit": "adamw_torch_fused",
@@ -7067,32 +7081,35 @@ _BNB_UNSUPPORTED = (
 
 def _swap_bnb_optimizer(training_args, cpu_shards = False):
     """bitsandbytes' optimizers step plain CUDA tensors; native FSDP2 parameters are DTensors. Adam /
-    AdamW step the local shards instead, unless the shards sit on the CPU (CPU offload, a CPU mesh)
-    and this bitsandbytes cannot step CPU tensors: then the switch to torch's AdamW stays. CPU-offloaded
+    AdamW, Lion and AdEMAMix step the local shards instead, unless UNSLOTH_FSDP2_BNB_LOCAL=0 or the shards
+    sit on the CPU (CPU offload, a CPU mesh) and this bitsandbytes cannot step CPU tensors: then Adam /
+    AdamW switch to torch's AdamW and Lion / AdEMAMix are refused. CPU-offloaded
     shards also get their step's thread count sized (_install_offload_step_threads)."""
     _install_offload_step_threads(training_args, cpu_shards)
     optim = getattr(training_args, "optim", None)
     if optim is None:
         return False
     name = str(getattr(optim, "value", optim)).strip().lower()
-    if name in _BNB_UNSUPPORTED:
+    local = name in _BNB_LOCAL_SHARD_OPTIMS and _bnb_local_shards_available(cpu_shards)
+    if name in _BNB_UNSUPPORTED and not local:
         raise ValueError(
-            f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (optim = '{name}'), and torch has no equivalent to switch to. Use optim = "
+            f"Unsloth: native FSDP2 shards parameters as DTensors, and bitsandbytes cannot step this "
+            f"run's local shards (optim = '{name}'; UNSLOTH_FSDP2_BNB_LOCAL=0, or CPU shards this "
+            f"bitsandbytes cannot step), and torch has no equivalent to switch to. Use optim = "
             f"'adamw_torch' (or 'adamw_torch_fused'), or build a DTensor-compatible optimizer after "
             f"`unsloth.models.fsdp2_native.shard_model(model)` and pass it to the Trainer."
         )
     if cpu_shards and _fused_cpu_adamw(training_args, name):
         return True
-    target = _BNB_OPTIMS.get(name)
-    if target is None:
-        return False
-    if name in _BNB_LOCAL_SHARD_OPTIMS and _bnb_local_shards_available(cpu_shards):
+    if local:
+        off = "torch's AdamW" if name in _BNB_OPTIMS else "refusing this optim"
         _print_rank0(
             f"Unsloth: native FSDP2 keeps optim = '{name}': bitsandbytes steps each rank's local shard "
-            "of the DTensor parameters (8-bit state per shard; UNSLOTH_FSDP2_BNB_LOCAL=0 switches to "
-            "torch's AdamW)."
+            f"of the DTensor parameters (8-bit state per shard; UNSLOTH_FSDP2_BNB_LOCAL=0 switches to {off})."
         )
+        return False
+    target = _BNB_OPTIMS.get(name)
+    if target is None:
         return False
     # Fused AdamW steps CPU shards fine; a non-CUDA accelerator mesh keeps adamw_torch.
     if target == "adamw_torch_fused" and not torch.cuda.is_available() and not cpu_shards:
@@ -7452,7 +7469,8 @@ def _refuse_bnb_optimizer_instance(optimizer):
     if _is_bnb_optimizer_class(type(inner)):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW step local shards). "
+            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step "
+            "local shards). "
             "Build a torch optimizer (torch.optim.AdamW over "
             "`unsloth.models.fsdp2_native.split_param_groups(...)`), or let the Trainer build it with "
             "optim = 'adamw_8bit'."
@@ -7501,7 +7519,7 @@ def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
             f"step (optimizer_cls_and_kwargs = ({getattr(cls, '__name__', cls)}, ...)). Pass a torch "
-            "optimizer class (torch.optim.AdamW) or a bitsandbytes Adam / AdamW, or drop "
+            "optimizer class (torch.optim.AdamW) or a bitsandbytes Adam / AdamW, Lion or AdEMAMix, or drop "
             "optimizer_cls_and_kwargs and set optim = 'adamw_8bit' / 'paged_adamw_8bit'."
         )
 
