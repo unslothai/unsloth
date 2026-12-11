@@ -466,6 +466,14 @@ def test_host_promotion_needs_room_and_the_zoo_method(monkeypatch):
     ns["_replan_auto_offload_safely"](trainer)
     ns["_promote_host_layers_at_step"](trainer)
     assert state.host_promoted == []
+    # Room that only appears after the constructor (memory freed before train()) is used at the first step.
+    ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
+    trainer = _trainer(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    assert state.promoted == []
+    state.free = 10 * GiB
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == [{"cuda:0": 10 * GiB - _reserve(ns, model, 2) - 2 * GiB}]
     # Without a trainer step nothing moves: a standalone predict() runs with every host layer still in host RAM.
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     ns["_replan_auto_offload_safely"](_trainer(model))

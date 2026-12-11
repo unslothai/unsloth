@@ -14321,6 +14321,10 @@ def _promote_disk_layers_to_spare_vram(
     ):
         return 0
     keep = reserve + max(margin, reserve // 4)
+    # Host RAM layers are copied at the first training step (_promote_host_layers_at_step), measured as free then:
+    # a teacher placed after the constructor is counted, and memory freed after it is used.
+    if getattr(swapper, "promote_host_to_vram", None) is not None:
+        swapper.__dict__["_unsloth_host_promotion_keep"] = keep
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
         return 0
@@ -14335,11 +14339,6 @@ def _promote_disk_layers_to_spare_vram(
         if moved:
             free = {device: usable_cuda_bytes(device) for device in budgets}
             budgets = {device: f - keep for device, f in free.items() if f > keep}
-    # The load reserved LoRA room for all linears and expert stacks; the real adapters leave more for host RAM layers.
-    # Those are copied at the first training step (_promote_host_layers_at_step), once a teacher or anything else the
-    # trainer places after its constructor is on the card, and taken back before evaluate / predict.
-    if getattr(swapper, "promote_host_to_vram", None) is not None:
-        swapper.__dict__["_unsloth_host_promotion_keep"] = keep
     return moved
 
 
