@@ -425,7 +425,15 @@ async def _connection_decide(
     from routes.inference import _enforce_token_limit
 
     # A connection generates tokens, so a reached allowance refuses it as it refuses chat.
-    await _enforce_token_limit(None)
+    try:
+        await _enforce_token_limit(None)
+    except HTTPException as exc:
+        # Decision API errors (and the MCP tool reading them) carry a structured detail.
+        raise HTTPException(
+            status_code = exc.status_code,
+            detail = {"error_type": "api_usage_error", "message": str(exc.detail)},
+            headers = exc.headers,
+        ) from None
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:

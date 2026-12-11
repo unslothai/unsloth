@@ -937,7 +937,7 @@ def test_a_reached_token_allowance_refuses_a_connection_decision(upstream, monke
     from core.inference import token_limit
 
     def reached():
-        raise HTTPException(status_code = 429, detail = "token limit")
+        raise HTTPException(status_code = 429, detail = "token limit", headers = {"Retry-After": "60"})
 
     monkeypatch.setattr(token_limit, "enforce", reached)
     client = _client()
@@ -945,4 +945,6 @@ def test_a_reached_token_allowance_refuses_a_connection_decision(upstream, monke
     assert saved.status_code == 200, saved.text
     response = _post(client, "default")
     assert response.status_code == 429, response.text
+    assert response.headers["retry-after"] == "60"
+    assert response.json()["detail"] == {"error_type": "api_usage_error", "message": "token limit"}
     assert upstream.calls == []
