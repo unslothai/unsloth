@@ -69,8 +69,12 @@ def _install(
 ):
     gdn_op = types.ModuleType(f"{_PKG}._gdn_op")
     gdn_op._causal_depthwise_conv = lambda x, w: x
-    gdn_op._fla_ops = lambda make_inputs: True
+    # The real `_gdn_op` surface _prepare_gdn imports: the packed layout is checked first and the
+    # dense check reports done (dense_ok True, nothing pending), as after a dense first batch.
+    gdn_op._fla_ops = lambda make_inputs, packed = False: True
     gdn_op.varlen_ok = lambda: False
+    gdn_op.dense_ok = lambda make_inputs = None: True
+    gdn_op.dense_pending = lambda: False
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = []
     fla = types.ModuleType(f"_ugdn_kfunc_{tag}.fla.ops.gated_delta_rule.chunk")

@@ -69,6 +69,9 @@ def _stock_fla(q, k, v, g, beta, **kwargs):
 
 @pytest.fixture
 def harness(monkeypatch):
+    # The wrapper keeps the stock forward when block compile is off; CPU CI sets UNSLOTH_COMPILE_DISABLE=1.
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
     lib = torch.library.Library("unsloth", "IMPL")
     lib.impl("qwen3_5_gdn_chunk_v2", _cpu_chunk, "CPU")
     lib.impl("qwen3_5_gdn_chunk_bwd", _cpu_chunk_bwd, "CPU")
