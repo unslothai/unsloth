@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Weight-only int8 decode linear on the rotated int8 LoRA base codes (int8_lora.Int8LoRABaseState).
-
-The int8 LoRA base stores Q = int8 codes of W @ H (H: +-1 Walsh-Hadamard of order 128 along the input dim, scaled
-by 1 / sqrt(128)) with one fp32 scale s per output row, so W ~= (Q * s) @ H^T and
-    X @ W^T = ((X @ H) @ Q^T) * s / sqrt(128).
-One launch per projection: each program rotates its 128-wide input blocks in registers (a 16 x 128 x 128 product
-against the +-1 matrix, exact up to fp32 accumulation), multiplies them with the int8 codes widened to fp32
-(TF32 tensor cores; the codes are exact), applies the row scales and adds the LoRA term scale * (X @ A^T) @ B^T
-in fp32. Activations stay 16 bit (no activation quantization), so the only change from the 16-bit decode is the
-int8 rounding of the weight: half the bytes the 16-bit weight streams per decode step.
-
-Opt-in: UNSLOTH_INT8_ROLLOUT_DECODE=1 keeps the int8 base attached through a GRPO / RL rollout
-(float8_training.restore_fp8_lora_for_inference), and fast_linear_forward sends its one-token decode calls here.
-"""
+"""Weight-only int8 decode linear on int8_lora's rotated codes: X @ W^T = ((X @ H) @ Q^T) * s / sqrt(128)."""
 
 import functools
 import os
@@ -96,7 +83,7 @@ if triton is not None:
             rk = k0 + rg
             x = tl.load(X + rm[:, None] * stride_xm + rk[None, :], mask = m_mask[:, None], other = 0.0)
             q = tl.load(Q + rn[None, :] * stride_qn + rk[:, None], mask = n_mask[None, :], other = 0)
-            xr = tl.dot(x, h, out_dtype = tl.float32)  # +-1 entries: the 16-bit products are exact
+            xr = tl.dot(x, h, out_dtype = tl.float32)
             acc = tl.dot(xr, q.to(tl.float32), acc)
             if HAS_LORA:
                 a = tl.load(
@@ -249,7 +236,7 @@ def int8_decode_linear(
     out = None,
     config = None,
 ):
-    """X [M, K] (16 bit, M <= MAX_ROWS) @ dequant(Q [N, K] int8, S [N] fp32)^T (+ scale * (X @ A^T) @ B^T) -> [M, N]."""
+    """X [M, K] (16 bit, M <= MAX_ROWS) @ W^T (+ scale * (X @ A^T) @ B^T) -> [M, N]; W from the rotated codes Q, S."""
     M, K = X.shape
     N = Q.shape[0]
     if out is None:
@@ -346,7 +333,6 @@ def _plain(t):
 
 
 def decode_linear_for_state(state, X, A, B, scale, out):
-    """fast_linear_forward's one-token decode (X [bsz, 1, K]) on an attached Int8LoRABaseState, or None."""
     if triton is None or X.dim() != 3 or X.shape[1] != 1 or not _plain(X):
         return None
     bsz, _, K = X.shape

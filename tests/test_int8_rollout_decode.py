@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_INT8_ROLLOUT_DECODE=1: an RL rollout keeps the int8 LoRA base attached and its one-token decode reads the
-int8 codes (kernels/int8_decode.py) instead of the 16-bit master. Off by default: the rollout detaches as before."""
-
 import math
 import types
 
@@ -86,7 +83,6 @@ def test_decode_linear_for_state_writes_out_and_rejects():
     assert got is out
     ref = _reference(X.view(8, 2560), state.wq, state.ws)
     assert ((out.view(8, 1024).float() - ref).norm() / ref.norm()).item() < 4e-3
-    # Prefill (q_len > 1) and fp32 activations keep the existing paths.
     assert (
         int8_decode.decode_linear_for_state(state, X.view(1, 8, 2560), None, None, 1.0, None)
         is None
@@ -99,7 +95,6 @@ class _FakeState:
 
 
 def test_rollout_decode_gate(monkeypatch):
-    """Off unless asked; on only when every base is a plain int8 LoRA base with a host master and GPU codes."""
     from unsloth.kernels import int8_decode, int8_lora
     from unsloth.models import float8_training
 
@@ -122,7 +117,6 @@ def test_rollout_decode_gate(monkeypatch):
     assert int8_decode.enabled()
     assert float8_training._int8_rollout_decode((base(state),))
     assert not float8_training._int8_rollout_decode(())
-    # fp8 / NF4 / other states, or a master still on the GPU, keep the detach.
     assert not float8_training._int8_rollout_decode((base(state), base(_FakeState())))
     state.offloaded = False
     assert not float8_training._int8_rollout_decode((base(state),))
@@ -142,7 +136,6 @@ def test_hadamard_matches_int8_lora():
 
 @cuda
 def test_int8_decode_on_a_second_gpu():
-    """A layer on another GPU (device_map) launches on its own device, not the current one."""
     if torch.cuda.device_count() < 2:
         pytest.skip(reason = "needs two CUDA devices")
     int8_lora = _int8_lora()

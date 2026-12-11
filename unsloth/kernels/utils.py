@@ -796,7 +796,6 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
-# UNSLOTH_INT8_ROLLOUT_DECODE=1 (opt-in): one-token decode on an attached int8 LoRA base reads its int8 codes.
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -2377,7 +2376,6 @@ def fast_linear_forward(
             and (lora_A.requires_grad or lora_B.requires_grad)
         )
     ):
-        # UNSLOTH_INT8_ROLLOUT_DECODE=1: the rollout keeps the int8 base attached; decode reads its int8 codes.
         A, B = _fast_lora_weights(lora_A, lora_B, X.dtype) if lora_A is not None else (None, None)
         fused = _int8_decode_for_state(W_quant, X, A, B, lora_S, out)
         if fused is not None:

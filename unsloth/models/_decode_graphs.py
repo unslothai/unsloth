@@ -1186,8 +1186,7 @@ def _fingerprint(
 
     items = []
     devices = set()
-    # UNSLOTH_INT8_ROLLOUT_DECODE=1: an attached int8 LoRA base decodes from its GPU codes; its 16-bit master
-    # stays in host RAM and is never read by the captured step (the codes' addresses are fingerprinted below).
+    # The captured step never reads an int8-decoded host master; the codes' addresses are fingerprinted below.
     host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
     for p in model.parameters():
         if p.device.type == "cpu" and id(p) in host_masters:
@@ -1251,7 +1250,6 @@ def _fingerprint(
 
 
 def _int8_decode_masters(model, K):
-    """ids of host-RAM 16-bit masters whose int8 LoRA base is attached with GPU codes (decoded from the codes)."""
     out = set()
     for module in model.modules():
         state = module.__dict__.get("_unsloth_fp8_lora")
@@ -1266,7 +1264,6 @@ def _int8_decode_masters(model, K):
 
 
 def _adapter_state(model):
-    """(module, disabled, active adapters, merged) of every adapter-aware module; None if unreadable."""
     items = []
     for module in model.modules():
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):

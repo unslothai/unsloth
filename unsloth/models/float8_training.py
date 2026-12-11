@@ -2507,8 +2507,6 @@ def _in_rollout() -> bool:
 
 
 def _int8_rollout_decode(bases) -> bool:
-    """Opt-in (UNSLOTH_INT8_ROLLOUT_DECODE=1): every base is a plain int8 LoRA base with its master in host
-    RAM and its codes on a CUDA GPU, so the rollout can decode from the codes instead of detaching."""
     import os
 
     if os.environ.get("UNSLOTH_INT8_ROLLOUT_DECODE", "0") != "1":
@@ -2553,9 +2551,7 @@ def restore_fp8_lora_for_inference(model):
         return
     kernels = _load_fp8_lora_kernels()
     if _in_rollout() and _int8_rollout_decode(bases):
-        # UNSLOTH_INT8_ROLLOUT_DECODE=1: the rollout decodes from the int8 codes (kernels/int8_decode.py), so
-        # the base stays attached (masters stay in host RAM, nothing to re-quantize on for_training). The RL
-        # generate() calls for_inference() again inside its rl_generation scope: that call keeps it attached too.
+        # Rollout decodes from the int8 codes: stay attached, including RL generate()'s nested for_inference().
         return
     mode = kernels.rollout_park_mode() if getattr(_ROLLOUT_PARK, "on", False) else None
     codes_to = None
