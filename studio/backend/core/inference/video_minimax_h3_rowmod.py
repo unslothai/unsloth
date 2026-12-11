@@ -391,12 +391,28 @@ def verdict(x: Any) -> Optional[dict]:
         if torch.cuda.is_current_stream_capturing():
             return None
         with _LOCK:
-            if key not in _VERDICTS:
+            found = _VERDICTS.get(key)
+            if found is None:
                 errors = _CHECK_ERRORS[0]
-                _VERDICTS[key] = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                found = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                _VERDICTS[key] = found
                 if _CHECK_ERRORS[0] != errors:
                     _ERRORED.add(key)
-    return _VERDICTS[key]
+    return found
+
+
+def _launch_failed(x: Any, exc: BaseException) -> None:
+    """A fused launch raised (e.g. a JIT on a cold Triton cache behind a stored winner): stock for this key until
+    the next install(). OOM propagates as from the stock math."""
+    import torch
+
+    if isinstance(exc, torch.OutOfMemoryError):
+        raise exc
+    index = x.device.index if x.device.index is not None else torch.cuda.current_device()
+    with _LOCK:
+        key = (index, x.dtype, int(x.shape[-1]))
+        _VERDICTS[key] = {"exact": False, "use": False, "ms": {}}
+        _ERRORED.add(key)
 
 
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
@@ -419,8 +435,13 @@ def modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     if _tracing():
         return reference_modulate(x, scale, shift, idx)
     if _use(x, idx, scale, shift):
-        STATS["fused"] += 1
-        return _launch_modulate(x, scale, shift, idx)
+        try:
+            y = _launch_modulate(x, scale, shift, idx)
+        except Exception as exc:  # noqa: BLE001
+            _launch_failed(x, exc)
+        else:
+            STATS["fused"] += 1
+            return y
     STATS["stock"] += 1
     return reference_modulate(x, scale, shift, idx)
 
@@ -434,8 +455,13 @@ def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
         and _rows(out) is not None
         and _use(residual, idx, gate)
     ):
-        STATS["fused"] += 1
-        return _launch_gated(residual, gate, out, idx)
+        try:
+            y = _launch_gated(residual, gate, out, idx)
+        except Exception as exc:  # noqa: BLE001
+            _launch_failed(residual, exc)
+        else:
+            STATS["fused"] += 1
+            return y
     STATS["stock"] += 1
     return reference_gated_residual(residual, gate, out, idx)
 

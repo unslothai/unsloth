@@ -213,3 +213,41 @@ def test_a_failed_cold_probe_is_retried_at_the_next_install(monkeypatch):
     assert R.verdict(x)["use"] is True and len(calls) == 2
     R.install(None)
     assert R.verdict(x)["use"] is True and len(calls) == 2
+
+
+@pytest.mark.parametrize("op", ["modulate", "gated"])
+def test_a_failing_fused_launch_behind_a_stored_winner_falls_back_to_stock(monkeypatch, op):
+    torch = pytest.importorskip("torch")
+    from core.inference import video_minimax_h3_rowmod as R
+
+    monkeypatch.setattr(R, "_ERRORED", set())
+    x = torch.randn(1, 4, 16)
+    t = torch.randn(3, 16)
+    idx = torch.tensor([0, 1, 2, 0])
+    key = (0, x.dtype, 16)
+    monkeypatch.setattr(
+        R, "_VERDICTS", {key: {"exact": True, "use": True, "ms": {"stock": 1.0, "fused": 0.5}}}
+    )
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(R, "_eligible", lambda *a: True)
+    monkeypatch.setattr(R, "_rows", lambda t: 4)
+
+    def boom(*a):
+        raise RuntimeError("cold JIT")
+
+    monkeypatch.setattr(R, "_launch_modulate", boom)
+    monkeypatch.setattr(R, "_launch_gated", boom)
+    if op == "modulate":
+        got, want = R.modulate(x, t, t, idx), R.reference_modulate(x, t, t, idx)
+    else:
+        got, want = R.gated_residual(x, t, x, idx), R.reference_gated_residual(x, t, x, idx)
+    assert torch.equal(got, want)
+    assert R._VERDICTS[key]["use"] is False and key in R._ERRORED
+
+    def oom(*a):
+        raise torch.OutOfMemoryError("render")
+
+    R._VERDICTS[key] = {"exact": True, "use": True, "ms": {"stock": 1.0, "fused": 0.5}}
+    monkeypatch.setattr(R, "_launch_modulate", oom)
+    with pytest.raises(torch.OutOfMemoryError):
+        R.modulate(x, t, t, idx)
