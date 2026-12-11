@@ -3056,8 +3056,7 @@ def _rows_sum(rows, index, src):
 
 
 def _slot_weights(shard, index, weights):
-    """Dense [tokens, E] weights in the ids' slot order. An id of E masks its slot (transformers' experts skip
-    it): only the gather is clamped; the kept id is outside every rank's experts, so it is never dispatched."""
+    """Dense [tokens, E] weights in slot order. An id of E masks its slot: clamped for the gather, owned by no rank."""
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 

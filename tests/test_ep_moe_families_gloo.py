@@ -293,8 +293,6 @@ def _fused_only(tpn, model):
 
 
 def _transformers4_gpt_oss_contract(masked_slot = False):
-    """transformers 4.x gpt-oss on any version: dense [tokens, E] router scores, E read from their width.
-    masked_slot: every other token's last id is E, the masking id these experts skip."""
     import torch.nn.functional as F
     from transformers.models.gpt_oss import modeling_gpt_oss as mod
 
@@ -851,7 +849,6 @@ def test_ep_gpt_oss_dense_routing_weights_match_one_process():
 
 @pytest.mark.parametrize("checkpoint", (False, True))
 def test_ep_gpt_oss_masked_expert_id_matches_one_process(checkpoint):
-    """An id of E (transformers' masked slot) is skipped on every rank, as the one process experts skip it."""
     results = _spawn(
         "_case_family",
         repo = FAMILIES["gpt_oss"],
@@ -1049,8 +1046,6 @@ def test_ep_resume_refuses_another_lora_b_layout():
 
 @pytest.mark.parametrize("layout", ["slot_weights", "dense_weights", "dense_every_expert"])
 def test_ep_checkpoint_replay_routing_shapes(layout, monkeypatch):
-    """Batched [1, tokens, k] ids reach replay as [tokens, k] with weights it can pair: slot weights in the
-    same shape, dense [tokens, E] weights left dense (zoo's cheap branch), gathered only at top_k == E."""
     import types
 
     _, tpn, epn = _modules()

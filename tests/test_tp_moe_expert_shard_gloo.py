@@ -335,7 +335,6 @@ class _Experts(torch.nn.Module):
     def forward(self, hidden_states, top_k_index, top_k_weights):
         out = torch.zeros_like(hidden_states)
         for k in range(top_k_index.shape[1]):
-            # An id of num_experts masks the slot, as transformers' experts skip it.
             e, keep = top_k_index[:, k], top_k_index[:, k : k + 1] < self.num_experts
             e = e.clamp(max = self.num_experts - 1)
             w = top_k_weights.gather(1, e[:, None]) if self.dense else top_k_weights[:, k : k + 1]
@@ -362,15 +361,12 @@ def test_local_dispatch_sums_to_the_whole_call(case, monkeypatch):
     dense = case != "per_slot_weights"
     every = case.startswith("dense_every_expert")
     if case.endswith("_replay"):
-        # Replay hands back the first pass's slots reversed.
         blend = pytest.importorskip("unsloth_zoo.gradient_checkpointing")._blend_checkpoint_routing
 
         def routing(leaf, index, weights):
             first = index.flip(-1)
             stored = weights.detach()
-            if (
-                stored.shape[-1] == index.shape[-1]
-            ):  # slot ordered; dense [tokens, E] weights have no slots
+            if stored.shape[-1] == index.shape[-1]:
                 stored = stored.flip(-1)
             return first, blend(index, weights, first, stored)
 
@@ -386,7 +382,7 @@ def test_local_dispatch_sums_to_the_whole_call(case, monkeypatch):
     if every:
         assert (index.diff(dim = -1) < 0).any()
     if case == "dense_masked_slot":
-        index[::2, -1] = E  # transformers' masking sentinel
+        index[::2, -1] = E
     w0 = probs if dense else probs.gather(1, index)
     x, w = x0.clone().requires_grad_(True), w0.clone().requires_grad_(True)
     full(x, index, w).square().sum().backward()
@@ -424,8 +420,6 @@ def test_local_dispatch_sums_to_the_whole_call(case, monkeypatch):
 
 @pytest.mark.parametrize("layout", ["slot_weights", "dense_weights", "dense_every_expert"])
 def test_checkpoint_replay_routing_shapes(layout, monkeypatch):
-    """Replay gets ids and weights it can pair: slot weights as given, dense [tokens, E] weights left dense
-    (zoo's cheap branch, no per-slot match), gathered into slot order only at top_k == E."""
     import types
 
     seen = []
