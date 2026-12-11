@@ -3,8 +3,8 @@
 
 """Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
 pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
-(T4) or bf16 (eager loads: GGUF, speed off) CUDA non-ROCm, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0
-(all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only)."""
+(T4) or bf16 (eager loads) CUDA or ROCm gfx1151, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0 (all),
+_BF16=0 (bf16 loads only), _ROPE=0 (rotary only), UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0 (ROCm only)."""
 
 from __future__ import annotations
 
@@ -59,8 +59,8 @@ def _dtypes() -> tuple:
 
 
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
-    """An fp16 or bf16 CUDA (non-ROCm) load with Triton available; fp32 loads keep the stock forward. A compiled block
-    traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, speed off)."""
+    """An fp16 or bf16 CUDA load with Triton available (ROCm: gfx1151 + Triton 3.6 / 3.8+, _rocm_wanted); fp32 loads keep
+    stock. A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, eager)."""
     if disabled():
         return False
     try:
@@ -69,7 +69,7 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
         return False
     if dtype not in _dtypes() or not str(device).startswith("cuda"):
         return False
-    if is_rocm_torch(torch):
+    if is_rocm_torch(torch) and not _rocm_wanted(device):
         return False
     return _kernels() is not None
 
@@ -219,6 +219,16 @@ def _kernels() -> Optional[dict]:
         tl.store(oo, even.to(OUT.dtype.element_ty), mask = mask)
         tl.store(oo + 1, odd.to(OUT.dtype.element_ty), mask = mask)
 
+    import torch
+
+    if is_rocm_torch(torch):
+        # AMDGPU has no PTX. With enable_fp_fusion=False the AMD backend keeps each multiply and add separately rounded
+        # (no v_fma), which the per-device self-check confirms bit for bit. Rebound after the kernels (they resolve it
+        # at compile time), so the NVIDIA kernels' source lines and Triton cache keys stay as they were.
+        @triton.jit
+        def _mul_rn(a, b):  # noqa: F811
+            return a * b
+
     block = 1024
 
     def _grid(rows: int, d: int) -> tuple:
@@ -331,6 +341,105 @@ def _kernels() -> Optional[dict]:
     }
 
 
+# ROCm only (NVIDIA unchanged): UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0
+WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
+# ROCm archs where the fused block was measured faster than stock with the self-check passing; others keep stock.
+_ROCM_ARCHS = frozenset({"gfx1151"})
+# Measured stacks: Triton 3.6 (Linux ROCm wheels) and 3.8+ (Windows ROCm). 3.7.x miscompiles on gfx1151
+# (triton#11378, fixed in 3.8), so it keeps stock.
+_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
+
+
+def _rocm_disabled() -> bool:
+    return (os.environ.get(WAN_FUSED_ROCM_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _triton_version() -> tuple:
+    try:
+        import re
+
+        import triton
+
+        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    except Exception:  # noqa: BLE001
+        return (0, 0)
+
+
+def _rocm_triton_ok() -> bool:
+    import sys
+    v = _triton_version()
+    # Windows triton 3.6 wheels ship no HIP headers (setup.ps1 pairs ROCm torch with 3.8+)
+    return (
+        v == _ROCM_TRITON_MEASURED[0] and sys.platform != "win32"
+    ) or v >= _ROCM_TRITON_MEASURED[1]
+
+
+def _rocm_toolchain_ok() -> bool:
+    """Windows Triton builds its launcher with MSVC: without the CRT headers every JIT fails, so keep stock."""
+    import sys
+
+    if sys.platform != "win32":
+        return True
+    try:
+        from .._msvc_env import crt_headers_reachable
+        return bool(crt_headers_reachable())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _gfx_arch(index: Optional[int] = None) -> str:
+    """gfx name of card ``index`` (None: the current one), "" when unreadable."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return ""
+        from .rocm_bf16 import _device_gfx_arch
+
+        return _device_gfx_arch(torch, index)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@functools.lru_cache(maxsize = 16)
+def _rocm_card_ok(index: Optional[int]) -> bool:
+    """Card ``index`` (None: the current one) is a measured arch; a mixed-GPU host may hold others."""
+    return _gfx_arch(index) in _ROCM_ARCHS
+
+
+def _rocm_call_ok(x: Any) -> bool:
+    """Per call on ROCm: a kill switch set after load, or a block on an unmeasured card of a mixed host, keeps stock."""
+    return not _rocm_disabled() and _rocm_card_ok(getattr(x.device, "index", None))
+
+
+def _is_rocm() -> bool:
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
+
+
+def _device_index(device: Any) -> Optional[int]:
+    """Card index of ``device``; a bare "cuda" is the current card (the per-arch cache is keyed by index)."""
+    try:
+        import torch
+        index = torch.device(device).index
+        return torch.cuda.current_device() if index is None else index
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wanted(device: Any) -> bool:
+    return (
+        not _rocm_disabled()
+        and _rocm_triton_ok()
+        and _rocm_toolchain_ok()
+        and _rocm_card_ok(_device_index(device))
+    )
+
+
 def _stats(x: Any, eps: float) -> tuple:
     """Per-row (mean, rstd) from PyTorch's own layer norm on the fp16 / bf16 rows: bit-identical to ``layer_norm(x.float())``."""
     import torch
@@ -372,6 +481,17 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
 
     if not torch.is_tensor(x) or x.dtype not in _dtypes() or not x.is_cuda or x.dim() != 3:
         return False
+    # ROCm: per call, a kill switch set after load or an unmeasured card keeps stock; any grad mode too (the kernels'
+    # outputs carry no autograd graph, so a trainable attn / ffn child would lose its gradient), and a row start off
+    # 16 bytes (an offset view can take PyTorch's rowwise HIP layer norm instead of the vectorized one checked).
+    if is_rocm_torch(torch) and (
+        _traced(x)
+        or not _rocm_call_ok(x)
+        or torch.is_grad_enabled()
+        or x.data_ptr() % 16
+        or _hooked_attention(block)
+    ):
+        return False
     if torch.is_grad_enabled() and (
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
     ):
@@ -408,7 +528,83 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     norm2 = block.norm2
     if not (isinstance(norm2, torch.nn.Identity) or _affine_fp32_norm(norm2, D)):
         return False
+    if (
+        is_rocm_torch(torch)
+        and not isinstance(norm2, torch.nn.Identity)
+        and not _rocm_affine_ok(norm2, x)
+    ):
+        return False
     return True
+
+
+def _traced(x: Any) -> bool:
+    """Compiling, FX / fake tracing (make_fx, export), a functorch wrapper (vmap) or forward-mode AD: no real pointer
+    to check, the kernels drop tangents, and the self-check must not cache a verdict."""
+    import torch
+
+    if torch.compiler.is_compiling():
+        return True
+    try:
+        functorch = getattr(torch._C, "_functorch", None)
+        # any active transform (vmap / grad / jvp), also when only temb or enc is batched
+        if functorch is not None and functorch.peek_interpreter_stack() is not None:
+            return True
+        wrapped = getattr(functorch, "is_functorch_wrapped_tensor", None)
+        if wrapped is not None and wrapped(x):
+            return True
+        if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
+            return True
+        from torch._subclasses.fake_tensor import is_fake
+        from torch.fx.experimental.proxy_tensor import get_proxy_mode
+        from torch.utils._python_dispatch import _get_current_dispatch_mode
+
+        # any active dispatch mode (FakeTensorMode with real inputs, proxy, counters): outputs may not be real memory
+        return (
+            bool(is_fake(x))
+            or get_proxy_mode() is not None
+            or _get_current_dispatch_mode() is not None
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hooked_attention(block: Any) -> bool:
+    """A global module hook, or any child (the fused path skips the norms, calls attention around its module, and
+    the first-call self-check runs the children twice more) carrying a hook (torch, diffusers, accelerate) or a
+    sequence-parallel processor: stock, so every hook runs exactly as diffusers would run it."""
+    import torch
+
+    m = torch.nn.modules.module
+    if getattr(m, "_global_forward_hooks", None) or getattr(m, "_global_forward_pre_hooks", None):
+        return True
+    children = getattr(block, "modules", None)
+    mods = (
+        list(children())[1:]
+        if callable(children)
+        else [getattr(block, n, None) for n in ("norm1", "norm2", "norm3", "attn1", "attn2", "ffn")]
+    )
+    for mod in mods:
+        if mod is None:
+            continue
+        if (
+            getattr(getattr(mod, "_diffusers_hook", None), "hooks", None)
+            or getattr(mod, "_hf_hook", None) is not None
+        ):
+            return True
+        if getattr(mod, "_forward_hooks", None) or getattr(mod, "_forward_pre_hooks", None):
+            return True
+        if getattr(getattr(mod, "processor", None), "_parallel_config", None) is not None:
+            return True
+    return False
+
+
+def _rocm_affine_ok(norm: Any, x: Any) -> bool:
+    """ROCm: norm2's gamma / beta on x's card, 16-byte aligned (the stock HIP layer norm keeps its vectorized path, the one
+    the self-check saw) and not owned by an offload hook (the kernel reads them directly, skipping the hook's onload)."""
+    hooks = getattr(getattr(norm, "_diffusers_hook", None), "hooks", None) or {}
+    if getattr(norm, "_hf_hook", None) is not None or any("offload" in str(name) for name in hooks):
+        return False
+    return all(t.device == x.device and t.data_ptr() % 16 == 0 for t in (norm.weight, norm.bias))
 
 
 def _rope_ok(x: Any, freqs: Any) -> bool:
@@ -602,7 +798,9 @@ def _lean_block(
 
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
-    if _lean_ok(block, args[2]):
+    # ROCm: every fallback is the exact diffusers forward ROCm ran before (the lean variant reads the modulation
+    # after attention, which a hook could observe)
+    if _lean_ok(block, args[2]) and not _is_rocm():
         return _lean_block(block, *args)
     return stock(block, *args)
 
@@ -665,6 +863,9 @@ def _make_forward(stock: Callable) -> Callable:
             temb.dtype,
             not hasattr(self.norm2, "weight") or self.norm2.weight is None,
         )
+        if _is_rocm():
+            # ROCm: the width picks PyTorch's HIP layer norm launch, so a verdict covers one width only
+            key = key + (hidden_states.shape[-1],)
         ok = _VERIFIED.get(key)
         if ok is None:
             numel = hidden_states.numel()
