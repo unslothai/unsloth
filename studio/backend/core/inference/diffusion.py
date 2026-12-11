@@ -16920,8 +16920,9 @@ class DiffusionBackend:
             spill_free_mib = spill_capacity_mib(),
             dense_denoiser = dense_denoiser,
             force = force,
-            # the route is CUDA only; a discrete ROCm card still converts on the host (an APU is priced as unified memory)
+            # discrete ROCm converts on the host (APU = unified memory); a selected variant is read as stored
             refuse_when_ineligible = device == "rocm"
+            and variant is None
             and not rocm_is_integrated(_load_device(target)),
         )
         if decision.engaged or decision.refuse:

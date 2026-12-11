@@ -114,7 +114,14 @@ def test_dense_load_fits_float16_pricing_is_unchanged():
     assert fits is True and dense == int((22700 + 9083) * 1.15)
 
 
-def _pipeline_decision(monkeypatch, tmp_path, backend, integrated, available):
+def _pipeline_decision(
+    monkeypatch,
+    tmp_path,
+    backend,
+    integrated,
+    available,
+    variant = None,
+):
     from core.inference import diffusion as dif
 
     records = []
@@ -132,7 +139,7 @@ def _pipeline_decision(monkeypatch, tmp_path, backend, integrated, available):
     target = types.SimpleNamespace(device = "cuda", backend = backend, torch_device = "cuda")
     return (
         dif.DiffusionBackend()._small_host_decision(
-            str(tmp_path), {}, target, torch.float16, lora_active = False
+            str(tmp_path), {}, target, torch.float16, lora_active = False, variant = variant
         ),
         records,
     )
@@ -152,3 +159,8 @@ def test_pipeline_load_on_a_discrete_rocm_card_with_room_loads_as_before(monkeyp
 def test_pipeline_load_on_a_rocm_apu_is_left_to_the_unified_planner(monkeypatch, tmp_path):
     d, records = _pipeline_decision(monkeypatch, tmp_path, "rocm", True, POD_AVAILABLE)
     assert d == sh.SmallHostDecision(False, "not a CUDA load") and records == []
+
+
+def test_pipeline_load_of_a_selected_fp16_variant_is_not_refused(monkeypatch, tmp_path):
+    d, _ = _pipeline_decision(monkeypatch, tmp_path, "rocm", False, POD_AVAILABLE, variant = "fp16")
+    assert d == sh.SmallHostDecision(False, "not a CUDA load")
