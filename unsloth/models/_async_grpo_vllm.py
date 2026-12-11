@@ -76,24 +76,45 @@ def _vllm_request_loader(model_ref, load_lora):
     return load
 
 
+# Device bytes packed per device-to-host transfer of a snapshot: bounds the staging peak at sync time to this (or
+# the largest single tensor) instead of the whole adapter, which reaches GBs for expert LoRA.
+_SNAPSHOT_PACK_BYTES = 64 << 20
+
+
 def _host_snapshot(tensors, dtype = None):
-    """Copies `tensors` to host memory with one device-to-host copy per dtype, so the version keeps its values
-    after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. Built outside
-    inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
+    """Copies `tensors` to host memory, packed into one flat host buffer per dtype, so the version keeps its values
+    after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. An accelerator
+    group goes over in packs of at most `_SNAPSHOT_PACK_BYTES` (or its largest tensor), one transfer each. Built
+    outside inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
     import torch
     with torch.inference_mode(False), torch.no_grad():
         groups = {}
         for name, tensor in tensors.items():
             tensor = tensor.detach()
-            if dtype is not None and tensor.is_floating_point():
-                tensor = tensor.to(dtype)
-            groups.setdefault((tensor.device, tensor.dtype), []).append((name, tensor))
+            target = dtype if dtype is not None and tensor.is_floating_point() else tensor.dtype
+            groups.setdefault((tensor.device, target), []).append((name, tensor))
         out = {}
-        for (device, _), items in groups.items():
-            # torch.cat already allocates a fresh buffer, so a CPU group needs no second copy.
-            flat = torch.cat([tensor.reshape(-1) for _, tensor in items])
-            if device.type != "cpu":
-                flat = flat.to("cpu")
+        for (device, target), items in groups.items():
+            if device.type == "cpu":
+                # torch.cat already allocates a fresh buffer, so a CPU group needs no second copy.
+                flat = torch.cat([tensor.reshape(-1).to(target) for _, tensor in items])
+            else:
+                total = sum(tensor.numel() for _, tensor in items)
+                limit = max(
+                    _SNAPSHOT_PACK_BYTES // torch.empty((), dtype = target).element_size(),
+                    max(tensor.numel() for _, tensor in items),
+                )
+                flat = torch.empty(total, dtype = target, device = "cpu")
+                start = end = 0
+                while start < total:
+                    pack, size = [], 0
+                    while end < len(items) and (not pack or size + items[end][1].numel() <= limit):
+                        pack.append(items[end][1].reshape(-1).to(target))
+                        size += pack[-1].numel()
+                        end += 1
+                    # Converted and packed on the device per pack, so only one pack is live at a time.
+                    flat[start : start + size].copy_(torch.cat(pack))
+                    start += size
             offset = 0
             for name, tensor in items:
                 size = tensor.numel()
