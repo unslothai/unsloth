@@ -35,7 +35,14 @@ def _kernel_module():
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon_half_gram.py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(name, None)
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined.
+        if has_real_cuda():
+            raise
+        pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
 
 
@@ -877,3 +884,106 @@ def test_kappa_reads_the_norm_below_float32_square_underflow(norm):
     scaled = true * kernel._kappa(Xb).item()
     low = 2**-0.6 if norm >= 1e-3 else 2**-0.6 / (8 * 16) ** 0.5
     assert low < scaled < 2**0.6, (norm, scaled)
+
+
+def test_below_the_work_gate_keeps_the_usual_cap(monkeypatch):
+    M = _load()
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    M._GRAM_GPU_WORK_BY_DEVICE.clear()
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: M._SMALL_GPU_STACK_BYTES)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+    monkeypatch.setattr(M, "_ns_dtype", lambda device, ns_dtype: torch.bfloat16)
+    cuda = torch.device("cuda", 0)
+    usual = M._SMALL_GPU_STACK_BYTES // (512 * 768 * 2)
+    gram = M._GRAM_GPU_STACK_BYTES // (512 * 768 * 2)
+    assert _work(20, 512, 768) < dict(M._GRAM_GPU_MIN_WORK)[("L4",)] <= _work(gram, 512, 768)
+    grads = [M._Matrix((20, 512, 768), cuda)]
+    assert max(c[1] for c in M._chunk_layout(grads, None)) == usual
+    grads = [M._Matrix((200, 512, 768), cuda)]
+    assert max(c[1] for c in M._chunk_layout(grads, None)) == gram
+    bf16 = torch.bfloat16
+    assert M._per_stack(cuda, 512, 768, bf16, bf16, count = 20) == usual
+    assert M._per_stack(cuda, 512, 768, bf16, bf16, count = 200) == gram
+
+
+def test_layout_traces_without_device_queries(monkeypatch):
+    M = _load()
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    M._GRAM_GPU_WORK_BY_DEVICE.clear()
+    M._HALF_GRAM_ROWS_BY_DEVICE.clear()
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: M._SMALL_GPU_STACK_BYTES)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+    cuda = torch.device("cuda", 0)
+
+    def layout(x):
+        return x + M._per_stack(cuda, 768, 2048, torch.bfloat16, torch.bfloat16)
+
+    for options in ({"fullgraph": True}, {"fullgraph": True, "dynamic": True}):
+        torch._dynamo.reset()
+        out = torch.compile(layout, backend = "eager", **options)(torch.zeros(4))
+        assert out[0].item() == M._SMALL_GPU_STACK_BYTES // (768 * 2048 * 2)
+    torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("eight", [False, True])
+def test_gram_cap_stack_out_of_memory_takes_the_usual_cap(monkeypatch, eight):
+    M = _load()
+    m, n, usual, gram = 32, 48, 4, 16
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: usual * m * n * 4)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+
+    def run(cap, limit):
+        torch.manual_seed(0)
+        weights = [
+            torch.nn.Parameter(torch.randn(12, m, n)),
+            torch.nn.Parameter(torch.randn(m, n)),
+            torch.nn.Parameter(torch.randn(5, m, n)),
+        ]
+        monkeypatch.setattr(M, "_gram_stack_bytes", lambda *a, **k: cap * m * n * 4)
+        opt = M.UnslothMuon(weights, lr = 0.02, momentum_8bit = eight)
+        empty, requests = torch.empty, []
+
+        def limited(*shape, **kwargs):
+            size = (
+                tuple(shape[0])
+                if len(shape) == 1 and isinstance(shape[0], (tuple, list))
+                else shape
+            )
+            if len(size) == 3 and tuple(size[1:]) == (m, n):
+                requests.append(size[0])
+                if size[0] > limit:
+                    raise torch.cuda.OutOfMemoryError("injected")
+            return empty(*shape, **kwargs)
+
+        for step in range(2):
+            for w in weights:
+                w.grad = torch.randn(w.shape, generator = torch.Generator().manual_seed(step))
+            monkeypatch.setattr(torch, "empty", limited)
+            try:
+                opt.step()
+            finally:
+                monkeypatch.setattr(torch, "empty", empty)
+        return [w.detach().clone() for w in weights], requests
+
+    reference, _ = run(usual, 1 << 30)
+    out, requests = run(gram, 2 * usual)
+    assert any(r > 2 * usual for r in requests)
+    for a, b in zip(out, reference):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
+
+
+def test_directions_below_float16_range_stay_bounded(monkeypatch):
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    X = torch.zeros((1, 16, 24), dtype = torch.bfloat16)
+    X[0, 0, 0] = 1
+    X[0, 1, 1] = 1e-12
+    out = kernel.gram_newton_schulz_sym([X.clone()], CO, (2, 2, 1)).double()
+    ref = _ns64(X)
+    assert ref[0, 1, 1].abs() < 1e-9
+    assert (out - ref).abs().max() < 2e-2
+    assert (out[0, 1:] - ref[0, 1:]).abs().max() < 1e-9

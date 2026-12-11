@@ -233,6 +233,7 @@ _GRAM_SCALE = 512.0
 # Below norm 1 the iteration grows a matrix by up to |a| per step until its singular values saturate near 1, so kappa
 # is capped to keep the scaled iterate's spectral norm (which bounds every entry) under _GRAM_SCALE * _KAPPA_HEADROOM:
 # a single-entry 1e-3 matrix lifted to norm 1 would otherwise reach 512 * 487 in float16 and overflow.
+# Entries below ~6e-11 of a matrix's norm flush to zero in float16 (bounded loss); per-row scaling breaks Gram symmetry.
 _KAPPA_LOG2_MAX = 100
 _KAPPA_HEADROOM = 64.0
 _KAPPA_SATURATION = 1.25  # bound on the iterate's spectral norm once a singular value has saturated
