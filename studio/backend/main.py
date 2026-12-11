@@ -1382,9 +1382,12 @@ logger = LogConfig.setup_logging(
 
 app.add_middleware(LoggingMiddleware)
 
-from core.inference.diffusion_gc_settle import HeapSettleMiddleware  # noqa: E402
+from core.inference.diffusion_gc_settle import HeapSettleMiddleware, register_work_exempt_path  # noqa: E402
 
 app.add_middleware(HeapSettleMiddleware)
+# The chat watch is a subscription, not foreground work: its stream stays open for a
+# client's lifetime and must not hold the GC settle (or any idle check) hostage.
+register_work_exempt_path("/api/chat/watch")
 
 from utils.first_response_gate import FirstResponseGateMiddleware  # noqa: E402
 
