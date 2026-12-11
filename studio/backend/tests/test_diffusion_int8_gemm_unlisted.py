@@ -833,7 +833,6 @@ def _h3_video_swap(
     gemm,
     exact = False,
 ):
-    """One H3 video attention module (Q / K / V rotated, one shared-quant processor) under a lost or passing sm86 check."""
     from core.inference import video_minimax_h3_attn as h3a
 
     attn = torch.nn.Module()
@@ -864,7 +863,6 @@ def _h3_video_swap(
 
 
 def test_h3_video_keeps_the_fused_rotation_and_shared_qkv_after_a_lost_gemm_check(monkeypatch):
-    """RTX 3090 (sm86): the H3 video load lost the rotation fuse and the shared Q / K / V quant with a lost check."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     count, recs, shared = _h3_video_swap(monkeypatch, gemm = False)
     assert count == 3

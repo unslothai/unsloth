@@ -4691,7 +4691,7 @@ ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
 # Only sm86 is measured (RTX 3060 / 3090); sm87/sm90/sm121 also race the Triton GEMM but keep today's route.
 ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
 # Generic speed layer denoisers opt in by class: each measured faster on sm86 with the passing-check route's bytes.
-# Z-Image-Turbo is out: its images differ from both routes. MiniMaxH3Transformer3DModel is the H3 video denoiser.
+# Z-Image-Turbo is out: its images differ from both routes.
 ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
     {
         "Flux3Transformer2DModel",
