@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_UnslothFusedLinearHead against TRL's newer kernel slot, which takes a trailing ``vocab_size`` (None for ordinary
-heads, the unpadded vocabulary for padded heads) and applies it in forward and backward. CPU only: the adapter is lifted
-from rl.py via ast, the zoo kernel is a fake; the real TRL kernel runs when the importable TRL has the slot."""
+"""_UnslothFusedLinearHead against TRL's kernel with a trailing ``vocab_size`` bound (forward and backward)."""
 
 from __future__ import annotations
 
@@ -147,7 +145,6 @@ def _real_kernel():
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_real_trl_kernel_matches_the_sliced_dense_oracle(monkeypatch, vocab_size, wrapped):
     _, kernel = _real_kernel()
-    # No zoo kernel: the unbounded call falls back to TRL too, so both bounds are checked against the oracle.
     monkeypatch.setitem(sys.modules, "unsloth_zoo.fused_losses.fused_linear", None)
     adapter, on_input_device = _classes()
     head = adapter(kernel)
@@ -172,7 +169,7 @@ def test_real_trl_kernel_matches_the_sliced_dense_oracle(monkeypatch, vocab_size
     logits = hidden @ weight[:limit].t() + bias[:limit]
     want = logits.log_softmax(-1).gather(-1, targets[:, None]).squeeze(-1)
     (want * upstream).sum().backward()
-    # TRL's kernel returns fp32 log-probabilities and accumulates its gradients in fp32.
+    # TRL's kernel returns and accumulates in fp32, hence these tolerances.
     torch.testing.assert_close(log_probs.detach().double(), want.detach(), rtol = 1e-5, atol = 1e-6)
     for g, t in zip(got, (hidden, weight, bias)):
         torch.testing.assert_close(g.double(), t.grad, rtol = 1e-5, atol = 1e-6)

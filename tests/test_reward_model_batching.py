@@ -132,9 +132,8 @@ def _recording(model):
 
 
 def test_unpadded_batch_keeps_one_forward_under_the_default_budget(monkeypatch):
-    # Default heuristic (no argument, variable unset or invalid): nothing to trim, so one forward as TRL runs it.
     model = _tiny_rm()
-    ids, mask = _full_batch(160, 64)  # 10240 tokens > the 8192 default
+    ids, mask = _full_batch(160, 64)
     for env in (None, "not-a-number"):
         if env is None:
             monkeypatch.delenv("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", raising = False)
@@ -158,10 +157,8 @@ def test_unpadded_batch_honours_an_explicit_budget(monkeypatch, source):
     with torch.inference_mode():
         want = model(input_ids = ids, attention_mask = mask).logits
         got = rmb.length_sorted_forward(forward, budget)(input_ids = ids, attention_mask = mask)
-    # Rows are split, never trimmed: each forward keeps the full width and stays within the budget.
     assert calls == [(2, 37)] * 4
     torch.testing.assert_close(got.logits, want, rtol = 1e-10, atol = 1e-10)
-    # Already within the budget: still one forward.
     calls.clear()
     with torch.inference_mode():
         rmb.length_sorted_forward(forward, budget)(input_ids = ids[:2], attention_mask = mask[:2])

@@ -5764,8 +5764,7 @@ class _UnslothFusedLinearHead:
                 outputs,
             )
         if vocab_size is not None:
-            # Newer TRL scores only the first vocab_size head rows (padded heads); its kernel applies the bound in
-            # both forward and backward. Older callers never pass it, and None keeps the route below unchanged.
+            # Only TRL's kernel applies the vocab_size bound for padded heads; the zoo kernel takes none.
             return self.function.apply(*args, support_ids, score_ids, vocab_size)
         if self._score_ids:
             if support_ids is not None or score_ids is not None:

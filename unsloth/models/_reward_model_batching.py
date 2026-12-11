@@ -8,8 +8,7 @@ TRL scores every completion of a generation batch with one right-padded forward 
 prompt + completion spends most of the forward on padding. The wrapper sorts the rows by length and runs them in
 micro-batches of at most ``UNSLOTH_REWARD_MODEL_BATCH_TOKENS`` padded tokens (default 8192; 0 turns it off), each
 trimmed to its own longest row, then puts the scores back in the original order. Right padding means the trimmed
-columns are padding only, so every row keeps all of its tokens and positions. With no padding to trim, only an
-explicit budget (the ``budget`` argument or the environment variable) splits the rows; a row over it runs alone.
+columns are padding only. Without padding to trim, only an explicit budget splits rows; a row over it runs alone.
 """
 
 import functools
@@ -35,7 +34,6 @@ def _token_budget():
 
 
 def _token_budget_is_set():
-    # A valid positive UNSLOTH_REWARD_MODEL_BATCH_TOKENS is the user's own limit, not the default heuristic.
     try:
         return int(os.environ.get("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", "")) > 0
     except ValueError:
@@ -138,7 +136,6 @@ def length_sorted_forward(
         if lengths is None:
             return forward(*args, **kwargs)
         lengths = lengths.tolist()
-        # No padding to trim: the default keeps one forward; an explicit budget still splits the rows (full width).
         if min(lengths) == width and budget is None and not _token_budget_is_set():
             return forward(*args, **kwargs)
         output_type, logits = None, None
