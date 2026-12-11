@@ -536,6 +536,7 @@ def test_placement_devices():
     assert place({"a": 0, "b": "cpu", "c": 1}, 2, 0) == [0, 1]
     assert place("cpu", 2, 0) is None
     assert place(object(), 2, 0) == [0, 1]
+    assert place(None, 2, 1) == [1]  # an unmapped bitsandbytes load stays on the current GPU
 
 
 def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):

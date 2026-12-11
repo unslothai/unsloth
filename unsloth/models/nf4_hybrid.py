@@ -128,7 +128,9 @@ def _placement_devices(device_map, device_count, current):
     single = index(device_map)
     if single is not None:
         return [single]
-    if device_map is None or isinstance(device_map, str) and device_map in _STRATEGIES:
+    if device_map is None:
+        return [current]  # bitsandbytes places an unmapped quantized load on the current GPU
+    if isinstance(device_map, str) and device_map in _STRATEGIES:
         return [current] + [i for i in range(device_count) if i != current]
     # The untouched default (a sentinel object) plans like "unsloth".
     if not isinstance(device_map, (str, dict)):
