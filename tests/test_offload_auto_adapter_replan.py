@@ -48,6 +48,10 @@ NAMES = (
     "_host_first_params",
     "_move_layers_to_host",
     "_move_layers_back",
+    "_trainer_generates_or_teaches",
+    "_host_promotion_swapper",
+    "_promote_host_layers_at_step",
+    "_demote_host_layers_for_eval",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6
@@ -112,7 +116,7 @@ def _harness(layer_bytes, free_after_load):
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
     state = types.SimpleNamespace(
-        free = free_after_load, swaps = [], removed = [], promoted = [], host_promoted = []
+        free = free_after_load, swaps = [], removed = [], promoted = [], host_promoted = [], host_demoted = 0
     )
 
     def estimate(
@@ -159,6 +163,10 @@ def _harness(layer_bytes, free_after_load):
         def promote_disk_to_vram(self, budgets):
             state.promoted.append(dict(budgets))
             return 0, 0
+
+        def demote_host_promotions(self):
+            state.host_demoted += 1
+            return 1, 1
 
         def promote_host_to_vram(self, budgets):
             state.host_promoted.append(dict(budgets))
@@ -208,7 +216,9 @@ def _harness(layer_bytes, free_after_load):
         "_PAIRED_FORWARD_TRAINERS": ("DPOTrainer", "ORPOTrainer", "CPOTrainer"),
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "torch": types.SimpleNamespace(
-            cuda = types.SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
+            cuda = types.SimpleNamespace(
+                is_available = lambda: True, current_device = lambda: 0, empty_cache = lambda: None
+            ),
             device = torch.device,
         ),
     }
@@ -407,22 +417,65 @@ def test_replanned_load_does_not_promote():
 
 
 def test_spare_vram_also_serves_host_ram_layers(monkeypatch):
+    """The load priced LoRA on every expert stack; with attention adapters the room left after the real batch's
+    reserve also takes host RAM layers. They are copied at the first training step, not in the trainer constructor
+    (GKD / GOLD place their teacher after it), and given back before evaluate / predict."""
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
-    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 2))
-    budget = {"cuda:0": 10 * GiB - _reserve(ns, model, 2) - 2 * GiB}
-    assert state.promoted == [budget] and state.host_promoted == [budget]
-    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 2))
+    trainer = _trainer(model, batch_size = 2)
+    ns["_replan_auto_offload_safely"](trainer)
+    keep = _reserve(ns, model, 2) + 2 * GiB
+    assert state.promoted == [{"cuda:0": 10 * GiB - keep}] and state.host_promoted == []
+    # The first step measures free memory then: a teacher placed after the constructor is already counted.
+    state.free = 9 * GiB
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == [{"cuda:0": 9 * GiB - keep}]
+    ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 1
+    # evaluate / predict give the card copies back; the next training step copies them again.
+    assert ns["_demote_host_layers_for_eval"](trainer) == 1 and state.host_demoted == 1
+    assert ns["_demote_host_layers_for_eval"](trainer) == 0
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+
+
+class GKDTrainer(SFTTrainer):
+    pass
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda m: _trainer(m, cls = GRPOTrainer),
+        # A distillation trainer is an SFTTrainer: its teacher, not its class name, rules it out.
+        lambda m: _trainer(m, cls = GKDTrainer, teacher_model = object()),
+        lambda m: _trainer(m, generation_config = object()),
+        lambda m: _trainer(m, use_vllm = True),
+    ],
+)
+def test_host_promotion_skips_teachers_and_generation(monkeypatch, make):
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
-    ns["_promote_disk_layers_for_trainer"](_trainer(model, cls = GRPOTrainer))
+    trainer = make(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
     assert state.host_promoted == []
+
+
+def test_host_promotion_needs_room_and_the_zoo_method(monkeypatch):
     ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
-    ns["_promote_disk_layers_for_trainer"](_trainer(model))
+    trainer = _trainer(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == []
+    # Without a trainer step nothing moves: a standalone predict() runs with every host layer still in host RAM.
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["_replan_auto_offload_safely"](_trainer(model))
     assert state.host_promoted == []
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     model._unsloth_block_swap.__class__.promote_host_to_vram = None
     try:
-        ns["_promote_disk_layers_for_trainer"](_trainer(model))
+        trainer = _trainer(model)
+        ns["_replan_auto_offload_safely"](trainer)
+        ns["_promote_host_layers_at_step"](trainer)
     finally:
         del model._unsloth_block_swap.__class__.promote_host_to_vram
     assert len(state.promoted) == 1 and state.host_promoted == []

@@ -7310,6 +7310,35 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
         Trainer._unsloth_settles_int8_lora_auto = True
 
+    # Host RAM layers go to spare VRAM at the first training step and come back before evaluate / predict.
+    if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
+        _training_step_before_host_promotion = Trainer.training_step
+
+        @functools.wraps(_training_step_before_host_promotion)
+        def _unsloth_training_step_promoting_host_layers(self, *args, **kwargs):
+            try:
+                _promote_host_layers_at_step(self)
+            except Exception:
+                pass
+            return _training_step_before_host_promotion(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_promoting_host_layers
+
+        def _demoting_host_layers(original):
+            @functools.wraps(original)
+            def wrapper(self, *args, **kwargs):
+                try:
+                    _demote_host_layers_for_eval(self)
+                except Exception:
+                    pass
+                return original(self, *args, **kwargs)
+
+            return wrapper
+
+        Trainer.evaluate = _demoting_host_layers(Trainer.evaluate)
+        Trainer.predict = _demoting_host_layers(Trainer.predict)
+        Trainer._unsloth_host_promotion_wrapped = True
+
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
         _original_trainer_init = Trainer.__init__
@@ -14307,14 +14336,10 @@ def _promote_disk_layers_to_spare_vram(
             free = {device: usable_cuda_bytes(device) for device in budgets}
             budgets = {device: f - keep for device, f in free.items() if f > keep}
     # The load reserved LoRA room for all linears and expert stacks; the real adapters leave more for host RAM layers.
-    promote_host = getattr(swapper, "promote_host_to_vram", None)
-    if promote_host is not None and budgets:
-        try:
-            host_moved, _ = promote_host(budgets)
-        except Exception as e:
-            print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
-            host_moved = 0
-        moved += host_moved
+    # Those are copied at the first training step (_promote_host_layers_at_step), once a teacher or anything else the
+    # trainer places after its constructor is on the card, and taken back before evaluate / predict.
+    if getattr(swapper, "promote_host_to_vram", None) is not None:
+        swapper.__dict__["_unsloth_host_promotion_keep"] = keep
     return moved
 
 
@@ -14960,6 +14985,90 @@ def _promote_disk_layers_for_trainer(trainer):
         device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
     }
     return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+
+
+def _trainer_generates_or_teaches(trainer):
+    """A trainer that places a second model or generates during training (GKD / GOLD teachers, on-policy rollouts,
+    vLLM): read from its attributes and arguments, since such trainers also subclass SFTTrainer."""
+    if any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__):
+        return True
+    args = getattr(trainer, "args", None)
+    for owner in (trainer, args):
+        if owner is None:
+            continue
+        for name in (
+            "teacher_model",
+            "teacher_model_name_or_path",
+            "ref_model",
+            "reward_model",
+            "value_model",
+        ):
+            if getattr(owner, name, None) is not None:
+                return True
+        if (
+            getattr(owner, "use_vllm", False)
+            or getattr(owner, "generation_config", None) is not None
+        ):
+            return True
+    return False
+
+
+def _host_promotion_swapper(trainer):
+    model = getattr(trainer, "model", None)
+    swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
+    if swapper is None or getattr(swapper, "promote_host_to_vram", None) is None:
+        return None, None
+    return model, swapper
+
+
+def _promote_host_layers_at_step(trainer):
+    """First training step (and the first after an evaluate / predict): copy host RAM layers into the room the trainer
+    measured at its constructor (_promote_disk_layers_to_spare_vram's reserve plus margin), as free now."""
+    model, swapper = _host_promotion_swapper(trainer)
+    if swapper is None:
+        return 0
+    keep = swapper.__dict__.get("_unsloth_host_promotion_keep")
+    if keep is None or swapper.__dict__.get("_unsloth_host_promoted_now", False):
+        return 0
+    swapper.__dict__["_unsloth_host_promoted_now"] = True
+    if _trainer_generates_or_teaches(trainer):
+        swapper.__dict__.pop("_unsloth_host_promotion_keep", None)
+        return 0
+    if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
+    free = {
+        device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
+    }
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    try:
+        moved, _ = swapper.promote_host_to_vram(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+        return 0
+    return moved
+
+
+def _demote_host_layers_for_eval(trainer):
+    """evaluate / predict run batches the step reserve never priced (per_device_eval_batch_size): give the card copies
+    back first; the next training step copies them again."""
+    model, swapper = _host_promotion_swapper(trainer)
+    if swapper is None or not swapper.__dict__.get("_unsloth_host_promoted_now", False):
+        return 0
+    swapper.__dict__["_unsloth_host_promoted_now"] = False
+    demote = getattr(swapper, "demote_host_promotions", None)
+    if demote is None:
+        return 0
+    moved, _ = demote()
+    if moved:
+        torch.cuda.empty_cache()
+    return moved
 
 
 def generation_checkpointing_mode(model, refresh = False):
