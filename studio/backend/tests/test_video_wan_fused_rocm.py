@@ -352,7 +352,26 @@ def _amd_compile(
     return out
 
 
-_F32_FMA = re.compile(r"\bv_(?:pk_)?fma(?:c|mk|ak)?_f32|\bv_(?:mac|mad)_f32")
+# GFX11 / GFX12 VOPD also dual-issues fma as v_dual_fmac / fmaak / fmamk_f32
+_F32_FMA = re.compile(r"\bv_(?:pk_|dual_)?fma(?:c|mk|ak)?_f32|\bv_(?:mac|mad)_f32")
+
+
+@pytest.mark.parametrize(
+    "line, fma",
+    [
+        ("v_fma_f32 v1, v2, v3, v4", True),
+        ("v_fmac_f32_e32 v1, v2, v3", True),
+        ("v_pk_fma_f32 v[0:1], v[2:3], v[4:5], v[6:7]", True),
+        ("v_dual_mul_f32 v1, v2, v3 :: v_dual_fmac_f32 v4, v5, v6", True),
+        ("v_dual_fmaak_f32 v1, v2, v3, 0x3f800000 :: v_dual_mov_b32 v4, v5", True),
+        ("v_dual_fmamk_f32 v1, v2, 0x3f800000, v3 :: v_dual_add_f32 v4, v5, v6", True),
+        ("v_dual_mul_f32 v1, v2, v3 :: v_dual_add_f32 v4, v5, v6", False),
+        ("v_mul_f32_e32 v1, v2, v3", False),
+        ("v_fma_mix_f32 v1, v2, v3, v4", False),
+    ],
+)
+def test_fma_pattern_covers_gfx12_dual_issue(line, fma):
+    assert bool(_F32_FMA.search(line)) is fma
 
 
 def _skip_without_amd_linker(exc):
