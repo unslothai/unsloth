@@ -689,6 +689,21 @@ def get_lora_parameters_bias(proj):
     )
 
 
+def get_lora_master_parameters_bias(proj):
+    base_layer = getattr(proj, "base_layer", proj)
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not getattr(type(state), "_unsloth_int8_nf4", False):
+        return get_lora_parameters_bias(proj)
+    del base_layer.__dict__["_unsloth_fp8_lora"]
+    try:
+        W, W_quant, A, B, s, bias = get_lora_parameters_bias(proj)
+    finally:
+        base_layer.__dict__["_unsloth_fp8_lora"] = state
+    if W.device != state.device:
+        W = W.data.to(state.device)
+    return W, W_quant, A, B, s, bias
+
+
 def _unpack_quant_state(quant_state):
     """(absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2) from a bnb
     4bit quant state, class or legacy list form. The nested fields are None (and blocksize2 0)

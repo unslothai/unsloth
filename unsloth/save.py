@@ -60,7 +60,7 @@ import functools
 from transformers.models.llama.modeling_llama import logger
 
 try:
-    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_master_parameters_bias
 except ImportError:
     # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
     def _lazy_kernel(name):
@@ -73,7 +73,7 @@ except ImportError:
 
     fast_dequantize = _lazy_kernel("fast_dequantize")
     QUANT_STATE = _lazy_kernel("QUANT_STATE")
-    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
+    get_lora_master_parameters_bias = _lazy_kernel("get_lora_master_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -1011,7 +1011,8 @@ def _merge_lora(
 ):
     bias = getattr(layer, "bias", None)
     if isinstance(layer, (Bnb_Linear4bit, Peft_Linear4bit, Peft_Linear)):
-        W, quant_state, A, B, s, bias = get_lora_parameters_bias(layer)
+        # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
+        W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
@@ -7663,6 +7664,22 @@ def _merge_base_model_name(model_name, load_in_4bit = True):
     return get_model_name(model_name, load_in_4bit = load_in_4bit)
 
 
+def _merge_reads_live_4bit_base(model, save_method):
+    if save_method != "merged_16bit":
+        return False
+    try:
+        from unsloth_zoo.saving_utils import (
+            _model_type_needs_dequant_merge_base,
+            find_lora_base_model,
+        )
+    except ImportError:
+        return False
+    try:
+        return bool(_model_type_needs_dequant_merge_base(find_lora_base_model(model)))
+    except Exception:
+        return True
+
+
 def _merge_base_resolver(in_place):
     """Base-name resolver for zoo's merge_and_overwrite_lora. An in-place merge (merged_4bit) folds LoRA into the loaded weights and keeps resolving the recorded base as is: zoo calls the resolver with load_in_4bit = False for every method, and remapping a local snapshot there would send an offline 4-bit merge to the Hub."""
     if in_place:
@@ -8695,6 +8712,9 @@ def unsloth_generic_save(
             from unsloth.models.qat_expert_stacks import release_export_caches
             _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
+            if not in_place and _merge_reads_live_4bit_base(model, save_method):
+                from unsloth.models.float8_training import int8_nf4_masters_resident
+                _merge_stack.enter_context(int8_nf4_masters_resident(model))
             _gguf_resolver = (
                 None
                 if in_place
