@@ -470,7 +470,7 @@ const THANKS_WORDS = new Set("gracias merci danke dank obrigado obrigada grazie 
 const THANKS_INTENSIFIERS = new Set("muchas muchísimas mil beaucoup vielen herzlichen muito mille большое огромное बहुत".split(" "));
 
 function isOnlyThanks(text: string): boolean {
-  const words = (text.match(TITLE_WORD) ?? []).filter((w) => w.length >= 3).map((w) => w.toLowerCase());
+  const words = (text.match(TITLE_WORD) ?? []).map((w) => w.toLowerCase());
   return words.some((w) => THANKS_WORDS.has(w)) && words.every((w) => THANKS_WORDS.has(w) || THANKS_INTENSIFIERS.has(w));
 }
 

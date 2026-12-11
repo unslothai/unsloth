@@ -345,6 +345,8 @@ test("without a model a newest message that is more than a thanks still names th
     ["Gracias. ¿Y cómo exporto a GGUF?", "Exporto a GGUF"],
     ['Explain "merci beaucoup"', "Merci beaucoup"],
     ['How do I use "vielen Dank"?', "Vielen Dank"],
+    ['Is "merci beaucoup" OK?', "Merci beaucoup"],
+    ["Merci beaucoup vs vielen Dank", "Merci beaucoup vs vielen Dank"],
   ]) {
     assert.equal(heuristicChatTitle([message(0, "user", text(last))]), title);
     assert.equal(
