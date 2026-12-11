@@ -113,6 +113,15 @@ ROOT_FLAGS = {
     "data-input-modality=pointer": "allow: pointer focus rings, set by every clicked area",
     "data-palette": "solid+palette",
     "data-palette=neon-cyberpunk": "solid+palette",
+    "data-palette=alien": "solid+palette",
+    "data-palette=black-cat": "solid+palette",
+    "data-palette=bloody-valentine": "solid+palette",
+    "data-palette=candycorn": "solid+palette",
+    "data-palette=ghost-ship": "solid+palette",
+    "data-palette=hexberry": "solid+palette",
+    "data-palette=midnight-haunt": "solid+palette",
+    "data-palette=pumpkin": "solid+palette",
+    "data-palette=the-thing": "solid+palette",
     "data-contrast-adjust": "solid+custom",
     "data-element-outline": "solid+custom",
     "data-composer-outline": "solid+custom",
@@ -206,7 +215,7 @@ def palettes() -> tuple[list[str], set[str]]:
     """Every palette id, and the ids listed in the shared palette rule of index.css."""
     themes = THEMES_TS.read_text(encoding = "utf-8")
     ids = []
-    for name in ("UNSLOTH_THEME_IDS", "FLAVOR_THEME_IDS"):
+    for name in ("UNSLOTH_THEME_IDS", "FLAVOR_THEME_IDS", "HALLOWEEN_THEME_IDS"):
         m = re.search(rf"(?:export )?const {name}\s*=\s*\[(.*?)\]", themes, re.S)
         if m:
             ids += re.findall(r'"([^"]+)"', m.group(1))
