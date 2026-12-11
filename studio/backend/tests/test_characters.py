@@ -710,6 +710,20 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     listed = client.get("/api/characters").json()["characters"]
     starters = [c for c in listed if "Starter" in c["tags"]]
     assert len(starters) == len(STARTERS)
+    assert {c["name"] for c in starters} == {
+        "Leo",
+        "Rin Takeda",
+        "Valentin Ashcombe",
+        "Kip",
+        "Brannoc Steele",
+        "Elowen",
+        "Kael Ardent",
+        "Dr. Vivienne Hart",
+        "Julian Cross",
+        "Magnus Fairweather",
+        "Ashvin Varendra",
+        "Sloane Mercer",
+    }
     assert all(c["hasAvatar"] and c["creator"] == "Unsloth" for c in starters)
     rin = next(c for c in starters if c["name"] == "Rin Takeda")
     full = client.get(f"/api/characters/{rin['id']}").json()
@@ -725,6 +739,16 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     again = client.get("/api/characters").json()["characters"]
     assert len([c for c in again if "Starter" in c["tags"]]) == len(STARTERS) - 1
     assert all(c["name"] != "Rin Takeda" for c in again)
+
+
+def test_starters_list_in_the_curated_order(client):
+    from core.characters.starters import STARTER_DIR, STARTERS
+
+    names = [
+        json.loads((STARTER_DIR / f"{s}.json").read_text())["data"]["name"] for s in STARTERS
+    ]
+    listed = client.get("/api/characters").json()["characters"]
+    assert [c["name"] for c in listed if "Starter" in c["tags"]] == names[::-1]
 
 
 def test_starter_cards_are_original_and_export_cleanly(client):
