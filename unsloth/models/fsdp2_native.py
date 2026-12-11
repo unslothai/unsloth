@@ -5458,6 +5458,20 @@ def _all_ranks_agree(flags, group):
     return out[0] if single else out
 
 
+def _raise_agreed_failure(error, group, what):
+    """Collective, after _all_ranks_agree failed: the failing rank raises its own error, every other
+    rank of `group` a RuntimeError naming the first failing rank and its message."""
+    import torch.distributed as dist
+
+    summary = None if error is None else f"{type(error).__name__}: {error}"[:1000]
+    summaries = [None] * dist.get_world_size(group)
+    dist.all_gather_object(summaries, (dist.get_rank(), summary), group = group)
+    if error is not None:
+        raise error
+    rank, message = next(((r, m) for r, m in summaries if m is not None), (None, "unknown error"))
+    raise RuntimeError(f"{what}: rank {rank} failed ({message}).")
+
+
 def _dcp_siblings(directory):
     """(previous copy, temp copies) next to a sharded optimizer directory: what a save that stopped
     between its renames leaves behind."""
@@ -5789,12 +5803,23 @@ def native_load_optimizer_sharded(model, optimizer, directory):
             "spanning the model's mesh."
         )
     options = StateDictOptions(full_state_dict = False)
-    # The target layout: this rank's shards (empty optimizer state is initialised first).
-    state = get_optimizer_state_dict(root, optimizer, options = options)
-    unstepped = _match_saved_optimizer_keys(state, directory, root)
-    # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
-    unsaved = _drop_unsaved_group_keys(state, directory)
-    decode = _q8_sharded_load_targets(root, optimizer, state, directory)
+    error = None
+    try:
+        # The target layout: this rank's shards (empty optimizer state is initialised first).
+        state = get_optimizer_state_dict(root, optimizer, options = options)
+        unstepped = _match_saved_optimizer_keys(state, directory, root)
+        # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
+        unsaved = _drop_unsaved_group_keys(state, directory)
+        decode = _q8_sharded_load_targets(root, optimizer, state, directory)
+    except Exception as exc:
+        error = exc
+    # The targets are prepared per rank (each reads .metadata): voted on before dcp.load, whose
+    # planning is collective, so a rank that failed (an unreadable file) fails every rank now
+    # instead of leaving its peers waiting there until the process group timeout.
+    if not _all_ranks_agree(error is None, group):
+        _raise_agreed_failure(
+            error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"
+        )
     dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
     for index, key, value in unsaved:
