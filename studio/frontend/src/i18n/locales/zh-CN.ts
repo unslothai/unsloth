@@ -4369,6 +4369,9 @@ export const zhCN = {
       overrideHint: "自动模式会选择可容纳模型的最快方式。取消勾选某个 GPU，可将其留给聊天或其他训练。",
       modeLabel: "模式",
       specLabel: "布局",
+      rowShardedEmbedding: "按行分片的嵌入",
+      rowShardedEmbeddingHint:
+        "FSDP2 全量微调：每个 GPU 只查找可训练输入嵌入中属于自己的行，因此从不汇集整张表。适合大词表。嵌入被卸载到 CPU 时会被忽略。",
       unavailable: "此处不可用",
       runChip: "{mode} · {count} 个 GPU",
       rankGpu: "Rank {rank} · GPU {index}",

@@ -4744,6 +4744,9 @@ export const vi = {
       overrideHint: "Tự động chọn chế độ nhanh nhất còn vừa. Bỏ chọn một GPU để để trống nó cho trò chuyện hoặc lượt chạy khác.",
       modeLabel: "Chế độ",
       specLabel: "Bố cục",
+      rowShardedEmbedding: "Embedding chia theo hàng",
+      rowShardedEmbeddingHint:
+        "Tinh chỉnh toàn phần với FSDP2: mỗi GPU chỉ tra các hàng của riêng nó trong embedding đầu vào có thể huấn luyện, nên toàn bộ bảng không bao giờ được gom lại. Hữu ích với từ vựng lớn. Bị bỏ qua khi embedding được chuyển sang CPU.",
       unavailable: "Không khả dụng ở đây",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",

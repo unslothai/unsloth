@@ -802,6 +802,15 @@ class TrainingStartRequest(BaseModel):
         max_length = 200,
         description = 'With parallel_mode "custom": the UNSLOTH_PARALLEL layout, e.g. "dp=2,tp=2".',
     )
+    fsdp2_row_sharded_embedding: bool = Field(
+        False,
+        description = (
+            "Native FSDP2 runs only: serve a trainable input embedding from each rank's own rows "
+            "(UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1), so the whole table is never all-gathered. Off by default as "
+            "in Unsloth; Unsloth ignores it, with a log line, where the embedding unit is CPU offloaded or not a "
+            "plain nn.Embedding."
+        ),
+    )
 
     s3_config: Optional[S3Config] = Field(
         None,

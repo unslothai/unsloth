@@ -4422,6 +4422,9 @@ export const ko = {
       overrideHint: "자동은 맞는 모드 중 가장 빠른 모드를 고릅니다. 채팅이나 다른 실행에 남겨 둘 GPU는 선택을 해제하세요.",
       modeLabel: "모드",
       specLabel: "구성",
+      rowShardedEmbedding: "행 분할 임베딩",
+      rowShardedEmbeddingHint:
+        "FSDP2 전체 파인튜닝: 각 GPU가 학습 가능한 입력 임베딩의 자기 행만 조회하므로 전체 테이블을 모으지 않습니다. 큰 어휘에 도움이 됩니다. 임베딩이 CPU로 오프로드되면 무시됩니다.",
       unavailable: "여기서는 사용할 수 없음",
       runChip: "{mode} · GPU {count}개",
       rankGpu: "랭크 {rank} · GPU {index}",

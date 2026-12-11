@@ -4637,6 +4637,9 @@ export const sv = {
       overrideHint: "Automatiskt väljer det snabbaste läget som får plats. Avmarkera en GPU för att lämna den ledig för chatt eller en annan körning.",
       modeLabel: "Läge",
       specLabel: "Layout",
+      rowShardedEmbedding: "Radvis delad embedding",
+      rowShardedEmbeddingHint:
+        "Fullständig finjustering med FSDP2: varje GPU slår bara upp sina egna rader i en träningsbar indata-embedding, så hela tabellen samlas aldrig. Hjälper stora vokabulär. Ignoreras när embeddingen är avlastad till CPU.",
       unavailable: "Inte tillgängligt här",
       runChip: "{mode} · {count} GPU:er",
       rankGpu: "Rank {rank} · GPU {index}",

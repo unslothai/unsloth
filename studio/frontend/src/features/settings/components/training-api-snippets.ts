@@ -103,6 +103,7 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   // This machine's GPUs.
   parallel_mode: "host",
   parallel_spec: "host",
+  fsdp2_row_sharded_embedding: "host",
   gpu_ids: "host",
   prefetch_depth: "host",
   enable_wandb: "host",

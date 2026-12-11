@@ -4795,6 +4795,9 @@ export const pl = {
       overrideHint: "Automatyczny wybiera najszybszy tryb, który się mieści. Odznacz kartę GPU, aby zostawić ją wolną dla czatu lub innego przebiegu.",
       modeLabel: "Tryb",
       specLabel: "Układ",
+      rowShardedEmbedding: "Embedding dzielony wierszami",
+      rowShardedEmbeddingHint:
+        "Pełny finetuning z FSDP2: każde GPU odczytuje tylko własne wiersze trenowalnego embeddingu wejściowego, więc cała tabela nigdy nie jest zbierana. Pomaga przy dużych słownikach. Ignorowane, gdy embedding jest przeniesiony na CPU.",
       unavailable: "Niedostępne tutaj",
       runChip: "{mode} · GPU: {count}",
       rankGpu: "Ranga {rank} · GPU {index}",

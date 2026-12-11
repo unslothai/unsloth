@@ -4522,6 +4522,9 @@ export const he = {
       overrideHint: "אוטומטי בוחר את המצב המהיר ביותר שנכנס. בטלו סימון של GPU כדי להשאיר אותו פנוי לצ'אט או להרצה אחרת.",
       modeLabel: "מצב",
       specLabel: "פריסה",
+      rowShardedEmbedding: "הטמעה מפוצלת לפי שורות",
+      rowShardedEmbeddingHint:
+        "כוונון מלא עם FSDP2: כל GPU קורא רק את השורות שלו מהטמעת קלט ניתנת לאימון, כך שהטבלה כולה אף פעם לא נאספת. עוזר עם אוצר מילים גדול. מתעלמים ממנו כשההטמעה מועברת ל-CPU.",
       unavailable: "לא זמין כאן",
       runChip: "{mode} · {count} GPU",
       rankGpu: "דרגה {rank} · GPU {index}",

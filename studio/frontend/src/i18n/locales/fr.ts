@@ -4507,6 +4507,9 @@ export const fr = {
       overrideHint: "Automatique choisit le mode le plus rapide qui convient. Décochez un GPU pour le laisser libre pour le chat ou un autre entraînement.",
       modeLabel: "Mode",
       specLabel: "Disposition",
+      rowShardedEmbedding: "Embedding partitionné par lignes",
+      rowShardedEmbeddingHint:
+        "Finetuning complet FSDP2 : chaque GPU ne lit que ses propres lignes d'un embedding d'entrée entraînable, la table entière n'est jamais rassemblée. Utile pour les grands vocabulaires. Ignoré quand l'embedding est déchargé sur le CPU.",
       unavailable: "Indisponible ici",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rang {rank} · GPU {index}",

@@ -4505,6 +4505,9 @@ export const de = {
       overrideHint: "Automatisch wählt den schnellsten Modus, der passt. Entferne den Haken bei einer GPU, um sie für Chat oder einen anderen Lauf frei zu lassen.",
       modeLabel: "Modus",
       specLabel: "Layout",
+      rowShardedEmbedding: "Zeilenweise geshardetes Embedding",
+      rowShardedEmbeddingHint:
+        "FSDP2-Vollfinetuning: Jede GPU liest nur ihre eigenen Zeilen eines trainierbaren Eingabe-Embeddings, die ganze Tabelle wird nie gesammelt. Hilft bei großen Vokabularen. Wird ignoriert, wenn das Embedding auf die CPU ausgelagert ist.",
       unavailable: "Hier nicht verfügbar",
       runChip: "{mode} · {count} GPUs",
       rankGpu: "Rang {rank} · GPU {index}",

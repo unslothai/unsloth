@@ -4529,6 +4529,9 @@ export const zhTW = {
       overrideHint: "自動模式會選擇可容納模型的最快方式。取消勾選某個 GPU，可將其留給聊天或其他訓練。",
       modeLabel: "模式",
       specLabel: "配置",
+      rowShardedEmbedding: "按列分片的嵌入",
+      rowShardedEmbeddingHint:
+        "FSDP2 完整微調：每張 GPU 只查找可訓練輸入嵌入中屬於自己的列，因此不會彙整整張表。適合大型詞彙表。嵌入卸載到 CPU 時會被忽略。",
       unavailable: "此處無法使用",
       runChip: "{mode} · {count} 個 GPU",
       rankGpu: "Rank {rank} · GPU {index}",
