@@ -1026,3 +1026,32 @@ def test_ep_resume_refuses_another_lora_b_layout():
             assert r[key] is not None and "UNSLOTH_MOE_LORA_B_LAYOUT" in r[key], r
         assert r["same"] is None and r["legacy_default"] is None, r
         assert r["recorded"] == ["rank_major"], r
+
+
+@pytest.mark.parametrize("layout", ["slot_weights", "dense_weights", "dense_every_expert"])
+def test_ep_checkpoint_replay_routing_shapes(layout, monkeypatch):
+    """Batched [1, tokens, k] ids reach replay as [tokens, k] with weights it can pair: slot weights in the
+    same shape, dense [tokens, E] weights left dense (zoo's cheap branch), gathered only at top_k == E."""
+    import types
+
+    _, tpn, epn = _modules()
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def routing(leaf, index, weights):
+        seen.append((tuple(index.shape), tuple(weights.shape)))
+        raise Stop
+
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: routing)
+    E, H, T = 4, 3, 5
+    K = E if layout == "dense_every_expert" else 2
+    dense = layout != "slot_weights"
+    probs = torch.randn(T, E).softmax(-1)
+    index = probs.topk(K, dim = -1).indices
+    weights = probs if dense else probs.gather(1, index).unsqueeze(0)
+    shard = types.SimpleNamespace(leaf = None, experts = E, by_expert = True if dense else None)
+    with pytest.raises(Stop):
+        epn._ep_experts(shard, None, torch.randn(1, T, H), index.unsqueeze(0), weights)
+    assert seen == [((T, K), (T, E if layout == "dense_weights" else K))]
