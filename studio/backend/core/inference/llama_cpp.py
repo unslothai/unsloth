@@ -11274,7 +11274,7 @@ class LlamaCppBackend:
         # Budget the child was sized for; None before any load, so no nagging on stale budgets.
         self._vram_fraction_launched: Optional[float] = None
         # Per-GPU overrides the child was sized for; None when placement never priced the budget.
-        self._vram_fraction_by_gpu_launched: Optional[dict[int, float]] = None
+        self._vram_fraction_by_gpu_launched: Optional[tuple[float, dict[int, float]]] = None
         # Budget a load has committed but not published, from planning to Popen, as _memory_pending_launch.
         self._vram_fraction_pending: Optional[float] = None
         # --batch-size / --ubatch-size the last load asked for; none = defaults or extras / env
@@ -43355,7 +43355,9 @@ class LlamaCppBackend:
                 # duplicate or failed load keeps the previous marker and the route keeps asking for
                 # reload; None when placement never used it (_budget_priced_placement).
                 self._vram_fraction_by_gpu_launched = (
-                    dict(_vram_frac_by_gpu) if _budget_priced_placement() is not None else None
+                    (_vram_frac_global, dict(_vram_frac_by_gpu))
+                    if _budget_priced_placement() is not None
+                    else None
                 )
                 self._vram_fraction_launched = _budget_priced_placement()
                 self._vram_fraction_pending = None
@@ -44189,7 +44191,13 @@ class LlamaCppBackend:
             logger.info("VRAM budget changed since launch; forcing a reload")
             return False
         _launched_by_gpu = self._vram_fraction_by_gpu_launched
-        if _launched_by_gpu is not None and _launched_by_gpu != _active_vram_fraction_parts()[1]:
+        _active_parts = _active_vram_fraction_parts()
+        # Cards without an override run at the global budget, so it is part of the identity once any card has one.
+        if (
+            _launched_by_gpu is not None
+            and (_launched_by_gpu[1] or _active_parts[1])
+            and _launched_by_gpu != _active_parts
+        ):
             logger.info("Per-GPU VRAM budget changed since launch; forcing a reload")
             return False
         if self._hand_added_projector_since_launch(candidate_extra_args):

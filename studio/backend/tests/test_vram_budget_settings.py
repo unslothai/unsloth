@@ -359,6 +359,22 @@ class TestLaunchedMarker:
             lc.GgufLoadIntent(model_identifier = "owner/repo")
         )
 
+    def test_adopt_is_refused_when_a_per_gpu_override_changed(self, monkeypatch):
+        backend, lc = self._adoptable(monkeypatch, launched = 0.5)
+        backend._vram_fraction_by_gpu_launched = (0.97, {0: 0.5})
+        monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.5)
+        monkeypatch.setattr(lc, "_active_vram_fraction_parts", lambda: (0.8, {0: 0.5}))
+
+        assert not backend.adopt_load_intent_if_matched(
+            lc.GgufLoadIntent(model_identifier = "owner/repo")
+        )
+
+        monkeypatch.setattr(lc, "_active_vram_fraction_parts", lambda: (0.97, {0: 0.5}))
+
+        assert backend.adopt_load_intent_if_matched(
+            lc.GgufLoadIntent(model_identifier = "owner/repo")
+        )
+
     def test_marker_is_committed_with_the_rest_of_the_launch_state(self):
         compact = _shared_setup_1()
         assert (
@@ -422,6 +438,22 @@ class TestRouteContract:
         monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: _Backend(), raising = False)
 
         assert not rs._vram_budget_reload_required(0.85)
+
+    def test_per_gpu_reload_compares_the_whole_budget(self, monkeypatch):
+        rs = self._settings_module()
+
+        class _Backend:
+            is_active = True
+            _vram_fraction_pending = None
+            _vram_fraction_launched = 0.5
+            _vram_fraction_by_gpu_launched = (0.97, {0: 0.5})
+
+        import routes.inference as ri
+
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: _Backend(), raising = False)
+
+        assert rs._vram_budget_reload_required(0.5, (0.8, {0: 0.5}))
+        assert not rs._vram_budget_reload_required(0.5, (0.97, {0: 0.5}))
 
 
 class TestDiffusionPath:

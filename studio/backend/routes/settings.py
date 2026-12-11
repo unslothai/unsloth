@@ -1531,7 +1531,7 @@ def _model_memory_response() -> ModelMemoryResponse:
 
 
 def _vram_budget_reload_required(
-    fraction: float, per_gpu: Optional[dict[int, float]] = None
+    fraction: float, parts: Optional[tuple[float, dict[int, float]]] = None
 ) -> bool:
     """True when a child is running that was sized against a different budget. Compares against the fraction the
     child actually launched with, so re-saving the same value does not nag for a reload. Exact equality is
@@ -1541,7 +1541,12 @@ def _vram_budget_reload_required(
 
         backend = get_llama_cpp_backend()
         launched_by_gpu = getattr(backend, "_vram_fraction_by_gpu_launched", None)
-        if launched_by_gpu is not None and launched_by_gpu != (per_gpu or {}):
+        if (
+            launched_by_gpu is not None
+            and parts is not None
+            and (launched_by_gpu[1] or parts[1])
+            and launched_by_gpu != parts
+        ):
             return True
         # An unspawned load has no _process yet; answer from the pending value.
         pending = getattr(backend, "_vram_fraction_pending", None)
@@ -1565,7 +1570,9 @@ def _vram_budget_response() -> VramBudgetResponse:
         fraction = fraction,
         is_stored = is_stored,
         per_gpu = per_gpu,
-        reload_required = _vram_budget_reload_required(min([fraction, *per_gpu.values()]), per_gpu),
+        reload_required = _vram_budget_reload_required(
+            min([fraction, *per_gpu.values()]), (fraction, per_gpu)
+        ),
     )
 
 

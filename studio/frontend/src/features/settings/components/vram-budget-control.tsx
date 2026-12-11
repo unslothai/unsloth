@@ -162,17 +162,9 @@ export function VramBudgetControl({
         });
     }, 400);
   };
-  // Not debounced: each per-GPU slider is written on change, from the map the server last returned.
+  // Not debounced; the API merges queued edits, so two cards edited back to back both keep theirs.
   const setGpuOverride = (index: number, fraction: number | null) => {
-    const next =
-      fraction === null
-        ? Object.fromEntries(
-            Object.entries(settings.perGpu).filter(
-              ([key]) => Number(key) !== index,
-            ),
-          )
-        : { ...settings.perGpu, [index]: fraction };
-    updateVramBudgetPerGpu(Object.keys(next).length > 0 ? next : null)
+    updateVramBudgetPerGpu(index, fraction, settings.perGpu)
       .then(setSettings)
       .catch((error: unknown) => {
         toast.error(
