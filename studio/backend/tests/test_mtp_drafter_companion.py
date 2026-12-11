@@ -4586,8 +4586,10 @@ def _qwen4_spill_load(
 @pytest.mark.parametrize(
     "free_mib, raw, backend_kind, expected",
     [
-        (24_000, None, "cuda", True),  # RTX 4090 / 3090: the experts spill
-        (15_800, None, "cuda", True),  # 16 GB card
+        (24_000, None, "cuda", True),  # RTX 4090 / 3090: a mild spill (ratio 1.02)
+        (19_700, None, "cuda", True),  # ratio 1.249, inside the band
+        (19_600, None, "cuda", False),  # ratio 1.255, past _AUTO_DFLASH_MAX_SPILL_RATIO
+        (15_800, None, "cuda", False),  # 16 GB card (ratio 1.56): MTP 3 beat DFlash2 n3
         (31_300, None, "cuda", False),  # RTX 5090: resident, MTP 3 wins the follow-up turn
         (29_500, None, "cuda", False),  # RTX 5090 under WDDM with a desktop
         (24_000, "0", "cuda", False),  # never
@@ -4600,6 +4602,8 @@ def _qwen4_spill_load(
     ],
     ids = [
         "24gb",
+        "band_edge_in",
+        "band_edge_out",
         "16gb",
         "32gb",
         "32gb_wddm",
@@ -4636,8 +4640,14 @@ def test_the_spill_prediction_skips_a_non_qwen4_target(monkeypatch, tmp_path):
     assert not backend._auto_dflash_spill_expected(
         files["flash_next"], model_names = ("unsloth/Qwen3.8-Flash-Next-GGUF",)
     )
-    assert llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [16_000])
-    assert not llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [31_300])
+    predicted = llama_cpp_module._auto_dflash_spill_predicted
+    assert predicted(25 * 10**9, [24_000])  # ratio 1.04
+    assert not predicted(25 * 10**9, [16_000])  # ratio 1.49: heavier spill keeps MTP
+    assert not predicted(25 * 10**9, [31_300])  # resident
+    free_mib = 20_000
+    edge = int(free_mib * 1024 * 1024 * llama_cpp_module._AUTO_DFLASH_MAX_SPILL_RATIO)
+    assert predicted(edge, [free_mib])
+    assert not predicted(edge + 1, [free_mib])
     assert not llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [])
 
 
@@ -4657,7 +4667,7 @@ def test_the_spill_prediction_counts_our_live_servers_vram_as_free(
         llama_cpp_module, "_host_pinned_input_bytes", lambda *_a, **_k: 11_520_000_000
     )
     monkeypatch.setattr(
-        LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda _b = None, **_k: [(0, 5_300)])
+        LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda _b = None, **_k: [(0, 21_000)])
     )
     monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _b = None: "cuda")
     monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda self, *_a, **_k: None)
@@ -4667,7 +4677,8 @@ def test_the_spill_prediction_counts_our_live_servers_vram_as_free(
     files = _qwen4_files(tmp_path)
     backend = LlamaCppBackend()
     backend._process = SimpleNamespace(poll = lambda: None if alive else 0)
-    backend._planned_vram_mib = {0: 26_000}
+    # 21 GB free reads as a mild spill (DFlash) unless the 10 GB our live server holds is counted.
+    backend._planned_vram_mib = {0: 10_000}
     assert (
         backend._auto_dflash_spill_expected(
             files["qwen4"], model_names = ("unsloth/Qwen4-35B-A3B-GGUF",)

@@ -6945,17 +6945,22 @@ _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
-# Auto promotes a DFlash sidecar only where a Qwen4 target is predicted to spill its routed experts on CUDA (12-10).
-# Resident, DFlash2 decoded 7-8% slower than MTP depth 3 on the follow-up turn of Studio's own two-turn coding
-# chat (RTX 5090). Spilled, each verified row pays host expert reads and DFlash2 n3 won both turns: +11-13% /
-# +6-9% over MTP depth 2 on an RTX 4090, and turn 2 on a 3090 and a 5070 Ti. Unset = that spill-only rule,
-# UNSLOTH_AUTO_DFLASH=1 = always (fetch the sidecar and prefer it), 0 = never. The dropdown's DFlash always uses it.
+# Auto promotes a DFlash sidecar only where a Qwen4 target is predicted to spill its routed experts mildly on CUDA
+# (12-11). Spill ratio = predicted GPU bytes / free VRAM, Studio tool loop vs MTP depth 3:
+#   0.80 (5090, resident): DFlash2 0.92-0.93x, so MTP 3;
+#   1.05 (4090 / 3090, UD-Q4_K_XL): DFlash2 n3 +7% turn 1, tie turn 2 (plain chat +3-16%), so DFlash2;
+#   1.59 (16 GB 5070 Ti): DFlash2 n3 -3% / -19%, so MTP 3 (_SPILLED_QWEN4_MTP_DRAFT_N_MAX).
+# Unset = that band rule, UNSLOTH_AUTO_DFLASH=1 = always (fetch the sidecar and prefer it), 0 = never. The
+# dropdown's DFlash always uses it.
 _AUTO_DFLASH_ENV = "UNSLOTH_AUTO_DFLASH"
 # Predicted spill: the target's device bytes (GGUF minus host-pinned lookup tables, plus the projector and a KV
 # floor) times this margin exceed the free VRAM of the GPUs Studio may pick. The margin keeps a target that fits
 # with ~10% to spare on MTP; a 24 GB card with Qwen4-35B-A3B UD-Q4_K_XL is predicted to spill, a 32 GB one is not.
 _AUTO_DFLASH_SPILL_MARGIN = 1.1
 _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
+# Above this spill ratio Auto keeps MTP. NOT a measured edge: it sits between the two measured points (1.05 won,
+# 1.59 lost); 20 GB-class cards and ratios in between are untested.
+_AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 
 
 def _auto_dflash_mode() -> str:
@@ -6974,8 +6979,14 @@ def _auto_dflash_enabled() -> bool:
 
 
 def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
+    """A mild predicted spill: over the margin, at most _AUTO_DFLASH_MAX_SPILL_RATIO."""
     free = sum(max(0, int(f)) for f in free_mib) * 1024 * 1024
-    return bool(free > 0 and device_bytes > 0 and device_bytes * _AUTO_DFLASH_SPILL_MARGIN > free)
+    if free <= 0 or device_bytes <= 0:
+        return False
+    return (
+        device_bytes * _AUTO_DFLASH_SPILL_MARGIN > free
+        and device_bytes <= free * _AUTO_DFLASH_MAX_SPILL_RATIO
+    )
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -9537,19 +9548,37 @@ _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
 # spilled card measured, flat in context; 3 lost low-acceptance prose on a 3090.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
+# Qwen4 (12-11): 3 beat 2 on both turns of Studio's tool loop, +11% / +21% on a spilled 16 GB 5070 Ti and
+# +9% / +2% on a spilled 4090 (prose single prompts were 4% behind on 16 GB).
+_SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT = 3
+# Sets both depths above.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
 
 
-def _spilled_moe_mtp_draft_n_max_from_env() -> int:
+def _spilled_moe_mtp_draft_n_max_from_env(
+    default: int = _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT,
+) -> int:
     raw = str(os.environ.get(_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV) or "").strip()
     try:
         value = int(raw)
     except ValueError:
-        return _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
-    return value if 1 <= value <= 16 else _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
+        return default
+    return value if 1 <= value <= 16 else default
 
 
 _SPILLED_MOE_MTP_DRAFT_N_MAX = _spilled_moe_mtp_draft_n_max_from_env()
+_SPILLED_QWEN4_MTP_DRAFT_N_MAX = _spilled_moe_mtp_draft_n_max_from_env(
+    _SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT
+)
+
+
+def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
+    """Auto's embedded MTP depth when the routed experts spill; the launch and both fit pricings agree on it."""
+    if _is_qwen4_family(model_names, ()):
+        return _SPILLED_QWEN4_MTP_DRAFT_N_MAX
+    return _SPILLED_MOE_MTP_DRAFT_N_MAX
+
+
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -14454,7 +14483,7 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         extra_args: Optional[list[str]] = None,
     ) -> bool:
-        """Unset UNSLOTH_AUTO_DFLASH: a Qwen4 target predicted to spill on CUDA (_auto_dflash_spill_predicted)."""
+        """Unset UNSLOTH_AUTO_DFLASH: a Qwen4 target predicted to spill mildly on CUDA (_auto_dflash_spill_predicted)."""
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:
@@ -14485,14 +14514,15 @@ class LlamaCppBackend:
             if mmproj_path and Path(mmproj_path).is_file():
                 device += Path(mmproj_path).stat().st_size
             spills = _auto_dflash_spill_predicted(device, (f for _i, f in free))
+            free_bytes = sum(f for _i, f in free) * 1024 * 1024
             logger.info(
-                "Auto DFlash: %.1f GB on the GPU vs %.1f GB free (margin %.2f): %s.",
+                "Auto DFlash: %.1f GB on the GPU vs %.1f GB free (spill ratio %.2f, DFlash band up to "
+                "%.2f): %s.",
                 device / 1e9,
-                sum(f for _i, f in free) * 1024 * 1024 / 1e9,
-                _AUTO_DFLASH_SPILL_MARGIN,
-                "experts expected to spill, DFlash sidecar preferred"
-                if spills
-                else "fits, keeping MTP",
+                free_bytes / 1e9,
+                device / free_bytes if free_bytes else float("inf"),
+                _AUTO_DFLASH_MAX_SPILL_RATIO,
+                "mild spill, DFlash sidecar preferred" if spills else "keeping MTP",
             )
             return spills
         except Exception as exc:  # noqa: BLE001 -- unknown keeps MTP
@@ -30782,8 +30812,8 @@ class LlamaCppBackend:
             ):
                 logger.info(
                     "Auto: keeping MTP; DFlash sidecar %s is used only when the experts are expected "
-                    "to spill to host RAM, when DFlash is chosen in the Speculative Decoding dropdown, "
-                    "or with %s=1.",
+                    "to spill mildly to host RAM, when DFlash is chosen in the Speculative Decoding "
+                    "dropdown, or with %s=1.",
                     dflash_draft_path,
                     _AUTO_DFLASH_ENV,
                 )
@@ -34029,7 +34059,9 @@ class LlamaCppBackend:
                                                 and spec_draft_n_max is None
                                                 and _extra_n_max is None
                                             ):
-                                                _mtp_eff_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                                _mtp_eff_n_max = _spilled_moe_mtp_draft_n_max(
+                                                    (model_identifier, model_path)
+                                                )
                                             else:
                                                 _mtp_eff_n_max = _mtp_spill_n_max
                                             mtp_overhead_fn = functools.partial(
@@ -34534,7 +34566,9 @@ class LlamaCppBackend:
                                     _spill_mtp_fn = functools.partial(
                                         mtp_overhead_fn,
                                         _n = (
-                                            _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                            _spilled_moe_mtp_draft_n_max(
+                                                (model_identifier, model_path)
+                                            )
                                             if _spec_canon == "auto"
                                             and spec_draft_n_max is None
                                             and _extra_n_max is None
@@ -43717,10 +43751,10 @@ class LlamaCppBackend:
             and not drafter_no_vram
         ):
             # Qwen4 spills routed experts only, so its rollback state stays small and a short draft still
-            # pays (_SPILLED_MOE_MTP_DRAFT_N_MAX). A dense hybrid whose KV stepped to spill fewer layers
+            # pays (_spilled_moe_mtp_draft_n_max). A dense hybrid whose KV stepped to spill fewer layers
             # keeps one drafted token (deeper lost decode at 12 GB).
             spill_draft_n_max = (
-                _SPILLED_MOE_MTP_DRAFT_N_MAX
+                _spilled_moe_mtp_draft_n_max((model_identifier, model_path))
                 if self.n_moe_layers > 0
                 else _SPILLED_DENSE_MTP_DRAFT_N_MAX
             )
