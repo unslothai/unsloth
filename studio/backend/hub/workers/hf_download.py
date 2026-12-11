@@ -738,35 +738,35 @@ def _preflight_disk_space(
     from hub.utils import download_reservations
     from hub.utils.download_registry import existing_blob_bytes
     from hub.utils.hf_cache_state import hf_cache_root
+    from hub.utils.snapshot_reuse import paths_in_snapshot
     from utils.download_capacity import download_free_bytes
 
     try:
-        size_by_hash: dict[str, int] = {}
-        unhashed_bytes = 0
         files = []
         for expected in expected_files:
             size = int(getattr(expected, "size", 0) or 0)
-            if size <= 0:
-                continue
-            blob_hash = getattr(expected, "sha256", None)
-            files.append((blob_hash or None, getattr(expected, "path", None), size))
-            if blob_hash:
-                # Dedup by content hash: a blob listed under two filenames is written once, so count it once.
-                size_by_hash[blob_hash] = size
-            else:
-                unhashed_bytes += size
-        total_expected = sum(size_by_hash.values()) + unhashed_bytes
-        if total_expected <= 0:
-            return
-
-        def still_needed() -> int:
-            already_have = existing_blob_bytes(repo_type, repo_id, frozenset(size_by_hash))
-            return max(0, total_expected - already_have)
-
-        if still_needed() <= 0:
+            if size > 0:
+                blob_hash = getattr(expected, "sha256", None)
+                files.append((blob_hash or None, getattr(expected, "path", None), size))
+        if not files:
             return
         root = hf_cache_root(create = True)
         if root is None:
+            return
+
+        def still_needed() -> int:
+            # A no-symlink cache moves a finished file into snapshots/, so a peer finishing a shared file leaves no blob.
+            finished = paths_in_snapshot(
+                repo_type, repo_id, commit_hash, [path for _, path, _ in files], hub_cache = root
+            )
+            pending = [(h, size) for h, path, size in files if path not in finished]
+            # Dedup by content hash: a blob listed under two filenames is written once, so count it once.
+            size_by_hash = {h: size for h, size in pending if h}
+            unhashed_bytes = sum(size for h, size in pending if not h)
+            already_have = existing_blob_bytes(repo_type, repo_id, frozenset(size_by_hash))
+            return max(0, sum(size_by_hash.values()) + unhashed_bytes - already_have)
+
+        if still_needed() <= 0:
             return
     except Exception:
         return

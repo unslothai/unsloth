@@ -80,14 +80,18 @@ def _preflight(
     *,
     free = FREE,
     repo_type = "model",
+    commit = None,
 ):
     import hub.utils.hf_cache_state as cache_state_mod
 
     monkeypatch.setattr(cache_state_mod, "hf_cache_root", lambda **k: Path(root))
     monkeypatch.setattr(download_capacity, "_macos_download_capacity", lambda _p: None)
     monkeypatch.setattr(shutil, "disk_usage", lambda _p: SimpleNamespace(free = free))
-    files = [SimpleNamespace(size = size, sha256 = sha) for sha, size in sizes.items()]
-    hf_download._preflight_disk_space(repo_type, repo_id, files)
+    files = [
+        SimpleNamespace(size = size, sha256 = sha, path = f"{sha[:8]}.gguf")
+        for sha, size in sizes.items()
+    ]
+    hf_download._preflight_disk_space(repo_type, repo_id, files, commit)
 
 
 def _finished_snapshot_file(root, repo_id, sha, size):
@@ -224,6 +228,23 @@ def test_a_shared_file_the_other_variant_finishes_meanwhile_is_not_needed_again(
     )
 
     _preflight(monkeypatch, tmp_path, "org/vision-GGUF", {"b" * 64: 20 * MB, mmproj: 5 * MB})
+
+
+def test_a_shared_file_already_in_a_no_symlink_snapshot_is_not_needed_again(
+    monkeypatch, tmp_path, running_download
+):
+    peer_only, mmproj = "a" * 64, "f" * 64
+    running_download(tmp_path, "org/vision-GGUF", {peer_only: 30 * MB, mmproj: 5 * MB})
+    _finished_snapshot_file(tmp_path, "org/vision-GGUF", mmproj, 5 * MB)
+
+    _preflight(
+        monkeypatch,
+        tmp_path,
+        "org/vision-GGUF",
+        {"b" * 64: 20 * MB, mmproj: 5 * MB},
+        free = 51 * MB,
+        commit = COMMIT,
+    )
 
 
 def test_a_download_on_another_volume_holds_nothing_here(monkeypatch, tmp_path, running_download):
