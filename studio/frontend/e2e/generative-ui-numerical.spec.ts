@@ -45,6 +45,26 @@ async function replayTool(page: Page, ui: string, prompt: string) {
   return () => requests;
 }
 
+test("guarded numeric input recalculates after empty and malformed values", async ({ page }) => {
+  await openChat(page);
+  const requests = await replayTool(page, [
+    'root = Stack([field, result, chart])',
+    '$input = "5"',
+    'field = Input("input", "Enter value", "text", null, $input)',
+    'n = @Number($input)',
+    'safe = n == null ? 0 : n',
+    'result = MetricIndicatorInline("" + safe, "Guarded value")',
+    'chart = LineChart(["Start", "End"], [Series("Value", [0, safe])])',
+  ].join("\n"), "Make a calculator.");
+  const root = page.locator(rootSelector);
+  for (const [value, expected] of [["5", "5"], ["", "0"], ["bad", "0"], ["12", "12"]]) {
+    await root.getByPlaceholder("Enter value").fill(value);
+    await expect(metric(root, "Guarded value")).toHaveText(expected);
+    await expect(root.locator("path.openui-line-chart-line")).toHaveCount(1);
+  }
+  expect(requests()).toBe(1);
+});
+
 test("compound interest metrics and both growth series recalculate locally", async ({ page }, info) => {
   await openChat(page);
   const persisted = page.waitForResponse(response =>

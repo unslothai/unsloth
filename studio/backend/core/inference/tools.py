@@ -15966,6 +15966,8 @@ def _openui_form_fields_error(code: str) -> "str | None":
 
 
 _OPENUI_STATEMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)$")
+# @Number returns null on invalid input. A comparison tests it without plotting it.
+_OPENUI_NULL_CHECK_RE = re.compile(r"[!=]=\s*\bnull\b|\bnull\b\s*[!=]=")
 _OPENUI_MISSING_VALUE_RE = re.compile(r"\b(?:null|undefined|NaN|Infinity)\b")
 
 
@@ -15992,7 +15994,9 @@ def _openui_chart_gap_error(code: str) -> "str | None":
     """Series values are numbers only and OpenUI draws an absent value as 0, so a
     placeholder for a missing observation must not reach the chart."""
     for texts in _openui_series_data(code):
-        if any(_OPENUI_MISSING_VALUE_RE.search(text) for text in texts):
+        if any(
+            _OPENUI_MISSING_VALUE_RE.search(_OPENUI_NULL_CHECK_RE.sub(" ", text)) for text in texts
+        ):
             return (
                 "chart Series values must be observed numbers; null, NaN and Infinity are not "
                 "allowed and charts cannot show missing values. Leave unobserved labels out, or "

@@ -230,6 +230,31 @@ def test_observed_only_chart_and_table_pass_without_filling_gaps():
     assert result.startswith("OpenUI program passed")
 
 
+def test_series_accepts_number_guards_inline_and_in_referenced_statements():
+    for guard in ("n == null ? 0 : n", "null != n ? n * 2 : 0", "n!=null ? n : 1"):
+        for values in (f"[{guard}]", "points"):
+            result = _chart_result(
+                "root = Stack([chart])\n"
+                '$input = ""\n'
+                "n = @Number($input)\n"
+                f"points = [{guard}]\n"
+                f'chart = LineChart(["A"], [Series("Value", {values})])'
+            )
+            assert result.startswith("OpenUI program passed"), result
+
+
+def test_series_guard_does_not_allow_missing_results():
+    for invalid in ("null", "NaN", "Infinity", "-Infinity", "undefined"):
+        result = _chart_result(
+            "root = Stack([chart])\n"
+            '$input = "bad"\n'
+            "n = @Number($input)\n"
+            f"points = [n == null ? {invalid} : n]\n"
+            'chart = LineChart(["A"], [Series("Value", points)])'
+        )
+        assert "chart Series values must be observed numbers" in result
+
+
 def test_missing_observation_placeholders_are_rejected_for_repair():
     for values in ("[30, null, 40, null, 35]", "[30, NaN, 40]", "[30, Infinity, 40]"):
         inline = _chart_result(
