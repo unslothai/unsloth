@@ -189,12 +189,15 @@ export function openRunConfigTarget(
     pending.value,
     target,
     runtime,
-    isServedByMlx(
-      false,
-      platform.deviceType,
-      platform.chatOnlyReason,
-      platform.mlxInference,
-    ),
+    !platform.fetched ||
+      platform.verdictStale ||
+      platform.detectionDeferred ||
+      isServedByMlx(
+        false,
+        platform.deviceType,
+        platform.chatOnlyReason,
+        platform.mlxInference,
+      ),
   );
   if (formatError) {
     runConfigInbox.clear(pending.id);

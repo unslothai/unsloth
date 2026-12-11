@@ -85,7 +85,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
   const { inbox, receiver } = session.loadDocument();
   const { errors, notices, cleared } = session;
   const loading = new Map<number, string>();
-  const platform = { deviceType: "linux", mlxInference: true };
+  const platform = { deviceType: "linux", mlxInference: true, fetched: true, verdictStale: false, detectionDeferred: false };
   let toastId = 0;
   const lookups: {
     target: Target;
@@ -398,6 +398,16 @@ test("a known safetensors model is refused for GGUF links and needs an MLX machi
   }
   assert.match(app.errors[1], /needs a Mac that runs MLX/);
   assert.equal(app.lookups.length, 1);
+  for (const unsettled of [{ fetched: false }, { verdictStale: true }, { detectionDeferred: true }]) {
+    Object.assign(app.platform, { deviceType: "linux", fetched: true, verdictStale: false, detectionDeferred: false }, unsettled);
+    const id = `unsettled-${Object.keys(unsettled)[0]}`;
+    app.inbox.submit({ id, value: { format: "mlx", config: { nParallel: 3 } }, selectedModel: "owner/native" });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot() });
+    assert.equal(app.inbox.getSnapshot()?.id, id);
+    assert.equal(app.errors.length, 2);
+  }
+  Object.assign(app.platform, { fetched: true, verdictStale: false, detectionDeferred: false });
+  app.inbox.clear(app.inbox.getSnapshot()!.id);
   for (const mlxRefused of [false, true]) {
     app.inbox.submit({ id: `bare-${mlxRefused}`, value: { format: "mlx", config: { nParallel: 3 } } });
     app.lookupFromHub({ pending: app.inbox.getSnapshot(), mlxRefused });
