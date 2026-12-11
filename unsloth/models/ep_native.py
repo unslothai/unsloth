@@ -863,8 +863,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
         y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
     idle = row.numel() == 0
+    recv_rows = got_x.shape[0]
+    tie = None
     if idle:
         # Nothing routed: zero row keeps expert grads defined; ranks run the exchange backward.
+        tie = got_x[:0].sum() + got_w[:0].sum()
         xc = got_x.new_zeros((1, x.shape[-1])) + got_x[:0].sum()
         ic = got_index.new_zeros((1, 1))
         wc = got_w.new_zeros((1, 1)) + got_w[:0].sum()
@@ -872,6 +875,9 @@ def _ep_experts(shard, prior, hidden, index, weights):
         xc = tpn._rows_gather(got_x, row)
         ic = (got_index[row, slot] - lo).unsqueeze(1)
         wc = got_w[row, slot].unsqueeze(1)
+    # The gathers' backward keeps only shapes and indices: drop the receive buffers before the experts run, so
+    # their peak does not also hold every received row.
+    del got_x, got_w, got_index
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
@@ -882,11 +888,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
     with tpn._expert_locals(shard), torch.no_grad() if no_grad else contextlib.nullcontext():
         yc = prior(xc, ic, wc)
     yc = yc.reshape(-1, yc.shape[-1])  # transformers 4.x gpt-oss returns [rows, 1, hidden]
-    y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
+    y_got = yc.new_zeros((recv_rows, yc.shape[-1]))
     if not idle:
         y_got = tpn._rows_add_(y_got, row, yc)
     elif no_grad:
-        y_got = y_got + (got_x[:0].sum() + got_w[:0].sum()).to(y_got.dtype)
+        y_got = y_got + tie.to(y_got.dtype)
         # Frozen inputs (experts-only LoRA): busy ranks still run the exchange backward through their experts.
         if (
             torch.is_grad_enabled()
