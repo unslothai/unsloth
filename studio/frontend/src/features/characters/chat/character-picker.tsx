@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon, Tick02Icon, Upload01Icon } from "@hugeicons/core-free-icons";
@@ -60,6 +61,10 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
       .filter((c) => c && !excluded.has(c.id))
       .filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.tags.some((tag) => tag.toLowerCase().includes(needle)));
   }, [order, characters, excludeKey, query]);
+  // Top and bottom fades show only where the list runs on past its edge.
+  const fades = useScrollFades();
+  const { refresh } = fades;
+  useEffect(() => refresh(), [list.length, refresh]);
 
   function choose(id: string) {
     if (!multiSelect) {
@@ -100,7 +105,12 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
                 <Switch checked={multiSelect} onCheckedChange={(next) => { setMultiSelect(next); setPicked([]); }} />
               </label>
             ) : null}
-            <ul className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2" data-testid="character-picker-list">
+            <ul
+              ref={fades.attach}
+              onScroll={fades.onScroll}
+              className={cn("panel-scroll-fade-action -mx-2 min-h-0 flex-1 overflow-y-auto px-2", fades.className)}
+              data-testid="character-picker-list"
+            >
               {status === "error" && order.length === 0 ? (
                 <li>
                   <LoadFailed compact={true} onRetry={() => void useCharactersStore.getState().refresh().catch(() => undefined)} />

@@ -1,33 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useT } from "@/i18n";
-import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type FC, Fragment, type ReactNode, type Ref, useState } from "react";
 
-/** A `<details>` summary with the standard chevron at its end, flipped while open. */
+/** A `<details>` summary: label, a right chevron beside it that turns down while open, and an optional value at the end. */
 export function DisclosureSummary({
   className,
   children,
+  value,
 }: {
   className?: string;
   children: ReactNode;
+  value?: ReactNode;
 }) {
   return (
     <summary
       className={cn(
-        "flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm focus-visible:outline-ring [&::-webkit-details-marker]:hidden",
+        "group/disclosure flex cursor-pointer list-none items-center gap-1.5 rounded-sm text-foreground focus-visible:outline-ring [&::-webkit-details-marker]:hidden",
         className,
       )}
     >
-      <span className="min-w-0">{children}</span>
+      <span className="min-w-0 truncate">{children}</span>
       <HugeiconsIcon
-        icon={ChevronDownStandardIcon}
+        icon={ChevronRightStandardIcon}
         strokeWidth={1.75}
-        className="size-4 shrink-0 text-muted-foreground transition-transform [details[open]>summary>&]:rotate-180"
+        className="size-3.5 shrink-0 text-muted-foreground transition-[transform,color] group-hover/disclosure:text-foreground [details[open]>summary>&]:rotate-90"
       />
+      {value != null ? <span className="ml-auto shrink-0 pl-3 tabular-nums text-muted-foreground">{value}</span> : null}
     </summary>
   );
 }
@@ -213,9 +216,7 @@ function Breakdown({
       </div>
       {data.inventories?.filter((group) => group.items.length > 0).map((group) => (
         <details key={group.key}>
-          <DisclosureSummary>
-            {group.label} ({group.items.length})
-          </DisclosureSummary>
+          <DisclosureSummary value={group.items.length}>{group.label}</DisclosureSummary>
           <ul className="mt-1 max-h-40 overflow-y-auto text-xs leading-5 text-muted-foreground">
             {group.items.map((item, index) => <li key={index} className="break-words">{item}</li>)}
           </ul>
