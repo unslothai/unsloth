@@ -5,9 +5,8 @@ import { isTauri } from "@/lib/api-base";
 import {
   downloadFile,
   downloadUrlStreaming,
-  isDownloadCancelled,
 } from "@/lib/native-files";
-import { downloadRecipeJobDataset } from "../../api";
+import { RecipeGetError, downloadRecipeJobDataset } from "../../api";
 import type { RecipeExecutionRecord } from "../../execution-types";
 import { hasCompleteLocalDataset } from "../../executions/execution-helpers";
 
@@ -46,21 +45,20 @@ export async function downloadExecutionDataset(
   const filenameStem = buildDownloadFilename(execution);
 
   if (execution.jobId) {
-    try {
-      const { url, filename } = await downloadRecipeJobDataset(execution.jobId, {
-        artifactPath: execution.artifact_path,
-        filename: filenameStem,
-      });
-      await downloadUrlStreaming(url, filename);
+    const download = await downloadRecipeJobDataset(execution.jobId, {
+      artifactPath: execution.artifact_path,
+      filename: filenameStem,
+    }).catch((error: unknown) => {
+      // The server can discard in-memory rows while this client still holds a preview.
+      // Artifact-backed runs can refer to files that cached JSONL cannot restore.
+      if (!execution.artifact_path && error instanceof RecipeGetError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    });
+    if (download) {
+      await downloadUrlStreaming(download.url, download.filename);
       return isTauri ? "saved" : "started";
-    } catch (error) {
-      if (isDownloadCancelled(error)) {
-        throw error;
-      }
-      // An artifact-backed run keeps images beside the parquet; a bare JSONL would lose them.
-      if (execution.artifact_path) {
-        throw error;
-      }
     }
   }
 
