@@ -216,8 +216,12 @@ def test_float32_on_rocm_gfx11_keeps_the_stock_path_after_a_bf16_check(
 ):
     # fla's float32 kernels fault on gfx11, so zoo routes its public function to torch there and
     # raises in the low-level entry points the op calls: a bf16 verdict must not route float32.
-    faults = frozenset({None, 0}) if blocked else frozenset()
-    monkeypatch.setattr(B, "_rocm_fp32_fault_devices", lambda: faults, raising = False)
+    # The harness runs on CPU tensors: stand in for float32 on a gfx11 device.
+    monkeypatch.setattr(B, "_rocm_fp32_fault_devices", lambda: frozenset({0}), raising = False)
+    if blocked:
+        monkeypatch.setattr(
+            B, "_gdn_fp32_faults", lambda q: q.dtype == torch.float32, raising = False
+        )
     layer = _layer(monkeypatch)
     x = torch.ones(1, 8, 4, dtype = torch.bfloat16, requires_grad = True)
     layer(x, cu_seqlens = torch.tensor([0, 4, 8], dtype = torch.int32)).sum().backward()
@@ -250,3 +254,10 @@ def test_rocm_fp32_fault_devices(monkeypatch, hip, archs, expected):
         lambda index: types.SimpleNamespace(gcnArchName = archs[index]),
     )
     assert B._rocm_fp32_fault_devices() == expected
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [expected])
+    for index in range(len(archs)):
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            q = types.SimpleNamespace(dtype = dtype, device = torch.device("cuda", index))
+            assert B._gdn_fp32_faults(q) == (dtype == torch.float32 and index in expected)
+    # CPU tensors are never on a gfx11 device.
+    assert not B._gdn_fp32_faults(torch.ones(1))

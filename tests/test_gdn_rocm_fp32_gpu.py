@@ -11,8 +11,6 @@ import time
 import pytest
 import torch
 
-pytestmark = pytest.mark.gpu
-
 
 def _gfx11():
     if not torch.cuda.is_available() or not getattr(torch.version, "hip", None):

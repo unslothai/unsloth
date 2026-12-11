@@ -2236,6 +2236,15 @@ def _rocm_fp32_fault_devices():
         return frozenset()
 
 
+def _gdn_fp32_faults(q):
+    return (
+        q.dtype == torch.float32
+        and bool(_GDN_FP32_FAULTS[0])
+        and q.device.type == "cuda"
+        and q.device.index in _GDN_FP32_FAULTS[0]
+    )
+
+
 _GDN_STATS = {
     "self_check": None,
     "routed": 0,
@@ -2323,11 +2332,7 @@ def _gdn_chunk_adapter(original):
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
-            and not (
-                q.dtype == torch.float32
-                and _GDN_FP32_FAULTS[0]
-                and (q.device.index is None or q.device.index in _GDN_FP32_FAULTS[0])
-            )
+            and not _gdn_fp32_faults(q)
             and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False

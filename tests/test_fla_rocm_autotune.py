@@ -250,12 +250,15 @@ def test_mixed_host_shared_tuner_keeps_each_arch_winner(monkeypatch, archs, reus
     expected = {i: 32 if arch.startswith("gfx115") else 64 for i, arch in enumerate(archs)}
     for order in ((0, 1), (1, 0)):
         tuner, benched = _dhu_tuner(cache, triton, monkeypatch, reuse)
-        for _ in range(2):
+        for rep in range(2):
             for index in order:
                 assert tuner.run(q = _on(index), T = 512) == expected[index], (order, index)
                 assert tuner.best_config.kwargs["BV"] == expected[index]
-        # Narrowed gfx115x never benchmarks; the other architecture benchmarks once, not per launch.
-        assert benched == [32, 64]
+            if rep == 0:
+                first = list(benched)
+        # The non-gfx115x architecture benchmarks once (older Triton also times the single narrowed
+        # gfx115x config), and nothing benchmarks again on the second round.
+        assert benched == first and benched.count(64) == 1 and len(benched) in (2, 3)
         assert tuner.run(q = _on(order[0]), T = 1024) == expected[order[0]]
 
 
