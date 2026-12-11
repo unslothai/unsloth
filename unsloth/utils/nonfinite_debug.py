@@ -19,10 +19,10 @@ Off (the default) registers nothing, so default runs pay nothing. On, every modu
 hook that queues a device-side "has non-finite" flag; flags are resolved once per optimizer step
 (one host sync), so the forward itself does not sync per module.
 
-The report names the first container module (a module with children, e.g. `model.layers.2.mlp`)
-whose output was non-finite in forward execution order, plus the first leaf (e.g.
-`model.layers.2.mlp.down_proj`) inside it. Containers finish after their children, so the first
-non-finite container is the smallest block that produced the bad value.
+The report names the first module whose output was non-finite in forward execution order. Modules
+finish after their children, so that is where the bad value was produced. A leaf (e.g.
+`model.layers.2.mlp.down_proj`) is reported inside its enclosing hooked container (e.g.
+`model.layers.2.mlp`); a leaf with none (a top level `lm_head`) is reported by itself.
 
 Forward hooks only record while the root module's own forward is running in training mode, so a
 gradient-checkpointing recompute during backward (which calls the layers, not the root) and
@@ -157,17 +157,21 @@ class NonFiniteTracker:
         if self.reported:
             return None
         report = None
-        containers = [e for e in forward_events if not e[1]]
-        index = self._first_true([e[2] for e in containers])
+        index = self._first_true([e[2] for e in forward_events])
         if index >= 0:
-            name = containers[index][0]
-            leaves = [e for e in forward_events if e[1] and e[0].startswith(name + ".")]
-            leaf_index = self._first_true([e[2] for e in leaves])
+            # First in execution order, leaves included: an embedding or top level lm_head that
+            # overflows must not be blamed on the next container that inherits its NaN.
+            name, is_leaf, _ = forward_events[index]
+            module, leaf = name, None
+            if is_leaf:
+                parents = [e[0] for e in forward_events if not e[1] and name.startswith(e[0] + ".")]
+                if parents:
+                    module, leaf = max(parents, key = len), name
             report = {
                 "phase": "forward",
                 "step": step,
-                "module": name,
-                "leaf": leaves[leaf_index][0] if leaf_index >= 0 else None,
+                "module": module,
+                "leaf": leaf,
             }
         else:
             backward_events = [e for e in backward_events if e[1] is not None]

@@ -80,6 +80,27 @@ def test_reports_first_nonfinite_module(capsys):
     assert tracker.resolve(step = 8) is None
 
 
+def test_embedding_overflow_is_not_blamed_on_the_next_block():
+    model = _tiny_llama(poison_layer = None)
+    with torch.no_grad():
+        model.model.embed_tokens.weight.fill_(float("inf"))
+    tracker = nfd.NonFiniteTracker(model)
+    _step(model)
+    report = tracker.resolve(step = 1)
+    assert report["phase"] == "forward"
+    assert (report["module"], report["leaf"]) == ("model", "model.embed_tokens")
+
+
+def test_top_level_lm_head_overflow_is_a_forward_hit():
+    model = _tiny_llama(poison_layer = None)
+    with torch.no_grad():
+        model.lm_head.weight.mul_(1e38)
+    tracker = nfd.NonFiniteTracker(model)
+    _step(model)
+    report = tracker.resolve(step = 1)
+    assert report == {"phase": "forward", "step": 1, "module": "lm_head", "leaf": None}
+
+
 def test_healthy_model_reports_nothing():
     model = _tiny_llama(poison_layer = None)
     tracker = nfd.NonFiniteTracker(model)
