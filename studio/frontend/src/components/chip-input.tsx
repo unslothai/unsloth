@@ -118,7 +118,6 @@ export function ChipInput({
         </span>
       ))}
       <input
-        // Without chips the placeholder lines up with a plain input's text.
         className={`nodrag min-w-16 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground ${values.length === 0 ? "pl-2" : ""}`}
         placeholder={values.length === 0 ? placeholder : ""}
         value={draft}

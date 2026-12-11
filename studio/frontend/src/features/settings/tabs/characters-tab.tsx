@@ -56,7 +56,6 @@ const CHOICES: Record<ChoiceKey, [string, TranslationKey][]> = {
 export function CharactersTab() {
   const t = useT();
   const prefs = useCharacterPreferences();
-  // The page keeps the last sort it was shown with; this sets the same stored choice.
   const [sort, setSort] = useState<SortKey>(readSort);
 
   const choice = (key: ChoiceKey, label: TranslationKey, description: TranslationKey) => (
@@ -103,7 +102,6 @@ export function CharactersTab() {
           aria-label={t(label)}
           onChange={(value) => prefs.set({ [key]: value })}
         />
-        {/* Fixed width so both inputs line up whatever the unit's length. */}
         <span className="w-16 text-xs font-medium text-muted-foreground">{t(unit)}</span>
       </div>
     </SettingsRow>

@@ -43,7 +43,6 @@ const SENTENCE_END = new Set([
 // Ends that need no letter before them ("wow !"); quotes, brackets and markup do.
 const HARD_END = new Set([".", "!", "?", "。", "！", "？", "…", "~"]);
 
-/** A finished reply cut back to its last full sentence; text with no sentence end is left whole. */
 export function trimIncompleteSentence(text: string): string {
   const trimmed = text.trimEnd();
   for (let index = trimmed.length - 1; index >= 0; index -= 1) {

@@ -25,7 +25,6 @@ test("the character reply chips sit inside the composer, not on a band above it"
   assert.doesNotMatch(read("index.css"), /\.character-speaker-bar::before/);
   const bar = read("features/characters/chat/speaker-bar.tsx");
   assert.match(bar, /if \(!thread \|\| !threadId \|\| !suggestions\) return null;/);
-  // Typing fades the row but keeps its height.
   assert.match(bar, /const faded = hasDraft && !writing;/);
   assert.match(bar, /faded && "pointer-events-none opacity-0"/);
 });

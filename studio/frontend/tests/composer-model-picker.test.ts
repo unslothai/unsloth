@@ -1839,7 +1839,6 @@ test("the collapsed icon chip never ejects and its tooltip names only the model"
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  // At any width: a narrow pane collapses the chip as a phone does.
   assert.match(picker, /return label instanceof HTMLElement && getComputedStyle\(label\)\.display === "none";/);
   const css = readSrc("index.css");
   const collapsed = css.slice(css.indexOf("@container (max-width: 36rem) {"));

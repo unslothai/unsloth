@@ -21,7 +21,6 @@ export function KnowledgeTab() {
             <p className="text-sm text-muted-foreground">{description}</p>
           </header>
         )}
-        // Owner-only, as in General and Data: its routes are.
         listFooter={isOwner ? <DocumentsRagSection /> : null}
       />
     </div>
