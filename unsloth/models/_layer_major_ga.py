@@ -486,8 +486,7 @@ def _timing_step_begin(trainer, samples = None):
         state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
     if state["t"] is not None:
         # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
-        # Only that one: when it also compiled, the first step that compiles nothing is still a standard sample,
-        # often the only one before windows start (else every run pays the standard control steps).
+        # Only that one: a later step that compiles nothing still counts; skipping it forces control steps.
         state["warm"] = True
     state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
     ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)

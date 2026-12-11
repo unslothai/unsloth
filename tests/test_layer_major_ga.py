@@ -271,8 +271,6 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize("fp16", [False, True])
 def test_trainer_matches_standard_accumulation_bitwise_on_cuda(ga, tmp_path, monkeypatch, fp16):
-    """The same windows on one CUDA card (fp32, and fp16 autocast with loss scaling as on a T4) keep every logged
-    loss and trained weight bitwise those of standard accumulation."""
     if torch.cuda.device_count() > 1:
         pytest.skip("Trainer wraps several visible GPUs in DataParallel, which runs no windows")
     mod, engine = ga
@@ -1737,9 +1735,6 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
 def test_auto_timing_keeps_the_first_compile_free_standard_step(
     ga, tmp_path, monkeypatch, capsys, window_s, windows, off
 ):
-    """torch.compile builds graphs in steps 1 and 2, so step 3 is the only standard step timed before windows start
-    at step 4. It is the timing baseline (only step 1 is warm-up): clearly faster windows keep going with no
-    standard control steps, slower ones still go off after the controls."""
     import types
 
     mod, engine = ga
