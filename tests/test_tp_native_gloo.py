@@ -1345,9 +1345,15 @@ def _case_kv_spread_reload(rank, world, tmp, arch, overrides):
     tp_dir, ref_dir = os.path.join(tmp, "tp"), os.path.join(tmp, f"ref{rank}")
     ids = _batch(build(repo, overrides, lora = False), seed = 3)
     with torch.no_grad():
-        ref = PeftModel.from_pretrained(build(repo, overrides, lora = False), ref_dir)
-        one = PeftModel.from_pretrained(build(repo, overrides, lora = False), tp_dir)
-        model = PeftModel.from_pretrained(build(repo, overrides, lora = False), tp_dir)
+        ref = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), ref_dir, torch_device = "cpu"
+        )
+        one = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), tp_dir, torch_device = "cpu"
+        )
+        model = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), tp_dir, torch_device = "cpu"
+        )
         mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
         tpn.apply_tensor_parallel(model, mesh["tp"])
         res["reload"] = {
