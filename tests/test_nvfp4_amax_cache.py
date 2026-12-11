@@ -376,7 +376,7 @@ def test_hooks_first_installed_inside_a_step(monkeypatch):
     # The first cache read happens inside a wrapper step, before the step hooks exist.
     for handle in cache._HOOK:
         handle.remove()
-    monkeypatch.setattr(cache, "_HOOK", [])
+    cache._HOOK.clear()  # the handles installed below stay with the cache after the test
     monkeypatch.setattr(cache, "_STEPPING", [0])
     amax = fused.nvfp4_expert_amax
     p = torch.nn.Parameter(torch.randn(E, 16, 32))
