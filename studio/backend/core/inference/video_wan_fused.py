@@ -344,10 +344,8 @@ def _kernels() -> Optional[dict]:
 
 # ROCm only (NVIDIA unchanged): UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0
 WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
-# ROCm archs where the fused block was measured faster than stock with the self-check passing (Strix Halo gfx1151,
-# R9700 gfx1201); others keep stock. gfx1200 (16 GB RX 9060 XT) passed the self-check but its Studio render (int8
-# DiT, model offload) was not faster. gfx1030 (RDNA2) loads Wan in fp16, where the fused affine norm is not
-# bit-identical to the HIP layer norm, so the self-check would refuse it anyway.
+# ROCm archs measured faster than stock with the self-check passing; others keep stock. Not gfx1200: its 16 GB render
+# (int8 DiT + offload) was not faster. Not gfx1030: fp16 fused norm != HIP layer norm, the self-check refuses it.
 _ROCM_ARCHS = frozenset({"gfx1151", "gfx1201"})
 # Measured stacks: Triton 3.6 (Linux ROCm wheels) and 3.8+ (Windows ROCm). 3.7.x miscompiles on gfx1151
 # (triton#11378, fixed in 3.8), so it keeps stock.
