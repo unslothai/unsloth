@@ -379,6 +379,17 @@ def test_rocm_affine_length_must_match_channels(rocm):
     assert F._rms_nchw_shape_ok(torch.randn(1, 3, 4, 4), image_norm)
 
 
+def test_rocm_strided_affine_runs_stock(rocm):
+    diffusers = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_qwenimage21")
+    norm = diffusers.QwenImage21RMS_norm(4, images = True)
+    x = torch.randn(1, 4, 3, 5)
+    assert F._rms_nchw_shape_ok(x, norm)
+    norm.gamma = torch.nn.Parameter(
+        torch.randn(8, 1, 1)[::2]
+    )  # stride 2 along C: the kernel reads unit stride
+    assert not norm.gamma.is_contiguous() and not F._rms_nchw_shape_ok(x, norm)
+
+
 def test_rocm_install_skips_whole_model_offload(rocm, monkeypatch):
     _fake_kernel(monkeypatch)
     vae = _qwen21()

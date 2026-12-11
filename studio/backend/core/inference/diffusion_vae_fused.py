@@ -657,7 +657,12 @@ def _rms_nchw_fusable(x: Any, norm: Any) -> bool:
 
 
 def _channel_affine(t: Any, x: Any) -> bool:
-    return t.dim() == x.dim() - 1 and t.shape[0] == x.shape[1] and t.numel() == x.shape[1]
+    return (
+        t.dim() == x.dim() - 1
+        and t.shape[0] == x.shape[1]
+        and t.numel() == x.shape[1]
+        and t.is_contiguous()  # the kernel reads gamma / bias at unit stride
+    )
 
 
 def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
