@@ -224,7 +224,8 @@ export const ptBR = {
     tabs: "Abas do navegador",
     newTab: "Nova aba",
     newTabFullView: "Nova aba em tela cheia",
-    newTabFloating: "Nova guia em janela flutuante",
+    editorPreview: "Prévia do editor",
+    editorPreviewDescription: "Veja sua cena 3D ao vivo",
     closeTab: "Fechar aba",
     close: "Fechar navegador",
     show: "Mostrar navegador",
@@ -547,6 +548,7 @@ export const ptBR = {
       history: "Histórico",
       downloads: "Downloads",
       bookmarks: "Favoritos",
+      editor: "Prévia do editor",
       search: "Pesquisar",
       today: "Hoje",
       yesterday: "Ontem",
@@ -1629,6 +1631,10 @@ export const ptBR = {
         toggleBrowserFullView: {
           label: "Alternar visualização completa do navegador",
           description: "Mostrar o navegador na janela inteira, com o chat flutuando por cima",
+        },
+        toggleEditorPreview: {
+          label: "Alternar prévia do editor",
+          description: "Mostrar ou ocultar a visualização ao vivo do editor ao lado do chat",
         },
         openSettings: {
           label: "Abrir configurações",

@@ -55,6 +55,8 @@ class ServerEngine:
     fingerprint: tuple = ()
     # Request fields a strict server rejects.
     body_omit: tuple = ()
+    # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
+    sets_device_mask = False
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -95,6 +97,10 @@ class ServerEngine:
         lowered = line.lower()
         if "loading" in lowered:
             return "loading_weights"
+        return None
+
+    def download(self, line: str) -> Optional[tuple]:
+        """(bytes done, bytes total) when the line reports a download the engine runs itself."""
         return None
 
 

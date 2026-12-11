@@ -76,7 +76,7 @@ test("the browser over the chat is a modal: focus moves in, is trapped, and Esca
 
 test("compare's hidden base view leaves the browser to the overlay, so a page runs once", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  assert.match(page, /const showBrowserPanel = !showEditorPreview && !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;/);
+  assert.match(page, /const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;/);
   assert.match(page, /<BrowserOverlaidContext\.Provider value=\{baseBackgrounded\}>/);
   assert.match(page, /const showBrowserOverlay =\s*active &&\s*browserOpen &&\s*\(view\.mode === "compare" \|\|\s*isMobile \|\|/);
 });
@@ -126,7 +126,7 @@ test("opening the browser closes Research, which would otherwise hide it in the 
   const page = read("../src/features/chat/chat-page.tsx");
   assert.match(page, /if \(handledBrowserOpenRef\.current === browserOpenSequence\) return;/);
   assert.match(page, /if \(!browserOpen \|\| browserOverlaid\) return;/);
-  assert.match(page, /if \(showEditorPreview\) closeEditorPreview\(\);/);
+  assert.doesNotMatch(page, /showEditorPreview/);
   assert.match(page, /if \(researchMatchesThread && !isMobile\) closeResearchPanel\(\);/);
 });
 

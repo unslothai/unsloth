@@ -424,7 +424,7 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     monkeypatch.setattr(strata, "install", install)
     job = _install("strata")
     assert job["state"] == "success", job
-    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
     gguf = tmp_path / "model.gguf"
     gguf.write_bytes(b"GGUF")
     engine = managed_engine.ManagedEngine("strata")
@@ -523,6 +523,83 @@ def test_strata_failed_launch_reaps_the_detached_server(tmp_path):
                 child.terminate()
         except psutil.NoSuchProcess:
             pass
+
+
+def test_strata_reads_its_own_download_figures():
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    line = "    Downloading the model files: 12.3 of 58.5 GB"
+    assert strata.download(line) == (12_300_000_000, 58_500_000_000)
+    assert strata.progress(line) == "downloading"
+    assert strata.download("    Downloading 58.5 of 58.5 GB") == (58_500_000_000, 58_500_000_000)
+    assert strata.download("    Downloading the draft layer 0.25 of 4.80 GB")[1] == 4_800_000_000
+    assert strata.download("    Downloading the engine… 40%") is None
+    assert strata.progress("    Downloading the engine… 40%") is None
+    assert (
+        strata.progress("    The model files are already on this computer (58.5 GB); checking them")
+        is None
+    )
+    assert strata.progress("    Loading the model… 15 s") == "loading_weights"
+    assert strata.download("model size = 20.10 GiB of 24.0 GiB") is None
+    checking = (
+        "    Checking that the model files are complete (a few minutes for a big model; "
+        "nothing is downloaded): 3.1 of 29.6 GB"
+    )
+    assert strata.download(checking) is None
+    assert strata.progress(checking) is None
+
+
+def test_a_managed_engine_reports_the_download_the_engine_runs_itself():
+    from core.inference import managed_engine
+
+    engine = managed_engine.ManagedEngine("strata")
+    lines = [
+        "    No engine is installed yet. Getting the one for your graphics card…\n",
+        "    Downloading the engine… 40%\n",
+        "    Downloading the model files: 5.9 of 58.5 GB\n",
+        "    Downloading the model files: 11.7 of 58.5 GB\n",
+    ]
+    engine._drain(SimpleNamespace(stdout = lines), None, ())
+    assert engine.phase == "downloading"
+    assert engine.download_bytes == (11_700_000_000, 58_500_000_000)
+
+    engine._drain(
+        SimpleNamespace(
+            stdout = [
+                "    Checking the files downloaded so far (11.7 of 58.5 GB); the download goes on after it\n",
+                "    Qwen4 35B A3B is ready.\n",
+                "    Loading the model… 15 s\n",
+                "VRAM in use: 20.1 of 24.0 GB\n",
+            ]
+        ),
+        None,
+        (),
+    )
+    assert engine.phase == "loading_weights"
+    assert engine.download_bytes is None
+
+
+def test_load_progress_returns_the_bytes_of_a_managed_engine_download(monkeypatch):
+    import asyncio
+
+    from core.inference import managed_engine
+    from routes import inference as routes_inference
+
+    engine = managed_engine.ManagedEngine("strata")
+    engine.phase = "downloading"
+    engine.download_bytes = (11_700_000_000, 58_500_000_000)
+    backend = SimpleNamespace(_managed_engine = engine, loading_models = {"unsloth/Qwen4-35B-A3B-GGUF"})
+    monkeypatch.setattr(routes_inference.model_slots, "visible_loading", lambda: None)
+    monkeypatch.setattr(routes_inference.account_access, "resident_hidden", lambda kind: False)
+    monkeypatch.setattr(routes_inference, "_peek_inference_backend", lambda: backend)
+
+    progress = asyncio.run(routes_inference.get_load_progress(current_subject = "unsloth"))
+    assert progress.phase == "downloading"
+    assert (progress.bytes_loaded, progress.bytes_total) == (11_700_000_000, 58_500_000_000)
+    assert progress.fraction == pytest.approx(0.2)
+
+    engine.phase, engine.download_bytes = "loading_weights", None
+    progress = asyncio.run(routes_inference.get_load_progress(current_subject = "unsloth"))
+    assert progress.phase == "loading_weights" and progress.bytes_total == 0
 
 
 def test_strata_counts_tokens_through_its_anthropic_endpoint():
@@ -1031,7 +1108,7 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
     ],
 )
 def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, build):
-    from core.inference import engine_strata
+    from core.inference import engine_strata, managed_engine
     from core.inference.managed_engine import ManagedEngine
     from utils import hf_cache_settings
 
@@ -1100,6 +1177,7 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     monkeypatch.setattr(
         manager, "_local_snapshot", lambda *a: pytest.fail("unexpected HF download")
     )
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
     launch_args = (
         {"path": str(install / "strata"), "platform": "cuda"},
         {"HF_HUB_CACHE": str(cache)},
@@ -1184,6 +1262,125 @@ def test_strata_switching_back_finds_the_build_in_the_original_root(tmp_path, mo
     )
     argv = [str(x) for x in engine_specs.SERVER_ENGINES["strata"].command(launch).argv]
     assert argv[argv.index("--data-dir") + 1] == str(original)
+
+
+WHOLE_GPU = {"physical_index": "0", "uuid": "GPU-dddddddd-0000-0000-0000-000000000000"}
+MIG_INSTANCE = {
+    "physical_index": "1",
+    "uuid": "MIG-aaaaaaaa-0000-0000-0000-000000000000",
+    "mig": "1",
+}
+
+
+@pytest.mark.parametrize(
+    "engine, platform, picked, env_extra, mig_cards, rows, gpu_arg",
+    [
+        ("strata", "cuda", [1], {}, set(), None, "1"),
+        ("strata", "cuda", [2, 0], {}, set(), None, "2,0"),
+        ("strata", "rocm", [1], {}, set(), None, "1"),
+        # HIP counts cards after an inherited ROCr mask: physical GPU 1 is HIP ordinal 0.
+        ("strata", "rocm", [1], {"ROCR_VISIBLE_DEVICES": "1"}, set(), None, "0"),
+        # A MIG host numbers CUDA devices: device 1 here is whole card 0.
+        ("strata", "cuda", [1], {}, {1}, [WHOLE_GPU], "0"),
+        ("strata", "cuda", [1], {}, {1}, [MIG_INSTANCE], None),
+        ("strata", "cuda", [1], {}, {1}, None, None),
+        ("strata", "cuda", [1], {}, None, None, None),
+        ("tabbyapi", "cuda", [1], {}, set(), None, [0]),
+    ],
+)
+def test_only_engines_that_mask_themselves_get_card_numbers(
+    tmp_path, monkeypatch, engine, platform, picked, env_extra, mig_cards, rows, gpu_arg
+):
+    from core.inference import engine_strata, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in env_extra.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: mig_cards)
+    monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: False)
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", lambda ids: list(ids))
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: rows)
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    manager = ManagedEngine(engine)
+    launches = []
+    if engine != "strata":
+        monkeypatch.setattr(
+            manager.server, "command", lambda launch: launches.append(launch) or Command(["x"])
+        )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    inherited = {"CUDA_VISIBLE_DEVICES": "0,1,2", "HIP_VISIBLE_DEVICES": "0,1,2"}
+    launch = lambda: manager._server_command(
+        {"path": str(tmp_path / "engines" / engine), "platform": platform},
+        {"HF_HUB_CACHE": str(tmp_path / "hub"), **inherited},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    if gpu_arg is None:
+        with pytest.raises(ValueError, match = "MIG"):
+            launch()
+        with pytest.raises(ValueError, match = "MIG"):
+            managed_engine._card_numbers("Strata", platform, picked)
+        return
+    argv, env, _ = launch()
+    if engine == "strata":
+        assert argv[argv.index("--gpu") + 1] == gpu_arg
+        assert {name: env[name] for name in inherited} == inherited
+    else:
+        assert launches[0].gpu_ids == gpu_arg
+        assert env["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
+    from core.inference import managed_engine
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "cuda"})
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *a: None)
+    monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: [1])
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: [MIG_INSTANCE])
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: {1})
+    monkeypatch.setattr(managed_engine, "installed", lambda engine: pytest.fail("checked first"))
+    request = SimpleNamespace(gpu_ids = [1])
+    with pytest.raises(ValueError, match = "not MIG instances"):
+        managed_engine.validate_load("strata", request)
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    with pytest.raises(ValueError, match = "could not confirm which whole GPU"):
+        managed_engine.validate_load("strata", request)
+
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: set())
+    monkeypatch.setattr(hardware, "_get_parent_visible_gpu_spec", lambda: {})
+    # A numeric mask under FASTEST_FIRST holds CUDA ordinals, which Strata reads in PCI order.
+    monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: True)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    with pytest.raises(ValueError, match = "Set CUDA_DEVICE_ORDER=PCI_BUS_ID"):
+        managed_engine.validate_load("strata", request)
+
+    monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: False)
+
+    def outside(ids):
+        raise ValueError(f"Invalid gpu_ids {ids}: outside the parent-visible GPUs")
+
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", outside)
+    with pytest.raises(ValueError, match = "outside the parent-visible"):
+        managed_engine._card_numbers("Strata", "cuda", [1])
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", lambda ids: list(ids))
+    assert managed_engine._card_numbers("Strata", "cuda", [1]) == [1]
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])

@@ -229,7 +229,8 @@ export const th = {
     tabs: "แท็บเบราว์เซอร์",
     newTab: "แท็บใหม่",
     newTabFullView: "แท็บใหม่แบบเต็มหน้าจอ",
-    newTabFloating: "แท็บใหม่ในหน้าต่างลอย",
+    editorPreview: "ตัวอย่างตัวแก้ไข",
+    editorPreviewDescription: "ดูฉาก 3D ของคุณแบบสด",
     closeTab: "ปิดแท็บ",
     close: "ปิดเบราว์เซอร์",
     show: "แสดงเบราว์เซอร์",
@@ -574,6 +575,7 @@ export const th = {
       history: "ประวัติ",
       downloads: "การดาวน์โหลด",
       bookmarks: "บุ๊กมาร์ก",
+      editor: "ตัวอย่างตัวแก้ไข",
       search: "ค้นหา",
       today: "วันนี้",
       yesterday: "เมื่อวาน",
@@ -1687,6 +1689,10 @@ export const th = {
         toggleBrowserFullView: {
           label: "สลับมุมมองเต็มของเบราว์เซอร์",
           description: "แสดงเบราว์เซอร์เต็มหน้าต่าง โดยมีแชทลอยอยู่ด้านบน",
+        },
+        toggleEditorPreview: {
+          label: "สลับตัวอย่างตัวแก้ไข",
+          description: "แสดงหรือซ่อนมุมมองสดของตัวแก้ไขข้างแชท",
         },
         openSettings: {
           label: "เปิดการตั้งค่า",

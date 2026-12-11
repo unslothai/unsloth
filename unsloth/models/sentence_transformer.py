@@ -777,7 +777,7 @@ def _push_to_hub_gguf(
             * "q5_0"    : Higher accuracy, higher resource usage and slower inference.
             * "q5_1"    : Even higher accuracy, resource usage and slower inference.
             * "q5_k_s"  : Uses Q5_K for all tensors
-            * "q6_k"    : Uses Q8_K for all tensors
+            * "q6_k"    : Uses Q6_K for all tensors
         first_conversion (str, optional): The initial conversion format before quantization.
         token (str, optional): Hugging Face token. Uses cached token if not provided.
         private (bool, optional): Whether the repo should be private.

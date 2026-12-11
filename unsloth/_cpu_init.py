@@ -58,6 +58,21 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
+# TRL's availability checks are always-truthy tuples on transformers >= 5.3; trl is optional.
+from .import_fixes import fix_trl_vllm_ascend
+
+try:
+    fix_trl_vllm_ascend()
+except Exception:
+    pass
+del fix_trl_vllm_ascend
+
+# peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
+from .import_fixes import fix_peft_stale_torchao_import_error
+
+fix_peft_stale_torchao_import_error()
+del fix_peft_stale_torchao_import_error
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
@@ -357,6 +372,20 @@ def _zoo_takes_architecture_skip_modules():
     )
 
 
+def _attach_inkling2_lora_targets(model):
+    """Inkling 2's q/k/v/o_proj wrap .linear, which PEFT cannot target; expose the GPU loader's alias map."""
+    config = getattr(model, "config", None)
+    types_ = {getattr(config, "model_type", None)}
+    text = getattr(config, "text_config", None)
+    if text is not None:
+        types_.add(getattr(text, "model_type", None))
+    if not any(isinstance(t, str) and t.startswith("inkling2") for t in types_):
+        return
+    inkling2 = _load_by_file("_cpu_inkling2", "models", "inkling2.py")
+    if inkling2.is_inkling2_config(config):
+        type(model).unsloth_lora_target_modules = inkling2._unsloth_lora_target_modules
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -405,6 +434,7 @@ def _cpu_from_pretrained(
         cache_dir = kwargs.get("cache_dir"),
         revision = kwargs.get("revision"),
     )
+    _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _report_cpu_memory("load", model)
     return _attach_cpu_lora_gguf(model), tokenizer

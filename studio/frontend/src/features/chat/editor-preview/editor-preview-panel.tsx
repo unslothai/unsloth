@@ -85,7 +85,7 @@ function sessionPath(session: Session, action: string, params?: Record<string, s
   return "/host/sessions/" + session.id + action + "?" + query;
 }
 
-export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void; threadId?: string | null }) {
+export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void; threadId?: string | null }) {
   const titleId = useId();
   const controlsId = useId();
   const cloudflare = window.location.hostname.endsWith(".trycloudflare.com");
@@ -302,6 +302,14 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void;
       if (!response.body) throw new Error("The viewport stream has no response body.");
       await readFrames(response.body, onFrame);
     };
+    function stopFrames() {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      window.clearInterval(watch);
+      window.cancelAnimationFrame(animation);
+      latest = undefined;
+      for (const bitmap of bitmaps.splice(0)) bitmap.close();
+    }
     void receive().catch((cause: unknown) => {
       if (controller.signal.aborted || active.current !== session) return;
       if (session.hosted) {
@@ -312,14 +320,11 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void;
         setError(cause instanceof Error ? cause.message : "Viewport disconnected.");
       }
     }).finally(() => {
-      if (!controller.signal.aborted) setStatus("ended");
+      if (controller.signal.aborted) return;
+      stopFrames();
+      setStatus("ended");
     });
-    return () => {
-      controller.abort();
-      window.clearInterval(watch);
-      window.cancelAnimationFrame(animation);
-      for (const bitmap of bitmaps) bitmap.close();
-    };
+    return stopFrames;
   }, [disconnect, session]);
 
   const input = useCallback((delta: Gesture) => {
@@ -445,7 +450,12 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void;
       aria-labelledby={titleId}
       className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground"
     >
-      <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5">
+      <header
+        className={cn(
+          "flex min-h-11 shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5",
+          !onClose && !session && "sr-only",
+        )}
+      >
         <HugeiconsIcon icon={ThreeDViewIcon} className="size-icon shrink-0 text-muted-foreground @max-[420px]:hidden" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h2 id={titleId} className={cn("truncate text-ui-13 font-medium", session && "sr-only")}>
@@ -526,15 +536,17 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void;
             )}
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Close editor preview"
-          onClick={onClose}
-        >
-          <HugeiconsIcon icon={Cancel01Icon} />
-        </Button>
+        {onClose ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Close editor preview"
+            onClick={onClose}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} />
+          </Button>
+        ) : null}
       </header>
       <div className="flex min-h-0 flex-1 flex-col">
         {!cloudflare ? (

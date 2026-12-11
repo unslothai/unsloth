@@ -2836,6 +2836,7 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_apex_fused",
         "adamw_4bit_unsloth",
         "adamw_torch_8bit",
+        "adamw_torch_4bit",
         # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
         "lion_8bit",
         "paged_lion_8bit",
@@ -4509,6 +4510,7 @@ def _apply_gguf_int8_base(config: dict) -> None:
 _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
+    ("nvtx_ranges", "UNSLOTH_NVTX"),
 )
 
 

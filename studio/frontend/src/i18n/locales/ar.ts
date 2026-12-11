@@ -224,7 +224,8 @@ export const ar = {
     tabs: "علامات تبويب المتصفح",
     newTab: "علامة تبويب جديدة",
     newTabFullView: "علامة تبويب جديدة في العرض الكامل",
-    newTabFloating: "علامة تبويب جديدة في نافذة عائمة",
+    editorPreview: "معاينة المحرر",
+    editorPreviewDescription: "شاهد مشهدك ثلاثي الأبعاد مباشرة",
     closeTab: "إغلاق علامة التبويب",
     close: "إغلاق المتصفح",
     show: "إظهار المتصفح",
@@ -547,6 +548,7 @@ export const ar = {
       history: "السجل",
       downloads: "التنزيلات",
       bookmarks: "الإشارات المرجعية",
+      editor: "معاينة المحرر",
       search: "بحث",
       today: "اليوم",
       yesterday: "أمس",
@@ -1625,6 +1627,10 @@ export const ar = {
         toggleBrowserFullView: {
           label: "تبديل العرض الكامل للمتصفح",
           description: "عرض المتصفح عبر النافذة بالكامل مع طفو الدردشة فوقه",
+        },
+        toggleEditorPreview: {
+          label: "تبديل معاينة المحرر",
+          description: "إظهار عرض المحرر المباشر بجانب المحادثة أو إخفاؤه",
         },
         openSettings: {
           label: "فتح الإعدادات",

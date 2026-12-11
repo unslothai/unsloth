@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 from .engine_specs import Command, INSTALLED_MARKER, Launch, ServerEngine, register
 
 _LISTENER_FILE = "listener.json"
+# "Downloading the model files: 12.3 of 66.4 GB"; SHA-256 checks print figures after "Checking".
+_DOWNLOADED_GB = re.compile(r"^\s*Downloading\b.*?\b(\d+(?:\.\d+)?) of (\d+(?:\.\d+)?) GB\b")
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
 # Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.
@@ -282,6 +285,8 @@ class Strata(ServerEngine):
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
+    # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
+    sets_device_mask = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 
@@ -463,6 +468,21 @@ class Strata(ServerEngine):
             return listens(process, port)
         except (OSError, ValueError, KeyError, TypeError, psutil.Error):
             return False
+
+    def download(self, line):
+        found = _DOWNLOADED_GB.search(line)
+        if found is None:
+            return None
+        done, total = (int(float(figure) * 1e9) for figure in found.groups())
+        return (min(done, total), total) if total > 0 else None
+
+    def progress(self, line):
+        if self.download(line) is not None:
+            return "downloading"
+        # "Downloading the engine… 40%" is not the weights loading.
+        if "loading" in line.lower().replace("downloading", ""):
+            return "loading_weights"
+        return None
 
     def ready(self, health, get) -> bool:
         return (
