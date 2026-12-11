@@ -13,6 +13,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
@@ -268,7 +269,7 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
     assert sw.log.count(("hold", 1)) == 2 * 2 and sw.log.count(("hold", 2)) == 2 * 2
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize("fp16", [False, True])
 def test_trainer_matches_standard_accumulation_bitwise_on_cuda(ga, tmp_path, monkeypatch, fp16):
     if torch.cuda.device_count() > 1:

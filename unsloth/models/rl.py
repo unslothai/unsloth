@@ -838,6 +838,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
         # route the decoder layers onto decode paths outside the tensor parallel regions.
         if "model" in locals() and hasattr(model, "for_inference") and not getattr(self, "_unsloth_tensor_parallel", False):
             model.for_inference()
+        # Opt-in UNSLOTH_NVTX=1 phase ranges; a no-op otherwise.
+        from unsloth.utils.nvtx_ranges import maybe_install_nvtx_ranges
+        maybe_install_nvtx_ranges(self)
 {RLTrainer_post}
 pass
 '''

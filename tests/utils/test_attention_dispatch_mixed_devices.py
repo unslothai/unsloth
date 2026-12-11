@@ -335,37 +335,58 @@ def test_hf_fallback_reads_sdpa_support_of_every_tower(monkeypatch):
     assert model.config._attn_implementation == "eager"
 
 
-def _fake_xformers(monkeypatch, error):
+def _fake_xformers(monkeypatch, errors):
     mask = SimpleNamespace(from_seqlens = lambda seqlens: None)
     monkeypatch.setattr(
         ad, "xformers", SimpleNamespace(attn_bias = SimpleNamespace(BlockDiagonalCausalMask = mask))
     )
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *args, **kwargs: None)
+    calls = []
 
-    def attention(*args, **kwargs):
-        raise error
+    def attention(q, k, v, **kwargs):
+        calls.append(1)
+        error = errors.pop(0) if errors else None
+        if error is not None:
+            raise error
+        return q * 1.0
 
     monkeypatch.setattr(ad, "xformers_attention", attention)
+    return calls
 
 
-def test_xformers_probe_out_of_memory_is_no_verdict(monkeypatch):
-    _fake_xformers(
-        monkeypatch, torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
-    )
-    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is None
-    _fake_xformers(monkeypatch, RuntimeError("CUDA error: out of memory"))
-    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is None
-    _fake_xformers(
-        monkeypatch, RuntimeError("no kernel image is available for execution on the device")
-    )
-    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is False
-
-
-def test_xformers_out_of_memory_is_not_cached_as_off(monkeypatch):
-    answers = [None, True]
-    monkeypatch.setattr(ad, "_xformers_runs_on_device", lambda *a, **k: answers.pop(0))
+def _lazy_probe_on_cpu(monkeypatch):
+    probe = ad._xformers_runs_on_device
+    monkeypatch.setattr(ad, "_xformers_runs_on_device", lambda device, **kw: probe("cpu", **kw))
     monkeypatch.setattr(ad, "_XFORMERS_PROBED", {})
     monkeypatch.setattr(ad, "_compiling", lambda: False)
-    assert ad._xformers_runs_on(1) is False  # out of memory: SDPA for this call
-    assert 1 not in ad._XFORMERS_PROBED
-    assert ad._xformers_runs_on(1) is True  # probed again, then cached
-    assert ad._XFORMERS_PROBED[1] is True and not answers
+
+
+_OOM = (
+    torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB"),
+    RuntimeError("CUDA error: out of memory"),
+)
+
+
+@pytest.mark.parametrize("oom", _OOM, ids = ["OutOfMemoryError", "RuntimeError"])
+def test_xformers_probe_out_of_memory_latches_off(monkeypatch, oom):
+    _fake_xformers(monkeypatch, [oom])
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is False
+    _fake_xformers(monkeypatch, [])
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is True
+
+
+@pytest.mark.parametrize("oom", _OOM, ids = ["OutOfMemoryError", "RuntimeError"])
+def test_backend_stays_put_after_a_probe_out_of_memory(monkeypatch, oom):
+    _lazy_probe_on_cpu(monkeypatch)
+    calls = _fake_xformers(monkeypatch, [oom])
+    assert ad._xformers_runs_on(1) is False
+    assert ad._XFORMERS_PROBED == {1: False}
+    assert ad._xformers_runs_on(1) is False
+    assert ad._XFORMERS_PROBED == {1: False} and len(calls) == 1
+
+
+def test_persistent_probe_out_of_memory_probes_once(monkeypatch):
+    _lazy_probe_on_cpu(monkeypatch)
+    calls = _fake_xformers(monkeypatch, [_OOM[0]] * 4)
+    assert [ad._xformers_runs_on(1) for _ in range(4)] == [False] * 4
+    assert len(calls) == 1

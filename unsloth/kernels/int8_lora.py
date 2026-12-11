@@ -1476,6 +1476,9 @@ def nf4_eligible_base(module) -> Optional[str]:
         return f"weight on {weight.device}"
     if weight.requires_grad:
         return "the base weight is trained"
+    quant_type = getattr(weight.quant_state, "quant_type", "nf4")
+    if quant_type != "nf4":
+        return f"4-bit quant type {quant_type} is not nf4"
     dtype = getattr(weight.quant_state, "dtype", None)
     if dtype not in (torch.bfloat16, torch.float16):
         return f"4-bit compute dtype {dtype} is not 16 bit"
@@ -1507,6 +1510,10 @@ def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_nf4_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)
+        # A compiled forward skips refresh(): a loaded weight re-quantizes here, as for a 16-bit base.
+        module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
+            _fp8_requantize_after_load
+        )
     if offload:
         state.offload(module)
     return state

@@ -7303,8 +7303,9 @@ def patch_gradient_accumulation_fix(Trainer):
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
-                except Exception:
-                    pass
+                except Exception as error:
+                    if type(error).__name__ == "Int8LoRAConversionError":
+                        raise
             return _training_step_before_int8_auto(self, *args, **kwargs)
 
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
@@ -12913,6 +12914,7 @@ class _AutoCheckpointSkip:
         self.non_reentrant = False
         self.before = None
         self.measured = set()
+        self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
         self.layer_rows = 1
         self.layer_batch = 1
@@ -13106,6 +13108,19 @@ class _AutoCheckpointSkip:
     def _probe_pre_hook(self, index, module, args):
         if torch.compiler.is_compiling():
             return
+        if (
+            self.started is not None
+            and self.kept is None
+            and module.training
+            and (
+                not torch.is_grad_enabled()
+                or (not self.no_grad_forward and torch._C._current_graph_task_id() == -1)
+            )
+        ):
+            # A looped model (Inkling 2 Loop) runs some layers several times per forward; a kept layer then holds
+            # one set of activations per call. Forward calls are the reentrant checkpoint's no-grad pass, or grad
+            # calls outside backward under non-reentrant checkpointing; recomputes are neither.
+            self.calls[index] = self.calls.get(index, 0) + 1
         if self.started is None or index in self.measured or not module.training:
             return
         if not torch.is_grad_enabled():
@@ -13377,6 +13392,7 @@ class _AutoCheckpointSkip:
             self.pp_multi = (multi, counts)
         else:
             count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+            count = self._loop_limited(count, per_layer, cap)
             if vote_only:
                 count = 0
             count = count if single else self._agree_across_ranks(count, device)
@@ -13413,11 +13429,23 @@ class _AutoCheckpointSkip:
             self.model._unsloth_auto_skip = self
         capped = cap is not None and cap < free_budget
         spent = len(self.kept) * per_layer / 2**30
+        held = self._kept_calls(self.kept) * per_layer / 2**30
         budgeted = f"{spent:.2f} GB of a {max(0, budget) / 2**30:.2f} GB budget" + (
             f" (capped by UNSLOTH_GC_KEEP_MAX_GB; free VRAM allowed {max(0, free_budget) / 2**30:.2f} GB)"
             if capped
             else " taken from free VRAM"
         )
+        if held > spent:
+            # Looped layers (Inkling 2 Loop) hold one set of activations per call.
+            budgeted += f" (est. {held:.1f} GB held with looped layers counted per call" + (
+                "; within the cap)"
+                if capped
+                else (
+                    "; fits free VRAM)"
+                    if held * 2**30 <= max(0, headroom - margin)
+                    else "; later steps re-plan from the measured peak)"
+                )
+            )
         hint = (
             "Cap it with UNSLOTH_GC_KEEP_MAX_GB = N (GB, or N% of the card), "
             "or recompute every layer with UNSLOTH_GC_KEEP_LAYERS = 0."
@@ -13919,7 +13947,38 @@ class _AutoCheckpointSkip:
         if s.get("cap") is not None:
             budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        return min(count, s["eligible"])
+        return min(self._loop_limited(count, per_layer, s.get("cap")), s["eligible"])
+
+    def _call_ratio(self):
+        """Calls per layer relative to the least-called one: forwards repeated before planning (paired or no-grad
+        trainer forwards, micro-batches) call every layer alike, only a loop calls some more often."""
+        base = min((c for c in self.calls.values() if c > 0), default = 1)
+        return {i: c / base for i, c in self.calls.items() if c > 0}
+
+    def _kept_calls(self, kept):
+        """Activation sets the kept layers hold in one forward: one per call of each."""
+        ratio = self._call_ratio()
+        return sum(max(1.0, ratio.get(i, 1.0)) for i in kept)
+
+    def _loop_limited(self, count, per_layer, cap):
+        """`count` unless a looped model (layers called several times per forward, Inkling 2 Loop) would hold more
+        than an explicit UNSLOTH_GC_KEEP_MAX_GB cap; then the most layers within it. Without a cap the plan is
+        unchanged: the peak-margin re-plan (_fit_to_peak) already trims a plan that comes close to the card."""
+        if (
+            cap is None
+            or count <= 0
+            or per_layer <= 0
+            or not any(r > 1 for r in self._call_ratio().values())
+        ):
+            return count
+        limit = cap
+        eligible = self._eligible()
+        n = len(eligible)
+        for fit in range(min(count, n), 0, -1):
+            chosen = [eligible[(k + 1) * n // fit - 1] for k in range(fit)]
+            if self._kept_calls(chosen) * per_layer <= limit:
+                return fit
+        return 0
 
     @property
     def pending(self):
@@ -14923,6 +14982,10 @@ def _trainer_optim_options(trainer):
 def _promote_disk_layers_for_trainer(trainer):
     """Disk-tier layers get the room the real batch leaves; generating trainers skip it (generation isn't reserved)."""
     model = getattr(trainer, "model", None)
+    if model is not None:
+        # Generate-promoted layers go back to disk first, so the training plan starts without them.
+        from ._decode_promote import demote_for_training
+        demote_for_training(model)
     if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
         return 0
     for m in _wrapper_chain(model):

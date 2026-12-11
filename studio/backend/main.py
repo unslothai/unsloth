@@ -3714,6 +3714,13 @@ def get_hardware_info(
             }
             for d in sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
         ]
+        try:
+            from utils.hardware.nvidia import get_row_remap_health
+
+            # Diagnostics only: spawns nvidia-smi, so keep it off the default path.
+            body["gpu_health"] = get_row_remap_health() if get_device() == DeviceType.CUDA else None
+        except Exception:
+            body["gpu_health"] = None
         body["llama_cpp"] = get_installed_llama_version()
         body["audio_cpp"] = get_installed_audio_cpp_version()
     return body
