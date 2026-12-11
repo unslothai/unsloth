@@ -400,6 +400,9 @@ async function clearScopedAccountData(
   browser: AccountTransitionBrowser,
   clearSiteData: () => Promise<void>,
   next: MarkedAccount,
+  // A profile switch (unlike a sign-in) republishes nothing: the destination's own
+  // saved session must survive the clear so switching back restores it.
+  preserveDestinationSession: boolean = false,
 ): Promise<void> {
   await clearSiteData();
   const keys = Array.from({ length: storage.length }, (_, index) =>
@@ -418,8 +421,10 @@ async function clearScopedAccountData(
       key.startsWith(PROFILE_ACCOUNT_MARKER_PREFIX) ||
       // Other profiles keep their own sessions; the target's old session is cleared by the caller.
       key.startsWith(PROFILE_SESSION_STORAGE_PREFIX) ||
-      // A remote sign-in must not retire the unrelated local profile's session.
-      (next.profileId !== null &&
+      // A remote sign-in must not retire the unrelated local profile's session, and
+      // a profile switch back to this computer must not retire the very session it
+      // is switching to: no sign-in follows to republish it.
+      ((next.profileId !== null || preserveDestinationSession) &&
         LOCAL_PROFILE_SESSION_KEYS.some((sessionKey) => sessionKey === key)) ||
       ACCOUNT_CHROME_KEYS.has(key) ||
       // About this machine's install, not the account.
@@ -468,7 +473,7 @@ export async function switchBrowserAccountProfile(
   // Stop this tab's requests immediately; the page reload below retires in-flight work.
   transitionPending = true;
   try {
-    await clearScopedAccountData(storage, browser, clearSiteData, next);
+    await clearScopedAccountData(storage, browser, clearSiteData, next, true);
   } catch (error) {
     transitionPending = false;
     throw error;
