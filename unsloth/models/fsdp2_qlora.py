@@ -28,6 +28,7 @@ __all__ = [
 
 import contextlib
 import copy
+import functools
 import inspect
 import math
 import os
@@ -186,10 +187,72 @@ def fsdp2_quant_storage_dtype(dtype):
     return dtype if dtype in _FLOAT_STORAGE else None
 
 
+def _quantize_4bit_underallocates():
+    """bitsandbytes sizes float packed storage as (n + 1) // (2 * itemsize) elements, so a weight whose
+    ceil(n / 2) bytes do not fill the last element gets a short buffer. Probed on the meta device;
+    builds without the op (0.45) count as affected."""
+    try:
+        import bitsandbytes  # noqa: F401
+        packed = torch.ops.bitsandbytes.quantize_4bit(
+            torch.empty(6, device = "meta", dtype = torch.bfloat16), 64, "nf4", torch.bfloat16
+        )[0]
+        return packed.numel() * packed.element_size() < 3
+    except Exception:
+        return True
+
+
+def _guard_float_storage_quantize():
+    try:
+        import bitsandbytes.functional as bnb_functional
+    except Exception:
+        return False
+    original = bnb_functional.quantize_4bit
+    if getattr(original, "_unsloth_packed_capacity", False):
+        return True
+    if not _quantize_4bit_underallocates():
+        return False
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        return False
+
+    @functools.wraps(original)
+    def quantize_4bit(A, *args, **kwargs):
+        bound = signature.bind(A, *args, **kwargs)
+        storage = bound.arguments.get("quant_storage", torch.uint8)
+        itemsize = storage.itemsize if isinstance(storage, torch.dtype) else 1
+        if (
+            itemsize == 1
+            or bound.arguments.get("out") is not None
+            or -(-A.numel() // 2) % itemsize == 0
+        ):
+            return original(A, *args, **kwargs)
+        bound.arguments["quant_storage"] = torch.uint8
+        packed, state = original(*bound.args, **bound.kwargs)
+        packed = packed.reshape(-1)
+        packed = torch.cat([packed, packed.new_zeros(-packed.numel() % itemsize)])
+        return packed.view(storage).reshape(-1, 1), state
+
+    quantize_4bit._unsloth_packed_capacity = True
+    bnb_functional.quantize_4bit = quantize_4bit
+    return True
+
+
 def set_fsdp2_quant_storage(quantization_config, dtype):
     """Store the packed 4-bit bytes of a BitsAndBytesConfig in `dtype`. Returns True when changed.
     A caller's explicit float storage is kept; only the uint8 default is replaced, and only when the
     FSDP2 wrap will not upcast the whole model (`float_storage_survives_wrap`)."""
+    changed = _set_fsdp2_quant_storage(quantization_config, dtype)
+    if quantization_config is not None and getattr(quantization_config, "load_in_4bit", False):
+        storage = getattr(quantization_config, "bnb_4bit_quant_storage", None)
+        if isinstance(storage, str):
+            storage = getattr(torch, storage, None)
+        if storage in _FLOAT_STORAGE:
+            _guard_float_storage_quantize()
+    return changed
+
+
+def _set_fsdp2_quant_storage(quantization_config, dtype):
     storage = fsdp2_quant_storage_dtype(dtype)
     if quantization_config is None or storage is None or not float_storage_survives_wrap():
         return False

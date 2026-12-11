@@ -227,8 +227,10 @@ from .diffusion_small_host import (
     torch_dtype_map as small_host_torch_dtype_map,
 )
 from .model_ids import hf_cache_repo_id
+from .host_pinning import rocm_is_integrated
 from .safetensors_pread import pread_available
 from .diffusion_memory import (
+    plan_memory_mode,
     pipe_small_host_int8,
     commit_load_budget_fraction,
     release_load_budget_fraction,
@@ -13070,6 +13072,9 @@ class DiffusionBackend:
                                         if _fp16_variant_eligible
                                         else None
                                     )
+                                    _decision_cast_cached = tuple(
+                                        _image_cast_cached(_cast_cands, _decision_variant)
+                                    )
                                     small_host = self._small_host_decision(
                                         _base_local_dir or fetch_base,
                                         pipe_kwargs,
@@ -13087,6 +13092,7 @@ class DiffusionBackend:
                                             local_files_only,
                                         ),
                                         variant = _decision_variant,
+                                        cast_cached = _decision_cast_cached,
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -13126,6 +13132,18 @@ class DiffusionBackend:
                                             ),
                                             label = "diffusion",
                                         )
+                                        if str(getattr(target, "backend", "")) == "rocm" and any(
+                                            c.component in _decision_cast_cached
+                                            for c in _cast_missed
+                                        ):
+                                            # a cache entry the ROCm refusal left out was rejected: price it again
+                                            self._small_host_decision(
+                                                _base_local_dir or fetch_base,
+                                                pipe_kwargs,
+                                                target,
+                                                dtype,
+                                                lora_active = _has_active_lora(loras),
+                                            )
                                     # The prefetched snapshot dir keeps from_pretrained off the hub (24 GB per FLUX.1
                                     # otherwise)
                                     # Overlapped only on a staged snapshot: its commit is the one from_pretrained
@@ -15059,7 +15077,7 @@ class DiffusionBackend:
                         offload_policy = effective_policy,
                         calibrated_placement = plan_is_calibrated(plan),
                         vae_tiling = effective_tiling,
-                        memory_mode = plan.requested_mode,
+                        memory_mode = plan_memory_mode(plan),
                         speed_mode = effective_speed,
                         speed_optims = tuple(k for k, v in speed_applied.items() if v),
                         cuda_graphs = tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ()),
@@ -16872,6 +16890,7 @@ class DiffusionBackend:
         variant: Optional[str] = None,
         dense_denoiser: bool = False,
         force: bool = False,
+        cast_cached: tuple = (),
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
@@ -16906,6 +16925,13 @@ class DiffusionBackend:
             return None
         # pre-built components (hosted fp8 encoder, prequant denoiser) are not loaded here
         comps = small_host_components(stored_components(snapshot), tuple(pipe_kwargs))
+        # discrete ROCm converts on the host (APU = unified memory); a selected variant is read as stored
+        refuse_rocm = (
+            device == "rocm" and variant is None and not rocm_is_integrated(_load_device(target))
+        )
+        if refuse_rocm:
+            # the route never engages here, so the cast cache supplies these components already converted
+            comps = small_host_components(comps, cast_cached)
         decision = decide_small_host(
             comps,
             dtype,
@@ -16918,6 +16944,7 @@ class DiffusionBackend:
             spill_free_mib = spill_capacity_mib(),
             dense_denoiser = dense_denoiser,
             force = force,
+            refuse_when_ineligible = refuse_rocm,
         )
         if decision.engaged or decision.refuse:
             logger.info(

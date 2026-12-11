@@ -4,7 +4,7 @@
 """An installed bitsandbytes' Adam / AdamW on Unsloth's Triton kernels (unsloth/optimizers/own_8bit.py)
 against the same optimizers on bitsandbytes' own kernels (UNSLOTH_OWN_8BIT_OPTIM=0): weights and every
 state tensor bit for bit over 60 steps, per weight and multi-tensor launches, 8-bit and 32-bit state,
-paged state left to bitsandbytes, 32-bit overrides, NaN gradients, and checkpoints handed across."""
+paged state included, 32-bit overrides, NaN gradients, and checkpoints handed across."""
 
 import json
 import os
@@ -15,9 +15,12 @@ import textwrap
 import pytest
 
 torch = pytest.importorskip("torch")
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
-)
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.skipif(
+        not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
+    ),
+]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BODY = r"""
@@ -53,6 +56,9 @@ def grads(params, step):
     return out
 
 
+PAGED = [0]
+
+
 def run(cls, own, kwargs, steps = 60, override = False, handover = None):
     os.environ["UNSLOTH_OWN_8BIT_OPTIM"] = "1" if own else "0"
     params = build(0)
@@ -78,6 +84,7 @@ def run(cls, own, kwargs, steps = 60, override = False, handover = None):
     if override:  # the manager is a process-wide singleton keyed by id(p): forget this run's weights
         bnb.optim.GlobalOptimManager.get_instance().initialize()
     state = {}
+    PAGED[0] = sum(getattr(v, "is_paged", False) for st in opt.state.values() for v in st.values())
     for i, p in enumerate(params):
         st = opt.state[p]
         state[i] = [p.detach().clone()] + [v.clone() for k, v in sorted(st.items()) if torch.is_tensor(v)]
@@ -112,6 +119,8 @@ cases = {
     "Adam8bit": (bnb.optim.Adam8bit, {"lr": 2e-3, "betas": (0.8, 0.95), "eps": 1e-6}),
     "AdamW32bit": (bnb.optim.AdamW32bit, {"lr": 1e-3}),
     "PagedAdamW8bit": (bnb.optim.PagedAdamW8bit, {"lr": 1e-3}),
+    "PagedAdamW32bit": (bnb.optim.PagedAdamW32bit, {"lr": 1e-3}),
+    "PagedAdamW8bit_wd": (bnb.optim.PagedAdamW8bit, {"lr": 1e-2, "weight_decay": 0.1}),
     "AdamW_bits8": (bnb.optim.AdamW, {"lr": 1e-3, "optim_bits": 8}),
     # lr * lr * wd = 1e-5 per step: the decay order (before / after the step) shows in every weight
     "AdamW8bit_wd": (bnb.optim.AdamW8bit, {"lr": 1e-2, "weight_decay": 0.1}),
@@ -130,6 +139,7 @@ for name, (cls, kwargs) in cases.items():
             "detail": detail(ref, got),
             "routed_off": {k: mid[k] - before[k] for k in before},
             "routed_on": {k: after[k] - mid[k] for k in mid},
+            "paged_states": PAGED[0],
         }
 os.environ["UNSLOTH_BNB_SHIM_MULTI_TENSOR"] = "1"
 ref = run(bnb.optim.AdamW8bit, False, {"lr": 1e-3}, override = True)
@@ -140,6 +150,8 @@ for own in (True, False):
     got = run(bnb.optim.AdamW8bit, own, {"lr": 1e-3}, handover = True)
     out[f"handover_from_own_{own}"] = {"equal": same(ref, got)}
 out["bnb_version"] = bnb.__version__
+# 0 on native Windows / WSL2: paged optimizers keep bitsandbytes' own step there
+out["concurrent_managed"] = bool(own_8bit._stand_in()._concurrent_managed_access(torch.device(dev)))
 out["decay_after_step_env"] = os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP")
 print("OUT " + json.dumps(out))
 """
@@ -170,6 +182,11 @@ def test_routed_steps_bitwise_equal_to_bitsandbytes():
     assert out["AdamW8bit/multi0"]["routed_on"]["multi_tensor"] == 0
     assert out["AdamW8bit/multi0"]["routed_on"]["8bit"] > 0
     assert out["AdamW32bit/multi0"]["routed_on"]["32bit"] > 0
-    # paged state is bitsandbytes' (managed memory): only its small, device-resident weights are routed
-    assert out["PagedAdamW8bit/multi1"]["routed_on"]["multi_tensor"] == 0
+    for name in ("PagedAdamW8bit", "PagedAdamW32bit", "PagedAdamW8bit_wd"):
+        routed = 60 if out["concurrent_managed"] else 0  # ROUTED counts routed steps, not launches
+        assert out[f"{name}/multi1"]["routed_on"]["multi_tensor"] == routed, (
+            name,
+            out["concurrent_managed"],
+        )
+        assert out[f"{name}/multi1"]["paged_states"] >= 2, name
     assert out["override32"]["state1_dtype"] == "torch.float32"

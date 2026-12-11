@@ -190,9 +190,7 @@ def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
-    """Only the pinned streamer copies into the same parameters; ``ModuleListStreamer`` swaps in new ones per call,
-    so the GEMM would always fall back while the row pads were already lost. A ``ModuleListStreamer`` with nothing
-    left to stream (every block resident: the pinned one refuses "nothing streams") swaps no parameter either."""
+    """Whether the DiT streamers keep their parameters: a streaming pageable one that swaps per call drops the GEMM."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
 
     streamers = [
@@ -201,7 +199,9 @@ def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
         if getattr(s, "_unsloth_role", None) == "transformer"
     ]
     return bool(streamers) and not any(
-        isinstance(s, ModuleListStreamer) and int(getattr(s, "streamed", 1) or 0) > 0
+        isinstance(s, ModuleListStreamer)
+        and int(getattr(s, "streamed", 1) or 0) > 0
+        and not getattr(s, "keeps_parameters", False)
         for s in streamers
     )
 
@@ -258,6 +258,9 @@ def _install(
     )
     if resident and _fuse_qkv(transformer, logger):
         levers.append("h3_fused_qkv")
+    if route in ("resident", "streamed"):
+        from .diffusion_int8_gemm import ROTQ_WITHOUT_GEMM_ATTR
+        transformer.__dict__[ROTQ_WITHOUT_GEMM_ATTR] = True
     if route == "resident":
         from . import diffusion_int8_gemm as int8_gemm
         if int8_gemm.install(transformer, logger):

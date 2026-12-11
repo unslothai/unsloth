@@ -226,11 +226,17 @@ def _flag(cmd, name):
     return cmd[len(cmd) - 1 - cmd[::-1].index(name) + 1] if name in cmd else None
 
 
-def test_a_spilled_qwen4_keeps_embedded_mtp_at_one_drafted_token(tmp_path):
+def test_a_spilled_qwen4_keeps_embedded_mtp_at_the_spilled_depth(tmp_path):
     backend, cmd = _spilled_hybrid_launch(tmp_path / "q", "unsloth/Qwen4-GGUF")
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
-    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX)
+    # Routed experts spilled draft deeper than a dense hybrid's stepped KV (this fake target has no MoE layers).
+    expected = (
+        lc._spilled_moe_mtp_draft_n_max(("unsloth/Qwen4-GGUF",))
+        if backend.n_moe_layers > 0
+        else lc._SPILLED_DENSE_MTP_DRAFT_N_MAX
+    )
+    assert _flag(cmd, "--spec-draft-n-max") == str(expected)
     assert backend.spec_fallback_reason is None
     # The depth is Studio's pick, not a requested one, so an unchanged reload still matches.
     assert backend._spec_draft_n_max is None

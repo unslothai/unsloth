@@ -532,6 +532,120 @@ def _embedding_get_config(original):
     return get_config
 
 
+# id(paged state tensor) -> (weakref to it, its CUDA alias): one alias per buffer, so verdicts and launch plans keyed
+# on the state tensor stay valid from step to step.
+_PAGED_ALIASES = {}
+
+
+# torch < 2.9 imports on the memory's device (managed: where it was allocated), not the requested one.
+_CAI_ON_REQUESTED_DEVICE = tuple(
+    int(x) for x in torch.__version__.split("+")[0].split(".")[:2] if x.isdigit()
+) >= (2, 9)
+
+
+_CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL = 9
+
+
+def _pointer_device(ptr):
+    """The device a CUDA pointer was allocated on (managed memory: the device current then), which torch < 2.9
+    imports a __cuda_array_interface__ onto before any .to(device); None if it cannot be queried."""
+    import ctypes
+    import sys
+
+    try:
+        name = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
+        lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
+        value = ctypes.c_int()
+        attribute = _CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL
+        if lib.cuPointerGetAttribute(ctypes.byref(value), attribute, ctypes.c_uint64(ptr)) != 0:
+            return None
+        return value.value
+    except Exception:
+        return None
+
+
+class _ManagedMapping:
+    """Holds the storage, not the state tensor, so the alias cache does not keep the state alive."""
+
+    def __init__(self, t):
+        self.storage = t.untyped_storage()
+        self.__cuda_array_interface__ = {
+            "shape": (t.numel() * t.element_size(),),
+            "typestr": "|u1",
+            "data": (t.data_ptr(), False),
+            "version": 3,
+            "strides": None,
+        }
+
+
+def _paged_alias(t, device):
+    """A CUDA tensor over paged state `t` (managed memory on a CPU-typed tensor) on `device`, or None."""
+    key = id(t)
+    seen = _PAGED_ALIASES.get(key)
+    if seen is not None and seen[0]() is t:
+        return seen[1]
+    alias = None
+    # torch < 2.9 would copy memory of another device with .to(device): import only memory of `device`. The device
+    # is always explicit, so a default device (torch.set_default_device / with torch.device) is never the target.
+    if (
+        t.is_contiguous()
+        and t.numel() > 0
+        and (_CAI_ON_REQUESTED_DEVICE or _pointer_device(t.data_ptr()) == device.index)
+    ):
+        try:
+            with torch.cuda.device(device):
+                raw = torch.as_tensor(_ManagedMapping(t), device = device)
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:
+            raw = None
+        if raw is not None and raw.data_ptr() == t.data_ptr() and raw.device == device:
+            alias = raw.view(t.dtype).view(t.shape)
+
+    def drop(ref, key = key):
+        old = _PAGED_ALIASES.get(key)
+        if old is not None and old[0] is ref:
+            del _PAGED_ALIASES[key]
+
+    _PAGED_ALIASES[key] = (weakref.ref(t, drop), alias)
+    return alias
+
+
+def _paged_on_device(a):
+    """bitsandbytes steps paged state one weight at a time with its own kernel (a weight it steps alone: a
+    sharded FSDP2 / tensor parallel local shard, or a paged step the one-launch route declined). Hand Unsloth's
+    kernel the same managed memory through a CUDA alias on the weight's device, so it steps that weight in
+    place as bitsandbytes' kernel would (same pages, same prefetch and fences around it). Unchanged when the
+    state is not paged or cannot be aliased (then the kernel gate keeps bitsandbytes)."""
+    if torch.compiler.is_compiling():
+        return a  # before reading is_paged, which would add a guard (and a recompile) to the traced graph
+    keys = [k for k in ("state1", "state2") if getattr(a.get(k), "is_paged", False)]
+    if not keys:
+        return a
+    p = a.get("p")
+    if (
+        type(p) not in _PLAIN
+        or p.device.type != "cuda"
+        or a.get("optimizer_name") not in _enabled_families()
+        or _tracing()
+    ):
+        return a
+    stand_in = _stand_in()
+    paged_on = getattr(stand_in, "_paged_on", None)
+    concurrent = getattr(stand_in, "_concurrent_managed_access", None)
+    if paged_on is None or concurrent is None or not concurrent(p.device):
+        return a
+    out = dict(a)
+    for k in keys:
+        if not paged_on(a[k], p.device):
+            return a
+        alias = _paged_alias(a[k], p.device)
+        if alias is None:
+            return a
+        out[k] = alias
+    return out
+
+
 def _route_8bit_blockwise(original):
     bind = _binder(original)
 
@@ -540,13 +654,17 @@ def _route_8bit_blockwise(original):
         a = bind(args, kwargs)
         if a is not None and not a.get("skip_zeros", False):
             step, counter = _ROUTES_8BIT.get(a.get("optimizer_name"), (None, None))
-            if step is not None and step(a):
+            if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
 
     optimizer_update_8bit_blockwise.__dict__[_MARK] = True
     return optimizer_update_8bit_blockwise
+
+
+def _unit_scale(scale):
+    return type(scale) in (int, float) and scale == 1.0
 
 
 def _route_32bit(original):
@@ -561,11 +679,11 @@ def _route_32bit(original):
             a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
-            # bitsandbytes' float16 32-bit kernel rounds the clipped gradient to float16 first
-            and (a["g"].dtype is not torch.float16 or a.get("gnorm_scale", 1.0) == 1.0)
+            # half-precision grads: unit scale only (bnb rounds clipped ones); tensor scales are never read on host
+            and (a["g"].dtype is torch.float32 or _unit_scale(a.get("gnorm_scale", 1.0)))
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
-            if step is not None and step(a):
+            if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
@@ -574,12 +692,30 @@ def _route_32bit(original):
     return optimizer_update_32bit
 
 
+def _fence_paged(optimizer):
+    """bitsandbytes' paged step fences the current device only: also fence the devices its weights stepped on, so the
+    host may read managed state right after step() as on one GPU. Nothing extra when they are the current device."""
+    if not torch.cuda.is_available():
+        return
+    current = torch.cuda.current_device()
+    devices = {
+        p.device
+        for g in optimizer.param_groups
+        for p in g["params"]
+        if p.grad is not None and p.is_cuda and p.device.index not in (None, current)
+    }
+    for device in devices:
+        torch.cuda.synchronize(device)
+
+
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
+        # Paged optimizers under torch.compile go straight to bitsandbytes, as before they were routed: the launch
+        # declines while compiling anyway, and the device lookup below would add a graph break.
         if (
             not own_8bit_enabled()
-            or getattr(self, "is_paged", False)
+            or (getattr(self, "is_paged", False) and torch.compiler.is_compiling())
             or _stand_in()._is_rocm_torch(torch)
         ):
             return base8.step(self, closure)
@@ -592,15 +728,32 @@ def _route_step(base2, base8):
                 self.check_overrides()
                 self.to_gpu()
                 self.initialized = True
+            # the device of the weights the launch would step, for the decay-order probe. Paged: of the weights with
+            # gradients (the fence below needs it). Unpaged: the first CUDA weight's, as before, so a compiled
+            # caller does not guard on gradient presence.
+            paged = getattr(self, "is_paged", False)
             device = next(
-                (p.device for g in self.param_groups for p in g["params"] if p.is_cuda), None
+                (
+                    p.device
+                    for g in self.param_groups
+                    for p in g["params"]
+                    if p.is_cuda and (not paged or p.grad is not None)
+                ),
+                None,
             )
             if (
                 device is None or match_installed_decay_order(device)
             ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
+                launched = self.__dict__.get("_unsloth_multi_tensor_device")
+                if launched is not None and getattr(self, "is_paged", False):
+                    # as bitsandbytes' paged step: the host may read managed state right after step(). The device
+                    # the launch ran on (weights with gradients), not the first weight's.
+                    torch.cuda.synchronize(launched)
                 return loss
         base8.step(self)
+        if paged:
+            _fence_paged(self)
         return loss
 
     step.__dict__[_MARK] = True

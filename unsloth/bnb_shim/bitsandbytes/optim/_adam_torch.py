@@ -61,8 +61,19 @@ def decay_first():
     return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
 
 
-def _step_p(p, s1, s2, correction2, step_size, decay, eps, has_decay, dtype):
-    first = has_decay and decay_first()
+def _step_p(
+    p,
+    s1,
+    s2,
+    correction2,
+    step_size,
+    decay,
+    eps,
+    has_decay,
+    dtype,
+    decay_before = None,
+):
+    first = has_decay and (decay_first() if decay_before is None else bool(decay_before))
     base = p.to(s1.dtype)
     if first:
         base = (base * decay).to(dtype).to(s1.dtype)
@@ -91,6 +102,7 @@ def adam_8bit_blockwise_torch(
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
     v_floor = False,
+    decay_before = None,
 ):
     """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. v_floor: a positive second
     moment keeps a nonzero code, as the Triton kernels' V_FLOOR (8-bit embedding state)."""
@@ -141,6 +153,7 @@ def adam_8bit_blockwise_torch(
             eps,
             has_decay,
             p.dtype,
+            decay_before,
         )
         pv.copy_(torch.where(finite.reshape(-1)[:valid], stepped, pv))
         q1 = quantize_2d_torch(code1, s1 / new1[:, None], True)
@@ -171,9 +184,11 @@ def adam_32bit_torch(
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
     update_scale = None,
+    round_g = False,
+    decay_before = None,
 ):
     """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). update_scale: a 0-d
-    tensor multiplying the step size, max_unorm's scale (optimizer.py _clipping_scales)."""
+    tensor multiplying the step size; round_g rounds the scaled gradient to its dtype (bnb 32-bit kernel)."""
     if p.numel() == 0:
         return
     cd = compute_dtype
@@ -184,10 +199,23 @@ def adam_32bit_torch(
         step_size = update_scale.to(cd) * step_size
     eps = torch.as_tensor(eps, dtype = torch.float32).to(cd)
     gv = g.to(cd) * gnorm_scale
+    if round_g:
+        gv = gv.to(g.dtype).to(cd)
     s1 = state1.to(cd) * beta1 + (1.0 - beta1) * gv
     s2 = state2.to(cd) * beta2 + (1.0 - beta2) * (gv * gv)
     p.copy_(
-        _step_p(p, s1, s2, correction2, step_size, decay, eps, float(weight_decay) > 0.0, p.dtype)
+        _step_p(
+            p,
+            s1,
+            s2,
+            correction2,
+            step_size,
+            decay,
+            eps,
+            float(weight_decay) > 0.0,
+            p.dtype,
+            decay_before,
+        )  # fmt: skip
     )
     state1.copy_(s1)
     state2.copy_(s2)

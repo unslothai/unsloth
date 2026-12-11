@@ -97,6 +97,70 @@ def _expert_fractions(model):
     return fractions
 
 
+_EXPERT_COUNT_ATTRS = ("num_experts", "n_routed_experts", "num_local_experts")
+
+
+def _int_attr(module, names):
+    for name in names:
+        value = getattr(module, name, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
+def _routed_top_k(module, parent, default_top_k):
+    """top_k of a fused expert stack: its own, its block's, its router sibling's, else the config's."""
+    for owner in (module, parent):
+        top_k = _int_attr(owner, ("top_k", "num_experts_per_tok")) if owner is not None else None
+        if top_k is not None:
+            return top_k
+    if parent is not None:
+        for sibling in parent.children():
+            if sibling is not module:
+                top_k = _int_attr(sibling, ("top_k",))
+                if top_k is not None:
+                    return top_k
+    return default_top_k
+
+
+def _stacked_projections(model):
+    """(module, parameter, per token size) for matmul weights held outside a linear leaf: fused 3-D expert
+    stacks (`gate_up_proj` [E, out, in]: each token runs top_k of the E slices; shared stacks run them all)
+    and routers that keep a raw 2-D `weight` beside their `top_k`. Floating weights only: packed
+    quantized stacks are left out."""
+    config = _text_config(_model_config(model))
+    # Gemma 4 names its routed count top_k_experts.
+    default_top_k = _int_attr(config, ("num_experts_per_tok", "top_k_experts"))
+    parents = {}
+    for module in model.modules():
+        for child in module.children():
+            parents.setdefault(id(child), module)
+    found = []
+    for module in model.modules():
+        if _is_linear_leaf(module) or isinstance(module, torch.nn.Embedding):
+            continue
+        routed = _int_attr(module, _EXPERT_COUNT_ATTRS)
+        shared = _int_attr(module, ("n_shared_experts",))
+        top_k = _int_attr(module, ("top_k",))
+        for name, param in module._parameters.items():
+            if param is None or not param.is_floating_point():
+                continue
+            if param.dim() == 3 and routed is not None and param.shape[0] == routed:
+                k = _routed_top_k(module, parents.get(id(module)), default_top_k)
+                if isinstance(k, int) and 0 < k <= routed:
+                    found.append((module, param, param.numel() * k // routed))
+            elif (
+                param.dim() == 3
+                and routed is None
+                and shared is not None
+                and param.shape[0] == shared
+            ):
+                found.append((module, param, param.numel()))
+            elif param.dim() == 2 and name == "weight" and top_k is not None:
+                found.append((module, param, param.numel()))
+    return found
+
+
 def _output_head(model):
     try:
         head = model.get_output_embeddings()
@@ -186,16 +250,20 @@ def _linear_flops(model, gradient_checkpointing = False):
         head_leaves = {id(m) for m in head.modules() if _is_linear_leaf(m)}
     skipped = _inactive_leaves(model) | _non_text_leaves(model) | _post_pooling_leaves(model)
     experts = _expert_fractions(model)
-    forward = input_grad = weight_grad = recompute = head_total = 0
+    projections = []
     for module in model.modules():
         n = _linear_size(module)
         if n is None or id(module) in skipped:
             continue
         if id(module) in experts:
             n = n * experts[id(module)]
+        projections.append((module, module.weight, n))
+    projections += [p for p in _stacked_projections(model) if id(p[0]) not in skipped]
+    forward = input_grad = weight_grad = recompute = head_total = 0
+    for module, weight, n in projections:
         forward += 2 * n
         input_grad += 2 * n
-        if module.weight.requires_grad:
+        if weight.requires_grad:
             weight_grad += 2 * n
             if id(module) in head_leaves:
                 head_total += 2 * n

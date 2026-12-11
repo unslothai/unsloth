@@ -25,6 +25,7 @@ from .utils import (
     _base_quant_state,
     get_lora_parameters,
     get_lora_parameters_bias,
+    get_lora_master_parameters_bias,
     _lora_fused_ok,
     matmul_lora,
     torch_amp_custom_fwd,

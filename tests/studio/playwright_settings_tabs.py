@@ -42,6 +42,7 @@ TABS = [
     "keyboard-shortcuts",
     "browser",
     "computer-use",
+    "characters",
     "debugging",
     "sandbox",
     "about",

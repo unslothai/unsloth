@@ -36,7 +36,8 @@ def grads(params, step, gen):
         p.grad = torch.randn(p.shape, generator = gen) * 1e-2 * spike
 
 def oracle(p0, grads_seq, lr, b1, b2, eps, wd, percentile, max_unorm):
-    # bitsandbytes' CUDA Adam (decay before the step, as the stand-in by default), float64
+    # bitsandbytes' CUDA Adam, float64: decay before the step (the stand-in's default) for max_unorm,
+    # after it with percentile_clipping (bitsandbytes < 0.50)
     p = p0.double().clone()
     m = torch.zeros_like(p); v = torch.zeros_like(p); hist = torch.zeros(100, dtype = torch.float64)
     for step, g in enumerate(grads_seq, 1):
@@ -60,8 +61,12 @@ def oracle(p0, grads_seq, lr, b1, b2, eps, wd, percentile, max_unorm):
             us = float(lim / un) if un > lim else 1.0
         c2 = math.sqrt(1 - b2**step)
         step_size = -lr * c2 / (1 - b1**step)
-        p = p * (1 - lr * wd)
-        p = p + us * step_size * (m1 / (v1.sqrt() + eps * c2))
+        if percentile < 100:  # bitsandbytes < 0.50 (the releases with percentile_clipping): decay after
+            p = p + us * step_size * (m1 / (v1.sqrt() + eps * c2))
+            p = p * (1 - lr * wd)
+        else:
+            p = p * (1 - lr * wd)
+            p = p + us * step_size * (m1 / (v1.sqrt() + eps * c2))
         m, v = m1, v1
     return p
 

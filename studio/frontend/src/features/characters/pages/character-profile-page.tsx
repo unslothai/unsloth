@@ -7,8 +7,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatActivityTime } from "@/features/library/format";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
-  ArrowLeft01Icon,
   BubbleChatIcon,
   Edit03Icon,
   MoreHorizontalIcon,
@@ -79,7 +79,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
 
   if (missing && !character) {
     return (
-      <main className="mx-auto flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 font-heading sm:px-10">
         <BackLink />
         <p className="text-ui-16 text-muted-foreground">{t("characters.notFound")}</p>
       </main>
@@ -87,7 +87,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   }
   if (loadFailed && !character) {
     return (
-      <main className="mx-auto flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip flex w-full max-w-5xl flex-col items-start gap-4 px-6 pt-10 font-heading sm:px-10">
         <BackLink />
         <LoadFailed
           className="self-stretch"
@@ -101,7 +101,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   }
   if (!character) {
     return (
-      <main className="mx-auto w-full max-w-5xl px-6 pt-10 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip w-full max-w-5xl px-6 pt-10 font-heading sm:px-10">
         <div className="grid gap-10 md:grid-cols-[minmax(0,320px)_1fr]">
           <Skeleton className="aspect-[2/3] w-full rounded-[28px]" />
           <div className="flex flex-col gap-4">
@@ -123,7 +123,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   ].filter(Boolean);
 
   return (
-    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
+    <main className="mx-auto overflow-x-clip w-full max-w-5xl 4xl:max-w-6xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
       <BackLink />
       <div className="mt-5 grid gap-8 md:grid-cols-[minmax(0,300px)_1fr] lg:gap-12">
         <div className="md:sticky md:top-8 md:self-start">
@@ -161,33 +161,33 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
               <div className="flex flex-wrap items-center gap-2 text-ui-14 text-muted-foreground">
                 {meta.length ? <span>{meta.join(" · ")}</span> : null}
                 {character.tags.map((tag) => (
-                  <span key={tag} className="rounded-full bg-muted px-2.5 py-0.5 text-ui-12 font-medium dark:bg-card">
-                    {tag}
+                  <span key={tag} className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-ui-12 font-medium dark:bg-card">
+                    <span className="relative top-[0.07em]">{tag}</span>
                   </span>
                 ))}
               </div>
             ) : null}
             <div className="mt-1 flex flex-wrap items-center gap-2">
-              <Button variant="primary" className="rounded-full px-5" disabled={starting} onClick={() => void openChat([character.id])}>
+              <Button variant="primary" className="h-control rounded-full py-0" disabled={starting} onClick={() => void openChat([character.id])}>
                 <HugeiconsIcon icon={BubbleChatIcon} strokeWidth={1.75} className="size-icon" />
-                {t("characters.actions.chat")}
+                <span className="relative top-[0.07em]">{t("characters.actions.chat")}</span>
               </Button>
               {latest ? (
                 <Button
                   variant="outline"
-                  className="rounded-full"
+                  className="h-control rounded-full py-0"
                   onClick={() => void navigate({ to: "/chat", search: { thread: latest.threadId } })}
                 >
-                  {t("characters.actions.continue")}
+                  <span className="relative top-[0.07em]">{t("characters.actions.continue")}</span>
                 </Button>
               ) : null}
               <Button
                 variant="outline"
-                className="rounded-full"
+                className="h-control rounded-full py-0"
                 onClick={() => void navigate({ to: "/characters/$characterId/edit", params: { characterId: character.id } })}
               >
                 <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
-                {t("characters.actions.edit")}
+                <span className="relative top-[0.07em]">{t("characters.actions.edit")}</span>
               </Button>
               <CharacterActionsMenu
                 character={character}
@@ -314,7 +314,7 @@ function BackLink() {
       to="/characters"
       className="inline-flex items-center gap-1.5 rounded-full text-ui-14 font-medium text-muted-foreground transition-colors hover:text-foreground"
     >
-      <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-4" />
+      <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
       {t("characters.allCharacters")}
     </Link>
   );

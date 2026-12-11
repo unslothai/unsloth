@@ -4,18 +4,16 @@
 import { create } from "zustand";
 import {
   cancelExport,
-  cleanupExport,
-  exportGGUF,
-  exportLoRA,
-  exportMerged,
   getExportStatus,
   isRecoverableTransportError,
-  loadCheckpoint,
+  startExportRun,
   type ExportDrafterInfo,
   type ExportLogEntry,
   type ExportLogPollEntry,
   type ExportOperationResponse,
+  type ExportRun,
   type ExportStatus,
+  type LoadCheckpointParams,
   type ReapOptions,
 } from "../api/export-api";
 import type { ExportMethod } from "../constants";
@@ -40,25 +38,20 @@ class ExportCanceledError extends Error {
   }
 }
 
-// Recovery when a Cloudflare 524 cuts off a blocking export POST while the op keeps running.
+// Recovery when a Cloudflare 524 cuts off the blocking run POST while the run keeps going.
 const RECOVERY_POLL_INTERVAL_MS = 1500;
-const RECOVERY_GRACE_MS = 15000; // wait this long for the op to appear on status
+const RECOVERY_GRACE_MS = 15000;
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
 const RECOVERY_MAX_STATUS_FAILS = 5;
-// Prefix of the backend's CHECKPOINT_CHANGED refusal (core/export/orchestrator.py).
-const CHECKPOINT_CHANGED = "The loaded checkpoint changed";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Settle a phase whose POST hit a tunnel timeout by polling for its operation id. */
 async function recoverViaStatus(
   opId: string,
-  baseline: number | null,
   isCurrent: () => boolean,
-): Promise<{ outputPath: string | null }> {
+): Promise<ExportRun> {
   const start = Date.now();
   let statusFails = 0;
-  let sawActive = false;
 
   while (Date.now() - start < RECOVERY_MAX_MS) {
     if (!isCurrent()) throw new Error("Export run superseded");
@@ -66,7 +59,7 @@ async function recoverViaStatus(
 
     let st: ExportStatus;
     try {
-      st = await getExportStatus();
+      st = await getExportStatus(opId);
       statusFails = 0;
     } catch {
       statusFails += 1;
@@ -79,22 +72,19 @@ async function recoverViaStatus(
       continue;
     }
 
-    if (st.is_export_active) {
-      sawActive = true;
+    const run = st.run;
+    if (run?.id === opId) {
+      if (run.phase === "success") return run;
+      if (run.phase === "cancelled") throw new ExportCanceledError();
+      if (run.phase === "error") throw new Error(run.error || "Export failed");
       continue;
     }
-
-    // Older backends omit the field. Null on a current backend is an untagged op.
-    const isOurs =
-      st.last_op_id !== undefined
-        ? st.last_op_id === opId
-        : sawActive || (baseline !== null && (st.last_op_seq ?? 0) > baseline);
-    if (isOurs) {
-      if (st.last_op_status === "success") {
-        return { outputPath: st.last_op_output_path ?? null };
-      }
-      if (st.last_op_status === "cancelled") throw new ExportCanceledError();
-      throw new Error(st.last_op_error || "Export failed");
+    if (
+      st.is_export_active ||
+      run?.phase === "loading" ||
+      run?.phase === "exporting"
+    ) {
+      continue;
     }
 
     if (Date.now() - start > RECOVERY_GRACE_MS) {
@@ -113,6 +103,45 @@ export function decisionQuantizations(
   return Array.isArray(reported) && reported.length > 0
     ? reported.map(String)
     : requested.map((q) => q.toUpperCase());
+}
+
+function runQuantIndex(
+  run: ExportRun,
+  method: ExportMethod | null,
+  quantTotal: number,
+): number {
+  if (method === "merged") return run.steps_done;
+  return method === "gguf" && run.phase === "success" ? quantTotal : 0;
+}
+
+function runResult(
+  run: ExportRun,
+  summary: ExportRunSummary | null,
+  ggufLabel?: (details: ExportOperationResponse["details"]) => string,
+): NonNullable<ExportRuntimeState["result"]> {
+  const outputs: { label: string; path: string }[] = [];
+  let drafter: ExportDrafterInfo | null = null;
+  run.outputs.forEach((details, i) => {
+    const path = details?.output_path;
+    drafter = exportDrafterFrom(details ?? undefined) ?? drafter;
+    if (!path) return;
+    outputs.push({
+      label: ggufLabel
+        ? ggufLabel(details ?? undefined)
+        : (summary?.outputLabels?.[i] ?? ""),
+      path,
+    });
+    if (summary?.npuQ4nx) {
+      const sep = path.includes("\\") ? "\\" : "/";
+      outputs.push({ label: "AMD NPU (Q4NX)", path: `${path}${sep}npu-q4nx` });
+    }
+  });
+  return {
+    outputPath: outputs[0]?.path ?? null,
+    outputPaths: outputs,
+    destination: summary?.destination ?? "local",
+    drafter,
+  };
 }
 
 // Keep the same scrollback depth as the backend ring buffer so the inline
@@ -139,6 +168,9 @@ export interface ExportRunSummary {
   destination: ExportDestination;
   /** REAP expert pruning applied before the export, e.g. "25% of experts removed", else null. */
   reapLabel?: string | null;
+  isAdapter?: boolean;
+  outputLabels?: string[];
+  npuQ4nx?: boolean;
 }
 
 export interface RunExportParams {
@@ -323,11 +355,72 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
   applyBackendStatus: (status) =>
     set((state) => {
       const base = { hasHydrated: true, backendActive: status.is_export_active };
-      // Recover a run started before this store existed (reload or another tab).
+      const run = status.run ?? null;
+      const runPhase =
+        run?.phase === "loading" || run?.phase === "exporting" ? run.phase : null;
+      if (run && runPhase && state.ownsRun) {
+        // The POST settles this store's own run; status only moves it along.
+        const quantIndex = runQuantIndex(run, state.method, state.quantTotal);
+        if (
+          run.id === state.opId &&
+          state.isExporting &&
+          (state.phase !== runPhase || state.quantIndex !== quantIndex)
+        ) {
+          return { ...base, phase: runPhase, quantIndex };
+        }
+      }
+      if (run && runPhase && !state.ownsRun) {
+        const summary = (run.summary as ExportRunSummary | null) ?? null;
+        const method = summary?.method ?? null;
+        const quantTotal =
+          method === "gguf"
+            ? Math.max(1, summary?.quantLevels?.length ?? 1)
+            : run.steps_total;
+        return {
+          ...base,
+          isExporting: true,
+          opId: run.id,
+          phase: runPhase,
+          method,
+          summary,
+          quantTotal,
+          quantIndex: runQuantIndex(run, method, quantTotal),
+          startedAt:
+            state.isExporting && state.startedAt ? state.startedAt : Date.now(),
+        };
+      }
+      // A followed run settles from its own record, never from a later op's legacy status.
+      if (
+        run !== null &&
+        !runPhase &&
+        state.isExporting &&
+        !state.ownsRun &&
+        run.id === state.opId
+      ) {
+        if (run.phase === "success") {
+          return {
+            ...base,
+            isExporting: false,
+            phase: "success" as const,
+            quantIndex: runQuantIndex(run, state.method, state.quantTotal),
+            result: runResult(run, state.summary),
+          };
+        }
+        if (run.phase === "cancelled") {
+          return { ...base, isExporting: false, phase: "canceled" as const };
+        }
+        return {
+          ...base,
+          isExporting: false,
+          phase: "error" as const,
+          error: run.error ?? "Export failed",
+        };
+      }
       if (status.is_export_active && !state.isExporting && !state.ownsRun) {
         return {
           ...base,
           isExporting: true,
+          opId: null,
           phase: "exporting" as const,
           startedAt: state.startedAt ?? Date.now(),
         };
@@ -382,8 +475,8 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     if (!get().isExporting) return;
     set({ cancelRequested: true });
     try {
-      // A run attached from another tab has no id of ours: stop whatever is running.
-      await cancelExport(get().ownsRun ? get().opId : null);
+      // An untagged job attached from status has no id: stop whatever is running.
+      await cancelExport(get().opId);
     } catch {
       // The in-flight POST still rejects when the worker dies, giving the canceled phase.
     }
@@ -397,6 +490,25 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         : params.exportMethod === "merged"
           ? Math.max(1, params.mergedSelections?.length ?? 1)
           : 1;
+    const pushToHub = params.destination === "hub";
+    const selections =
+      params.exportMethod !== "merged"
+        ? []
+        : params.mergedSelections && params.mergedSelections.length > 0
+          ? params.mergedSelections
+          : [{ formatType: "16-bit (FP16)", compressedMethod: null, label: "16-bit" }];
+    const summary: ExportRunSummary = {
+      ...params.summary,
+      isAdapter: params.isAdapter,
+      outputLabels:
+        params.exportMethod === "merged"
+          ? selections.map((sel) => sel.label)
+          : params.exportMethod === "gguf"
+            ? ["GGUF"]
+            : [params.loraGguf ? "GGUF LoRA adapter" : "LoRA adapter"],
+      npuQ4nx: params.exportMethod === "gguf" && Boolean(params.npuQ4nx),
+    };
+    const opId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
     set({
       runId,
@@ -404,7 +516,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
       ownsRun: true,
       phase: "loading",
       method: params.exportMethod,
-      summary: params.summary,
+      summary,
       quantTotal,
       quantIndex: 0,
       stage: null,
@@ -417,180 +529,103 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
       result: null,
       error: null,
       cancelRequested: false,
-      opId: null,
+      opId,
     });
 
     const isCurrent = () => get().runId === runId;
-    const pushToHub = params.destination === "hub";
+    const decisionOutputLabel =
+      params.exportMethod === "gguf" ? params.decisionOutputLabel : undefined;
 
-    // Survive a Cloudflare 524 by settling a recoverable failure through status polls.
-    const runRecoverableOp = async (
-      post: (opId: string) => Promise<ExportOperationResponse>,
-    ): Promise<{
-      outputPath: string | null;
-      details?: ExportOperationResponse["details"];
-    }> => {
-      // Set before the preflight: the backend refuses an op whose id was cancelled before it began.
-      const opId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-      set({ opId });
-      let baseline: number | null = null;
-      try {
-        baseline = (await getExportStatus()).last_op_seq ?? 0;
-      } catch {
-        baseline = null;
-      }
-      if (!isCurrent()) throw new Error("Export run superseded");
-      if (get().cancelRequested) throw new ExportCanceledError();
-      try {
-        const resp = await post(opId);
-        return {
-          outputPath: resp.details?.output_path ?? null,
-          details: resp.details,
+    try {
+      let load: LoadCheckpointParams;
+      if (params.sourceMode === "checkpoint") {
+        if (!params.checkpointPath) {
+          throw new Error("No checkpoint selected");
+        }
+        load = {
+          checkpoint_path: params.checkpointPath,
+          trust_remote_code: params.trustRemoteCode,
+          approved_remote_code_fingerprint:
+            params.approvedRemoteCodeFingerprint ?? null,
+          hf_token: params.loadToken ?? null,
+          // REAP scores and slices 16-bit expert weights.
+          ...(params.reap ? { load_in_4bit: false } : {}),
         };
+      } else {
+        load = {
+          checkpoint_path: params.source,
+          load_in_4bit: false,
+          trust_remote_code:
+            params.modelSource === "hf" ? params.trustRemoteCode : true,
+          approved_remote_code_fingerprint:
+            params.approvedRemoteCodeFingerprint ?? null,
+          hf_token: params.loadToken ?? null,
+        };
+      }
+
+      const request = {
+        op_id: opId,
+        load,
+        merged: selections.map((sel) => ({
+          save_directory: params.saveDirectory,
+          format_type: sel.formatType,
+          compressed_method: sel.compressedMethod,
+          push_to_hub: pushToHub,
+          repo_id: params.repoId,
+          hf_token: params.token,
+          private: params.privateRepo,
+          install_missing_dependencies: Boolean(
+            params.installMissingDependencies,
+          ),
+          reap: params.reap ?? null,
+        })),
+        // Send the whole quant list in ONE call: the model is merged once and every GGUF comes
+        // from that single merge (unsloth save_to_gguf loops internally).
+        gguf:
+          params.exportMethod === "gguf"
+            ? {
+                save_directory: params.saveDirectory,
+                quantization_method: params.quantLevels,
+                push_to_hub: pushToHub,
+                repo_id: params.repoId,
+                // Fall back to the load token; both are the same HF token.
+                hf_token: params.token ?? params.loadToken ?? null,
+                imatrix: params.useImatrix,
+                imatrix_path: params.useImatrix
+                  ? params.imatrixPath?.trim() || null
+                  : null,
+                private: params.privateRepo,
+                npu_q4nx: params.npuQ4nx,
+                reap: params.reap ?? null,
+              }
+            : null,
+        lora:
+          params.exportMethod === "lora"
+            ? {
+                save_directory: params.saveDirectory,
+                push_to_hub: pushToHub,
+                repo_id: params.repoId,
+                hf_token: params.token ?? params.loadToken ?? null,
+                private: params.privateRepo,
+                gguf: params.loraGguf ?? false,
+                gguf_outtype: params.loraGgufOuttype ?? "q8_0",
+                adapter_format: params.adapterFormat,
+              }
+            : null,
+        summary,
+      };
+
+      let run: ExportRun;
+      try {
+        run = await startExportRun(request);
       } catch (err) {
         if (!isRecoverableTransportError(err)) throw err;
         set({ reconnecting: true });
         try {
-          return await recoverViaStatus(opId, baseline, isCurrent);
+          run = await recoverViaStatus(opId, isCurrent);
         } finally {
           if (isCurrent()) set({ reconnecting: false });
         }
-      }
-    };
-
-    const loadedPath =
-      params.sourceMode === "checkpoint" ? params.checkpointPath : params.source;
-    let checkpointReplaced = false;
-    try {
-      if (params.sourceMode === "checkpoint") {
-        if (!loadedPath) {
-          throw new Error("No checkpoint selected");
-        }
-        await runRecoverableOp((op_id) =>
-          loadCheckpoint({
-            op_id,
-            checkpoint_path: loadedPath,
-            trust_remote_code: params.trustRemoteCode,
-            approved_remote_code_fingerprint:
-              params.approvedRemoteCodeFingerprint ?? null,
-            hf_token: params.loadToken ?? null,
-            // REAP scores and slices 16-bit expert weights.
-            ...(params.reap ? { load_in_4bit: false } : {}),
-          }),
-        );
-      } else {
-        await runRecoverableOp((op_id) =>
-          loadCheckpoint({
-            op_id,
-            checkpoint_path: params.source,
-            load_in_4bit: false,
-            trust_remote_code:
-              params.modelSource === "hf" ? params.trustRemoteCode : true,
-            approved_remote_code_fingerprint:
-              params.approvedRemoteCodeFingerprint ?? null,
-            hf_token: params.loadToken ?? null,
-          }),
-        );
-      }
-      if (!isCurrent()) return;
-
-      set({ phase: "exporting" });
-      const outputs: { label: string; path: string }[] = [];
-      let drafter: ExportDrafterInfo | null = null;
-
-      if (params.exportMethod === "merged") {
-        const selections =
-          params.mergedSelections && params.mergedSelections.length > 0
-            ? params.mergedSelections
-            : [{ formatType: "16-bit (FP16)", compressedMethod: null, label: "16-bit" }];
-        for (let i = 0; i < selections.length; i += 1) {
-          if (!isCurrent()) return;
-          set({ quantIndex: i });
-          const sel = selections[i];
-          const { outputPath, details: mergedDetails } = await runRecoverableOp((op_id) =>
-            exportMerged({
-              op_id,
-              expected_checkpoint: loadedPath,
-              save_directory: params.saveDirectory,
-              format_type: sel.formatType,
-              compressed_method: sel.compressedMethod,
-              push_to_hub: pushToHub,
-              repo_id: params.repoId,
-              hf_token: params.token,
-              private: params.privateRepo,
-              install_missing_dependencies: Boolean(
-                params.installMissingDependencies,
-              ),
-              reap: params.reap ?? null,
-            }),
-          );
-          if (outputPath) outputs.push({ label: sel.label, path: outputPath });
-          drafter = exportDrafterFrom(mergedDetails) ?? drafter;
-          if (!isCurrent()) return;
-          set({ quantIndex: i + 1 });
-        }
-      } else if (params.exportMethod === "gguf") {
-        // Send the whole quant list in ONE call: the model is merged once and every GGUF comes
-        // from that single merge (unsloth save_to_gguf loops internally).
-        const { outputPath, details } = await runRecoverableOp((op_id) =>
-          exportGGUF({
-            op_id,
-            expected_checkpoint: loadedPath,
-            save_directory: params.saveDirectory,
-            quantization_method: params.quantLevels,
-            push_to_hub: pushToHub,
-            repo_id: params.repoId,
-            // Fall back to the load token; both are the same HF token.
-            hf_token: params.token ?? params.loadToken ?? null,
-            imatrix: params.useImatrix,
-            imatrix_path: params.useImatrix
-              ? params.imatrixPath?.trim() || null
-              : null,
-            private: params.privateRepo,
-            npu_q4nx: params.npuQ4nx,
-            reap: params.reap ?? null,
-          }),
-        );
-        if (outputPath) {
-          outputs.push({
-            label: params.decisionOutputLabel
-              ? params.decisionOutputLabel(
-                  decisionQuantizations(details, params.quantLevels),
-                )
-              : "GGUF",
-            path: outputPath,
-          });
-        }
-        drafter = exportDrafterFrom(details);
-        if (outputPath && params.npuQ4nx) {
-          const sep = outputPath.includes("\\") ? "\\" : "/";
-          outputs.push({ label: "AMD NPU (Q4NX)", path: `${outputPath}${sep}npu-q4nx` });
-        }
-        if (!isCurrent()) return;
-        set({ quantIndex: get().quantTotal });
-      } else if (params.exportMethod === "lora") {
-        const { outputPath, details: loraDetails } = await runRecoverableOp((op_id) =>
-          exportLoRA({
-            op_id,
-            expected_checkpoint: loadedPath,
-            save_directory: params.saveDirectory,
-            push_to_hub: pushToHub,
-            repo_id: params.repoId,
-            // Fall back to the load token; both are the same HF token.
-            hf_token: params.token ?? params.loadToken ?? null,
-            private: params.privateRepo,
-            gguf: params.loraGguf ?? false,
-            gguf_outtype: params.loraGgufOuttype ?? "q8_0",
-            adapter_format: params.adapterFormat,
-          }),
-        );
-        if (outputPath) {
-          outputs.push({
-            label: params.loraGguf ? "GGUF LoRA adapter" : "LoRA adapter",
-            path: outputPath,
-          });
-        }
-        drafter = exportDrafterFrom(loraDetails);
       }
       if (!isCurrent()) return;
 
@@ -598,16 +633,18 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         phase: "success",
         isExporting: false,
         reconnecting: false,
-        result: {
-          outputPath: outputs[0]?.path ?? null,
-          outputPaths: outputs,
-          destination: params.destination,
-          drafter,
-        },
+        quantIndex: runQuantIndex(run, params.exportMethod, quantTotal),
+        result: runResult(
+          run,
+          summary,
+          decisionOutputLabel &&
+            ((details) =>
+              decisionOutputLabel(
+                decisionQuantizations(details, params.quantLevels),
+              )),
+        ),
       });
     } catch (err) {
-      checkpointReplaced =
-        err instanceof Error && err.message.startsWith(CHECKPOINT_CHANGED);
       if (!isCurrent()) return;
       if (get().cancelRequested || err instanceof ExportCanceledError) {
         set({
@@ -625,19 +662,9 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         });
       }
     } finally {
-      // Only the run that still owns the store releases ownership and frees the worker.
+      // The server frees the worker; only the run that still owns the store releases ownership.
       if (isCurrent()) {
-        // A refusal means another window's load replaced ours; that worker is its to free.
-        if (!checkpointReplaced) {
-          try {
-            await cleanupExport();
-          } catch {
-            // ignore
-          }
-        }
-        if (isCurrent()) {
-          set({ ownsRun: false });
-        }
+        set({ ownsRun: false });
       }
     }
   },

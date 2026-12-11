@@ -1340,7 +1340,7 @@ async def generate_answer(
             # Also bounds a stuck model load or unload so one wait cannot block other tasks.
             try:
                 await asyncio.wait_for(activity.start(cancel_event), timeout = time_left())
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 raise RunFailed(budget()[1]) from None
             stamp_progress()
             if cancel_event.is_set():
@@ -1375,7 +1375,7 @@ async def generate_answer(
                     ),
                     timeout = time_left(),
                 )
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 raise RunFailed(budget()[1]) from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
             tool_fields = _tool_fields(task, run)

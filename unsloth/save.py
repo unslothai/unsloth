@@ -60,7 +60,7 @@ import functools
 from transformers.models.llama.modeling_llama import logger
 
 try:
-    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_master_parameters_bias
 except ImportError:
     # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
     def _lazy_kernel(name):
@@ -73,7 +73,7 @@ except ImportError:
 
     fast_dequantize = _lazy_kernel("fast_dequantize")
     QUANT_STATE = _lazy_kernel("QUANT_STATE")
-    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
+    get_lora_master_parameters_bias = _lazy_kernel("get_lora_master_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -244,7 +244,7 @@ ALLOWED_QUANTS = {
     "q4_k_m": "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K",
     "q5_k_m": "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K",
     "q2_k": "Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.",
-    "q2_k_l": "Q2_K_L with q8_0 output/token embeddings for higher quality than plain Q2_K.",
+    "q2_k_l": "Unsloth preset from unsloth_zoo: Q2_K with higher precision token embeddings, output and feed_forward.w2 tensors.",
     "q3_k_l": "Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_m": "Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_s": "Uses Q3_K for all tensors",
@@ -256,7 +256,7 @@ ALLOWED_QUANTS = {
     "q5_0": "Higher accuracy, higher resource usage and slower inference.",
     "q5_1": "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s": "Uses Q5_K for all tensors",
-    "q6_k": "Uses Q8_K for all tensors",
+    "q6_k": "Uses Q6_K for all tensors",
     "q3_k_xs": "3-bit extra small quantization",
 }
 
@@ -746,89 +746,6 @@ def print_quantization_methods():
         print(f'"{key}"  ==> llm-compressor {scheme} ({note})')
 
 
-def _quantize_q2_k_l(
-    input_gguf: Union[str, os.PathLike],
-    output_gguf: Union[str, os.PathLike],
-    quantizer_location: Union[str, os.PathLike],
-    n_threads: int,
-    print_output: bool = True,
-    imatrix = None,
-):
-    # "Q2_K_L" is an Unsloth preset, not a native llama.cpp ftype: q2_k with output and token embeddings kept at q8_0.
-    command = [
-        str(quantizer_location),
-        *(["--imatrix", str(imatrix)] if imatrix else []),
-        "--output-tensor-type",
-        "q8_0",
-        "--token-embedding-type",
-        "q8_0",
-        str(input_gguf),
-        str(output_gguf),
-        "q2_k",
-        str(n_threads),
-    ]
-
-    if print_output:
-        print(
-            "Unsloth: Quantizing as Q2_K_L preset "
-            "(q2_k + --output-tensor-type q8_0 --token-embedding-type q8_0)..."
-        )
-
-    try:
-        if print_output:
-            with subprocess.Popen(
-                command,
-                shell = False,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                stdout = subprocess.PIPE,
-                stderr = subprocess.STDOUT,
-                bufsize = 1,
-            ) as sp:
-                assert sp.stdout is not None
-                for line in sp.stdout:
-                    print(line, end = "", flush = True)
-
-                returncode = sp.wait()
-                if returncode != 0:
-                    raise RuntimeError(
-                        f"Failed to quantize {input_gguf} to q2_k_l: process exited with code {returncode}"
-                    )
-        else:
-            subprocess.run(
-                command,
-                shell = False,
-                check = True,
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-            )
-    except subprocess.CalledProcessError as e:
-        if print_output and hasattr(e, "stdout") and e.stdout:
-            print(e.stdout)
-        error_details = ""
-        if hasattr(e, "stdout") and e.stdout:
-            error_details += f"\nSubprocess stdout:\n{e.stdout}"
-        if hasattr(e, "stderr") and e.stderr:
-            error_details += f"\nSubprocess stderr:\n{e.stderr}"
-        raise RuntimeError(
-            f"Failed to quantize {input_gguf} to q2_k_l: "
-            f"{_describe_exception(e)}{error_details}"
-        ) from e
-
-    output_path = Path(output_gguf)
-    if not output_path.exists():
-        raise RuntimeError(f"Quantization failed - output file {output_gguf} not created")
-
-    if print_output:
-        file_size_bytes = output_path.stat().st_size
-        file_size_gb = file_size_bytes / (1024**3)
-        print(f"Unsloth: Successfully quantized to {output_gguf} (size: {file_size_gb:.2f}GB)")
-    return str(output_gguf)
-
-
 def check_if_sentencepiece_model(model, temporary_location = "_unsloth_sentencepiece_temp"):
     if not hasattr(model, "_saved_temp_tokenizer"):
         return False
@@ -984,6 +901,31 @@ def _preserve_sentencepiece_tokenizer_assets(
         )
 
 
+def _detach_hf_quantizers(model):
+    """Set every `hf_quantizer` under `model` to None; returns `(owner, quantizer)` pairs to restore."""
+    detached = []
+    modules = model.modules() if callable(getattr(model, "modules", None)) else (model,)
+    for module in modules:
+        quantizer = vars(module).get("hf_quantizer")
+        if quantizer is not None:
+            module.hf_quantizer = None
+            detached.append((module, quantizer))
+    return detached
+
+
+def _merge_needs_cache_purge(model, *directories):
+    """True unless every directory (the destination and the spill location, which may sit on
+    different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
+    try:
+        need = model_16bit_bytes(model)
+        frees = [free_bytes(directory) for directory in directories]
+    except Exception:
+        return True
+    if not need or not frees or any(free is None for free in frees):
+        return True
+    return any(free < 2 * need for free in frees)
+
+
 def _free_cached_model(model):
     from huggingface_hub import scan_cache_dir
     cached_repos = list(scan_cache_dir().repos)
@@ -1011,7 +953,8 @@ def _merge_lora(
 ):
     bias = getattr(layer, "bias", None)
     if isinstance(layer, (Bnb_Linear4bit, Peft_Linear4bit, Peft_Linear)):
-        W, quant_state, A, B, s, bias = get_lora_parameters_bias(layer)
+        # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
+        W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
@@ -2112,8 +2055,12 @@ def unsloth_save_model(
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
-    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space.
-    if IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT:
+    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space, but only when the
+    # destination or the spill location is short: the merge reads the loaded weights, so the cache is not needed, yet
+    # deleting it forces a full re-download on the next load of the same model.
+    if (IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT) and _merge_needs_cache_purge(
+        internal_model, save_pretrained_settings["save_directory"], temporary_location
+    ):
         logger.warning_once(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
@@ -2311,6 +2258,10 @@ def unsloth_save_model(
     model.config = new_config
 
     # try/finally: a failed write must not leave the caller holding the scrubbed config.
+    # The merged dict is 16-bit, but `save_pretrained` on a model with an `hf_quantizer` replaces a
+    # caller-supplied `state_dict` with the quantizer's (`None` for bitsandbytes, so the live 4-bit
+    # `state_dict()`), every transformers version: detach the quantizer for this write.
+    _detached_quantizers = _detach_hf_quantizers(internal_model)
     try:
         if save_pretrained_settings["push_to_hub"] and (username != actual_username):
             print(f"Unsloth: Saving to organization with address {new_save_directory}")
@@ -2336,6 +2287,8 @@ def unsloth_save_model(
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
     finally:
+        for owner, quantizer in _detached_quantizers:
+            owner.hf_quantizer = quantizer
         original_model = model
         while hasattr(original_model, "model"):
             original_model = original_model.model
@@ -3262,29 +3215,19 @@ def save_to_gguf(
             )
             partial_location = _partial_gguf_path(output_location)
             try:
-                if quant_method == "q2_k_l":
-                    _quantize_q2_k_l(
-                        input_gguf = base_gguf,
-                        output_gguf = partial_location,
-                        quantizer_location = quantizer_location,
-                        n_threads = n_threads if n_threads is not None else n_cpus,
-                        print_output = print_output,
-                        imatrix = imatrix,
-                    )
-                else:
-                    # Standard unsloth-zoo quantization for everything else. Pass imatrix only when set, so an older zoo still handles plain quants; an inapplicable imatrix was rejected above.
-                    quant_kwargs = dict(
-                        input_gguf = base_gguf,
-                        output_gguf = partial_location,
-                        quant_type = quant_method,
-                        quantizer_location = quantizer_location,
-                        print_output = print_output,
-                    )
-                    if has_imatrix:
-                        quant_kwargs["imatrix"] = imatrix
-                    if n_threads is not None:
-                        quant_kwargs["n_threads"] = n_threads
-                    quantize_gguf(**quant_kwargs)
+                # Every quant, the Q2_K_L preset included, goes through unsloth-zoo so its recipe has one source of truth. Pass imatrix only when set, so an older zoo still handles plain quants; an inapplicable imatrix was rejected above.
+                quant_kwargs = dict(
+                    input_gguf = base_gguf,
+                    output_gguf = partial_location,
+                    quant_type = quant_method,
+                    quantizer_location = quantizer_location,
+                    print_output = print_output,
+                )
+                if has_imatrix:
+                    quant_kwargs["imatrix"] = imatrix
+                if n_threads is not None:
+                    quant_kwargs["n_threads"] = n_threads
+                quantize_gguf(**quant_kwargs)
                 _place_gguf_output(partial_location, output_location)
                 return output_location
             except Exception as e:
@@ -5518,7 +5461,7 @@ def unsloth_save_pretrained_gguf(
     "q4_k_m"  : "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K",
     "q5_k_m"  : "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K",
     "q2_k"    : "Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.",
-    "q2_k_l"  : "Q2_K_L with --output-tensor-type q8_0 --token-embedding-type q8_0.",
+    "q2_k_l"  : "Unsloth preset from unsloth_zoo: Q2_K with higher precision token embeddings, output and feed_forward.w2 tensors.",
     "q3_k_l"  : "Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_m"  : "Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_s"  : "Uses Q3_K for all tensors",
@@ -5530,7 +5473,7 @@ def unsloth_save_pretrained_gguf(
     "q5_0"    : "Higher accuracy, higher resource usage and slower inference.",
     "q5_1"    : "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s"  : "Uses Q5_K for all tensors",
-    "q6_k"    : "Uses Q8_K for all tensors",
+    "q6_k"    : "Uses Q6_K for all tensors",
     "iq2_xxs" : "2.06 bpw quantization",
     "iq2_xs"  : "2.31 bpw quantization",
     "iq3_xxs" : "3.06 bpw quantization",
@@ -5574,6 +5517,12 @@ def unsloth_save_pretrained_gguf(
         raise ValueError(
             "Unsloth: Please use .push_to_hub_gguf() instead of .save_pretrained_gguf() with push_to_hub=True"
         )
+
+    # The merged export writes a full model's config (and any 16-bit merge) into save_directory; before a byte is
+    # written, an adapter saved there earlier moves to a subfolder so a reload does not apply it a second time.
+    # FSDP1 brings every rank here; only the main one writes, so only it moves the files.
+    if is_main_process or not _is_fsdp1(self):
+        _move_aside_lora_adapter(save_directory)
 
     is_vlm = _is_vlm(self)
 
@@ -5942,6 +5891,37 @@ def unsloth_save_pretrained_gguf(
     }
 
 
+_LORA_ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")
+
+
+def _move_aside_lora_adapter(save_directory):
+    """Moves a PEFT adapter out of a directory about to hold a merged model; returns the new folder or None.
+
+    Transformers and PEFT load `adapter_config.json` from a model folder and apply that adapter on top of the
+    weights they find, which are already merged here, so the LoRA would count twice. The files are moved, never
+    deleted: the adapter may be the user's only copy, and the subfolder still loads as an adapter."""
+    directory = os.fspath(save_directory)
+    if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+        return None
+    target = os.path.join(directory, "lora_adapter_before_merge")
+    suffix = 1
+    while os.path.lexists(target):
+        suffix += 1
+        target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
+    os.makedirs(target)
+    moved = []
+    for name in _LORA_ADAPTER_FILES:
+        source = os.path.join(directory, name)
+        if os.path.isfile(source):
+            os.replace(source, os.path.join(target, name))
+            moved.append(name)
+    print(
+        f"Unsloth: {directory} held a LoRA adapter ({', '.join(moved)}), which a reload would apply on top of the "
+        f"merged weights. Moved it to {target}."
+    )
+    return target
+
+
 def _stream_merged_gguf_export(
     model,
     tokenizer,
@@ -6010,6 +5990,13 @@ def _stream_merged_gguf_export(
         raise
     _place_gguf_output(partial, output)
     os.makedirs(save_directory, exist_ok = True)
+    # No weights are written here, so an earlier export's checkpoint would disagree with the new GGUF: remove it.
+    import glob as _glob
+    from unsloth.models.gguf_packed import _CHECKPOINT_FILES
+
+    for pattern in _CHECKPOINT_FILES:
+        for stale in _glob.glob(os.path.join(_glob.escape(str(save_directory)), pattern)):
+            _remove_if_exists(stale)
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     config = base.config.to_dict()
     config.pop("quantization_config", None)
@@ -6406,7 +6393,7 @@ def unsloth_push_to_hub_gguf(
 
     imatrix_file: importance matrix for llama-quantize (None = off; a path; or True to download the upstream unsloth/<base>-GGUF imatrix). Required for the IQ low-bit quants.
 
-    `quantization_method` may be an alias -- "not_quantized" (fast conversion, big files), "fast_quantized" (fast conversion, OK size), "quantized" (slow conversion, small files) -- or a llama.cpp ftype: f32, f16, q8_0, q4_0, q4_1, q5_0, q5_1, or a k-quant q2_k / q3_k_s / q3_k_m / q3_k_l / q4_k_s / q4_k_m / q5_k_s / q5_k_m / q6_k. The _m and _l k-quants keep the attention and feed_forward.w2 tensors a level or two above the nominal width; q2_k_l is the Unsloth preset adding --output-tensor-type q8_0 --token-embedding-type q8_0.
+    `quantization_method` may be an alias -- "not_quantized" (fast conversion, big files), "fast_quantized" (fast conversion, OK size), "quantized" (slow conversion, small files) -- or a llama.cpp ftype: f32, f16, q8_0, q4_0, q4_1, q5_0, q5_1, or a k-quant q2_k / q3_k_s / q3_k_m / q3_k_l / q4_k_s / q4_k_m / q5_k_s / q5_k_m / q6_k. The _m and _l k-quants keep the attention and feed_forward.w2 tensors a level or two above the nominal width; q2_k_l is the Unsloth preset from unsloth_zoo: q2_k with the token embeddings, output and ffn_down tensors kept at higher precision.
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
@@ -7619,6 +7606,22 @@ def _merge_base_model_name(model_name, load_in_4bit = True):
     return get_model_name(model_name, load_in_4bit = load_in_4bit)
 
 
+def _merge_reads_live_4bit_base(model, save_method):
+    if save_method != "merged_16bit":
+        return False
+    try:
+        from unsloth_zoo.saving_utils import (
+            _model_type_needs_dequant_merge_base,
+            find_lora_base_model,
+        )
+    except ImportError:
+        return False
+    try:
+        return bool(_model_type_needs_dequant_merge_base(find_lora_base_model(model)))
+    except Exception:
+        return True
+
+
 def _merge_base_resolver(in_place):
     """Base-name resolver for zoo's merge_and_overwrite_lora. An in-place merge (merged_4bit) folds LoRA into the loaded weights and keeps resolving the recorded base as is: zoo calls the resolver with load_in_4bit = False for every method, and remapping a local snapshot there would send an offline 4-bit merge to the Hub."""
     if in_place:
@@ -8040,13 +8043,16 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
-    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)
+    and the fp32 linear-attention decay parameters."""
     if is_inkling2_config(getattr(model, "config", None)):
         return {
             k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
             for k, v in state_dict.items()
         }
-    names = set()
+    # Gated DeltaNet / Mamba decay: the modeling code computes it in fp32, a float32 (or FSDP2) full finetune
+    # trains it in fp32, and Qwen3.5 ships A_log as F32. A 16-bit copy would round the learned decay.
+    names = {"A_log", "dt_bias"}
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
         if target_dtype == torch.float16:
@@ -8651,6 +8657,9 @@ def unsloth_generic_save(
             from unsloth.models.qat_expert_stacks import release_export_caches
             _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
+            if not in_place and _merge_reads_live_4bit_base(model, save_method):
+                from unsloth.models.float8_training import int8_nf4_masters_resident
+                _merge_stack.enter_context(int8_nf4_masters_resident(model))
             _gguf_resolver = (
                 None
                 if in_place

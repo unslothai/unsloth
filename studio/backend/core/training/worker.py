@@ -2836,6 +2836,7 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_apex_fused",
         "adamw_4bit_unsloth",
         "adamw_torch_8bit",
+        "adamw_torch_4bit",
         # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
         "lion_8bit",
         "paged_lion_8bit",
@@ -4509,6 +4510,7 @@ def _apply_gguf_int8_base(config: dict) -> None:
 _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
+    ("nvtx_ranges", "UNSLOTH_NVTX"),
 )
 
 
@@ -6795,11 +6797,6 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
-    from utils.models.training_defaults import muon_optim_args
-
-    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
-    if optim_args:
-        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:

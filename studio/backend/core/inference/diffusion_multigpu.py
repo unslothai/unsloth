@@ -2558,6 +2558,8 @@ def refine_plan_for_multigpu(
     if not sizes:
         return one_card_plan("component sizes are unreadable")
     mode = getattr(plan, "requested_mode", None)
+    if plan.estimates.get("fast_fell_back_to_auto"):
+        mode = "fast"
     secondary = best_secondary(selection, mode = mode)
     if secondary is None:
         return one_card_plan("no second card")
