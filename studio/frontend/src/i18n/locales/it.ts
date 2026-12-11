@@ -6167,6 +6167,8 @@ export const it = {
       deleteAttachment: "Verrà rimosso anche dalla chat a cui era allegato.",
       deleteImage: "Verrà rimosso anche dalla tua galleria Immagini.",
       deleteVideo: "Verrà rimosso anche dalla tua galleria Video.",
+      deleteChatImage: "L’immagine verrà rimossa anche dalla tua galleria Immagini e dalla chat in cui è stata creata.",
+      deleteChatVideo: "Il video verrà rimosso anche dalla tua galleria Video e dalla chat in cui è stato creato.",
       deleteAudio: "Verrà rimosso anche dalla tua galleria Audio.",
       deleteSandbox: "Verrà rimosso anche dalla chat che lo ha creato.",
       deleteModel: "Il modello verrà eliminato definitivamente dal disco.",

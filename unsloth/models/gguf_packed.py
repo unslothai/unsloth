@@ -5820,6 +5820,18 @@ def _swapped_weights_resident():
         return None
 
 
+def _deferred_swapped_reads():
+    try:
+        from unsloth_zoo.block_swap import deferred_swapped_state_dict
+    except Exception:
+        return contextlib.nullcontext(None)
+    return (
+        deferred_swapped_state_dict()
+        if _swapped_weights_resident() is not None
+        else contextlib.nullcontext(None)
+    )
+
+
 class _ResidentLayers:
     """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
 
@@ -5913,7 +5925,10 @@ def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
-    for key, tensor in base.state_dict(keep_vars = True).items():
+    # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
+    with _deferred_swapped_reads() as resolve:
+        state = base.state_dict(keep_vars = True)
+    for key, tensor in state.items():
         if "lora_" in key or "lora_magnitude_vector" in key:
             continue
         # modules_to_save / trainable-token wrappers: the base is `original_module`; the trained copies are the
@@ -5924,6 +5939,9 @@ def _base_state_items_of(base, dtype, resident):
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
         offloaded = resident.hold(owner_name)
+        deferred = resolve(tensor) if resolve is not None else None
+        if deferred is not None:
+            tensor = deferred
         if offloaded and owner is not None:
             # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
             live = owner._parameters.get(leaf)
@@ -5940,9 +5958,12 @@ def _base_state_items_of(base, dtype, resident):
             # Unpacked tensors keep the dtype the model holds them in (A_log / dt_bias and other kept-float32
             # parameters stay float32); only a float32 export widens the rest.
             value = tensor.detach()
+            if deferred is not None:
+                # A view of the offload slot, which the next layer's fetch overwrites.
+                value = value.to("cpu", copy = True)
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
-            elif offloaded:
+            elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
         if name in seen:

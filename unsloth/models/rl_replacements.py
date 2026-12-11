@@ -3568,6 +3568,22 @@ def _unsloth_wrap_vllm_generate_with_sleep(function):
     return patched
 
 
+def _unsloth_patch_grpo_constant_objectives(function):
+    """normalize_then_sum (GDPO): zero each objective that is constant within its group before the weighted sum, so a
+    float32 mean residue cannot become an advantage. Anchored on TRL's own line, which only that branch has: the
+    default sum_then_normalize path and TRL versions without the branch are left byte-identical."""
+    anchor = "reward_k = (grouped - mean_k) / (std_k + 1e-4)\n"
+    match = re.search(r"\n([ \t]*)" + re.escape(anchor), function)
+    if match is None or function.count(anchor) != 1:
+        return function
+    return function.replace(
+        anchor,
+        anchor
+        + match.group(1)
+        + "reward_k = _unsloth_grpo_zero_constant_objectives(grouped, reward_k)\n",
+    )
+
+
 # Older TRL mishandles special tokens: 0.19.0 passed skip_special_tokens = True where it should be False.
 def grpo_trainer__generate_and_score_completions(function_name, function):
     if function_name != "_generate_and_score_completions":
@@ -4041,6 +4057,8 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
                 + f"{_indent}_unsloth_reject_grpo_image_list(inputs{_guard_argument})\n"
                 + function[_signature.end() :]
             )
+
+    function = _unsloth_patch_grpo_constant_objectives(function)
 
     # Opt-in ScaleRL loss weights (zero-variance group exclusion, prompt-level aggregation). They need
     # the group layout, which only exists here: the loss sees shuffled micro-batches.
@@ -8295,6 +8313,18 @@ def _unsloth_trl_masks_unscorable():
         return True
 
 
+def _unsloth_grpo_zero_constant_objectives(grouped, reward_k):
+    """normalize_then_sum: an objective whose observed rewards are exactly equal within a group carries no signal,
+    but its float32 mean need not round back to the value, and dividing that residue by a std + 1e-4 near 1e-4
+    (then the batch standardisation) turns it into an advantage. Zero such contributions; missing (NaN) rewards
+    stay NaN, and a column with any variation is returned unchanged. grouped: (groups, generations, functions)."""
+    missing = torch.isnan(grouped)
+    largest = grouped.masked_fill(missing, -float("inf")).amax(dim = 1, keepdim = True)
+    smallest = grouped.masked_fill(missing, float("inf")).amin(dim = 1, keepdim = True)
+    constant = (largest == smallest) & ~missing
+    return reward_k.masked_fill(constant.view_as(reward_k), 0.0)
+
+
 def _unsloth_grpo_sample_weight(
     trainer, mode, rewards_per_func, completion_mask, tool_mask, process_slice
 ):
@@ -8347,10 +8377,11 @@ def _unsloth_grpo_sample_weight(
     weights = trainer.reward_weights.to(rewards_per_func.device).unsqueeze(0)
     if getattr(trainer, "multi_objective_aggregation", None) == "normalize_then_sum":
         # TRL normalises each reward function within its group before the weighted sum.
-        per_func = rewards_per_func.view(-1, num_generations, rewards_per_func.shape[1])
-        per_func = (per_func - torch.nanmean(per_func, dim = 1, keepdim = True)) / (
-            nan_variance(per_func, 1).sqrt() + 1e-4
+        grouped = rewards_per_func.view(-1, num_generations, rewards_per_func.shape[1])
+        per_func = (grouped - torch.nanmean(grouped, dim = 1, keepdim = True)) / (
+            nan_variance(grouped, 1).sqrt() + 1e-4
         )
+        per_func = _unsloth_grpo_zero_constant_objectives(grouped, per_func)
         rewards = (per_func.view_as(rewards_per_func) * weights).nansum(dim = 1)
     else:
         rewards = (rewards_per_func * weights).nansum(dim = 1)
@@ -8860,6 +8891,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_old_logps_st
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_policy_micro_batches))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_score_micro_batches))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_trl_masks_unscorable))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_zero_constant_objectives))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_sample_weight))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_settings))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_key))

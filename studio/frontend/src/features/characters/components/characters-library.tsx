@@ -6,10 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { useSettingsDialogStore } from "@/features/settings";
 import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { PlusSignIcon, Search01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Search01Icon, Settings01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -158,6 +159,16 @@ export function CharactersLibrary() {
             >
               <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
               {selecting ? t("common.cancel") : t("characters.select")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="rounded-full text-muted-foreground hover:text-foreground"
+              aria-label={t("characters.settings")}
+              title={t("characters.settings")}
+              onClick={() => useSettingsDialogStore.getState().openDialog("characters")}
+            >
+              <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
             </Button>
           </div>
         </div>

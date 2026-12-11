@@ -6524,6 +6524,8 @@ export const nl = {
         "Het wordt ook verwijderd uit de chat waaraan het was toegevoegd.",
       deleteImage: "Het wordt ook verwijderd uit je galerij Afbeeldingen.",
       deleteVideo: "Het wordt ook verwijderd uit je galerij Video.",
+      deleteChatImage: "De afbeelding wordt ook verwijderd uit je galerij Afbeeldingen en uit de chat waarin deze is gemaakt.",
+      deleteChatVideo: "De video wordt ook verwijderd uit je galerij Video en uit de chat waarin deze is gemaakt.",
       deleteAudio: "Het wordt ook verwijderd uit je galerij Audio.",
       deleteSandbox:
         "Het wordt ook verwijderd uit de chat die het heeft gemaakt.",

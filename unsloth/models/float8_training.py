@@ -10,6 +10,7 @@ import contextlib
 import functools
 import os
 import re
+import threading
 import types
 from typing import Optional
 from functools import lru_cache
@@ -1223,26 +1224,71 @@ def _nf4_int8_growth(bases):
     from ..kernels import int8_lora
 
     codes = 2 if int8_lora._CACHE_T else 1
+    rows = int8_lora.QUANTIZE_ROWS
     grow = peak = 0
     for base in bases:
         weight = base.weight
         N, K = (int(x) for x in weight.quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        peak = max(peak, (2 + codes) * N * K + 16 * min(N, 4096) * K)
+        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
+        peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
     return grow, peak
+
+
+def _mark_int8_lora_nf4(model, owner, mode):
+    for target in (model, owner):
+        try:
+            target._unsloth_int8_lora_nf4 = mode
+            if mode == INT8_LORA_NF4_OFF:
+                target._unsloth_int8_lora_auto = False
+        except Exception:
+            pass
+
+
+def _undo_int8_lora_conversion(model, owner, failure):
+    try:
+        attached = tuple(m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__)
+        for module in attached:
+            state = module.__dict__["_unsloth_fp8_lora"]
+            for name in ("wq", "ws", "wqt", "_key"):
+                if hasattr(state, name):
+                    setattr(state, name, None)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        owner.__dict__["_unsloth_fp8_lora_bases"] = attached
+        restore_fp8_lora_for_inference(model)
+    except BaseException as error:
+        _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+        raise Int8LoRAConversionError(
+            f"Unsloth: undoing a failed int8 LoRA base conversion ({failure}) failed too: {error}. "
+            "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps the 4-bit kernels."
+        ) from error
+
+
+def _nf4_int8_fits(model, bases, reserve):
+    device = bases[0].weight.device
+    grow, peak = _nf4_int8_growth(bases)
+    peak = max(peak, _nf4_int8_16bit_peak(model))
+    try:
+        usable = _cuda_free_bytes(
+            device.index if device.index is not None else torch.cuda.current_device()
+        )
+    except Exception:
+        return False, "free GPU memory is unknown"
+    need = max(grow, 0) + max(int(reserve), peak) + _INT8_LORA_NF4_HEADROOM
+    if usable < need:
+        return False, (
+            f"the int8 weights add {grow / 2**30:.1f} GiB and this step needs about {reserve / 2**30:.1f} GiB, "
+            f"{usable / 2**30:.1f} GiB of GPU memory is free"
+        )
+    return True, None
 
 
 def _settle_int8_lora_nf4(model, inputs):
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):
-        for target in (model, owner):
-            try:
-                target._unsloth_int8_lora_nf4 = mode
-                if mode == INT8_LORA_NF4_OFF:
-                    target._unsloth_int8_lora_auto = False
-            except Exception:
-                pass
+        _mark_int8_lora_nf4(model, owner, mode)
 
     def _stay(why):
         _mark(INT8_LORA_NF4_OFF)
@@ -1269,20 +1315,10 @@ def _settle_int8_lora_nf4(model, inputs):
     reserve = _int8_revert_reserve_bytes(model, inputs)
     if reserve is None:
         return _stay("this step's memory cannot be estimated")
-    grow, peak = _nf4_int8_growth(bases)
-    peak = max(peak, _nf4_int8_16bit_peak(model))
-    try:
-        usable = _cuda_free_bytes(
-            device.index if device.index is not None else torch.cuda.current_device()
-        )
-    except Exception:
-        return _stay("free GPU memory is unknown")
-    need = max(grow, 0) + max(int(reserve), peak) + _INT8_LORA_NF4_HEADROOM
-    if usable < need:
-        return _stay(
-            f"the int8 weights add {grow / 2**30:.1f} GiB and this step needs about {reserve / 2**30:.1f} GiB, "
-            f"{usable / 2**30:.1f} GiB of GPU memory is free"
-        )
+    fits, why = _nf4_int8_fits(model, bases, reserve)
+    if not fits:
+        return _stay(why)
+    owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve)
     _mark(INT8_LORA_NF4_ON)
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
@@ -1294,24 +1330,8 @@ def _settle_int8_lora_nf4(model, inputs):
         if not converted:
             return _stay(None)
         return INT8_LORA_NF4_ON
-    # Outside the except block (the traceback would pin temporaries); drop int8 codes before the masters return.
-    attached = tuple(m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__)
-    for module in attached:
-        state = module.__dict__["_unsloth_fp8_lora"]
-        for name in ("wq", "ws", "wqt", "_key"):
-            if hasattr(state, name):
-                setattr(state, name, None)
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    owner.__dict__["_unsloth_fp8_lora_bases"] = attached
-    try:
-        restore_fp8_lora_for_inference(model)
-    except BaseException as error:
-        _mark(INT8_LORA_NF4_OFF)
-        raise Int8LoRAConversionError(
-            f"Unsloth: undoing a failed int8 LoRA base conversion ({failure}) failed too: {error}. "
-            "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps the 4-bit kernels."
-        ) from error
+    # Outside the except block (the traceback would pin temporaries).
+    _undo_int8_lora_conversion(model, owner, failure)
     return _stay(failure)
 
 
@@ -2312,9 +2332,88 @@ def _prepare_fp8_lora_loss(model):
     owner.__dict__["_unsloth_fp8_lora_loss_forwards"] = tuple(forwards)
 
 
+def _int8_nf4_state(module):
+    base = getattr(module, "base_layer", module)
+    state = base.__dict__.get("_unsloth_fp8_lora") if hasattr(base, "__dict__") else None
+    return (base, state) if getattr(type(state), "_unsloth_int8_nf4", False) else (base, None)
+
+
+def _master_needs_move(host, state):
+    return state.offloaded and host.device != state.device
+
+
+def _master_to_device(host, state):
+    return host.to(state.device)
+
+
+@contextlib.contextmanager
+def _int8_nf4_master_on_device(base, state):
+    """The packed 4-bit master of one converted base on its GPU for one read, then its host copy again (the same
+    host tensor: nothing is allocated on the way back)."""
+    weight = base.weight
+    host = weight.data
+    if not _master_needs_move(host, state):
+        yield
+        return
+    with torch.no_grad():
+        weight.data = _master_to_device(host, state)
+    try:
+        yield
+    finally:
+        # A merge_and_unload inside detaches the state and keeps its merged weight where it is.
+        if base.__dict__.get("_unsloth_fp8_lora") is state:
+            weight.data = host
+            state._key = state._weight_key(weight)
+
+
+def _lazy_master_reader(dequantize):
+    import functools
+
+    @functools.wraps(dequantize)
+    def dequantize_module_weight(module, *args, **kwargs):
+        base, state = _int8_nf4_state(module)
+        if state is None:
+            return dequantize(module, *args, **kwargs)
+        with _int8_nf4_master_on_device(base, state):
+            return dequantize(module, *args, **kwargs)
+
+    dequantize_module_weight._unsloth_lazy_master = True
+    return dequantize_module_weight
+
+
+_LAZY_READER_LOCK = threading.Lock()
+_LAZY_READER_USERS = [0]
+
+
 @contextlib.contextmanager
 def int8_nf4_masters_resident(model):
-    restored = []
+    """For an export that decodes the live 4-bit base (unsloth_zoo's dequant merge base): each converted base's
+    packed master comes to its GPU only while that layer is decoded, so the export holds one layer's master on
+    the GPU, not all of them. A zoo without that reader gets every master restored for the export (as before);
+    either way every master is back in host RAM after, and a cleanup error never hides the export's own error."""
+    try:
+        import unsloth_zoo.saving_utils as zoo_saving
+    except Exception:
+        zoo_saving = None
+    reader = (
+        getattr(zoo_saving, "dequantize_module_weight", None) if zoo_saving is not None else None
+    )
+    if callable(reader):
+        # Counted: overlapping exports (two threads) share the wrapper; the last one out takes it off.
+        with _LAZY_READER_LOCK:
+            current = zoo_saving.dequantize_module_weight
+            if not getattr(current, "_unsloth_lazy_master", False):
+                zoo_saving.dequantize_module_weight = _lazy_master_reader(current)
+            _LAZY_READER_USERS[0] += 1
+        try:
+            yield
+        finally:
+            with _LAZY_READER_LOCK:
+                _LAZY_READER_USERS[0] -= 1
+                current = zoo_saving.dequantize_module_weight
+                if _LAZY_READER_USERS[0] == 0 and getattr(current, "_unsloth_lazy_master", False):
+                    zoo_saving.dequantize_module_weight = current.__wrapped__
+        return
     try:
         owner = _fp8_lora_owner(model)
         bases = (
@@ -2322,18 +2421,37 @@ def int8_nf4_masters_resident(model):
         )
     except Exception:
         bases = ()
+    moved, failure = [], None
     try:
         for module in bases:
-            state = module.__dict__.get("_unsloth_fp8_lora")
-            if getattr(type(state), "_unsloth_int8_nf4", False) and state.offloaded:
-                if state.restore(module):
-                    restored.append((module, state))
+            base, state = _int8_nf4_state(module)
+            host = base.weight.data if state is not None else None
+            if state is None or not _master_needs_move(host, state):
+                continue
+            with torch.no_grad():
+                base.weight.data = _master_to_device(host, state)
+            moved.append((base, state, host))
         yield
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        for module, state in restored:
-            # merge_and_unload detaches the state and keeps the merged weight on its GPU.
-            if module.__dict__.get("_unsloth_fp8_lora") is state:
-                state.offload(module)
+        # Best effort over every layer (each takes its own host tensor back, nothing is allocated); a cleanup
+        # error never replaces the export's own.
+        errors = []
+        for base, state, host in reversed(moved):
+            try:
+                if base.__dict__.get("_unsloth_fp8_lora") is state:
+                    base.weight.data = host
+                    state._key = state._weight_key(base.weight)
+            except BaseException as error:
+                errors.append(error)
+        if errors and failure is None:
+            raise errors[0]
+        if errors and hasattr(failure, "add_note"):
+            failure.add_note(
+                f"Unsloth: returning a 4-bit master to host RAM also failed: {errors[0]!r}"
+            )
 
 
 def restore_fp8_lora_for_inference(model):
@@ -2375,6 +2493,35 @@ def fp8_lora_attached(model) -> bool:
         return False
 
 
+def _reattach_fp8_lora(model):
+    owner = _fp8_lora_owner(model)
+    nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) == INT8_LORA_NF4_ON
+    if nf4:
+        bases = _nf4_int8_candidates(model)
+        reserve = owner.__dict__.get("_unsloth_int8_lora_nf4_reserve")
+        if bases and reserve is not None:
+            fits, why = _nf4_int8_fits(model, bases, reserve)
+            if not fits:
+                _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+                print(
+                    f"Unsloth: the 4-bit base keeps its 4-bit kernels for the rest of training ({why})."
+                )
+                return
+    try:
+        enable_fp8_lora(model)
+        return
+    except torch.cuda.OutOfMemoryError as error:
+        failure = f"reattaching ran out of GPU memory: {error}"
+    except Exception as error:
+        failure = f"reattaching failed: {type(error).__name__}: {error}"
+    _undo_int8_lora_conversion(model, owner, failure)
+    if nf4:
+        _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+    print(
+        f"Unsloth: the LoRA base stays off the int8 / fp8 kernels for the rest of training ({failure})."
+    )
+
+
 def reattach_fp8_lora_on_train(model):
     """Re-attach the fp8 / int8 LoRA bases on the next train() after an eval-mode generate() detached them."""
     cls = type(model)
@@ -2390,7 +2537,7 @@ def reattach_fp8_lora_on_train(model):
                 and self.__dict__.pop(_REATTACH_ON_TRAIN, False)
                 and not fp8_lora_attached(self)
             ):
-                enable_fp8_lora(self)
+                _reattach_fp8_lora(self)
             return out
 
         train._unsloth_fp8_lora_reattach = True
@@ -2551,6 +2698,7 @@ def enable_fp8_lora(
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
     offload = fp8_kernels.offload_supported()
+    tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
     offloaded = 0
     for name, module in model.named_modules():
@@ -2607,7 +2755,14 @@ def enable_fp8_lora(
             attach = kernels.attach_int8_nf4_base
         else:
             attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
-        state = attach(base, offload = offload and not reads_raw)
+        try:
+            state = attach(base, offload = offload and not reads_raw)
+        finally:
+            # Track each layer as it attaches, even if attach then raises: the rollback and for_inference find it.
+            if "_unsloth_fp8_lora" in base.__dict__:
+                tracked = tracked_bases.get("_unsloth_fp8_lora_bases") or ()
+                if not any(m is base for m in tracked):
+                    tracked_bases["_unsloth_fp8_lora_bases"] = tuple(tracked) + (base,)
         fused = _frozen_base_lora_forward()
         if fused is not None:
             # unsloth_zoo's compiled PEFT forward (FastModel) runs this fused op instead of base_layer(x) + LoRA.
