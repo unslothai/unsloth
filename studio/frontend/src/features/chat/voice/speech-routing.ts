@@ -22,10 +22,7 @@ type SpeechRouter = (text: string) => RoutedSpeech | null;
 
 const routers = new Set<SpeechRouter>();
 
-/**
- * A mounted chat registers one so read aloud can pick the speaker's voice: the speech
- * adapter is handed only the message text. Returns the unregister function.
- */
+/** Lets read aloud pick the speaker's voice: the speech adapter only gets the message text. */
 export function registerSpeechRouter(router: SpeechRouter): () => void {
   routers.add(router);
   return () => {
@@ -44,8 +41,7 @@ export function routeSpeech(text: string): RoutedSpeech | null {
 
 let automatic = false;
 
-/** Speech started by auto read rather than a play click: it may not load a model. assistant-ui
- *  hands speak() to the adapter synchronously, so the flag covers exactly that call. */
+/** Auto read may not load a model; speak() is called synchronously, so the flag covers that call. */
 export function speakAutomatically(speak: () => void): void {
   automatic = true;
   try {

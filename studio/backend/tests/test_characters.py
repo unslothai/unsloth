@@ -392,7 +392,6 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     }
     patched = client.patch(f"/api/characters/{character_id}", json = {"voice": voice}).json()
     assert patched["voice"] == voice
-    # Other extensions are untouched by a voice change.
     assert patched["extensions"]["custom_tool"] == {"keep": 1}
     for bad in ({"rate": 9}, {"engine": "cloud"}):
         assert (

@@ -55,7 +55,6 @@ export interface CharacterPreferenceValues {
   loreBudget: number;
   replyOrder: ReplyOrder;
   allowSelfReplies: boolean;
-  /** Read each finished character reply aloud, in the speaker's voice. */
   autoNarrate: boolean;
   narration: NarrationMode;
 }

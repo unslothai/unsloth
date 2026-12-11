@@ -23,7 +23,6 @@ type LoadRecipe = Omit<
 >;
 
 interface SpeechModelLoadsState {
-  /** The last successful Audio page load of each speech model, by lowercased model path. */
   recipes: Record<string, LoadRecipe>;
   record: (request: LoadModelRequest) => void;
 }
@@ -73,7 +72,6 @@ function recipeFor(modelPath: string, variant: string | undefined): LoadRecipe {
   try {
     cpu = localStorage.getItem(AUDIO_DEVICE_KEY) === "cpu";
   } catch {
-    // Storage blocked: auto placement.
   }
   return {
     model_path: modelPath,
@@ -135,8 +133,7 @@ export async function ensureSpeechModel(
     if (loaded) return loaded;
     throw new SpeechModelNotLoadedError(audioModelLabel(modelPath));
   }
-  // Registered before the first await so concurrent chunks share one load. Not tied to the read's
-  // signal: stopping playback mid-load keeps the model for the next play.
+  // Registered before the first await so concurrent chunks share one load; not tied to the read's signal.
   const load = (async () =>
     (await findLoaded()) ??
     loadSpeechModel(modelPath, variant, audioModelLabel(modelPath)))().finally(

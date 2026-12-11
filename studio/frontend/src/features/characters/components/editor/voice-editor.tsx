@@ -53,14 +53,12 @@ const AUDIO_ACCEPT = "audio/*,.wav,.mp3,.flac,.ogg,.oga,.opus,.m4a,.aac,.webm";
 type VoiceEditorProps = {
   voice: CharacterVoice | null | undefined;
   name: string;
-  /** Preview speaks its quoted lines (else its text without *actions*), or a stock line. */
   greeting: string;
   onChange: (voice: CharacterVoice | null) => void;
 };
 
 function previewText(greeting: string, name: string): string {
   const spoken = narrationText(greeting.replace(/\{\{char\}\}/gi, name.trim()).replace(/\{\{user\}\}/gi, "you"), "dialogue");
-  // Long enough to judge a voice without generating a whole greeting.
   const cut = spoken.slice(0, 220);
   const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
   return (spoken.length > 220 && end > 60 ? cut.slice(0, end + 1) : cut).trim();

@@ -25,7 +25,6 @@ test("narration reads everything, skips *actions*, or keeps only quoted speech",
   assert.equal(narrationText(reply, "all"), reply);
   assert.equal(narrationText(reply, "skipActions"), '"Welcome aboard." “Mind the rigging.”');
   assert.equal(narrationText(reply, "dialogue"), "Welcome aboard. Mind the rigging.");
-  // With no quoted line, dialogue mode still reads the text rather than nothing.
   assert.equal(narrationText("*nods* Sure thing.", "dialogue"), "Sure thing.");
   assert.equal(narrationText("**Bold** move.", "skipActions"), "move.");
 });
@@ -168,7 +167,6 @@ test("a character's speech model loads on a play click, once, with a notice, and
   await assert.rejects(loader.ensureSpeechModel(path, undefined, { automatic: true }), loader.SpeechModelNotLoadedError);
   assert.equal(loads.length, 0);
 
-  // Two chunks of one read share a single load.
   const [a, b] = await Promise.all([
     loader.ensureSpeechModel(path, undefined, { automatic: false }),
     loader.ensureSpeechModel(path, undefined, { automatic: false }),
@@ -179,7 +177,6 @@ test("a character's speech model loads on a play click, once, with a notice, and
   assert.deepEqual(toasts, ["loading:Loading voice model Piper-TTS-GGUF…", "success:Piper-TTS-GGUF is ready"]);
   assert.equal(loads[0].alongside, true);
 
-  // Once loaded, auto read uses it.
   assert.equal(await loader.ensureSpeechModel(path, undefined, { automatic: true }), path);
   assert.equal(loads.length, 1);
 });

@@ -750,7 +750,6 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         onEnd,
         () => {
           if (res.status.type === "ended") return;
-          // The adapter contract drives UI state off these subscribe callbacks.
           res.status = { type: "running" };
           for (const handler of subscribers) handler();
         },
