@@ -39,6 +39,11 @@ def _rdiv(numerator, t):
     return torch.full_like(t, numerator) / t
 
 
+def _divs(t, denominator):
+    """float32 `t / denominator`: CUDA's `tensor / scalar` multiplies by a rounded reciprocal, 1 ulp off."""
+    return t / torch.full_like(t, denominator)
+
+
 def _f32(value):
     return torch.tensor(value, dtype = torch.float32).item()
 
@@ -160,8 +165,8 @@ def _quantize_qk_min(x, nmax, rmin, rdelta, nstep):
     inv_min = torch.where(max_min > 0, _rdiv(63.0, torch.where(max_min > 0, max_min, 1.0)), 0.0)
     ls = torch.clamp(_nearest_int(inv_scale[:, None] * scales), max = 63)
     lm = torch.clamp(_nearest_int(inv_min[:, None] * mins), max = 63)
-    d = max_scale / 63.0
-    dmin = max_min / 63.0
+    d = _divs(max_scale, 63.0)
+    dmin = _divs(max_min, 63.0)
     d_sub = _fp16_round_trip(d)[:, None] * ls
     dm_sub = _fp16_round_trip(dmin)[:, None] * lm
     keep = d_sub == 0
@@ -227,7 +232,7 @@ def _quantize_q6_k(x):
 def _quantize_q8_0(x):
     nb = x.shape[0]
     amax = x.abs().max(dim = -1).values
-    d = amax / 127
+    d = _divs(amax, 127.0)
     inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
     scaled = x * inverse[:, None]
     # roundf: half away from zero.
@@ -264,7 +269,7 @@ def _quantize_q4_0(x):
 def _quantize_q4_1(x):
     minimum = torch.gather(x, -1, x.argmin(dim = -1, keepdim = True)).squeeze(-1)
     maximum = torch.gather(x, -1, x.argmax(dim = -1, keepdim = True)).squeeze(-1)
-    return _pack_q4_legacy(x, (maximum - minimum) / 15, 0.5, minimum)
+    return _pack_q4_legacy(x, _divs(maximum - minimum, 15.0), 0.5, minimum)
 
 
 REQUANT_TYPES = {

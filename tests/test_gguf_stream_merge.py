@@ -88,6 +88,17 @@ def test_requantizer_chunks_rows_without_changing_bytes():
     assert torch.equal(whole, chunked)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
+@pytest.mark.parametrize("ggml_type", (2, 3, 8))
+def test_requantizer_on_cuda_matches_the_cpu_bytes(ggml_type):
+    # CUDA's tensor / scalar multiplies by a rounded reciprocal; the GPU merge must still write ggml's bytes.
+    rng = np.random.default_rng(3)
+    x = torch.from_numpy((rng.standard_normal((512, 256)) * 0.02).astype(np.float32))
+    x = torch.cat([x, _golden_input().reshape(-1, 256), _legacy_q4_edge_input()])
+    cpu = rq.quantize_rows(x, ggml_type)
+    assert torch.equal(rq.quantize_rows(x.cuda(), ggml_type).cpu(), cpu)
+
+
 _HIDDEN, _HEADS, _KV, _HEAD_DIM, _FFN, _LAYERS, _VOCAB = 256, 2, 1, 128, 512, 2, 512
 _TYPES = {
     "attn_q": "Q4_K",
