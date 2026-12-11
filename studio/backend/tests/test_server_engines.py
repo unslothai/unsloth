@@ -1501,3 +1501,174 @@ def test_strata_chat_only_without_a_gpu_does_not_offer_full_install(monkeypatch,
     assert status["requires_full_install"] is False
     with pytest.raises(ValueError, match = "requires an NVIDIA GPU"):
         managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = []))
+
+
+def test_strata_checks_selected_local_shard_before_unload(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+    from core.inference.managed_engine import validate_model
+
+    selected = tmp_path / "variant" / "first.gguf"
+    selected.parent.mkdir()
+    selected.touch()
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(engine_install, "installed", lambda _: {"path": str(tmp_path / "env")})
+    checks = []
+
+    def preview(argv, **kwargs):
+        checks.append(argv)
+        assert argv[-5:] == ["models", "import", "--plan", "--", selected]
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return SimpleNamespace(returncode = 5 if len(checks) == 1 else 0, stderr = "unsupported model")
+
+    monkeypatch.setattr(engine_strata.subprocess, "run", preview)
+    config = SimpleNamespace(
+        path = str(tmp_path),
+        identifier = "local",
+        is_local = True,
+        is_gguf = True,
+        gguf_file = str(selected),
+    )
+    with pytest.raises(ValueError, match = "unsupported model"):
+        validate_model(config, engine = "strata")
+    assert validate_model(config, engine = "strata")["model_format"] == "gguf"
+    config.is_local = False
+    config.path = config.identifier = "unsloth/Qwen4-35B-A3B-GGUF"
+    assert validate_model(config, engine = "strata")["model_format"] == "gguf"
+    assert len(checks) == 2
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_repair_preserves_legacy_strata_weights_and_prunes_empty_envs(
+    tmp_path, monkeypatch, windows
+):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import INSTALLED_MARKER
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows" if windows else "Linux")
+    root = tmp_path / "strata"
+    prior, empty, current = (root / name for name in ("env-old", "env-empty", "env-current"))
+    for env in (prior, empty, current):
+        env.mkdir(parents = True)
+        (env / INSTALLED_MARKER).touch()
+    data = prior / ("models" if windows else "share/strata")
+    build = "UD-IQ3_XXS"
+    name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    partial = data / "models/qwen4-35b-a3b" / (name + ".part")
+    partial.parent.mkdir(parents = True)
+    partial.write_bytes(b"progress")
+    engine_install._prune_native_installs(root, (current.name,))
+    launch = _launch(
+        tmp_path,
+        env_path = current,
+        model_path = None,
+        model_data_dir = tmp_path / "new",
+        served_name = "unsloth/Qwen4-35B-A3B-GGUF",
+        options = {"gguf_file": f"{build}/{name}"},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == data
+    assert partial.read_bytes() == b"progress"
+    assert not empty.exists()
+
+
+def test_repair_keeps_the_default_linux_strata_library_and_prefers_a_finished_download(
+    tmp_path, monkeypatch
+):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import INSTALLED_MARKER
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    root = tmp_path / "strata"
+    prior, current = root / "env-old", root / "env-current"
+    build = "UD-IQ3_XXS"
+    name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    for env in (prior, current):
+        data = env / "share/strata/Strata-data"
+        folder = data / "models/qwen4-35b-a3b"
+        folder.mkdir(parents = True)
+        (env / INSTALLED_MARKER).touch()
+        settings = env / "config/strata/settings.json"
+        settings.parent.mkdir(parents = True)
+        settings.write_text(json.dumps({"data_dir": str(data)}), encoding = "utf-8")
+    finished = prior / "share/strata/Strata-data/models/qwen4-35b-a3b" / name
+    finished.write_bytes(b"weights")
+    (current / "share/strata/Strata-data/models/qwen4-35b-a3b" / (name + ".part")).touch()
+    engine_install._prune_native_installs(root, (current.name,))
+    assert finished.read_bytes() == b"weights"
+    launch = _launch(
+        tmp_path,
+        env_path = current,
+        model_path = None,
+        model_data_dir = tmp_path / "new",
+        served_name = "unsloth/Qwen4-35B-A3B-GGUF",
+        options = {"gguf_file": f"{build}/{name}"},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == prior / "share/strata/Strata-data"
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_local_model_prefers_the_persistent_library_over_retired_installs(
+    tmp_path, monkeypatch, windows
+):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import INSTALLED_MARKER
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows" if windows else "Linux")
+    root = tmp_path / "strata"
+    prior, current = root / "env-old", root / "env-current"
+    for env in (prior, current):
+        env.mkdir(parents = True)
+        (env / INSTALLED_MARKER).touch()
+    (prior / ("models" if windows else "share/strata") / "models/other").mkdir(parents = True)
+    ((prior / ("models" if windows else "share/strata")) / "models/other/x.gguf").touch()
+    library = tmp_path / "library"
+    (library / "packs").mkdir(parents = True)
+    (library / "packs/prepared").touch()
+    launch = _launch(
+        tmp_path,
+        env_path = current,
+        model_path = tmp_path / "local.gguf",
+        model_data_dir = library,
+        served_name = "local",
+        options = {},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+
+
+def test_strata_counts_tool_call_history_without_changing_the_chat_request():
+    import copy
+
+    history = [
+        {
+            "role": "assistant",
+            "content": "Checking.",
+            "reasoning_content": "Use both tools.",
+            "tool_calls": [
+                {"id": "a", "function": {"name": "weather", "arguments": '{"city":"Paris"}'}},
+                {"id": "b", "function": {"name": "time", "arguments": {}}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "b", "content": "noon"},
+        {"role": "tool", "tool_call_id": "a", "content": "sunny"},
+    ]
+    original = copy.deepcopy(history)
+    received = {}
+
+    def post(path, body):
+        received.update(body)
+        return {"input_tokens": 37}
+
+    result = engine_specs.SERVER_ENGINES["strata"].count_tokens(
+        post, "m", {"messages": history, "chat_template_kwargs": {"enable_thinking": False}}
+    )
+    assert result == 37 and history == original
+    assert received["thinking"] == {"type": "disabled"}
+    assert received["messages"][0]["content"] == [
+        {"type": "thinking", "thinking": "Use both tools."},
+        {"type": "text", "text": "Checking."},
+        {"type": "tool_use", "id": "a", "name": "weather", "input": '{"city":"Paris"}'},
+        {"type": "tool_use", "id": "b", "name": "time", "input": {}},
+    ]
+    assert [m["content"][0]["tool_use_id"] for m in received["messages"][1:]] == ["b", "a"]

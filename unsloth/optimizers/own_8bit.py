@@ -543,6 +543,27 @@ _CAI_ON_REQUESTED_DEVICE = tuple(
 ) >= (2, 9)
 
 
+_CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL = 9
+
+
+def _pointer_device(ptr):
+    """The device a CUDA pointer was allocated on (managed memory: the device current then), which torch < 2.9
+    imports a __cuda_array_interface__ onto before any .to(device); None if it cannot be queried."""
+    import ctypes
+    import sys
+
+    try:
+        name = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
+        lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
+        value = ctypes.c_int()
+        attribute = _CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL
+        if lib.cuPointerGetAttribute(ctypes.byref(value), attribute, ctypes.c_uint64(ptr)) != 0:
+            return None
+        return value.value
+    except Exception:
+        return None
+
+
 class _ManagedMapping:
     """Holds the storage, not the state tensor, so the alias cache does not keep the state alive."""
 
@@ -564,13 +585,16 @@ def _paged_alias(t, device):
     if seen is not None and seen[0]() is t:
         return seen[1]
     alias = None
-    if t.is_contiguous() and t.numel() > 0:
+    # torch < 2.9 would copy memory of another device with .to(device): import only memory of `device`. The device
+    # is always explicit, so a default device (torch.set_default_device / with torch.device) is never the target.
+    if (
+        t.is_contiguous()
+        and t.numel() > 0
+        and (_CAI_ON_REQUESTED_DEVICE or _pointer_device(t.data_ptr()) == device.index)
+    ):
         try:
             with torch.cuda.device(device):
-                if _CAI_ON_REQUESTED_DEVICE:
-                    raw = torch.as_tensor(_ManagedMapping(t), device = device)
-                else:
-                    raw = torch.as_tensor(_ManagedMapping(t))
+                raw = torch.as_tensor(_ManagedMapping(t), device = device)
         except torch.cuda.OutOfMemoryError:
             raise
         except Exception:

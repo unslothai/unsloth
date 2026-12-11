@@ -429,19 +429,31 @@ test("a second Regenerate title while one runs leaves the running request's toas
   assert.match(fn, /if \(outcome === "busy"\) return; if \(outcome === "empty"\)/);
 });
 
-test("the chat header menu offers Regenerate title like the Library, off while generating", () => {
+test("the chat Rename dialog offers Regenerate title like the Library, off while generating", () => {
   const menu = readFileSync(
     new URL("../src/features/chat/components/chat-header-menu.tsx", import.meta.url),
     "utf8",
   );
+  assert.doesNotMatch(menu, /regenerateTitle|regenerateChatTitleWithToast/);
+  const sidebar = readFileSync(
+    new URL("../src/components/app-sidebar.tsx", import.meta.url),
+    "utf8",
+  ).replace(/\s+/g, " ");
+  // Training runs share the dialog; only a chat has a title to regenerate.
+  const start = sidebar.indexOf('{renamingTarget?.kind === "chat" && (');
+  assert.ok(start >= 0, "the button is gated to chat targets");
+  const button = sidebar.slice(start, sidebar.indexOf("</Button>", start));
+  assert.match(button, /onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\}/);
+  // A comparison's id is its pair's; runningByThreadId is keyed by each pane's thread.
   assert.match(
-    menu,
-    /icon=\{Refresh01Icon\}\s*onSelect=\{\(\) => void regenerateChatTitleWithToast\(menu\.item\)\}\s*disabled=\{generating\}/,
+    button,
+    /disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\),? ?\)\}/,
   );
-  assert.match(menu, /t\("library\.menu\.regenerateTitle"\)/);
+  assert.match(button, /\{t\("library\.menu\.regenerateTitle"\)\} $/);
+  // Closed before the handler writes the title, so no stale draft can be saved over it.
   assert.match(
-    menu,
-    /getSidebarItemThreadIds\(menu\.item\)\.some\(\(id\) => Boolean\(s\.runningByThreadId\[id\]\)\)/,
+    sidebar,
+    /function regenerateRenamingChatTitle\(item: SidebarItem\) \{ setRenamingTarget\(null\); void regenerateChatTitleWithToast\(item\); \}/,
   );
   const library = readFileSync(
     new URL("../src/features/library/chats/chats-library.tsx", import.meta.url),
