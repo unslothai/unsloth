@@ -136,6 +136,8 @@ class FSDP2Config:
     wrap_generate: bool = True
     # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
     optim: Optional[str] = None
+    # args.optim_args for that plan (AdamW4bit embedding_bits / min_4bit_numel, Muon momentum_8bit).
+    optim_args: Optional[str] = None
 
     @classmethod
     def from_env(cls):
@@ -2595,6 +2597,7 @@ def _auto_cpu_offload_units(
     prefetch = (0, 0),
     on_cpu = (),
     optim = None,
+    optim_args = None,
 ):
     from .fsdp2_perf import auto_cpu_offload_units, optimizer_state_bytes
 
@@ -2621,6 +2624,7 @@ def _auto_cpu_offload_units(
         prefetch,
         on_cpu,
         optim,
+        optim_args,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
@@ -3301,6 +3305,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
                 on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
                 optim = config.optim,
+                optim_args = config.optim_args,
             )
         wrapped = shard_model_layout(
             model,
@@ -5863,12 +5868,28 @@ def _match_saved_optimizer_keys(
       state, or the parameter (same sharding), when the global shape matches, else a plain tensor
       read whole.
     Returns the parameters left without state."""
+    from .fsdp2_bnb_optim import _AUX_KEYS
+
     metadata = _read_dcp_metadata(directory)
     per_param = state.setdefault("state", {})
     unstepped = []
+    # History is one vector per rank: saved at another world size it can't be resharded, so it's dropped.
+    resized = set()
+    for fqn, entry in per_param.items():
+        for name in _AUX_KEYS:
+            value, md = entry.get(name), metadata.get(f"state.{fqn}.{name}")
+            size = getattr(md, "size", None)
+            if (
+                isinstance(value, torch.Tensor)
+                and size is not None
+                and tuple(value.shape) != tuple(size)
+            ):
+                resized.add(f"state.{fqn}.{name}")
     for fqn in list(per_param):
         entry = per_param[fqn]
-        for name in [n for n in entry if f"state.{fqn}.{n}" not in metadata]:
+        for name in [
+            n for n in entry if f"state.{fqn}.{n}" not in metadata or f"state.{fqn}.{n}" in resized
+        ]:
             del entry[name]
         for name, value in list(entry.items()):
             # Torch AdamW tensor steps are read as tensors; the rename converts them to int.
@@ -5894,7 +5915,7 @@ def _match_saved_optimizer_keys(
             params.get(fqn),
         )
         for key, md in metadata.items():
-            if not key.startswith(prefix):
+            if not key.startswith(prefix) or key in resized:
                 continue
             name = key[len(prefix) :]
             size = getattr(md, "size", None)
@@ -7436,7 +7457,13 @@ def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
     optim = getattr(training_args, "optim", None)
     if optim is None or optimizer_cls_and_kwargs:
         return None
-    return str(getattr(optim, "value", optim))
+    try:
+        from .fsdp2_perf import _state_size_module
+
+        # The placeholder + optim_args marker optimizers (adamw_4bit_unsloth, muon) by the name the Trainer builds.
+        return _state_size_module().resolve_optim_name(training_args)
+    except Exception:
+        return str(getattr(optim, "value", optim))
 
 
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
@@ -7978,6 +8005,7 @@ def native_fsdp2_trainer_setup(
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
         config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
+        config.optim_args = getattr(training_args, "optim_args", None) if config.optim else None
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)

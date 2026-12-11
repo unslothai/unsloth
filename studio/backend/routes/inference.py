@@ -11487,7 +11487,7 @@ def _format_available_models(ids: list[str]) -> str:
 
 
 async def _unavailable_model_message(requested_model: str) -> str:
-    """A named model usually fails because it is not downloaded here, which /inference/load cannot fix."""
+    """A named model usually fails because it is not downloaded here, which POST /models/load cannot fix."""
     from core.inference.local_model_resolver import (
         MISS_VARIANT_NOT_FOUND,
         describe_local_miss,
@@ -25278,7 +25278,7 @@ async def generate_stream(
             )
         raise HTTPException(
             status_code = 400,
-            detail = "No model loaded. Call POST /inference/load first.",
+            detail = "No model loaded. Call POST /models/load first.",
             headers = problem_headers("not_loaded", kind = "llm"),
         )
     # Decode image if provided (vision models)
@@ -25981,6 +25981,15 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         backend = loading[0].orchestrator if loading else _peek_inference_backend()
         managed = getattr(backend, "_managed_engine", None)
         if managed is not None and backend.loading_models:
+            figures = getattr(managed, "download_bytes", None)
+            if managed.phase == "downloading" and figures:
+                done, total = figures
+                return LoadProgressResponse(
+                    phase = "downloading",
+                    bytes_loaded = done,
+                    bytes_total = total,
+                    fraction = min(1.0, done / total),
+                )
             return LoadProgressResponse(phase = managed.phase)
         llama_backend = loading[0].llama if loading else get_llama_cpp_backend()
         progress = llama_backend.load_progress()
@@ -36381,7 +36390,7 @@ async def produce_openai_chat_completions(
         backend = await asyncio.to_thread(get_inference_backend)
         if not backend.active_model_name:
             await _raise_no_model_loaded(
-                "No model loaded. Call POST /inference/load first.",
+                "No model loaded. Call POST /models/load first.",
                 _switch_model_for_payload(payload),
                 request,
                 status = 400,

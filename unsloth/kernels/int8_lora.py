@@ -47,6 +47,9 @@ __all__ = [
     "INT8_LORA_STATS",
     "Int8LoRABaseState",
     "attach_int8_lora_base",
+    "attach_int8_nf4_base",
+    "Int8NF4BaseState",
+    "nf4_eligible_base",
     "eligible_base",
     "int8_lora_fwd",
     "int8_lora_dgrad",
@@ -1354,6 +1357,163 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         )
     if offload is None:
         offload = offload_supported()
+    if offload:
+        state.offload(module)
+    return state
+
+
+def _is_bnb_4bit_weight(weight) -> bool:
+    return (
+        type(weight).__name__ == "Params4bit" and getattr(weight, "quant_state", None) is not None
+    )
+
+
+def _nf4_dense(weight, quant_state, device):
+    from .utils import fast_dequantize
+    packed = weight if weight.device == device else weight.to(device)
+    return fast_dequantize(packed, quant_state)
+
+
+class Int8NF4BaseState(Int8LoRABaseState):
+    _unsloth_int8_nf4 = True
+
+    def __init__(self, weight: torch.Tensor):
+        quant_state = weight.quant_state
+        self.quant_state = quant_state
+        self.dtype = quant_state.dtype
+        self.device = weight.device
+        self.shape = tuple(int(x) for x in quant_state.shape)
+        self.wq = self.ws = self.wqt = None
+        self.scaling = "int8_rotated"
+        self.offloaded = False
+        self._key = None
+        self.quantizations = 0
+        N, K = self.shape
+        # Stride (0, 1): `_is_transposed` reads it as the forward orientation and its .t() as the input gradient.
+        self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
+            (N, K), (0, 1)
+        )
+        self.refresh(weight)
+
+    def refresh(self, weight: torch.Tensor):
+        if _compiling():
+            return self
+        key = self._weight_key(weight)
+        if key == self._key:
+            return self
+        self.quant_state = getattr(weight, "quant_state", None) or self.quant_state
+        if not self.offloaded and weight.device != self.device:
+            self.device = weight.device
+            N, K = self.shape
+            self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
+                (N, K), (0, 1)
+            )
+        if self.device.type != "cuda":
+            self.wq = self.ws = self.wqt = None
+            self._key = key
+            return self
+        with torch.inference_mode(False), torch.no_grad():
+            dense = _nf4_dense(weight.detach(), self.quant_state, self.device)
+            self.wq, self.ws = quantize_weight(dense)
+            del dense
+            self.wqt = _fp8.fp8_transpose(self.wq) if _CACHE_T else None
+        self._key = key
+        self.quantizations += 1
+        _count("quantize")
+        return self
+
+    def _dense(self, W):
+        dense = dequantize_weight(self.wq, self.ws, self.dtype if W is None else W.dtype)
+        return dense.t() if W is not None and _is_transposed(W) else dense
+
+    def dequantize(
+        self,
+        W = None,
+        dtype = None,
+    ):
+        return self._dense(W)
+
+    def _int8_dgrad(self, dY, W):
+        return self._use_fp8(dY)
+
+    def _use_fp8(self, X):
+        return X.dtype in (torch.bfloat16, torch.float16)
+
+    def resident_bytes(self, module = None):
+        nbytes = sum(
+            t.numel() * t.element_size() for t in (self.wq, self.ws, self.wqt) if t is not None
+        )
+        out = {"fp8": nbytes, "int8": nbytes, "master_device": 0, "master_host": 0}
+        if module is not None:
+            w = module.weight
+            size = w.numel() * w.element_size()
+            out["master_host" if w.device.type == "cpu" else "master_device"] = size
+        return out
+
+
+def _int8_nf4_base_forward(self, x):
+    state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
+    if state.wq is None:
+        return type(self).forward(self, x)
+    if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
+        dtype = torch.get_autocast_dtype(x.device.type)
+        x = x if x.dtype == dtype else x.to(dtype)
+    if not state._use_fp8(x):
+        _count("fwd_16bit")
+        y = torch.nn.functional.linear(x, state._dense(None).to(x.dtype))
+    else:
+        y = _Int8FrozenLinear.apply(x, state.proxy, state.wq, state.ws, state.wqt)
+    if self.bias is not None:
+        y = y + self.bias.to(y.dtype)
+    return y
+
+
+def nf4_eligible_base(module) -> Optional[str]:
+    weight = getattr(module, "weight", None)
+    if not _is_bnb_4bit_weight(weight):
+        return "not a bitsandbytes 4-bit weight"
+    if not weight.is_cuda:
+        return f"weight on {weight.device}"
+    if weight.requires_grad:
+        return "the base weight is trained"
+    quant_type = getattr(weight.quant_state, "quant_type", "nf4")
+    if quant_type != "nf4":
+        return f"4-bit quant type {quant_type} is not nf4"
+    dtype = getattr(weight.quant_state, "dtype", None)
+    if dtype not in (torch.bfloat16, torch.float16):
+        return f"4-bit compute dtype {dtype} is not 16 bit"
+    why = _device_refusal(weight.device)
+    if why is not None:
+        return why
+    shape = tuple(getattr(weight.quant_state, "shape", ()) or ())
+    if len(shape) != 2:
+        return "unknown 4-bit weight shape"
+    N, K = (int(x) for x in shape)
+    if K % GROUP:
+        return f"in_features {K} is not a multiple of {GROUP}"
+    if N < GROUP:
+        return f"out_features {N} is below {GROUP}"
+    if max(N, K) > _INT32_SAFE_REDUCE:
+        return f"{max(N, K)} features exceed the int32-safe reduction width {_INT32_SAFE_REDUCE}"
+    return None
+
+
+def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
+    import types
+
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None:
+        why = nf4_eligible_base(module)
+        if why is not None:
+            raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
+        state = Int8NF4BaseState(module.weight)
+        module.__dict__["_unsloth_fp8_lora"] = state
+        module.forward = types.MethodType(_int8_nf4_base_forward, module)
+        module._apply = types.MethodType(_fp8_base_apply, module)
+        # A compiled forward skips refresh(): a loaded weight re-quantizes here, as for a 16-bit base.
+        module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
+            _fp8_requantize_after_load
+        )
     if offload:
         state.offload(module)
     return state

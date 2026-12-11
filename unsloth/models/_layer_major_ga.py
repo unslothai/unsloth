@@ -481,10 +481,12 @@ def _timing_step_begin(trainer, samples = None):
         and state["end"] is not None
         and state["full"]
         and epoch == state["epoch"]
+        and state["warm"]
     ):
+        state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
+    if state["t"] is not None:
         # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
-        if state["warm"]:
-            state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
+        # Only that one: a later step that compiles nothing still counts; skipping it forces control steps.
         state["warm"] = True
     state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
     ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
@@ -512,6 +514,12 @@ def _timing_hold(trainer):
             return False
     if state["controls"] < _TIMING_CONTROLS:
         state["controls"] += 1
+        _say_once(
+            trainer,
+            "timing-control",
+            f"Unsloth: offload_layers runs up to {_TIMING_CONTROLS} steps' micro-batches one after another to time "
+            "them against the layer-major steps, and keeps layer-major windows only if they are not slower.",
+        )
         return True
     state["decided"] = True
     if not state["std"]:
@@ -1527,6 +1535,11 @@ def _after_rollback(trainer, why, rolled, ddp, fsdp, vetoed):
         _compile_abort(trainer, state, why)
         return None
     if why.startswith("random draws"):
+        _say_once(
+            trainer,
+            "rng-rollback",
+            f"Unsloth: offload_layers ran this step's micro-batches one after another: {why}.",
+        )
         state = _rng_state(trainer)
         for sample in rolled:
             state["ledger"].pop(_signature(sample), None)

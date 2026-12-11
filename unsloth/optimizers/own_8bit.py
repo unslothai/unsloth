@@ -578,10 +578,32 @@ def _route_32bit(original):
     return optimizer_update_32bit
 
 
+def _fence_paged(optimizer):
+    """bitsandbytes' paged step fences the current device only: also fence the devices its weights stepped on, so the
+    host may read managed state right after step() as on one GPU. Nothing extra when they are the current device."""
+    if not torch.cuda.is_available():
+        return
+    current = torch.cuda.current_device()
+    devices = {
+        p.device
+        for g in optimizer.param_groups
+        for p in g["params"]
+        if p.grad is not None and p.is_cuda and p.device.index not in (None, current)
+    }
+    for device in devices:
+        torch.cuda.synchronize(device)
+
+
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
-        if not own_8bit_enabled() or _stand_in()._is_rocm_torch(torch):
+        # Paged optimizers under torch.compile go straight to bitsandbytes, as before they were routed: the launch
+        # declines while compiling anyway, and the device lookup below would add a graph break.
+        if (
+            not own_8bit_enabled()
+            or (getattr(self, "is_paged", False) and torch.compiler.is_compiling())
+            or _stand_in()._is_rocm_torch(torch)
+        ):
             return base8.step(self, closure)
         loss = None
         if closure is not None:
@@ -592,18 +614,32 @@ def _route_step(base2, base8):
                 self.check_overrides()
                 self.to_gpu()
                 self.initialized = True
+            # the device of the weights the launch would step, for the decay-order probe. Paged: of the weights with
+            # gradients (the fence below needs it). Unpaged: the first CUDA weight's, as before, so a compiled
+            # caller does not guard on gradient presence.
+            paged = getattr(self, "is_paged", False)
             device = next(
-                (p.device for g in self.param_groups for p in g["params"] if p.is_cuda), None
+                (
+                    p.device
+                    for g in self.param_groups
+                    for p in g["params"]
+                    if p.is_cuda and (not paged or p.grad is not None)
+                ),
+                None,
             )
             if (
                 device is None or match_installed_decay_order(device)
             ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
-                if device is not None and getattr(self, "is_paged", False):
-                    # as bitsandbytes' paged step: the host may read managed state right after step()
-                    torch.cuda.synchronize(device)
+                launched = self.__dict__.get("_unsloth_multi_tensor_device")
+                if launched is not None and getattr(self, "is_paged", False):
+                    # as bitsandbytes' paged step: the host may read managed state right after step(). The device
+                    # the launch ran on (weights with gradients), not the first weight's.
+                    torch.cuda.synchronize(launched)
                 return loss
         base8.step(self)
+        if paged:
+            _fence_paged(self)
         return loss
 
     step.__dict__[_MARK] = True

@@ -64,6 +64,7 @@ from core.training.low_precision import (
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     fp8_lora_gemm_summary,
     fp8_not_applied_warning,
+    lora_base_precision_env,
     low_precision_module_counts,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
@@ -238,6 +239,14 @@ _TRAINER_SUMMARY_KEYS = (
 )
 # structlog fills these itself; a metric of the same name would collide.
 _RESERVED_LOG_KEYS = frozenset({"event", "level", "timestamp", "logger"})
+
+
+def _resume_layout_warning(trainer) -> Optional[str]:
+    for callback in getattr(getattr(trainer, "callback_handler", None), "callbacks", None) or ():
+        if type(callback).__name__ == "UnslothDataProgress":
+            message = getattr(callback, "last_warning", None)
+            return message if isinstance(message, str) and message else None
+    return None
 
 
 def _drop_hf_stdout_callbacks(trainer) -> None:
@@ -1094,6 +1103,8 @@ class UnslothTrainer:
                     f"lora_base_precision '{precision}' is a frozen base for LoRA, not for Full Finetuning."
                 )
             kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
+            # Read by Core during the load; the worker is a fresh process per job, so it ends with the job.
+            os.environ.update(lora_base_precision_env(precision))
         if self.qat_scheme and full_finetuning:
             kwargs["qat_scheme"] = self.qat_scheme
         full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
@@ -1239,6 +1250,7 @@ class UnslothTrainer:
 
             def on_train_begin(self, args, state, control, **kwargs):
                 restore_substep_hook(self)
+                self._layout_checked = False
                 trainer_ref.session_start_step = state.global_step
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
@@ -1247,7 +1259,19 @@ class UnslothTrainer:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
 
+            def _check_resume_layout(self):
+                # Core's UnslothDataProgress sets last_warning in its own on_train_begin, which runs after this callback's.
+                if getattr(self, "_layout_checked", True):
+                    return
+                self._layout_checked = True
+                if message := _resume_layout_warning(getattr(trainer_ref, "trainer", None)):
+                    trainer_ref._record_warning(message)
+
+            def on_train_end(self, args, state, control, **kwargs):
+                self._check_resume_layout()
+
             def on_step_begin(self, args, state, control, **kwargs):
+                self._check_resume_layout()
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
                     trainer_ref._update_progress(status_message = message)
 
@@ -4775,12 +4799,8 @@ class UnslothTrainer:
         try:
             loader = self.trainer.get_train_dataloader()
             iterator = iter(loader)
+            # Pull one batch only: train()'s reset drains in-flight batches, and step 1 tokenizes those rows again.
             batch = next(iterator)
-            for _ in range(max(0, prewarm - 1)):
-                try:
-                    next(iterator)
-                except StopIteration:
-                    break
             # Drop the local names: on the eager path that tears the loader down, while on the online path the memo
             # still holds it so the workers survive.
             del iterator, loader

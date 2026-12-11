@@ -15,9 +15,12 @@ import textwrap
 import pytest
 
 torch = pytest.importorskip("torch")
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
-)
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.skipif(
+        not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
+    ),
+]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BODY = r"""
@@ -147,6 +150,8 @@ for own in (True, False):
     got = run(bnb.optim.AdamW8bit, own, {"lr": 1e-3}, handover = True)
     out[f"handover_from_own_{own}"] = {"equal": same(ref, got)}
 out["bnb_version"] = bnb.__version__
+# 0 on native Windows / WSL2: paged optimizers keep bitsandbytes' own step there
+out["concurrent_managed"] = bool(own_8bit._stand_in()._concurrent_managed_access(torch.device(dev)))
 out["decay_after_step_env"] = os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP")
 print("OUT " + json.dumps(out))
 """
@@ -178,6 +183,10 @@ def test_routed_steps_bitwise_equal_to_bitsandbytes():
     assert out["AdamW8bit/multi0"]["routed_on"]["8bit"] > 0
     assert out["AdamW32bit/multi0"]["routed_on"]["32bit"] > 0
     for name in ("PagedAdamW8bit", "PagedAdamW32bit", "PagedAdamW8bit_wd"):
-        assert out[f"{name}/multi1"]["routed_on"]["multi_tensor"] == 60, name
+        routed = 60 if out["concurrent_managed"] else 0  # ROUTED counts routed steps, not launches
+        assert out[f"{name}/multi1"]["routed_on"]["multi_tensor"] == routed, (
+            name,
+            out["concurrent_managed"],
+        )
         assert out[f"{name}/multi1"]["paged_states"] >= 2, name
     assert out["override32"]["state1_dtype"] == "torch.float32"

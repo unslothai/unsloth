@@ -60,7 +60,7 @@ import functools
 from transformers.models.llama.modeling_llama import logger
 
 try:
-    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_master_parameters_bias
 except ImportError:
     # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
     def _lazy_kernel(name):
@@ -73,7 +73,7 @@ except ImportError:
 
     fast_dequantize = _lazy_kernel("fast_dequantize")
     QUANT_STATE = _lazy_kernel("QUANT_STATE")
-    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
+    get_lora_master_parameters_bias = _lazy_kernel("get_lora_master_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -984,6 +984,31 @@ def _preserve_sentencepiece_tokenizer_assets(
         )
 
 
+def _detach_hf_quantizers(model):
+    """Set every `hf_quantizer` under `model` to None; returns `(owner, quantizer)` pairs to restore."""
+    detached = []
+    modules = model.modules() if callable(getattr(model, "modules", None)) else (model,)
+    for module in modules:
+        quantizer = vars(module).get("hf_quantizer")
+        if quantizer is not None:
+            module.hf_quantizer = None
+            detached.append((module, quantizer))
+    return detached
+
+
+def _merge_needs_cache_purge(model, *directories):
+    """True unless every directory (the destination and the spill location, which may sit on
+    different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
+    try:
+        need = model_16bit_bytes(model)
+        frees = [free_bytes(directory) for directory in directories]
+    except Exception:
+        return True
+    if not need or not frees or any(free is None for free in frees):
+        return True
+    return any(free < 2 * need for free in frees)
+
+
 def _free_cached_model(model):
     from huggingface_hub import scan_cache_dir
     cached_repos = list(scan_cache_dir().repos)
@@ -1011,7 +1036,8 @@ def _merge_lora(
 ):
     bias = getattr(layer, "bias", None)
     if isinstance(layer, (Bnb_Linear4bit, Peft_Linear4bit, Peft_Linear)):
-        W, quant_state, A, B, s, bias = get_lora_parameters_bias(layer)
+        # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
+        W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
@@ -2112,8 +2138,12 @@ def unsloth_save_model(
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
-    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space.
-    if IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT:
+    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space, but only when the
+    # destination or the spill location is short: the merge reads the loaded weights, so the cache is not needed, yet
+    # deleting it forces a full re-download on the next load of the same model.
+    if (IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT) and _merge_needs_cache_purge(
+        internal_model, save_pretrained_settings["save_directory"], temporary_location
+    ):
         logger.warning_once(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
@@ -2311,6 +2341,10 @@ def unsloth_save_model(
     model.config = new_config
 
     # try/finally: a failed write must not leave the caller holding the scrubbed config.
+    # The merged dict is 16-bit, but `save_pretrained` on a model with an `hf_quantizer` replaces a
+    # caller-supplied `state_dict` with the quantizer's (`None` for bitsandbytes, so the live 4-bit
+    # `state_dict()`), every transformers version: detach the quantizer for this write.
+    _detached_quantizers = _detach_hf_quantizers(internal_model)
     try:
         if save_pretrained_settings["push_to_hub"] and (username != actual_username):
             print(f"Unsloth: Saving to organization with address {new_save_directory}")
@@ -2336,6 +2370,8 @@ def unsloth_save_model(
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
     finally:
+        for owner, quantizer in _detached_quantizers:
+            owner.hf_quantizer = quantizer
         original_model = model
         while hasattr(original_model, "model"):
             original_model = original_model.model
@@ -5575,6 +5611,12 @@ def unsloth_save_pretrained_gguf(
             "Unsloth: Please use .push_to_hub_gguf() instead of .save_pretrained_gguf() with push_to_hub=True"
         )
 
+    # The merged export writes a full model's config (and any 16-bit merge) into save_directory; before a byte is
+    # written, an adapter saved there earlier moves to a subfolder so a reload does not apply it a second time.
+    # FSDP1 brings every rank here; only the main one writes, so only it moves the files.
+    if is_main_process or not _is_fsdp1(self):
+        _move_aside_lora_adapter(save_directory)
+
     is_vlm = _is_vlm(self)
 
     is_processor = is_vlm and isinstance(tokenizer, ProcessorMixin)
@@ -5940,6 +5982,37 @@ def unsloth_save_pretrained_gguf(
         "is_vlm": is_vlm_update,
         "fix_bos_token": fix_bos_token,
     }
+
+
+_LORA_ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")
+
+
+def _move_aside_lora_adapter(save_directory):
+    """Moves a PEFT adapter out of a directory about to hold a merged model; returns the new folder or None.
+
+    Transformers and PEFT load `adapter_config.json` from a model folder and apply that adapter on top of the
+    weights they find, which are already merged here, so the LoRA would count twice. The files are moved, never
+    deleted: the adapter may be the user's only copy, and the subfolder still loads as an adapter."""
+    directory = os.fspath(save_directory)
+    if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+        return None
+    target = os.path.join(directory, "lora_adapter_before_merge")
+    suffix = 1
+    while os.path.lexists(target):
+        suffix += 1
+        target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
+    os.makedirs(target)
+    moved = []
+    for name in _LORA_ADAPTER_FILES:
+        source = os.path.join(directory, name)
+        if os.path.isfile(source):
+            os.replace(source, os.path.join(target, name))
+            moved.append(name)
+    print(
+        f"Unsloth: {directory} held a LoRA adapter ({', '.join(moved)}), which a reload would apply on top of the "
+        f"merged weights. Moved it to {target}."
+    )
+    return target
 
 
 def _stream_merged_gguf_export(
@@ -7626,6 +7699,22 @@ def _merge_base_model_name(model_name, load_in_4bit = True):
     return get_model_name(model_name, load_in_4bit = load_in_4bit)
 
 
+def _merge_reads_live_4bit_base(model, save_method):
+    if save_method != "merged_16bit":
+        return False
+    try:
+        from unsloth_zoo.saving_utils import (
+            _model_type_needs_dequant_merge_base,
+            find_lora_base_model,
+        )
+    except ImportError:
+        return False
+    try:
+        return bool(_model_type_needs_dequant_merge_base(find_lora_base_model(model)))
+    except Exception:
+        return True
+
+
 def _merge_base_resolver(in_place):
     """Base-name resolver for zoo's merge_and_overwrite_lora. An in-place merge (merged_4bit) folds LoRA into the loaded weights and keeps resolving the recorded base as is: zoo calls the resolver with load_in_4bit = False for every method, and remapping a local snapshot there would send an offline 4-bit merge to the Hub."""
     if in_place:
@@ -8658,6 +8747,9 @@ def unsloth_generic_save(
             from unsloth.models.qat_expert_stacks import release_export_caches
             _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
+            if not in_place and _merge_reads_live_4bit_base(model, save_method):
+                from unsloth.models.float8_training import int8_nf4_masters_resident
+                _merge_stack.enter_context(int8_nf4_masters_resident(model))
             _gguf_resolver = (
                 None
                 if in_place
