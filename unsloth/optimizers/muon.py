@@ -9,6 +9,19 @@ import zlib
 
 import torch
 
+def _is_rocm_torch(torch_mod):
+    # Inlined, not imported: gloo test workers load this file standalone. The +rocm version tag backs up a build
+    # that leaves torch.version.hip unset.
+    if getattr(torch_mod.version, "hip", None):
+        return True
+    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph.
+    version = getattr(torch_mod, "__version__", None)
+    if type(version) is not str:
+        version = getattr(getattr(torch_mod, "version", None), "__version__", None)
+    if type(version) is not str:
+        version = str(version or "")
+    return "rocm" in version.lower()
+
 __all__ = [
     "UnslothMuon",
     "fused_blocks_for",
@@ -519,7 +532,7 @@ def _half_gram_gate(
     if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
     if (
-        torch.version.hip is not None
+        _is_rocm_torch(torch)
         or _modes_active()
         or (torch.is_grad_enabled() and Y.requires_grad)
         or getattr(_HALF_GRAM_PAUSED, "depth", 0)
@@ -647,7 +660,7 @@ def _gram_stack_bytes(
     count = None,
 ):
     """Gram-space stack cap for (m, n) matrices, else 0 (the usual cap); also 0 when count cannot reach the work gate."""
-    if dtype != torch.bfloat16 or device.type != "cuda" or torch.version.hip is not None:
+    if dtype != torch.bfloat16 or device.type != "cuda" or _is_rocm_torch(torch):
         return 0
     lo, hi = min(m, n), max(m, n)
     if lo < _GRAM_GPU_MIN_SIDE or lo * _GRAM_GPU_MIN_ASPECT > hi or not _gram_gpu_enabled():
@@ -725,7 +738,7 @@ def _gram_gpu_planned_rows(device):
     if not _gram_gpu_enabled():
         return None
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
-    if mode in off or device.type != "cuda" or torch.version.hip is not None:
+    if mode in off or device.type != "cuda" or _is_rocm_torch(torch):
         return None
     if mode == "force":
         return 0
@@ -1072,7 +1085,7 @@ def _stacking(device, ns_dtype):
 def _per_matrix_device(device):
     return (
         device.type == "cuda"
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
         and torch.cuda.get_device_capability(device)[0] < 8
     )
 
@@ -1149,7 +1162,7 @@ def _ns_dtype(device, ns_dtype):
         return torch.float32  # the bf16 opt-in only lowers matmul internals, see _use_mixed_ns
     if (
         device.type == "cuda"
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
         and torch.cuda.get_device_capability(device)[0] < 8
     ):
         return torch.float16
@@ -2468,7 +2481,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
-        if not _graph_device(device) or torch.version.hip is not None:
+        if not _graph_device(device) or _is_rocm_torch(torch):
             return False
         if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
             return False
