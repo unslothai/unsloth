@@ -329,11 +329,16 @@ export async function startExportRun(params: {
   lora?: ExportLoRAParams | null;
   summary?: object | null;
 }): Promise<ExportRun> {
-  const response = await authFetch("/api/export/run", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  // A resent POST would queue a second full run; a lost reply is recovered by op_id instead.
+  const response = await authFetch(
+    "/api/export/run",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+    { retryNetworkErrors: false },
+  );
   return parseJson<ExportRun>(response);
 }
 
