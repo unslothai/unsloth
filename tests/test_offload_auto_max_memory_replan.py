@@ -120,9 +120,9 @@ def test_capped_usable_bytes_takes_the_smaller_of_card_and_cap():
     # Caps written as room above what the card already holds.
     assert usable("cuda:0", {0: 7 * layer_bytes}) == 7 * layer_bytes
     assert usable("cuda:0", {0: 100 * layer_bytes}) == 50 * layer_bytes
-    # A cap for another card leaves this one measured; a cap below what is held reads as no room.
+    # A cap for another card leaves this one measured; holding more than the cap keeps the deficit for the planner.
     assert usable("cuda:0", {1: layer_bytes}) == 50 * layer_bytes
-    assert usable("cuda:0", {0: -layer_bytes}) == 0
+    assert usable("cuda:0", {0: -layer_bytes}) == -layer_bytes
 
 
 def test_remember_reads_the_load_max_memory(monkeypatch):

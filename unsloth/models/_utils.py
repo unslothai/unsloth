@@ -14209,7 +14209,8 @@ def _offload_device_caps(model):
 
 
 def _capped_usable_bytes(device, caps):
-    """usable_cuda_bytes, held under the load's `max_memory` for that card: the cap less what this process holds."""
+    """usable_cuda_bytes, held under the load's `max_memory` for that card: the cap less what this process holds.
+    Negative when the process already holds more than the cap, so the planners reclaim the overage too."""
     usable = usable_cuda_bytes(device)
     if not caps:
         return usable
@@ -14219,7 +14220,7 @@ def _capped_usable_bytes(device, caps):
     cap = caps.get(index)
     if cap is None:
         return usable
-    return max(0, min(usable, int(cap) - torch.cuda.memory_allocated(device)))
+    return min(usable, int(cap) - torch.cuda.memory_allocated(device))
 
 
 def _offload_free_bytes(model, devices):
