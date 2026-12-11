@@ -200,11 +200,7 @@ def _training_sdpa_call(
     if _no_flash_cudnn and len(args) >= 3 and _no_flash_cudnn_applies(*args[:3], **kwargs):
         # Length-bucketed to bound cuDNN's per-length plans; aligned lengths are not padded.
         if torch.compiler.is_compiling():
-            # Runtime policy in the graph: the reorder is skipped when a later caller disallows it.
-            _cudnn_first_enter()
-            out = _cudnn_first_sdpa(*args, **kwargs)
-            _cudnn_first_exit()
-            return out
+            return _cudnn_first_graph_node(*args, **kwargs)
         out = _cudnn_first_eager(*args, **kwargs)
         if out is not None:
             return out
@@ -256,25 +252,20 @@ def _cudnn_first_eager(*args, **kwargs):
         torch._C._set_sdp_priority_order(_DEFAULT_SDP_ORDER)
 
 
-_CUDNN_FIRST_ACTIVE = []
-
-
-def _cudnn_first_enter():
-    """Graph node (allow_in_graph): reorders at run time only if the caller still allows it."""
-    active = _cudnn_first_allowed_now()
-    if active:
-        torch._C._set_sdp_priority_order(_CUDNN_FIRST_ORDER)
-    _CUDNN_FIRST_ACTIVE.append(active)
-
-
-def _cudnn_first_exit():
-    if _CUDNN_FIRST_ACTIVE and _CUDNN_FIRST_ACTIVE.pop():
+def _cudnn_first_graph_node(*args, **kwargs):
+    """One graph node (allow_in_graph): reads the caller's policy at run time, and restores the order
+    even when tracing or the call raises (paired enter / exit nodes leaked it on a failed trace)."""
+    if not _cudnn_first_allowed_now():
+        return _cudnn_first_sdpa(*args, **kwargs)
+    torch._C._set_sdp_priority_order(_CUDNN_FIRST_ORDER)
+    try:
+        return _cudnn_first_sdpa(*args, **kwargs)
+    finally:
         torch._C._set_sdp_priority_order(_DEFAULT_SDP_ORDER)
 
 
 if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "allow_in_graph"):
-    _cudnn_first_enter = torch._dynamo.allow_in_graph(_cudnn_first_enter)
-    _cudnn_first_exit = torch._dynamo.allow_in_graph(_cudnn_first_exit)
+    _cudnn_first_graph_node = torch._dynamo.allow_in_graph(_cudnn_first_graph_node)
 
 
 def _no_flash_cudnn_applies(

@@ -11,7 +11,10 @@ import torch.nn.functional as F
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
 
 if ad._CUDNN_FIRST_BACKENDS is None or not hasattr(torch._C, "_get_sdp_priority_order"):
-    pytest.skip("this torch has no cuDNN SDPA backend or priority order", allow_module_level = True)
+    pytest.skip(
+        reason = "this torch has no cuDNN SDPA backend or SDPA priority order API",
+        allow_module_level = True,
+    )
 
 SDPBackend = torch.nn.attention.SDPBackend
 sdpa_kernel = torch.nn.attention.sdpa_kernel
@@ -220,4 +223,28 @@ def test_compiled_replay_keeps_caller_policy(monkeypatch, backend):
                     assert seen[n:] == [inside]
         assert _state() == before
     finally:
+        torch._dynamo.reset()
+
+
+def test_failed_trace_restores_order(monkeypatch):
+    _compiled_recorder(monkeypatch)
+
+    @torch._dynamo.allow_in_graph
+    def failing_sdpa(q, k, v, **kwargs):
+        raise RuntimeError("trace-time failure")
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", failing_sdpa)
+    torch._dynamo.reset()
+    fn = torch.compile(
+        lambda q, k, v: ad._training_sdpa(q, k, v, is_causal = True),
+        backend = "eager",
+        fullgraph = True,
+    )
+    before = _state()
+    try:
+        with pytest.raises(Exception, match = "trace-time failure"):
+            fn(*_qkv(q_len = 256, cuda_looking = False, dtype = torch.float32))
+        assert _state() == before
+    finally:
+        torch._C._set_sdp_priority_order(list(before[-1]))
         torch._dynamo.reset()
