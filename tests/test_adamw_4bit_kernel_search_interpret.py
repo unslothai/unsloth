@@ -334,3 +334,68 @@ def test_overlapping_weights_keep_step_order_interpreted(tmp_path):
     )
     assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
     assert "ADAMW4BIT_OVERLAP_OK" in out.stdout
+
+
+NO_REPLAY = PRELUDE + textwrap.dedent(
+    """
+    import contextlib, warnings
+    from unittest import mock
+
+    class CudaParameter(torch.nn.Parameter):
+        @property
+        def is_cuda(self):
+            return True
+
+    def run(fail):
+        gen = torch.Generator().manual_seed(0)
+        ps = [CudaParameter((torch.randn(s, generator = gen) * 0.02).to(torch.bfloat16)) for s in ((8, 256), (4, 128))]
+        for p in ps:
+            p.grad = (torch.randn(p.shape, generator = gen) * 1e-2).to(torch.bfloat16)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            opt = O.AdamW4bit(ps, min_4bit_numel = 128)
+        opt._use_triton, opt._use_multi = True, True
+
+        def fake_run(k, grid, args, **kw):
+            k[grid](*args, **kw)
+            if fail and k is K._colcopy_kernel:
+                raise RuntimeError("launch failed after the update kernel")
+
+        error = None
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(torch.cuda, "device", lambda d: contextlib.nullcontext()))
+            stack.enter_context(mock.patch.object(K, "_run", fake_run))
+            stack.enter_context(mock.patch.object(O, "_triton_dtype_ok", lambda p: True))
+            for kernel in (K._adamw4bit_kernel, K._colmax_kernel, K._colcopy_kernel):
+                stack.enter_context(mock.patch.object(kernel, "warmup", lambda *a, **k: None, create = True))
+            try:
+                opt.step()
+            except K.StepAppliedError as e:
+                error = e
+        return torch.cat([p.detach().float().view(-1) for p in ps]), error, opt._use_triton
+
+    clean, error, _ = run(False)
+    assert error is None
+    after, error, use_triton = run(True)
+    # raised, not replayed on the torch path: the weights moved by exactly one step
+    assert error is not None and use_triton, (error, use_triton)
+    assert torch.equal(clean, after), (clean - after).abs().max()
+    print("ADAMW4BIT_NO_REPLAY_OK")
+    """
+)
+
+
+def test_failure_after_the_update_kernel_is_not_replayed_interpreted(tmp_path):
+    # A launch failing after the 4-bit update kernel was queued must raise: replaying the batch on the torch path
+    # would apply the step twice.
+    script = tmp_path / "no_replay.py"
+    script.write_text(NO_REPLAY, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_NO_REPLAY_OK" in out.stdout

@@ -591,7 +591,9 @@ def _triton_dtype_ok(p):
 
 
 def _launch_failed(error):
-    # Other errors fall back to the torch path; OOM and torch._dynamo errors re-raise.
+    # Other errors fall back to the torch path; OOM, torch._dynamo errors and an already applied step re-raise.
+    if type(error).__name__ == "StepAppliedError":
+        return False
     if isinstance(
         error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
     ):

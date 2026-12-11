@@ -440,6 +440,10 @@ def adamw_32bit_sr_step(
     bump_versions((p,))
 
 
+class StepAppliedError(RuntimeError):
+    """A launch failed after the weights were updated: raised as is, never replayed on the torch path."""
+
+
 def _chunk_table(counts, device):
     counts = torch.tensor(counts, dtype = torch.int64)
     total = int(counts.sum())
@@ -523,8 +527,18 @@ class MultiTensorPlan4bit:
                 for kernel, grid, args, constexprs in calls:
                     kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
                 self.compiled = True
-            for kernel, grid, args, constexprs in calls:
-                _run(kernel, grid, args, **constexprs)
+            wrote = False
+            try:
+                for kernel, grid, args, constexprs in calls:
+                    _run(kernel, grid, args, **constexprs)
+                    wrote = wrote or kernel is _adamw4bit_kernel
+            except Exception as error:
+                if wrote:
+                    # The weights and state are already updated: a replay on the torch path would step them twice.
+                    raise StepAppliedError(
+                        f"Unsloth: AdamW4bit failed after its update kernel ran ({type(error).__name__}: {error})"
+                    ) from error
+                raise
 
 
 class MultiTensorPlan32bit:
