@@ -58,6 +58,7 @@ def _record(
     monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_TRAINING", devices)
     monkeypatch.setattr(ad, "_NO_CUDNN_TRAINING", frozenset())
     monkeypatch.setattr(ad, "_no_flash_cudnn_ok", lambda *a, **k: probe)
+    monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_MIN_WORK", 0)
     return seen
 
 
@@ -190,3 +191,28 @@ def test_priority_order_is_restored_exactly(monkeypatch):
         torch.backends.cuda.enable_flash_sdp(True)
     assert seen[0]["cudnn"]
     assert list(torch._C._get_sdp_priority_order()) == before
+
+
+def test_small_calls_keep_their_kernel(monkeypatch):
+    # Below the work threshold cuDNN's per-call cost loses to mem-efficient.
+    seen = _record(monkeypatch)
+    monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_MIN_WORK", 1 << 25)
+    ad._training_sdpa(*_qkv(q_len = 6), is_causal = True)
+    assert seen[0]["q_len"] == 6 and seen[0]["flash"]
+
+
+def test_probe_restores_priority_order(monkeypatch):
+    # On CPU the probe stops at the backend check; on CUDA it runs the real forward and backward.
+    monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_OK", {})
+    torch.backends.cuda.enable_flash_sdp(False)
+    try:
+        before = list(torch._C._get_sdp_priority_order())
+        dev = (
+            str(torch.device("cuda", torch.cuda.current_device()))
+            if torch.cuda.is_available()
+            else "cpu"
+        )
+        ad._no_flash_cudnn_ok_eager(dev, torch.bfloat16, 128, 8, 2, True)
+        assert list(torch._C._get_sdp_priority_order()) == before
+    finally:
+        torch.backends.cuda.enable_flash_sdp(True)

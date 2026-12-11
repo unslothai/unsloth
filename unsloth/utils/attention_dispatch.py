@@ -238,6 +238,8 @@ def _no_flash_cudnn_applies(
         return False
     if Q.dim() != 4 or K.dim() != 4 or V.dim() != 4 or Q.shape[-2] != K.shape[-2]:
         return False
+    if Q.shape[0] * Q.shape[1] * Q.shape[-2] * Q.shape[-2] < _NO_FLASH_CUDNN_MIN_WORK:
+        return False
     if Q.dtype not in (torch.float16, torch.bfloat16) or K.dtype != Q.dtype or V.dtype != Q.dtype:
         return False
     # Sequence shards under context parallelism must not be length-padded.
@@ -512,6 +514,9 @@ def _no_flash_cudnn_training_devices():
 
 
 _NO_FLASH_CUDNN_TRAINING = _no_flash_cudnn_training_devices()
+# batch x query heads x length^2 below which cuDNN's per-call cost loses (RTX 5090 Windows, 32 heads:
+# 1 x 700 0.68x, 4 x 300 0.52x, 1 x 1024 2.15x, 4 x 512 1.88x vs mem-efficient fwd+bwd).
+_NO_FLASH_CUDNN_MIN_WORK = 1 << 25
 
 
 def _decode_no_cudnn_devices():
@@ -1706,6 +1711,8 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
         from .hf_packed_attention import _no_saved_tensor_hooks
 
         ok = False
+        # sdpa_kernel(set_priority) leaves disabled backends last on exit: restore the full order.
+        order = torch._C._get_sdp_priority_order()
         with torch.inference_mode(False), torch.enable_grad(), _no_saved_tensor_hooks():
             try:
                 if _CUDNN_CHOICE is not None and (enable_gqa or n_heads == n_kv_heads):
@@ -1741,6 +1748,8 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                         )
             except Exception:
                 ok = False
+            finally:
+                torch._C._set_sdp_priority_order(order)
         _NO_FLASH_CUDNN_OK[key] = ok
     return _NO_FLASH_CUDNN_OK[key]
 
