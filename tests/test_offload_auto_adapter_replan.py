@@ -111,7 +111,9 @@ def _harness(layer_bytes, free_after_load):
     }
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
-    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [], promoted = [])
+    state = types.SimpleNamespace(
+        free = free_after_load, swaps = [], removed = [], promoted = [], host_promoted = []
+    )
 
     def estimate(
         config,
@@ -156,6 +158,10 @@ def _harness(layer_bytes, free_after_load):
 
         def promote_disk_to_vram(self, budgets):
             state.promoted.append(dict(budgets))
+            return 0, 0
+
+        def promote_host_to_vram(self, budgets):
+            state.host_promoted.append(dict(budgets))
             return 0, 0
 
         def remove(self):
@@ -370,7 +376,7 @@ def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "0")
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
-    assert state.promoted == []
+    assert state.promoted == [] and state.host_promoted == []
     monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM")
     ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
@@ -398,3 +404,25 @@ def test_replanned_load_does_not_promote():
     assert not getattr(model, "_unsloth_offload_disk_to_vram", False)
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
     assert state.promoted == []
+
+
+def test_spare_vram_also_serves_host_ram_layers(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 2))
+    budget = {"cuda:0": 10 * GiB - _reserve(ns, model, 2) - 2 * GiB}
+    assert state.promoted == [budget] and state.host_promoted == [budget]
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 2))
+    assert len(state.host_promoted) == 1
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["_promote_disk_layers_for_trainer"](_trainer(model, cls = GRPOTrainer))
+    assert state.host_promoted == []
+    ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
+    ns["_promote_disk_layers_for_trainer"](_trainer(model))
+    assert state.host_promoted == []
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    model._unsloth_block_swap.__class__.promote_host_to_vram = None
+    try:
+        ns["_promote_disk_layers_for_trainer"](_trainer(model))
+    finally:
+        del model._unsloth_block_swap.__class__.promote_host_to_vram
+    assert len(state.promoted) == 1 and state.host_promoted == []

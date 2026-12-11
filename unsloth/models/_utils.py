@@ -14283,8 +14283,8 @@ def _promote_disk_layers_to_spare_vram(
     free,
     margin = 2 * 1024**3,
 ):
-    promote = getattr(swapper, "promote_disk_to_vram", None)
-    if promote is None or os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+    # UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps all spare memory free (disk and host RAM layers alike).
+    if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
         "0",
         "false",
         "no",
@@ -14295,11 +14295,26 @@ def _promote_disk_layers_to_spare_vram(
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
         return 0
-    try:
-        moved, _ = promote(budgets)
-    except Exception as e:
-        print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
-        return 0
+    moved = 0
+    promote = getattr(swapper, "promote_disk_to_vram", None)
+    if promote is not None:
+        try:
+            moved, _ = promote(budgets)
+        except Exception as e:
+            print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
+            return 0
+        if moved:
+            free = {device: usable_cuda_bytes(device) for device in budgets}
+            budgets = {device: f - keep for device, f in free.items() if f > keep}
+    # The load reserved LoRA room for all linears and expert stacks; the real adapters leave more for host RAM layers.
+    promote_host = getattr(swapper, "promote_host_to_vram", None)
+    if promote_host is not None and budgets:
+        try:
+            host_moved, _ = promote_host(budgets)
+        except Exception as e:
+            print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+            host_moved = 0
+        moved += host_moved
     return moved
 
 
