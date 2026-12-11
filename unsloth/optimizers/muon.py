@@ -3744,7 +3744,7 @@ def default_momentum_8bit(args, model):
         trainable = [p for p in model.parameters() if p.requires_grad]
     except Exception:
         return False
-    # 8-bit momentum needs whole matrices: DTensor weights stay float32, even on one rank.
+    # 8-bit momentum stays opt-in for sharded runs: DTensor weights keep float32 by default, even on one rank.
     if any(_is_dtensor(p) for p in trainable):
         return False
     if len({p.device for p in trainable}) != 1:
