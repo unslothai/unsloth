@@ -997,7 +997,8 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
         return True
 
     def _decoder_device():
-        weight = getattr(output_embeddings, "weight", None)
+        # Runs on every lookup: `.weight` on a packed head would decode the whole vocabulary matrix each time.
+        weight = _head_weight_no_decode(output_embeddings)
         if weight is not None and weight.device.type != "meta":
             return weight.device
         return return_device

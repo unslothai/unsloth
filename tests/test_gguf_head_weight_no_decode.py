@@ -90,3 +90,11 @@ def test_spare_embedding_offload_never_decodes(no_decode, monkeypatch):
     model = _Model()
     V.offload_spare_embeddings(model, require_frozen = False)
     assert not no_decode
+
+
+def test_offload_hooks_never_decode_the_head_per_lookup(no_decode):
+    model = _Model()
+    V._install_offload_embedding_hooks(model.embed, model.lm_head, torch.device("cpu"))
+    out = model.embed(torch.tensor([[1, 2, 3]]))
+    assert out.shape == (1, 3, 256) and out.device.type == "cpu"
+    assert not no_decode
