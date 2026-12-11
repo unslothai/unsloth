@@ -239,9 +239,6 @@ _R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTran
     ],
 )
 def test_rocm_shipped_table_on_r9700(card, monkeypatch, dit, arch, platform, races):
-    """The shipped ROCM_AUTO_DITS: FLUX.3 Klein, Krea-2 and Z-Image-Turbo race the Triton kernel with the switch unset on
-    R9700 (gfx1201) Linux, where they measured faster end to end and accurate; Wan (inside its A/A band there), an
-    unlisted DiT, and the same DiTs on every other arch / OS keep their processors."""
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)

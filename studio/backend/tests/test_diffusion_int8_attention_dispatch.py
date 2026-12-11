@@ -873,8 +873,6 @@ def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
     ],
 )
 def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
-    """The shipped gfx1201 Linux table through the dispatch route, switch unset: FLUX.3 Klein, Krea-2 and Z-Image-Turbo
-    race (timed) and route; Wan keeps its incumbent there, and the same DiTs on gfx1201 Windows never race."""
     from diffusers import WanTransformer3DModel
 
     dits = [_wan_dit(), _wan_dit()]
@@ -892,7 +890,7 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
 
 def test_rocm_auto_table_is_the_measured_one():
     """ROCM_AUTO_DITS as measured: gfx1151 Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows; gfx1201
-    Qwen-Image-2.1, FLUX.3 Klein, Krea-2 and Z-Image-Turbo on Linux."""
+    Linux."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
         ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
