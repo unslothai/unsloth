@@ -3,6 +3,7 @@
 
 """MPS VAE RMS norm without the fp32 activation copy: bit-identical to stock, installed only on an MPS target."""
 
+import importlib
 import types
 
 import pytest
@@ -23,9 +24,19 @@ def _norm_classes():
         ("autoencoder_kl_qwenimage", "QwenImageRMS_norm"),
         ("autoencoder_kl_qwenimage21", "QwenImage21RMS_norm"),
     ):
-        m = pytest.importorskip(f"diffusers.models.autoencoders.{mod}")
-        if hasattr(m, name):
+        try:
+            m = importlib.import_module(f"diffusers.models.autoencoders.{mod}")
+        except ImportError:  # QwenImage21 is diffusers >= 0.41
+            continue
+        if hasattr(m, name) and R._stock_upcasts(getattr(m, name)(8)):
             out.append(getattr(m, name))
+    return out
+
+
+def _classes():
+    out = _norm_classes()
+    if not out:
+        pytest.skip("diffusers < 0.41 normalizes in 16 bits: its norms stay stock")
     return out
 
 
@@ -97,7 +108,7 @@ def test_bit_identical_to_stock(cls, dtype, channel_first, images, bias, shape):
 
 
 def test_fp32_input_keeps_stock_forward():
-    (cls,) = _norm_classes()[:1]
+    (cls,) = _classes()[:1]
     norm = _make(cls, 32, torch.float32)
     x = _input((1, 32, 1, 4, 4), torch.float32)
     ref = norm(x)
@@ -108,7 +119,7 @@ def test_fp32_input_keeps_stock_forward():
 
 @pytest.mark.parametrize("backend", ["cuda", "rocm", "cpu", "xpu", None])
 def test_installs_only_on_mps(backend):
-    norms = [_make(c, 16, torch.bfloat16) for c in _norm_classes()]
+    norms = [_make(c, 16, torch.bfloat16) for c in _classes()]
     target = types.SimpleNamespace(backend = backend, device = backend)
     assert R.install(_Vae(norms), target) == 0
     assert not any("forward" in vars(n) for n in norms)
@@ -116,11 +127,11 @@ def test_installs_only_on_mps(backend):
 
 def test_kill_switch(monkeypatch):
     monkeypatch.setenv(R.ENV, "0")
-    assert R.install(_Vae([_make(c, 16, torch.bfloat16) for c in _norm_classes()]), MPS) == 0
+    assert R.install(_Vae([_make(c, 16, torch.bfloat16) for c in _classes()]), MPS) == 0
 
 
 def test_idempotent_uninstall_and_other_modules_untouched():
-    norms = [_make(c, 16, torch.bfloat16) for c in _norm_classes()]
+    norms = [_make(c, 16, torch.bfloat16) for c in _classes()]
     other = torch.nn.GroupNorm(4, 16)
     vae = _Vae(norms + [other])
     assert R.install(vae, MPS) == len(norms)
@@ -133,7 +144,7 @@ def test_idempotent_uninstall_and_other_modules_untouched():
 @pytest.mark.parametrize("gamma_dtype", [torch.bfloat16, torch.float32])
 def test_broadcasting_or_promoting_affine_matches_stock(gamma_dtype):
     # an image-layout norm fed a 5-D input broadcasts to a bigger tensor; an fp32 gamma promotes: both stay stock
-    norm = _make(_norm_classes()[0], 8, torch.bfloat16, images = True)
+    norm = _make(_classes()[0], 8, torch.bfloat16, images = True)
     norm.gamma.data = norm.gamma.data.to(gamma_dtype)
     x = _input((1, 8, 1, 3, 3), torch.bfloat16)
     with torch.no_grad():
@@ -144,7 +155,7 @@ def test_broadcasting_or_promoting_affine_matches_stock(gamma_dtype):
 
 
 def test_skips_a_norm_another_layer_already_replaced():
-    norm = _make(_norm_classes()[0], 16, torch.bfloat16)
+    norm = _make(_classes()[0], 16, torch.bfloat16)
     norm.forward = lambda x: x
     assert R.install(_Vae([norm]), MPS) == 0
 
@@ -176,7 +187,7 @@ class _Fp32Tensors(TorchDispatchMode):
 
 
 def test_no_activation_sized_fp32_tensor():
-    norm = _make(_norm_classes()[0], 64, torch.bfloat16, images = False)
+    norm = _make(_classes()[0], 64, torch.bfloat16, images = False)
     x = _input((1, 64, 1, 16, 16), torch.bfloat16)
     with torch.no_grad():
         with _Fp32Tensors(x.numel()) as stock:
@@ -218,3 +229,33 @@ def test_whole_qwen21_decode_bit_identical():
         out = vae.decode(z).sample
     assert n > 0 and R.STATS["calls"] > 0
     assert torch.equal(out, ref)
+
+
+class WanRMS_norm(torch.nn.Module):
+    """diffusers < 0.41's forward: F.normalize in 16 bits, no fp32 upcast."""
+
+    def __init__(self, dim):
+        super().__init__()
+        self.channel_first, self.scale = True, dim**0.5
+        self.gamma = torch.nn.Parameter(torch.ones(dim, 1, 1, 1))
+        self.bias = 0.0
+
+    def forward(self, x):
+        return torch.nn.functional.normalize(x, dim = 1) * self.scale * self.gamma + self.bias
+
+
+def test_norm_without_stock_upcast_stays_stock():
+    norm = WanRMS_norm(16).to(torch.bfloat16)
+    assert R.install(_Vae([norm]), MPS) == 0
+    assert "forward" not in vars(norm)
+
+
+def test_autograd_input_keeps_stock_forward():
+    norm = _make(_classes()[0], 16, torch.bfloat16)
+    x = _input((1, 16, 1, 4, 4), torch.bfloat16).requires_grad_()
+    ref = norm(x)
+    R.install(_Vae([norm]), MPS)
+    out = norm(x)
+    out.sum().backward()
+    assert torch.equal(out, ref) and x.grad is not None
+    assert R.STATS == {"calls": 0, "stock_calls": 1}

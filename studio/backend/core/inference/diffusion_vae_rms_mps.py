@@ -1,19 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS: the Wan-lineage VAE ``RMS_norm`` without the fp32 copy of each activation.
+"""Apple MPS: the Wan-lineage VAE ``RMS_norm`` without fp32 activation copies.
 
-Stock ``F.normalize(x.float(), dim)`` upcasts a bf16 / fp16 activation to a full fp32 tensor, takes its L2 norm,
-divides into a second full fp32 tensor and casts back. The fused Triton pass in diffusion_vae_fused covers CUDA and
-ROCm only, so an MPS decode (Qwen-Image / Qwen-Image-2.1 run their VAE in bf16 there) pays both fp32 tensors on every
-norm. Here the norm is reduced in fp32 straight from the 16-bit input (``vector_norm(..., dtype=float32)``) and the
-division reads the 16-bit input against the fp32 norm and writes 16 bits, so no activation-sized fp32 tensor exists.
-Every value is the stock one: the input upcast is exact, the division is the same IEEE fp32 divide and the result
-is rounded to 16 bits once, as the stock ``.to(x.dtype)`` does. The affine tail runs in place on the fresh output,
-the same ops in the same order.
+Stock ``F.normalize(x.float())`` makes two activation-sized fp32 tensors per call (upcast, quotient); the fused Triton
+norm covers CUDA / ROCm only. Here the norm reduces in fp32 from the 16-bit input and the fp32 divide writes 16 bits
+once, so the values are stock bit for bit.
 
-fp32 inputs (the Wan video VAEs Studio pins to fp32) keep the stock forward. ``UNSLOTH_VAE_RMS_MPS=0`` keeps stock
-everywhere."""
+Stock forward kept for fp32 inputs (Studio's Wan video VAEs), autograd inputs, and a class whose stock forward
+normalizes in 16 bits (diffusers < 0.41, probed per class). ``UNSLOTH_VAE_RMS_MPS=0`` keeps stock everywhere."""
 
 from __future__ import annotations
 
@@ -28,6 +23,7 @@ _MARK = "_unsloth_rms_mps"
 # diffusers' Wan-lineage norm classes whose forward is F.normalize(x.float() if 16-bit else x) * scale * gamma + bias.
 NORM_CLASSES = frozenset({"WanRMS_norm", "QwenImageRMS_norm", "QwenImage21RMS_norm"})
 STATS = {"calls": 0, "stock_calls": 0}
+_UPCASTS: dict = {}
 _EPS = 1e-12  # F.normalize's default
 
 
@@ -38,7 +34,10 @@ def disabled() -> bool:
 def _forward(self: Any, x: Any) -> Any:
     import torch
 
-    if x.dtype not in (torch.bfloat16, torch.float16):
+    # torch.div(out=) refuses autograd inputs.
+    if x.dtype not in (torch.bfloat16, torch.float16) or (
+        x.requires_grad and torch.is_grad_enabled()
+    ):
         STATS["stock_calls"] += 1
         return self._unsloth_rms_stock_forward(x)
     STATS["calls"] += 1
@@ -61,12 +60,60 @@ def _in_place_ok(out: Any, other: Any) -> bool:
     return other.dtype == out.dtype and torch.broadcast_shapes(out.shape, other.shape) == out.shape
 
 
+def _stock_upcasts(module: Any) -> bool:
+    """Whether the stock forward upcasts a 16-bit input to fp32 before normalizing. diffusers < 0.41 normalizes in
+    16 bits, where this fp32 path would change the values."""
+    cls = type(module)
+    if cls not in _UPCASTS:
+        _UPCASTS[cls] = _probe_upcast(module)
+    return _UPCASTS[cls]
+
+
+def _probe_upcast(module: Any) -> bool:
+    import torch
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    gamma = module.gamma
+    x = torch.ones(
+        (1, *gamma.shape) if module.channel_first else (1, gamma.shape[-1]),
+        dtype = torch.bfloat16,
+        device = gamma.device,
+    )
+    seen = []
+
+    class _Upcast(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types_,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if (
+                func is torch.ops.aten._to_copy.default
+                and args[0].dtype == torch.bfloat16
+                and out.dtype == torch.float32
+                and out.shape == x.shape
+            ):
+                seen.append(func)
+            return out
+
+    try:
+        with torch.no_grad(), _Upcast():
+            module.forward(x)
+    except Exception:  # noqa: BLE001 - unknown forward stays stock
+        return False
+    return bool(seen)
+
+
 def _patchable(module: Any) -> bool:
     return (
         type(module).__name__ in NORM_CLASSES
         and not getattr(module, _MARK, False)
         and "forward" not in vars(module)  # another layer already replaced it
         and all(hasattr(module, a) for a in ("channel_first", "scale", "gamma", "bias"))
+        and _stock_upcasts(module)
     )
 
 

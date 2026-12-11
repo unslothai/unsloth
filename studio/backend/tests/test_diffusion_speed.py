@@ -3448,6 +3448,7 @@ class WanRMS_norm:
 def test_mps_vae_rms_norm_installs_on_mps_in_every_mode(monkeypatch, speed_mode, backend, device):
     # bit-identical, so `off` installs it as well; never off MPS
     _stub_torch(monkeypatch)
+    monkeypatch.setattr("core.inference.diffusion_vae_rms_mps._stock_upcasts", lambda m: True)
     pipe = _Pipe(with_compile = True)
     norm = WanRMS_norm()
     pipe.vae.modules = lambda: iter([pipe.vae, norm])
