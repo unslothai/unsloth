@@ -1628,6 +1628,38 @@ def test_manual_split_without_torch(
         assert any("Dropping manual --tensor-split" in call.args[0] for call in warn.call_args_list)
 
 
+@pytest.mark.parametrize(
+    ("extra_args", "split", "expected"),
+    [
+        (["--device", "CUDA0,CUDA1"], [57, 43], "57,43"),
+        (["--device", "CUDA0,CUDA1"], [40, 30, 30], None),
+        ([], [40, 30, 30], "40,30,30"),
+    ],
+)
+def test_manual_split_counts_named_devices_with_torch(
+    tmp_path, monkeypatch, extra_args, split, expected
+):
+    from test_llama_cpp_placement import _backend, _launch
+
+    monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda g = None: 3))
+    backend, gguf = _backend(
+        tmp_path, vulkan = False, memory = [(i, 16_000, 16_384) for i in (0, 1, 2)]
+    )
+    cmd = _launch(
+        backend,
+        gguf,
+        gpu_memory_mode = "manual",
+        gpu_layers = 42,
+        n_ctx = 4096,
+        tensor_split = split,
+        extra_args = extra_args,
+    )["cmd"]
+    if expected:
+        assert cmd[cmd.index("--tensor-split") + 1] == expected
+    else:
+        assert "--tensor-split" not in cmd
+
+
 @pytest.mark.parametrize(("split", "emitted"), [([57, 43], True), ([0, 57, 43], False)])
 def test_manual_split_without_torch_skips_vulkan_igpu(tmp_path, monkeypatch, split, emitted):
     from test_llama_cpp_placement import _backend, _launch
