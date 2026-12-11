@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Empty or fully masked GRPO completions; helpers come from the source via ast so unsloth is not imported."""
+"""Helpers are loaded from the source via ast so unsloth is not imported."""
 
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ def test_prompt_mean_counts_only_groups_with_loss_tokens(kind):
 def test_zero_variance_metric_unchanged_by_empty_groups(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_ZERO_VARIANCE_EXCLUDE", "1")
     per_token, completion_mask, _, _ = _case("clipped")
-    # Group 0 has zero reward variance (excluded); group 1 varies but has no loss tokens.
+    # Group 0 is zero-variance (excluded); group 1 varies but has no loss tokens.
     rewards = torch.tensor([[1.0], [1.0], [1.0], [0.0]])
     weight, metrics = _weights(completion_mask, rewards)
     assert metrics["frac_reward_zero_std_excluded"] == [0.5]
@@ -167,7 +167,7 @@ def _rank(rank, port, queue):
         flags = _NS["_unsloth_grpo_is_truncated"](_trainer(), rows, None, [EOS, PAD])
         local = torch.tensor(flags)
         out = [torch.zeros_like(local) for _ in range(2)]
-        dist.all_gather(out, local)  # TRL gathers is_truncated next
+        dist.all_gather(out, local)
         queue.put((rank, torch.cat(out).tolist()))
     except Exception as e:
         queue.put((rank, repr(e)))

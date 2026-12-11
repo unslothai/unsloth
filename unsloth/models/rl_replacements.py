@@ -3426,7 +3426,7 @@ def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad)
         if tail_cut is not None and tail_cut[i]:
             is_truncated.append(True)
         elif len(ids) == 0:
-            # Empty rollout is not truncated. Without this branch, ids[-1] raises on one rank and desyncs.
+            # Without this branch, ids[-1] raises on one rank and desyncs.
             is_truncated.append(False)
         elif ids[-1] in eos_and_pad:
             is_truncated.append(False)
@@ -8400,7 +8400,7 @@ def _unsloth_grpo_sample_weight(
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
     if prompt_level:
         group_tokens = (lengths * keep).view(-1, num_generations).sum(dim = 1)
-        # All-masked groups add nothing to the sum; counting them would shrink every active group's gradient.
+        # Counting all-masked groups would shrink every active group's gradient.
         active = group_tokens > 0
         groups = active.sum().to(torch.float32).clamp(min = 1.0)
         keep = keep * active.repeat_interleave(num_generations).to(keep.dtype)
