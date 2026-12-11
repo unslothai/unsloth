@@ -4401,7 +4401,7 @@ export function ComposerModelPicker({
       handOff(row);
       return;
     }
-    openConfig(modelConfigTarget(row.id, meta, rowName(row)));
+    openConfig(modelConfigTarget(row.id, meta, row.label, row.variant));
   };
 
   const cachedGgufById = useMemo(
@@ -4771,7 +4771,7 @@ export function ComposerModelPicker({
           ? loraMeta(row.lora)
           : null;
     const savedTarget = savedMeta
-      ? modelConfigTarget(row.id, savedMeta, rowName(row))
+      ? modelConfigTarget(row.id, savedMeta, row.label, row.variant)
       : undefined;
     const quantsOpen =
       !row.favoriteQuant && manyQuants && quantsOpenFor(row.key);
@@ -5323,6 +5323,7 @@ export function ComposerModelPicker({
       row.id,
       ggufMeta(row, variant, onDisk, isGguf, hasVision),
       row.label,
+      row.variant,
     );
     return (
       <span className="flex shrink-0 items-center">

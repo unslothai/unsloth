@@ -254,7 +254,7 @@ test("Run settings open inside the composer picker, not the header picker", () =
   assert.match(picker, /<ModelRowMenu/);
   assert.match(
     picker,
-    /openConfig\(modelConfigTarget\(row\.id, meta, rowName\(row\)\)\)/,
+    /openConfig\(modelConfigTarget\(row\.id, meta, row\.label, row\.variant\)\)/,
   );
   assert.match(picker, /<ModelConfigPage/);
   assert.match(picker, /forceReload: true/);

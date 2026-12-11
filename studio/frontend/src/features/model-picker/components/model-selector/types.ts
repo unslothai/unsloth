@@ -80,6 +80,8 @@ export type ModelDownloadFootprintResolver = (
 export interface ModelPickTarget {
   id: string;
   displayName: string;
+  /** Which export of a run this is; the title shows it apart so a long run name cannot clip it. */
+  nameTag?: { name: string; tag: string };
   ggufVariant?: string | null;
   isGguf: boolean;
   apiLoadable?: boolean;

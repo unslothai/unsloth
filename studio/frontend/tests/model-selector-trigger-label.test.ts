@@ -91,6 +91,13 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
     /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
   assert.match(picker, /successMessage: `Deleted \$\{rowName\(row\)\}`,/);
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  assert.match(
+    page,
+    /<span className="truncate">\{target\.nameTag\.name\}<\/span>\s*<span className="[^"]*shrink-0[^"]*">\s*\{target\.nameTag\.tag\}/,
+  );
 });
 
 test("an LM Studio pick shows the model folder, not the publisher", () => {
