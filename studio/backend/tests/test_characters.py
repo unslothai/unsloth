@@ -396,8 +396,7 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     assert patched["extensions"]["custom_tool"] == {"keep": 1}
     for bad in ({"rate": 9}, {"engine": "cloud"}):
         assert (
-            client.patch(f"/api/characters/{character_id}", json = {"voice": bad}).status_code
-            == 422
+            client.patch(f"/api/characters/{character_id}", json = {"voice": bad}).status_code == 422
         )
 
     newer = json.loads(json.dumps(V2))
