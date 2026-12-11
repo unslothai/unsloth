@@ -372,7 +372,9 @@ def test_a_book_without_limits_keeps_them_unset_so_settings_defaults_apply(clien
 
     own = json.loads(json.dumps(V2))
     own["data"]["character_book"].update({"scan_depth": 7, "token_budget": 500})
-    kept = _import(client, json.dumps(own).encode(), "own.json").json()["character"]["characterBook"]
+    kept = _import(client, json.dumps(own).encode(), "own.json").json()["character"][
+        "characterBook"
+    ]
     assert kept["scan_depth"] == 7 and kept["token_budget"] == 500
 
 
