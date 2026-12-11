@@ -238,7 +238,7 @@ def test_trainer_reports_step(monkeypatch, tmp_path, capsys):
 
 
 def _rl_template():
-    tree = ast.parse((ROOT / "unsloth" / "models" / "rl.py").read_text())
+    tree = ast.parse((ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             getattr(t, "id", None) == "RLTrainer_replacement" for t in node.targets
@@ -248,7 +248,7 @@ def _rl_template():
 
 
 def test_wired_into_sft_and_rl_trainers():
-    tree = ast.parse((ROOT / "unsloth" / "trainer.py").read_text())
+    tree = ast.parse((ROOT / "unsloth" / "trainer.py").read_text(encoding = "utf-8"))
     wrapper = next(
         n
         for n in tree.body
