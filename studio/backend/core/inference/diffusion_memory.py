@@ -6427,6 +6427,15 @@ def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
         return None
 
 
+def _cond_blocks_last(module: Any, device: Any) -> Optional[Callable[[Any], bool]]:
+    """FLUX.3 Base conditioning blocks run once per render (diffusion_cond_blocks): pinned after the per-step blocks."""
+    try:
+        from .diffusion_cond_blocks import resident_last_test
+        return resident_last_test(module, device)
+    except Exception:  # noqa: BLE001 - block order stands
+        return None
+
+
 def _tied_group_closures(groups: list, tensors_of: Callable[[Any], list]) -> dict:
     """id(group) -> every group that shares a tensor with it, transitively (only for groups that share any)."""
     owners: dict[int, list] = {}
@@ -11080,7 +11089,9 @@ def _apply_group_offload(
         if resident_transformer_mib:
             room = int(resident_transformer_mib)
             for module in streamed.values():
-                room -= _keep_groups_resident(module, room, onload, logger)
+                room -= _keep_groups_resident(
+                    module, room, onload, logger, last = _cond_blocks_last(module, onload)
+                )
         if defer_dit_pin:
             install_group_pin_wait()
             if logger is not None:
@@ -12064,7 +12075,9 @@ def _apply_streaming_offload(
             room = int(resident_transformer_mib)
             for module, offload_type in streamed.values():
                 if offload_type == "block_level":
-                    room -= _keep_groups_resident(module, room, onload, logger)
+                    room -= _keep_groups_resident(
+                        module, room, onload, logger, last = _cond_blocks_last(module, onload)
+                    )
         if resident_transformer_mib and resident_text_encoder_mib:
             te_room = int(resident_text_encoder_mib)
             for comp_name, (module, offload_type) in streamed.items():
