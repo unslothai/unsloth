@@ -1688,21 +1688,30 @@ def applies_prefix_seg_info(forward):
 _WINDOW_MASK_CACHE: dict = {}
 
 
-def _windowed_causal_mask(q_len: int, k_len: int, sliding_window: int, device) -> Tensor:
-    """Causal band mask of shape (1, 1, q_len, k_len). Read-only: callers must not mutate it."""
-    params = (q_len, k_len, sliding_window)
+def _windowed_causal_mask(
+    q_len: int,
+    k_len: int,
+    sliding_window: Optional[int],
+    device,
+    q_offset = None,
+) -> Tensor:
+    """Causal band mask of shape (1, 1, q_len, k_len). Read-only: callers must not mutate it.
+    Query i sits at q_offset + i (default k_len - q_len); sliding_window None means no band."""
+    if q_offset is None:
+        q_offset = k_len - q_len
+    params = (q_len, k_len, sliding_window, q_offset)
     entry = _WINDOW_MASK_CACHE.get(device)
     if entry is not None and entry["params"] == params and _cache_hit(entry):
         return entry["mask"]
     # Drop the outgoing mask first so a shape change does not peak a whole mask higher.
     _WINDOW_MASK_CACHE.pop(device, None)
     entry = None
-    q_pos = torch.arange(k_len - q_len, k_len, device = device)
+    q_pos = torch.arange(q_offset, q_offset + q_len, device = device)
     k_pos = torch.arange(k_len, device = device)
-    mask = (
-        (k_pos[None, :] <= q_pos[:, None])
-        & (k_pos[None, :] >= (q_pos[:, None] - (sliding_window - 1)))
-    )[None, None, :, :]
+    mask = k_pos[None, :] <= q_pos[:, None]
+    if sliding_window is not None:
+        mask = mask & (k_pos[None, :] >= (q_pos[:, None] - (sliding_window - 1)))
+    mask = mask[None, None, :, :]
     _WINDOW_MASK_CACHE[device] = {
         "params": params,
         "mask": mask,
@@ -2713,6 +2722,16 @@ def _run_attention(
             and q_len == kv_seq_len
         ):
             base_mask = xformers.attn_bias.LowerTriangularMask()
+        elif (
+            base_mask is None
+            and context.is_causal
+            and xformers is not None
+            and context.seq_info is None
+            and 1 < q_len < kv_seq_len == K.shape[-2]
+            and hasattr(xformers.attn_bias, "LowerTriangularFromBottomRightMask")
+        ):
+            # A cached multi-token suffix: queries are the last q_len keys, as in SDPA's mask.
+            base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
         attn_bias = build_xformers_block_causal_mask(
             context.seq_info,
             sliding_window = sliding_window,
@@ -2899,7 +2918,18 @@ def _run_attention(
                         no_allowed = ~local_mask.any(dim = -1, keepdim = True)  # (bsz,1,q_len,1)
                         local_mask = local_mask | no_allowed
 
-            if local_mask is None and sliding_window is not None and k_len_local > sliding_window:
+            if local_mask is None and context.is_causal:
+                # SDPA's is_causal is top-left aligned and has no window. Square prefill (offset 0)
+                # and one-token decode over all filled keys inside the window need no mask; a cached
+                # multi-token suffix or spare K columns place each query at q_offset + i instead.
+                windowed = sliding_window is not None and k_len_local > sliding_window
+                if windowed or (
+                    q_offset_local != 0 and (q_len_local > 1 or q_offset_local + 1 != k_len_local)
+                ):
+                    local_mask = _windowed_causal_mask(
+                        q_len_local, k_len_local, sliding_window, Q.device, q_offset_local
+                    )
+            elif local_mask is None and sliding_window is not None and k_len_local > sliding_window:
                 # SDPA's is_causal has no window, so build the windowed mask explicitly.
                 local_mask = _windowed_causal_mask(
                     q_len_local, k_len_local, sliding_window, Q.device
