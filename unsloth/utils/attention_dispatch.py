@@ -62,10 +62,11 @@ def _compiling():
     return torch.compiler.is_compiling() or _AS_TRACED[0]
 
 
-def _xformers_runs_on_device(device = "cuda", supports_bf16 = None) -> bool:
+def _xformers_runs_on_device(device = "cuda", supports_bf16 = None):
     """One tiny attention forward + backward; True iff both xformers kernels actually run here.
     A build can ship the forward kernel for a card but not the backward one, which would pass a
-    forward-only probe and then fail on the first training step."""
+    forward-only probe and then fail on the first training step. None when the probe ran out of
+    memory: that says nothing about the kernels, so callers must not cache it."""
     try:
         # Pre-Ampere (sm < 80) has no bfloat16 attention kernel but runs xformers in float16.
         if supports_bf16 is None:
@@ -80,8 +81,13 @@ def _xformers_runs_on_device(device = "cuda", supports_bf16 = None) -> bool:
         # Launches are async, so synchronize or a deferred kernel failure escapes this probe.
         torch.cuda.synchronize(device)
         return True
-    except Exception:
-        return False
+    except Exception as exc:
+        return None if _is_out_of_memory(exc) else False
+
+
+def _is_out_of_memory(exc) -> bool:
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
 
 
 def _xformers_fa3_enabled() -> bool:
@@ -521,7 +527,10 @@ def _xformers_runs_on(index: int) -> bool:
     if index not in _XFORMERS_PROBED:
         if _compiling():
             return False  # never probe inside a traced region; SDPA is always valid
-        _XFORMERS_PROBED[index] = _xformers_runs_on_device(f"cuda:{index}", supports_bf16 = True)
+        runs = _xformers_runs_on_device(f"cuda:{index}", supports_bf16 = True)
+        if runs is None:
+            return False  # out of memory: SDPA for this call, probe again on the next one
+        _XFORMERS_PROBED[index] = runs
     return _XFORMERS_PROBED[index]
 
 

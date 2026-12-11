@@ -333,3 +333,39 @@ def test_hf_fallback_reads_sdpa_support_of_every_tower(monkeypatch):
     model.tower = _Tower(PretrainedConfig())
     assert mu.fall_back_from_flash_attention_on_pre_ampere(model) is True
     assert model.config._attn_implementation == "eager"
+
+
+def _fake_xformers(monkeypatch, error):
+    mask = SimpleNamespace(from_seqlens = lambda seqlens: None)
+    monkeypatch.setattr(
+        ad, "xformers", SimpleNamespace(attn_bias = SimpleNamespace(BlockDiagonalCausalMask = mask))
+    )
+
+    def attention(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(ad, "xformers_attention", attention)
+
+
+def test_xformers_probe_out_of_memory_is_no_verdict(monkeypatch):
+    _fake_xformers(
+        monkeypatch, torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+    )
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is None
+    _fake_xformers(monkeypatch, RuntimeError("CUDA error: out of memory"))
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is None
+    _fake_xformers(
+        monkeypatch, RuntimeError("no kernel image is available for execution on the device")
+    )
+    assert ad._xformers_runs_on_device("cpu", supports_bf16 = True) is False
+
+
+def test_xformers_out_of_memory_is_not_cached_as_off(monkeypatch):
+    answers = [None, True]
+    monkeypatch.setattr(ad, "_xformers_runs_on_device", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(ad, "_XFORMERS_PROBED", {})
+    monkeypatch.setattr(ad, "_compiling", lambda: False)
+    assert ad._xformers_runs_on(1) is False  # out of memory: SDPA for this call
+    assert 1 not in ad._XFORMERS_PROBED
+    assert ad._xformers_runs_on(1) is True  # probed again, then cached
+    assert ad._XFORMERS_PROBED[1] is True and not answers
