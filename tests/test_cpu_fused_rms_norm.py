@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""CPU backend: standard RMSNorm modules get Inductor-fused forward / backward kernels once a Trainer run has
+enough steps left to repay the compile. Outputs and gradients match the module's own forward."""
+
+import importlib.util
+import os
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "unsloth" / "kernels" / "cpu_rms_norm.py"
+
+
+def _load():
+    # By path: importing unsloth.kernels would import the GPU stack.
+    spec = importlib.util.spec_from_file_location("_unsloth_cpu_rms_norm_under_test", MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _norm_classes():
+    from transformers.models.llama.modeling_llama import LlamaRMSNorm
+    from transformers.models.qwen3.modeling_qwen3 import Qwen3RMSNorm
+    return LlamaRMSNorm, Qwen3RMSNorm
+
+
+def _restore(m):
+    for cls, original in m._PATCHED.items():
+        cls.forward = original
+    import transformers.trainer as trainer
+    trainer.DEFAULT_CALLBACKS[:] = [
+        c for c in trainer.DEFAULT_CALLBACKS if c.__name__ != "UnslothCPUFusedRMSNormCallback"
+    ]
+
+
+@pytest.fixture
+def fused(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CPU_FUSED_RMS_NORM", "1")  # compile on the first call
+    m = _load()
+    yield m
+    _restore(m)
+
+
+def _model(
+    cls,
+    width = 128,
+    dtype = torch.bfloat16,
+    trainable = False,
+):
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(cls(width, eps = 1e-6), cls(width, eps = 1e-5))
+    for norm in model:
+        norm.weight.data = (1 + 0.1 * torch.randn(width)).to(dtype)
+        norm.weight.requires_grad_(trainable)
+    return model
+
+
+def _reference(norm, x):
+    h = x.to(torch.float32)
+    h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim = True) + norm.variance_epsilon)
+    return norm.weight * h.to(x.dtype)
+
+
+def test_patches_standard_norms_only(fused):
+    llama, qwen3 = _norm_classes()
+
+    class OtherRMSNorm(torch.nn.Module):  # not the standard forward: (1 + weight), Gemma style
+        def __init__(self, n):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(n))
+            self.variance_epsilon = 1e-6
+
+        def forward(self, hidden_states):
+            return hidden_states * (1 + self.weight)
+
+    model = torch.nn.Sequential(llama(8), qwen3(8), OtherRMSNorm(8))
+    assert sorted(fused.patch_model_rms_norms(model)) == ["LlamaRMSNorm", "Qwen3RMSNorm"]
+    assert getattr(llama.forward, "_unsloth_cpu_fused_rms_norm", False)
+    assert not getattr(OtherRMSNorm.forward, "_unsloth_cpu_fused_rms_norm", False)
+    assert fused.patch_model_rms_norms(model) == []  # idempotent
+
+
+def test_kill_switch(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CPU_FUSED_RMS_NORM", "0")
+    m = _load()
+    llama, _ = _norm_classes()
+    assert m.patch_model_rms_norms(torch.nn.Sequential(llama(8))) == []
+    assert not getattr(llama.forward, "_unsloth_cpu_fused_rms_norm", False)
+
+
+@pytest.mark.parametrize("autocast", [False, True])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("trainable", [False, True])
+def test_matches_module_forward_and_backward(fused, dtype, trainable, autocast):
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3, dtype = dtype, trainable = trainable)
+    assert fused.patch_model_rms_norms(model) == ["Qwen3RMSNorm"]
+    torch.manual_seed(1)
+    # (batch, length, heads, head_dim) as a q norm sees it, then a transposed (non-contiguous) gradient.
+    x = torch.randn(2, 96, 4, 128).to(dtype)
+    g = torch.randn(2, 4, 96, 128).to(dtype).transpose(1, 2)
+    xa, xb = x.clone().requires_grad_(), x.clone().requires_grad_()
+    before = fused.ENGAGED[0]
+    # The Trainer's bf16 runs the model under CPU autocast, which changes none of the norm's ops.
+    with torch.autocast("cpu", dtype = torch.bfloat16, enabled = autocast):
+        ya = model(xa)
+        assert fused.ENGAGED[0] == before + 2  # both norms took the fused kernels
+        yb = _reference(model[1], _reference(model[0], xb))
+    assert ya.dtype == yb.dtype and ya.shape == yb.shape
+    # Same rounding points; only the order of the float32 row sum may differ (one input-dtype ulp, rarely).
+    tol = dict(atol = 1e-2, rtol = 1e-2) if dtype == torch.bfloat16 else dict(atol = 1e-5, rtol = 1e-5)
+    torch.testing.assert_close(ya, yb, **tol)
+    if dtype == torch.bfloat16:  # float32: a one-ulp 1 / rms difference moves most of a row
+        assert (ya != yb).float().mean() < 1e-3
+    ga = torch.autograd.grad(ya, [xa] + ([n.weight for n in model] if trainable else []), g)
+    for norm in model:
+        norm.weight.grad = None
+    gb = torch.autograd.grad(yb, [xb] + ([n.weight for n in model] if trainable else []), g)
+    torch.testing.assert_close(ga[0], gb[0], **tol)
+    for a, b in zip(
+        ga[1:], gb[1:]
+    ):  # weight sums over 192 rows: bf16 reference rounds each product
+        torch.testing.assert_close(
+            a.float(), b.float(), atol = 0.5 if dtype == torch.bfloat16 else 1e-3, rtol = 2e-2
+        )
+
+
+def test_eager_until_planned_and_small_inputs(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    m = _load()
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3)
+    try:
+        m.patch_model_rms_norms(model)
+        model(torch.randn(4, 64, 128).to(torch.bfloat16))
+        assert m.ENGAGED[0] == 0 and m.STATE[1] is None and m.STATE[0] > 0
+        m.PLAN["compile"] = True  # a Trainer run projected enough steps
+        model(torch.randn(1, 8, 128).to(torch.bfloat16))  # 8 rows: stays eager, nothing compiled
+        assert m.ENGAGED[0] == 0 and m.STATE[1] is None
+        with torch.inference_mode():
+            model(torch.randn(4, 64, 128).to(torch.bfloat16))
+        assert m.ENGAGED[0] == 0
+        model(torch.randn(4, 64, 128).to(torch.bfloat16))  # no grad: fused forward only
+        assert m.ENGAGED[0] == 2
+    finally:
+        _restore(m)
+
+
+def test_compile_planned_only_when_the_steps_left_repay_it(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    m = _load()
+    cost = m._compile_seconds()
+
+    def run(per_step, max_steps):
+        m.STATE[:] = [0.0, None]
+        m.PLAN.update(compile = False, last = 0.0, step = None)
+        for step in range(1, max_steps + 1):
+            m.STATE[0] += per_step * (3 if step == 1 else 1)  # step 1 pays warm-up: never measured
+            m._step_end(step, max_steps)
+            if m.PLAN["compile"]:
+                return step
+        return None
+
+    per_step = 0.15
+    steps = (
+        int(cost / (per_step * m._SAVED_PER_FORWARD_SECOND)) + 2
+    )  # just enough steps left after step 2
+    assert run(per_step, steps + 2) == 2
+    assert run(per_step, steps - 2) is None  # too short: stays eager for the whole run
+    assert run(0.0, 10_000) is None  # no eager norm time (compiled layers): nothing to save
+    monkeypatch.setenv("UNSLOTH_CPU_FUSED_RMS_NORM", "1")
+    assert run(per_step, 3) is None  # forced on: compiles on the first call, the plan is not used
+
+
+def test_every_trainer_gets_the_callback(fused):
+    import transformers.trainer as trainer
+
+    _, qwen3 = _norm_classes()
+    fused.patch_model_rms_norms(_model(qwen3))
+    fused.patch_model_rms_norms(_model(qwen3))
+    names = [c.__name__ for c in trainer.DEFAULT_CALLBACKS]
+    assert names.count("UnslothCPUFusedRMSNormCallback") == 1
+    callback = trainer.DEFAULT_CALLBACKS[-1]()
+    state = type("State", (), {"global_step": 2, "max_steps": 10_000})()
+    monkeypatch_env = os.environ.pop("UNSLOTH_CPU_FUSED_RMS_NORM")
+    try:
+        fused.STATE[:] = [0.0, None]
+        callback.on_train_begin(None, state, None)
+        fused.STATE[0] = 0.2
+        callback.on_step_end(None, state, None)
+        assert fused.PLAN["compile"]
+    finally:
+        os.environ["UNSLOTH_CPU_FUSED_RMS_NORM"] = monkeypatch_env
+
+
+def test_compile_failure_falls_back(fused, monkeypatch):
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3)
+    fused.patch_model_rms_norms(model)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no C++ compiler")
+
+    fused.STATE[1] = (broken, broken)
+    x = torch.randn(2, 64, 128).to(torch.bfloat16).requires_grad_()
+    y = model(x)
+    assert fused.STATE[1] is False and fused.ENGAGED[0] == 0
+    torch.testing.assert_close(y, _reference(model[1], _reference(model[0], x)), atol = 0, rtol = 0)
+
+
+def test_cpu_loader_patches_after_load():
+    source = (ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8")
+    assert "_patch_cpu_rms_norms(model)" in source
+    assert '"kernels", "cpu_rms_norm.py"' in source
