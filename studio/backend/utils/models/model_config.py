@@ -5181,7 +5181,10 @@ class ModelConfig:
             check_model = identifier
 
         precision_folder = None
-        if not gguf_variant and not is_local and not is_lora:
+        from hub.utils.mlx_variants import looks_like_mlx_repo
+
+        mlx_id = not is_local and not is_lora and looks_like_mlx_repo(identifier)
+        if not gguf_variant and mlx_id:
             from hub.utils.mlx_variants import bare_load_precision_folder
             gguf_variant = bare_load_precision_folder(identifier)
         if gguf_variant and not is_local and not is_lora:
@@ -5191,7 +5194,7 @@ class ModelConfig:
                 precision_folder = gguf_variant.strip()
                 check_model = str(folder_config)
         stranded_root = None
-        if not precision_folder and not is_local and not is_lora:
+        if not precision_folder and mlx_id:
             from hub.utils import mlx_variants
 
             # Classify the root checkpoint the load opens, not refs/main's folder-only snapshot.
