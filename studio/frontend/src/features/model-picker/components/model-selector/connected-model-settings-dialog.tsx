@@ -31,7 +31,6 @@ import {
 import type { CustomReasoningConfig } from "@/features/chat/custom-reasoning";
 import {
   modelCatalogVersion,
-  parseExternalModelId,
   reconcilePinnedReasoningEffort,
   subscribeModelCatalog,
   useChatRuntimeStore,
