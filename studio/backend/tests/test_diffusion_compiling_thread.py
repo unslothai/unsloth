@@ -103,8 +103,6 @@ def test_eager_checks_read_false_on_the_render_thread(parked_compile):
 
 
 def test_wan_fused_trace_check_reads_false_on_the_render_thread(parked_compile):
-    # A background compile on another thread must not read as "traced" here: on ROCm that drops every Wan block
-    # of this render to the stock path for as long as the other compile runs.
     from core.inference import video_wan_fused as wf
     assert wf._traced(torch.zeros(2, 4)) is False
     assert parked_compile == {"global": True, "thread": True}
