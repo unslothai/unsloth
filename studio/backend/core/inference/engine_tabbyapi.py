@@ -113,7 +113,6 @@ class TabbyAPI(ServerEngine):
         )
 
     def _installed_exllamav3(self) -> Optional[tuple[str, Path]]:
-        """Version and package directory of exllamav3 in the installed engine environment."""
         from importlib import metadata
         from .engine_install import installed
 
