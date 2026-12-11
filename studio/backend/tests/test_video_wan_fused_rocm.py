@@ -461,14 +461,17 @@ def test_rocm_kernels_match_the_stock_chain_in_the_interpreter(tmp_path):
 
 
 @pytest.mark.parametrize("rocm_build, want", [(True, "stock"), (False, "lean")])
-def test_late_rocm_kill_switch_restores_the_diffusers_forward(monkeypatch, rocm_build, want):
+@pytest.mark.parametrize("kill_switch", [True, False])
+def test_rocm_fallback_is_the_diffusers_forward(monkeypatch, rocm_build, want, kill_switch):
+    # ROCm never takes the lean variant: every fallback is the forward ROCm ran before; NVIDIA keeps lean
     monkeypatch.setattr(wf, "_is_rocm", lambda: rocm_build)
     monkeypatch.setattr(wf, "_lean_ok", lambda *_a: True)
     monkeypatch.setattr(wf, "_lean_block", lambda *_a: "lean")
-    monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")
+    if kill_switch:
+        monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")
+    else:
+        monkeypatch.delenv(wf.WAN_FUSED_ROCM_ENV, raising = False)
     assert wf._stock_call(lambda *_a: "stock", object(), 1, 2, 3, 4) == want
-    monkeypatch.delenv(wf.WAN_FUSED_ROCM_ENV)
-    assert wf._stock_call(lambda *_a: "stock", object(), 1, 2, 3, 4) == "lean"
 
 
 @pytest.mark.parametrize("rocm_build, checks", [(True, 2), (False, 1)])
@@ -556,7 +559,11 @@ def test_rocm_vmap_tensors_keep_stock(rocm):
         return x
 
     torch.func.vmap(probe)(torch.zeros(2, 4, 8))
-    assert seen == [True]
+    plain = torch.zeros(4, 8)
+    torch.func.vmap(lambda t: seen.append(wf._traced(plain)) or t)(
+        torch.zeros(2, 3)
+    )  # only another input batched
+    assert seen == [True, True]
     assert not wf._traced(torch.zeros(4, 8))
 
 

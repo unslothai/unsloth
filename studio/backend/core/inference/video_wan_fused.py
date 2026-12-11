@@ -545,9 +545,11 @@ def _traced(x: Any) -> bool:
     if torch.compiler.is_compiling():
         return True
     try:
-        wrapped = getattr(
-            getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
-        )
+        functorch = getattr(torch._C, "_functorch", None)
+        # any active transform (vmap / grad / jvp), also when only temb or enc is batched
+        if functorch is not None and functorch.peek_interpreter_stack() is not None:
+            return True
+        wrapped = getattr(functorch, "is_functorch_wrapped_tensor", None)
         if wrapped is not None and wrapped(x):
             return True
         if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
@@ -790,8 +792,9 @@ def _lean_block(
 
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
-    # ROCm kill switch flipped after load: the exact diffusers forward ROCm ran before, not the lean variant
-    if _lean_ok(block, args[2]) and not (_is_rocm() and _rocm_disabled()):
+    # ROCm: every fallback is the exact diffusers forward ROCm ran before (the lean variant reads the modulation
+    # after attention, which a hook could observe)
+    if _lean_ok(block, args[2]) and not _is_rocm():
         return _lean_block(block, *args)
     return stock(block, *args)
 
