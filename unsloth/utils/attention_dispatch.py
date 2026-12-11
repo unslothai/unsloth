@@ -217,8 +217,8 @@ def _cudnn_first_sdpa(*args, **kwargs):
     return scaled_dot_product_attention(*args, **kwargs)
 
 
-# Shape classes whose cuDNN-first call raised (plan rejected, out of memory): they keep the
-# caller's order. Keyed on (device, dtype, batch, heads, kv heads, head_dim, length bucket).
+# Shape classes whose cuDNN-first call raised (plan rejected; out of memory is not kept): they keep
+# the caller's order. Keyed on (device, dtype, batch, heads, kv heads, head_dim, length bucket).
 _NO_FLASH_CUDNN_FAILED = set()
 
 
@@ -247,20 +247,48 @@ def _cudnn_first_eager(*args, **kwargs):
     torch._C._set_sdp_priority_order(orders[1])
     try:
         return _cudnn_first_sdpa(*args, **kwargs)
-    except RuntimeError:
-        # The probe ran one small shape; a larger one can still be rejected or run out of memory.
-        _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
-        return None
+    except RuntimeError as error:
+        # The probe ran one small shape; a larger one can still be rejected. Running out of memory is
+        # transient (fragmentation, a neighbour's tensors): that shape class tries cuDNN again later.
+        if not _is_out_of_memory(error):
+            _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
     finally:
         torch._C._set_sdp_priority_order(orders[0])
+    return _cudnn_free_retry(*args, **kwargs)
+
+
+def _is_out_of_memory(error):
+    return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
+
+
+def _cudnn_free_retry(*args, **kwargs):
+    """The call cuDNN-first raised on, again without cuDNN (the caller's order could pick it once more);
+    the caller's own policy is only narrowed. A caller that enabled only cuDNN keeps it."""
+    backends = [
+        b
+        for b, flag in (
+            (_SDPBackend.FLASH_ATTENTION, torch.backends.cuda.flash_sdp_enabled),
+            (_SDPBackend.EFFICIENT_ATTENTION, torch.backends.cuda.mem_efficient_sdp_enabled),
+            (_SDPBackend.MATH, torch.backends.cuda.math_sdp_enabled),
+        )
+        if flag()
+    ]
+    if not backends:
+        return scaled_dot_product_attention(*args, **kwargs)
+    with _sdpa_kernel(backends):
+        return scaled_dot_product_attention(*args, **kwargs)
 
 
 def _cudnn_first_graph_node(*args, **kwargs):
     """One graph node (allow_in_graph): reads the caller's policy at run time, and restores the order
-    even when tracing or the call raises (paired enter / exit nodes leaked it on a failed trace)."""
+    even when tracing or the call raises (paired enter / exit nodes leaked it on a failed trace).
+    A declining policy takes the eager fallthrough: bucketed only if the caller's pick is cuDNN, so
+    sdpa_kernel(MATH) runs unpadded and sdpa_kernel(CUDNN_ATTENTION) keeps its length buckets."""
     orders = _cudnn_first_orders()
     if orders is None:
-        return _cudnn_first_sdpa(*args, **kwargs)
+        if len(args) >= 3 and _cudnn_length_bucket_applies(*args[:3], **kwargs):
+            return _cudnn_length_bucketed_sdpa(*args, **kwargs)
+        return scaled_dot_product_attention(*args, **kwargs)
     torch._C._set_sdp_priority_order(orders[1])
     try:
         return _cudnn_first_sdpa(*args, **kwargs)
@@ -294,12 +322,16 @@ def _no_flash_cudnn_applies(
     # Sequence shards under context parallelism must not be length-padded.
     if get_cp_manager() is not None:
         return False
-    # The caller's policy before the probe: under sdpa_kernel(MATH) and the like nothing else runs.
-    if not _cudnn_first_allowed():
+    # Eager: the caller's policy before the probe, so under sdpa_kernel(MATH) and the like nothing else
+    # runs. Compiled: a graph replays with no guard on the policy, so _cudnn_first_graph_node reads
+    # it at run time instead of baking the policy seen while tracing.
+    if not torch.compiler.is_compiling() and _cudnn_first_orders() is None:
         return False
     enable_gqa = True if kwargs.get("enable_gqa", False) else False
+    # Compiled: the answer is baked into the graph, so the probe must settle it (no transient decline).
+    settle = True if torch.compiler.is_compiling() else False
     return _no_flash_cudnn_ok(
-        str(Q.device), Q.dtype, Q.shape[-1], Q.shape[1], K.shape[1], enable_gqa
+        str(Q.device), Q.dtype, Q.shape[-1], Q.shape[1], K.shape[1], enable_gqa, settle
     )
 
 
@@ -476,11 +508,32 @@ except Exception:
     _CUDNN_CHOICE = None
     _CUDNN_FIRST_BACKENDS = None
 
-# torch's default priority order, and the enabled flag of each backend the route compares.
+# torch's built-in priority order (ATen's sdp_priority_order initialiser), never the order seen at
+# import: unsloth can be imported inside a caller's sdpa_kernel(set_priority = True) scope.
 _DEFAULT_SDP_ORDER = _SDP_ENABLED_FLAGS = _EFFICIENT_CHOICE = None
 if _CUDNN_FIRST_BACKENDS is not None:
     try:
-        _DEFAULT_SDP_ORDER = tuple(torch._C._get_sdp_priority_order())
+        _stock = tuple(
+            int(getattr(_SDPBackend, name))
+            for name in (
+                "FLASH_ATTENTION",
+                "EFFICIENT_ATTENTION",
+                "MATH",
+                "CUDNN_ATTENTION",
+                "OVERRIDEABLE",
+            )
+            if hasattr(_SDPBackend, name)
+        )
+        _current = tuple(torch._C._get_sdp_priority_order())
+        # torch < 2.9 lists 4 backends in a 5-slot array, so the last slot is zero (MATH): [1, 2, 0, 3, 0].
+        _legacy = _stock[:4] + (int(_SDPBackend.MATH),) * (len(_current) - 4)
+        for _candidate in (_stock, _legacy):
+            if sorted(_current) == sorted(_candidate):
+                _DEFAULT_SDP_ORDER = _candidate
+                break
+        else:
+            # A torch whose order holds other backends has another default: the route stays off.
+            raise ValueError
         _EFFICIENT_CHOICE = int(_SDPBackend.EFFICIENT_ATTENTION)
         _SDP_ENABLED_FLAGS = (
             (int(_SDPBackend.MATH), torch.backends.cuda.math_sdp_enabled),
@@ -1014,28 +1067,25 @@ def _constant_probe(fn):
 
 def _cudnn_first_orders():
     """(caller's order, that order with cuDNN moved just ahead of mem-efficient), or None when the
-    caller's policy must stay: cuDNN or mem-efficient disabled, or an explicit
-    sdpa_kernel(set_priority = True) order. Only enabled backends are compared with torch's default:
-    sdpa_kernel's exit moves globally disabled ones (enable_flash_sdp(False)) to the end."""
+    caller's policy must stay: cuDNN or mem-efficient disabled, or any priority order other than
+    torch's built-in one. The whole order is compared: sdpa_kernel(set_priority = True) appends the
+    backends it was not given, so an explicit list matching the stock order of the enabled backends
+    still differs there. (sdpa_kernel's exit also moves globally disabled backends last; that state
+    cannot be told apart from an explicit order, so it keeps the caller's order too.)"""
     if _SDP_ENABLED_FLAGS is None:
         return None
     enabled = {b for b, is_enabled in _SDP_ENABLED_FLAGS if is_enabled()}
     if _CUDNN_CHOICE not in enabled or _EFFICIENT_CHOICE not in enabled:
         return None
     order = list(torch._C._get_sdp_priority_order())
-    if [b for b in order if b in enabled] != [b for b in _DEFAULT_SDP_ORDER if b in enabled]:
+    if tuple(order) != _DEFAULT_SDP_ORDER:
         return None
     first = [b for b in order if b != _CUDNN_CHOICE]
     first.insert(first.index(_EFFICIENT_CHOICE), _CUDNN_CHOICE)
     return order, first
 
 
-def _cudnn_first_allowed_now():
-    return _cudnn_first_orders() is not None
-
-
 _sdpa_backend_state = _constant_probe(_sdpa_backend_state)
-_cudnn_first_allowed = _constant_probe(_cudnn_first_allowed_now)
 _sdpa_masked_choice = _constant_probe(_sdpa_masked_choice)
 _cudnn_free_index = _constant_probe(_cudnn_free_index)
 
@@ -1837,7 +1887,19 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
     return _NO_FLASH_CUDNN_OK[key]
 
 
-_no_flash_cudnn_ok = _constant_probe(_no_flash_cudnn_ok_eager)
+def _no_flash_cudnn_ok_settled(*key_and_settle):
+    """_no_flash_cudnn_ok_eager; with settle, out-of-memory attempts are retried at once until the
+    answer is cached (three OOMs cache False), so a traced graph never keeps a transient decline."""
+    *key, settle = key_and_settle
+    ok = _no_flash_cudnn_ok_eager(*key)
+    while settle and tuple(key) not in _NO_FLASH_CUDNN_OK:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        ok = _no_flash_cudnn_ok_eager(*key)
+    return ok
+
+
+_no_flash_cudnn_ok = _constant_probe(_no_flash_cudnn_ok_settled)
 
 
 # Pre-Ampere CUDA (T4 / V100) has no flash varlen, so packed rows ran each block uncompiled. aten's
