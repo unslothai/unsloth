@@ -919,7 +919,7 @@ def as_named_state(model, inner, state_dict):
         is_local_shard_bnb_optimizer(inner)
         and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
     )
-    # A one GPU checkpoint loads onto the CPU; its AdEMAMix codes were stepped where this run steps.
+    # AdEMAMix 8-bit codes carry their absmax1 layout; only an all-zero tail falls back to where this run steps.
     stepped_on = next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,

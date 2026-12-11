@@ -182,6 +182,22 @@ def _ademamix_second_offset(n, blocks, device):
     return n // _BLOCKSIZE
 
 
+def _ademamix_saved_offset(absmax, n, device):
+    """The second EMA's first slot in a saved absmax1 (2, blocks), from the data: the flat CUDA layout never writes
+    the last slot and always writes the shared one (blocks - 1), while the row layout writes the last slot unless
+    those elements never had a gradient, which leaves the shared slot zero too. Only then (both zero) does the
+    device that stepped it decide, so a checkpoint written on CUDA reads right on the CPU and back."""
+    blocks = absmax.shape[1]
+    if n % _BLOCKSIZE == 0:
+        return blocks
+    flat = absmax.reshape(-1)
+    if flat[2 * blocks - 1].item() != 0:
+        return blocks
+    if flat[blocks - 1].item() != 0:
+        return n // _BLOCKSIZE
+    return _ademamix_second_offset(n, blocks, device)
+
+
 def _dequantize(
     raw,
     key,
@@ -203,7 +219,7 @@ def _dequantize(
             return value.to(device = device, dtype = torch.float32)
         blocks = absmax.shape[1]
         flat = absmax.reshape(-1)
-        offset = _ademamix_second_offset(value[0].numel(), blocks, stepped_on or device)
+        offset = _ademamix_saved_offset(absmax, value[0].numel(), stepped_on or device)
         rows = [
             _dequantize(
                 {
