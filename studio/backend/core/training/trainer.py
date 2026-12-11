@@ -4799,12 +4799,9 @@ class UnslothTrainer:
         try:
             loader = self.trainer.get_train_dataloader()
             iterator = iter(loader)
+            # One batch only. train() opens a new iterator on the memoized loader, and torch drains every
+            # in-flight batch on that reset, so anything pulled past the first is tokenized again for step 1.
             batch = next(iterator)
-            for _ in range(max(0, prewarm - 1)):
-                try:
-                    next(iterator)
-                except StopIteration:
-                    break
             # Drop the local names: on the eager path that tears the loader down, while on the online path the memo
             # still holds it so the workers survive.
             del iterator, loader
