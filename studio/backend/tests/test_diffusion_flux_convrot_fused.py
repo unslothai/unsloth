@@ -671,3 +671,35 @@ def test_streamed_flux1_keeps_the_gelu_path_resident_only(env, monkeypatch):
             self.proj = torch.nn.Linear(8, 8)
 
     assert fused._arm_cards(FluxTransformer2DModel()) == [] and gelu == []
+
+
+def test_producer_probe_out_of_memory_is_no_verdict(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_convrot_quant as cq
+
+    index = 7
+    monkeypatch.setattr(cq, "_PRODUCER_DEVICE", {})
+    monkeypatch.setattr(cq, "_PRODUCER_VERDICT_OFF", set())
+    monkeypatch.setattr(cq, "_H16_DEVICE", {index: True})
+    monkeypatch.setattr(cq, "_ROTQ_DEVICE", {})
+    monkeypatch.setattr(cq, "_PRODUCER_HANDLE", None)
+    monkeypatch.setattr(cq, "rotquant_producer_enabled", lambda: True)
+    monkeypatch.setattr(cq, "_producer_op", lambda: "producer-op")
+    calls = []
+
+    def probe(i):
+        calls.append(i)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return True
+
+    monkeypatch.setattr(cq, "_producer_probe", probe)
+    assert cq._arm_producer(index) is False
+    assert index not in cq._PRODUCER_DEVICE  # no verdict kept: the next arm probes again
+    assert cq._arm_producer(index) is True
+    assert calls == [index, index] and cq._PRODUCER_DEVICE[index] is True
+    # a real failure is still a verdict: no second probe
+    monkeypatch.setattr(cq, "_PRODUCER_DEVICE", {})
+    monkeypatch.setattr(cq, "_producer_probe", lambda i: calls.append(i) or False)
+    assert cq._arm_producer(index) is False and cq._arm_producer(index) is False
+    assert calls == [index, index, index]
