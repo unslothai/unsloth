@@ -579,3 +579,19 @@ def test_the_keep_resident_lock_is_priced_when_sizing_for_the_rocm_copy(
     backend, cmd = _spilled_qwen4(tmp_path)
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
     assert int(_flag(cmd, "--cache-ram")) <= full_cache - short_mib, cmd
+
+
+@pytest.mark.parametrize("source", ["request", "extra_args"])
+def test_a_named_load_mode_never_reaches_the_rocm_mapped_cache_sizer(
+    tmp_path, _rocm_cache_env, monkeypatch, source
+):
+    # The sizer prices only Model Memory's lock because a named load mode keeps the mapped plan
+    # off (_moe_cache_dropped_by_mmap). If that changes, the sizer must price the named lock too.
+    kwargs = (
+        {"load_mode": "mmap+mlock"}
+        if source == "request"
+        else {"extra_args": ["--load-mode", "mmap+mlock"]}
+    )
+    backend, cmd = _spilled_qwen4(tmp_path, **kwargs)
+    assert lc._argv_locks_pages(cmd), cmd
+    assert not placement._has_moe_cache(cmd), cmd
