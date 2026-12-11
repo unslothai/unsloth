@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { register, stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import type * as chatRuntime from "../src/features/chat/stores/chat-runtime-store.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
@@ -232,4 +232,29 @@ test("a chosen value survives a window that goes unknown and comes back", async 
   learnServedWindows(conn, [{ id: MODEL, context_length: null }]);
   learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
   assert.equal(maxTokens(), 120000);
+});
+
+test("the Max Tokens slider reaches a served window off the 64 grid", () => {
+  const source = readSrc("features/model-picker/components/numeric-value-input.tsx");
+  const fn = (name: string) => {
+    const start = source.indexOf(`export function ${name}`);
+    return stripTypeScriptTypes(source.slice(start, source.indexOf("\n}\n", start) + 3)).replace(
+      "export ",
+      "",
+    );
+  };
+  const snap = new Function(
+    `${fn("snapToStep")}\n${fn("snapSliderToStep")}; return snapSliderToStep;`,
+  )() as (value: number, step: number, min: number, max: number) => number;
+  // Radix hands over min + k*step: 49,984 on a 50,000 window from min 64, 49,985 from min 1.
+  assert.equal(snap(49_984, 64, 64, 50_000), 50_000);
+  assert.equal(snap(49_985, 64, 1, 50_000), 50_000);
+  assert.equal(snap(49_920, 64, 64, 50_000), 49_920);
+  assert.equal(snap(32_768, 64, 64, 32_768), 32_768);
+  assert.equal(snap(32_704, 64, 64, 32_768), 32_704);
+  assert.equal(snap(64, 64, 64, 100), 64);
+  assert.match(
+    readSrc("features/chat/chat-settings-sheet.tsx"),
+    /onChange\(snapSliderToStep\(v, step, min, max\)\)/,
+  );
 });

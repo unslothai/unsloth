@@ -27,6 +27,11 @@ export function snapToStep(
   return Number(reclamped.toFixed(decimals));
 }
 
+// Radix snaps to min + k*step, so an off-grid max is otherwise unreachable by drag or End.
+export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
+  return value > min && value > max - step ? max : snapToStep(value, step, min, max);
+}
+
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
   const sign = allowNegative && raw.startsWith("-") ? "-" : "";
   const [head, ...rest] = raw.replace(/[^\d.]/g, "").split(".");

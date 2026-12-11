@@ -43,7 +43,7 @@ import {
   NumericValueInput,
   isServedByLlamaCpp,
   presetLoadSettingNames,
-  snapToStep,
+  snapSliderToStep,
 } from "@/features/model-picker";
 import { RetrievalSettingsSection } from "@/features/rag";
 import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
@@ -190,7 +190,7 @@ export function ParamSlider({
   inline?: boolean;
   commitWhileDragging?: boolean;
 }) {
-  const commit = (v: number) => onChange(snapToStep(v, step, min, max));
+  const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
   const { draft, sliderProps: draftProps } = useSliderDraft(
     value,
     commit,
