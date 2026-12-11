@@ -3,23 +3,9 @@
 
 """Opt-in UNSLOTH_DEBUG_NONFINITE=1: name the first module whose output (or output grad) went NaN/Inf.
 
-Off (the default) registers nothing, so default runs pay nothing. On, every module gets a forward
-hook that queues a device-side "has non-finite" flag; flags are resolved once per optimizer step
-(one host sync), so the forward itself does not sync per module.
-
-The report names the first module whose output was non-finite in forward execution order. Modules
-finish after their children, so that is where the bad value was produced. A leaf (e.g.
-`model.layers.2.mlp.down_proj`) is reported inside its enclosing hooked container (e.g.
-`model.layers.2.mlp`); a leaf with none (a top level `lm_head`) is reported by itself.
-
-Forward hooks only record while the root module's own forward is running in training mode, so a
-gradient-checkpointing recompute during backward (which calls the layers, not the root) and
-eval / generation passes are ignored. Output-gradient checks use tensor hooks on container
-outputs that require grad; under reentrant checkpointing those outputs are detached in the first
-pass, so backward reports cover only the non-checkpointed parts (lm_head, final norm, loss side).
-Compiled or fused regions report at their boundary only.
-
-UNSLOTH_DEBUG_NONFINITE=raise raises FloatingPointError at the end of the step instead of logging.
+Forward hooks record only inside the root's training-mode forward, so eval and checkpoint recomputes
+are ignored. Flags sync once per optimizer step, never per module. Under reentrant checkpointing,
+backward checks cover only the non-checkpointed parts; compiled regions report at their boundary.
 """
 
 import os
@@ -36,7 +22,6 @@ _ENV = "UNSLOTH_DEBUG_NONFINITE"
 
 
 def nonfinite_debug_mode():
-    """None when off, else "log" or "raise"."""
     value = os.environ.get(_ENV, "0").strip().lower()
     if value in ("", "0", "false", "off", "no"):
         return None
@@ -56,7 +41,6 @@ def _first_tensor(output):
             if torch.is_tensor(item):
                 return item
         return None
-    # ModelOutput and similar: prefer loss, then logits, then the first tensor field.
     for key in ("loss", "logits", "last_hidden_state"):
         item = getattr(output, key, None)
         if torch.is_tensor(item):
@@ -72,8 +56,6 @@ def _nonfinite_flag(tensor):
 
 
 class NonFiniteTracker:
-    """Hooks every submodule of `model`; `resolve(step)` returns the first hit and reports it once."""
-
     def __init__(
         self,
         model,
@@ -84,7 +66,7 @@ class NonFiniteTracker:
         self.mode = mode
         self.check_backward = check_backward
         self.handles = []
-        self.forward_events = []  # (name, is_leaf, flag)
+        self.forward_events = []
         self.backward_events = []  # (name, flag), appended in backward order
         self.root_depth = 0
         self.reported = False
@@ -139,7 +121,6 @@ class NonFiniteTracker:
         return int(hits[0, 0]) if hits.numel() else -1
 
     def resolve(self, step):
-        """Look at everything recorded since the last call; report the first non-finite module once."""
         forward_events, self.forward_events = self.forward_events, []
         backward_events, self.backward_events = self.backward_events, []
         if self.reported:
@@ -147,8 +128,7 @@ class NonFiniteTracker:
         report = None
         index = self._first_true([e[2] for e in forward_events])
         if index >= 0:
-            # First in execution order, leaves included: an embedding or top level lm_head that
-            # overflows must not be blamed on the next container that inherits its NaN.
+            # Leaves count too: an overflowing embedding or lm_head must not be blamed on the next container.
             name, is_leaf, _ = forward_events[index]
             module, leaf = name, None
             if is_leaf:
@@ -186,7 +166,6 @@ class NonFiniteTracker:
             raise FloatingPointError(message)
         # print, not logger.warning: Unsloth's logger is often unconfigured and this must be seen.
         print(message, flush = True)
-        # The first hit is the useful one; later steps only repeat it, so stop paying for hooks.
         self.remove()
         return report
 
@@ -198,7 +177,6 @@ class NonFiniteTracker:
 
 
 def install_nonfinite_debug(trainer, mode = None):
-    """Attach a NonFiniteTracker to trainer.model and resolve it at every optimizer step end."""
     mode = mode or nonfinite_debug_mode()
     if mode is None or getattr(trainer, "_unsloth_nonfinite_tracker", None) is not None:
         return None

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_DEBUG_NONFINITE: name the first module whose output went NaN/Inf. CPU only, no downloads."""
+"""Tests for UNSLOTH_DEBUG_NONFINITE. CPU only, no downloads."""
 
 import ast
 import importlib.util
@@ -77,7 +77,6 @@ def test_reports_first_nonfinite_module(capsys):
         "leaf": "model.layers.2.mlp.down_proj",
     }
     assert "step 7" in capsys.readouterr().out
-    # Reported once, then every hook is gone.
     assert _hook_count(model) == 0
     _step(model)
     assert tracker.resolve(step = 8) is None
@@ -223,7 +222,6 @@ def test_trainer_reports_step(monkeypatch, tmp_path, capsys):
     trainer = _trainer(model, tmp_path)
     tracker = nfd.install_nonfinite_debug(trainer)
     assert tracker is not None and _hook_count(model) > 0
-    # Idempotent: a second install (SFT wrapper and RL template both call it) adds nothing.
     assert nfd.install_nonfinite_debug(trainer) is None
     trainer.train()
     assert tracker.report["module"] == "model.layers.2.mlp"
@@ -242,7 +240,6 @@ def _rl_template():
 
 
 def test_wired_into_sft_and_rl_trainers():
-    # SFT / every trl trainer: the shared __init__ wrapper.
     tree = ast.parse((ROOT / "unsloth" / "trainer.py").read_text())
     wrapper = next(
         n
@@ -250,7 +247,7 @@ def test_wired_into_sft_and_rl_trainers():
         if isinstance(n, ast.FunctionDef) and n.name == "_backwards_compatible_trainer"
     )
     assert "install_nonfinite_debug" in ast.unparse(wrapper)
-    # GRPO and the other generated RL trainers bypass that wrapper, so the template calls it too.
+    # GRPO and other generated RL trainers skip _backwards_compatible_trainer, so the template calls it too.
     template = _rl_template()
     assert "install_nonfinite_debug(self)" in template
     fields = {f for _, f, _, _ in string.Formatter().parse(template) if f}
