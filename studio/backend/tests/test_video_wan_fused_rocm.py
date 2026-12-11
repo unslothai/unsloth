@@ -499,3 +499,13 @@ def test_eligible_consults_the_affine_guard_on_rocm_only():
         "is_rocm_torch(torch) and not isinstance(norm2, torch.nn.Identity) and not _rocm_affine_ok(norm2, x)"
         in src
     )
+
+
+def test_gfx_arch_reads_the_fallback_property_names(monkeypatch):
+    # AMD SDK / Radeon wheels can leave gcnArchName empty and report the arch under another name
+    props = types.SimpleNamespace(gcnArchName = "", gcn_arch_name = "gfx1151:sramecc-:xnack-")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    assert wf._gfx_arch() == "gfx1151"
+    assert wf._gfx_arch(0) == "gfx1151"

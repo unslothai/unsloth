@@ -391,10 +391,9 @@ def _gfx_arch(index: Optional[int] = None) -> str:
 
         if not torch.cuda.is_available():
             return ""
-        props = torch.cuda.get_device_properties(
-            torch.cuda.current_device() if index is None else index
-        )
-        return str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+        from .rocm_bf16 import _device_gfx_arch
+
+        return _device_gfx_arch(torch, index)
     except Exception:  # noqa: BLE001
         return ""
 
