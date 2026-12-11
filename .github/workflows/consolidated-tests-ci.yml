@@ -2070,14 +2070,16 @@ jobs:
             label: "HF=default + TRL=default"
             transformers_spec: "__from_pyproject__"
             trl_spec: "__from_pyproject__"
-    name: "Core zoo (${{ matrix.combo.label }})"
+        # Each combo's zoo suite runs as two shards of whole test files (.github/scripts/pytest_file_shard.py).
+        shard: [1, 2]
+    name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
     # PYTEST_TIMEOUT names a hung test; this job cap only bounds the cell.
     # ubuntu-24.04 hands out several runner generations (Xeon 6975P-C, Xeon 8370C, EPYC 7763 / 9V74).
     # On 2026-11-26/27 the same pytest selection took 30-42 min on a fast runner and 44-48 min on a
     # slow one, so a slow cell needed 52-57 min and was cancelled at 79-99% of the old 50 minute cap
-    # with nothing failing. 65 keeps about 8 minutes over the slowest cell seen; the zoo suite grows,
-    # so splitting it into shards is the next step if slow cells approach this cap.
+    # with nothing failing. 65 kept about 8 minutes over the slowest cell seen. By 2026-12-03 green
+    # cells took 41 to 64 minutes, so the suite now runs as two shards per combo (`shard` above).
     timeout-minutes: 65
     # Same contract as `consolidated`: no job-level or per-step
     # `continue-on-error`, so a failing test fails the cell.
@@ -2154,9 +2156,9 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/inductor-cache
-          key: zoo-inductor-v2-${{ matrix.combo.id }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-${{ env.UNSLOTH_ZOO_REF }}
+          key: zoo-inductor-v2-${{ matrix.combo.id }}-s${{ matrix.shard }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-${{ env.UNSLOTH_ZOO_REF }}
           # A pyproject change (new dependency pins) starts a fresh cache instead of growing the old one.
-          restore-keys: zoo-inductor-v2-${{ matrix.combo.id }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-
+          restore-keys: zoo-inductor-v2-${{ matrix.combo.id }}-s${{ matrix.shard }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-
 
       - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — full pytest (CPU)
         # 106 of 111 test_* in unsloth_zoo are CPU-only. The CUDA-skip case
@@ -2189,6 +2191,8 @@ jobs:
         # useful timeout would have failed a passing test.
         env:
           PYTEST_TIMEOUT: 300
+          PYTEST_FILE_SHARD: ${{ matrix.shard }}/2
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts:${{ github.workspace }}/studio
         working-directory: ${{ runner.temp }}/unsloth-zoo
         run: |
           # --durations=50 lists the slowest tests, so a test that grows the suite is named in the log.
@@ -2196,7 +2200,7 @@ jobs:
           # so exclude that family from xdist and run it separately below. The other
           # ignores either leak process state or use timing assertions that need a quiet
           # process.
-          python -m pytest -q -rs --tb=short -n 4 --max-worker-restart=0 --dist loadfile tests/ --durations=50 \
+          python -m pytest -q -rs --tb=short -n 4 --max-worker-restart=0 --dist loadfile tests/ -p pytest_file_shard --durations=50 \
             --ignore-glob='tests/test_mlx_*.py' \
             --ignore=tests/test_moe_bnb4bit_per_expert_conversions.py \
             --ignore=tests/test_hf_xet_fallback.py \
@@ -2212,6 +2216,10 @@ jobs:
               rc=1
             fi
           }
+          # The serial files below are named explicitly, which the shard plugin does not filter: shard 1 runs them.
+          if [ "${{ matrix.shard }}" != 1 ]; then
+            exit "$rc"
+          fi
           python -m pytest -q --tb=short tests/test_mlx_generate.py || _keep "$?" tests/test_mlx_generate.py
           python -m pytest -q --tb=short tests/test_moe_bnb4bit_per_expert_conversions.py || _keep "$?" tests/test_moe_bnb4bit_per_expert_conversions.py
           python -m pytest -q --tb=short tests/test_hf_xet_fallback.py || _keep "$?" tests/test_hf_xet_fallback.py
@@ -2242,9 +2250,10 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/inductor-cache
-          key: zoo-inductor-v2-${{ matrix.combo.id }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-${{ env.UNSLOTH_ZOO_REF }}
+          key: zoo-inductor-v2-${{ matrix.combo.id }}-s${{ matrix.shard }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-${{ env.UNSLOTH_ZOO_REF }}
 
       - name: unsloth_zoo — test_apply_fused_lm_head (lives in compiler.py)
+        if: matrix.shard == 1
         # test_apply_fused_lm_head lives in unsloth_zoo/compiler.py, so run it via a shim in tests/
         # to get conftest.py's full GPU spoof (gpt_oss reads mem_get_info at import).
         run: |
@@ -2277,7 +2286,7 @@ jobs:
           pip show unsloth_zoo
           echo "::endgroup::"
           echo "Core zoo job done. Coverage:"
-          echo "  - unsloth_zoo @ ${UNSLOTH_ZOO_REF} pytest tests/ (GPU-only cases deselected)"
+          echo "  - unsloth_zoo @ ${UNSLOTH_ZOO_REF} pytest tests/, shard ${{ matrix.shard }}/2 (GPU-only cases deselected)"
           echo "  - unsloth_zoo.compiler.test_apply_fused_lm_head"
 
   llama-cpp-smoke:

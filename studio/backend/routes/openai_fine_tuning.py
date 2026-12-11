@@ -501,7 +501,15 @@ _BATCH_MEMBER_FIELDS = frozenset(
         "packing",
     }
 )
-_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch")
+# Optimizers multi_lora_trainer.create_optimizer builds with one parameter group per member.
+_BATCH_OPTIMIZERS = (
+    "adamw_8bit",
+    "adamw_bnb_8bit",
+    "adamw_torch",
+    "adamw_torch_fused",
+    "adamw_4bit_unsloth",
+    "muon",
+)
 _BATCH_MAX_DEFAULT = 4
 
 
@@ -700,11 +708,15 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
         and not (request.use_dora or request.use_loftq)
+        and request.lora_base_precision == "default"
+        and request.qat_scheme is None
+        and request.full_finetuning_precision == "default"
         and not (
             request.enable_wandb or request.enable_tensorboard or request.early_stopping_patience
         )
         and request.lr_scheduler_type != "reduce_lr_on_plateau"
         and not request.offload_layers
+        and not (request.offload_optimizer_state or request.async_checkpoint)
         and not (
             request.is_dataset_image
             or request.is_dataset_audio
@@ -970,12 +982,11 @@ async def _start_batch(group: list[_Queued]) -> Optional[bool]:
     if started is None or any(r.status == "error" or not r.job_id for r in started):
         for member in group:
             member.status = "queued"
-            if member.cancel_requested and member is not head:
+            if member.cancel_requested:
                 _finish(member, "cancelled")
+        if head.status != "queued":
+            return True
         if started is not None and (started[0].error in _BUSY_ERRORS or _training_busy()):
-            if head.cancel_requested:
-                _finish(head, "cancelled")
-                return True
             return False
         return None
     run_ids = [r.job_id for r in started]

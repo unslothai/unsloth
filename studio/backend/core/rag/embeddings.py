@@ -92,17 +92,13 @@ def _load_device() -> str:
     )
 
 
-# Lowercased substring match; EmbeddingGemma overflows float16 to NaN; use float32 or bfloat16.
-_FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
-
-
 def _load_dtype(device: str, name: str) -> str:
     """float32 on CPU, where fp16 BERT raises "not implemented for Half" and encode() answers by swapping the
     whole process to llama-server. float16 on an accelerator, except for models that cannot run in it: those
     get bf16 where the device has it natively, else float32."""
     if device == "cpu":
         return "float32"
-    if not any(m in name.lower() for m in _FLOAT16_UNSAFE_MODELS):
+    if not any(m in name.lower() for m in config.FLOAT16_UNSAFE_MODELS):
         return "float16"
     from core.training.diffusion_train_common import (
         native_bf16_supported,
@@ -1512,6 +1508,11 @@ def encode_with_identity(
     if served is None:
         return vectors, embedding_identity(name)
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
+
+
+def media_embedding_possible(model_name: str | None = None) -> bool:
+    name = model_name or config.effective_embedding_model()
+    return _backend_choice(_raw_backend(), name, _forced_backends.get(name)) in _LLAMA_ALIASES
 
 
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):

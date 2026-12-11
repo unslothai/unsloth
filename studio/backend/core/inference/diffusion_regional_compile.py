@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 _VERIFIED_BLOCKS: dict[str, tuple[str, ...]] = {
     "Lumina2Transformer2DModel": ("Lumina2TransformerBlock",),
@@ -169,7 +170,7 @@ def _moe_infer_grouped(
     n_exp = len(experts)
     k = self.num_activated_experts
     n = x.shape[0]
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         _GROUPED_CALLS[0] += 1
     # [E, D, H] / [E, H, D] transposed views of stacked copies (transient: no second resident set of expert weights)
     w1 = torch.stack([e.w1.weight for e in experts]).transpose(1, 2)

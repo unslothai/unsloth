@@ -18,6 +18,9 @@ export type RemoteAccessStatus = {
   error: string | null;
   autoStart: boolean;
   defaultAutoStart: boolean;
+  // Tool calls and local-command MCP servers on the public URL; off until the owner allows them.
+  allowTools: boolean;
+  allowMcp: boolean;
   available: boolean;
   managedBy: RemoteAccessOwner;
   canStart: boolean;
@@ -35,6 +38,10 @@ export type ApiRemoteAccessStatus = {
   auto_start: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   default_auto_start: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  allow_tools?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  allow_mcp?: boolean;
   available: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: RemoteAccessOwner;
@@ -59,6 +66,8 @@ export function normalizeRemoteAccessStatus(
     error: status.error ?? null,
     autoStart: status.auto_start,
     defaultAutoStart: status.default_auto_start,
+    allowTools: status.allow_tools === true,
+    allowMcp: status.allow_mcp === true,
     available: status.available,
     managedBy: status.managed_by ?? null,
     canStart: status.can_start,
@@ -137,6 +146,8 @@ export function remoteAccessErrorMessage(
       return "Couldn't download cloudflared. Check your internet connection, or install cloudflared yourself (for example brew install cloudflared) and try again.";
     case "cloudflared did not produce a URL":
       return "Cloudflare didn't issue a URL. Check your connection and try again in a minute.";
+    case "Cloudflare rate limited the request":
+      return "Cloudflare has rate limited requests - please try again later.";
     case "cloudflared did not register a connection":
       return "Cloudflare couldn't connect. A firewall or VPN may be blocking it.";
     case "Cloudflare URL was not reachable":

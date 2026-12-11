@@ -1128,6 +1128,8 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"lora_dropout": 0.05},
         {"use_dora": True},
         {"use_loftq": True},
+        {"lora_base_precision": "fp8_lora"},
+        {"qat_scheme": "int4"},
         {"enable_wandb": True},
         {"enable_tensorboard": True},
         {"lr_scheduler_type": "reduce_lr_on_plateau"},
@@ -1137,7 +1139,8 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"training_type": "Continued Pretraining"},
         {"is_dataset_image": True},
         {"is_embedding": True},
-        {"optim": "adamw_torch_fused"},
+        {"optim": "lion_8bit"},
+        {"optim": "paged_adamw_8bit"},
         {"gpu_ids": [0, 1]},
         {"start_request_id": "retry-1"},
         {"target_modules": ["q_proj", "embed_tokens"]},
@@ -1184,6 +1187,16 @@ def test_shared_settings_must_match(batching, tmp_path, fields):
     other = _entry(tmp_path, "b", **fields)
     batching.extend([head, other])
     assert openai_fine_tuning._batch_for(head) == [head]
+
+
+@pytest.mark.parametrize(
+    "optim", ["muon", "adamw_torch_fused", "adamw_4bit_unsloth", "adamw_bnb_8bit"]
+)
+def test_batched_optimizer_requests_batch_together(batching, tmp_path, optim):
+    head = _entry(tmp_path, "a", optim = optim)
+    other = _entry(tmp_path, "b", optim = optim)
+    batching.extend([head, other])
+    assert openai_fine_tuning._batch_for(head) == [head, other]
 
 
 def test_another_subject_or_account_is_never_batched(batching, tmp_path):
@@ -1948,6 +1961,48 @@ def test_a_job_cancelled_during_the_batch_model_probe_never_starts(
     ]
     assert "ab"[cancelled] not in started
     assert statuses[cancelled] == "cancelled"
+    assert calls["stop"] == []
+
+
+@pytest.mark.parametrize("failure", ["exception", "error"])
+def test_head_cancelled_during_failing_batch_start_never_falls_back_to_solo_start(
+    batch_queue, monkeypatch, failure
+):
+    client, calls, _live, gpu, _backend = batch_queue
+    jobs = []
+
+    async def fail_after_cancel(requests, current_subject, via_api_key):
+        calls["batch"].append(requests)
+        cancelled_job = await client.fine_tuning.jobs.cancel(jobs[0].id)
+        assert cancelled_job.status == "cancelled"
+        if failure == "exception":
+            raise RuntimeError("multi-lora batch unavailable")
+        return [
+            TrainingJobResponse(
+                job_id = "",
+                status = "error",
+                message = "Batch start failed",
+                error = "Batch unavailable",
+            )
+            for _ in requests
+        ]
+
+    monkeypatch.setattr(training_routes, "start_training_batch", fail_after_cancel)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        jobs.extend([await _create(client, uploaded.id, suffix = s) for s in "ab"])
+        gpu["busy"] = False
+        await openai_fine_tuning._drain_once()
+        after_first_drain = [await client.fine_tuning.jobs.retrieve(j.id) for j in jobs]
+        await openai_fine_tuning._drain_once()
+        after_second_drain = [await client.fine_tuning.jobs.retrieve(j.id) for j in jobs]
+        return after_first_drain, after_second_drain
+
+    after_first, after_second = _run(flow())
+    assert [j.status for j in after_first] == ["cancelled", "queued"]
+    assert [j.status for j in after_second] == ["cancelled", "validating_files"]
+    assert [r.project_name for r in calls["start"]] == ["b"]
     assert calls["stop"] == []
 
 

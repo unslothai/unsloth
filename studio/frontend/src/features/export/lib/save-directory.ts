@@ -24,6 +24,8 @@ export function buildRelativeSaveDirectory(
   sourceBaseModelName: string,
   selectedModelIdx: string | null,
   checkpoint: string | null,
+  // The server's separator: the folder is shown, and typed over, as a path on that host.
+  separator: "/" | "\\" = "/",
 ): string {
   const suffix =
     exportMethod === "gguf"
@@ -33,7 +35,7 @@ export function buildRelativeSaveDirectory(
         : "merged";
   if (sourceMode === "checkpoint" && selectedModelIdx && checkpoint) {
     if (exportMethod !== "gguf") {
-      return `${selectedModelIdx}/${checkpoint}-${suffix}`;
+      return `${selectedModelIdx}${separator}${checkpoint}-${suffix}`;
     }
     if (checkpoint !== selectedModelIdx) {
       return `${safePathSegment(`${selectedModelIdx}-${checkpoint}`)}-GGUF`;

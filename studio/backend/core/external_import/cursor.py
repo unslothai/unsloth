@@ -154,7 +154,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
 SOURCE = Source(
     key = "cursor",
     label = "Cursor",
-    home_env = "UNSLOTH_CURSOR_HOME",
+    home_env = ("UNSLOTH_CURSOR_HOME",),
     default_home = ".cursor",
     list_projects = list_projects,
     read_transcript = read_transcript,

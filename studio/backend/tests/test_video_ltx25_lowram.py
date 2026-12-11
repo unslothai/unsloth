@@ -3,6 +3,8 @@
 
 """LTX-2.5 low-RAM route on fp16-only GPUs: bf16 storage, float32 compute, decided before any download."""
 
+import sys
+
 import pytest
 import torch
 
@@ -21,12 +23,20 @@ _GIB = 1e9 / 1024**3
 # route: anonymous (float32 convolution companions, the encoder's float32 dense tensors, runtime) + the larger mapped
 # working set (int8 DiT file, or the encoder's int8 codes + connectors)
 _DENSE_PART = 2 * 13.1 - 23.9
-ROUTE_INT8_TE_GIB = (
+# Linux: the encoder worker keeps its bf16 input embedding (262144 x 3840) mapped instead of a float32 copy
+_EMBED_FP32_GB = 2 * 262144 * 3840 * 2 / 1e9
+ROUTE_INT8_TE_WIDE_TABLE_GIB = (
     2.82 * 2 + _DENSE_PART * 2 + 10.5 + max(25.11, 13.1 - _DENSE_PART + 6.34)
 ) * _GIB
+ROUTE_INT8_TE_GIB = ROUTE_INT8_TE_WIDE_TABLE_GIB - (
+    _EMBED_FP32_GB * _GIB if sys.platform.startswith("linux") else 0.0
+)
 ROUTE_DENSE_TE_GIB = (2.82 * 2 + 23.9 * 2 + 10.5 + 25.11) * _GIB
 # the dense bf16 DiT shards (an explicit "none", a LoRA to merge, the hosted read off) instead of the 25.1 GB file
-ROUTE_DENSE_DIT_GIB = (2.82 * 2 + _DENSE_PART * 2 + 10.5 + 42.0) * _GIB
+ROUTE_DENSE_DIT_WIDE_TABLE_GIB = (2.82 * 2 + _DENSE_PART * 2 + 10.5 + 42.0) * _GIB
+ROUTE_DENSE_DIT_GIB = ROUTE_DENSE_DIT_WIDE_TABLE_GIB - (
+    _EMBED_FP32_GB * _GIB if sys.platform.startswith("linux") else 0.0
+)
 # Speed "off" with both precisions unset: the dense encoder and the dense DiT
 ROUTE_DENSE_ALL_GIB = (2.82 * 2 + 23.9 * 2 + 10.5 + 42.0) * _GIB
 FP32_DENSE_TE_GIB = ((42.0 + 9.2) * 2 + 23.9 * 2) * _GIB
@@ -50,6 +60,8 @@ def host(monkeypatch):
         "UNSLOTH_DIFFUSION_SMALL_HOST",
         "UNSLOTH_DIFFUSION_HOST_RAM_CHECK",
         "UNSLOTH_DIFFUSION_HOST_RAM_LIMIT_MIB",
+        "UNSLOTH_DIFFUSION_TE_EMBED_HOST",
+        "UNSLOTH_DIFFUSION_TE_TRUNCATE",
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(tp, "te_prequant_sources_confirmed", lambda *a, **k: True)
@@ -109,6 +121,34 @@ def test_colab_t4_high_ram_host_takes_the_route(host, te):
             LTX25, _target(torch.float16), kind = "pipeline", text_encoder_quant = te
         ).dtype
         is torch.bfloat16
+    )
+
+
+@pytest.mark.parametrize(
+    "platform, env",
+    [
+        ("linux", None),
+        ("linux", "0"),
+        ("win32", None),
+        # truncation off keeps the tied lm_head, which widens the table at load
+        ("linux", "truncate_off"),
+    ],
+)
+def test_mapped_embedding_lowers_the_route_only_where_it_engages(host, monkeypatch, platform, env):
+    host(torch.float16, 51)
+    monkeypatch.setattr(sys, "platform", platform)
+    if env == "truncate_off":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_TE_TRUNCATE", "0")
+    elif env is not None:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_TE_EMBED_HOST", env)
+    need = _decide().need_mib / GIB
+    if platform == "linux" and env is None:
+        assert abs(need - (ROUTE_INT8_TE_WIDE_TABLE_GIB - _EMBED_FP32_GB * _GIB)) < 0.05
+    else:
+        assert abs(need - ROUTE_INT8_TE_WIDE_TABLE_GIB) < 0.05
+    # the dense encoder (from_pretrained widens it all) is priced as before everywhere
+    assert _decide(te = "none").need_mib == int(
+        lr.lowram_need_gb(LTX25, "none", None) * 1e9 / 1048576
     )
 
 
@@ -251,7 +291,7 @@ def test_dense_dit_is_priced_and_refused_on_51_gib(host, monkeypatch, case):
         monkeypatch.setenv("UNSLOTH_VIDEO_NATIVE_HOSTED", "0")
     else:
         monkeypatch.setenv("UNSLOTH_VIDEO_OFFLOAD_HOSTED_READ", "0")
-    assert abs(ROUTE_DENSE_DIT_GIB - 58.4) < 0.05
+    assert abs(ROUTE_DENSE_DIT_WIDE_TABLE_GIB - 58.4) < 0.05
     route = lr.decide_lowram(
         LTX25, _target(torch.float16), model_kind = "pipeline", text_encoder_quant = "int8", **kw
     )

@@ -231,12 +231,12 @@ function MemoryEstimateHeader({
       onClick={() => onExpandedChange(!expanded)}
       aria-expanded={expanded}
       aria-controls={contentId}
-      aria-label={`Estimated Memory Usage: ${expanded ? "Hide" : "Show"} breakdown`}
+      aria-label={`Max Memory Usage: ${expanded ? "Hide" : "Show"} breakdown`}
       className="group flex min-h-8 w-full items-center justify-between gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       <span className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground">
-          Estimated Memory Usage
+          Max Memory Usage
         </span>
         <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium uppercase tracking-wide text-muted-foreground dark:bg-muted">
           Beta
@@ -275,6 +275,7 @@ export function MemoryEstimateRow({
   reclaimableGpuBytes,
   expanded,
   onExpandedChange,
+  loaded = false,
 }: {
   estimate: MemoryEstimate | null;
   loading: boolean;
@@ -301,6 +302,7 @@ export function MemoryEstimateRow({
   reclaimableGpuBytes?: number;
   expanded: boolean;
   onExpandedChange: (next: boolean) => void;
+  loaded?: boolean;
 }) {
   const contentId = useId();
   if (!estimate?.available) {
@@ -317,7 +319,7 @@ export function MemoryEstimateRow({
           {(singleMemoryPool
             ? [isUnifiedMemory ? "Unified" : "Shared"]
             : gpuCapacityGb > 0
-              ? ["GPU", "Total"]
+              ? ["GPU", "GPU+RAM"]
               : ["RAM"]
           ).map((label) => (
             <div
@@ -416,7 +418,7 @@ export function MemoryEstimateRow({
         />
         {singleMemoryPool || cpuOnly ? null : (
           <MemoryFigure
-            label="Total"
+            label="GPU+RAM"
             bytes={estimate.totalBytes}
             bounded={bounded}
             tone={MEMORY_VALUE_TONE[totalFit]}
@@ -506,7 +508,7 @@ export function MemoryEstimateRow({
           </p>
         ) : null}
       </div>
-      {advisory && (
+      {advisory && !(loaded && advisory.tone === "muted") && (
         <p
           data-memory-advisory=""
           className={`mt-1.5 text-pretty text-ui-12 leading-relaxed ${advisory.tone === "warn" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}

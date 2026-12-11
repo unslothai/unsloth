@@ -553,6 +553,55 @@ def _metal_pool() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     return {0: {"free_mib": min(wired, available) // (1024 * 1024), "metal": True}}, None
 
 
+_SYSFS_ROOT = "/sys"
+
+
+def _linux_rocm_apu_ids() -> set[int]:
+    if not sys.platform.startswith("linux"):
+        return set()
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from utils.hardware.hardware import (
+            _rocm_device_ordinal_active,
+            _rocm_visibility_masks_are_stacked,
+        )
+
+        if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
+            return set()
+        physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+        # HIP skips repeated IDs, but llama.cpp's resolver retains them.
+        if physical_ids and len(set(physical_ids)) != len(physical_ids):
+            return set()
+        return set(LlamaCppBackend._rocm_unified_memory_gpu_ids())
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _amd_apu_pool(gpu: int) -> Optional[dict]:
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from core.inference.video_minimax_h3 import amdgpu_gtt_reading, amdgpu_vram_free_bytes
+        from utils.hardware.hardware import _rocm_kfd_gpu_pci_ids
+
+        pci_ids = _rocm_kfd_gpu_pci_ids()
+        if not 0 <= gpu < len(pci_ids):
+            return None
+        slot = pci_ids[gpu].lower()
+        gtt_free, gtt_known = amdgpu_gtt_reading(slot, _SYSFS_ROOT)
+        vram_free = amdgpu_vram_free_bytes(slot, _SYSFS_ROOT)
+        available = LlamaCppBackend._available_system_memory_mib()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("gpu_residency: AMD APU memory probe failed: %s", exc)
+        return None
+    if gtt_free is None or not gtt_known or vram_free is None or available is None:
+        return None
+    mib = 1024 * 1024
+    return {
+        "free_mib": vram_free // mib + min(gtt_free // mib, max(int(available), 0)),
+        "apu_pool": True,
+    }
+
+
 def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     """{physical id: {free_mib, total_mib}} or (None, reason) when the host can't be priced."""
     try:
@@ -569,8 +618,14 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     if util.get("index_kind") != "physical":
         return None, "unmapped_gpus"
     rows: dict[int, dict] = {}
+    apus = _linux_rocm_apu_ids() if util.get("backend") == "rocm" else set()
     for device in util.get("devices") or ():
         total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+        if device["index"] in apus:
+            pool = _amd_apu_pool(device["index"])
+            if pool is not None:
+                rows[device["index"]] = pool
+                continue
         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
             rows[device["index"]] = {"unified": True}
             continue
@@ -582,6 +637,16 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
             "total_mib": total,
         }
     return rows, None
+
+
+def _apu_media_memory(gpu: int):
+    from core.inference.diffusion_memory import DeviceMemory, _cuda_memory_reading
+
+    ordinal = _ordinal_for_physical(gpu)
+    free, total, kind, _ = _cuda_memory_reading("rocm", ordinal = ordinal)
+    if free is None or total is None:
+        return None
+    return DeviceMemory("rocm", f"cuda:{ordinal}", kind, free, total)
 
 
 def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
@@ -625,6 +690,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
     # A resident still loading has not allocated its weights yet either, so live free VRAM misses all of it.
     loading = {name for name in records if name != owner and _media_busy(name)[0]}
     info: dict[str, Any] = {"need_mib": {}, "free_mib": {}, "short_mib": {}, "reason": "fits"}
+    kind = getattr(need_mib, "kind", None)
     for gpu, mib in need_mib.items():
         row = rows.get(gpu)
         if row is None:
@@ -646,13 +712,39 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             # Reloading the same owner frees what it holds now.
             free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
-        if free < mib + FIT_MARGIN_MIB:
-            info["short_mib"][gpu] = int(mib + FIT_MARGIN_MIB - free)
+        short = mib + FIT_MARGIN_MIB - free
+        if kind in ("image", "video") and row.get("apu_pool"):
+            from core.inference.diffusion_memory import (
+                DEFAULT_BASE_OVERHEAD_MIB,
+                _safe_device_budget_mib,
+            )
+
+            memory = _apu_media_memory(gpu)
+            if memory is None:
+                return False, {"reason": "probe_error", "gpu": gpu}
+            adjustment = free - row["free_mib"]
+            if memory.is_unified:
+                budget = _safe_device_budget_mib(memory, free_adjustment_mib = adjustment)
+                weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
+                if weight_need - budget > max(short, 0):
+                    info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
+                    short = weight_need - budget
+            elif (
+                short <= 0
+                and kind == "image"
+                and not _keeps_transformer_resident(
+                    need_mib, gpu, max(0, memory.free_mib + adjustment), memory.total_mib
+                )
+            ):
+                info["reason"] = "would_stream"
+                return False, info
+        if short > 0:
+            info["short_mib"][gpu] = int(short)
             info["reason"] = "short"
     if info["short_mib"]:
         return False, info
-    if getattr(need_mib, "kind", None) == "image":
-        for gpu in [g for g in need_mib if not rows[g].get("metal")]:
+    if kind == "image":
+        for gpu in [g for g in need_mib if not (rows[g].get("metal") or rows[g].get("apu_pool"))]:
             if not _keeps_transformer_resident(
                 need_mib, gpu, info["free_mib"][gpu], rows[gpu]["total_mib"]
             ):

@@ -332,19 +332,67 @@ test("recounts decline historical audio only when the selected model replays it"
   assert.equal(uncountable([audio]), true);
 });
 
+test("a text follow-up replays the earlier clip on its original turn for a video GGUF", () => {
+  const state = {
+    params: { checkpoint: "model.gguf" },
+    loadedIsGguf: true,
+    models: [{ id: "model.gguf", hasVideoInput: true }],
+  };
+  const videoGuard = [
+    "const modelVisibleMessage = (message) => message;",
+    "const useChatRuntimeStore = { getState: () => state };",
+    "const isServedByLlamaCpp = ({ loadedIsGguf }) => loadedIsGguf;",
+    "const isAbandonedAssistantTurn = () => false;",
+    "const isAnthropicRefusalMessage = () => false;",
+    ...[
+      "pruneOutboundHistory",
+      "extractVideoPartBase64",
+      "findLatestUserVideoBase64",
+      "previousVideoTurn",
+      "hasUncountableChatVideo",
+    ].map((name) => lift(name, `function ${name}(`)),
+    "return { previousVideoTurn, hasUncountableChatVideo };",
+  ].join("\n");
+  const source = ts.transpileModule(videoGuard, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { previousVideoTurn, hasUncountableChatVideo } = new Function("state", source)(state);
+  const clip = { id: "clip", ...userVideo("QUJD", "video/webm") };
+  const answer = { id: "answer", role: "assistant", content: [{ type: "text", text: "OK" }] };
+  const followUp = { id: "follow-up", role: "user", content: [{ type: "text", text: "Color?" }] };
+  assert.deepEqual(previousVideoTurn([clip, answer, followUp]), {
+    id: "clip",
+    url: "data:video/webm;base64,QUJD",
+  });
+  assert.equal(previousVideoTurn([clip]), undefined);
+  assert.equal(previousVideoTurn([clip, answer, { id: "new", ...userVideo("NEW") }]), undefined);
+  assert.equal(previousVideoTurn([followUp, answer, followUp]), undefined);
+  assert.equal(hasUncountableChatVideo([clip, answer, followUp]), true);
+  state.models[0].hasVideoInput = false;
+  assert.equal(hasUncountableChatVideo([clip, answer, followUp]), false);
+
+  const outbound = adapterSource.slice(
+    adapterSource.indexOf("const replayVideo ="),
+    adapterSource.indexOf("return isExternalRequest"),
+  );
+  assert.match(outbound, /isGgufForCompaction && activeModel\?\.hasVideoInput/);
+  assert.match(outbound, /message\.id === replayVideo\.id/);
+  assert.match(outbound, /type: "video_url" as const, video_url: \{ url: replayVideo\.url \}/);
+});
+
 test("the recount declines a video turn, as it already declines image and audio", () => {
   // toOpenAIMessages has no video branch and count_tokens 503s on video, so the recount bails.
   assert.ok(recountSource.includes("messagesContainImage(runMessages)"));
   assert.ok(recountSource.includes("hasUncountableChatAudio(runMessages)"));
   assert.ok(
-    recountSource.includes("findLatestUserVideoBase64(runMessages)"),
+    recountSource.includes("hasUncountableChatVideo(runMessages)"),
     "refresh-context-usage.ts must decline a turn carrying a video",
   );
 });
 
 test("the video bail is paid before the branch signature hashes the base64", () => {
   // branchSignature stringifies every part on the UI thread; a 256 MB clip is ~341 MB of base64.
-  const bail = recountSource.indexOf("findLatestUserVideoBase64(runMessages)");
+  const bail = recountSource.indexOf("hasUncountableChatVideo(runMessages)");
   const hash = recountSource.indexOf("countedBranch = branchSignature(");
   assert.ok(bail >= 0 && hash >= 0);
   assert.ok(bail < hash, "the video bail must run before branchSignature");

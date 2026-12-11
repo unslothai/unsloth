@@ -337,3 +337,119 @@ def test_a_host_copy_ignores_an_ambient_default_device():
     with torch.device("meta"):
         host = _host_copy(torch.ones(2, 3, device = "cpu"))
     assert host.device.type == "cpu" and torch.equal(host, torch.ones(2, 3))
+
+
+GiB = 1 << 30
+
+
+def _gpu_stack(nbytes, device = ("cuda", 0)):
+    import types
+    return types.SimpleNamespace(
+        device = torch.device(*device), numel = lambda: nbytes // 2, element_size = lambda: 2
+    )
+
+
+def test_masters_fit_on_the_card_only_with_a_training_margin_left():
+    from unsloth.models._qat_lora_merged_experts import masters_fit_on_card
+
+    assert not masters_fit_on_card(12 * GiB, GiB // 2, int(9.6 * GiB), 22 * GiB)
+    assert masters_fit_on_card(GiB, GiB // 8, int(9.6 * GiB), 22 * GiB)
+    assert masters_fit_on_card(6 * GiB, 0, 8 * GiB, 16 * GiB)
+    assert not masters_fit_on_card(6 * GiB, 0, 8 * GiB - 1, 16 * GiB)
+    assert not masters_fit_on_card(6 * GiB, 0, 14 * GiB - 1, 80 * GiB)
+
+
+@pytest.mark.parametrize(
+    "mode, card_free, host_free, want",
+    [
+        ("auto", 4 * GiB, 64 * GiB, True),
+        ("auto", 40 * GiB, 64 * GiB, False),
+        ("auto", 4 * GiB, GiB, False),
+        ("device", 4 * GiB, 64 * GiB, False),
+        ("host", 40 * GiB, 64 * GiB, True),
+    ],
+)
+def test_auto_takes_the_masters_to_host_memory_when_the_card_cannot_hold_them(
+    monkeypatch, mode, card_free, host_free, want
+):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", mode)
+    monkeypatch.setattr(E, "_card_room", lambda device: (card_free, 48 * GiB))
+    monkeypatch.setattr(E, "_host_room", lambda: host_free)
+    stacks = [_gpu_stack(GiB) for _ in range(8)]
+    with (
+        pytest.warns(UserWarning, match = "cannot hold them")
+        if (mode == "auto" and not want and host_free < 8 * GiB)
+        else contextlib.nullcontext()
+    ):
+        assert E.auto_masters_on_host(stacks) is want
+
+
+def test_auto_counts_cpu_stack_masters_before_taking_gpu_masters_to_host(monkeypatch):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", "auto")
+    monkeypatch.setattr(E, "_card_room", lambda device: (GiB, 48 * GiB))
+    monkeypatch.setattr(E, "_host_room", lambda: 6 * GiB)
+    stacks = [_gpu_stack(4 * GiB, ("cpu",)), _gpu_stack(4 * GiB)]
+    with pytest.warns(UserWarning, match = "cannot hold them"):
+        assert E.auto_masters_on_host(stacks) is False
+
+
+@pytest.mark.parametrize("mode", ["host", "offload"])
+def test_masters_bound_for_host_memory_are_refused_when_host_ram_cannot_hold_them(
+    monkeypatch, mode
+):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", "host" if mode == "host" else "auto")
+    monkeypatch.setattr(E, "_host_room", lambda: 3 * GiB)
+    with E.offload_planned(4 if mode == "offload" else 0):
+        with pytest.raises(ValueError, match = "host RAM is free"):
+            E.auto_masters_on_host([_gpu_stack(GiB) for _ in range(4)])
+        assert E.auto_masters_on_host([_gpu_stack(GiB) for _ in range(2)])
+
+
+def test_prepare_decides_the_placement_once_for_every_merged_stack(monkeypatch):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    seen = []
+    real = E.auto_masters_on_host
+    monkeypatch.setattr(
+        E, "auto_masters_on_host", lambda tensors: seen.append(len(tensors)) or real(tensors)
+    )
+    model = _merged_model(monkeypatch, "auto", layers = 2)
+    assert seen == [4]
+    assert all(st.master_on_host() for st in _states(model))
+
+
+def test_masters_a_swap_takes_to_host_memory_are_counted_before_any_moves(monkeypatch, cpu_streams):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    bs = cpu_streams
+    if not _adopts(bs):
+        pytest.skip("this unsloth_zoo's BlockSwap does not adopt rebound weights")
+    model = _merged_model(monkeypatch, "device", layers = 2)
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", "auto")
+    sw = _swap(bs, _layers(model))
+    try:
+        states = _states(model)
+        # CPU masters move to pinned host copies at no extra host RAM; GPU ones (meta stands in) are new host bytes.
+        assert sum(st.pending_host_bytes() for st in states) == 0
+        masters = 0
+        for st in states:
+            buf = st.owner._buffers[E._MASTER + st.attr]
+            masters += buf.numel() * buf.element_size()
+            st.owner._buffers[E._MASTER + st.attr] = torch.empty(
+                buf.shape, dtype = buf.dtype, device = "meta"
+            )
+        need = sum(st.pending_host_bytes() for st in states)
+        assert need == masters > 0
+        monkeypatch.setattr(E, "_host_room", lambda: need - 1)
+        with pytest.raises(ValueError, match = "beside the offloaded layers"):
+            E.place_masters_for_offload(model)
+        assert not any(st.master_on_host() for st in states)
+    finally:
+        [h.remove() for h in sw.handles]
+        bs._LIVE_SWAPS.discard(sw)

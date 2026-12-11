@@ -2035,8 +2035,10 @@ def _spec_flags(backend, **kwargs):
 
 
 def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
-    """Unlike DSpark, DFlash is launched with no opt-in when its sidecar is present."""
+    """Unlike DSpark, DFlash is launched with no opt-in when its sidecar is present, at the DFlash depth
+    (3 on discrete CUDA, test_dflash_draft_n_max.py), not the MTP one."""
     backend = _spec_backend(monkeypatch)
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
     flags = _spec_flags(backend, speculative_type = "auto", dflash_draft_path = "/m/dflash-kquant.gguf")
 
     assert flags == [
@@ -2045,7 +2047,7 @@ def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
         "--spec-type",
         "draft-dflash",
         "--spec-draft-n-max",
-        "2",
+        "3",
     ]
     assert backend._speculative_type == "draft-dflash"
     assert backend._spec_drafter_kind == "dflash"
@@ -4418,3 +4420,187 @@ def test_download_dflash_local_sizes_keep_the_hub_sized_picks(
     )
     assert got == expected[0 if hub_sizes else 1]
     assert hub_calls == expected_calls[0 if hub_sizes else 1]
+
+
+def _qwen4_files(tmp_path):
+    return {
+        "qwen4": _gguf_header(
+            tmp_path / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf",
+            "qwen4exp",
+            {"general.name": "Qwen4-35B-A3B", "qwen4exp.block_count": 40},
+        ),
+        "flash_next": _gguf_header(
+            tmp_path / "Qwen3.8-Flash-Next-UD-IQ1_S.gguf",
+            "qwen4exp",
+            {"general.name": "Qwen3.8-Flash-Next", "qwen4exp.block_count": 48},
+        ),
+        "qwen4_other_arch": _gguf_header(
+            tmp_path / "Qwen4-35B-A3B-other.gguf", "qwen35moe", {"general.name": "Qwen4-35B-A3B"}
+        ),
+        "dflash": _gguf_header(tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf", "dflash", {}),
+    }
+
+
+def _fake_build(
+    tmp_path,
+    *,
+    lib = None,
+    server = b"\x7fELF server",
+):
+    d = tmp_path / "build"
+    d.mkdir(exist_ok = True)
+    (d / "llama-server").write_bytes(server)
+    if lib is not None:
+        (d / "libllama.so.0").write_bytes(lib)
+    return str(d / "llama-server")
+
+
+_FIXED_LIB = b"\x7fELF ... qwen4exp\x00LLAMA_DFLASH2_HC_MEAN\x00 ..."
+_OLD_LIB = b"\x7fELF ... qwen4exp\x00draft-dflash\x00 ..."
+
+
+@pytest.mark.parametrize(
+    "lib, server, expected",
+    [
+        (_FIXED_LIB, b"\x7fELF server", True),
+        (_OLD_LIB, b"\x7fELF server", False),
+        (None, b"\x7fELF server LLAMA_DFLASH2_HC_MEAN\x00", True),
+        (None, b"\x7fELF server", False),
+    ],
+)
+def test_build_has_dflash2_tap_fix(tmp_path, lib, server, expected):
+    from core.inference.llama_cpp import _llama_build_has_dflash2_tap_fix
+    assert (
+        _llama_build_has_dflash2_tap_fix(_fake_build(tmp_path, lib = lib, server = server)) is expected
+    )
+
+
+def test_build_tap_fix_probe_fails_closed(tmp_path):
+    from core.inference.llama_cpp import _llama_build_has_dflash2_tap_fix
+    assert _llama_build_has_dflash2_tap_fix(None) is False
+    assert _llama_build_has_dflash2_tap_fix(str(tmp_path / "missing" / "llama-server")) is False
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, False), ("", False), ("0", False), ("1", True), (" 2 ", True), ("on", False)],
+)
+def test_dflash2_stream_mean_forced_reads_the_env_like_atoi(value, expected):
+    from core.inference.llama_cpp import _dflash2_stream_mean_forced
+    env = {} if value is None else {"LLAMA_DFLASH2_HC_MEAN": value}
+    assert _dflash2_stream_mean_forced(env) is expected
+
+
+@pytest.mark.parametrize(
+    "key, names, expected",
+    [
+        ("qwen4", (), True),
+        ("qwen4", ("unsloth/Qwen4-35B-A3B-GGUF",), True),
+        ("flash_next", (), False),
+        ("qwen4", ("unsloth/Qwen3.8-Flash-Next-GGUF",), False),
+        ("qwen4_other_arch", (), False),
+        ("missing", (), False),
+    ],
+)
+def test_qwen4_dflash2_target(tmp_path, key, names, expected):
+    from core.inference.llama_cpp import _qwen4_dflash2_target
+    files = {**_qwen4_files(tmp_path), "missing": str(tmp_path / "missing.gguf")}
+    assert _qwen4_dflash2_target(files[key], names) is expected
+
+
+def _qwen4_auto_load(
+    monkeypatch,
+    tmp_path,
+    *,
+    fixed,
+    model = "qwen4",
+    **kwargs,
+):
+    import core.inference.llama_cpp as llama_cpp_module
+
+    files = _qwen4_files(tmp_path)
+    if fixed is not None:
+        monkeypatch.setattr(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: fixed)
+    monkeypatch.delenv("LLAMA_DFLASH2_HC_MEAN", raising = False)
+    return _dflash_fetch_during_auto_load(
+        monkeypatch,
+        supports_dspark = False,
+        supports_dflash = True,
+        dspark_cached = None,
+        model_file = files[model],
+        dflash_file = files["dflash"],
+        **kwargs,
+    )
+
+
+def test_auto_uses_dflash_on_qwen4_with_the_tap_fix(monkeypatch, tmp_path):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = True)
+    assert seen["dflash_fetched"] is True
+    assert seen["dflash_promoted"] is True
+    assert not any("tap fix" in m for m in seen["log"] + seen["warnings"])
+
+
+@pytest.mark.parametrize("fixed", [False, None], ids = ["old_build", "unreadable_build"])
+def test_auto_keeps_mtp_on_qwen4_without_the_tap_fix_and_skips_the_download(
+    monkeypatch, tmp_path, fixed
+):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = fixed)
+    assert seen["dflash_fetched"] is False
+    assert seen["dflash_promoted"] is False
+    assert any("tap fix" in m for m in seen["log"])
+    assert not any("tap fix" in m for m in seen["warnings"])
+
+
+def test_auto_skips_a_cached_qwen4_dflash_sidecar_without_the_tap_fix(monkeypatch, tmp_path):
+    files = _qwen4_files(tmp_path)
+    seen = _qwen4_auto_load(
+        monkeypatch,
+        tmp_path,
+        fixed = False,
+        gguf_path = files["qwen4"],
+        dflash_draft_path = files["dflash"],
+    )
+    assert seen["dflash_promoted"] is False
+    assert any("tap fix" in m for m in seen["log"])
+
+
+def test_the_kill_switch_env_counts_as_no_tap_fix(monkeypatch, tmp_path):
+    import core.inference.llama_cpp as llama_cpp_module
+
+    monkeypatch.setattr(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: True)
+    files = _qwen4_files(tmp_path)
+    monkeypatch.setenv("LLAMA_DFLASH2_HC_MEAN", "1")
+    seen = _dflash_fetch_during_auto_load(
+        monkeypatch,
+        supports_dspark = False,
+        supports_dflash = True,
+        dspark_cached = None,
+        model_file = files["qwen4"],
+        dflash_file = files["dflash"],
+    )
+    assert seen["dflash_fetched"] is False
+    assert seen["dflash_promoted"] is False
+
+
+def test_other_dflash_targets_ignore_the_tap_fix(monkeypatch, tmp_path):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = False, model = "flash_next")
+    assert seen["dflash_fetched"] is True
+    assert seen["dflash_promoted"] is True
+    assert not any("tap fix" in m for m in seen["log"] + seen["warnings"])
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"speculative_type": "dflash"},
+        {"extra_args": ["--spec-type", "draft-dflash", "--model-draft", "/x/dflash-q.gguf"]},
+    ],
+    ids = ["dropdown", "extra_args"],
+)
+@pytest.mark.parametrize("fixed", [False, True], ids = ["old_build", "fixed_build"])
+def test_an_explicit_dflash_choice_still_wins_with_a_warning(monkeypatch, tmp_path, kwargs, fixed):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = fixed, **kwargs)
+    if kwargs.get("speculative_type") == "dflash":
+        assert seen["dflash_fetched"] is True
+    assert not any("tap fix" in m for m in seen["log"])
+    assert any("tap fix" in m for m in seen["warnings"]) is (not fixed)

@@ -31,6 +31,38 @@ def _env_tristate(name):
     return None
 
 
+def _float8_stored_bytes(p):
+    """Codes + scales bytes of a torchao Float8Tensor (its element_size() is 2x the real bytes); else None."""
+    local = getattr(p, "_local_tensor", p)
+    qdata = getattr(local, "qdata", None)
+    if (
+        not isinstance(qdata, torch.Tensor)
+        or qdata.element_size() != 1
+        or local.element_size() == 1
+    ):
+        return None
+    if not any(c.__name__ == "Float8Tensor" for c in type(local).__mro__):
+        return None
+    scale = getattr(local, "scale", None)
+    total = qdata.numel()
+    if isinstance(scale, torch.Tensor):
+        total += scale.numel() * scale.element_size()
+    return total
+
+
+_FLOAT8_DTYPES = frozenset(
+    getattr(torch, name)
+    for name in (
+        "float8_e4m3fn",
+        "float8_e4m3fnuz",
+        "float8_e5m2",
+        "float8_e5m2fnuz",
+        "float8_e8m0fnu",
+    )
+    if hasattr(torch, name)
+)
+
+
 def _param_bytes(params, dtype = None):
     total = 0
     seen = set()
@@ -38,7 +70,10 @@ def _param_bytes(params, dtype = None):
         if id(p) in seen:
             continue
         seen.add(id(p))
-        # bitsandbytes Params4bit keeps its packed storage: count what is really resident.
+        stored = _float8_stored_bytes(p)
+        if stored is not None:
+            total += stored
+            continue
         size = dtype.itemsize if dtype is not None and p.is_floating_point() else p.element_size()
         total += p.numel() * size
     return total
@@ -324,6 +359,10 @@ def _static_bytes(
 ):
     total = 0
     for p in params:
+        stored = None if p.requires_grad else _float8_stored_bytes(p)
+        if stored is not None:
+            total += stored
+            continue
         size = p.element_size()
         if p.requires_grad:
             total += p.numel() * (2 * size + (8 if state_bytes is None else state_bytes(p)))
@@ -332,33 +371,40 @@ def _static_bytes(
     return total / max(1, world)
 
 
-# bnb 8-bit AdamW: two uint8 moments, each with an fp32 absmax per 256-element block.
-# nn.Embedding (Trainer's 32-bit override) and params under 4096 keep fp32 moments.
-_BNB_8BIT_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit")
-_BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
-_BNB_MIN_8BIT_SIZE = 4096
+def _state_size_module():
+    """unsloth/optimizers/state_size.py by path: this module is also loaded without the unsloth package."""
+    import importlib.util
+    import sys
+
+    key = "_unsloth_fsdp2_perf_state_size"
+    module = sys.modules.get(key)
+    if module is None:
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "optimizers",
+            "state_size.py",
+        )
+        spec = importlib.util.spec_from_file_location(key, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[key] = module
+    return module
 
 
-def optimizer_state_bytes(model, optim):
+def optimizer_state_bytes(
+    model,
+    optim,
+    world = 1,
+):
     flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
-    if name not in _BNB_8BIT_OPTIMS:
+    # None keeps the float32 AdamW charge; _static_bytes multiplies by numel, so return bytes per element.
+    total = _state_size_module().state_bytes_fn(name, model, world = world, sharded = True)
+    if total is None:
         return None
-    fp32 = {
-        id(p)
-        for m in model.modules()
-        if isinstance(m, torch.nn.Embedding)
-        for p in m.parameters(recurse = False)
-    }
-
-    def state_bytes(p):
-        if id(p) in fp32 or p.numel() < _BNB_MIN_8BIT_SIZE:
-            return 8
-        return _BNB_8BIT_STATE_BYTES
-
-    return state_bytes
+    return lambda p: total(p) / max(1, p.numel())
 
 
 def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
@@ -399,10 +445,25 @@ def auto_cpu_offload_units(
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
-    state = optimizer_state_bytes(model, optim)
-    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, state)
+    state = optimizer_state_bytes(model, optim, world)
+    whole_state = optimizer_state_bytes(model, optim) if world > 1 else state
+    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, whole_state)
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
-    fixed += gather_size * sum(p.numel() for p in sharded)
+
+    def gathered(params):
+        # Packed uint8 / float8 codes gather uncast (fsdp2_qlora's init_dtype_attrs).
+        return sum(
+            _float8_stored_bytes(p)
+            or p.numel()
+            * (
+                gather_size
+                if p.is_floating_point() and p.dtype not in _FLOAT8_DTYPES
+                else p.element_size()
+            )
+            for p in params
+        )
+
+    fixed += gathered(sharded)
     # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
     kept, resharded = [], []
     for i, (unit, params) in enumerate(targets):
@@ -410,9 +471,9 @@ def auto_cpu_offload_units(
         if unit_reshard_after_forward is not None:
             chosen = unit_reshard_after_forward(i, unit)
             reshard = reshard if chosen is None else chosen
-        (resharded if reshard is True else kept).append(sum(p.numel() for p in params))
+        (resharded if reshard is True else kept).append(gathered(params))
     depth = max(*prefetch, *sharded_prefetch_depths())
-    fixed += gather_size * (sum(kept) + (1 + depth) * max(resharded, default = 0))
+    fixed += sum(kept) + (1 + depth) * max(resharded, default = 0)
     budget = _offload_budget_bytes(device, list(model.parameters()))
     n = None
     if budget is not None:

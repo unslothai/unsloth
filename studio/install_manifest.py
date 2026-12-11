@@ -38,6 +38,8 @@ NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")
 
 # Outlives the manifest (dropped before every pass), so an interrupted GGUF-only install is not stale.
 NO_TORCH_MARKER = ".unsloth-no-torch"
+# UNSLOTH_FORCE_ROCM_TORCH=1 remembered until =0; outside the manifest, which every pass drops.
+ROCM_TORCH_MARKER = ".unsloth-rocm-torch-requested"
 
 # Fingerprinted into the manifest, relative to studio/backend/requirements/.
 TRACKED_REQUIREMENT_FILES: Tuple[str, ...] = (
@@ -819,6 +821,25 @@ def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
     except OSError:
         pass
     return None
+
+
+def set_rocm_torch_marker(requested: bool, root: Optional[Path] = None) -> None:
+    """Never raises."""
+    path = (root or venv_root()) / ROCM_TORCH_MARKER
+    try:
+        if requested:
+            path.write_text("", encoding = "utf-8")
+        else:
+            path.unlink(missing_ok = True)
+    except OSError:
+        pass
+
+
+def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
+    try:
+        return ((root or venv_root()) / ROCM_TORCH_MARKER).is_file()
+    except OSError:
+        return False
 
 
 def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:

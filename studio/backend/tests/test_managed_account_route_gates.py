@@ -65,11 +65,11 @@ def imports(monkeypatch):
 
     ran = []
 
-    def run_import(source):
+    def import_source(source, **_kwargs):
         ran.append(source)
         return type("Summary", (), {})()
 
-    monkeypatch.setattr(external_import, "run_import", run_import)
+    monkeypatch.setattr(external_import.sync, "import_source", import_source)
     return ran
 
 

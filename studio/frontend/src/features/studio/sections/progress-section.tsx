@@ -64,6 +64,7 @@ import { type ReactElement, type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartSettingsSheet } from "./charts/chart-settings-sheet";
 import {
+  etaStepsPerSecond,
   formatDuration,
   formatNumber,
   phaseColors,
@@ -154,6 +155,15 @@ export function ProgressSection({
       )
       : Math.round(data.progressPercent);
 
+  const isDrafter = data.phase === "training_drafter";
+  // Older status APIs retain the last training counters while saving the drafter.
+  const drafter = data.message.endsWith(": saving") ? null : data.drafterProgress;
+  const drafterCompleted = drafter?.completed_prompts ?? drafter?.step;
+  const drafterTotal = drafter?.total_prompts ?? drafter?.total_steps;
+  const drafterPercent = drafterCompleted != null && drafterTotal != null && drafterTotal > 0
+    ? Math.min(100, Math.floor((drafterCompleted / drafterTotal) * 100))
+    : null;
+
   const elapsed = data.elapsedSeconds;
   const sessionStartStep = data.sessionStartStep ?? 0;
   const derivedEta =
@@ -169,11 +179,9 @@ export function ProgressSection({
         : null;
   const eta = data.etaSeconds ?? derivedEta;
 
-  const stepsPerSecond = sessionStepsPerSecond(
-    data.currentStep,
-    sessionStartStep,
-    elapsed,
-  );
+  const stepsPerSecond =
+    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
   const showCompletedHint = data.phase === "completed" && !data.isDecision;
@@ -247,7 +255,8 @@ export function ProgressSection({
   // On Mac the MLX backend runs CUDA optimizers as AdamW.
   const effectiveOptimizer =
     platformDeviceType === "mac" &&
-    OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType)
+    OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((o) => o.value === cfgOptimizerType)
       ? "adamw"
       : cfgOptimizerType;
   const optimizerLabel =
@@ -341,7 +350,7 @@ export function ProgressSection({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`rounded-full px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
+              className={`rounded-full border border-transparent px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
             >
               {t(phaseLabelKeys[data.phase])}
             </span>
@@ -351,25 +360,40 @@ export function ProgressSection({
               </span>
             )}
             {data.parallel && <RunParallelChip parallel={data.parallel} />}
-            <span className="text-ui-10 tabular-nums text-muted-foreground">
-              {t("studio.progress.epoch", {
-                value: formatNumber(data.currentEpoch, 2),
-              })}
-            </span>
+            {!isDrafter && (
+              <span className="text-ui-10 tabular-nums text-muted-foreground">
+                {t("studio.progress.epoch", {
+                  value: formatNumber(data.currentEpoch, 2),
+                })}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between">
-              <span className="text-sm font-semibold tabular-nums">
-                {t("studio.progress.stepProgress", {
-                  current: data.currentStep,
-                  total: data.totalSteps || "--",
-                })}
-              </span>
-              <span className="text-sm font-semibold tabular-nums">{pct}%</span>
+              {isDrafter ? (
+                <>
+                  <span />
+                  <span aria-hidden="true" className="text-sm font-semibold tabular-nums">
+                    {drafterPercent !== null ? `${drafterPercent}%` : "\u00a0"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-sm font-semibold tabular-nums">
+                    {t("studio.progress.stepProgress", {
+                      current: data.currentStep,
+                      total: data.totalSteps || "--",
+                    })}
+                  </span>
+                  <span className="text-sm font-semibold tabular-nums">{pct}%</span>
+                </>
+              )}
             </div>
             <Progress
-              value={pct}
+              aria-label={isDrafter ? data.message : t("studio.progress.title")}
+              value={isDrafter ? drafterPercent : pct}
+              indeterminate={isDrafter && drafterPercent === null}
               className={cn(
                 "h-2.5 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]",
                 data.phase === "training" && "[&>div]:animate-none",
@@ -414,39 +438,44 @@ export function ProgressSection({
           <div
             className={cn(
               "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
-              metricColumns === 7
-                ? "xl:grid-cols-7"
-                : metricColumns === 6
-                  ? "xl:grid-cols-6"
-                  : "xl:grid-cols-5",
+              !isDrafter &&
+                (metricColumns === 7
+                  ? "xl:grid-cols-7"
+                  : metricColumns === 6
+                    ? "xl:grid-cols-6"
+                    : "xl:grid-cols-5"),
             )}
           >
-            <Tooltip>
-              <TooltipTrigger asChild={true}>
-                <div className="cursor-help min-w-0">
-                  <MetricStat
-                    label={t("studio.progress.loss")}
-                    valueClassName="text-2xl font-bold tracking-tight"
-                  >
-                    {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
+            {!isDrafter && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <div className="cursor-help min-w-0">
+                      <MetricStat
+                        label={t("studio.progress.loss")}
+                        valueClassName="text-2xl font-bold tracking-tight"
+                      >
+                        {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
+                      </MetricStat>
+                    </div>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] p-3">
+                    <p className="font-medium mb-1 text-xs">{t("studio.charts.trainingLoss")}</p>
+                    <p className="text-xs/relaxed font-normal text-muted-foreground">
+                      {t("studio.progress.trainingLossTooltip")}
+                    </p>
+                  </TooltipContent>
+                </Tooltip>
+                <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
+                <MetricStat label={t("studio.progress.gradNorm")}>
+                  {formatNumber(stoppedGradNorm, 3)}
+                </MetricStat>
+                {data.projectName && (
+                  <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
+                    {data.projectName}
                   </MetricStat>
-                </div>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] p-3">
-                <p className="font-medium mb-1 text-xs">{t("studio.charts.trainingLoss")}</p>
-                <p className="text-xs/relaxed font-normal text-muted-foreground">
-                  {t("studio.progress.trainingLossTooltip")}
-                </p>
-              </TooltipContent>
-            </Tooltip>
-            <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
-            <MetricStat label={t("studio.progress.gradNorm")}>
-              {formatNumber(stoppedGradNorm, 3)}
-            </MetricStat>
-            {data.projectName && (
-              <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
-                {data.projectName}
-              </MetricStat>
+                )}
+              </>
             )}
             <MetricStat
               label={t("studio.progress.model")}
@@ -470,26 +499,26 @@ export function ProgressSection({
               <HugeiconsIcon icon={Clock01Icon} className="size-3" />
               {t("studio.progress.elapsed", { value: formatDuration(elapsed) })}
             </span>
-            {!isHistorical && (
-              <span className="flex items-center gap-1">
-                <HugeiconsIcon icon={Timer01Icon} className="size-3" />
-                {t("studio.progress.eta", { value: formatDuration(eta) })}
-              </span>
-            )}
-            <span className="flex items-center gap-1">
-              <HugeiconsIcon icon={GpuIcon} className="size-3" />
-              {stepsPerSecond == null
-                ? t("studio.progress.noStepsPerSecond")
-                : t("studio.progress.stepsPerSecond", {
-                  value: stepsPerSecond.toFixed(2),
-                })}
-            </span>
-            {data.currentNumTokens != null && (
-              <span>
-                {t("studio.progress.tokens", {
-                  value: data.currentNumTokens.toLocaleString(),
-                })}
-              </span>
+            {!isDrafter && (
+              <>
+                {!isHistorical && (
+                  <span className="flex items-center gap-1">
+                    <HugeiconsIcon icon={Timer01Icon} className="size-3" />
+                    {t("studio.progress.eta", { value: formatDuration(eta) })}
+                  </span>
+                )}
+                <span className="flex items-center gap-1">
+                  <HugeiconsIcon icon={GpuIcon} className="size-3" />
+                  {stepsPerSecond == null
+                    ? t("studio.progress.noStepsPerSecond")
+                    : t("studio.progress.stepsPerSecond", {
+                      value: stepsPerSecond.toFixed(2),
+                    })}
+                </span>
+                {data.currentNumTokens != null && (
+                  <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
+                )}
+              </>
             )}
           </div>
         </div>

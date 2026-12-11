@@ -37,7 +37,8 @@
   "qwen3_moe"
  ],
  "core/training/parallel_plan.py": [
-  "bnb-4bit"
+  "bnb-4bit",
+  "deepseek41"
  ],
  "core/training/trainer.py": [
   "/LLM",
@@ -80,6 +81,8 @@
   "/.~",
   "457",
   "default",
+  "inkling2",
+  "inkling2_loop",
   "latest",
   "nemotron_h"
  ]
