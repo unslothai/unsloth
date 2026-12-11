@@ -77,7 +77,9 @@ def _config(model_type):
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
 
     if model_type not in CONFIG_MAPPING_NAMES:
-        pytest.skip(f"transformers {transformers.__version__} has no {model_type}")
+        pytest.skip(
+            reason = f"needs a transformers release that ships {model_type}; {transformers.__version__} does not"
+        )
     if model_type in ("qwen4_moe", "qwen4_exp"):
         return AutoConfig.for_model(
             model_type, text_config = dict(_TEXT), vision_config = dict(_VISION)
