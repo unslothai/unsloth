@@ -25,6 +25,8 @@ def mod(monkeypatch):
     spec.loader.exec_module(m)
     monkeypatch.delenv("UNSLOTH_DECODE_PROMOTE", raising = False)
     monkeypatch.setattr(m, "_on_cuda", lambda t: True)
+    # Loaded outside the package: the real check (test_replayable_is_the_decode_graphs_check) needs unsloth.
+    monkeypatch.setattr(m, "_replayable", lambda kwargs: kwargs.get("streamer") is None)
     cuda = types.SimpleNamespace(free = 4 * GIB, allocated = 10 * GIB, calls = [])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: cuda.calls.append("empty_cache"))
@@ -262,3 +264,27 @@ def test_an_eval_loop_keeps_its_promotions_recoverable(mod):
     gen = mod.generate_with_decode_promote(_generate(log, fail = 1))
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
     assert log[-3:] == [3, 3, 0] and all(b.disk is not None for b in sw.blocks)
+
+
+def test_an_out_of_memory_with_caller_state_is_not_retried(mod):
+    sw = _Swapper()
+    model = _Model(sw)
+    log = []
+    gen = mod.generate_with_decode_promote(_generate(log, fail = 1))
+    with pytest.raises(torch.OutOfMemoryError):
+        gen(
+            model,
+            input_ids = torch.zeros(1, 10, dtype = torch.long),
+            max_new_tokens = 32,
+            streamer = object(),
+        )
+    # One attempt only (a retry would stream the prefix twice); the layers are back on disk, promotion off.
+    assert log == [3] and all(b.disk is not None for b in sw.blocks) and mod._DISABLED[0]
+
+
+def test_replayable_is_the_decode_graphs_check():
+    from unsloth.models import _decode_promote, _generic_decode_graphs
+
+    assert not _decode_promote._replayable({"streamer": object()})
+    assert _decode_promote._replayable({"max_new_tokens": 4})
+    assert _generic_decode_graphs.replayable is not None

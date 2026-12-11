@@ -182,6 +182,11 @@ def _checkpointing_mode():
     return generation_checkpointing_mode
 
 
+def _replayable(kwargs):
+    from ._generic_decode_graphs import replayable
+    return replayable(kwargs)
+
+
 def _training_state(model):
     """What a generate's own restore puts back on success (training mode, checkpointing, module modes): a generate
     that raises skips it, so the out-of-memory retry starts from it instead of the inference state left behind."""
@@ -245,6 +250,11 @@ def generate_with_decode_promote(generate, for_training = None):
             output = generate(self, *args, **kwargs)
         except torch.OutOfMemoryError:
             if not swapper.__dict__.get("_vram_demotable"):
+                raise
+            if not _replayable(kwargs):
+                # A streamer, caller cache or stateful processor holds the failed attempt's tokens: no retry.
+                demote_for_training(self)
+                _DISABLED[0] = True
                 raise
             out_of_memory = True
         finally:
