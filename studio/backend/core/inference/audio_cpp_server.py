@@ -597,7 +597,15 @@ class AudioCppServer:
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
                 return cls._start_once(
-                    model, model_id, backend, binary, entry, cancel_event, on_process, max_threads, device
+                    model,
+                    model_id,
+                    backend,
+                    binary,
+                    entry,
+                    cancel_event,
+                    on_process,
+                    max_threads,
+                    device,
                 )
             except _LostPortError as lost:
                 if (
