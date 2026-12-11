@@ -181,13 +181,11 @@ def process_thread(conn, thread_id: str, *, profile: str = store.DEFAULT_PROFILE
             profile = profile,
         )
         if operations:
-            results = extraction.apply_operations(
+            results = extraction.apply_capture(
                 conn,
                 operations,
-                default_project_id = project_id,
                 thread_id = thread_id,
-                provenance = "dreaming",
-                actor = "dreaming",
+                text = text,
             )
             for result in results:
                 if not result.get("ok"):

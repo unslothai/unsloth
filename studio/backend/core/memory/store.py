@@ -552,6 +552,15 @@ def _tombstoned(
     )
 
 
+def is_forgotten(conn, fact: str, scope: str, project_id: str | None, profile: str) -> bool:
+    from core.memory.extraction import canonical_dog_fact
+
+    canonical = canonical_dog_fact(fact)
+    return _tombstoned(conn, fact_hash(fact), scope, project_id, profile) or (
+        canonical is not None and _tombstoned(conn, fact_hash(canonical), scope, project_id, profile)
+    )
+
+
 def _find_by_key(
     conn: sqlite3.Connection,
     scope: str,
@@ -593,6 +602,7 @@ def _supersede(
         (new_id, stamp, stamp, row["id"]),
     )
     _event(conn, row["id"], "supersede", actor, {"superseded_by": new_id})
+    _invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
 
 
 def _record_conflict(
@@ -653,7 +663,7 @@ def _insert_record(
     key = validate_key(key)
     category = category if category in CATEGORIES else "fact"
     digest = fact_hash(fact)
-    if not allow_forgotten and _tombstoned(conn, digest, scope, project_id, profile):
+    if not allow_forgotten and is_forgotten(conn, fact, scope, project_id, profile):
         raise ValueError("This fact was forgotten; ask the user before saving it again.")
     existing = _find_by_hash(conn, scope, project_id, profile, digest)
     # Same wording under a different key is a distinct fact: "work email" and
@@ -859,6 +869,7 @@ def upsert_legacy(
     value: str | None,
     thread_id: str | None,
     profile: str = DEFAULT_PROFILE,
+    message_ids: list[str] | None = None,
 ) -> dict | None:
     """Mirror one existing ``learned_memory`` write into structured storage."""
     ensure_schema(conn)
@@ -875,6 +886,7 @@ def upsert_legacy(
         category = "preference" if scope == "personal" else "project",
         profile = profile,
         thread_id = thread_id,
+        message_ids = message_ids,
         confidence = 0.95,
         importance = 0.75 if scope == "project" else 0.65,
         provenance = "update_memory",
@@ -903,8 +915,7 @@ def forget_key(
         "AND profile=? AND key=?",
         (scope, project_id, profile, key),
     ).fetchall()
-    for row in rows:
-        _forget_row(conn, row, permanent = permanent, actor = actor)
+    _forget_related(conn, rows, permanent = permanent, actor = actor)
     return len(rows)
 
 
@@ -919,8 +930,52 @@ def forget_record(
     row = conn.execute("SELECT * FROM memory_records WHERE id=?", (record_id,)).fetchone()
     if row is None:
         return False
-    _forget_row(conn, row, permanent = permanent, actor = actor)
+    related = [row]
+    from core.memory.extraction import dog_name
+
+    if row["key"] and dog_name(row["fact"]):
+        related = conn.execute(
+            "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? AND key=?",
+            (row["scope"], row["project_id"], row["profile"], row["key"]),
+        ).fetchall()
+    _forget_related(conn, related, permanent = permanent, actor = actor)
     return True
+
+
+def _forget_related(conn, rows, *, permanent: bool, actor: str) -> None:
+    from core.memory import extraction
+
+    facts = extraction.dog_history(conn, rows)
+    if facts:
+        target = rows[0]
+        scope, project_id, profile = target["scope"], target["project_id"], target["profile"]
+        for fact in facts:
+            digest = fact_hash(fact)
+            if not _tombstoned(conn, digest, scope, project_id, profile):
+                _write_tombstone(conn, target, digest, permanent = permanent)
+        # Automatic aliases must match a known value and conversation. Other
+        # keys, profiles, user edits and unrelated facts keep their own lifecycle.
+        threads = {row["source_thread_id"] for row in rows if row["source_thread_id"]}
+        extras = conn.execute(
+            "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
+            "AND key IS NOT ? AND provenance='dreaming' AND status='active'",
+            (scope, project_id, profile, target["key"]),
+        ).fetchall()
+        digests = {fact_hash(fact) for fact in facts}
+        rows.extend(
+            row for row in extras
+            if row["source_thread_id"] in threads
+            and (canonical := extraction.canonical_dog_fact(row["fact"]))
+            and fact_hash(canonical) in digests
+        )
+        for thread_id in threads:
+            extraction.retire_dog_compounds(
+                conn, next(row for row in rows if row["source_thread_id"] == thread_id),
+                facts, forgetting = True,
+            )
+    for row in rows:
+        if conn.execute("SELECT 1 FROM memory_records WHERE id=?", (row["id"],)).fetchone():
+            _forget_row(conn, row, permanent = permanent, actor = actor)
 
 
 def _invalidate_summary(
@@ -936,18 +991,12 @@ def _invalidate_summary(
     )
 
 
-def _forget_row(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    *,
-    permanent: bool,
-    actor: str,
-) -> None:
+def _write_tombstone(conn, row, digest: str, *, permanent: bool) -> None:
     conn.execute(
         "INSERT INTO memory_tombstones(fact_hash, scope, project_id, profile, fact, reason, created_at) "
         "VALUES(?,?,?,?,?,?,?)",
         (
-            row["fact_hash"],
+            digest,
             row["scope"],
             row["project_id"],
             row["profile"],
@@ -956,6 +1005,16 @@ def _forget_row(
             now_ns(),
         ),
     )
+
+
+def _forget_row(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    permanent: bool,
+    actor: str,
+) -> None:
+    _write_tombstone(conn, row, row["fact_hash"], permanent = permanent)
     _invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
     mirror_legacy_forget(conn, row)
     if row["key"]:

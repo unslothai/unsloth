@@ -3,11 +3,165 @@
 
 import json
 import sqlite3
+import subprocess
+import sys
 import time
 
 import pytest
 
 from core.memory import dreaming, extraction, store
+
+
+@pytest.mark.parametrize("tool_state,capture_after_forget,legacy_compound", [
+    ("completed", False, False), ("completed", True, False), ("completed", False, True),
+    ("partly_failed", False, False), ("unavailable", False, False),
+])
+def test_browser_memory_lifecycle(tmp_path, monkeypatch, tool_state, capture_after_forget, legacy_compound):
+    from core import chat_memory
+    from core.inference import file_history
+    from models.inference import ChatMessage
+    from storage import studio_db
+    from types import SimpleNamespace
+
+    path = tmp_path / "studio.db"
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
+    monkeypatch.setattr(dreaming, "_inference_running", lambda: False)
+    studio_db.upsert_app_settings({
+        "learned_memory_enabled": True,
+        "memory_retrieval_enabled": True,
+        "memory_auto_capture": True,
+        "memory_dreaming_enabled": True,
+        "memory_semantic_enabled": False,
+    })
+
+    def thread(id):
+        studio_db.upsert_chat_thread({
+            "id": id, "title": "Memory test", "modelType": "base", "modelId": "stub",
+            "archived": False, "createdAt": 1,
+        })
+
+    def request(thread_id, text):
+        payload = SimpleNamespace(
+            thread_id = thread_id, messages = [ChatMessage(role = "user", content = text)],
+        )
+        return chat_memory.apply_to_request(payload, 32768)
+
+    def turn(number, text, writes = ()):
+        mid = f"user-{number}"
+        studio_db.upsert_chat_message({
+            "id": mid, "threadId": "memory-chat", "role": "user",
+            "content": [{"type": "text", "text": text}], "createdAt": 2 * number,
+        })
+        request("memory-chat", text)
+        file_history.set_turn("memory-chat", mid)
+        chat_memory.offer("memory-chat")
+        try:
+            results = [
+                chat_memory.execute({"scope": "personal", "key": key, "value": value}, "memory-chat")
+                for key, value in writes
+            ]
+        finally:
+            file_history.set_turn(None, None)
+        studio_db.upsert_chat_message({
+            "id": f"assistant-{number}", "threadId": "memory-chat", "parentId": mid,
+            "role": "assistant", "content": [{"type": "text", "text": "Synthetic reply."}],
+            "createdAt": 2 * number + 1,
+        })
+        return results
+
+    def active():
+        with studio_db.connection() as conn:
+            return store.list_records(conn, scopes = [("personal", None)])
+
+    thread("memory-chat")
+    thread("fresh-chat")
+    tool_writes = (
+        ("preferred_language", "The user's favorite programming language is Python."),
+        ("fictional_dog_name", "The user's fictional dog's name is Atlas."),
+        ("concise_explanations", "The user prefers concise technical explanations."),
+    )
+    if tool_state == "partly_failed":
+        tool_writes = (tool_writes[0], ("bad-key", tool_writes[1][1]))
+    elif tool_state == "unavailable":
+        tool_writes = ()
+    compound = (
+        "My favorite programming language is Python, my fictional dog's name "
+        "is Atlas, and I prefer concise technical explanations."
+    )
+    results = turn(1, "Remember that " + compound, tool_writes)
+    if tool_state == "partly_failed":
+        assert results[1].startswith("Error:")
+    else:
+        assert all(result.startswith("Memory updated:") for result in results)
+    if not capture_after_forget:
+        dreaming.run_once(force = True)
+    assert len(active()) == 3
+    if tool_state == "completed":
+        assert all(row["source_message_ids"] == ["user-1"] for row in active())
+    assert "Atlas" in request("fresh-chat", "What do you remember about my dog?")
+    if legacy_compound:
+        with studio_db.connection(begin = "BEGIN IMMEDIATE") as conn:
+            record, _ = store.add(
+                conn, scope = "personal", fact = compound,
+                key = store.derive_key(compound, unique = True), thread_id = "memory-chat",
+                message_ids = ["user-1"], provenance = "dreaming",
+            )
+            store.mirror_legacy_record(conn, record)
+    turn(2, "What do you remember about my preferences and my dog?")
+    tool_correction = (
+        "The user's fictional dog's name is Orion (corrected from Atlas)." if legacy_compound
+        else "The user's fictional dog's name changed from Atlas to Orion."
+    )
+    turn(3, "Actually, my dog's name is now Orion, not Atlas. Remember this correction.",
+         [("fictional_dog_name", tool_correction)] if tool_state == "completed" else ())
+    turn(4, "Explain how a Python dictionary works.")
+    if not capture_after_forget:
+        dreaming.run_once(force = True)
+    assert any("fictional dog's name is Orion" in row["fact"] for row in active())
+    assert all("Atlas" not in row["fact"] for row in active())
+    with studio_db.connection() as conn:
+        assert conn.execute(
+            "SELECT status FROM memory_records WHERE fact LIKE '%Atlas%'"
+        ).fetchone()[0] == "superseded"
+    key = next(row["key"] for row in active() if "Orion" in row["fact"])
+    results = turn(5, "Forget everything you remember about my dog.", [(key, None)])
+    assert results == [f"Memory updated: personal.{key}"]
+    turn(6, "What do you remember about my dog?")
+    turn(7, "Do not remember this.")
+    turn(8, "Remember this correction.")
+    dreaming.run_once(force = True)
+    rows = active()
+    assert len(rows) == 2
+    assert sum("Python" in row["fact"] for row in rows) == 1
+    assert sum("concise technical explanations" in row["fact"] for row in rows) == 1
+    fresh_context = request("fresh-chat", "What do you remember about my dog?") or ""
+    assert "Atlas" not in fresh_context and "Orion" not in fresh_context
+
+    subprocess.run(
+        [sys.executable, "-c", """
+import sys
+from pathlib import Path
+from core.memory import dreaming, store
+from core import chat_memory
+from storage import studio_db
+studio_db.studio_db_path = lambda: Path(sys.argv[1])
+assert not dreaming.run_once(force=True)['threads']
+with studio_db.connection() as conn:
+    facts = conn.execute('SELECT fact FROM memory_records').fetchall()
+    summary = store.summary(conn, scope='personal')['text']
+    tombs = {row[0] for row in conn.execute('SELECT fact_hash FROM memory_tombstones WHERE fact IS NULL')}
+    assert all(store.fact_hash(f"The user's dog's name is {name}.") in tombs for name in ('Atlas', 'Orion'))
+assert len(facts) == 2
+assert 'Python' in summary and 'concise technical explanations' in summary
+legacy = str(chat_memory.read()['entries'])
+for name in ('Atlas', 'Orion'):
+    for text in (summary, legacy, str([row[0] for row in facts])):
+        assert name not in text
+fresh = chat_memory.context('fresh-chat', 32768, query='What do you remember about my dog?')['text']
+assert 'Atlas' not in fresh and 'Orion' not in fresh
+""", str(path)],
+        check = True,
+    )
 
 
 @pytest.fixture

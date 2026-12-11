@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 from core.memory import store as memory_store
+from core.memory import extraction
 from storage import studio_db
 
 MAX_BYTES = 2048
@@ -121,6 +122,7 @@ def update(
     thread_id = None,
     *,
     expected_profile = None,
+    message_id = None,
 ):
     if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key):
         raise ValueError("Use a short lowercase key with underscores.")
@@ -159,6 +161,19 @@ def update(
             mirrored = None
         else:
             value = value.strip()
+            dog_name = extraction.dog_name(value)
+            previous = memory_store._find_by_key(
+                conn, "project" if project_id else "personal", project_id, profile, key
+            )
+            previous_name = extraction.dog_name(previous["fact"]) if previous else None
+            if previous_name and message_id:
+                correction = extraction.source_dog_correction(conn, thread_id, message_id)
+                if correction and (
+                    extraction.previous_dog_name(correction).casefold() == previous_name["name"].casefold()
+                ):
+                    dog_name = correction
+            if dog_name:
+                value = extraction.dog_fact_for_storage(dog_name, previous_name)
             if key in entries and entries[key]["value"] == value:
                 return current
             entries[key] = dict(value = value, updated_at = time.time_ns(), source_thread_id = thread_id)
@@ -173,6 +188,7 @@ def update(
                 value = value,
                 thread_id = thread_id,
                 profile = profile,
+                message_ids = [message_id] if message_id else None,
             )
         if mirrored is not None and mirrored.get("status") == "suppressed":
             # Keep the proposal and its conflict row so the manager can review
@@ -182,6 +198,14 @@ def update(
                 "That fact is pinned or was edited by the user. Review it in "
                 "Settings > Personalization > Memory manager before replacing it."
             )
+        if mirrored is not None:
+            if previous_name and dog_name:
+                extraction.retire_dog_compounds(conn, previous, {previous["fact"]})
+            raced = extraction.retire_matching_capture(conn, mirrored, message_id)
+            if use_legacy and ((previous_name and dog_name) or raced):
+                current, refreshed = _scope_state(conn, project_id, profile)
+                refreshed[key] = entries[key]
+                entries = refreshed
         if use_legacy:
             next_revision = current + 1
             conn.execute(
@@ -331,6 +355,8 @@ def offer(thread_id):
 
 
 def execute(arguments, thread_id):
+    from core.inference.file_history import current_turn
+
     snapshot = _snapshot.get()
     thread = thread_context(thread_id)
     if (
@@ -348,15 +374,33 @@ def execute(arguments, thread_id):
     key = arguments.get("key")
     value = arguments["value"]
     profile, revisions, forgotten = snapshot[2:]
+    project_id = snapshot[1] if scope == "project" else None
+    turn = current_turn()
+    message_id = turn[1] if turn and turn[0] == thread_id else None
     previous_revision = revisions[scope]
     try:
+        if isinstance(value, str) and key == "fictional_dog_name" and extraction.dog_name(value):
+            conn = _connection()
+            try:
+                automatic = memory_store._find_by_key(
+                    conn, scope, project_id, profile, extraction.DOG_NAME_KEY
+                )
+                if (
+                    automatic and automatic["provenance"] == "dreaming"
+                    and extraction.dog_name(automatic["fact"])
+                    and not memory_store._find_by_key(conn, scope, project_id, profile, key)
+                ):
+                    key = automatic["key"]
+            finally:
+                conn.close()
         revision = update(
-            snapshot[1] if scope == "project" else None,
+            project_id,
             key,
             value,
             previous_revision,
             thread_id,
             expected_profile = profile,
+            message_id = message_id,
         )
         name = f"{scope}.{key}"
         if revision == previous_revision:

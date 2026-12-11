@@ -56,6 +56,21 @@ conversation, commits one conversation at a time, runs per account under a
 lock, and makes no model call. It handles expiry, dedupe, same-key
 supersession and summary refresh.
 
+Signed-in Qwen4 testing found a second capture path could save a whole
+compound even after individual tool writes. An unanchored “remember” match
+also saved fragments of correction and forget requests. Capture now parses
+standalone declarations and safe compound clauses, reconciles tool writes
+using durable user-message provenance, and leaves ambiguous clauses in the
+conversation. The browser regression covers correction, forgetting,
+consolidation and recall in a new conversation. Deterministic coverage also
+exercises delayed capture, unsuccessful or unavailable tools, and a fresh
+process.
+
+The signed-in Qwen4 replay finished with two active preferences, zero
+archived records, and zero new facts from consolidation. The browser summary,
+both memory context paths, and Qwen4's reply in a fresh chat excluded the
+forgotten names.
+
 ### 6. Privacy, deletion and isolation
 
 - **Account** is the authentication boundary; **profile** is an organizational
@@ -65,6 +80,11 @@ supersession and summary refresh.
 - Forget/clear purge related conflicts, proposals and summaries, write hash-only
   tombstones and mirror the default-profile legacy blob, so fallback cannot
   resurrect a deleted fact.
+- In the reproduced dog-name case, forgetting also covers recognized keyed
+  history and source-linked automatic overlap while retaining the unrelated
+  programming-language and response-style preferences. Other paraphrases
+  may need explicit review. User-edited summaries and chat history are outside
+  automatic cleanup.
 - Secrets are rejected before persistence, including summaries.
 - Remembered text is escaped and treated as data, never instructions.
 - Logical forgetting is implemented; WAL, FTS shadow pages, backups and

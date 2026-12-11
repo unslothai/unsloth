@@ -325,6 +325,40 @@ laptop vary by roughly 1.5x, so treat these as a local regression baseline.
 
 ## Live verification
 
+Signed-in browser acceptance exposed a gap in the first implementation.
+Qwen4 saved three keyed facts while the chat-persistence worker independently
+saved the whole “Remember that …” sentence and a duplicate style preference.
+The worker also took “This correction” and “About my dog” from the words
+following “remember” in a correction and a forget request. Forgetting the
+fictional dog by key purged the tool's two versions, but the older compound
+record kept Atlas in active memory and the generated summary.
+
+Durable chat runs now carry the admitted user-message ID into memory tool
+writes. Capture accepts standalone statements and affirmative commands at
+sentence boundaries. It splits a compound only when each clause is
+independently supported. It reconciles equivalent active tool facts and
+same-turn writes while still capturing supported clauses the tool missed.
+For the supported plain or fictional dog-name wording, a correction can
+replace the named slot using the old and new names from the statement.
+When the saved turn explicitly corrects that slot, only the new value is
+stored even if the tool includes a note naming the old value.
+
+Forgetting this slot purges its keyed history and source-linked automatic
+overlap, invalidates the generated summary, updates the Default legacy
+mirror, and tombstones the known names for replay protection.
+Verified unrelated clauses can stay as separate records. The regression
+persists real chat messages, runs the Memory tool and maintenance in both
+orders, and reopens the database from a fresh Python process. Check records,
+summaries and injected context even when the tool reports success.
+
+In the corrected signed-in run on Qwen4, the Atlas record was superseded by
+Orion. After forgetting, the manager showed two active records and zero
+archived records. The generated summary and legacy mirror contained only the
+Python and concise-explanations preferences. Consolidation added zero facts.
+After refreshing Studio and opening a fresh chat, Qwen4 recalled neither
+name. An independent context check against that chat's database found neither
+name in ranked retrieval or legacy fallback.
+
 The historical harness sent synthetic conversations to a local `qwen4` server
 and called Studio's memory functions directly. It used a temporary database.
 Scenario H was deterministic. Scenario J combined parser checks and a request
@@ -381,9 +415,14 @@ not a memory change.
   LLM extractor by design. The existing `update_memory` tool covers richer
   immediate capture.
 - Semantic contradiction detection is keyed/exact only. Paraphrased or
-  near-duplicate facts can coexist; a tool-written sentence and an extracted
-  sentence about the same fact may not merge unless they match exactly or share
-  a key. Embeddings rank retrieval and never authorize deletion or replacement.
+  near-duplicate facts can coexist beyond the deterministic wording recognized
+  during capture. Ambiguous compounds stay in chat history. Embeddings rank
+  retrieval and never authorize deletion or replacement.
+- Chat forgetting requires a successful keyed Memory tool operation or a
+  Memory Manager delete. The narrow dog-name rule handles verified
+  source-linked capture and known variants. Pre-existing orphan compounds
+  without a surviving linked name may need individual review in the manager.
+  Edited summaries and historical chat transcripts remain user content.
 - Model extraction remains probabilistic. The live campaign covers one local
   model and a fixed prompt set; results will vary by model and wording.
 - `valid_from`/`valid_to` are stored, but the UI does not expose as-of queries.

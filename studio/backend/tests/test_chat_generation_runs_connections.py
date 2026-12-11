@@ -249,7 +249,8 @@ async def _create(supervisor):
 async def test_a_stream_that_sets_the_run_event_in_teardown_still_completes(thread, monkeypatch):
     from routes import inference
 
-    async def fake(_payload, request, _subject, *, cancel_on_disconnect):
+    async def fake(payload, request, _subject, *, cancel_on_disconnect):
+        assert payload.user_message_id == "user-1"
         event = request.state.generation_cancel_event
 
         async def body():
