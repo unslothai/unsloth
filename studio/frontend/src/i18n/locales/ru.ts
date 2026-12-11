@@ -224,7 +224,8 @@ export const ru = {
     tabs: "Вкладки браузера",
     newTab: "Новая вкладка",
     newTabFullView: "Новая вкладка во весь экран",
-    newTabFloating: "Новая вкладка в плавающем окне",
+    editorPreview: "Предпросмотр редактора",
+    editorPreviewDescription: "Смотрите 3D-сцену вживую",
     closeTab: "Закрыть вкладку",
     close: "Закрыть браузер",
     show: "Показать браузер",
@@ -547,6 +548,7 @@ export const ru = {
       history: "История",
       downloads: "Загрузки",
       bookmarks: "Закладки",
+      editor: "Предпросмотр редактора",
       search: "Поиск",
       today: "Сегодня",
       yesterday: "Вчера",
@@ -1629,6 +1631,10 @@ export const ru = {
         toggleBrowserFullView: {
           label: "Переключить полноэкранный режим браузера",
           description: "Показать браузер на всё окно, а чат поверх него",
+        },
+        toggleEditorPreview: {
+          label: "Переключить предпросмотр редактора",
+          description: "Показать или скрыть окно редактора в реальном времени рядом с чатом",
         },
         openSettings: {
           label: "Открыть настройки",

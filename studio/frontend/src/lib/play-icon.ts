@@ -3,13 +3,15 @@
 
 import { createLucideIcon } from "lucide-react";
 
-// Play icon by Kryston Schwarze, CC BY 4.0.
-// No fill on the path, so `fill-current` callers still get a solid triangle.
+// Play (linear) from the Solar icon set, CC BY 4.0, its points drawn at 80% (the original nearly
+// fills its box) and 1 unit right of centre: a triangle's weight sits on its flat side, so a
+// box-centred one looks left of centre (Lucide's play is offset the same way). Scaled points, not a
+// transform, so the stroke stays the caller's width. No fill, so `fill-current` gives a solid one.
 export const PlayIcon = createLucideIcon("play", [
   [
     "path",
     {
-      d: "M5 17.334V6.667c0-.88 0-1.32.185-1.58a1 1 0 0 1 .687-.412c.317-.04.705.166 1.48.58l10 5.333l.004.002c.857.457 1.286.686 1.427.99c.122.266.122.573 0 .839c-.141.305-.571.535-1.43.993l-10 5.333c-.777.414-1.164.62-1.48.58a1 1 0 0 1-.688-.412C5 18.653 5 18.213 5 17.333",
+      d: "M5.32 6.4263L5.32 17.5737C5.32 19.421 7.3475 20.5888 8.9973 19.6916L19.2469 14.1179C20.9444 13.1948 20.9444 10.8052 19.2469 9.8821L8.9973 4.3084C7.3475 3.4112 5.32 4.5789 5.32 6.4263Z",
       key: "play",
     },
   ],

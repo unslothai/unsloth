@@ -224,7 +224,8 @@ export const de = {
     tabs: "Browser-Tabs",
     newTab: "Neuer Tab",
     newTabFullView: "Neuer Tab in Vollansicht",
-    newTabFloating: "Neuer Tab in schwebendem Fenster",
+    editorPreview: "Editor-Vorschau",
+    editorPreviewDescription: "Deine 3D-Szene live ansehen",
     closeTab: "Tab schließen",
     close: "Browser schließen",
     show: "Browser anzeigen",
@@ -547,6 +548,7 @@ export const de = {
       history: "Verlauf",
       downloads: "Downloads",
       bookmarks: "Lesezeichen",
+      editor: "Editor-Vorschau",
       search: "Suchen",
       today: "Heute",
       yesterday: "Gestern",
@@ -1635,6 +1637,10 @@ export const de = {
         toggleBrowserFullView: {
           label: "Browser-Vollansicht umschalten",
           description: "Den Browser im ganzen Fenster zeigen, mit dem Chat darüber",
+        },
+        toggleEditorPreview: {
+          label: "Editor-Vorschau umschalten",
+          description: "Den Live-Viewport des Editors neben dem Chat ein- oder ausblenden",
         },
         openSettings: {
           label: "Einstellungen öffnen",

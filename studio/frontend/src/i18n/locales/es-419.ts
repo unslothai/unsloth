@@ -233,7 +233,8 @@ export const es419 = {
     tabs: "Pestañas del navegador",
     newTab: "Nueva pestaña",
     newTabFullView: "Nueva pestaña en vista completa",
-    newTabFloating: "Nueva pestaña en ventana flotante",
+    editorPreview: "Vista previa del editor",
+    editorPreviewDescription: "Mira tu escena 3D en vivo",
     closeTab: "Cerrar pestaña",
     close: "Cerrar navegador",
     show: "Mostrar navegador",
@@ -595,6 +596,7 @@ export const es419 = {
       history: "Historial",
       downloads: "Descargas",
       bookmarks: "Marcadores",
+      editor: "Vista previa del editor",
       search: "Buscar",
       today: "Hoy",
       yesterday: "Ayer",
@@ -1770,6 +1772,10 @@ export const es419 = {
           label: "Alternar vista completa del navegador",
           description:
             "Mostrar el navegador en toda la ventana, con el chat flotando encima",
+        },
+        toggleEditorPreview: {
+          label: "Alternar vista previa del editor",
+          description: "Mostrar u ocultar la vista en vivo del editor junto al chat",
         },
         openSettings: {
           label: "Abrir configuración",

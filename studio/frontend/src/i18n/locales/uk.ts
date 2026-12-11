@@ -232,7 +232,8 @@ export const uk = {
     tabs: "Вкладки браузера",
     newTab: "Нова вкладка",
     newTabFullView: "Нова вкладка на весь екран",
-    newTabFloating: "Нова вкладка в плаваючому вікні",
+    editorPreview: "Попередній перегляд редактора",
+    editorPreviewDescription: "Дивіться свою 3D-сцену наживо",
     closeTab: "Закрити вкладку",
     close: "Закрити браузер",
     show: "Показати браузер",
@@ -594,6 +595,7 @@ export const uk = {
       history: "Історія",
       downloads: "Завантаження",
       bookmarks: "Закладки",
+      editor: "Попередній перегляд редактора",
       search: "Пошук",
       today: "Сьогодні",
       yesterday: "Учора",
@@ -1768,6 +1770,10 @@ export const uk = {
         toggleBrowserFullView: {
           label: "Перемкнути повний вигляд браузера",
           description: "Показати браузер на все вікно з чатом поверх нього",
+        },
+        toggleEditorPreview: {
+          label: "Перемкнути попередній перегляд редактора",
+          description: "Показати або сховати живе вікно редактора поруч із чатом",
         },
         openSettings: {
           label: "Відкрити налаштування",

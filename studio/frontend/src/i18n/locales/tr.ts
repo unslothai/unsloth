@@ -232,7 +232,8 @@ export const tr = {
     tabs: "Tarayıcı sekmeleri",
     newTab: "Yeni sekme",
     newTabFullView: "Tam görünümde yeni sekme",
-    newTabFloating: "Kayan pencerede yeni sekme",
+    editorPreview: "Düzenleyici önizlemesi",
+    editorPreviewDescription: "3B sahnenizi canlı izleyin",
     closeTab: "Sekmeyi kapat",
     close: "Tarayıcıyı kapat",
     show: "Tarayıcıyı göster",
@@ -593,6 +594,7 @@ export const tr = {
       history: "Geçmiş",
       downloads: "İndirilenler",
       bookmarks: "Yer imleri",
+      editor: "Düzenleyici önizlemesi",
       search: "Ara",
       today: "Bugün",
       yesterday: "Dün",
@@ -1756,6 +1758,10 @@ export const tr = {
           label: "Tarayıcı tam görünümünü aç/kapat",
           description:
             "Tarayıcıyı tüm pencere boyunca gösterin, sohbet üzerinde yüzer",
+        },
+        toggleEditorPreview: {
+          label: "Düzenleyici önizlemesini aç/kapat",
+          description: "Sohbetin yanındaki canlı düzenleyici görünümünü göster veya gizle",
         },
         openSettings: {
           label: "Ayarları aç",

@@ -232,7 +232,8 @@ export const pl = {
     tabs: "Karty przeglądarki",
     newTab: "Nowa karta",
     newTabFullView: "Nowa karta w pełnym widoku",
-    newTabFloating: "Nowa karta w pływającym oknie",
+    editorPreview: "Podgląd edytora",
+    editorPreviewDescription: "Oglądaj swoją scenę 3D na żywo",
     closeTab: "Zamknij kartę",
     close: "Zamknij przeglądarkę",
     show: "Pokaż przeglądarkę",
@@ -594,6 +595,7 @@ export const pl = {
       history: "Historia",
       downloads: "Pobrane",
       bookmarks: "Zakładki",
+      editor: "Podgląd edytora",
       search: "Szukaj",
       today: "Dzisiaj",
       yesterday: "Wczoraj",
@@ -1771,6 +1773,10 @@ export const pl = {
           label: "Przełącz pełny widok przeglądarki",
           description:
             "Pokaż przeglądarkę w całym oknie, z czatem unoszącym się nad nią",
+        },
+        toggleEditorPreview: {
+          label: "Przełącz podgląd edytora",
+          description: "Pokaż lub ukryj podgląd edytora na żywo obok czatu",
         },
         openSettings: {
           label: "Otwórz ustawienia",
