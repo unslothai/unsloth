@@ -32,10 +32,12 @@ import {
 import {
   cutAbortsSpeechRequest,
   isChatModelVoice,
+  voiceSpeakerFor,
   voiceTtsCanClone,
   voiceVariesPerSentence,
 } from "../voice/voice-models";
 import { asideBlocked, createClipLedger, type ClipLedger } from "../voice/tts-clip-ledger";
+import { createWarmJoin } from "../voice/aside-warm";
 
 export { splitStreaming };
 
@@ -46,8 +48,6 @@ const MAX_QUEUED_CLIPS = 2;
 // Paused, no barge-in can land, so synthesis runs ahead; bounded because a decoded sentence is a few MB.
 const MAX_QUEUED_CLIPS_HELD = 8;
 const ENVELOPE_BUCKET_S = 1 / 60;
-
-const getPlayCtx = getVoicePlayContext;
 
 function wavBytesFromDataUrl(url: string): ArrayBuffer {
   const binary = atob(url.slice(url.indexOf(",") + 1));
@@ -227,7 +227,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   onEndRef.current = onPlaybackEnd;
   // isPlaying follows the ledger alone, so a clip that never sounds cannot hold it on.
   const [ledger] = useState<ClipLedger>(() => createClipLedger({
-    ctx: getPlayCtx,
+    ctx: getVoicePlayContext,
     frozen: () => pausedRef.current || heldRef.current,
     onBusy: () => setIsPlaying(true),
     onIdle: () => {
@@ -240,40 +240,39 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
   }));
-  const clipsRef = useRef(ledger);
 
   const primeAudio = useCallback(() => {
-    void getPlayCtx()?.resume().catch(() => {});
+    void getVoicePlayContext()?.resume().catch(() => {});
   }, []);
 
   const meter = useCallback(() => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     rafRef.current = null;
-    if (!ctx || clipsRef.current.size === 0) {
+    if (!ctx || ledger.size === 0) {
       voiceOutputLevel.current = 0;
       return;
     }
     let level = 0;
-    for (const clip of clipsRef.current.clips()) {
+    for (const clip of ledger.clips()) {
       const i = Math.floor((ctx.currentTime - clip.start) / ENVELOPE_BUCKET_S);
       if (i >= 0 && i < clip.env.length) level = clip.env[i] ?? 0;
     }
     voiceOutputLevel.current = level;
     rafRef.current = requestAnimationFrame(meter);
-  }, []);
+  }, [ledger]);
 
   const stop = useCallback(() => {
-    voiceTrace("tts.stop", { clips: clipsRef.current.size, stream: Boolean(streamRef.current) });
+    voiceTrace("tts.stop", { clips: ledger.size, stream: Boolean(streamRef.current) });
     reqRef.current += 1;
     if (pausedRef.current) {
       pausedRef.current = false;
-      if (!heldRef.current) void getPlayCtx()?.resume().catch(() => {});
+      if (!heldRef.current) void getVoicePlayContext()?.resume().catch(() => {});
     }
     if (cutAbortsSpeechRequest(useChatRuntimeStore.getState().selectedVoiceModelId)) {
       abortRef.current?.abort();
     }
     abortRef.current = null;
-    clipsRef.current.clear();
+    ledger.clear();
     playHeadRef.current = 0;
     streamRef.current = null;
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -281,7 +280,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     voiceOutputLevel.current = 0;
     setIsSpeaking(false);
     setIsPlaying(false);
-  }, []);
+  }, [ledger]);
 
   // One sentence is often too short to tell, so detect over the reply so far; the UI locale is the fallback.
   const replyLanguage = useCallback((sentence: string, reqId: number): string => {
@@ -299,7 +298,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       reqId: number,
       onResponse?: (timing?: TtsTiming) => void,
     ): Promise<AudioBuffer | null> => {
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!ctx) return null;
       const request = async () => {
         const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker, params } =
@@ -312,16 +311,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         // The chat model's voice uses params.checkpoint, which may be a kept slot.
         const model = isChatModelVoice(selectedVoiceModelId) ? params.checkpoint : selectedVoiceModelId;
         const voiceId = voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "";
+        const speaker = voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker);
         const speak = (reference: VoiceReference | null) =>
           generateStudioTtsClip(spoken, signal, {
             model,
             voiceId,
-            speaker: selectedVoiceSpeaker,
+            speaker,
             reference: reference ?? undefined,
             audioOptions: voiceModeTtsOptions(selectedVoiceModelId),
           });
         const clip =
-          !voiceId && !selectedVoiceSpeaker && voiceVariesPerSentence(selectedVoiceModelId)
+          !voiceId && !speaker && voiceVariesPerSentence(selectedVoiceModelId)
             ? await withVoicePin(model, speak, async () => {
                 // Not on the reply's signal: a barge-in must not lose the session voice.
                 const drawn = await generateStudioTtsClip(VOICE_REFERENCE_TEXT, undefined, {
@@ -342,24 +342,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         onResponse?.(clip.timing);
         return clip.url;
       };
-      // A named generation lets "switch model by request" swap the chat model out for the voice: own the slot first.
-      // A pick changed while it loaded resolves the old load: ask again until the slot holds the current pick.
-      // Per sentence even when the flag says loaded: a voice ejected from Loaded models keeps the flag set.
-      const check = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
-      if (check && (slotFailedReqRef.current === reqId || !(await check()))) {
-        slotFailedReqRef.current = reqId;
-        return null;
-      }
-      if (reqRef.current !== reqId) return null;
-      for (let tries = 0; !useChatRuntimeStore.getState().voiceSlotLoaded; tries++) {
+      // Owned per sentence so "switch model by request" can't swap the chat for it; retried while a new pick loads.
+      for (let tries = 0; ; tries++) {
         const ensure = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
         if (!ensure) break;
         if (slotFailedReqRef.current === reqId) return null;
-        if (tries >= 3 || !(await ensure())) {
+        if (tries >= 4 || !(await ensure())) {
           slotFailedReqRef.current = reqId;
           return null;
         }
         if (reqRef.current !== reqId) return null;
+        if (useChatRuntimeStore.getState().voiceSlotLoaded) break;
       }
       let url: string;
       try {
@@ -382,7 +375,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       let decoded: AudioBuffer;
       try {
         decoded = await ctx.decodeAudioData(bytes.slice(0));
-      } catch (error) {
+      } catch {
         // A clip the decoder refused once has decoded on the second try, so retry once before giving up.
         voiceTrace("tts.decodeRetry", { bytes: bytes.byteLength });
         decoded = await ctx.decodeAudioData(bytes.slice(0));
@@ -402,7 +395,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   const schedule = useCallback(
     (buffer: AudioBuffer, text: string, entries: readonly PlayedEntry[] = []): number | null => {
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!ctx) return null;
       // WebKit parks the context when another surface takes the audio session; start() on it is silent.
       if (ctx.state !== "running" && !pausedRef.current && !heldRef.current)
@@ -415,18 +408,18 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         inMs: Math.round((start - ctx.currentTime) * 1000),
         seconds: Math.round(buffer.duration * 1000) / 1000,
       });
-      clipsRef.current.add({ source, start, duration: buffer.duration, text, env: envelopeOf(buffer) });
+      ledger.add({ source, start, duration: buffer.duration, text, env: envelopeOf(buffer) });
       streamRef.current?.log.push({ entries, start, duration: buffer.duration });
       playHeadRef.current = start + buffer.duration;
       if (rafRef.current === null) rafRef.current = requestAnimationFrame(meter);
       return start;
     },
-    [meter],
+    [meter, ledger],
   );
 
   // The first reply clip ends the voice turn; asides don't count.
   const markAudible = useCallback((st: Stream, start: number | null) => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     if (st.audible || start === null || !ctx) return;
     st.audible = true;
     if (!st.turnId) return;
@@ -448,7 +441,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         const st = streamRef.current;
         if (!live() || !st) return;
         if (st.next < st.sentences.length) {
-          if (clipsRef.current.size >= (heldRef.current ? MAX_QUEUED_CLIPS_HELD : MAX_QUEUED_CLIPS)) {
+          if (ledger.size >= (heldRef.current ? MAX_QUEUED_CLIPS_HELD : MAX_QUEUED_CLIPS)) {
             await sleep(40);
             continue;
           }
@@ -457,7 +450,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             pending,
             first,
             final: st.final,
-            playing: clipsRef.current.size > 0,
+            playing: ledger.size > 0,
             waitedMs: waitSince === null ? 0 : performance.now() - waitSince,
           });
           if (take === 0) {
@@ -511,8 +504,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           await sleep(40);
         }
       }
-      const ctx = getPlayCtx();
-      while (live() && clipsRef.current.size > 0) {
+      const ctx = getVoicePlayContext();
+      while (live() && ledger.size > 0) {
         if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;
         await sleep(50);
       }
@@ -533,7 +526,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       setIsPlaying(false);
       onEndRef.current?.();
     },
-    [synthesize, schedule, markAudible],
+    [synthesize, schedule, markAudible, ledger],
   );
 
   const beginStream = useCallback((meta?: StreamMeta) => {
@@ -584,12 +577,12 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         return;
       }
       const reqId = reqRef.current;
-      const blocked = () => asideBlocked(clipsRef.current, { patient, replySynth: realSynthRef.current });
+      const blocked = () => asideBlocked(ledger, { patient, replySynth: realSynthRef.current });
       const play = (buffer: AudioBuffer, cached: boolean, said = text) => {
         // The reply may have ended while this synthesized: a late filler would talk over the next turn.
         if (reqRef.current !== reqId || streamRef.current !== st || st.final) return;
         if (blocked()) {
-          voiceTrace("tts.asideDropped", { text: said, cached, clips: clipsRef.current.size, synth: realSynthRef.current });
+          voiceTrace("tts.asideDropped", { text: said, cached, clips: ledger.size, synth: realSynthRef.current });
           return;
         }
         voiceTrace("tts.aside", { text: said, cached });
@@ -602,7 +595,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         return;
       }
       if (blocked()) {
-        voiceTrace("tts.asideDropped", { text, cached: false, clips: clipsRef.current.size, synth: realSynthRef.current });
+        voiceTrace("tts.asideDropped", { text, cached: false, clips: ledger.size, synth: realSynthRef.current });
         return;
       }
       // Live synthesis competes with the model for the GPU: say a ready stand-in now, cache this one.
@@ -631,12 +624,13 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         })
         .catch(() => {});
     },
-    [synthesize, schedule, asides, keepAside],
+    [synthesize, schedule, asides, keepAside, ledger],
   );
 
   const warmingRef = useRef(new Set<string>());
+  const warmJoinRef = useRef(createWarmJoin());
   const warmAsides = useCallback(
-    async (texts: readonly string[]) => {
+    (texts: readonly string[]) => warmJoinRef.current(currentVoiceKey(), async () => {
       let added = 0;
       const voice = currentVoiceKey();
       for (const text of texts) {
@@ -658,7 +652,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         }
       }
       if (added) voiceTrace("tts.warm", { added, cached: asides().size, of: texts.length });
-    },
+    }),
     [synthesize, asides, keepAside],
   );
 
@@ -679,7 +673,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const feedClip = useCallback(
     (wavBase64: string) => {
       const st = streamRef.current;
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!st || st.reqId !== reqRef.current || st.final || !ctx) return;
       const reqId = st.reqId;
       st.untimed = true;
@@ -723,32 +717,32 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   // Held even with no clip scheduled: the next sentence is often still synthesizing and must not start under the check.
   const pausePlayback = useCallback(() => {
-    voiceTrace("tts.pause", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: clipsRef.current.size });
+    voiceTrace("tts.pause", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size });
     if (pausedRef.current || !streamRef.current) return;
     pausedRef.current = true;
-    void getPlayCtx()?.suspend().catch(() => {});
-  }, []);
+    void getVoicePlayContext()?.suspend().catch(() => {});
+  }, [ledger]);
 
   const resumePlayback = useCallback(() => {
-    voiceTrace("tts.resume", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: clipsRef.current.size, ctx: getPlayCtx()?.state });
+    voiceTrace("tts.resume", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size, ctx: getVoicePlayContext()?.state });
     if (!pausedRef.current) return;
     pausedRef.current = false;
-    if (!heldRef.current) void getPlayCtx()?.resume().catch(() => {});
-  }, []);
+    if (!heldRef.current) void getVoicePlayContext()?.resume().catch(() => {});
+  }, [ledger]);
 
   const holdPlayback = useCallback((held: boolean) => {
-    voiceTrace("tts.hold", { held, stream: Boolean(streamRef.current), clips: clipsRef.current.size });
+    voiceTrace("tts.hold", { held, stream: Boolean(streamRef.current), clips: ledger.size });
     if (heldRef.current === held) return;
     heldRef.current = held;
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     if (!ctx) return;
     if (held) void ctx.suspend().catch(() => {});
     else if (!pausedRef.current) void ctx.resume().catch(() => {});
-  }, []);
+  }, [ledger]);
 
   // Audible position, not scheduled: same latency correction as the stream end.
   const playbackPosition = useCallback((): number => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     return ctx ? ctx.currentTime - ((ctx.outputLatency ?? 0) + (ctx.baseLatency ?? 0)) : 0;
   }, []);
 
@@ -760,17 +754,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   useEffect(() => stop, [stop]);
 
   useEffect(() => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     if (!ctx) return;
     const wake = () => {
       if (pausedRef.current || heldRef.current) return;
-      if (ctx.state !== "running" && clipsRef.current.size > 0) {
+      if (ctx.state !== "running" && ledger.size > 0) {
         void ctx.resume().catch(() => {});
       }
     };
     ctx.addEventListener("statechange", wake);
     return () => ctx.removeEventListener("statechange", wake);
-  }, []);
+  }, [ledger]);
 
   return {
     isSpeaking,
@@ -818,5 +812,3 @@ export interface AsideOptions {
   standIns?: readonly string[];
   patient?: boolean;
 }
-
-

@@ -35,7 +35,8 @@ function rig(answer: EarlyAnswer | null) {
   });
   const submit = (text: string) => {
     const done = early.complete();
-    if (done.restarted) submitted.push({ text, replace: done.kind === "replace" });
+    if (done.restarted)
+      submitted.push({ text, replace: done.kind === "replace" });
     else log.push(`reask:${text}`);
   };
   return {
@@ -73,7 +74,12 @@ test("a held fragment over a thinking run cuts it before the judge's flush, then
 
   r.advance(3000);
   r.submit("Okay, now tell me about like the mountain that we climbed");
-  assert.deepEqual(r.submitted, [{ text: "Okay, now tell me about like the mountain that we climbed", replace: false }]);
+  assert.deepEqual(r.submitted, [
+    {
+      text: "Okay, now tell me about like the mountain that we climbed",
+      replace: false,
+    },
+  ]);
   assert.ok(!r.log.some((l) => l.startsWith("reask:")));
 
   r.submit("thanks");
@@ -86,7 +92,12 @@ test("a replace sends only the new words as the restart", async () => {
   r.early.fragment("actually forget that, what is");
   await r.answer();
   r.submit("actually forget that, what is the capital of Peru");
-  assert.deepEqual(r.submitted, [{ text: "actually forget that, what is the capital of Peru", replace: true }]);
+  assert.deepEqual(r.submitted, [
+    {
+      text: "actually forget that, what is the capital of Peru",
+      replace: true,
+    },
+  ]);
 });
 
 for (const verdict of ["queue", "ignore", null] as const) {

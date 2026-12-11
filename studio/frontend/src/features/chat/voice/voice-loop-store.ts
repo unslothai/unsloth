@@ -20,5 +20,6 @@ export const storeVoiceLoopPorts: VoiceLoopPorts = {
   setSttSlotLoaded: (loaded) => runtime().setSttSlotLoaded(loaded),
   setSttSlotDownload: (state) => runtime().setSttSlotDownload(state),
   setVadSlotLoaded: (loaded) => runtime().setVadSlotLoaded(loaded),
+  setVoiceInputsLoading: (loading) => runtime().setVoiceInputsLoading(loading),
   useVadFallback: (id) => useChatRuntimeStore.setState({ selectedVadModelId: id }),
 };

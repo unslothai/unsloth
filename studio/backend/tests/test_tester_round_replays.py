@@ -969,6 +969,11 @@ CAPABILITY_TABLES = {
         [(12, 0)],
         "host-TMA tile for M >= _SHAPE_MIN_M on RTX PRO 6000",
     ),
+    "diffusion_int8_gemm.py:ROTQ_WITHOUT_GEMM_ARCHS": (
+        [(8, 6)],
+        "H3-Image keeps rotq_h16 after a lost Triton GEMM check: RTX 3060 3.78 -> 2.65 s/step, RTX 3090 1.79 -> 1.25, "
+        "pixels identical to the passing-verdict route (#22620); sm87 / sm90 / sm121 unmeasured",
+    ),
     "diffusion_nvfp4_install.py:FLASHINFER_JIT_CACHE_ARCH": (
         [(10, 0), (10, 3), (12, 0)],
         "packaging: which flashinfer jit-cache provider holds each arch's NVFP4 kernels",

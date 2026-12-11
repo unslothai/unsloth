@@ -14,7 +14,7 @@ import {
   setVoiceDecision,
   useVoiceDecision,
   type VoiceLoadState,
-} from "@/features/chat/voice/decision-checkpoint";
+} from "@/features/chat/voice/voice-decide-model";
 import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { useVadDetectors } from "@/features/chat/voice/use-vad-detectors";
 import { vadDisplayName } from "@/features/chat/voice/vad-client";
@@ -115,6 +115,42 @@ function shortName(id: string): string {
   return leaf.replace(/-GGUF$/i, "");
 }
 
+// Read from the sidecar: Dictate, Settings or the idle timeout can load or unload it under the panel.
+function useSttState(
+  modelKey: string,
+  refreshKey: unknown,
+): VoiceLoadState | null {
+  const [state, setState] = useState<VoiceLoadState | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      try {
+        const engine = sttEngineStatusFor(
+          await fetchSttStatus(undefined, modelKey),
+          modelKey,
+        );
+        if (cancelled) return;
+        const next: VoiceLoadState = engine?.loading
+          ? "loading"
+          : engine?.loaded_model === modelKey
+            ? "loaded"
+            : "not_loaded";
+        setState(next);
+        if (next === "loading") timer = setTimeout(read, 1500);
+      } catch {
+        if (!cancelled) setState(null);
+      }
+    };
+    void read();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [modelKey, refreshKey]);
+  return state;
+}
+
 const ROW =
   "group/row flex w-full items-center gap-2 rounded-full py-1.5 pl-2.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 
@@ -200,6 +236,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
       cancelled = true;
     };
   }, [open, started, sttLoaded, sttModelId]);
+  const sttState = useSttState(sttModelId, open);
+  const sttLoadState: VoiceLoadState =
+    sttDownload === "downloading" ? "loading" : (sttState ?? (sttLoaded ? "loaded" : "not_loaded"));
   const downloadOnStart = !started && sttDownload === "needed" && !sttLoaded;
   const sttSize = sttModelSize(sttModelId);
   const start = () => {
@@ -251,7 +290,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
     },
     transcribe: {
       name: shortName(sttRepoForKey(sttModelId)),
-      state: sttLoaded ? "loaded" : sttDownload === "downloading" ? "loading" : "not_loaded",
+      state: sttLoadState,
       enabled: true,
       label: sttLoaded
         ? undefined
@@ -341,7 +380,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
           <SttModelSelector
             value={sttModelId}
             onValueChange={onSttModelChange}
-            ready={sttLoaded}
+            ready={sttLoadState === "loaded"}
             onClose={back}
           />
         );

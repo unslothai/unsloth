@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 export type FillerClass = "minimal" | "task" | "question" | "creative" | "fix";
 
 export interface FillerDecision {
@@ -154,29 +153,48 @@ export function clearPendingVoiceNotes(): void {
   notesEpoch += 1;
 }
 
-export function setPendingReplace(replace: boolean, threadId: string | null = null): void {
+export function setPendingReplace(
+  replace: boolean,
+  threadId: string | null = null,
+): void {
   pendingReplace = replace;
   if (replace) pendingThreadId = threadId;
 }
 
-export function setPendingFiller(decision: FillerDecision | null, threadId: string | null = null): void {
+export function setPendingFiller(
+  decision: FillerDecision | null,
+  threadId: string | null = null,
+): void {
   pendingFiller = decision?.say ? decision : null;
   if (pendingFiller) pendingThreadId = threadId;
 }
 
 /** Whether a run on `runThreadId` is the voice turn the notes were set for. */
-export function voiceNotesFor(runThreadId: string | undefined, onActiveThread: boolean): boolean {
-  return pendingThreadId === null ? onActiveThread : pendingThreadId === runThreadId;
+export function voiceNotesFor(
+  runThreadId: string | undefined,
+  onActiveThread: boolean,
+): boolean {
+  return pendingThreadId === null
+    ? onActiveThread
+    : pendingThreadId === runThreadId;
 }
 
-export function consumePendingReplace(runThreadId?: string, onActiveThread = true): boolean {
-  if (!pendingReplace || !voiceNotesFor(runThreadId, onActiveThread)) return false;
+export function consumePendingReplace(
+  runThreadId?: string,
+  onActiveThread = true,
+): boolean {
+  if (!pendingReplace || !voiceNotesFor(runThreadId, onActiveThread))
+    return false;
   pendingReplace = false;
   return true;
 }
 
-export function consumePendingFiller(runThreadId?: string, onActiveThread = true): FillerDecision | null {
-  if (!pendingFiller || !voiceNotesFor(runThreadId, onActiveThread)) return null;
+export function consumePendingFiller(
+  runThreadId?: string,
+  onActiveThread = true,
+): FillerDecision | null {
+  if (!pendingFiller || !voiceNotesFor(runThreadId, onActiveThread))
+    return null;
   const d = pendingFiller;
   pendingFiller = null;
   return d;
@@ -188,7 +206,13 @@ export function fillerStandIns(): string[] {
 
 export function asidePhrases(): string[] {
   const out: string[] = [];
-  for (const bank of [QUIET_FALLBACK, WRITING, FIRST_ELAPSED, APPROVAL, ...Object.values(STAGE2)]) {
+  for (const bank of [
+    QUIET_FALLBACK,
+    WRITING,
+    FIRST_ELAPSED,
+    APPROVAL,
+    ...Object.values(STAGE2),
+  ]) {
     for (const [phrase] of bank) if (!out.includes(phrase)) out.push(phrase);
   }
   return out;

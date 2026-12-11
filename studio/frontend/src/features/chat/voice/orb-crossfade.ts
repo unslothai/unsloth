@@ -8,7 +8,10 @@ export const MAX_FADE_LAYERS = 6;
 export function pushGradient(layers: FadeLayer[], g: string): FadeLayer[] {
   const top = layers[layers.length - 1];
   if (top?.g === g) return layers;
-  const next = [...layers, { g, id: (top?.id ?? -1) + 1, fading: top !== undefined }];
+  const next = [
+    ...layers,
+    { g, id: (top?.id ?? -1) + 1, fading: top !== undefined },
+  ];
   return next.length > MAX_FADE_LAYERS ? next.slice(-MAX_FADE_LAYERS) : next;
 }
 

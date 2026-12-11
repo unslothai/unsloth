@@ -18,6 +18,12 @@ _OPT = os.path.join(
 CO = (3.4445, -4.7750, 2.0315)
 
 
+@pytest.fixture(autouse = True)
+def _direct_iteration(monkeypatch):
+    """These tests pin the direct half-Gram iteration; the Gram-space path has its own (test_muon_gram_ns.py)."""
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
+
+
 def _load():
     name = "_test_muon_half_gram_muon"
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon.py"))
@@ -399,7 +405,8 @@ def test_dispatch_declines_under_transforms(monkeypatch):
             seen[key] = M._use_half_gram(Y, torch.bfloat16)
             return t + 1
 
-        torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
+        if hasattr(torch.jit, "trace"):
+            torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
         torch.func.vmap(lambda t: record(t, "vmap"))(torch.ones(2, 2))
         _set_cuda_autocast(True)
         try:
@@ -407,7 +414,10 @@ def test_dispatch_declines_under_transforms(monkeypatch):
         finally:
             _set_cuda_autocast(False)
         assert M._use_half_gram(Y, torch.bfloat16)
-    assert seen == {"forward_ad": False, "jit_trace": False, "vmap": False, "autocast": False}
+    expected = {"forward_ad": False, "jit_trace": False, "vmap": False, "autocast": False}
+    if not hasattr(torch.jit, "trace"):
+        del expected["jit_trace"]
+    assert seen == expected
 
 
 def _set_cuda_autocast(enabled):

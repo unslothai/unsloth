@@ -19,7 +19,9 @@ test("a new state fades in over the one showing", () => {
     { g: "listening", id: 0, fading: false },
     { g: "hearing", id: 1, fading: true },
   ]);
-  assert.deepEqual(settleGradient(layers, 1), [{ g: "hearing", id: 1, fading: false }]);
+  assert.deepEqual(settleGradient(layers, 1), [
+    { g: "hearing", id: 1, fading: false },
+  ]);
 });
 
 test("the same state again changes nothing", () => {
@@ -44,7 +46,9 @@ test("hearing arriving mid-fade keeps the earlier fade going instead of snapping
       ["hearing", true],
     ],
   );
-  assert.deepEqual(settleGradient(after, 2), [{ g: "hearing", id: 2, fading: false }]);
+  assert.deepEqual(settleGradient(after, 2), [
+    { g: "hearing", id: 2, fading: false },
+  ]);
 });
 
 test("a settled layer that is gone already is ignored", () => {
@@ -54,7 +58,8 @@ test("a settled layer that is gone already is ignored", () => {
 
 test("a flurry of changes keeps the stack bounded", () => {
   let layers = start;
-  for (let i = 0; i < 20; i++) layers = pushGradient(layers, i % 2 ? "hearing" : "speaking");
+  for (let i = 0; i < 20; i++)
+    layers = pushGradient(layers, i % 2 ? "hearing" : "speaking");
   assert.equal(layers.length, MAX_FADE_LAYERS);
   assert.equal(layers[layers.length - 1].g, "hearing");
 });

@@ -100,6 +100,7 @@ const { audibleAt } = loadWithStubs<Player>(
       "../voice/tts-clip-ledger",
       "../voice/speech-normalize",
       "../voice/voice-tts-options",
+      "../voice/aside-warm",
     ].map((name) => [name, {}]),
   ),
 );

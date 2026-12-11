@@ -26,6 +26,7 @@ _STATE_KEYS = ("state1", "state2")
 # Per-parameter history vectors bitsandbytes keeps next to the moments: gnorm_vec (percentile_clipping
 # < 100: the last 100 squared gradient norms, of this rank's shard) and unorm_vec (max_unorm > 0).
 _AUX_KEYS = {"gnorm_vec": 100, "unorm_vec": 1}
+_GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
 _TORCH_ADAM_KEYS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
@@ -301,6 +302,9 @@ class _LocalShardMixin:
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
+        preflight = getattr(self, "_unsloth_preflight_overrides", None)
+        if preflight is not None:
+            preflight()
         paged = bool(getattr(self, "is_paged", False))
         fence = paged or _off_default_stream(self)
         p = None
@@ -435,12 +439,15 @@ class _LocalShardMixin:
             else:
                 target.copy_(value.to(device = target.device, dtype = target.dtype))
         for key in _AUX_KEYS:
-            value = saved.get(key)
-            if value is None or key not in raw:
+            if key not in raw:
                 continue
-            value = _local_grad(value, DTensor)
-            if value.numel() == raw[key].numel():  # another world size: the vector starts fresh
+            value = saved.get(key)
+            if value is not None:
+                value = _local_grad(value, DTensor)
+            if value is not None and value.numel() == raw[key].numel():
                 raw[key].copy_(value.reshape(raw[key].shape).to(raw[key].device, raw[key].dtype))
+            elif key == "gnorm_vec":
+                raw[_GNORM_UNSEEDED] = True
 
     def load_state_dict(self, state_dict, *args, **kwargs):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""

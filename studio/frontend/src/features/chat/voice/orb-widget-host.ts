@@ -7,7 +7,11 @@ import { decideToolCall } from "@/features/chat/tool-decision";
 import { translate } from "@/i18n";
 import { toolBrief, toolLabel } from "./approval-brief";
 import { SPECTRUM_SIDE } from "./orb-config";
-import { onMainFocus, returnFromWidget, type WidgetReturn } from "./orb-widget-return";
+import {
+  onMainFocus,
+  returnFromWidget,
+  type WidgetReturn,
+} from "./orb-widget-return";
 import {
   type Area,
   ORB_WIDGET_ACTION_EVENT,
@@ -33,23 +37,44 @@ import {
   placeAtCursor,
   placeOrbWidget,
 } from "./orb-widget";
-import { describeToolCall, requestVoicePauseToggle, requestVoiceStopSpeaking } from "./voice-loop-bridge";
-import { SPECTRUM_BANDS, onSpectrumFrame, readSpectrum } from "./voice-spectrum";
+import {
+  describeToolCall,
+  requestVoicePauseToggle,
+  requestVoiceStopSpeaking,
+} from "./voice-loop-bridge";
+import {
+  SPECTRUM_BANDS,
+  onSpectrumFrame,
+  readSpectrum,
+} from "./voice-spectrum";
 import { voiceTrace } from "./voice-trace";
 
 function approval(): OrbWidgetApproval | null {
   const s = useChatRuntimeStore.getState();
   // Only the voiced chat's calls: the store also holds Compare panes' and background chats'.
-  const pending = pendingApproval(s.toolConfirmations, s.activeThreadId, (id) => describeToolCall(id) !== null);
+  const pending = pendingApproval(
+    s.toolConfirmations,
+    s.activeThreadId,
+    (id) => describeToolCall(id) !== null,
+  );
   if (!pending) return null;
   return {
     id: pending.id,
     line: translate("orbWidget.usingTool", { tool: toolLabel(pending.id) }),
     brief: toolBrief(pending.id),
-    more: pending.more > 0 ? translate("orbWidget.more", { n: String(pending.more) }) : null,
+    more:
+      pending.more > 0
+        ? translate("orbWidget.more", { n: String(pending.more) })
+        : null,
     allow: translate("browser.agent.allow"),
     deny: translate("browser.agent.deny"),
   };
+}
+
+// The composer's mic button flips the same flag; it gates the adapter while the stream stays open.
+export function toggleVoiceMuted(): void {
+  const store = useChatRuntimeStore.getState();
+  store.setVoiceMuted(!store.voiceMuted);
 }
 
 function labels(): OrbWidgetLabels {
@@ -58,6 +83,8 @@ function labels(): OrbWidgetLabels {
     resume: translate("voiceOrb.bar.resume"),
     stop: translate("voiceOrb.bar.stop"),
     back: translate("voiceOrb.bar.back"),
+    mute: translate("voiceOrb.bar.mute"),
+    unmute: translate("voiceOrb.bar.unmute"),
   };
 }
 
@@ -130,9 +157,11 @@ function streamSpectrum(
     if (now - sentAt < FEED_MS) return;
     sentAt = now;
     const level = readSpectrum(side, spectrumBands);
-    void emitTo(ORB_WIDGET_LABEL, ORB_WIDGET_SPECTRUM_EVENT, packSpectrum(side, level, spectrumBands)).catch(
-      () => undefined,
-    );
+    void emitTo(
+      ORB_WIDGET_LABEL,
+      ORB_WIDGET_SPECTRUM_EVENT,
+      packSpectrum(side, level, spectrumBands),
+    ).catch(() => undefined);
   };
   // Fallback only: the audio clock drives frames, since the hidden main window's timers are slowed.
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -199,112 +228,128 @@ function reveal(t: Tauri): void {
 
 export function prewarmOrbWidget(): Promise<boolean> {
   warm ??= (async () => {
-    const t = await loadTauri();
-    let widget = await t.WebviewWindow.getByLabel(ORB_WIDGET_LABEL);
-    if (!widget) {
-      widget = new t.WebviewWindow(ORB_WIDGET_LABEL, {
-        url: `index.html?${ORB_WIDGET_QUERY}`,
-        title: "Unsloth voice",
-        width: ORB_WIDGET_WIDTH,
-        height: ORB_WIDGET_HEIGHT,
-        visible: false,
-        resizable: false,
-        maximizable: false,
-        minimizable: false,
-        decorations: false,
-        transparent: true,
-        // The native shadow outlines the whole transparent square on macOS.
-        shadow: false,
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        visibleOnAllWorkspaces: true,
-        focus: false,
-        // macOS: the first click on the unfocused widget presses the button instead of only focusing.
-        acceptFirstMouse: true,
-      });
-      const created = await new Promise<boolean>((resolve) => {
-        void widget!.once("tauri://created", () => resolve(true));
-        void widget!.once("tauri://error", () => resolve(false));
-        setTimeout(() => resolve(false), 5000);
-      });
-      if (!created) {
-        warm = null;
-        return false;
-      }
-    }
-    const push = () => {
-      void t.emitTo(ORB_WIDGET_LABEL, ORB_WIDGET_STATE_EVENT, snapshot()).catch(() => undefined);
-    };
     const offs: Array<() => void> = [];
-    offs.push(
-      useChatRuntimeStore.subscribe((s, prev) => {
-        if (s.voiceMode === "off" && prev.voiceMode !== "off") {
-          if (mode.floating) reveal(t);
-          return;
-        }
-        if (
-          s.voiceOrbState !== prev.voiceOrbState ||
-          s.voicePaused !== prev.voicePaused ||
-          s.voiceMuted !== prev.voiceMuted ||
-          s.voiceMode !== prev.voiceMode ||
-          s.activeThreadId !== prev.activeThreadId ||
-          // Asked, or answered from anywhere: the chat card, the popup, or voice cancelling the run.
-          s.toolConfirmations !== prev.toolConfirmations
-        ) {
-          push();
-        }
-      }),
-    );
-    offs.push(watchLook(push));
-    offs.push(await t.listen(ORB_WIDGET_READY_EVENT, push));
-    // A Dock click, the tray or the app menu restore the main window natively; its focus is how this side hears.
-    offs.push(streamSpectrum(t.emitTo, () => mode.floating));
-    offs.push(
-      await t.win.getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        const back = onMainFocus(
-          focused,
-          mode,
-          collapseOrb,
-          () => showMain(t),
-        );
-        if (back) voiceTrace("ui.orbWidget.backByFocus");
-      }),
-    );
-    offs.push(
-      await t.listen<unknown>(ORB_WIDGET_ACTION_EVENT, ({ payload }) => {
-        if (!isOrbWidgetAction(payload)) return;
-        voiceTrace("ui.orbWidget", { action: payload });
-        if (payload === "toggle-pause") requestVoicePauseToggle();
-        else if (payload === "stop") requestVoiceStopSpeaking();
-        else reveal(t);
-      }),
-    );
-    offs.push(
-      await t.listen<unknown>(ORB_WIDGET_APPROVAL_EVENT, ({ payload }) => {
-        if (!isOrbWidgetDecision(payload)) return;
-        voiceTrace("ui.orbWidget.approval", { decision: payload.decision });
-        void decideToolCall(payload.id, payload.decision).then((outcome) => {
-          if (outcome !== "ok") voiceTrace("ui.orbWidget.approvalFailed", { outcome });
-          // An image share is decided on the chat card with its disclosure.
-          if (outcome === "needs_card") reveal(t);
-          push();
+    try {
+      const t = await loadTauri();
+      let widget = await t.WebviewWindow.getByLabel(ORB_WIDGET_LABEL);
+      if (!widget) {
+        widget = new t.WebviewWindow(ORB_WIDGET_LABEL, {
+          url: `index.html?${ORB_WIDGET_QUERY}`,
+          title: "Unsloth voice",
+          width: ORB_WIDGET_WIDTH,
+          height: ORB_WIDGET_HEIGHT,
+          visible: false,
+          resizable: false,
+          maximizable: false,
+          minimizable: false,
+          decorations: false,
+          transparent: true,
+          // The native shadow outlines the whole transparent square on macOS.
+          shadow: false,
+          alwaysOnTop: true,
+          skipTaskbar: true,
+          visibleOnAllWorkspaces: true,
+          focus: false,
+          // macOS: the first click on the unfocused widget presses the button instead of only focusing.
+          acceptFirstMouse: true,
         });
-      }),
-    );
-    offs.push(
-      await widget.once("tauri://destroyed", () => {
-        for (const off of offs.splice(0)) off();
-        warm = null;
-        if (mode.floating) reveal(t);
-      }),
-    );
-    push();
-    return true;
+        const created = await new Promise<boolean>((resolve) => {
+          void widget!.once("tauri://created", () => resolve(true));
+          void widget!.once("tauri://error", () => resolve(false));
+          setTimeout(() => resolve(false), 5000);
+        });
+        if (!created) {
+          warm = null;
+          return false;
+        }
+      }
+      const push = () => {
+        void t
+          .emitTo(ORB_WIDGET_LABEL, ORB_WIDGET_STATE_EVENT, snapshot())
+          .catch(() => undefined);
+      };
+      offs.push(
+        useChatRuntimeStore.subscribe((s, prev) => {
+          if (s.voiceMode === "off" && prev.voiceMode !== "off") {
+            if (mode.floating) reveal(t);
+            return;
+          }
+          if (
+            s.voiceOrbState !== prev.voiceOrbState ||
+            s.voicePaused !== prev.voicePaused ||
+            s.voiceMuted !== prev.voiceMuted ||
+            s.voiceMode !== prev.voiceMode ||
+            s.activeThreadId !== prev.activeThreadId ||
+            // Asked, or answered from anywhere: the chat card, the popup, or voice cancelling the run.
+            s.toolConfirmations !== prev.toolConfirmations
+          ) {
+            push();
+          }
+        }),
+      );
+      offs.push(watchLook(push));
+      offs.push(await t.listen(ORB_WIDGET_READY_EVENT, push));
+      offs.push(streamSpectrum(t.emitTo, () => mode.floating));
+      // A Dock click, the tray or the app menu restore the main window natively; its focus is how this side hears.
+      offs.push(
+        await t.win
+          .getCurrentWindow()
+          .onFocusChanged(({ payload: focused }) => {
+            const back = onMainFocus(
+              focused,
+              mode,
+              collapseOrb,
+              () => showMain(t),
+            );
+            if (back) voiceTrace("ui.orbWidget.backByFocus");
+          }),
+      );
+      offs.push(
+        await t.listen<unknown>(ORB_WIDGET_ACTION_EVENT, ({ payload }) => {
+          if (!isOrbWidgetAction(payload)) return;
+          voiceTrace("ui.orbWidget", { action: payload });
+          if (payload === "toggle-pause") requestVoicePauseToggle();
+          else if (payload === "toggle-mute") toggleVoiceMuted();
+          else if (payload === "stop") requestVoiceStopSpeaking();
+          else reveal(t);
+        }),
+      );
+      offs.push(
+        await t.listen<unknown>(ORB_WIDGET_APPROVAL_EVENT, ({ payload }) => {
+          if (!isOrbWidgetDecision(payload)) return;
+          voiceTrace("ui.orbWidget.approval", { decision: payload.decision });
+          void decideToolCall(payload.id, payload.decision).then((outcome) => {
+            if (outcome !== "ok")
+              voiceTrace("ui.orbWidget.approvalFailed", { outcome });
+            // An image share is decided on the chat card with its disclosure.
+            if (outcome === "needs_card") reveal(t);
+            push();
+          });
+        }),
+      );
+      offs.push(
+        await widget.once("tauri://destroyed", () => {
+          for (const off of offs.splice(0)) off();
+          warm = null;
+          if (mode.floating) reveal(t);
+        }),
+      );
+      push();
+      return true;
+    } catch (error) {
+      // A half-wired setup would keep its listeners and pin warm, so the next open never retries.
+      for (const off of offs.splice(0)) off();
+      warm = null;
+      voiceTrace("ui.orbWidget.setupFailed", { error: String(error) });
+      return false;
+    }
   })();
   return warm;
 }
 
-export async function openOrbWidget(cursor: Point | null = null): Promise<void> {
+export async function openOrbWidget(
+  cursor: Point | null = null,
+): Promise<void> {
   const t0 = performance.now();
   try {
     const wasWarm = warm !== null;
@@ -316,16 +361,20 @@ export async function openOrbWidget(cursor: Point | null = null): Promise<void> 
     ]);
     const screens = monitors.map((m) => ({
       ...toArea(m, m.scaleFactor),
-      visibleBottom: (m.workArea.position.y + m.workArea.size.height) / (m.scaleFactor || 1),
+      visibleBottom:
+        (m.workArea.position.y + m.workArea.size.height) / (m.scaleFactor || 1),
     }));
     let saved = null;
     try {
       saved = parseSavedPosition(localStorage.getItem(ORB_WIDGET_POSITION_KEY));
-    } catch {
-    }
+    } catch {}
     const at =
       (cursor ? placeAtCursor(cursor, screens) : null) ??
-      placeOrbWidget(saved, screens, current ? toArea(current.workArea, current.scaleFactor) : null);
+      placeOrbWidget(
+        saved,
+        screens,
+        current ? toArea(current.workArea, current.scaleFactor) : null,
+      );
     mode.floating = true;
     useChatRuntimeStore.getState().setVoiceOrbCollapsed(true);
     // One native call places and shows the widget and fades the main window in the same turn.

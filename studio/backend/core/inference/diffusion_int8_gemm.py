@@ -3309,6 +3309,9 @@ def device_config(index: int) -> Optional[tuple]:
 _UNLISTED_CARDS: set = set()
 _UNLISTED_PROBE: dict = {}
 _UNLISTED_OK: dict = {}
+# (index, mode, tile) -> the latency check completed (or was stored) and the Triton GEMM lost it
+_UNLISTED_LOST: dict = {}
+_UNLISTED_KEY: dict = {}  # index -> the key of the latest unlisted_config decision
 _UNLISTED_TIMING: dict = {}
 # (M, N, K): Qwen-Image-2.1 attention projection, MLP in, MLP down
 _UNLISTED_LATENCY_SHAPES = ((2048, 4096, 4096), (2048, 12288, 4096), (2048, 4096, 12288))
@@ -3433,6 +3436,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
 
     mode = unlisted_mode()
     cfg = None
+    _UNLISTED_KEY.pop(index, None)
     try:
         if unlisted_wanted(torch.cuda.get_device_capability(index), mode):
             if index not in _UNLISTED_PROBE:
@@ -3446,12 +3450,14 @@ def unlisted_config(index: int) -> Optional[tuple]:
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
                     ok = True
+                    lost = False
                     if mode != "force":
                         slot = f"latency|{_cfg_key(tile)}"
                         stored = _stored_latency(index, slot)
                         if stored is not None:
                             ok, timing = stored
                             _UNLISTED_TIMING[index] = dict(timing)
+                            lost = _lost_check(ok, timing)
                         else:
                             try:
                                 timing = _unlisted_latency(index, tile)
@@ -3459,6 +3465,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
                                     k: round(v, 1) for k, v in timing.items()
                                 }
                                 ok = timing["fused"] <= timing["stock"]
+                                lost = _lost_check(ok, timing)
                                 if _latency_clear(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
                             except Exception:  # noqa: BLE001
@@ -3466,6 +3473,8 @@ def unlisted_config(index: int) -> Optional[tuple]:
                         if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
                     _UNLISTED_OK[key] = ok
+                    _UNLISTED_LOST[key] = lost
+                _UNLISTED_KEY[index] = key
                 cfg = tile if _UNLISTED_OK[key] else None
     except Exception:  # noqa: BLE001
         cfg = None
@@ -4152,12 +4161,10 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
             return None
     from . import diffusion_native_w8a8_rdna as rdna
 
-    xq, xs = rdna.rotq(x.reshape(-1, k), d0.rot_group)
-    lead = x.shape[:-1]
+    # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
+    xq, xs = rdna.rotq(x, d0.rot_group)
     return [
-        rdna.w8a8_mm(
-            xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype
-        ).reshape(*lead, m.out_features)
+        rdna.w8a8_mm(xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype)
         for m in linears
     ]
 
@@ -4679,6 +4686,55 @@ def _gates(capability: Optional[tuple]) -> tuple:
     return gemm, rotq
 
 
+ROTQ_WITHOUT_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM"
+ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
+# Only sm86 is measured (RTX 3060 / 3090); sm87/sm90/sm121 also race the Triton GEMM but keep today's route.
+ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
+# Generic speed layer denoisers opt in by class: each measured faster on sm86 with the passing-check route's bytes.
+# Z-Image-Turbo is out: its images differ from both routes.
+ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
+    {"Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel"}
+)
+
+
+def rotq_without_gemm_wanted(transformer: Any) -> bool:
+    raw = (os.environ.get(ROTQ_WITHOUT_GEMM_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if type(transformer).__name__ in ROTQ_WITHOUT_GEMM_CLASSES:
+        return True
+    return bool(getattr(transformer, "__dict__", {}).get(ROTQ_WITHOUT_GEMM_ATTR))
+
+
+def _lost_check(ok: bool, timing: Any) -> bool:
+    import math
+    try:
+        fused, stock = float(timing["fused"]), float(timing["stock"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return not ok and math.isfinite(fused) and math.isfinite(stock) and stock > 0
+
+
+def gemm_lost_latency(index: int) -> bool:
+    """True only when the latest decision for this card was a completed or stored latency loss to cuBLAS (not a failed
+    probe, a raised timer, or force mode); never another tile's stale timing."""
+    key = _UNLISTED_KEY.get(index)
+    return bool(key is not None and _UNLISTED_PROBE.get(index) and _UNLISTED_LOST.get(key))
+
+
+def fused_gemm_state(module: Any) -> Optional[bool]:
+    """True if any swapped int8 Linear runs the fused GEMM, False if all are rotation-only, None if none is swapped."""
+    seen = False
+    for m in module.modules() if hasattr(module, "modules") else ():
+        rec = getattr(m, "__dict__", {}).get(_REC)
+        if rec is None:
+            continue
+        seen = True
+        if len(rec) > 4 and rec[4]:
+            return True
+    return False if seen else None
+
+
 def _unlisted_rotated(index: int) -> bool:
     """Unlisted card: ``rotq_h16`` armed for it (probe + its own latency check). Takes no ``diffusion_int8_fused``
     lock: its SwiGLU fusion reaches this through ``rotated_ff`` while holding it."""
@@ -4852,7 +4908,9 @@ def _weight_card(module: Any) -> Optional[int]:
 
 
 def _gemm_probe_jobs(index: int) -> list:
-    """``device_config``'s cold-card ``_probe`` calls (preferred, fallback and per-shape tiles) as warm-up jobs."""
+    """``device_config``'s cold-card compiles as warm-up jobs: the arch tile's and the per-shape tiles' ``_probe``, the
+    TMA probe, and on an unlisted arch ``unlisted_config``'s (``_unlisted_probe_jobs``). The fallback tile, probed only
+    when the arch tile fails, compiles then. Only the serial probes decide; a job just fills the kernel cache."""
     from functools import partial
 
     import torch
@@ -4863,17 +4921,59 @@ def _gemm_probe_jobs(index: int) -> list:
         return []
     cap = torch.cuda.get_device_capability(index)
     if unlisted_arch(cap):
-        return []
+        return _unlisted_probe_jobs(index, cap)
     want = arch_config(cap)
     if want is None:
         return []
-    if _stored_cfg(index, cap, want) is not None:
-        return []  # a later process reads the verdict back: nothing to compile ahead of it
-    cfgs: list = []
-    for cfg in (want, _FALLBACK_CONFIG, *(rule[4] for rule in shape_tiles(cap))):
-        if cfg is not None and cfg not in cfgs:
-            cfgs.append(cfg)
-    return [partial(_probe, index, cfg) for cfg in cfgs]
+    jobs: list = []
+    if _stored_cfg(index, cap, want) is None:  # stored: a later process reads the verdict back
+        cfgs: list = []
+        for cfg in (want, *(rule[4] for rule in shape_tiles(cap))):
+            if cfg is not None and cfg not in cfgs:
+                cfgs.append(cfg)
+        jobs = [partial(_probe, index, cfg) for cfg in cfgs]
+    tma = tma_config(cap)
+    if (
+        tma is not None
+        and _tensor_descriptor() is not None
+        and not isinstance(_stored_verdict(index, f"tma|{_cfg_key(tma)}"), bool)
+    ):
+        jobs.append(partial(_probe, index, tma, tma = True))
+    return jobs
+
+
+def _stored_verdict(index: int, slot: str) -> Any:
+    """The persisted verdict in ``slot`` for card ``index``, or None. Never raises."""
+    try:
+        return _cfg_store(index).get(f"cuda:{int(index)}", slot)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
+    """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
+    stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
+    thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own."""
+    from functools import partial
+
+    mode = unlisted_mode()
+    if not unlisted_wanted(cap, mode):
+        return []
+    fallback = _stored_verdict(index, f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}")
+    if fallback is False:
+        return []  # a refused fallback ends unlisted_config: no race, no latency check
+    jobs: list = []
+    if not isinstance(fallback, bool):
+        jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
+    if mode == "force" or not race_enabled():
+        return jobs
+    cached = _race_cache_load(_race_key(index))
+    if cached is None:
+        jobs += [partial(_probe, index, t) for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG]
+    elif cached != _FALLBACK_CONFIG:
+        jobs.append(partial(_probe, index, cached))
+    return jobs
 
 
 # card index -> the early warm-up thread, and once it ran: (rotq, producer, gemm jobs, launches, gelu)
@@ -4932,16 +5032,23 @@ def start_early_probe_prewarm(
     try:
         from .diffusion_convrot_quant import probe_prewarm_enabled
 
-        if int8_gemm_mode() == "off" or not probe_prewarm_enabled():
+        if not probe_prewarm_enabled():
+            return False
+        import torch
+
+        if is_rocm_torch(torch):
+            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index)
+        if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
 
         if verdict_file_present():
             # Pending checks are unreliable this early (verdict keys not settled yet); the swap loads them.
             return False
-        import torch
+        # Imported here, not first on the worker: the load may start early, beside the pipeline's own imports.
+        from . import diffusion_cuda_graph, diffusion_probe_cache  # noqa: F401
 
-        if not torch.cuda.is_available() or is_rocm_torch(torch):
+        if not torch.cuda.is_available():
             return False
         with _EARLY_LOCK:
             if index in _EARLY_PREWARM or index in _EARLY_DONE:
@@ -4964,8 +5071,50 @@ def start_early_probe_prewarm(
         return False
 
 
+def _rdna_parity_run(index: int) -> None:
+    try:
+        import torch
+
+        from .diffusion_native_w8a8_rdna import prepare
+
+        prepare(torch.device("cuda", int(index)))
+        _EARLY_DONE[index] = ("rdna_parity",)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _start_rdna_parity_prewarm(index: int) -> bool:
+    """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
+    makes the load's own call wait for it. Never raises."""
+    try:
+        from .diffusion_native_w8a8_rdna import rdna_triton_disabled
+
+        if rdna_triton_disabled():
+            return False
+        with _EARLY_LOCK:
+            if index in _EARLY_PREWARM or index in _EARLY_DONE:
+                return False
+            thread = threading.Thread(
+                target = _rdna_parity_run,
+                args = (index,),
+                name = "unsloth-rdna-parity-early",
+                daemon = True,
+            )
+            try:
+                thread.start()
+            except Exception:  # noqa: BLE001
+                return False
+            _EARLY_PREWARM[index] = thread
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    with _EARLY_LOCK:
+        if not _EARLY_PREWARM:
+            return  # nothing started: no torch import, no CUDA query
     try:
         import torch
 
@@ -5087,6 +5236,19 @@ def _swap_on(
         if not exact:
             from .diffusion_convrot_quant import sm100_arm
             rotq = sm100_arm(index)
+    elif (
+        not gemm
+        and not exact
+        and rotated
+        and not rotq
+        and index in _UNLISTED_CARDS
+        and tuple(torch.cuda.get_device_capability(index)) in ROTQ_WITHOUT_GEMM_ARCHS
+        and unlisted_wanted(torch.cuda.get_device_capability(index))
+        and gemm_lost_latency(index)
+        and rotq_without_gemm_wanted(transformer)
+    ):
+        # Triton GEMM lost the sm86 check by 2% (RTX 3060); the rotation + act quant kernel has its own probe and check.
+        rotq = _unlisted_rotated(index)
     elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
         # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
         rotq = _unlisted_rotated(index)
@@ -5283,7 +5445,11 @@ def after_layer_split(transformer: Any, logger: Any = None) -> dict:
         pass
     if int8_gemm_mode() != "off" and any(_MARK in m.__dict__ for m in transformer.modules()):
         try:
-            out["gemm"] = sum(_swap_on(transformer, logger, index) for index in cards)
+            # an eager install keeps its bit-identical routes on every card
+            exact = any(
+                m.__dict__.get(_EXACT) for m in transformer.modules() if _MARK in m.__dict__
+            )
+            out["gemm"] = sum(_swap_on(transformer, logger, index, exact = exact) for index in cards)
         except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.warning(

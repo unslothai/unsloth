@@ -20,6 +20,7 @@ import {
   chatModelCannotSpeakKey,
   chatModelSpeaks,
   isChatModelVoice,
+  rememberVoiceSpeakers,
   speakerCarriesOver,
   voiceTtsCanClone,
   voiceVariesPerSentence,
@@ -156,6 +157,9 @@ export function useVoicePreset(modelId: string, loaded: boolean): VoicePreset {
   // Read before the model loads, so voice options can be set before Start.
   const spec = useVoiceModelSpec(modelId, loaded);
   const voiceDefault = spec.specs.find((s) => s.name === "voice")?.default;
+  useEffect(() => {
+    if (spec.speakers.length) rememberVoiceSpeakers(modelId, spec.speakers);
+  }, [modelId, spec.speakers]);
   const speakers: BuiltinSpeakers | null = spec.speakers.length
     ? {
         family: spec.family,
@@ -195,6 +199,7 @@ export const VoicePresetPanel: FC<{
   const setSpeaker = useChatRuntimeStore((s) => s.setSelectedVoiceSpeaker);
   const speakers = preset.speakers;
   const heard = !savedVoiceId && speakers ? effectiveSpeaker(speakers, speaker) : null;
+  const builtinPicked = Boolean(speakers?.values.includes(speaker));
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -247,12 +252,13 @@ export const VoicePresetPanel: FC<{
           <div className={heading}>{labels.saved}</div>
           <button
             type="button"
-            aria-pressed={!savedVoiceId}
+            aria-pressed={!savedVoiceId && !builtinPicked}
             onClick={() => {
               setSavedVoiceId("");
+              setSpeaker("");
               onClose();
             }}
-            className={cn(row, !savedVoiceId && "bg-muted")}
+            className={cn(row, !savedVoiceId && !builtinPicked && "bg-muted")}
           >
             {labels.modelsOwn}
           </button>

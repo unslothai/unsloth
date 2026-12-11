@@ -24,7 +24,6 @@ import {
   servedVoiceTtsModel,
   speakerCarriesOver,
 } from "../src/features/chat/voice/voice-models.ts";
-import { holdForServing, releaseBeforeBorrow } from "../src/features/chat/voice/voice-ownership.ts";
 
 function wavInfo(base64: string) {
   const bytes = Buffer.from(base64, "base64");
@@ -162,16 +161,6 @@ test("a first message's held fragment keeps its clip when the next fragment fold
   // Half the words as audio would drop the rest: send the transcript instead.
   assert.equal(withHeldTurnAudio(null, b), null);
   assert.equal(withHeldTurnAudio(a, null), null);
-});
-
-test("switching an owned audio.cpp voice to the chat model's voice unloads it", () => {
-  const owned = { id: "audiocpp-kokoro", owned: true };
-  // The chat model's voice is borrowed, so the owned voice is released.
-  assert.equal(releaseBeforeBorrow(owned, VOICE_CHAT_MODEL_VOICE), "audiocpp-kokoro");
-  assert.equal(releaseBeforeBorrow({ id: "audiocpp-kokoro", owned: false }, VOICE_CHAT_MODEL_VOICE), null);
-  assert.equal(releaseBeforeBorrow(null, VOICE_CHAT_MODEL_VOICE), null);
-  assert.equal(releaseBeforeBorrow(owned, "audiocpp-kokoro"), null);
-  assert.deepEqual(holdForServing(owned, VOICE_CHAT_MODEL_VOICE), { id: VOICE_CHAT_MODEL_VOICE, owned: false });
 });
 
 test("the speaker resets only when crossing to or from the chat model's voice", () => {

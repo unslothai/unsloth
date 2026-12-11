@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { onMainFocus, returnFromWidget } from "../src/features/chat/voice/orb-widget-return.ts";
+import {
+  onMainFocus,
+  returnFromWidget,
+} from "../src/features/chat/voice/orb-widget-return.ts";
 
 function rig(floating: boolean) {
   const calls: string[] = [];

@@ -5,6 +5,7 @@ import { encodeWav } from "@/features/chat/adapters/pcm-recorder";
 import {
   bargeOnset,
   createBargeGate,
+  resetBargeGate,
   stepBargeGate,
 } from "@/features/chat/voice/barge-gate";
 import {
@@ -35,6 +36,8 @@ import {
   loadVadModel,
   minSpeechMs,
   vadFallback,
+  markVadUnavailable,
+  vadUnavailable,
 } from "@/features/chat/voice/vad-client";
 import {
   publishSttDecision,
@@ -46,6 +49,7 @@ import {
   getVoiceMode,
   voiceOffEpoch,
   isVoicePlaybackActive,
+  onVoiceOff,
   requestVoiceBargeAbort,
   requestVoiceBargeIn,
   requestVoiceEarlyInterject,
@@ -58,6 +62,7 @@ import {
 } from "@/features/chat/voice/voice-loop-bridge";
 import {
   judgeTurnComplete,
+  warmTurnModel,
   reportLayaOutcome,
 } from "@/features/chat/voice/voice-models-client";
 import { createTurnAudio } from "@/features/chat/voice/turn-audio";
@@ -118,14 +123,8 @@ const BARGE_LOOKBACK_MS = 2500;
 const BARGE_GAP_MS = 350;
 const BARGE_UNCONFIRMED_MS = 450;
 const BARGE_CONFIRMED_MS = 250;
-
-// Scoped to the detector pick that failed: choosing another one asks again.
-let vadDisabled = false;
-let vadDisabledFor: string | null = null;
-function disableVad(failedPick: string): void {
-  vadDisabled = true;
-  vadDisabledFor = failedPick;
-}
+// The reply pauses before the detector answers; one slower than this counts as speech.
+const BARGE_VAD_WAIT_MS = 300;
 // STT hallucinates on long leading/trailing silence, so the clip is trimmed to the voiced span plus this.
 const SILENCE_PAD_MS = 200;
 const REVEAL_CHAR_MS = 12;
@@ -141,6 +140,10 @@ export function rushVoiceReveal(): void {
 }
 
 type AudioContextCtor = typeof AudioContext;
+
+const vadModel = () => loopPorts().runtime().selectedVadModelId;
+const vadDisabled = () => vadUnavailable(vadModel(), voiceOffEpoch());
+const disableVad = (model: string) => markVadUnavailable(model, voiceOffEpoch());
 
 const getAudioContextCtor = (): AudioContextCtor | undefined => {
   if (typeof window === "undefined") return undefined;
@@ -213,7 +216,6 @@ export function setMicMuted(muted: boolean): void {
   micMuted = muted;
 }
 
-const openMicOnce = createSingleFlight();
 const reacquireBackoff = createReacquireBackoff();
 
 // WebKit may leave the track open but silent after the floating orb, so a fresh one is opened.
@@ -304,6 +306,121 @@ export function parkVoiceTurnAudio(): void {
 export function dropVoiceUtteranceAudio(): void {
   turnAudio.dropCurrent();
 }
+
+// One mic stream per voice session: reopening it each turn re-ran the device fallback and reloaded VAD and STT.
+let voiceMic: { stream: MediaStream; epoch: number; wanted: string } | null = null;
+let micOpening: {
+  epoch: number;
+  wanted: string;
+  promise: Promise<MediaStream>;
+} | null = null;
+// A saved mic that was missing this session: later opens go straight to the default.
+let missingMic: { id: string; epoch: number } | null = null;
+
+// A switch can start an open while the last one is still in getUserMedia: racing opens returned a dead track.
+const openMicOnce = createSingleFlight();
+
+const micLive = (stream: MediaStream) =>
+  stream.getAudioTracks().some((track) => track.readyState === "live");
+
+export function releaseVoiceMic(): void {
+  voiceMic?.stream.getTracks().forEach((t) => t.stop());
+  voiceMic = null;
+  micOpening = null;
+}
+
+async function openVoiceMic(wanted: string, epoch: number): Promise<MediaStream> {
+  const baseAudio: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  const pinned =
+    wanted !== "" &&
+    wanted !== "default" &&
+    !(missingMic?.id === wanted && missingMic.epoch === epoch);
+  if (!pinned) return navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { ...baseAudio, deviceId: { exact: wanted } },
+    });
+  } catch (error) {
+    if (!isMissingDeviceError(error)) throw error;
+    missingMic = { id: wanted, epoch };
+    return navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+  }
+}
+
+export function acquireVoiceMic(): Promise<MediaStream> {
+  const epoch = voiceOffEpoch();
+  const wanted = loopPorts().settings().micDeviceId;
+  const stale =
+    voiceMic &&
+    (voiceMic.epoch !== epoch || voiceMic.wanted !== wanted || !micLive(voiceMic.stream));
+  if (stale) releaseVoiceMic();
+  if (voiceMic) return Promise.resolve(voiceMic.stream);
+  if (micOpening?.epoch === epoch && micOpening.wanted === wanted) return micOpening.promise;
+  const opening = {
+    epoch,
+    wanted,
+    promise: openMicOnce(() => openVoiceMic(wanted, epoch)).then(
+      (stream) => {
+        if (voiceOffEpoch() !== epoch) {
+          stream.getTracks().forEach((t) => t.stop());
+          throw new DOMException("Voice mode ended", "AbortError");
+        }
+        // Another mic was picked while this one was starting: hand over the newer open.
+        if (micOpening !== opening) {
+          stream.getTracks().forEach((t) => t.stop());
+          return acquireVoiceMic();
+        }
+        micOpening = null;
+        voiceMic = { stream, epoch, wanted };
+        return stream;
+      },
+      (error: unknown) => {
+        if (micOpening === opening) micOpening = null;
+        throw error;
+      },
+    ),
+  };
+  micOpening = opening;
+  return opening.promise;
+}
+
+// Loads already sent this voice session: the backend load is idempotent, the round trip and load notice are not.
+let sessionLoads: { epoch: number; byKey: Map<string, Promise<unknown>> } = {
+  epoch: -1,
+  byKey: new Map(),
+};
+
+function loadOncePerSession<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const epoch = voiceOffEpoch();
+  if (sessionLoads.epoch !== epoch) sessionLoads = { epoch, byKey: new Map() };
+  const byKey = sessionLoads.byKey;
+  const known = byKey.get(key) as Promise<T> | undefined;
+  if (known) return known;
+  const pending: Promise<T> = load().catch((error: unknown) => {
+    if (byKey.get(key) === pending) byKey.delete(key);
+    throw error;
+  });
+  byKey.set(key, pending);
+  return pending;
+}
+
+function forgetSessionLoad(key: string): void {
+  sessionLoads.byKey.delete(key);
+}
+
+// The session (epoch and STT model) whose STT and turn model have settled: frames flow from then on.
+let inputsReadyKey: string | null = null;
+
+onVoiceOff(() => {
+  releaseVoiceMic();
+  inputsReadyKey = null;
+  configuredPorts?.setVoiceInputsLoading(false);
+  missingMic = null;
+  sessionLoads = { epoch: -1, byKey: new Map() };
+});
 
 export function clearHeldTurn(): void {
   turnAudio.clear();
@@ -407,9 +524,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const switchedOff = () => getVoiceMode() === "off" || voiceOffEpoch() !== offAtOpen;
     // Taken as the session opens: a clear while it still records drops what it hears.
     const epoch = heldEpoch;
-    if (vadDisabled && ports.runtime().selectedVadModelId !== vadDisabledFor) {
-      vadDisabled = false;
-    }
     let noiseFloor = 0;
     let noiseFrames = 0;
     // A thread switch or Stop queued behind finish() resets the turn: the old words never submit into it.
@@ -424,7 +538,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }, 0);
     let prerollVoicedMs = 0;
     const bargeGate = createBargeGate(
-      vadDisabled ? BARGE_UNCONFIRMED_MS : BARGE_CONFIRMED_MS,
+      vadDisabled() ? BARGE_UNCONFIRMED_MS : BARGE_CONFIRMED_MS,
     );
     let vadReady = false;
     let turnReady = false;
@@ -437,7 +551,9 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       turnId ??= heldTurn?.turnId ?? newTurnId();
     };
     let bargeConfirming = false;
-    // The gate resets on the first quiet frame, so a word ending before the answer would otherwise count as none.
+    // Paused on the gate alone: a session ending before the detector said yes lets the reply go on.
+    let bargePaused = false;
+    // The longest loud run while the detector was asked: the gate can reset meanwhile.
     let bargePeakMs = 0;
     const preroll: Float32Array[] = [];
     const prerollLoud: boolean[] = [];
@@ -534,6 +650,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     voiceTrace("session.start", { playback: isVoicePlaybackActive() });
     const reopen = (why: string, detail?: Record<string, unknown>) => {
       if (ended) return;
+      // The shared stream is the bad one (dead, muted, a gone device): the next listen opens a fresh one.
+      releaseVoiceMic();
       // Mid-utterance the dead mic may deliver no frame to end it: send what was heard, then re-arm.
       if (utteranceInFlight) {
         voiceTrace("session.reopenFinalize", { why, ...detail });
@@ -575,7 +693,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     window.addEventListener("focus", onFocus);
 
     let silenceTimer: ReturnType<typeof setInterval> | null = null;
+    // The track outlives this session (one stream per voice session): its listeners go with the session.
+    let trackListeners: AbortController | null = null;
     const teardown = () => {
+      trackListeners?.abort();
+      trackListeners = null;
       if (silenceTimer) clearInterval(silenceTimer);
       silenceTimer = null;
       unsubMic?.();
@@ -590,7 +712,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       source?.disconnect();
       source = null;
-      stream?.getTracks().forEach((t) => t.stop());
+      // The stream is the voice session's, released on voice off.
       stream = null;
       detachInputSpectrum();
       sink?.disconnect();
@@ -605,6 +727,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     ) => {
       if (ended) return;
       ended = true;
+      if (bargePaused && !bargedIn) requestVoiceBargeAbort();
       utteranceInFlight = false;
       live?.session.drop();
       live = null;
@@ -632,8 +755,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       blob: Blob,
       barge: boolean,
     ): Promise<{ kept: boolean; speech_ms: number } | null> => {
-      if (!vadReady || vadDisabled) return null;
-      const vadPick = ports.runtime().selectedVadModelId;
+      if (!vadReady || vadDisabled()) return null;
+      const vadPick = vadModel();
       try {
         const { speech_ms, bars } = await detectSpeech(blob, vadPick);
         return { kept: speech_ms >= minSpeechMs(bars, barge), speech_ms };
@@ -664,7 +787,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     };
     const clipKey = (span: { start: number; end: number }) => {
       const rt = ports.runtime();
-      const vad = vadReady && !vadDisabled ? rt.selectedVadModelId : "off";
+      const vad = vadReady && !vadDisabled() ? rt.selectedVadModelId : "off";
       return `${span.start}:${span.end}:${rt.selectedSttModelId ?? ""}:${vad}`;
     };
     const spanSamples = (span: { start: number; end: number }): Float32Array => {
@@ -844,6 +967,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           transcript = await analysis.text;
           if (ended) return;
         } catch (error) {
+          // The model may have been unloaded elsewhere: the next turn loads it again.
+          forgetSessionLoad(`stt:${modelId ?? ports.settings().sttModel}`);
           if (error instanceof SttModelNotDownloadedError && !switchedOff()) {
             const missing = modelId ?? ports.settings().sttModel;
             const downloading = isTrackingSttDownload(missing);
@@ -866,7 +991,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           return;
         }
         if (transcript && isHallucinatedTranscript(transcript)) {
-          publishSttDecision(false, "repeated word");
+          publishSttDecision(false, "repeat");
           transcript = "";
         }
         if (hasClosingMark(transcript)) punctuatingStt = sttKey(modelId);
@@ -874,7 +999,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         if (transcript && bargedIn && isReplyEcho(transcript, getVoiceReplyText())) {
           voiceTrace("barge.abort", { why: "echo" });
           settleFinished(false);
-          publishSttDecision(false, "echo of the reply");
+          publishSttDecision(false, "echo");
           requestVoiceBargeAbort();
           finish("stopped");
           setTimeout(() => requestVoiceResume(), 0);
@@ -889,10 +1014,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         if (transcript && (acknowledged || isBackchannel(transcript) || noise)) {
           voiceTrace("stt.drop", { transcript, why: acknowledged ? "acknowledgement" : "noise" });
           settleFinished(false);
-          publishSttDecision(
-            false,
-            acknowledged ? "acknowledgement" : isBackchannel(transcript) ? "breath" : "cough",
-          );
+          publishSttDecision(false, acknowledged || isBackchannel(transcript) ? "backchannel" : "noise");
           if (bargedIn) {
             voiceTrace("barge.abort", { why: "backchannel" });
             requestVoiceBargeAbort();
@@ -1024,45 +1146,13 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
 
     void (async () => {
       try {
-        const micDeviceId = ports.settings().micDeviceId;
-        const pinnedMic = micDeviceId && micDeviceId !== "default";
-        const baseAudio: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-        };
-        const openStream = async (): Promise<MediaStream> => {
-          try {
-            return await navigator.mediaDevices.getUserMedia({
-              audio: pinnedMic
-                ? { ...baseAudio, deviceId: { exact: micDeviceId } }
-                : baseAudio,
-            });
-          } catch (error) {
-            // Like Dictate: an unplugged pinned headset loses its pin, not the loop.
-            if (pinnedMic && isMissingDeviceError(error)) {
-              return navigator.mediaDevices.getUserMedia({ audio: baseAudio });
-            }
-            throw error;
-          }
-        };
-        // One open at a time: a stuck device's request frees the queue when its session ends.
-        stream = await openMicOnce(async () => {
-          if (ended) return null;
-          const opening = openStream();
-          const opened = await Promise.race([opening, endedPromise.then(() => null)]);
-          if (!opened || ended) {
-            void opening.then(
-              (late) => late.getTracks().forEach((t) => t.stop()),
-              () => {},
-            );
-            return null;
-          }
-          return opened;
-        });
-        if (ended || !stream) {
+        // A stuck device's open must not hold a session that already ended.
+        const acquired = await Promise.race([acquireVoiceMic(), endedPromise.then(() => null)]);
+        if (ended || !acquired) {
           teardown();
           return;
         }
+        stream = acquired;
         micGranted = true;
         const primed = getVoiceCaptureContext();
         ownsCtx = !primed;
@@ -1091,19 +1181,26 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           );
         }
         sampleRate = audioCtx.sampleRate;
+        trackListeners = new AbortController();
+        const listening = { signal: trackListeners.signal };
         for (const track of stream.getAudioTracks()) {
           trackLabel = track.label;
-          track.addEventListener("ended", () => reopen("trackEnded", { label: track.label }));
+          track.addEventListener("ended", () => reopen("trackEnded", { label: track.label }), listening);
           track.addEventListener("mute", () => {
             trackMutedAt = performance.now();
-            voiceTrace("mic.muted", { label: track.label });
-          });
+            // WebKit mutes capture while the window is in the background: barge-in is deaf then.
+            voiceTrace("mic.muted", { label: track.label, playback: isVoicePlaybackActive() });
+          }, listening);
           track.addEventListener("unmute", () => {
-            voiceTrace("mic.unmuted", { label: track.label, mutedMs: Math.round(performance.now() - trackMutedAt) });
+            voiceTrace("mic.unmuted", {
+              label: track.label,
+              mutedMs: Math.round(performance.now() - trackMutedAt),
+              playback: isVoicePlaybackActive(),
+            });
             const t = performance.now();
             startedAt = t;
             lastVoiceAt = t;
-          });
+          }, listening);
         }
         voiceTrace("mic.open", { label: trackLabel, muted: stream.getAudioTracks()[0]?.muted ?? null });
         source = audioCtx.createMediaStreamSource(stream);
@@ -1120,7 +1217,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         };
         silenceTimer = setInterval(() => {
           const now = performance.now();
-          if (ended || finalizing || micMuted) {
+          if (ended || finalizing || micMuted || inputsReadyKey !== inputsKey) {
             silence.reset(now);
             return;
           }
@@ -1132,8 +1229,14 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         const sttPick = ports.runtime().selectedSttModelId ?? ports.settings().sttModel;
         const sttPicked = () => ports.runtime().selectedSttModelId === sttPick;
         // Missing transcriber is not reloaded until its download ends (409 otherwise).
+        const sttLoad: Promise<unknown> =
+          ports.runtime().sttSlotDownload === null
+            ? loadOncePerSession(`stt:${sttPick}`, () =>
+                loadSttModel(sttPick, undefined, undefined, undefined, undefined, undefined, true),
+              )
+            : Promise.resolve();
         if (ports.runtime().sttSlotDownload === null) {
-          void loadSttModel(sttPick, undefined, undefined, undefined, undefined, undefined, true)
+          void sttLoad
             .then(() => {
               if (sttPicked()) ports.setSttSlotLoaded(true);
             })
@@ -1147,14 +1250,28 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               if (!downloading) requestSttDownload(sttPick, { voice: true });
             });
         }
+        // Speech taken before STT (and the turn model) is up waited out the whole load: a 43 s first turn.
+        const epoch = voiceOffEpoch();
+        const inputsKey = `${epoch}:${sttPick}`;
+        if (inputsReadyKey !== inputsKey) {
+          ports.setVoiceInputsLoading(true);
+          const turnWarm = loadOncePerSession("turn", () =>
+            warmTurnModel(() => voiceOffEpoch() === epoch),
+          );
+          void Promise.allSettled([sttLoad, turnWarm]).then(() => {
+            if (voiceOffEpoch() !== epoch) return;
+            inputsReadyKey = inputsKey;
+            ports.setVoiceInputsLoading(false);
+          });
+        }
         if (ports.settings().turnEnding !== "wait") {
           void loadTurnModel().then((ready) => {
             turnReady = ready;
           });
         }
-        if (!vadDisabled) {
-          const vadPick = ports.runtime().selectedVadModelId;
-          void loadVadModel(vadPick)
+        if (!vadDisabled()) {
+          const vadPick = vadModel();
+          void loadOncePerSession(`vad:${vadPick}`, () => loadVadModel(vadPick))
             .then(() => {
               vadReady = true;
               ports.setVadSlotLoaded(true);
@@ -1168,11 +1285,21 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             });
         }
 
+        const framesGated = () => micMuted || inputsReadyKey !== inputsKey;
+        const dropBargePause = () => {
+          resetBargeGate(bargeGate);
+          bargePeakMs = 0;
+          if (!bargePaused || bargedIn) return;
+          bargePaused = false;
+          requestVoiceBargeAbort();
+        };
         let wasMuted = false;
         processor.onaudioprocess = (event) => {
           if (ended || finalizing) return;
-          if (micMuted || stream?.getAudioTracks()[0]?.muted) {
+          if (framesGated() || stream?.getAudioTracks()[0]?.muted) {
             wasMuted = true;
+            // A reply paused on the gate resumes: no barge-in is taken from a muted or still-loading mic.
+            dropBargePause();
             return;
           }
           if (wasMuted) {
@@ -1256,13 +1383,15 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               bargePeakMs = 0;
               markSpeechStarted();
             };
-            if (!vadReady || vadDisabled) {
+            if (!vadReady || vadDisabled()) {
               if (bargeGate.loudMs < BARGE_UNCONFIRMED_MS) return;
               commitBarge();
               return;
             }
             if (bargeConfirming) return;
             bargeConfirming = true;
+            bargePaused = true;
+            requestVoiceBargeIn();
             bargePeakMs = bargeGate.loudMs;
             // The detector hears only the burst; older lookback is mostly echo.
             const recent = preroll.slice(
@@ -1275,18 +1404,24 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               probe.set(c, at);
               at += c.length;
             }
-            void clipHasSpeech(wavBlob(probe, sampleRate), true).then((voiced) => {
+            let answered = false;
+            const answer = (voiced: boolean | null) => {
+              if (answered) return;
+              answered = true;
+              clearTimeout(slow);
               bargeConfirming = false;
               if (ended || bargedIn) return;
-              if (voiced === false) {
-                bargeGate.loudMs = 0;
-                bargePeakMs = 0;
+              // Muted or gated while the detector was asked (the pause already dropped): not a barge-in.
+              if (voiced === false || framesGated() || !bargePaused) {
+                dropBargePause();
                 if (hearingHint.reject() === false)
                   ports.setHearing(false);
                 return;
               }
               commitBarge();
-            });
+            };
+            const slow = setTimeout(() => answer(true), BARGE_VAD_WAIT_MS);
+            void clipHasSpeech(wavBlob(probe, sampleRate), true).then(answer);
             return;
           }
           // Playback ended before the barge-in gate fired: the preroll is this utterance's opening.
@@ -1414,8 +1549,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         sink.connect(audioCtx.destination);
       } catch (error) {
         teardown();
-        // Stopped while the mic was starting: the closed context threw, not the mic.
-        if (ended) return;
+        // Stopped or voice off while the mic was starting: the closed context or the abort threw, not the mic.
+        if (ended || switchedOff()) {
+          finish("cancelled");
+          return;
+        }
         console.error("Voice mic error:", error);
         const name = error instanceof Error ? error.name : "";
         const message = error instanceof Error ? error.message : String(error);

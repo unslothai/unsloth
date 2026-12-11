@@ -2876,6 +2876,7 @@ def test_tracers_that_look_like_plain_tensors_still_see_the_op(monkeypatch):
     assert not I._tracing()
 
 
+@pytest.mark.skipif(not hasattr(torch.jit, "trace"), reason = "torch 2.16 removed torch.jit.trace")
 def test_torchscript_tracing_records_the_op(monkeypatch):
     """torch.jit.trace sees plain tensors; tracing the op body would record its allocations but not its launches."""
     I.int8_attention_op()

@@ -14,8 +14,16 @@ test("the decision arcs and caption are hidden by default", () => {
     showVoiceArcs: false,
     showVoiceCaption: false,
   });
-  for (const saved of [undefined, null, {}, { showVoiceArcs: "no", showVoiceCaption: 0 }]) {
-    assert.deepEqual(readVoiceOrbOverlayPrefs(saved), DEFAULT_VOICE_ORB_OVERLAY_PREFS);
+  for (const saved of [
+    undefined,
+    null,
+    {},
+    { showVoiceArcs: "no", showVoiceCaption: 0 },
+  ]) {
+    assert.deepEqual(
+      readVoiceOrbOverlayPrefs(saved),
+      DEFAULT_VOICE_ORB_OVERLAY_PREFS,
+    );
   }
 });
 
@@ -24,8 +32,11 @@ test("each toggle persists on its own", () => {
     showVoiceArcs: true,
     showVoiceCaption: false,
   });
-  assert.deepEqual(readVoiceOrbOverlayPrefs({ showVoiceArcs: true, showVoiceCaption: false }), {
-    showVoiceArcs: true,
-    showVoiceCaption: false,
-  });
+  assert.deepEqual(
+    readVoiceOrbOverlayPrefs({ showVoiceArcs: true, showVoiceCaption: false }),
+    {
+      showVoiceArcs: true,
+      showVoiceCaption: false,
+    },
+  );
 });

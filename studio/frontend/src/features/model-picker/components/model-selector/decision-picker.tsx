@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { Input } from "@/components/ui/input";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { type HubOption, HubOptionMenu } from "@/features/hub";
@@ -15,7 +14,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useMemo, useState } from "react";
-import { CustomFoldersControls, useScanFolders } from "./custom-folders";
+import { CustomFoldersControls, useCustomFolders } from "./custom-folders";
 import { PillTabs } from "./pill-tabs";
 import { formatFootprintBytes, ListLabel, ModelRow } from "./pickers";
 
@@ -93,7 +92,7 @@ export function DecisionPicker({
   const [sort, setSort] = useState<Sort>("recent");
   const [fineTunedCollapsed, setFineTunedCollapsed] = useState(false);
   const [foldersCollapsed, setFoldersCollapsed] = useState(false);
-  const folders = useScanFolders(onFoldersChange);
+  const folders = useCustomFolders(onFoldersChange);
 
   const familyOptions: HubOption<Family>[] = [
     { value: "all", label: t("voicePanel.filterAll") },

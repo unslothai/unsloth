@@ -179,9 +179,6 @@ class AudioCppVadSidecar(AudioCppClipSidecar):
     ) -> AudioCppModel:
         return resolve_vad_model(model, network = network, hf_token = hf_token)
 
-    def _cpu_only(self, entry: AudioCppModel) -> bool:
-        return entry.id in BUILTIN_DETECTORS
-
     def _known_cpu_id(self, model: Optional[str]) -> Optional[str]:
         builtin = builtin_detector(model)
         return builtin.id if builtin else None

@@ -2,6 +2,18 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  CharacterReplyFrame,
+  CharacterSpeakerBar,
+  PersonaMessageFrame,
+  groupRoundPending,
+  useCharacterComposerPlaceholder,
+  useCharacterUserParts,
+  useHiddenRoleplayTurn,
+  useInCharacterChat,
+  useInCharacterReply,
+} from "@/features/characters";
+import { addressName } from "@/features/profile";
 import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
@@ -21,6 +33,8 @@ import {
 
 import {
   ComposerAttachments,
+  SENT_ALIGN_CLASSES,
+  type SentMessageAlign,
   UserMessageAttachments,
 } from "@/components/assistant-ui/attachment";
 import {
@@ -220,8 +234,8 @@ import {
   noteTypedSend,
   requestVoiceToggle,
   requestVoiceTypedSubmit,
-  useVoiceAvailable,
   useVoiceRequested,
+  voiceLoopSupported,
 } from "@/features/chat/voice/voice-loop-bridge";
 import { VoicePauseStopButton } from "@/components/assistant-ui/voice-pause-stop-button";
 import {
@@ -290,6 +304,7 @@ import {
   formatPrefillTimeLeft,
   prefillPercent,
   runningReplyTail,
+  ToolCallsPausedNotice,
 } from "@/features/chat";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
@@ -526,6 +541,7 @@ import {
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
+  WinkingIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -1009,6 +1025,17 @@ function pumpPromptQueues() {
   }
 }
 
+/** Waits for the target's running reply to finish, then dispatches (see handlePromptQueueRunState). */
+function parkUntilTargetIdle(run: PromptQueueRun): void {
+  run.waitingForTargetIdle = true;
+  run.prevStoreRunning = true;
+  promptQueueActiveRunIds.delete(run.id);
+  syncPromptQueueUI();
+  ensurePromptQueueSubscription();
+  handlePromptQueueRunState(run, useChatRuntimeStore.getState().runningByThreadId);
+  schedulePromptQueueTargetStatePoll(run);
+}
+
 async function dispatchQueuedPrompt(
   run: PromptQueueRun,
   item: PromptQueueItem,
@@ -1022,31 +1049,33 @@ async function dispatchQueuedPrompt(
     scheduleQueuedPromptDispatch(run, item, PROMPT_QUEUE_DISPATCH_RETRY_MS);
     return;
   }
+  // A character chat's group round is about to start its next speaker; the queue waits for it.
+  if (groupRoundPending(item.target.getDocumentThreadId())) {
+    scheduleQueuedPromptDispatch(run, item, PROMPT_QUEUE_DISPATCH_RETRY_MS);
+    return;
+  }
   if (
     isPromptQueueTargetRunning(
       item.target,
       useChatRuntimeStore.getState().runningByThreadId,
     )
   ) {
-    run.waitingForTargetIdle = true;
-    run.prevStoreRunning = true;
-    promptQueueActiveRunIds.delete(run.id);
-    syncPromptQueueUI();
-    ensurePromptQueueSubscription();
-    handlePromptQueueRunState(
-      run,
-      useChatRuntimeStore.getState().runningByThreadId,
-    );
-    schedulePromptQueueTargetStatePoll(run);
+    parkUntilTargetIdle(run);
     return;
   }
   const hasIndexingDocuments = await targetHasIndexingDocuments(item);
   if (!isActivePromptQueueItem(run, item, generation)) {
     return;
   }
-  // recheck loading after the document probe.
+  // A run can start during the document probe: wait for it like above.
+  if (isPromptQueueTargetRunning(item.target, useChatRuntimeStore.getState().runningByThreadId)) {
+    parkUntilTargetIdle(run);
+    return;
+  }
+  // recheck loading after the document probe; a group's next speaker can also be about to start.
   if (
     hasIndexingDocuments ||
+    groupRoundPending(item.target.getDocumentThreadId()) ||
     (item.target.usesLocalModel && useChatRuntimeStore.getState().modelLoading)
   ) {
     promptQueueActiveRunIds.delete(run.id);
@@ -1976,8 +2005,16 @@ const RUN_SHRINK_WINDOW_MS = 1000;
 const ThreadMessage: FC = () => {
   const role = useAuiState(({ message }) => message.role);
   const isEditing = useAuiState(({ message }) => message.composer.isEditing);
+  // A character chat's opening and turn markers reach only the model; their rows keep the dividers.
+  const hiddenTurn = useHiddenRoleplayTurn();
   let body: ReactNode = null;
-  switch (threadMessageKind(role, isEditing)) {
+  switch (hiddenTurn ?? threadMessageKind(role, isEditing)) {
+    case "opening":
+      // A row's height (shrink-0), so the greeting clears the header fade.
+      body = <div aria-hidden={true} className="h-[calc(1.75rem*var(--ui-space-scale,1))] shrink-0" />;
+      break;
+    case "turn":
+      break;
     case "edit":
       body = <EditComposer />;
       break;
@@ -2269,6 +2306,8 @@ export const Thread: FC<{
   );
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const threadId = targetThreadId ?? activeThreadId ?? null;
+  // Turn ticks would count a character chat's hidden turns, and roleplay reads as one scene.
+  const inCharacterChat = useInCharacterChat();
   const aui = useAui();
   useThreadForkCounts();
   useTrackForkBoundaryAnchor(threadId);
@@ -2509,7 +2548,7 @@ export const Thread: FC<{
             </AuiIf>
           )}
 
-          <TurnNavigator viewportRef={viewportElRef} />
+          {inCharacterChat ? null : <TurnNavigator viewportRef={viewportElRef} />}
 
           {/* Drop-in for ThreadPrimitive.Messages that mounts only the rows near the reader, with a
           spacer for the rows on either side, so a thread costs what is on screen and not its
@@ -2532,6 +2571,8 @@ export const Thread: FC<{
             <div
               ref={spacerRef}
               className={cn(
+                // Hooked only in character chats (novel view), so ordinary chats keep main's markup.
+                inCharacterChat && "aui-thread-bottom-spacer",
                 "shrink-0",
                 hideComposer
                   ? "h-16"
@@ -2595,6 +2636,7 @@ export const Thread: FC<{
             hideComposer={hideComposer}
             bottomOffsetPx={footerBottomPx}
           />
+          {/* Compare's read-only panes hide the composer: the orb would cover both conversations. */}
           {voiceRequested && !hideComposer && (
             <Suspense fallback={null}>
               <VoiceOrb />
@@ -2603,8 +2645,13 @@ export const Thread: FC<{
 
           {!hideComposer && (
             <AuiIf
+              // isEmpty is false while the thread loads, so the welcome screen (isEmpty && !isLoading)
+              // must not hand its composer to the dock for that window: the dock composer then
+              // unmounts when the load ends, closing any menu opened on it and moving focus.
               condition={({ thread }) =>
-                effectiveHideWelcome || !thread.isEmpty || composerAtBottom
+                effectiveHideWelcome ||
+                composerAtBottom ||
+                (!thread.isEmpty && !thread.isLoading)
               }
             >
               <ThreadComposerDock
@@ -3041,7 +3088,7 @@ const ThreadWelcome: FC<{
   const t = useT();
 
   useEffect(() => {
-    const raw = nickname.trim() || (displayName.trim().split(/\s+/)[0] ?? "");
+    const raw = addressName({ nickname, displayName }, "");
     const name = raw.length > 20 ? `${raw.slice(0, 20)}…` : raw;
     setWelcome(buildWelcome(new Date().getHours(), name));
   }, [displayName, nickname]);
@@ -3181,6 +3228,7 @@ const ComposerAnimated: FC<{
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+      <ToolCallsPausedNotice />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -3242,6 +3290,7 @@ const Composer: FC<{
   const pageDragging = useContext(PageDragContext);
   const nativeDragging = useContext(NativeAttachmentDragContext);
   const { overlay, closeOverlay } = useGeneratedImageOverlay();
+  const characterPlaceholder = useCharacterComposerPlaceholder();
   const setImageToolsEnabled = useChatRuntimeStore(
     (s) => s.setImageToolsEnabled,
   );
@@ -6547,7 +6596,9 @@ const Composer: FC<{
                 id={inputId}
                 submitMode="none"
                 placeholder={
-                  overlay ? "Type your edits for your image" : "Ask anything"
+                  overlay
+                    ? "Type your edits for your image"
+                    : (characterPlaceholder ?? "Ask anything")
                 }
                 ref={composerSurfaceRef}
                 data-type-to-activate="composer"
@@ -6664,6 +6715,7 @@ const Composer: FC<{
     >
       {!showDictationUi ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
+      <CharacterSpeakerBar />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={showDictationUi ? "hidden" : "contents"}>
         {documentsBar}
@@ -7223,6 +7275,12 @@ function usePickComposerAttachment(): () => void {
   }, [aui, audioAttachmentsEnabled]);
 }
 
+const LazyCharacterChatPicker = lazy(() =>
+  import("@/features/characters/chat/start-picker").then((module) => ({
+    default: module.CharacterChatPicker,
+  })),
+);
+
 const LazyLibraryAttachmentPicker = lazy(() =>
   import("@/components/assistant-ui/library-attachment-picker").then((module) => ({
     default: module.LibraryAttachmentPicker,
@@ -7238,7 +7296,7 @@ const ComposerToolsMenu: FC<{
   const t = useT();
   const navigate = useNavigate();
   const voiceMode = useChatRuntimeStore((s) => s.voiceMode);
-  const voiceAvailable = useVoiceAvailable();
+  const voiceAvailable = voiceLoopSupported();
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
@@ -7321,12 +7379,20 @@ const ComposerToolsMenu: FC<{
       typeof globalThis.crypto?.randomUUID === "function"
         ? globalThis.crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    navigate({ to: "/chat", search: { compare: compareId } });
+    const projectId = store.activeProjectId;
+    navigate({
+      to: "/chat",
+      search: {
+        compare: compareId,
+        ...(projectId ? { project: projectId } : {}),
+      },
+    });
   }, [navigate]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
+  const [characterPickerOpen, setCharacterPickerOpen] = useState(false);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const libraryPickerRequested = useRef(false);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
@@ -7466,8 +7532,23 @@ const ComposerToolsMenu: FC<{
     [startQueue, generatedImageOverlay, menuIsDictating, audioUploadBusy, setPromptStorageOpen],
   );
 
+  const enhancePromptNode = (
+    <PromptEnhanceSubmenu
+      inputRef={inputRef}
+      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
+      disabledHint={
+        !modelLoaded
+          ? "Rewrites your message with the loaded model. Load a model first."
+          : !composerHasText
+            ? "Rewrites your message with the loaded model: fix spelling and phrasing, or make it a clearer prompt. Type a message first."
+            : undefined
+      }
+      onClose={() => setPlusMenuOpen(false)}
+    />
+  );
   // Adjustable "+" menu items: pinned ones render top level, the rest go under "More".
   const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
+    enhancePrompt: enhancePromptNode,
     deepResearch: researchAvailable ? (
       <DropdownMenuItem
         disabled={researchDisabled && !deepResearchEnabled}
@@ -7653,14 +7734,13 @@ const ComposerToolsMenu: FC<{
         </DropdownMenuSubContent>
       </DropdownMenuSub>
     ),
+    characters: (
+      <DropdownMenuItem onSelect={() => setCharacterPickerOpen(true)}>
+        <HugeiconsIcon icon={WinkingIcon} strokeWidth={2} />
+        {t("characters.plusMenu")}
+      </DropdownMenuItem>
+    ),
   };
-  const enhancePromptNode = (
-    <PromptEnhanceSubmenu
-      inputRef={inputRef}
-      disabled={!modelLoaded || !composerHasText || menuIsDictating || audioUploadBusy}
-      onClose={() => setPlusMenuOpen(false)}
-    />
-  );
   const { pinned: pinnedPlusItems, overflow: overflowPlusItems } =
     splitPlusMenuItems(plusOrder, plusPins);
   const deepResearchWithTools = pinnedPlusItems.includes("deepResearch");
@@ -7670,6 +7750,11 @@ const ComposerToolsMenu: FC<{
     {libraryPickerOpen ? (
       <Suspense fallback={null}>
         <LazyLibraryAttachmentPicker onClose={() => setLibraryPickerOpen(false)} />
+      </Suspense>
+    ) : null}
+    {characterPickerOpen ? (
+      <Suspense fallback={null}>
+        <LazyCharacterChatPicker onClose={() => setCharacterPickerOpen(false)} />
       </Suspense>
     ) : null}
     <PromptStorageDialog
@@ -7683,7 +7768,8 @@ const ComposerToolsMenu: FC<{
         <button
           type="button"
           aria-label="Tools and attachments"
-          data-pill-label="Add files and more"
+          data-tooltip-side="top"
+          title={plusOpen || hintShown ? undefined : "Add files and more"}
           ref={plusRef}
           className="unsloth-composer-plus"
           data-tour="chat-plus-menu"
@@ -7832,17 +7918,13 @@ const ComposerToolsMenu: FC<{
               Attach from Library
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            {overflowPlusItems.includes("savedPrompts") ? null : enhancePromptNode}
             {overflowPlusItems.map((id) => (
-              <Fragment key={id}>
-                {id === "savedPrompts" ? enhancePromptNode : null}
-                {plusMenuNodes[id]}
-              </Fragment>
+              <Fragment key={id}>{plusMenuNodes[id]}</Fragment>
             ))}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={() => useSettingsDialogStore.getState().openDialog("chat", {
-                scrollTarget: "chat-composer",
+                scrollTarget: "chat-menu",
               })}
             >
               <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
@@ -8038,7 +8120,7 @@ const ComposerRightControls: FC<{
   const voiceEngaged = useChatRuntimeStore((s) => s.voiceMode !== "off");
   const voiceActive = useChatRuntimeStore((s) => s.voiceMode === "active");
   const voiceRequested = useVoiceRequested();
-  const voiceAvailable = useVoiceAvailable();
+  const voiceAvailable = voiceLoopSupported();
   return (
     <div
       ref={controlsRef}
@@ -8098,46 +8180,41 @@ const ComposerRightControls: FC<{
           )}
         </>
       )}
-      {/* Voice mode owns the send slot: one button the whole time, in place of the
-          arrow, the run's stop and the stop-speaking button, so the controls never
-          change width under the orb. Tap pauses or resumes; a hold cuts whatever
-          is in flight (reply, run, held utterances) and goes back to listening.
-          Voice mode stays on; the plus-menu Voice item turns it off and unloads. */}
-      {/* A research run keeps its own Stop: the voice button cancels only a chat run. */}
-      {/* While voice is only being configured, typed Send and Stop still work. */}
+      {/* Active voice owns the send slot so the controls keep their width under the orb;
+          a research run keeps its own Stop, and configuring still types and sends. */}
       {voiceActive && !isResearchActive ? (
         <VoicePauseStopButton />
       ) : (
-      <AuiIf
-        condition={({ thread }) =>
-          !thread.isRunning && !isQueueRunning && !isResearchActive
-        }
-      >
-        <ComposerPrimitive.Send asChild={true}>
-          <TooltipIconButton
-            tooltip={
-              pendingSend
-                ? "Waiting for documents…"
-                : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
-            }
-            side="bottom"
-            type="submit"
-            variant="primary"
-            size="icon"
-            // Stay clickable while docs index so a click can queue; disable once a send is parked.
-            disabled={disabled || pendingSend}
-            onClick={(event) => onSendClick?.(event)}
-            className="aui-composer-send ml-1.5 size-9 rounded-full"
-            aria-label={t("promptQueue.sendLabel")}
-          >
-            {pendingSend ? (
-              <Spinner className="size-[calc(18px*var(--ui-space-scale,1))]" />
-            ) : (
-              <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
-            )}
-          </TooltipIconButton>
-        </ComposerPrimitive.Send>
-      </AuiIf>
+        <AuiIf
+          condition={({ thread }) =>
+            !thread.isRunning && !isQueueRunning && !isResearchActive
+          }
+        >
+          <ComposerPrimitive.Send asChild={true}>
+            <TooltipIconButton
+              tooltip={
+                pendingSend
+                  ? "Waiting for documents…"
+                  : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
+              }
+              side="bottom"
+              type="submit"
+              variant="primary"
+              size="icon"
+              // Stay clickable while docs index so a click can queue; disable once a send is parked.
+              disabled={disabled || pendingSend}
+              onClick={(event) => onSendClick?.(event)}
+              className="aui-composer-send ml-1.5 size-9 rounded-full"
+              aria-label={t("promptQueue.sendLabel")}
+            >
+              {pendingSend ? (
+                <Spinner className="size-[calc(18px*var(--ui-space-scale,1))]" />
+              ) : (
+                <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
+              )}
+            </TooltipIconButton>
+          </ComposerPrimitive.Send>
+        </AuiIf>
       )}
       {!voiceActive && isQueueRunning && !isResearchActive ? (
         <AuiIf condition={({ thread }) => !thread.isRunning}>
@@ -8994,6 +9071,7 @@ const AssistantMessage: FC = () => {
       onFocus={focusReveal.onFocus}
       onBlur={focusReveal.onBlur}
     >
+      <CharacterReplyFrame>
       <WindowedMessageBody enabled={!isEditing && messageContent !== null && !researchRunId}>
       <div className="aui-assistant-message-content wrap-break-word min-w-0 text-[#0f1114] dark:text-foreground leading-relaxed">
         {isEditing ? (
@@ -9023,9 +9101,7 @@ const AssistantMessage: FC = () => {
           </div>
         ) : (
           <>
-            <div className="pointer-events-none relative h-0 min-w-0">
-              <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
-            </div>
+            <FloatingResponseModelBadge />
             {researchRunId ? (
               <ResearchMessage />
             ) : (
@@ -9061,6 +9137,7 @@ const AssistantMessage: FC = () => {
         <AssistantActionBar />
       </div>
       </WindowedMessageBody>
+      </CharacterReplyFrame>
 
       {/* Trailing stop so Shift+Tab enters the action bar; the root's onFocus mounts it. */}
       <span
@@ -9706,7 +9783,15 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-const UserMessageAudio: FC = () => {
+// A character reply shows the model in its name line instead.
+const FloatingResponseModelBadge: FC = () =>
+  useInCharacterReply() ? null : (
+    <div className="pointer-events-none relative h-0 min-w-0">
+      <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
+    </div>
+  );
+
+const UserMessageAudio: FC<{ align?: SentMessageAlign }> = ({ align = "end" }) => {
   const audioName = useAuiState(({ message }) =>
     sentAudioNames.get(message.id),
   );
@@ -9714,7 +9799,7 @@ const UserMessageAudio: FC = () => {
     return null;
   }
   return (
-    <div className="col-start-2 flex justify-end">
+    <div className={cn("col-start-2 flex", SENT_ALIGN_CLASSES[align].justify)}>
       <div className="flex items-center gap-2 rounded-full border border-[color-mix(in_oklab,var(--foreground)_calc(20%*var(--contrast-edge-gain,1)),transparent)] bg-muted px-3 py-1.5 text-xs">
         <HugeiconsIcon icon={AiSpeechIcon} className="size-3.5 text-muted-foreground" />
         <span className="max-w-48 truncate">{audioName}</span>
@@ -9766,6 +9851,15 @@ const ScheduledTaskSource: FC = () => {
 /** Prompts already shown: the thread window remounts rows, and a remount must not replay the arrival. */
 const shownPrompts = new Set<string>();
 
+const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
+  <>
+    <VoiceHeardPromptNote />
+    <ScheduledTaskSource />
+    <UserMessageAttachments align={align} />
+    <UserMessageAudio align={align} />
+  </>
+);
+
 const UserMessage: FC = () => {
   const focusReveal = useActionBarFocusReveal();
   const id = useAuiState(({ message }) => message.id);
@@ -9782,36 +9876,38 @@ const UserMessage: FC = () => {
   const hasContent = useAuiState(({ message }) =>
     message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
+  const characterParts = useCharacterUserParts();
   return (
     <MessagePrimitive.Root
       className={cn(
         "aui-user-message-root mx-auto flex w-full max-w-(--thread-content-max-width) flex-col items-end gap-y-2 pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
         arriving && "fade-in slide-in-from-bottom-1 animate-in",
+        characterParts && "relative block min-w-0 pt-0.5",
       )}
       data-role="user"
       tabIndex={0}
       {...focusReveal}
     >
-      <WindowedMessageBody>
-      <VoiceHeardPromptNote />
-      <ScheduledTaskSource />
-      <UserMessageAttachments />
-      <UserMessageAudio />
-
-      <div className="aui-user-message-content-wrapper flex w-full min-w-0 flex-col items-end">
-        {hasContent ? (
-          <div
-            dir="auto"
-            className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-            <MessagePrimitive.Parts />
+      {characterParts ? (
+        <CharacterUserMessageBody parts={characterParts} hasContent={hasContent} />
+      ) : (
+        <WindowedMessageBody>
+          <UserMessageMedia align="end" />
+          <div className="aui-user-message-content-wrapper flex w-full min-w-0 flex-col items-end">
+            {hasContent ? (
+              <div
+                dir="auto"
+                className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
+                <MessagePrimitive.Parts />
+              </div>
+            ) : null}
+            <UserMessageFooter>
+              <UserActionBar />
+              <BranchPicker className="aui-user-branch-picker ml-[calc(6px*var(--ui-space-scale,1))] shrink-0" />
+            </UserMessageFooter>
           </div>
-        ) : null}
-        <UserMessageFooter>
-          <UserActionBar />
-          <BranchPicker className="aui-user-branch-picker ml-[calc(6px*var(--ui-space-scale,1))] shrink-0" />
-        </UserMessageFooter>
-      </div>
-      </WindowedMessageBody>
+        </WindowedMessageBody>
+      )}
       {/* Reverse traversal reaches a trailing stop before the root. Focusing it
           mounts the autohidden controls, so the next Shift+Tab enters its controls
           instead of skipping the action bar and leaving the message. */}
@@ -9824,11 +9920,40 @@ const UserMessage: FC = () => {
   );
 };
 
-const UserActionBar: FC = () => {
+/** A character chat lays the user's message out like a reply: under the persona, on the left, no bubble. */
+const CharacterUserMessageBody: FC<{
+  parts: NonNullable<ReturnType<typeof useCharacterUserParts>>;
+  hasContent: boolean;
+}> = ({ parts, hasContent }) => (
+  <PersonaMessageFrame>
+    <WindowedMessageBody>
+      <div className="mb-2 flex flex-col items-start gap-2 empty:hidden">
+        <UserMessageMedia align="start" />
+      </div>
+      <div className="aui-user-message-content-wrapper flex w-full min-w-0 flex-col items-start">
+        {hasContent ? (
+          <div
+            dir="auto"
+            className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! min-w-0 leading-relaxed text-[#0f1114] dark:text-foreground"
+          >
+            <MessagePrimitive.Parts components={parts} />
+          </div>
+        ) : null}
+        <div className="aui-user-message-footer mt-1.5 -ml-[var(--icon-btn-inset)] flex min-h-8 min-w-0 flex-wrap items-center gap-y-1">
+          <BranchPicker className="mr-0.5 h-8" />
+          {/* The time is already in the name line. */}
+          <UserActionBar showTime={false} />
+        </div>
+      </div>
+    </WindowedMessageBody>
+  </PersonaMessageFrame>
+);
+
+const UserActionBar: FC<{ showTime?: boolean }> = ({ showTime }) => {
   const ownsResearchMessage = useOwnsResearchMessage();
   const researchActive = useThreadResearchActive();
   return (
-    <UserMessageActionBar>
+    <UserMessageActionBar showTime={showTime}>
       <CopyButton />
       {!ownsResearchMessage && !researchActive && (
         <ActionBarPrimitive.Edit asChild={true}>
@@ -9899,6 +10024,7 @@ const EditComposer: FC = () => {
   const researchActive = useThreadResearchActive();
   // send() drops an empty composer, e.g. a paste-only message whose chip was removed.
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
+  const inCharacterChat = useInCharacterChat();
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {
@@ -9920,8 +10046,14 @@ const EditComposer: FC = () => {
   }, [aui, isComposingRef]);
 
   return (
-    // Top gap and type match UserMessage, so the text stays near the prompt's line.
-    <MessagePrimitive.Root className="aui-edit-composer-wrapper mx-auto flex w-full max-w-(--thread-content-max-width) flex-col pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]">
+    // Type matches UserMessage; a character chat keeps the persona frame while editing.
+    <MessagePrimitive.Root
+      className={cn(
+        "aui-edit-composer-wrapper mx-auto flex w-full max-w-(--thread-content-max-width) flex-col pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
+        inCharacterChat && "pt-0.5",
+      )}
+    >
+      <PersonaMessageFrame>
       <ComposerPrimitive.Root
         className="aui-edit-composer-root flex w-full flex-col rounded-xl bg-muted"
         onSubmit={(event) => {
@@ -9957,6 +10089,7 @@ const EditComposer: FC = () => {
           </Button>
         </div>
       </ComposerPrimitive.Root>
+      </PersonaMessageFrame>
     </MessagePrimitive.Root>
   );
 };

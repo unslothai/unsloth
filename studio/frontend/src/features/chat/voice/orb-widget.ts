@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { BLOB_AMP_PX } from "./blob-shape.ts";
 
 export const ORB_WIDGET_LABEL = "orb-widget";
 export const ORB_WIDGET_QUERY = "orb-widget";
@@ -8,15 +9,23 @@ export const ORB_WIDGET_BALL = 72;
 // Reaches from voice-orb.tsx at 140 px: edge 70 + 3 + BLOB_AMP_PX; glow tail visible to 1.5x its 32 px blur.
 const K = ORB_WIDGET_BALL / 140;
 export const ORB_WIDGET_PEAK_SCALE = 1.1;
-export const ORB_WIDGET_EDGE_REACH = (70 + 3 + 22.4) * K * ORB_WIDGET_PEAK_SCALE;
-export const ORB_WIDGET_GLOW_REACH = (70 + 8 + 1.5 * 32) * K * ORB_WIDGET_PEAK_SCALE;
+export const ORB_WIDGET_EDGE_REACH =
+  (70 + 3 + BLOB_AMP_PX) * K * ORB_WIDGET_PEAK_SCALE;
+export const ORB_WIDGET_GLOW_REACH =
+  (70 + 8 + 1.5 * 32) * K * ORB_WIDGET_PEAK_SCALE;
 export const ORB_WIDGET_MARGIN = 24;
-const HALF = Math.ceil(Math.max(ORB_WIDGET_EDGE_REACH, ORB_WIDGET_GLOW_REACH) + ORB_WIDGET_MARGIN);
+const HALF = Math.ceil(
+  Math.max(ORB_WIDGET_EDGE_REACH, ORB_WIDGET_GLOW_REACH) + ORB_WIDGET_MARGIN,
+);
 export const ORB_WIDGET_BAR_HEIGHT = 34;
 export const ORB_WIDGET_BAR_GAP = 7;
-export const ORB_WIDGET_BAR_TOP = HALF + ORB_WIDGET_BALL / 2 + ORB_WIDGET_BAR_GAP;
+export const ORB_WIDGET_BAR_TOP =
+  HALF + ORB_WIDGET_BALL / 2 + ORB_WIDGET_BAR_GAP;
 export const ORB_WIDGET_WIDTH = 2 * HALF;
-export const ORB_WIDGET_HEIGHT = Math.max(2 * HALF, ORB_WIDGET_BAR_TOP + ORB_WIDGET_BAR_HEIGHT + 8);
+export const ORB_WIDGET_HEIGHT = Math.max(
+  2 * HALF,
+  ORB_WIDGET_BAR_TOP + ORB_WIDGET_BAR_HEIGHT + 8,
+);
 export const ORB_WIDGET_CENTER = { x: HALF, y: HALF };
 export const ORB_WIDGET_LONG_PRESS_MS = 500;
 
@@ -28,7 +37,7 @@ export const ORB_WIDGET_APPROVAL_EVENT = "orb-widget:approval";
 
 export const ORB_WIDGET_POSITION_KEY = "unsloth.orb-widget.position.v1";
 
-export type OrbWidgetAction = "toggle-pause" | "stop" | "back";
+export type OrbWidgetAction = "toggle-pause" | "toggle-mute" | "stop" | "back";
 
 export interface OrbWidgetApproval {
   id: string;
@@ -44,6 +53,8 @@ export interface OrbWidgetLabels {
   resume: string;
   stop: string;
   back: string;
+  mute: string;
+  unmute: string;
 }
 
 export interface OrbWidgetTheme {
@@ -68,7 +79,10 @@ type ThemeRoot = {
   removeAttribute(name: string): void;
 };
 
-export function applyOrbWidgetTheme(root: ThemeRoot, theme: OrbWidgetTheme): void {
+export function applyOrbWidgetTheme(
+  root: ThemeRoot,
+  theme: OrbWidgetTheme,
+): void {
   root.classList.toggle("dark", theme.dark);
   root.classList.toggle("light", !theme.dark);
   root.style.colorScheme = theme.dark ? "dark" : "light";
@@ -76,12 +90,25 @@ export function applyOrbWidgetTheme(root: ThemeRoot, theme: OrbWidgetTheme): voi
   else root.removeAttribute("data-palette");
 }
 
-export function sameTheme(a: OrbWidgetTheme | undefined, b: OrbWidgetTheme | undefined): boolean {
+export function sameTheme(
+  a: OrbWidgetTheme | undefined,
+  b: OrbWidgetTheme | undefined,
+): boolean {
   return a?.dark === b?.dark && (a?.palette ?? null) === (b?.palette ?? null);
 }
 
-export function sameLabels(a: OrbWidgetLabels | undefined, b: OrbWidgetLabels | undefined): boolean {
-  return a?.pause === b?.pause && a?.resume === b?.resume && a?.stop === b?.stop && a?.back === b?.back;
+export function sameLabels(
+  a: OrbWidgetLabels | undefined,
+  b: OrbWidgetLabels | undefined,
+): boolean {
+  return (
+    a?.pause === b?.pause &&
+    a?.resume === b?.resume &&
+    a?.stop === b?.stop &&
+    a?.back === b?.back &&
+    a?.mute === b?.mute &&
+    a?.unmute === b?.unmute
+  );
 }
 
 export interface OrbWidgetDecision {
@@ -89,7 +116,9 @@ export interface OrbWidgetDecision {
   decision: "allow" | "deny";
 }
 
-export function isOrbWidgetDecision(value: unknown): value is OrbWidgetDecision {
+export function isOrbWidgetDecision(
+  value: unknown,
+): value is OrbWidgetDecision {
   const v = value as Partial<OrbWidgetDecision> | null;
   return (
     typeof v === "object" &&
@@ -108,18 +137,17 @@ export function pendingApproval(
 ): { id: string; more: number } | null {
   const suffix = voiceThreadId ? `:${voiceThreadId}` : null;
   const ids = Object.keys(confirmations).filter(
-    (id) => (suffix !== null && confirmations[id]?.autoAllowKey?.endsWith(suffix)) || inVoiceThread(id),
+    (id) =>
+      (suffix !== null && confirmations[id]?.autoAllowKey?.endsWith(suffix)) ||
+      inVoiceThread(id),
   );
   return ids.length ? { id: ids[0], more: ids.length - 1 } : null;
 }
 
-/** The name Always allow would grant, or null to not offer it: never a guessed "tool". */
-export function alwaysAllowToolName(call: { toolName?: string } | null | undefined): string | null {
-  const name = call?.toolName?.trim();
-  return name ? name : null;
-}
-
-export function sameApproval(a: OrbWidgetApproval | null, b: OrbWidgetApproval | null): boolean {
+export function sameApproval(
+  a: OrbWidgetApproval | null,
+  b: OrbWidgetApproval | null,
+): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return (
@@ -135,12 +163,14 @@ export function sameApproval(a: OrbWidgetApproval | null, b: OrbWidgetApproval |
 export const ORB_WIDGET_POPUP_WIDTH = 156;
 export const ORB_WIDGET_POPUP_CARD_HEIGHT = 54;
 const POPUP_GAP = 6;
-export const ORB_WIDGET_POPUP_BELOW_TOP = ORB_WIDGET_BAR_TOP + ORB_WIDGET_BAR_HEIGHT + POPUP_GAP;
+export const ORB_WIDGET_POPUP_BELOW_TOP =
+  ORB_WIDGET_BAR_TOP + ORB_WIDGET_BAR_HEIGHT + POPUP_GAP;
 export const ORB_WIDGET_GROWN_HEIGHT = Math.max(
   ORB_WIDGET_HEIGHT,
   ORB_WIDGET_POPUP_BELOW_TOP + ORB_WIDGET_POPUP_CARD_HEIGHT + POPUP_GAP,
 );
-export const ORB_WIDGET_POPUP_HEIGHT = ORB_WIDGET_GROWN_HEIGHT - ORB_WIDGET_HEIGHT;
+export const ORB_WIDGET_POPUP_HEIGHT =
+  ORB_WIDGET_GROWN_HEIGHT - ORB_WIDGET_HEIGHT;
 const SCREEN_MARGIN = 8;
 
 export interface PopupPlacement {
@@ -157,7 +187,11 @@ export function restoreAfterPopup(current: Point, shift: Point): Point {
 }
 
 // Units are the position's (physical px in the app); `scale` converts logical px to them.
-export function placeApprovalPopup(pos: Point, screens: readonly Area[], scale = 1): PopupPlacement {
+export function placeApprovalPopup(
+  pos: Point,
+  screens: readonly Area[],
+  scale = 1,
+): PopupPlacement {
   const s = scale || 1;
   const width = ORB_WIDGET_WIDTH * s;
   const cardW = ORB_WIDGET_POPUP_WIDTH * s;
@@ -229,14 +263,23 @@ export interface Area {
   visibleBottom?: number;
 }
 
-export const ORB_WIDGET_BAR_BELOW_CENTER = ORB_WIDGET_BAR_TOP + ORB_WIDGET_BAR_HEIGHT - ORB_WIDGET_CENTER.y;
+export const ORB_WIDGET_BAR_BELOW_CENTER =
+  ORB_WIDGET_BAR_TOP + ORB_WIDGET_BAR_HEIGHT - ORB_WIDGET_CENTER.y;
 
 function lowestCenter(m: Area): number {
-  return Math.min(m.y + m.height - 1, (m.visibleBottom ?? m.y + m.height) - ORB_WIDGET_BAR_BELOW_CENTER);
+  return Math.min(
+    m.y + m.height - 1,
+    (m.visibleBottom ?? m.y + m.height) - ORB_WIDGET_BAR_BELOW_CENTER,
+  );
 }
 
 export function isOrbWidgetAction(value: unknown): value is OrbWidgetAction {
-  return value === "toggle-pause" || value === "stop" || value === "back";
+  return (
+    value === "toggle-pause" ||
+    value === "toggle-mute" ||
+    value === "stop" ||
+    value === "back"
+  );
 }
 
 export function parseSavedPosition(raw: string | null): Point | null {
@@ -249,12 +292,15 @@ export function parseSavedPosition(raw: string | null): Point | null {
         y: Math.round(value.y as number),
       };
     }
-  } catch {
-  }
+  } catch {}
   return null;
 }
 
-function centreOn(p: Point, m: Area, size: { width: number; height: number }): boolean {
+function centreOn(
+  p: Point,
+  m: Area,
+  size: { width: number; height: number },
+): boolean {
   const cx = p.x + size.width / 2;
   const cy = p.y + size.height / 2;
   return cx >= m.x && cx < m.x + m.width && cy >= m.y && cy < m.y + m.height;
@@ -277,7 +323,11 @@ export function placeOrbWidget(
   };
 }
 
-export function clampToScreens(p: Point, screens: readonly Area[], center: Point = ORB_WIDGET_CENTER): Point {
+export function clampToScreens(
+  p: Point,
+  screens: readonly Area[],
+  center: Point = ORB_WIDGET_CENTER,
+): Point {
   if (!screens.length) return p;
   const cx = p.x + center.x;
   const cy = p.y + center.y;
@@ -303,16 +353,26 @@ export interface SpectrumFrame {
   bands: number[];
 }
 
-export function packSpectrum(side: "input" | "output", level: number, bands: ArrayLike<number>): SpectrumFrame {
+export function packSpectrum(
+  side: "input" | "output",
+  level: number,
+  bands: ArrayLike<number>,
+): SpectrumFrame {
   const out: number[] = new Array(bands.length);
   // Three places: two made the widget's edge step where the in-app one glides.
-  for (let i = 0; i < bands.length; i++) out[i] = Math.round(bands[i] * 1000) / 1000;
+  for (let i = 0; i < bands.length; i++)
+    out[i] = Math.round(bands[i] * 1000) / 1000;
   return { side, level: Math.round(level * 1000) / 1000, bands: out };
 }
 
 export function unpackSpectrum(frame: unknown, out: Float32Array): number {
   const f = frame as Partial<SpectrumFrame> | null;
-  if (!f || !Array.isArray(f.bands) || typeof f.level !== "number" || f.bands.length !== out.length) {
+  if (
+    !f ||
+    !Array.isArray(f.bands) ||
+    typeof f.level !== "number" ||
+    f.bands.length !== out.length
+  ) {
     out.fill(0);
     return 0;
   }
@@ -323,14 +383,24 @@ export function unpackSpectrum(frame: unknown, out: Float32Array): number {
   return Math.min(1, Math.max(0, f.level));
 }
 
-export function placeAtCursor(cursor: Point, screens: readonly Area[]): Point | null {
+export function placeAtCursor(
+  cursor: Point,
+  screens: readonly Area[],
+): Point | null {
   const m = screens.find(
-    (a) => cursor.x >= a.x && cursor.x < a.x + a.width && cursor.y >= a.y && cursor.y < a.y + a.height,
+    (a) =>
+      cursor.x >= a.x &&
+      cursor.x < a.x + a.width &&
+      cursor.y >= a.y &&
+      cursor.y < a.y + a.height,
   );
   if (!m) return null;
   const r = ORB_WIDGET_BALL / 2;
   const cx = Math.min(Math.max(cursor.x, m.x + r), m.x + m.width - r);
-  const cy = Math.min(Math.max(cursor.y, m.y + r), Math.min(m.y + m.height - r, lowestCenter(m)));
+  const cy = Math.min(
+    Math.max(cursor.y, m.y + r),
+    Math.min(m.y + m.height - r, lowestCenter(m)),
+  );
   return {
     x: Math.round(cx - ORB_WIDGET_CENTER.x),
     y: Math.round(cy - ORB_WIDGET_CENTER.y),
@@ -345,8 +415,16 @@ export interface DragStart {
   grab: Point;
 }
 
-export function dragTarget(start: DragStart, now: Point, moving: boolean): Point | null {
-  if (!moving && Math.hypot(now.x - start.screen.x, now.y - start.screen.y) <= ORB_WIDGET_DRAG_THRESHOLD) {
+export function dragTarget(
+  start: DragStart,
+  now: Point,
+  moving: boolean,
+): Point | null {
+  if (
+    !moving &&
+    Math.hypot(now.x - start.screen.x, now.y - start.screen.y) <=
+      ORB_WIDGET_DRAG_THRESHOLD
+  ) {
     return null;
   }
   return {

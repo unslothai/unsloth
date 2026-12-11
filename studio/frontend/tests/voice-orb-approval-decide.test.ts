@@ -1,25 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as orbWidget from "../src/features/chat/voice/orb-widget.ts";
 import * as orbWidgetReturn from "../src/features/chat/voice/orb-widget-return.ts";
-import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
+import {
+  type StubElement,
+  loadWithStubs,
+  stubJsxRuntime,
+} from "./helpers/module-stubs.ts";
 
-type Entry = { approvalId: string; sessionId: string; autoAllowKey: string; imageDisclosure?: unknown };
+type Entry = {
+  approvalId: string;
+  sessionId: string;
+  autoAllowKey: string;
+  imageDisclosure?: unknown;
+};
 type Result = "ok" | "retry" | "gone" | "missing" | "needs_card";
-type Decide = (id: string, decision: "allow" | "deny", always?: string) => Promise<Result>;
+type Decide = (id: string, decision: "allow" | "deny") => Promise<Result>;
 
 class GoneError extends Error {}
 
-function fakeStore(confirmations: Record<string, Entry>, extra: Record<string, unknown> = {}) {
+function fakeStore(
+  confirmations: Record<string, Entry>,
+  extra: Record<string, unknown> = {},
+) {
   const log: string[] = [];
   const state: Record<string, unknown> = {
     toolConfirmations: { ...confirmations },
-    allowToolAlways: (key: string, name: string) => log.push(`always ${key} ${name}`),
+    allowToolAlways: (key: string, name: string) =>
+      log.push(`always ${key} ${name}`),
     clearToolConfirmation: (id: string) => {
       log.push(`clear ${id}`);
       const next = { ...(state.toolConfirmations as Record<string, Entry>) };
@@ -28,21 +40,31 @@ function fakeStore(confirmations: Record<string, Entry>, extra: Record<string, u
     },
     ...extra,
   };
-  const store = Object.assign(<T>(select: (s: typeof state) => T) => select(state), {
-    getState: () => state,
-    subscribe: () => () => undefined,
-  });
+  const store = Object.assign(
+    <T>(select: (s: typeof state) => T) => select(state),
+    {
+      getState: () => state,
+      subscribe: () => () => undefined,
+    },
+  );
   return { store, state, log };
 }
 
-function loadDecide(confirmations: Record<string, Entry>, resolve: () => Promise<boolean>) {
+function loadDecide(
+  confirmations: Record<string, Entry>,
+  resolve: () => Promise<boolean>,
+) {
   const { store, log } = fakeStore(confirmations);
   const mod = loadWithStubs<{ decideToolCall: Decide }>(
     new URL("../src/features/chat/tool-decision.ts", import.meta.url),
     {
       "./api/chat-api": {
         ToolApprovalGoneError: GoneError,
-        resolveToolConfirmation: async (sessionId: string, approvalId: string, decision: string) => {
+        resolveToolConfirmation: async (
+          sessionId: string,
+          approvalId: string,
+          decision: string,
+        ) => {
           log.push(`post ${sessionId} ${approvalId} ${decision}`);
           return resolve();
         },
@@ -55,25 +77,19 @@ function loadDecide(confirmations: Record<string, Entry>, resolve: () => Promise
 
 const call = { approvalId: "ap1", sessionId: "sess", autoAllowKey: "sess:A" };
 
-test("Always allow is granted only after the backend took the decision", async () => {
-  const { decide, log } = loadDecide({ c1: call }, async () => true);
-  assert.equal(await decide("c1", "allow", "web_search"), "ok");
-  assert.deepEqual(log, ["post sess ap1 allow", "always sess:A web_search", "clear c1"]);
-});
-
-test("a plain Allow or a Deny never grants Always allow", async () => {
-  for (const [decision, always] of [
-    ["allow", undefined],
-    ["deny", "web_search"],
-  ] as const) {
+test("Allow or Deny posts the decision, then clears the call, and never grants Always allow", async () => {
+  for (const decision of ["allow", "deny"] as const) {
     const { decide, log } = loadDecide({ c1: call }, async () => true);
-    assert.equal(await decide("c1", decision, always), "ok");
+    assert.equal(await decide("c1", decision), "ok");
     assert.deepEqual(log, [`post sess ap1 ${decision}`, "clear c1"]);
   }
 });
 
 test("an image share is never allowed from the orb: it needs the chat card's disclosure", async () => {
-  const shared = { ...call, imageDisclosure: { server: "mcp" } } as unknown as Entry;
+  const shared = {
+    ...call,
+    imageDisclosure: { server: "mcp" },
+  } as unknown as Entry;
   const { decide, log } = loadDecide({ c1: shared }, async () => true);
   assert.equal(await decide("c1", "allow"), "needs_card");
   assert.deepEqual(log, []);
@@ -81,16 +97,21 @@ test("an image share is never allowed from the orb: it needs the chat card's dis
 });
 
 test("a post that fails leaves the call answerable and grants nothing", async () => {
-  for (const resolve of [async () => false, async () => Promise.reject(new Error("network"))]) {
+  for (const resolve of [
+    async () => false,
+    async () => Promise.reject(new Error("network")),
+  ]) {
     const { decide, log } = loadDecide({ c1: call }, resolve);
-    assert.equal(await decide("c1", "allow", "web_search"), "retry");
+    assert.equal(await decide("c1", "allow"), "retry");
     assert.deepEqual(log, ["post sess ap1 allow"]);
   }
 });
 
 test("an approval the backend no longer holds is gone, not retryable", async () => {
-  const { decide, log } = loadDecide({ c1: call }, async () => Promise.reject(new GoneError()));
-  assert.equal(await decide("c1", "allow", "web_search"), "gone");
+  const { decide, log } = loadDecide({ c1: call }, async () =>
+    Promise.reject(new GoneError()),
+  );
+  assert.equal(await decide("c1", "allow"), "gone");
   assert.deepEqual(log, ["post sess ap1 allow"]);
 });
 
@@ -100,20 +121,29 @@ test("a call already answered elsewhere is missing and posts nothing", async () 
   assert.deepEqual(log, []);
 });
 
-
 function renderCard(opts: { name: string | null; disclosure?: boolean }) {
   const calls: unknown[][] = [];
   const { store } = fakeStore({
-    c1: { ...call, ...(opts.disclosure ? { imageDisclosure: { count: 1 } } : {}) },
+    c1: {
+      ...call,
+      ...(opts.disclosure ? { imageDisclosure: { count: 1 } } : {}),
+    },
   });
   const Button = (props: Record<string, unknown>) => props;
-  const mod = loadWithStubs<{ OrbApprovalCard: (p: { id: string; more: number }) => StubElement }>(
-    new URL("../src/components/assistant-ui/orb-approval-card.tsx", import.meta.url),
+  const mod = loadWithStubs<{
+    OrbApprovalCard: (p: { id: string; more: number }) => StubElement;
+  }>(
+    new URL(
+      "../src/components/assistant-ui/orb-approval-card.tsx",
+      import.meta.url,
+    ),
     {
       "react/jsx-runtime": stubJsxRuntime(),
       react: { useState: (v: unknown) => [v, () => undefined] },
       "@/components/ui/button": { Button },
-      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "@/features/chat/stores/chat-runtime-store": {
+        useChatRuntimeStore: store,
+      },
       "@/features/chat/tool-decision": {
         decideToolCall: (...args: unknown[]) => {
           calls.push(args);
@@ -123,7 +153,8 @@ function renderCard(opts: { name: string | null; disclosure?: boolean }) {
       "@/features/chat/voice/approval-brief": { toolBrief: () => "brief" },
       "@/features/chat/voice/orb-widget": orbWidget,
       "@/features/chat/voice/voice-loop-bridge": {
-        describeToolCall: () => (opts.name === null ? null : { toolName: opts.name, args: {} }),
+        describeToolCall: () =>
+          opts.name === null ? null : { toolName: opts.name, args: {} },
       },
       "@/i18n": { useT: () => (key: string) => key },
     },
@@ -157,7 +188,6 @@ test("the orb card's buttons make the chat card's decision, with no Always allow
   ]);
 });
 
-
 const g = globalThis as { document?: unknown };
 if (!("document" in g)) {
   g.document = {
@@ -169,7 +199,10 @@ if (!("document" in g)) {
   test.after(() => Reflect.deleteProperty(g, "document"));
 }
 
-async function loadHost(confirmations: Record<string, Entry>, inVoiceThread: string[]) {
+async function loadHost(
+  confirmations: Record<string, Entry>,
+  inVoiceThread: string[],
+) {
   const listeners = new Map<string, (e: { payload: unknown }) => void>();
   const emitted: { event: string; payload: unknown }[] = [];
   const decided: unknown[][] = [];
@@ -177,6 +210,9 @@ async function loadHost(confirmations: Record<string, Entry>, inVoiceThread: str
     voiceOrbState: "thinking",
     voicePaused: false,
     voiceMuted: false,
+    setVoiceMuted: (muted: boolean) => {
+      state.voiceMuted = muted;
+    },
     voiceMode: "active",
     activeThreadId: "A",
   });
@@ -188,7 +224,9 @@ async function loadHost(confirmations: Record<string, Entry>, inVoiceThread: str
     },
   };
   const tauri = {
-    "@tauri-apps/api/webviewWindow": { WebviewWindow: { getByLabel: async () => widget } },
+    "@tauri-apps/api/webviewWindow": {
+      WebviewWindow: { getByLabel: async () => widget },
+    },
     "@tauri-apps/api/window": {
       getCurrentWindow: () => ({ onFocusChanged: async () => () => undefined }),
     },
@@ -207,8 +245,12 @@ async function loadHost(confirmations: Record<string, Entry>, inVoiceThread: str
     new URL("../src/features/chat/voice/orb-widget-host.ts", import.meta.url),
     {
       ...tauri,
-      "@/features/chat/adapters/studio-voice-loop-adapter": { reacquireMic: () => undefined },
-      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "@/features/chat/adapters/studio-voice-loop-adapter": {
+        reacquireMic: () => undefined,
+      },
+      "@/features/chat/stores/chat-runtime-store": {
+        useChatRuntimeStore: store,
+      },
       "@/features/chat/tool-decision": {
         decideToolCall: (...args: unknown[]) => {
           decided.push(args);
@@ -216,29 +258,41 @@ async function loadHost(confirmations: Record<string, Entry>, inVoiceThread: str
         },
       },
       "@/i18n": { translate: (key: string) => `t:${key}` },
-      "./approval-brief": { toolBrief: (id: string) => `brief ${id}`, toolLabel: (id: string) => id },
+      "./approval-brief": {
+        toolBrief: (id: string) => `brief ${id}`,
+        toolLabel: (id: string) => id,
+      },
       "./orb-config": { SPECTRUM_SIDE: {} },
       "./orb-widget": orbWidget,
       "./orb-widget-return": orbWidgetReturn,
       "./voice-loop-bridge": {
-        describeToolCall: (id: string) => (inVoiceThread.includes(id) ? { toolName: "x", args: {} } : null),
+        describeToolCall: (id: string) =>
+          inVoiceThread.includes(id) ? { toolName: "x", args: {} } : null,
         requestVoicePauseToggle: () => undefined,
         requestVoiceStopSpeaking: () => undefined,
       },
-      "./voice-spectrum": { SPECTRUM_BANDS: 4, onSpectrumFrame: () => () => undefined, readSpectrum: () => 0 },
+      "./voice-spectrum": {
+        SPECTRUM_BANDS: 4,
+        onSpectrumFrame: () => () => undefined,
+        readSpectrum: () => 0,
+      },
       "./voice-trace": { voiceTrace: () => undefined },
     },
   );
   assert.equal(await host.prewarmOrbWidget(), true);
-  const last = () => emitted.filter((e) => e.event === orbWidget.ORB_WIDGET_STATE_EVENT).at(-1)
-    ?.payload as orbWidget.OrbWidgetSnapshot;
+  const last = () =>
+    emitted.filter((e) => e.event === orbWidget.ORB_WIDGET_STATE_EVENT).at(-1)
+      ?.payload as orbWidget.OrbWidgetSnapshot;
   test.after(() => onces.get("tauri://destroyed")?.());
   return { listeners, last, decided, state };
 }
 
 test("the widget's popup shows the voiced chat's call, not another pane's, with translated labels and the theme", async () => {
   const { last } = await loadHost(
-    { "call-compare-pane-B": { ...call, autoAllowKey: "sess:B" }, "call-voice-A": call },
+    {
+      "call-compare-pane-B": { ...call, autoAllowKey: "sess:B" },
+      "call-voice-A": call,
+    },
     [],
   );
   const snap = last();
@@ -249,12 +303,17 @@ test("the widget's popup shows the voiced chat's call, not another pane's, with 
     resume: "t:voiceOrb.bar.resume",
     stop: "t:voiceOrb.bar.stop",
     back: "t:voiceOrb.bar.back",
+    mute: "t:voiceOrb.bar.mute",
+    unmute: "t:voiceOrb.bar.unmute",
   });
   assert.deepEqual(snap.theme, { dark: true, palette: "matcha" });
 });
 
 test("only another pane's call waiting: the widget shows no popup", async () => {
-  const { last } = await loadHost({ "call-compare-pane-B": { ...call, autoAllowKey: "sess:B" } }, []);
+  const { last } = await loadHost(
+    { "call-compare-pane-B": { ...call, autoAllowKey: "sess:B" } },
+    [],
+  );
   assert.equal(last().approval, null);
 });
 
@@ -270,4 +329,17 @@ test("Allow and Deny on the popup make the chat card's decision, never an Always
     ["call-voice-A", "allow"],
     ["call-voice-A", "deny"],
   ]);
+});
+
+test("the widget's mic button flips the one muted flag the composer's mic button uses", async () => {
+  const { listeners, last, state } = await loadHost({}, []);
+  const act = listeners.get(orbWidget.ORB_WIDGET_ACTION_EVENT);
+  const ready = listeners.get(orbWidget.ORB_WIDGET_READY_EVENT);
+  assert.ok(act && ready);
+  act({ payload: "toggle-mute" });
+  assert.equal(state.voiceMuted, true);
+  ready({ payload: null });
+  assert.equal(last().muted, true);
+  act({ payload: "toggle-mute" });
+  assert.equal(state.voiceMuted, false);
 });

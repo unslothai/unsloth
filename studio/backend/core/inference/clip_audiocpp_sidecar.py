@@ -92,7 +92,6 @@ class AudioCppClipSidecar:
         self._server: Optional[AudioCppServer] = None
         self._model: Optional[AudioCppModel] = None
         self._loading: Optional[str] = None
-        self._on_cpu = False
 
     def _resolve(
         self,
@@ -103,9 +102,6 @@ class AudioCppClipSidecar:
     ) -> AudioCppModel:
         raise NotImplementedError
 
-    def _cpu_only(self, entry: AudioCppModel) -> bool:
-        return False
-
     def _known_cpu_id(self, model: Optional[str]) -> Optional[str]:
         return None
 
@@ -114,20 +110,17 @@ class AudioCppClipSidecar:
 
     @property
     def loaded_model(self) -> Optional[str]:
-        with self._lock:
-            return self._model.id if self._model and self._server_alive() else None
+        # Lock-free: a clip run holds the lock for the whole clip.
+        model, server = self._model, self._server
+        return model.id if model and server is not None and server.process.poll() is None else None
 
-    @property
-    def on_cpu(self) -> bool:
-        with self._lock:
-            return self._on_cpu
+    def is_loading(self) -> bool:
+        return self._loading is not None
 
     def state(self) -> dict:
-        # No lock: a status read must not wait behind a clip run.
-        model = self._model
         return {
             "available": find_audio_cpp_server_binary() is not None,
-            "loaded_model": model.id if model is not None and self._server_alive() else None,
+            "loaded_model": self.loaded_model,
             "loading": self._loading,
         }
 
@@ -135,23 +128,33 @@ class AudioCppClipSidecar:
         server = self._server
         return server is not None and server.process.poll() is None
 
-    def _release_locked(self) -> None:
-        if self._server is not None:
+    def _release_locked(self) -> bool:
+        """Returns whether the server process outlived its stop."""
+        server = self._server
+        if server is not None:
             try:
-                self._server.stop()
+                server.stop()
             except Exception:  # noqa: BLE001 - child may already be dead
                 pass
         self._server = None
         self._model = None
+        return server is not None and server.process.poll() is None
 
-    def unload(self, keep: Optional[Callable[[Optional[str]], bool]] = None) -> bool:
+    def unload(
+        self,
+        keep: Optional[Callable[[Optional[str]], bool]] = None,
+        strict: bool = False,
+    ) -> bool:
         with self._lock:
             # keep() runs under the load lock: a model swapped in meanwhile is never stopped.
             if keep is not None and keep(self.loaded_model):
                 return False
             had = self._server is not None
-            self._release_locked()
-            return had
+            survived = self._release_locked()
+        # strict: an audio.cpp update must not replace the tree under a live server.
+        if strict and survived:
+            raise RuntimeError(f"the voice {self.label} did not stop")
+        return had
 
     def load(
         self,
@@ -171,38 +174,29 @@ class AudioCppClipSidecar:
             ):
                 return known
         entry = self._resolve(model, network = False)
-        from core.inference.stt_sidecar import _training_active
-
         with self._lock:
-            # Under the lock that training admission's release takes: a freed GPU is seen.
-            on_cpu = self._cpu_only(entry) or _training_active()
-            if (
-                self._model is not None
-                and self._model.id == entry.id
-                and self._server_alive()
-                and self._on_cpu == on_cpu
-            ):
+            if self._model is not None and self._model.id == entry.id and self._server_alive():
                 return entry.id
-            try:
-                path = self._weights_path(entry)
-            except FileNotFoundError:
-                raise ClipModelNotDownloadedError(
-                    f"The {self.label} '{entry.display_name}' is not downloaded yet."
-                ) from None
-            except AudioCppUnavailableError as exc:
-                raise ClipUnavailableError(str(exc)) from exc
             self._loading = entry.id
             try:
+                try:
+                    path = self._weights_path(entry)
+                except FileNotFoundError:
+                    raise ClipModelNotDownloadedError(
+                        f"The {self.label} '{entry.display_name}' is not downloaded yet."
+                    ) from None
+                except AudioCppUnavailableError as exc:
+                    raise ClipUnavailableError(str(exc)) from exc
                 self._release_locked()
                 try:
+                    # Tiny models: on the CPU they never hold GPU memory chat or training needs.
                     server = AudioCppServer.start(
-                        entry, path, force_cpu = on_cpu, max_threads = _MAX_THREADS
+                        entry, path, force_cpu = True, max_threads = _MAX_THREADS
                     )
                 except AudioCppUnavailableError as exc:
                     raise ClipUnavailableError(str(exc)) from exc
                 self._server = server
                 self._model = entry
-                self._on_cpu = on_cpu
             finally:
                 self._loading = None
         return entry.id

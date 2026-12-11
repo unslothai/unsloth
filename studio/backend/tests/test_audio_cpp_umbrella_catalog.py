@@ -112,7 +112,7 @@ UMBRELLA = {
     "Tone-Color-VC-GGUF": ("tone_color_vc", ["convert"]),
     "UniverSR-GGUF": ("universr", ["separate"]),
     "Vevo2-GGUF": ("vevo2", ["clone", "edit", "convert"]),
-    "VibeVoice-1.5B-GGUF": ("vibevoice", ["speak"]),
+    "VibeVoice-1.5B-GGUF": ("vibevoice", ["speak", "clone"]),
     "VibeVoice-ASR-GGUF": ("vibevoice_asr", ["transcribe"]),
     "VibeVoice-ASR-Streaming-7B-GGUF": ("vibevoice_asr_streaming", ["transcribe"]),
     "VoxCPM1-GGUF": ("voxcpm1", ["speak", "clone"]),

@@ -56,8 +56,6 @@ const QUOTA_TRIM_KEEP = 200;
 const MAX_RECENT_DICTATION_LENGTH = 2000;
 const MAX_DICTIONARY_ENTRIES = 100;
 const MAX_DICTIONARY_ENTRY_LENGTH = 120;
-// Legacy key the removed chat-header mic picker wrote; adopted once by merge().
-const LEGACY_LOOP_MIC_KEY = "unsloth_chat_mic_device_id";
 
 const HF_REPO_ID =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
@@ -503,26 +501,9 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
         )
           ? savedSttModel
           : DEFAULT_STT_MODEL;
-        // Carry over the old header picker's mic pin once (else a webcam mic box drops to another input), then drop the key.
-        let micDeviceId = asString(saved?.micDeviceId, "default");
-        try {
-          const legacyMic = localStorage.getItem(LEGACY_LOOP_MIC_KEY);
-          if (legacyMic !== null) {
-            if (micDeviceId === "default" && legacyMic) micDeviceId = legacyMic;
-            const carried = micDeviceId;
-            queueMicrotask(() => {
-              useVoiceSettingsStore.setState({ micDeviceId: carried });
-              try {
-                localStorage.removeItem(LEGACY_LOOP_MIC_KEY);
-              } catch {
-              }
-            });
-          }
-        } catch {
-        }
         return {
           ...current,
-          micDeviceId,
+          micDeviceId: asString(saved?.micDeviceId, "default"),
           dictationEngine,
           micTarget: saved?.micTarget === "model" ? "model" : "asr",
           sttModel,

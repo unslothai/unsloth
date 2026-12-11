@@ -17,6 +17,7 @@ import {
   type ChatFullAccessGrants,
 } from "../utils/chat-full-access.ts";
 import type { VoiceOrbState } from "@/features/chat/voice/orb-state";
+import type { VoiceMode } from "../voice/voice-loop-bridge";
 import {
   VOICE_DEFAULT_STT_MODEL,
   migrateVoiceTtsModel,
@@ -1210,6 +1211,16 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
       state.params.checkpoint,
       state.reasoningEffortLevels,
     ) !== null
+  );
+}
+
+let globalReasoningEffortSaved = false;
+
+export function reasoningEffortSaved(): boolean {
+  return (
+    globalReasoningEffortSaved ||
+    activeThreadScopedSettings?.reasoningEffort !== undefined ||
+    isHeldThreadScopedField("reasoningEffort")
   );
 }
 
@@ -2795,11 +2806,13 @@ export function reconcilePersistedGpuIds(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): number[] | null {
   return reconcilePersistedGpuSelection(
     ids,
     savedIndexKind,
     forDiffusion,
+    forGguf,
   ).ids;
 }
 
@@ -2807,8 +2820,9 @@ export function reconcilePersistedGpuSelection(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): ReconciledGpuSelection {
-  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion);
+  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
 }
 
 export function requestedGpuIdsFromResponse(resp: {
@@ -3032,6 +3046,7 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   supportsTools: boolean;
@@ -3158,6 +3173,7 @@ type ChatRuntimeStore = {
   mlxExpertOffloadReason: string | null;
   loadedMlxOffloadDiskBytes: number | null;
   loadedKvCacheDtype: string | null;
+  loadedEffectiveKvCacheDtype: string | null;
   speculativeType: string | null;
   loadedSpeculativeType: string | null;
   specFallbackReason: string | null;
@@ -3257,7 +3273,7 @@ type ChatRuntimeStore = {
   activeNativePathToken: string | null;
   // The desktop host prunes file leases on a TTL, so an expired token forces re-selection.
   activeNativePathExpiresAtMs: number | null;
-  voiceMode: "off" | "configuring" | "active";
+  voiceMode: VoiceMode;
   selectedVoiceModelId: string;
   selectedVoiceId: string;
   selectedVoiceSpeaker: string;
@@ -3266,6 +3282,8 @@ type ChatRuntimeStore = {
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;
   sttSlotDownload: "needed" | "downloading" | null;
+  /** STT or the turn model still loading for this voice session: the mic drops frames until both are up. */
+  voiceInputsLoading: boolean;
   voiceSlotLoading: boolean;
   voiceSlotLoaded: boolean;
   voiceTranscribing: boolean;
@@ -3282,7 +3300,7 @@ type ChatRuntimeStore = {
   endModelLoading: (lease: ModelLifecycleLease) => void;
   setLoadingModelPick: (pick: LoadingModelPick | null) => void;
   clearLoadingModelPick: (expected: LoadingModelPick) => void;
-  setVoiceMode: (mode: "off" | "configuring" | "active") => void;
+  setVoiceMode: (mode: VoiceMode) => void;
   setSelectedVoiceModelId: (id: string) => void;
   setSelectedVoiceId: (id: string) => void;
   setSelectedVoiceSpeaker: (speaker: string) => void;
@@ -3291,6 +3309,7 @@ type ChatRuntimeStore = {
   setVadSlotLoaded: (loaded: boolean) => void;
   setSttSlotLoaded: (loaded: boolean) => void;
   setSttSlotDownload: (state: "needed" | "downloading" | null) => void;
+  setVoiceInputsLoading: (loading: boolean) => void;
   setVoiceSlotLoading: (loading: boolean) => void;
   setVoiceSlotLoaded: (loaded: boolean) => void;
   setVoiceTranscribing: (transcribing: boolean) => void;
@@ -4392,6 +4411,7 @@ function getHydratedSettingsState(
         value !== undefined &&
         scalarSettingMutationVersions[key] === versions.scalarSettings[key]
       ) {
+        if (key === "reasoningEffort") globalReasoningEffortSaved = true;
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;
@@ -4407,6 +4427,7 @@ function getHydratedSettingsState(
         nextState.deepResearchEnabled = false;
         continue;
       }
+      if (key === "reasoningEffort") globalReasoningEffortSaved = true;
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
@@ -4522,6 +4543,7 @@ function setScalarSettingVersion<K extends ScalarSettingKey>(
         reasoningEffort: value as ReasoningEffort,
       };
     }
+    if (key === "reasoningEffort") globalReasoningEffortSaved = true;
     scalarSettingMutationVersions[key] += 1;
     saveSettingsPatch({ [key]: value });
   };
@@ -5099,6 +5121,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   reasoningEffort: "medium",
   supportsReasoningOff: false,
   reasoningEffortLevels: ["low", "medium", "high"],
+  reasoningEffortDefault: null,
   lastOpenRouterChosenModel: null,
   supportsPreserveThinking: false,
   preserveThinking: false,
@@ -5196,6 +5219,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   mlxExpertOffloadReason: null,
   loadedMlxOffloadDiskBytes: null,
   loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: null,
   speculativeType: readPersistedSpeculativeType(),
   loadedSpeculativeType: null,
   specFallbackReason: null,
@@ -5289,6 +5313,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   vadSlotLoaded: false,
   sttSlotLoaded: false,
   sttSlotDownload: null,
+  voiceInputsLoading: false,
   voiceSlotLoading: false,
   voiceSlotLoaded: false,
   voiceTranscribing: false,
@@ -5507,10 +5532,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setVoiceOrbState: (voiceOrbState) => set({ voiceOrbState }),
   setVoiceOrbCollapsed: (voiceOrbCollapsed) => set({ voiceOrbCollapsed }),
   setEnsureVoiceSlotLoaded: (ensureVoiceSlotLoaded) => set({ ensureVoiceSlotLoaded }),
+  // A built-in speaker belongs to one model's list, so a new TTS model drops it.
   setSelectedVoiceModelId: (selectedVoiceModelId) =>
-    set(() => {
+    set((s) => {
       saveString(CHAT_VOICE_MODEL_ID_KEY, selectedVoiceModelId);
-      return { selectedVoiceModelId };
+      if (selectedVoiceModelId === s.selectedVoiceModelId) return { selectedVoiceModelId };
+      saveString(CHAT_VOICE_SPEAKER_KEY, "");
+      return { selectedVoiceModelId, selectedVoiceSpeaker: "" };
     }),
   setSelectedVoiceId: (selectedVoiceId) =>
     set(() => {
@@ -5535,6 +5563,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setVadSlotLoaded: (vadSlotLoaded) => set({ vadSlotLoaded }),
   setSttSlotLoaded: (sttSlotLoaded) => set({ sttSlotLoaded }),
   setSttSlotDownload: (sttSlotDownload) => set({ sttSlotDownload }),
+  setVoiceInputsLoading: (voiceInputsLoading) => set({ voiceInputsLoading }),
   setVoiceSlotLoading: (voiceSlotLoading) => set({ voiceSlotLoading }),
   setVoiceSlotLoaded: (voiceSlotLoaded) => set({ voiceSlotLoaded }),
   setVoiceTranscribing: (voiceTranscribing) => set({ voiceTranscribing }),
@@ -6293,6 +6322,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffortDefault: null,
       supportsPreserveThinking: false,
       supportsTools: false,
       supportsBuiltinWebSearch: false,
@@ -6332,6 +6362,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       mlxExpertOffloadReason: null,
       loadedMlxOffloadDiskBytes: null,
       loadedKvCacheDtype: null,
+      loadedEffectiveKvCacheDtype: null,
       speculativeType: readPersistedSpeculativeType(),
       loadedSpeculativeType: null,
       specFallbackReason: null,

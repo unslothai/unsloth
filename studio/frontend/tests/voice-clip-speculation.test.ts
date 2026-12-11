@@ -15,13 +15,22 @@ test("the clip stops changing once the pad of silence after the last voiced fram
   const p = "__qvvv_v";
   const at = utteranceSpan(frames(p + "__"), quiet(p + "__"), 2);
   assert.deepEqual(at, { start: 0, end: 9 });
-  assert.deepEqual(utteranceSpan(frames(p + "______"), quiet(p + "______"), 2), at);
-  assert.notDeepEqual(utteranceSpan(frames(p + "__v__"), quiet(p + "__v__"), 2), at);
+  assert.deepEqual(
+    utteranceSpan(frames(p + "______"), quiet(p + "______"), 2),
+    at,
+  );
+  assert.notDeepEqual(
+    utteranceSpan(frames(p + "__v__"), quiet(p + "__v__"), 2),
+    at,
+  );
   assert.equal(utteranceSpan(frames("____"), quiet("____"), 2), null);
 });
 
 test("a quiet onset before the first voiced frame stays in the clip", () => {
-  assert.deepEqual(utteranceSpan(frames("____qqv____"), quiet("____qqv____"), 1), { start: 3, end: 7 });
+  assert.deepEqual(
+    utteranceSpan(frames("____qqv____"), quiet("____qqv____"), 1),
+    { start: 3, end: 7 },
+  );
 });
 
 test("the same clip is analysed once; another clip cancels the stale analysis", () => {

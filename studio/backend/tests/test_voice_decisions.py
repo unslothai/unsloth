@@ -94,7 +94,6 @@ def test_interject_maps_four_classes_onto_three_actions(monkeypatch, choice, act
     assert out["merged_prompt"] == merged
     assert out["confidence"] == 0.9
     assert out["probs"]["restart"] == pytest.approx(probs["amend"] + probs["replace"])
-    assert "ms" in out
 
 
 def test_voice_models_routes_through_the_checkpoint(monkeypatch, tmp_path):
@@ -217,3 +216,58 @@ def test_row_meta_reads_past_a_broken_clef_config(tmp_path):
     checkpoint = SimpleNamespace(source = str(folder), layout = "clef", download_bytes = None)
     meta = vd.row_meta(checkpoint)
     assert meta["family"] == "Clef" and meta["params"] is None
+
+
+def _laya_tokenizer():
+    """The stock Laya tokenizer, which every voice-decisions Laya fine-tune ships unchanged; skipped if never downloaded."""
+    import os
+    from pathlib import Path
+
+    tokenizers = pytest.importorskip("tokenizers")
+    # The suite points HF_HOME at a temp dir, so the user's cache is looked up by path.
+    pinned = os.environ.get("UNSLOTH_LAYA_TOKENIZER")
+    hub = (
+        Path.home()
+        / ".cache"
+        / "huggingface"
+        / "hub"
+        / "models--convaiinnovations--laya"
+        / "snapshots"
+    )
+    found = [Path(pinned)] if pinned else sorted(hub.glob("*/tokenizer/tokenizer.json"))
+    if not found or not found[0].is_file():
+        pytest.skip("no convaiinnovations/laya tokenizer.json (set UNSLOTH_LAYA_TOKENIZER to one)")
+    return tokenizers.Tokenizer.from_file(str(found[0]))
+
+
+def test_the_laya_filler_question_fits_its_budget_and_matches_what_training_saw():
+    from core.inference.voice_models import _phrase_bank
+    from core.systemone import laya_runtime as lr
+
+    tok = _laya_tokenizer()
+    count = lambda text: tok.encode(text, add_special_tokens = False).ids
+    head_max_len = 256  # rl_agent_config.json of voice-decisions-laya v2, v3 and v4
+
+    def measure(question):
+        q = question["filler"]
+        sizes = [
+            1 + min(lr._LAYA_OPTION_TOKENS, len(count(f" {o}"))) for o in lr._export_options(q)
+        ]
+        head = count(f"{q['type']} question: {q['instructions']}")
+        return sizes, head
+
+    bank = _phrase_bank(None)
+    sizes, full = measure(vd.filler_question(bank))
+    # The full line is what Qwen learned, and what made every Laya filler answer 503.
+    assert lr._cut_problem(sizes, len(full), head_max_len) is not None
+    sizes, laya = measure(vd.filler_question(bank, "laya"))
+    assert lr._cut_problem(sizes, len(laya), head_max_len) is None
+    # build_sequence kept max(8, budget - options) tokens of the full line in training: the same ids.
+    assert laya == full[: max(8, head_max_len - sum(sizes))]
+
+
+def test_only_laya_is_asked_the_cut_filler_line(monkeypatch):
+    bank = {"classes": {"none": {"desc": "nothing"}}}
+    for layout, line in (("laya", vd.LAYA_FILLER_INSTRUCTIONS), ("clef", vd.FILLER_INSTRUCTIONS)):
+        voice = SimpleNamespace(checkpoint = SimpleNamespace(layout = layout))
+        assert vd.DecisionFillerClassifier(voice, bank).question["filler"]["instructions"] == line

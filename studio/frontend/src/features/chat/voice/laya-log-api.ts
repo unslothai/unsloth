@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { authFetch } from "@/features/auth";
 import { downloadFile } from "@/lib/native-files";
 import { voiceTrace } from "./voice-trace";
+
+export { layaExportCoversAll } from "./laya-outcomes";
 
 export type LayaModel = "judge" | "filler" | "interject";
 
@@ -42,26 +43,36 @@ export interface LayaExportOptions {
   mix?: boolean;
 }
 
-export async function exportLayaLog(opts: LayaExportOptions = {}): Promise<number> {
+export async function exportLayaLog(
+  opts: LayaExportOptions = {},
+): Promise<number> {
   const params = new URLSearchParams();
   params.set("model", opts.model ?? "all");
   params.set("only", opts.only ?? "disagreements");
   if (opts.threadId) params.set("thread_id", opts.threadId);
   if (opts.since) params.set("since", opts.since);
   if (opts.mix) params.set("mix", "1");
-  const res = await authFetch(`/api/inference/voice/laya/export?${params.toString()}`);
+  const res = await authFetch(
+    `/api/inference/voice/laya/export?${params.toString()}`,
+  );
   if (!res.ok) throw new Error(`Export failed with status ${res.status}.`);
   const text = await res.text();
-  const rows = Number(res.headers.get("X-Row-Count") ?? text.split("\n").filter(Boolean).length);
+  const rows = Number(
+    res.headers.get("X-Row-Count") ?? text.split("\n").filter(Boolean).length,
+  );
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const scope = opts.threadId ? `chat-${opts.threadId.slice(0, 8)}` : params.get("model");
+  const scope = opts.threadId
+    ? `chat-${opts.threadId.slice(0, 8)}`
+    : params.get("model");
   await downloadFile(text, `laya-${scope}-${stamp}.jsonl`, "application/jsonl");
   voiceTrace("laya.export", { ...opts, rows });
   return rows;
 }
 
 export async function clearLayaLog(): Promise<number> {
-  const res = await authFetch("/api/inference/voice/laya/log", { method: "DELETE" });
+  const res = await authFetch("/api/inference/voice/laya/log", {
+    method: "DELETE",
+  });
   if (!res.ok) throw new Error(`Clear failed with status ${res.status}.`);
   const removed = ((await res.json()) as { removed?: number }).removed ?? 0;
   voiceTrace("laya.clear", { removed });

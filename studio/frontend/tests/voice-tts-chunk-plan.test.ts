@@ -18,7 +18,14 @@ import {
 
 const s = (n: number) => "x".repeat(n - 1) + ".";
 const plan = (over: Partial<Parameters<typeof planTtsChunk>[0]>) =>
-  planTtsChunk({ pending: [], first: false, final: false, playing: false, waitedMs: 0, ...over });
+  planTtsChunk({
+    pending: [],
+    first: false,
+    final: false,
+    playing: false,
+    waitedMs: 0,
+    ...over,
+  });
 
 test("nothing pending is a wait", () => {
   assert.equal(plan({ pending: [] }), 0);
@@ -38,11 +45,17 @@ test("later sentences merge up to the target", () => {
 test("the hard cap closes a chunk and never splits a sentence", () => {
   assert.equal(plan({ pending: [s(200), s(150), s(10)] }), 1);
   assert.equal(plan({ pending: [s(TTS_CHUNK_MAX_CHARS + 50), s(10)] }), 1);
-  assert.equal(plan({ pending: [s(TTS_CHUNK_MAX_CHARS + 50)], final: true }), 1);
+  assert.equal(
+    plan({ pending: [s(TTS_CHUNK_MAX_CHARS + 50)], final: true }),
+    1,
+  );
 });
 
 test("a short tail is sent once the stream is final", () => {
-  assert.equal(plan({ pending: [s(20), s(20)], final: true, playing: true }), 2);
+  assert.equal(
+    plan({ pending: [s(20), s(20)], final: true, playing: true }),
+    2,
+  );
   assert.equal(plan({ pending: [s(20)], final: true }), 1);
 });
 
@@ -54,7 +67,10 @@ test("a short chunk waits for more while a clip is playing", () => {
 test("an idle player waits at most TTS_CHUNK_WAIT_MS for a bigger chunk", () => {
   assert.equal(plan({ pending: [s(20)], waitedMs: 0 }), 0);
   assert.equal(plan({ pending: [s(20)], waitedMs: TTS_CHUNK_WAIT_MS - 1 }), 0);
-  assert.equal(plan({ pending: [s(20), s(20)], waitedMs: TTS_CHUNK_WAIT_MS }), 2);
+  assert.equal(
+    plan({ pending: [s(20), s(20)], waitedMs: TTS_CHUNK_WAIT_MS }),
+    2,
+  );
 });
 
 test("sentences stripped to nothing count but add no text", () => {

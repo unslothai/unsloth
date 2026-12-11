@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import type { DictationAdapter } from "@assistant-ui/react";
 import { useSyncExternalStore } from "react";
 
@@ -123,10 +122,6 @@ export function voiceLoopSupported(): boolean {
   );
 }
 
-export function useVoiceAvailable(): boolean {
-  return voiceLoopSupported();
-}
-
 export function getVoiceMode(): VoiceMode {
   return voiceMode;
 }
@@ -138,13 +133,21 @@ export function voiceOffEpoch(): number {
   return offEpoch;
 }
 
-export function setVoiceMode(next: VoiceMode): void {
-  if (next === "off" && voiceMode !== "off") offEpoch++;
+const voiceOffListeners = new Set<() => void>();
+export function onVoiceOff(listener: () => void): () => void {
+  voiceOffListeners.add(listener);
+  return () => voiceOffListeners.delete(listener);
+}
+
+export function setLoopMode(next: VoiceMode): void {
+  const turnedOff = next === "off" && voiceMode !== "off";
+  if (turnedOff) offEpoch++;
   if (next === "off" && voiceCaptureCtx) {
     void voiceCaptureCtx.close().catch(() => {});
     voiceCaptureCtx = null;
   }
   voiceMode = next;
+  if (turnedOff) for (const listener of [...voiceOffListeners]) listener();
 }
 
 let voiceSessionEnd: (() => void) | null = null;
@@ -155,7 +158,7 @@ export function registerVoiceSessionEnd(fn: (() => void) | null): void {
 // Chat only unmounts on sign-out: the open recording stops now and voice is off for the next login.
 export function endVoiceOnSignOut(): void {
   voiceSessionEnd?.();
-  setVoiceMode("off");
+  setLoopMode("off");
 }
 
 export function registerVoiceToggle(fn: (() => void) | null): void {
@@ -164,6 +167,11 @@ export function registerVoiceToggle(fn: (() => void) | null): void {
   const replay = voiceTogglesPending % 2 === 1;
   voiceTogglesPending = 0;
   if (replay) fn();
+}
+
+// The orb's End control: the composer toggle's turn-off, never a turn-on.
+export function requestVoiceEnd(): void {
+  if (voiceMode !== "off") voiceToggle?.();
 }
 
 export function requestVoiceToggle(): void {
@@ -186,7 +194,7 @@ export function requestVoiceOff(): void {
   voiceTogglesPending = 0;
   if (voiceMode === "off") return;
   if (voiceToggle) voiceToggle();
-  else setVoiceMode("off");
+  else setLoopMode("off");
 }
 
 export function registerVoiceThreadReset(fn: ((prevThreadId: string | null) => void) | null): void {

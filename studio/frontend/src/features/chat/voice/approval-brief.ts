@@ -8,7 +8,6 @@ import {
 } from "@/components/assistant-ui/tool-arg-text";
 import { describeToolCall } from "./voice-loop-bridge";
 
-
 function hostOf(url: string): string {
   try {
     return new URL(

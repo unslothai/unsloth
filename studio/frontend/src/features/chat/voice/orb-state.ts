@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { VoiceMode } from "./voice-loop-bridge";
 
 export type VoiceOrbState =
   | "waiting"
@@ -18,9 +19,10 @@ export type VoiceOrbState =
   | "needsDownload";
 
 export type VoiceOrbInputs = {
-  voiceMode: "off" | "configuring" | "active";
+  voiceMode: VoiceMode;
   hasChatModel: boolean;
   voiceSlotLoading: boolean;
+  voiceInputsLoading?: boolean;
   voiceHearing: boolean;
   isPlaying: boolean;
   voiceTranscribing: boolean;
@@ -48,7 +50,7 @@ export function deriveOrbState(inputs: VoiceOrbInputs): VoiceOrbDecision {
   if (inputs.sttDownload === "needed") return set("needsDownload");
   if (inputs.voicePaused) return set("paused");
   // Grey-blue, not the lilac of TTS synthesis, so warming up never reads as ready or as speech.
-  if (inputs.voiceSlotLoading) return set("loading");
+  if (inputs.voiceSlotLoading || inputs.voiceInputsLoading) return set("loading");
   if (inputs.voiceHearing) return set("hearing");
   if (inputs.isPlaying) return set("speaking");
   if (inputs.voiceTranscribing) return set("transcribing");

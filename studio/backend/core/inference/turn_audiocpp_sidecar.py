@@ -63,9 +63,6 @@ class AudioCppTurnSidecar(AudioCppClipSidecar):
     ) -> AudioCppModel:
         return resolve_turn_model(model, network = network, hf_token = hf_token)
 
-    def _cpu_only(self, entry: AudioCppModel) -> bool:
-        return True
-
     def _known_cpu_id(self, model: Optional[str]) -> Optional[str]:
         return (model or "").strip() or DEFAULT_TURN_MODEL
 

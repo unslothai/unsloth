@@ -11,7 +11,9 @@ import {
 
 const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   modelLoading: false,
-  loadedKvCacheDtype: "q8_0",
+  loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: "q8_0",
+  loadedEngramPrecision: "IQ4_NL",
   loadedNParallel: 2,
   loadedNBatch: 512,
   loadedNUbatch: 128,
@@ -62,6 +64,7 @@ test("pending controls cannot change the loaded placement or memory requirements
   assert.deepEqual(request, {
     modelPath: "model",
     ggufVariant: "Q4_K_M",
+    engramPrecision: "IQ4_NL",
     hfToken: undefined,
     nativePathToken: undefined,
     nCtx: 8192,

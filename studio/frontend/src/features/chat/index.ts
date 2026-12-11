@@ -2,7 +2,21 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type { RenderContextUsage } from "./components/context-usage-bar";
+export type { VoiceOrbState } from "./voice/orb-state";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
+export {
+  BACKGROUND_TAIL_LINES,
+  backgroundHandoffOutput,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
+  backgroundTaskSummary,
+  formatTaskDuration,
+  formatTaskDurationLong,
+  stopBackgroundTask,
+  useBackgroundTask,
+  type BackgroundTask,
+  type BackgroundTaskLookup,
+} from "./background-tasks";
 export { listMcpServers, type McpServerConfig } from "./api/mcp-servers-api";
 export {
   loadChatPage,
@@ -60,7 +74,7 @@ export {
 } from "./lib/apply-inference-status-to-store";
 export { isSpeechOnlyStatus } from "./lib/speech-only-status";
 export { heardTail, savedHeardCut } from "./voice/heard-cut";
-export { setVoiceDecision, useVoiceDecision } from "./voice/decision-checkpoint";
+export { setVoiceDecision, useVoiceDecision } from "./voice/voice-decide-model";
 export {
   ChatSettingsPanel,
   ParamSlider,
@@ -133,6 +147,7 @@ export {
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
+export { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 export { SandboxSetupDialog } from "./sandbox-setup-dialog";
 export {
   type SandboxSetupAction,

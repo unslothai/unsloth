@@ -81,25 +81,35 @@ def test_a_loader_failure_is_remembered_and_never_raises(tmp_path, monkeypatch):
     assert models.status()["errors"]["judge"].startswith("ImportError")
 
 
-def test_a_failed_load_is_tried_again_after_a_while(tmp_path, monkeypatch):
-    clock = [1000.0]
-    monkeypatch.setattr(vm.time, "monotonic", lambda: clock[0])
+def test_a_failed_load_is_retried_after_the_cooldown(tmp_path, monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(vm.time, "monotonic", lambda: clock["now"])
     attempts = []
 
     def flaky(root):
         attempts.append(root)
         if len(attempts) == 1:
-            raise OSError("the Hub did not answer")
+            raise OSError("disk was not mounted yet")
         return _FakeJudge()
 
     models = _stubbed(tmp_path, monkeypatch, judge = flaky)
-    assert models.available("judge") is False and "OSError" in models.reason("judge")
-    clock[0] += vm.LOAD_RETRY_S - 1
+    assert models.available("judge") is False
+    clock["now"] += vm.LOAD_RETRY_SECONDS - 1
     assert models.available("judge") is False and len(attempts) == 1
-    clock[0] += 2
-    assert models.available("judge") is True and len(attempts) == 2
-    assert models.reason("judge") == "" and "judge" not in models.status()["errors"]
-    assert models.judge("are you there?") == 0.9
+    clock["now"] += 2
+    assert models.available("judge") is True and models.reason("judge") == ""
+    assert len(attempts) == 2
+
+
+def test_an_unavailable_model_raises_its_reason(tmp_path, monkeypatch):
+    models = _stubbed(tmp_path, monkeypatch)
+    for call in (
+        lambda: models.judge("hi"),
+        lambda: models.filler("hi"),
+        lambda: models.interject("a", "b"),
+    ):
+        with pytest.raises(RuntimeError, match = "no torch here"):
+            call()
 
 
 def test_calls_go_through_to_the_loaded_models(tmp_path, monkeypatch):
@@ -201,6 +211,44 @@ def test_decision_filler_uses_the_bundled_bank_without_a_dir(monkeypatch):
     )
     out = vm.VoiceModels().filler("write me a snake game in python")
     assert out["say"] and out["class"] == "code" and out["phrase"]
+
+
+def test_a_decision_filler_reads_only_the_bank_and_echo_tagger(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import huggingface_hub
+
+    from core.inference import voice_decisions as vd
+    from core.systemone import catalog
+
+    monkeypatch.setenv(vd.ENV_CHECKPOINT, "laya-ft:run")
+    monkeypatch.setattr(catalog, "resolve", lambda name: SimpleNamespace(name = name, layout = "laya"))
+    monkeypatch.setattr(
+        vd.DecisionVoice,
+        "ask",
+        lambda self, state, q: {
+            "choice": "code",
+            "confidence": 0.9,
+            "probabilities": {"code": 0.9},
+        },
+    )
+    for classifier in ("_OnnxClassifier", "_TfidfClassifier"):
+        monkeypatch.setattr(vm, classifier, lambda d: pytest.fail("loaded the filler classifier"))
+    seen = {}
+
+    def fake_download(repo, allow_patterns):
+        seen["patterns"] = allow_patterns
+        snap = tmp_path / "snap"
+        snap.mkdir(exist_ok = True)
+        (snap / "phrases.json").write_text(vm.BUNDLED_PHRASES.read_text(encoding = "utf-8"))
+        return str(snap)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_download)
+    # The folder has the phrase bank but no classifier: the checkpoint classifies, so that is enough.
+    out = vm.VoiceModels(hub = "someone").filler("write me a snake game in python")
+    assert out["say"] and out["class"] == "code"
+    assert seen["patterns"] == vm.FILLER_BANK_FILES
+    assert not any(vm.FILLER_ONNX in p for p in seen["patterns"])
 
 
 def test_featurize_adds_the_context_token():
@@ -552,6 +600,7 @@ def test_onnx_echo_tagger_falls_back_to_rules_when_absent(tmp_path, monkeypatch)
 )
 def test_real_models_end_to_end():
     models = vm.VoiceModels()
+    assert all(models.available(name) for name in vm.MODELS), models.status()
     status = models.status()
     assert {k: status[k] for k in vm.MODELS} == {
         "judge": True,
@@ -729,3 +778,15 @@ def test_the_turn_judges_keep_the_end_of_a_long_transcript(tmp_path, monkeypatch
     models = vm.VoiceModels(tmp_path)
     assert models.backend("judge") == backend
     assert models.judge(text) == pytest.approx(0.8808, abs = 1e-4)
+
+
+def test_status_reports_without_loading_anything(tmp_path, monkeypatch):
+    def never(root):
+        pytest.fail("status loaded a model")
+
+    models = _stubbed(tmp_path, monkeypatch, judge = never, filler = never, interject = never)
+    status = models.status()
+    assert {k: status[k] for k in vm.MODELS} == {"judge": True, "filler": True, "interject": True}
+    assert status["loaded"] == {"judge": False, "filler": False, "interject": False}
+    assert status["backends"]["judge"] is None and status["errors"] == {}
+    assert vm.VoiceModels(tmp_path / "nope").status()["judge"] is False

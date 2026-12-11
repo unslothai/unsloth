@@ -8,9 +8,12 @@ import {
   isVoiceRequested,
   registerVoiceThreadReset,
   registerVoiceToggle,
+  requestVoiceEnd,
   requestVoiceThreadReset,
   requestVoiceToggle,
+  setLoopMode,
   subscribeVoiceRequested,
+  voiceOffEpoch,
   voiceRunToStop,
 } from "../src/features/chat/voice/voice-loop-bridge.ts";
 
@@ -49,6 +52,16 @@ test("a click with the loop registered toggles at once and is not replayed later
   registerVoiceToggle(null);
 });
 
+test("each switch to off starts a new epoch, so a recording that crossed it stays dropped", () => {
+  setLoopMode("active");
+  const before = voiceOffEpoch();
+  setLoopMode("off");
+  assert.equal(voiceOffEpoch(), before + 1);
+  setLoopMode("off");
+  setLoopMode("configuring");
+  assert.equal(voiceOffEpoch(), before + 1);
+});
+
 test("a thread switch stops only the run the loop was voicing, and only while it runs", () => {
   assert.equal(voiceRunToStop("a", "a", { a: true }), "a");
   assert.equal(voiceRunToStop("a", "a", { a: false }), null);
@@ -65,4 +78,17 @@ test("the thread reset hands the loop the thread it is leaving", () => {
   registerVoiceThreadReset(null);
   requestVoiceThreadReset("ignored");
   assert.deepEqual(seen, ["old", null]);
+});
+
+test("the orb's End control turns voice off through the toggle and never turns it on", () => {
+  let toggled = 0;
+  registerVoiceToggle(() => toggled++);
+  setLoopMode("off");
+  requestVoiceEnd();
+  assert.equal(toggled, 0);
+  setLoopMode("active");
+  requestVoiceEnd();
+  assert.equal(toggled, 1);
+  setLoopMode("off");
+  registerVoiceToggle(null);
 });

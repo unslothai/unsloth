@@ -173,6 +173,20 @@ SPEECH, TASKS = "/v1/audio/speech", "/v1/tasks/run"
     ("fire", {"reference_text": T, "instructions": DESCRIBE}, {**BASE, "reference_text": T}),
     ("qwen3", {"reference_text": T, "instructions": DESCRIBE}, {"instructions": ABSENT, "input": TEXT}),
     ("index", {"instructions": DESCRIBE}, {"instructions": ABSENT, "input": TEXT}),
+    # VibeVoice: reference is options.voice_samples; voice_ref is omitted; Speaker 1 labelled.
+    ("vibevoice", {}, {
+        "input": f"Speaker 1: {TEXT}",
+        "voice_ref": ABSENT,
+        "options": {"voice_samples": REF},
+        "seed": "7",
+        "reference_text": ABSENT,
+    }),
+    ("vibevoice", {"reference_text": T}, {
+        "input": f"Speaker 1: {TEXT}",
+        "voice_ref": ABSENT,
+        "options": {"voice_samples": REF},
+        "reference_text": ABSENT,
+    }),
 ])
 # fmt: on
 def test_clone_request_body(key, kwargs, expect):
@@ -371,6 +385,7 @@ def test_status_fields_name_the_clone_workflow_and_transcript_rule():
         ("vox", ["speak", "clone"], "optional"),
         ("omnivoice", ["speak", "clone"], "required"),
         ("irodori", ["speak", "clone"], "unused"),
+        ("vibevoice", ["speak", "clone"], "unused"),
         ("kokoro", ["speak"], None),
     ):
         f = acb.model_info_fields(MODELS[key]())

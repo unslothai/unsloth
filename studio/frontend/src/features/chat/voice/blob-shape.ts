@@ -21,7 +21,11 @@ export function createBlobControls(): BlobControls {
   };
 }
 
-export function foldControls(bands: Float32Array, phase: number, ctl: BlobControls): void {
+export function foldControls(
+  bands: Float32Array,
+  phase: number,
+  ctl: BlobControls,
+): void {
   const n = bands.length;
   let peak = 0;
   for (let i = 0; i < n; i++) if (bands[i] > peak) peak = bands[i];
@@ -40,10 +44,18 @@ export function foldControls(bands: Float32Array, phase: number, ctl: BlobContro
 
 const slopes = new Float32Array(BLOB_CONTROLS);
 
-export function blobBezierPath(ctl: BlobControls, base: number, amp: number, cx: number, cy: number, k = 1): string {
+export function blobBezierPath(
+  ctl: BlobControls,
+  base: number,
+  amp: number,
+  cx: number,
+  cy: number,
+  k = 1,
+): string {
   const n = BLOB_CONTROLS;
   const { angle, offset } = ctl;
-  const span = (i: number) => (i === n - 1 ? angle[0] + 2 * Math.PI : angle[i + 1]) - angle[i];
+  const span = (i: number) =>
+    (i === n - 1 ? angle[0] + 2 * Math.PI : angle[i + 1]) - angle[i];
   const rise = (i: number) => (offset[(i + 1) % n] - offset[i]) * amp;
   for (let i = 0; i < n; i++) {
     const p = (i - 1 + n) % n;
@@ -74,8 +86,14 @@ export function blobBezierPath(ctl: BlobControls, base: number, amp: number, cx:
     const rq = base + offset[q] * amp;
     const h = span(q);
     const l = (4 / 3) * Math.tan(h / 4) * k;
-    const c1x = cx + Math.cos(aq) * rq * k + (slopes[q] * Math.cos(aq) - rq * Math.sin(aq)) * l;
-    const c1y = cy + Math.sin(aq) * rq * k + (slopes[q] * Math.sin(aq) + rq * Math.cos(aq)) * l;
+    const c1x =
+      cx +
+      Math.cos(aq) * rq * k +
+      (slopes[q] * Math.cos(aq) - rq * Math.sin(aq)) * l;
+    const c1y =
+      cy +
+      Math.sin(aq) * rq * k +
+      (slopes[q] * Math.sin(aq) + rq * Math.cos(aq)) * l;
     const c2x = x - (slopes[j] * Math.cos(a) - r * Math.sin(a)) * l;
     const c2y = y - (slopes[j] * Math.sin(a) + r * Math.cos(a)) * l;
     d += `C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`;

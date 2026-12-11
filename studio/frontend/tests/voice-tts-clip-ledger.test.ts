@@ -16,7 +16,12 @@ import {
 } from "../src/features/chat/voice/tts-clip-ledger.ts";
 
 function rig() {
-  const ctx = { currentTime: 10, state: "running", resumes: 0, resume: async () => void ctx.resumes++ };
+  const ctx = {
+    currentTime: 10,
+    state: "running",
+    resumes: 0,
+    resume: async () => void ctx.resumes++,
+  };
   let now = 0;
   let timers: { at: number; fn: () => void; id: number }[] = [];
   let nextId = 1;
@@ -62,7 +67,13 @@ function rig() {
   };
   const add = (text: string, duration: number) => {
     const s = source();
-    ledger.add({ source: s, start: ctx.currentTime + 0.02, duration, text, env: new Float32Array(1) });
+    ledger.add({
+      source: s,
+      start: ctx.currentTime + 0.02,
+      duration,
+      text,
+      env: new Float32Array(1),
+    });
     return s;
   };
   return { ctx, ledger, state, events, advance, add };
@@ -74,7 +85,10 @@ test("a stand-in that never sounds is force-ended after its duration + grace", (
   const s = r.add("Let me think.", 1.1);
   assert.equal(r.state.playing, true);
   r.advance(1100, false);
-  assert.equal(asideBlocked(r.ledger, { patient: false, replySynth: false }), true);
+  assert.equal(
+    asideBlocked(r.ledger, { patient: false, replySynth: false }),
+    true,
+  );
   r.advance(1100 + CLIP_WATCHDOG_GRACE_MS, false);
   assert.equal(r.ledger.size, 0);
   assert.equal(r.state.playing, false, "orb leaves speaking");
@@ -103,7 +117,10 @@ test("a clip that is playing normally is never reaped", () => {
   assert.equal(r.ledger.audible(), true);
   s.onended?.(new Event("ended"));
   assert.equal(r.state.playing, false);
-  assert.equal(r.events.some((e) => e.event === "tts.clipWatchdog"), false);
+  assert.equal(
+    r.events.some((e) => e.event === "tts.clipWatchdog"),
+    false,
+  );
 });
 
 test("a clip started late on a moving clock gets its time", () => {
@@ -112,7 +129,10 @@ test("a clip started late on a moving clock gets its time", () => {
   r.advance(1000, false);
   r.advance(2500, true);
   assert.equal(r.ledger.size, 1);
-  assert.equal(r.events.some((e) => e.event === "tts.clipWatchdog"), false);
+  assert.equal(
+    r.events.some((e) => e.event === "tts.clipWatchdog"),
+    false,
+  );
 });
 
 test("pause and hold freeze the clock on purpose: no watchdog", () => {
@@ -135,9 +155,15 @@ test("the approval aside plays over a stuck clip instead of being dropped", () =
   r.add("Let me think.", 1.1);
   r.advance(500, false);
   r.ctx.state = "running";
-  assert.equal(asideBlocked(r.ledger, { patient: false, replySynth: false }), true);
+  assert.equal(
+    asideBlocked(r.ledger, { patient: false, replySynth: false }),
+    true,
+  );
   r.ctx.currentTime += 5;
-  assert.equal(asideBlocked(r.ledger, { patient: true, replySynth: false }), false);
+  assert.equal(
+    asideBlocked(r.ledger, { patient: true, replySynth: false }),
+    false,
+  );
   assert.equal(r.ledger.size, 0);
   assert.equal(r.state.playing, false);
   r.add("Can you allow that in the chat? I'll wait.", 2.5);
@@ -150,6 +176,9 @@ test("the approval aside still yields to speech that is really audible", () => {
   const r = rig();
   r.add("The answer is Paris.", 3);
   r.advance(500, true);
-  assert.equal(asideBlocked(r.ledger, { patient: true, replySynth: false }), true);
+  assert.equal(
+    asideBlocked(r.ledger, { patient: true, replySynth: false }),
+    true,
+  );
   assert.equal(r.ledger.size, 1);
 });

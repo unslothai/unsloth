@@ -67,6 +67,17 @@ export function minSpeechMs(bars: SpeechDetection["bars"], barge: boolean): numb
 
 export class VadUnavailableError extends Error {}
 
+// Off for the model and voice session that answered 501/422: a new pick or session tries again.
+let unavailable: { model: string; session: number } | null = null;
+
+export function markVadUnavailable(model: string, session: number): void {
+  unavailable = { model, session };
+}
+
+export function vadUnavailable(model: string, session: number): boolean {
+  return unavailable?.model === model && unavailable.session === session;
+}
+
 async function detail(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { detail?: unknown };
@@ -96,10 +107,10 @@ function track<T>(run: Promise<T>): Promise<T> {
 }
 
 export function loadVadModel(model: string, signal?: AbortSignal): Promise<string> {
-  return track(startVadModel(model, signal));
+  return track(postVadLoad(model, signal));
 }
 
-async function startVadModel(model: string, signal?: AbortSignal): Promise<string> {
+async function postVadLoad(model: string, signal?: AbortSignal): Promise<string> {
   const response = await authFetch("/api/inference/audio/vad/load", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

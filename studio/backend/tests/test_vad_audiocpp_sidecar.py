@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -64,7 +65,7 @@ def test_the_weights_studio_ships_are_not_git_ignored():
 
 
 def test_a_builtin_detector_loads_on_the_cpu_with_nothing_to_download(monkeypatch):
-    from core.inference import audio_cpp_backend, stt_sidecar
+    from core.inference import audio_cpp_backend
 
     monkeypatch.setattr(
         audio_cpp_backend.AudioCppBackend,
@@ -86,13 +87,11 @@ def test_a_builtin_detector_loads_on_the_cpu_with_nothing_to_download(monkeypatc
         return SimpleNamespace(process = SimpleNamespace(poll = lambda: None), stop = lambda: None)
 
     monkeypatch.setattr(clip.AudioCppServer, "start", staticmethod(start))
-    monkeypatch.setattr(stt_sidecar, "_training_active", lambda: False)
     sidecar = vad.AudioCppVadSidecar()
 
     assert sidecar.download(None) == "builtin/earshot-vad"
     assert sidecar.load(None) == "builtin/earshot-vad"
     assert launched == [("earshot_vad", str(vad._ASSETS / "earshot_vad"), True)]
-    assert sidecar.on_cpu is True
     listed = {d["id"]: d for d in sidecar.status()["detectors"]}
     assert listed["builtin/earshot-vad"] == {
         "id": "builtin/earshot-vad",
@@ -208,63 +207,7 @@ def test_a_load_right_after_a_download_finds_the_model_it_fetched(monkeypatch, t
     assert sidecar.download(PULSEVAD) == PULSEVAD
     assert sidecar.load(PULSEVAD) == PULSEVAD
     assert sidecar.loaded_model == PULSEVAD
-    assert launched == [(PULSEVAD, "pulsevad.gguf", False)]
-
-
-def test_the_detector_runs_on_the_cpu_while_training_holds_the_gpu(monkeypatch, tmp_path):
-    """As the STT sidecar does: no second GPU runtime beside training, and back to the GPU after."""
-    from core.inference import stt_sidecar
-
-    entry = SimpleNamespace(id = PULSEVAD, display_name = "PulseVAD")
-    monkeypatch.setattr(vad, "resolve_vad_model", lambda *a, **k: entry)
-    monkeypatch.setattr(clip.audio_cpp_files, "materialize", lambda e: tmp_path / "vad.gguf")
-    launched = []
-
-    def start(
-        model,
-        path,
-        force_cpu = False,
-        max_threads = None,
-    ):
-        launched.append(force_cpu)
-        return SimpleNamespace(process = SimpleNamespace(poll = lambda: None), stop = lambda: None)
-
-    monkeypatch.setattr(clip.AudioCppServer, "start", staticmethod(start))
-    training = {"on": True}
-    monkeypatch.setattr(stt_sidecar, "_training_active", lambda: training["on"])
-    sidecar = vad.AudioCppVadSidecar()
-
-    sidecar.load(PULSEVAD)
-    sidecar.load(PULSEVAD)
-    training["on"] = False
-    sidecar.load(PULSEVAD)
-    assert launched == [True, False]
-
-
-@pytest.mark.parametrize("on_cpu", [False, True])
-def test_training_admission_frees_a_gpu_placed_detector(monkeypatch, on_cpu):
-    """Training start releases the detector unless it already runs on the CPU, outside the STT list."""
-    from routes import training_vram
-
-    unloaded = []
-    fake = SimpleNamespace(
-        loaded_model = vad.DEFAULT_VAD_MODEL,
-        on_cpu = on_cpu,
-        unload = lambda: unloaded.append(True) or True,
-    )
-    monkeypatch.setattr(vad, "get_audio_cpp_vad_sidecar", lambda: fake)
-
-    monkeypatch.setattr(training_vram, "free_prompt_upsampler_for_training", lambda reason: [])
-    monkeypatch.setattr(training_vram, "_coordinate_resident_models", lambda can_keep: [])
-
-    freed = training_vram.coordinate_models_for_training(lambda: (True, {}))
-
-    assert (f"vad:{vad.DEFAULT_VAD_MODEL}" in freed) is (not on_cpu)
-    # The STT release list, which admission reads as "STT let go", never carries the detector.
-    assert not any(
-        f.startswith("vad:") for f in training_vram.free_stt_model_for_training(reason = "test")
-    )
-    assert unloaded == ([] if on_cpu else [True])
+    assert launched == [(PULSEVAD, "pulsevad.gguf", True)]
 
 
 def test_a_detect_keeps_the_server_it_loaded_until_the_run_ends(monkeypatch):
@@ -394,3 +337,39 @@ def test_no_detector_starts_while_the_audio_runtime_is_being_replaced(monkeypatc
     finally:
         audio_cpp_server.UPDATE_IN_PROGRESS.clear()
     assert touched == []
+
+
+def test_the_detector_starts_on_the_cpu(monkeypatch):
+    # GPU memory it held would outlive Voice for training and chat: nothing frees the detector there.
+    entry = SimpleNamespace(id = PULSEVAD, display_name = "PulseVAD")
+    calls = []
+    monkeypatch.setattr(vad, "resolve_vad_model", lambda *a, **k: entry)
+    monkeypatch.setattr(clip.audio_cpp_files, "materialize", lambda e: "/models/pulsevad")
+    monkeypatch.setattr(
+        clip.AudioCppServer, "start", classmethod(lambda cls, *a, **k: calls.append(k) or object())
+    )
+    assert vad.AudioCppVadSidecar().load(PULSEVAD) == entry.id
+    assert [c["force_cpu"] for c in calls] == [True]
+
+
+def test_status_reports_a_load_in_progress_without_waiting_on_it(monkeypatch):
+    entry = SimpleNamespace(id = PULSEVAD, display_name = "PulseVAD")
+    sidecar = vad.AudioCppVadSidecar()
+    seen = []
+
+    def start(cls, *a, **k):
+        # Another thread, so a status() that took the sidecar lock would block here.
+        worker = threading.Thread(target = lambda: seen.append(sidecar.status()["loading"]))
+        worker.start()
+        worker.join(timeout = 5)
+        seen.append(sidecar.is_loading())
+        return SimpleNamespace(process = SimpleNamespace(poll = lambda: None))
+
+    monkeypatch.setattr(vad, "resolve_vad_model", lambda *a, **k: entry)
+    monkeypatch.setattr(clip.audio_cpp_files, "materialize", lambda e: "/models/pulsevad")
+    monkeypatch.setattr(clip, "find_audio_cpp_server_binary", lambda: None)
+    monkeypatch.setattr(vad, "find_audio_cpp_server_binary", lambda: None)
+    monkeypatch.setattr(clip.AudioCppServer, "start", classmethod(start))
+    assert sidecar.load(PULSEVAD) == entry.id
+    assert seen == [entry.id, True]
+    assert not sidecar.is_loading() and sidecar.status()["loaded_model"] == entry.id

@@ -6,8 +6,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserVideoBase64,
   hasUncountableChatAudio,
+  hasUncountableChatVideo,
   messagesContainImage,
 } from "../api/chat-adapter";
 import { countChatInputTokens } from "../api/chat-api";
@@ -318,7 +318,7 @@ export async function refreshContextUsage(
     if (hasUncountableChatAudio(runMessages)) return;
 
     // video counting misses server-side frames; declining also avoids hashing up to 85 MB.
-    if (findLatestUserVideoBase64(runMessages)) return;
+    if (hasUncountableChatVideo(runMessages)) return;
 
     if (
       !store.loadedIsGguf &&
@@ -351,7 +351,7 @@ export async function refreshContextUsage(
     };
 
     const payloadThreadId = threadId ?? undefined;
-    const countHistory = await buildLocalTokenCountHistory(
+    const { rolling, ...countHistory } = await buildLocalTokenCountHistory(
       runMessages,
       payloadThreadId,
     );
@@ -359,6 +359,7 @@ export async function refreshContextUsage(
     const countExtras = await buildLocalTokenCountExtras(
       payloadThreadId,
       countHistory.messages,
+      rolling,
     );
     if (!canPublish()) return;
 

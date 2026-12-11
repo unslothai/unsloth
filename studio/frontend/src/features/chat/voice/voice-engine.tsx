@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { resetPromptQueuesForThread } from "@/components/assistant-ui/thread";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { VoicePanel as VoiceSetupPanel } from "@/components/assistant-ui/voice-panel";
-import {
-  VoiceOrb
-} from "@/components/assistant-ui/voice-orb";
+import { VoiceOrb } from "@/components/assistant-ui/voice-orb";
 import {
   StudioVoiceLoopAdapter,
   cancelVoiceSession,
@@ -43,8 +40,7 @@ import {
   studioToolsOn,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
-import { stopChatThread
-} from "@/features/chat/utils/stop-chat-thread";
+import { stopChatThread } from "@/features/chat/utils/stop-chat-thread";
 import {
   REPEAT_WINDOW_MS,
   interjectOutcomeFor,
@@ -55,10 +51,12 @@ import {
 } from "@/features/chat/voice/laya-outcomes";
 import { ORB_IDLE_GRADIENT, orbConfig } from "@/features/chat/voice/orb-config";
 import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
+import { armDictationWhenFree } from "./arm-dictation";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import { stillInTurn } from "@/features/chat/voice/turn-end";
 import {
-  ASIDE_MIN_GAP_MS, type FillerDecision,
+  ASIDE_MIN_GAP_MS,
+  type FillerDecision,
   QUIET_FALLBACK_AFTER_MS,
   SILENT_VERDICT_LIMIT_MS,
   STAGE2_AFTER_MS,
@@ -75,7 +73,8 @@ import {
   setPendingFiller,
   setPendingReplace,
   toolKindOf,
-  voiceNotesEpoch, } from "@/features/chat/voice/thinking-filler";
+  voiceNotesEpoch,
+} from "@/features/chat/voice/thinking-filler";
 import { clearVoiceDecisions } from "@/features/chat/voice/voice-decisions";
 import {
   describeToolCall,
@@ -100,7 +99,7 @@ import {
   registerVoiceToggle,
   registerVoiceTypedSubmit,
   registerVoiceTypedSend,
-  setVoiceMode as setLoopVoiceMode,
+  setLoopMode,
   primeVoiceCapture,
   type VoiceSubmitMeta,
   type VoiceTurnEnd,
@@ -140,7 +139,7 @@ import {
   type EarlyInterject,
   createEarlyInterject,
 } from "./early-interject";
-import { type HoldToStop, createHoldToStop } from "./hold-to-stop";
+import { type HoldToStop, createHoldToStop } from "./long-press";
 import { type OrbDwell, createOrbDwell } from "./orb-dwell";
 import { ORB_WIDGET_LONG_PRESS_MS, pendingApproval } from "./orb-widget";
 import {
@@ -153,7 +152,8 @@ import {
 import { type FirstSend, birthKeepsTurn, foldIntoFirstSend, noteBirthSend } from "./first-send";
 import { isRevealPrefix, isTypedVoiceSubmit } from "./typed-send";
 
-let _prevRunning = false;
+// Module scope: the first send remounts this component mid-run, and the run's end must still be seen.
+let prevRunningAcrossMounts = false;
 let _firstTokenTurn: string | null = null;
 
 function endTurns(reason: VoiceTurnEnd, liveOnly = false): void {
@@ -261,9 +261,8 @@ export const VoiceEngine: FC = () => {
   const rearmSeqRef = useRef(0);
   const resumeListen = useCallback(() => {
     // Listening never waits for a loading voice (a shut mic lost speech); only the send does.
-    // Dictation can lag clearing after a session ends; clicking Dictate while it is set would toggle it OFF.
-    const MAX_ATTEMPTS = 5;
     const RETRY_MS = 50;
+    const MAX_RUN_WAITS = 64;
 
     const clickDictate = () => {
       const fresh = auiRef.current.composer();
@@ -279,29 +278,29 @@ export const VoiceEngine: FC = () => {
 
     const seq = ++rearmSeqRef.current;
 
-    const attempt = (n: number) => {
-      if (voiceModeRef.current !== "active") return;
-      if (!hasChatModelRef.current) return;
-      if (rearmSeqRef.current !== seq) return;
+    const wanted = () =>
+      voiceModeRef.current === "active" &&
+      hasChatModelRef.current &&
+      rearmSeqRef.current === seq;
+
+    const attempt = (waits = 0) => {
+      if (!wanted()) return;
       if (auiRef.current.thread().getState().isRunning && !isSpeakingRef.current) {
-        setTimeout(() => attempt(n), RETRY_MS);
+        // The run's end re-arms on its own: back off to 1 s and give up after about a minute.
+        if (waits < MAX_RUN_WAITS) {
+          setTimeout(() => attempt(waits + 1), Math.min(1000, RETRY_MS << Math.min(waits, 5)));
+        }
         return;
       }
-      const hasDictation = Boolean(
-        auiRef.current.composer().getState().dictation,
-      );
-      if (!hasDictation) {
-        clickDictate();
-        return;
-      }
-      if (n < MAX_ATTEMPTS) {
-        setTimeout(() => attempt(n + 1), RETRY_MS);
-        return;
-      }
-      clickDictate();
+      armDictationWhenFree({
+        busy: () => Boolean(auiRef.current.composer().getState().dictation),
+        wanted,
+        start: clickDictate,
+        subscribe: (listener) => auiRef.current.subscribe(listener),
+      });
     };
 
-    attempt(1);
+    attempt();
   }, []);
 
   // Only pointerdown counts: programmatic focus does not hold the fragment.
@@ -1094,7 +1093,6 @@ export const VoiceEngine: FC = () => {
   const commitUtteranceRef = useRef(commitUtterance);
   commitUtteranceRef.current = commitUtterance;
 
-
   const confirmationCount = useChatRuntimeStore(voicedApprovalCount);
   const confirmationsSeenRef = useRef(0);
   useEffect(() => {
@@ -1129,6 +1127,7 @@ export const VoiceEngine: FC = () => {
 
   const setVoiceOrbState = useChatRuntimeStore((s) => s.setVoiceOrbState);
   const voiceSlotLoading = useChatRuntimeStore((s) => s.voiceSlotLoading);
+  const voiceInputsLoading = useChatRuntimeStore((s) => s.voiceInputsLoading);
   const voiceTranscribing = useChatRuntimeStore((s) => s.voiceTranscribing);
   const voiceHearing = useChatRuntimeStore((s) => s.voiceHearing);
   const voicePaused = useChatRuntimeStore((s) => s.voicePaused);
@@ -1149,6 +1148,7 @@ export const VoiceEngine: FC = () => {
       voiceMode,
       hasChatModel,
       voiceSlotLoading,
+      voiceInputsLoading,
       voiceHearing,
       isPlaying,
       voiceTranscribing,
@@ -1175,7 +1175,7 @@ export const VoiceEngine: FC = () => {
         dwell.push("synthesizing");
       }
     }, SYNTH_GAP_MS);
-  }, [voiceMode, hasChatModel, chatModelStatus, sttDownload, voiceSlotLoading, voiceHearing, voiceTranscribing, isThreadRunning, isReasoning, isSpeaking, isPlaying, voicePaused, setVoiceOrbState]);
+  }, [voiceMode, hasChatModel, chatModelStatus, sttDownload, voiceSlotLoading, voiceInputsLoading, voiceHearing, voiceTranscribing, isThreadRunning, isReasoning, isSpeaking, isPlaying, voicePaused, setVoiceOrbState]);
 
   const wasSlotLoadingRef = useRef(voiceSlotLoading);
   useEffect(() => {
@@ -1210,7 +1210,7 @@ export const VoiceEngine: FC = () => {
 
   const activateLoop = useCallback(() => {
     if (voiceModeRef.current !== "active") clearHeldTurn();
-    setLoopVoiceMode("active");
+    setLoopMode("active");
     voiceModeRef.current = "active";
     setVoiceModeState("active");
     // A read-aloud already playing would talk over the mic, and barge-in cannot see it.
@@ -1292,7 +1292,7 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (isThreadRunning) {
-      _prevRunning = true;
+      prevRunningAcrossMounts = true;
       endHeldEdit();
       earlyInterjectRef.current?.reset();
       const msgs = auiRef.current.thread().getState().messages;
@@ -1347,6 +1347,7 @@ export const VoiceEngine: FC = () => {
             feedTextRef.current(text);
           }
           const now = Date.now();
+          const toolKinds = latestAssistantToolKinds();
           const awaitingApproval = voicedApprovalCount(useChatRuntimeStore.getState()) > 0;
           const asideGapOk = now - lastAsideAtRef.current >= ASIDE_MIN_GAP_MS;
           if (
@@ -1359,9 +1360,8 @@ export const VoiceEngine: FC = () => {
             now - f.spokenAt >= STAGE2_AFTER_MS
           ) {
             f.stage2Done = true;
-            sayAsideRef.current(pickStage2(latestAssistantToolKinds()));
+            sayAsideRef.current(pickStage2(toolKinds));
           }
-          const toolKinds = latestAssistantToolKinds();
           const silenceOverrun =
             !text && (toolKinds.length > 0 || now - runStartedAtRef.current >= SILENT_VERDICT_LIMIT_MS);
           if (
@@ -1403,8 +1403,8 @@ export const VoiceEngine: FC = () => {
       }
       return;
     }
-    if (!_prevRunning) return;
-    _prevRunning = false;
+    if (!prevRunningAcrossMounts) return;
+    prevRunningAcrossMounts = false;
     if (_voicedThreadId && !useChatRuntimeStore.getState().runningByThreadId[_voicedThreadId]) {
       _voicedThreadId = null;
     }
@@ -1504,20 +1504,13 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (!isSpeaking) return;
-    let cancelled = false;
-    const arm = (n: number) => {
-      if (cancelled || voiceModeRef.current !== "active") return;
-      const composer = auiRef.current.composer();
-      if (composer.getState().dictation) {
-        if (n < 8) setTimeout(() => arm(n + 1), 60);
-        return;
-      }
-      composer.startDictation();
-    };
-    arm(0);
-    return () => {
-      cancelled = true;
-    };
+    // The last session may still be in STT when the reply starts: arm when it ends, or barge-in is off for this reply.
+    return armDictationWhenFree({
+      busy: () => Boolean(auiRef.current.composer().getState().dictation),
+      wanted: () => voiceModeRef.current === "active",
+      start: () => auiRef.current.composer().startDictation(),
+      subscribe: (listener) => auiRef.current.subscribe(listener),
+    });
   }, [isSpeaking, streamSeq]);
 
   // No session-end watcher: the adapter raises requestVoiceSubmit itself.
@@ -1536,7 +1529,7 @@ export const VoiceEngine: FC = () => {
     _voicedThreadId = null;
     spokenRunRef.current = false;
     endTurns("cancelled");
-    setLoopVoiceMode("off");
+    setLoopMode("off");
     voiceModeRef.current = "off";
     setVoiceModeState("off");
     useChatRuntimeStore.getState().setVoiceMode("off");
@@ -1575,7 +1568,7 @@ export const VoiceEngine: FC = () => {
       turnOff();
       return;
     }
-    setLoopVoiceMode("configuring");
+    setLoopMode("configuring");
     voiceModeRef.current = "configuring";
     setVoiceModeState("configuring");
     useChatRuntimeStore.getState().setVoiceMode("configuring");
@@ -1583,7 +1576,6 @@ export const VoiceEngine: FC = () => {
     primeAudio();
     primeVoiceCapture();
   }, [turnOff, primeAudio]);
-
 
   // Chat stays mounted (inert) on other routes: leaving it ends voice so speech can't auto-send there.
   const chatActive = useChatActive();
@@ -1877,7 +1869,6 @@ export const VoiceEngine: FC = () => {
     });
     return () => registerVoiceTypedSubmit(null);
   }, [submitTranscript]);
-
 
   return null;
 };

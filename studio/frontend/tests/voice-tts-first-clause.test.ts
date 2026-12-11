@@ -40,6 +40,8 @@ const { queueSentences } = loadWithStubs<Player>(
         "../voice/tts-clip-ledger",
         "../voice/speech-normalize",
         "../voice/voice-tts-options",
+      "../voice/aside-warm",
+        "../voice/aside-warm",
       ].map((name) => [name, {}]),
     ),
     "../voice/speech-text": speechText,

@@ -2566,3 +2566,14 @@ def test_a_caller_that_cannot_wait_starts_the_load_and_is_answered_at_once(monke
     laya_runtime._loader.join(10)
     answered = laya_runtime.decide(checkpoint, "hello", question, load_wait = 0)
     assert answered["answers"]["urgent"]["noul"] == 0.9
+
+
+def test_a_pick_queued_behind_another_load_names_itself_first(monkeypatch, tmp_path):
+    loading = catalog.Checkpoint("laya-ft:v4", str(tmp_path), None, "")
+    picked = catalog.Checkpoint("qwen-ft:v4", str(tmp_path), None, "")
+    monkeypatch.setattr(laya_runtime, "_loading", loading)
+    monkeypatch.setattr(laya_runtime, "_wants_gpu", lambda checkpoint: False)
+    with pytest.raises(laya_runtime.Unavailable) as err:
+        laya_runtime._ensure_loading(picked)
+    assert err.value.message == "qwen-ft:v4 loads once laya-ft:v4 has finished loading"
+    assert err.value.status == 503 and err.value.retry_after == 5

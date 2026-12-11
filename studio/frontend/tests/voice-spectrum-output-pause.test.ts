@@ -43,7 +43,12 @@ function fakeContext() {
   const ctx = {
     sampleRate: 48000,
     destination: node("destination"),
-    createAnalyser: () => node("analyser", { fftSize: 2048, frequencyBinCount: 1024, context: ctx }),
+    createAnalyser: () =>
+      node("analyser", {
+        fftSize: 2048,
+        frequencyBinCount: 1024,
+        context: ctx,
+      }),
     createScriptProcessor: () => node("clock", { onaudioprocess: null }),
     createGain: () => node("gain", { gain: { value: 1 } }),
   };
@@ -52,18 +57,26 @@ function fakeContext() {
 
 test("voice off stops the output clock and the next clip restarts it", () => {
   const { ctx, made } = fakeContext();
-  const analyser = outputSpectrumNode(ctx as unknown as AudioContext) as unknown as FakeNode;
+  const analyser = outputSpectrumNode(
+    ctx as unknown as AudioContext,
+  ) as unknown as FakeNode;
   const clock = made.find((n) => n.kind === "clock");
   assert.ok(clock && analyser.links.has(clock), "clock is fed by the analyser");
   assert.equal(typeof clock.onaudioprocess, "function");
 
   pauseOutputSpectrum();
   assert.equal(clock.onaudioprocess, null, "no more callbacks");
-  assert.equal(analyser.links.has(clock), false, "analyser no longer feeds the clock");
+  assert.equal(
+    analyser.links.has(clock),
+    false,
+    "analyser no longer feeds the clock",
+  );
   assert.equal(clock.links.size, 0, "clock detached from the graph");
   assert.ok(analyser.links.has(ctx.destination), "playback path is untouched");
 
-  const again = outputSpectrumNode(ctx as unknown as AudioContext) as unknown as FakeNode;
+  const again = outputSpectrumNode(
+    ctx as unknown as AudioContext,
+  ) as unknown as FakeNode;
   assert.equal(again, analyser);
   const clocks = made.filter((n) => n.kind === "clock");
   assert.equal(clocks.length, 2);

@@ -3,16 +3,27 @@
 
 import { HugeiconsIcon } from "@hugeicons/react";
 import { PlayIcon } from "lucide-react";
-import { useEffect, useRef, useState, type FC, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FC,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import {
   HOLD_TO_STOP_MS,
   createHoldToStop,
   type HoldPhase,
   type HoldToStop,
-} from "@/features/chat/voice/hold-to-stop";
+} from "@/features/chat/voice/long-press";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   requestVoicePauseToggle,
@@ -28,7 +39,12 @@ const RING_R = 15.5;
 const RING_C = 2 * Math.PI * RING_R;
 
 const PauseBars: FC = () => (
-  <svg aria-hidden={true} viewBox="0 0 16 16" className="size-4" fill="currentColor">
+  <svg
+    aria-hidden={true}
+    viewBox="0 0 16 16"
+    className="size-4"
+    fill="currentColor"
+  >
     <rect x="3.5" y="2.5" width="2.6" height="11" rx="1.3" />
     <rect x="9.9" y="2.5" width="2.6" height="11" rx="1.3" />
   </svg>
@@ -95,7 +111,8 @@ export const VoicePauseStopButton: FC = () => {
           aria-label={t("voiceOrb.holdToStopAria", { label })}
           className={cn(
             "aui-composer-cancel relative ml-1.5 size-9 select-none overflow-hidden rounded-full transition-colors duration-150",
-            armed && "bg-destructive text-destructive-foreground hover:bg-destructive",
+            armed &&
+              "bg-destructive text-destructive-foreground hover:bg-destructive",
           )}
           style={{ touchAction: "none", WebkitTouchCallout: "none" } as never}
           onPointerDown={onPointerDown}
@@ -108,7 +125,11 @@ export const VoicePauseStopButton: FC = () => {
           onClick={(e) => {
             e.preventDefault();
             // Assistive tech activates with a bare click (detail 0); a press already handled here is not tapped twice.
-            if (e.detail === 0 && performance.now() - releasedAtRef.current > 500) requestVoicePauseToggle();
+            if (
+              e.detail === 0 &&
+              performance.now() - releasedAtRef.current > 500
+            )
+              requestVoicePauseToggle();
           }}
         >
           <span className="relative grid size-full place-items-center">

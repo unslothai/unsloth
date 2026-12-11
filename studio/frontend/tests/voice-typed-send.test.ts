@@ -14,7 +14,9 @@ function composer(state: { paused: boolean; held?: string; parked?: string }) {
   const sent: string[] = [];
   let stopped = 0;
   registerVoiceTypedSubmit((box) => {
-    const shown = [state.parked ?? "", state.held ?? ""].filter(Boolean).join(" ");
+    const shown = [state.parked ?? "", state.held ?? ""]
+      .filter(Boolean)
+      .join(" ");
     if (!isTypedVoiceSubmit({ box, shown, paused: state.paused })) return false;
     sent.push(box.trim());
     return true;

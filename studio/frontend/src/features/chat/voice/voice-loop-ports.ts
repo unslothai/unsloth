@@ -36,6 +36,7 @@ export interface VoiceLoopPorts {
   setSttSlotLoaded(loaded: boolean): void;
   setSttSlotDownload(state: "needed" | "downloading" | null): void;
   setVadSlotLoaded(loaded: boolean): void;
+  setVoiceInputsLoading(loading: boolean): void;
   // Not persisted: an install that gains the detector later gets the pick back.
   useVadFallback(id: string): void;
 }

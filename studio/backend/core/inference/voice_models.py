@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Voice mode's turn judge, filler and interject models: built-in, or one Decision checkpoint."""
+"""Voice mode's turn judge, filler and interject models: built-in, or one Decision checkpoint.
+
+Each loads on first use; a failed load is unavailable with its reason until a retry after ``LOAD_RETRY_SECONDS``.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +23,11 @@ ENV_DIR = "UNSLOTH_VOICE_MODELS_DIR"
 ENV_HUB = "UNSLOTH_VOICE_MODELS_HUB"
 BUNDLED_PHRASES = Path(__file__).with_name("voice_phrases.json")
 MODELS = ("judge", "filler", "interject")
+LOAD_RETRY_SECONDS = 30.0
+# A voice call within this long keeps the Decision model loaded when another account ends voice mode.
+VOICE_USER_WINDOW_S = 300.0
+# How long a pick waits behind the previous pick's load before it reports an error.
+DECISION_QUEUE_SECONDS = 600.0
 
 JUDGE_MAX_LENGTH = 64
 JUDGE_THREADS = 4
@@ -31,7 +39,6 @@ FILLER_MAX_TOKENS = 48
 ECHO_MAX_TOKENS = 40
 ORT_THREADS = 4
 INTERJECT_ACTIONS = ["restart", "ignore", "queue"]
-LOAD_RETRY_S = 60.0
 
 
 def models_dir() -> Optional[Path]:
@@ -54,6 +61,8 @@ HUB_FILES = {
     ],
     "interject": ["models/tfidf_lr/*"],
 }
+# What a Decision checkpoint's filler still reads from the filler repo: it brings its own classifier.
+FILLER_BANK_FILES = [p for p in HUB_FILES["filler"] if FILLER_ONNX not in p]
 _MARKER = {
     "judge": (f"models/{JUDGE_ONNX}/onnx/model_int8.onnx", "models/modernbert_base/config.json"),
     "filler": ("phrases.json",),
@@ -61,7 +70,12 @@ _MARKER = {
 }
 
 
-def resolve_model_dir(name: str, root: Optional[Path], hub: Optional[str]) -> Path:
+def resolve_model_dir(
+    name: str,
+    root: Optional[Path],
+    hub: Optional[str],
+    allow_patterns: Optional[list[str]] = None,
+) -> Path:
     """The folder holding one model: ``root/<name>`` when it is complete, else the hub snapshot."""
     if root is None and not hub:
         raise FileNotFoundError(f"no voice models configured (set {ENV_DIR} or {ENV_HUB})")
@@ -72,7 +86,9 @@ def resolve_model_dir(name: str, root: Optional[Path], hub: Optional[str]) -> Pa
         return local
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(f"{hub}/voice-{name}", allow_patterns = HUB_FILES[name]))
+    return Path(
+        snapshot_download(f"{hub}/voice-{name}", allow_patterns = allow_patterns or HUB_FILES[name])
+    )
 
 
 def featurize(text: str, prev_q: bool = False) -> str:
@@ -571,9 +587,12 @@ class _Filler:
         self,
         root: Path,
         seed: Optional[int] = None,
+        classifier: bool = True,
     ):
         models = root / "models"
-        if (models / FILLER_ONNX).is_dir():
+        if not classifier:
+            self.clf = self.backend = None
+        elif (models / FILLER_ONNX).is_dir():
             self.clf, self.backend = _OnnxClassifier(models / FILLER_ONNX), "onnx"
         else:
             self.clf, self.backend = _TfidfClassifier(models / "tfidf_lr"), "tfidf"
@@ -848,7 +867,7 @@ class _TorchJudge:
             return self.torch.softmax(self.model(**enc).logits.float(), -1)[0, 1].item()
 
 
-def _Judge(root: Path):
+def _load_judge(root: Path):
     onnx = root / "models" / JUDGE_ONNX
     if (onnx / "onnx" / "model_int8.onnx").exists():
         return _OnnxJudge(onnx)
@@ -874,8 +893,11 @@ class VoiceModels:
         self._failed_at: dict[str, float] = {}
         self._dirs: dict[str, Path] = {}
         self._decision_error: Optional[tuple[str, str]] = None
+        self._voice_users: dict[str, float] = {}
+        # Bumped when voice mode's release unloads the pick, so a decision already past available() stands down.
+        self.release_generation = 0
 
-    _loaders = {"judge": _Judge, "filler": _Filler, "interject": _Interject}
+    _loaders = {"judge": _load_judge, "filler": _Filler, "interject": _Interject}
 
     def _decision(self):
         """The Decision fine-tune voice mode runs on when one is configured, loaded once for all three."""
@@ -896,20 +918,79 @@ class VoiceModels:
                 self._errors.pop(name, None)
             self._decision_error = None
 
+    def note_voice_user(self, account: str) -> None:
+        self._voice_users[account] = time.monotonic()
+
+    def _voice_in_use(self) -> bool:
+        now = time.monotonic()
+        return any(now - seen < VOICE_USER_WINDOW_S for seen in self._voice_users.values())
+
+    def _unload_pick(self, name: Optional[str] = None) -> bool:
+        from core.inference import voice_decisions
+        from core.systemone import laya_runtime
+
+        name = name or voice_decisions.checkpoint_name()
+        # Only the voice pick: a different resident model is System One's, not voice mode's.
+        return bool(name) and laya_runtime.unload(only = name)
+
+    def release_decision(self, account: str) -> bool:
+        """Voice mode ended for this account: unload the Decision pick unless another account still uses voice."""
+        self._voice_users.pop(account, None)
+        if self._voice_in_use():
+            return False
+        self.release_generation += 1
+        return self._unload_pick()
+
+    def fenced(self, since: int, fn, *args):
+        """Run a decision begun at release generation ``since``; one that outlived a release leaves nothing loaded."""
+        from core.inference.voice_decisions import DecisionUnavailable, checkpoint_name
+
+        if self.release_generation != since:
+            raise DecisionUnavailable("Voice mode ended")
+        # The pick can switch mid-call: the release has to drop the checkpoint this call loads.
+        name = checkpoint_name()
+        try:
+            return fn(*args)
+        finally:
+            if self.release_generation != since and not self._voice_in_use():
+                self._unload_pick()
+                if name:
+                    self._unload_pick(name)
+
     def note_decision_error(self, message: str) -> None:
         from core.inference import voice_decisions
         self._decision_error = (voice_decisions.checkpoint_name() or "", message)
 
     def warm_decision(self) -> None:
-        from core.inference.voice_decisions import DecisionUnavailable
-        try:
-            self.judge("hello")
-        except DecisionUnavailable as exc:
-            # A load still running is not a failure; it keeps going.
-            if not exc.loading:
+        from core.inference import voice_decisions
+        from core.systemone import laya_runtime
+
+        since = self.release_generation
+        pick = voice_decisions.checkpoint_name()
+        deadline = time.monotonic() + DECISION_QUEUE_SECONDS
+        while True:
+            try:
+                self.fenced(since, self.judge, "hello")
+                return
+            except voice_decisions.DecisionUnavailable as exc:
+                # Voice mode ended while it waited: nothing to warm, and not an error.
+                if self.release_generation != since:
+                    return
+                loading = laya_runtime.status()["loading_model"]
+                # Picked while the previous pick still loads: wait for it, then load this one.
+                if (
+                    loading not in (None, pick)
+                    and voice_decisions.checkpoint_name() == pick
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(exc.retry_after or 5)
+                    continue
+                # A load still running is not a failure; it keeps going.
+                if not exc.loading:
+                    self.note_decision_error(str(exc))
+            except Exception as exc:  # noqa: BLE001 - the state reports it
                 self.note_decision_error(str(exc))
-        except Exception as exc:  # noqa: BLE001 - the state reports it
-            self.note_decision_error(str(exc))
+            return
 
     def decision_state(self) -> dict:
         """Where voice mode's decisions stand, read without loading anything."""
@@ -952,8 +1033,8 @@ class VoiceModels:
         if self.root is None and not self.hub:
             filler = _Filler.bank_only()
         else:
-            self._dirs[name] = resolve_model_dir(name, self.root, self.hub)
-            filler = _Filler(self._dirs[name])
+            self._dirs[name] = resolve_model_dir(name, self.root, self.hub, FILLER_BANK_FILES)
+            filler = _Filler(self._dirs[name], classifier = False)
         filler.clf = voice_decisions.DecisionFillerClassifier(voice, filler.bank)
         filler.backend = voice.backend
         return filler
@@ -964,8 +1045,10 @@ class VoiceModels:
         with self._lock:
             if name in self._models:
                 return self._models[name]
-            if name in self._errors and time.monotonic() - self._failed_at[name] < LOAD_RETRY_S:
-                return None
+            if name in self._errors:
+                if time.monotonic() - self._failed_at.get(name, 0.0) < LOAD_RETRY_SECONDS:
+                    return None
+                del self._errors[name]
             try:
                 self._models[name] = self._load(name)
             except Exception as exc:  # noqa: BLE001 - the model stays unavailable, the route answers 503
@@ -994,12 +1077,26 @@ class VoiceModels:
         m = self._get(name)
         return getattr(m, "backend", None) if m is not None else None
 
+    def _configured(self) -> bool:
+        from core.inference import voice_decisions
+        if voice_decisions.checkpoint_name() or self.hub:
+            return True
+        return self.root is not None and self.root.is_dir()
+
     def status(self) -> dict:
-        out: dict[str, Any] = {name: self.available(name) for name in MODELS}
+        """What is loaded, failed or could load; loads nothing, that waits for first use."""
+        configured = self._configured()
+        out: dict[str, Any] = {
+            name: name in self._models or (name not in self._errors and configured)
+            for name in MODELS
+        }
+        out["loaded"] = {name: name in self._models for name in MODELS}
         out["dir"] = str(self.root) if self.root is not None else None
         out["hub"] = self.hub
         out["dirs"] = {name: str(path) for name, path in self._dirs.items()}
-        out["backends"] = {name: self.backend(name) for name in MODELS}
+        out["backends"] = {
+            name: getattr(self._models.get(name), "backend", None) for name in MODELS
+        }
         filler = self._models.get("filler")
         out["backends"]["filler_echo"] = getattr(filler, "echo_backend", None)
         out["errors"] = dict(self._errors)

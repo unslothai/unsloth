@@ -15,6 +15,9 @@ export function isTypedVoiceSubmit(opts: {
   return box !== opts.shown.trim();
 }
 
-export function isRevealPrefix(box: string, revealing: string | null | undefined): boolean {
+export function isRevealPrefix(
+  box: string,
+  revealing: string | null | undefined,
+): boolean {
   return revealing != null && revealing.trim().startsWith(box.trim());
 }

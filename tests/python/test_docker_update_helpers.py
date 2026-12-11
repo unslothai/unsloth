@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -142,7 +143,13 @@ def _studio_env(
         "esac\nexit 0\n",
     )
     env = dict(os.environ)
-    env["PATH"] = f"{bin_dir}{os.pathsep}" + env["PATH"]
+    # never an installed unsloth-llama-update (the image has one); tests stub it in bin_dir
+    ambient = [
+        d
+        for d in env["PATH"].split(os.pathsep)
+        if d and not os.access(os.path.join(d, "unsloth-llama-update"), os.X_OK)
+    ]
+    env["PATH"] = os.pathsep.join([str(bin_dir), *ambient])
     env["UNSLOTH_STUDIO_HOME"] = str(home)
     env["UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT"] = "0"
     env["STUB_LOG"] = str(tmp_path / "calls.log")
@@ -906,6 +913,69 @@ def test_studio_update_help_prints_only_the_header(tmp_path: Path):
     assert "UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT" in res.stdout
 
 
+def _stub_llama_updater(env, exit_code: int = 0) -> None:
+    """A recording unsloth-llama-update on the updater's PATH."""
+    _stub(
+        Path(env["PATH"].split(os.pathsep)[0]),
+        "unsloth-llama-update",
+        f'echo "STUB-LLAMA-UPDATE $*" >> "$STUB_LOG"\nexit {exit_code}\n',
+    )
+
+
+def test_studio_update_updates_llama_cpp_before_studio(tmp_path: Path):
+    """So the restart starts Studio on the new build."""
+    env = _studio_env(tmp_path)
+    _stub_llama_updater(env)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    calls = _calls(env).splitlines()
+    first_install = next(i for i, line in enumerate(calls) if " install " in line)
+    assert calls.index("STUB-LLAMA-UPDATE --if-newer") < first_install, calls
+
+
+def test_studio_update_goes_on_when_the_llama_update_fails(tmp_path: Path):
+    env = _studio_env(tmp_path)
+    _stub_llama_updater(env, exit_code = 1)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "STUB-SUPERVISORCTL restart studio" in _calls(env)
+    assert "retry with: docker exec <container> unsloth-llama-update" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "args, setup, ok",
+    [
+        (["--no-llama"], {}, True),
+        (["--recover"], {}, True),
+        # runs that end in "nothing was changed" must not have moved llama.cpp either
+        (["--with-deps"], {"STUB_FREEZE_EXIT": "1"}, False),
+        (["--ref", "main"], {"npm_build_ok": False}, False),
+    ],
+)
+def test_studio_update_skips_the_llama_update(tmp_path: Path, args, setup, ok):
+    setup = dict(setup)
+    env = _studio_env(tmp_path, npm_build_ok = setup.pop("npm_build_ok", True))
+    env.update(setup)
+    _stub_llama_updater(env)
+    res = _run(STUDIO_UPDATE, args, env)
+    assert (res.returncode == 0) == ok, res.stderr + res.stdout
+    if not ok:
+        assert "nothing was changed" in res.stderr, res.stderr
+    assert "STUB-LLAMA-UPDATE" not in _calls(env)
+
+
+def test_studio_update_without_the_helper_never_runs_an_installed_one(tmp_path: Path, monkeypatch):
+    """The image has a real unsloth-llama-update on PATH; the fixture keeps the tests off it."""
+    ambient = tmp_path / "ambient"
+    _stub(ambient, "unsloth-llama-update", 'echo AMBIENT >> "$STUB_LOG"\n')
+    monkeypatch.setenv("PATH", f"{ambient}{os.pathsep}{os.environ['PATH']}")
+    env = _studio_env(tmp_path)
+    res = _run(STUDIO_UPDATE, [], env)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "no unsloth-llama-update here" in res.stdout
+    assert "AMBIENT" not in _calls(env)
+
+
 def _llama_env(
     tmp_path: Path,
     *,
@@ -985,6 +1055,48 @@ def test_llama_check_does_not_claim_up_to_date_when_it_could_not_look(tmp_path: 
     )
     assert res.returncode != 0, "an unperformed check must not exit 0"
     assert "UNKNOWN" in res.stdout + res.stderr
+
+
+def _if_newer(tmp_path: Path, installed: str, latest):
+    """--if-newer over an install at `installed`, against a feed whose latest is `latest`
+    (None: unreachable). Returns the run and the release installed afterwards."""
+    install = tmp_path / "llama.cpp"
+    install.mkdir()
+    (install / "UNSLOTH_PREBUILT_INFO.json").write_text(json.dumps({"release_tag": installed}))
+    resolve = f"    return {latest!r}\n" if latest else "    raise RuntimeError('offline')\n"
+    fetcher = tmp_path / "fetch_llama_prebuilt.py"
+    fetcher.write_text(
+        "import json, os, sys\n"
+        f"def resolve_latest_tag(repo):\n{resolve}"
+        "if __name__ == '__main__':\n"
+        "    os.makedirs(sys.argv[3])\n"
+        "    info = os.path.join(sys.argv[3], 'UNSLOTH_PREBUILT_INFO.json')\n"
+        "    json.dump({'release_tag': sys.argv[1]}, open(info, 'w'))\n"
+    )
+    env = dict(os.environ)
+    env["UNSLOTH_LLAMA_CPP_PATH"] = str(install)
+    env["UNSLOTH_LLAMA_FETCHER"] = str(fetcher)
+    res = _run(LLAMA_UPDATE, ["--if-newer"], env)
+    return res, json.loads((install / "UNSLOTH_PREBUILT_INFO.json").read_text())["release_tag"]
+
+
+def test_llama_if_newer_installs_the_release_it_compared(tmp_path: Path):
+    res, tag = _if_newer(tmp_path, "b12858-mix-86f7dbf", "b12966-mix-e49c75f")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert tag == "b12966-mix-e49c75f"
+
+
+def test_llama_if_newer_skips_the_download_when_current(tmp_path: Path):
+    res, tag = _if_newer(tmp_path, "b12966-mix-e49c75f", "b12966-mix-e49c75f")
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "up to date" in res.stdout and "fetching" not in res.stdout
+    assert tag == "b12966-mix-e49c75f"
+
+
+def test_llama_if_newer_leaves_the_install_when_it_could_not_look(tmp_path: Path):
+    res, tag = _if_newer(tmp_path, "b12858-mix-86f7dbf", None)
+    assert res.returncode == 1
+    assert tag == "b12858-mix-86f7dbf"
 
 
 def _llama_inplace_env(tmp_path: Path, old: list[str], new: list[str]) -> dict:

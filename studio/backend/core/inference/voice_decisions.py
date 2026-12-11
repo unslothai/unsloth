@@ -2,10 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """Voice mode on a Studio Decision fine-tune: judge, filler and interject as one checkpoint's questions.
 
-The states and questions here are the training side's (voice-endpointing-data
-decision/build_decision_v2.py); a change on either side means a retrain. Picked by the
-``voice_decision_checkpoint`` setting, else ``UNSLOTH_VOICE_DECISION_CHECKPOINT`` (a Decision
-catalog name such as ``laya-ft:<run folder>``).
+The states and questions must match the training data's (a change means a retrain); the checkpoint is the
+``voice_decision_checkpoint`` setting, else ``UNSLOTH_VOICE_DECISION_CHECKPOINT``.
 """
 
 from __future__ import annotations
@@ -14,7 +12,6 @@ import functools
 import json
 import os
 import re
-import time
 from pathlib import Path
 from typing import Optional
 
@@ -52,6 +49,11 @@ FILLER_INSTRUCTIONS = (
     "The state is a finished request to a voice assistant, as speech recognition "
     "wrote it. The assistant may say one short line aloud while it thinks. Which "
     "kind of line fits, or none?"
+)
+# Laya's 12 filler options leave 18 tokens of its 256-token question budget, and its build_sequence cut
+# the line above to them in training too; Laya is asked that cut (which fits), Qwen the full line it learned.
+LAYA_FILLER_INSTRUCTIONS = (
+    "The state is a finished request to a voice assistant, as speech recognition wrote"
 )
 
 ACTION_OF = {"amend": "restart", "replace": "restart", "queue": "queue", "ignore": "ignore"}
@@ -136,7 +138,7 @@ def row_meta(checkpoint) -> dict:
             from core.export.decision import current_export
             export = current_export(folder, checkpoint.layout)
             gguf = export["quantizations"][0] if export else None
-        except (OSError, KeyError, TypeError, ValueError):
+        except (OSError, KeyError, IndexError, TypeError, ValueError):
             gguf = None
         try:
             stat = folder.stat()
@@ -180,11 +182,11 @@ def picker_state() -> dict:
     }
 
 
-def filler_question(bank: dict) -> dict:
+def filler_question(bank: dict, layout: Optional[str] = None) -> dict:
     return {
         "filler": {
             "type": "choice",
-            "instructions": FILLER_INSTRUCTIONS,
+            "instructions": LAYA_FILLER_INSTRUCTIONS if layout == "laya" else FILLER_INSTRUCTIONS,
             "criteria": {cls: v["desc"] for cls, v in bank["classes"].items()},
         }
     }
@@ -299,7 +301,8 @@ class DecisionFillerClassifier:
     """Drop-in for the ONNX/TF-IDF classifier inside ``_Filler``."""
 
     def __init__(self, voice: DecisionVoice, bank: dict):
-        self.voice, self.question = voice, filler_question(bank)
+        self.voice = voice
+        self.question = filler_question(bank, voice.checkpoint.layout)
 
     def classify(
         self,
@@ -319,7 +322,4 @@ class DecisionInterject:
         utterance: str,
         elapsed_s: float = 2.0,
     ) -> dict:
-        t0 = time.perf_counter()
-        out = self.voice.interject(prompt, utterance, elapsed_s)
-        out["ms"] = round((time.perf_counter() - t0) * 1000, 2)
-        return out
+        return self.voice.interject(prompt, utterance, elapsed_s)

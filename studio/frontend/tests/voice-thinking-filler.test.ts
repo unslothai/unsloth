@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -25,9 +24,18 @@ import {
 const zero = () => 0;
 
 test("weighted pick honours the weights", () => {
-  const opts = [["a", 1], ["b", 3]] as const;
-  assert.equal(pickWeighted(opts, () => 0.1), "a");
-  assert.equal(pickWeighted(opts, () => 0.5), "b");
+  const opts = [
+    ["a", 1],
+    ["b", 3],
+  ] as const;
+  assert.equal(
+    pickWeighted(opts, () => 0.1),
+    "a",
+  );
+  assert.equal(
+    pickWeighted(opts, () => 0.5),
+    "b",
+  );
 });
 
 test("stage 2 follows the last tool kind, else elapsed", () => {
@@ -71,7 +79,10 @@ test("a replace interrupt is handed to the next run once", () => {
 });
 
 test("a run on another chat leaves the voice turn's notes for the voice run", () => {
-  setPendingFiller({ say: true, cls: "task", phrase: "Let me see." }, "voice-chat");
+  setPendingFiller(
+    { say: true, cls: "task", phrase: "Let me see." },
+    "voice-chat",
+  );
   setPendingReplace(true, "voice-chat");
   assert.equal(consumePendingFiller("other-chat", false), null);
   assert.equal(consumePendingReplace("other-chat", false), false);
@@ -86,8 +97,12 @@ test("notes set before the voice chat exists go only to a run on the chat on scr
 });
 
 test("the approval line names the Allow card and is warmed with the other asides", () => {
-  assert.match(pickApproval(() => 0), /Allow/);
-  for (const p of [pickApproval(() => 0), pickApproval(() => 0.99)]) assert.ok(asidePhrases().includes(p));
+  assert.match(
+    pickApproval(() => 0),
+    /Allow/,
+  );
+  for (const p of [pickApproval(() => 0), pickApproval(() => 0.99)])
+    assert.ok(asidePhrases().includes(p));
 });
 
 const AGREEMENT_OR_REFUSAL =
@@ -97,11 +112,21 @@ test("no aside implies yes, no or an outcome", () => {
   const all = [...asidePhrases(), ...fillerStandIns()];
   assert.ok(all.length > 10);
   for (const p of all) assert.doesNotMatch(p, AGREEMENT_OR_REFUSAL, p);
-  for (const p of ["Okay.", "Sure, one sec.", "Got it.", "No problem.", "I'm on it."]) {
+  for (const p of [
+    "Okay.",
+    "Sure, one sec.",
+    "Got it.",
+    "No problem.",
+    "I'm on it.",
+  ]) {
     assert.match(p, AGREEMENT_OR_REFUSAL);
   }
 });
 
 test("the first aside of a turn never says still", () => {
-  for (let i = 0; i < 20; i++) assert.doesNotMatch(pickStage2([], () => i / 20, true), /still/i);
+  for (let i = 0; i < 20; i++)
+    assert.doesNotMatch(
+      pickStage2([], () => i / 20, true),
+      /still/i,
+    );
 });

@@ -931,6 +931,22 @@ def test_vad_status_and_unload_leave_another_accounts_detector_alone(monkeypatch
     assert calls == [("unload",)]
 
 
+def test_vad_status_hides_another_accounts_in_flight_load(monkeypatch):
+    sidecar, _ = _fake_vad(monkeypatch)
+    sidecar.status = lambda: {
+        "available": True,
+        "loaded_model": None,
+        "loading": "alice/private-vad-GGUF",
+    }
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: True)
+    assert client_for(BOB).get("/api/inference/audio/vad/status").json()["loading"] is None
+    run_as(ALICE, access.note_resident_account, "vad", "alice/private-vad-GGUF")
+    assert (
+        client_for(ALICE).get("/api/inference/audio/vad/status").json()["loading"]
+        == "alice/private-vad-GGUF"
+    )
+
+
 def test_a_detect_that_loads_the_detector_records_its_account(monkeypatch):
     sidecar, _ = _fake_vad(monkeypatch)
     monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: True)
@@ -976,7 +992,12 @@ def test_a_load_overtaken_by_another_records_no_owner(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "error, status", [("SttAudioDecodeError", 400), ("SttAudioTooLongError", 413)]
+    "error, status",
+    [
+        ("SttAudioDecodeError", 400),
+        ("SttAudioTooLongError", 413),
+        ("SttUnavailableError", 501),
+    ],
 )
 def test_a_bad_clip_is_the_callers_error_not_a_500(monkeypatch, error, status):
     from core.inference import stt_sidecar

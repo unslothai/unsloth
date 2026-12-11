@@ -40,6 +40,8 @@ loading: Optional[tuple[ExtraSlot, str]] = None
 # Out of routing, but their server would not stop: still priced for VRAM and retried by every drop.
 stuck: list[ExtraSlot] = []
 primary_last_used = 0.0
+# A voice outlives multi-model off while in use; one a reloaded page forgot goes once idle this long.
+VOICE_IDLE_SECONDS = 5 * 60
 
 
 def in_slot(slot: Optional[ExtraSlot], fn: Callable):
@@ -311,10 +313,14 @@ def unload_extra_models(
 
 def unload_idle() -> int:
     filling = loading[0] if loading else None
+    stale = time.monotonic() - VOICE_IDLE_SECONDS
     idle = [
         s
         for s in list(slots)
-        if s is not filling and not s.generations and not s.refs and not s.voice
+        if s is not filling
+        and not s.generations
+        and not s.refs
+        and (not s.voice or s.last_used < stale)
     ]
     return len(evict_these(idle))
 
