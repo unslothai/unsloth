@@ -114,6 +114,7 @@ class ExportOrchestrator:
         self._cancelled_op_ids: set = set()
         self._last_op: Optional[Dict[str, Any]] = None
         self._run: Optional[Dict[str, Any]] = None
+        self._runs: Dict[str, Dict[str, Any]] = {}
 
         atexit.register(self._cleanup)
         logger.info("ExportOrchestrator initialized (subprocess mode)")
@@ -128,6 +129,7 @@ class ExportOrchestrator:
         self.decision = None
         self._last_op = None
         self._run = None
+        self._runs = {}
         self.clear_logs()
 
     def _append_log(self, entry: Dict[str, Any]) -> None:
@@ -228,11 +230,16 @@ class ExportOrchestrator:
             "error": None,
             "summary": summary,
         }
+        # Kept by id so a caller that lost its POST still finds its result after a queued run starts.
+        self._runs.pop(run_id, None)
+        self._runs[run_id] = self._run
+        while len(self._runs) > 16:
+            self._runs.pop(next(iter(self._runs)))
         return self._run
 
-    @job_read(lambda self: None)
-    def get_run(self) -> Optional[Dict[str, Any]]:
-        return self._run
+    @job_read(lambda self, run_id = None: None)
+    def get_run(self, run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return self._runs.get(run_id, self._run) if run_id is not None else self._run
 
     def _begin_op(self, op_id: Optional[str]) -> bool:
         with self._op_lock:

@@ -373,8 +373,9 @@ export interface ExportStatus {
 }
 
 /** Used on mount to show an export started in another tab or before a reload. */
-export async function getExportStatus(): Promise<ExportStatus> {
-  const response = await authFetch("/api/export/status");
+export async function getExportStatus(runId?: string): Promise<ExportStatus> {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+  const response = await authFetch(`/api/export/status${query}`);
   return parseJson<ExportStatus>(response);
 }
 // ───────────────────────────────────────────────────────────────────── Live export log stream

@@ -330,6 +330,26 @@ def test_a_second_run_waits_for_the_first_and_then_runs(studio):
     assert status(client)["run"]["id"] == "run-2"
 
 
+def test_a_finished_run_is_found_by_id_after_a_queued_run_starts(studio):
+    client, worker, _orch = studio
+    worker.held = "export_lora_done"
+    first = start_in_background(client, run_body("lora"))
+    assert worker.holding.wait(10)
+    second = start_in_background(client, run_body("gguf", run_id = "run-2"))
+    time.sleep(0.3)
+    worker.held = None
+    worker.release.set()
+    assert first.result(10).status_code == 200
+    assert second.result(10).status_code == 200
+
+    assert status(client)["run"]["id"] == "run-2"
+    found = client.get("/api/export/status", params = {"run_id": "run-1"}).json()["run"]
+    assert found["id"] == "run-1" and found["phase"] == "success"
+    assert found["outputs"] == [{"output_path": "exports/export_lora_done"}]
+    unknown = client.get("/api/export/status", params = {"run_id": "gone"}).json()["run"]
+    assert unknown["id"] == "run-2"
+
+
 def test_a_run_whose_checkpoint_was_replaced_leaves_the_new_one_loaded(studio):
     client, worker, orch = studio
     worker.held = "loaded"

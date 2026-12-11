@@ -196,6 +196,25 @@ test("cancelling a run attached from another tab stops whatever runs", async () 
   }
 });
 
+test("cancelling a run attached from status targets that run's id", async () => {
+  const store = useExportRuntimeStore.getState();
+  store.reset();
+  stub.resetStub();
+  try {
+    store.applyBackendStatus({
+      is_export_active: false,
+      run: { ...stub.finishedRun({ op_id: "reloaded-run", lora: {} }), phase: "loading" },
+    } as Status);
+    assert.equal(useExportRuntimeStore.getState().ownsRun, false);
+    await store.requestCancel();
+    const cancel = stub.calls.find((c) => c.name === "cancelExport")!;
+    assert.equal(cancel.args[0], "reloaded-run");
+  } finally {
+    stub.resetStub();
+    useExportRuntimeStore.getState().reset();
+  }
+});
+
 test("timeout recovery waits for the run's own result", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const store = useExportRuntimeStore.getState();
@@ -235,6 +254,8 @@ test("timeout recovery waits for the run's own result", async (t) => {
 
     const result = useExportRuntimeStore.getState();
     assert.equal(statusRequests, 3);
+    const asked = stub.calls.filter((c) => c.name === "getExportStatus");
+    assert.ok(asked.every((c) => c.args[0] === request?.op_id));
     assert.equal(result.phase, "success");
     assert.equal(result.reconnecting, false);
     assert.equal(result.result?.outputPath, "my-export");

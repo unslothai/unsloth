@@ -60,7 +60,7 @@ async function recoverViaStatus(
 
     let st: ExportStatus;
     try {
-      st = await getExportStatus();
+      st = await getExportStatus(opId);
       statusFails = 0;
     } catch {
       statusFails += 1;
@@ -473,8 +473,8 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     if (!get().isExporting) return;
     set({ cancelRequested: true });
     try {
-      // A run attached from another tab has no id of ours: stop whatever is running.
-      await cancelExport(get().ownsRun ? get().opId : null);
+      // An untagged job attached from status has no id: stop whatever is running.
+      await cancelExport(get().opId);
     } catch {
       // The in-flight POST still rejects when the worker dies, giving the canceled phase.
     }

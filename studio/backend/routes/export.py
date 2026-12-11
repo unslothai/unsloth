@@ -245,8 +245,13 @@ async def cancel_export(
 
 
 @router.get("/status", response_model = ExportStatusResponse)
-async def get_export_status(current_subject: str = Depends(get_current_subject)):
-    """Get export backend status (loaded checkpoint, model type, PEFT flag)."""
+async def get_export_status(
+    run_id: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+):
+    """Get export backend status (loaded checkpoint, model type, PEFT flag).
+
+    With `run_id`, `run` is that run while the server still knows it, else the latest one.
+    """
     if job_is_foreign(get_export_backend()):
         return ExportStatusResponse(
             current_checkpoint = None,
@@ -279,7 +284,7 @@ async def get_export_status(current_subject: str = Depends(get_current_subject))
             last_op_output_path = last_op_output_path,
             last_op_error = last_op.get("error") if last_op else None,
             decision = getattr(backend, "decision", None),
-            run = backend.get_run(),
+            run = backend.get_run(run_id),
         )
     except Exception as e:
         logger.error(f"Error getting export status: {e}", exc_info = True)
