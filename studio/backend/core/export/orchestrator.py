@@ -17,6 +17,7 @@ import structlog
 from collections import deque
 from fastapi import HTTPException
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 import multiprocessing as mp
 import queue
 import threading
@@ -176,19 +177,32 @@ class ExportOrchestrator:
     def was_cancelled(self) -> bool:
         return self._cancel_requested
 
-    def _record_op_finished(self, success: bool, message: str, output_path: Optional[str]) -> None:
+    def _record_op_finished(
+        self,
+        success: bool,
+        message: Optional[str],
+        output_path: Optional[str],
+        *,
+        diagnostic: Optional[str] = None,
+    ) -> None:
         """Called before _export_active clears, so an inactive op has its result visible."""
         with self._op_lock:
             self._op_seq += 1
             status = "cancelled" if self._cancel_requested else ("success" if success else "error")
+            kind, op_id = self._active_op_kind, self._active_op_id
             self._last_op = {
                 "seq": self._op_seq,
-                "kind": self._active_op_kind,
-                "id": self._active_op_id,
+                "kind": kind,
+                "id": op_id,
                 "status": status,
                 "output_path": output_path if success else None,
                 "error": None if success else (message or None),
             }
+
+        # message None: the exception propagates to the route. "" is a detail-less worker failure, still logged.
+        if status == "error" and (diagnostic is not None or message is not None):
+            operation = f"export.{kind.removeprefix('export_')}" if kind else "export"
+            log_job_error(operation, diagnostic or message, op_id)
 
     @job_read(lambda self: None)
     def get_last_op(self) -> Optional[Dict[str, Any]]:
@@ -572,7 +586,7 @@ class ExportOrchestrator:
             self.clear_logs()
             self._active_op_kind = "load_checkpoint"
             self._export_active = True
-            op_success, op_message = False, ""
+            op_success, op_message = False, None
             try:
                 # Sidecar install handshake: we refuse here, or the install sees is_export_active().
                 from utils.transformers_version import sidecar_swap_in_progress
@@ -636,12 +650,11 @@ class ExportOrchestrator:
                     return True, op_message
                 else:
                     error = resp.get("message", "Failed to load checkpoint")
-                    logger.error("Failed to load checkpoint: %s", error)
                     self.current_checkpoint = None
                     self.is_vision = False
                     self.is_peft = False
                     self.decision = None
-                    op_success, op_message = False, error
+                    op_success, op_message = False, error or ""
                     return False, error
             finally:
                 self._record_op_finished(op_success, op_message, None)
@@ -781,16 +794,15 @@ class ExportOrchestrator:
         validate_job_paths(params)
         with self._lock:
             if not self._ensure_subprocess_alive():
-                return (
-                    False,
-                    "No export subprocess running. Load a checkpoint first.",
-                    None,
-                )
+                message = "No export subprocess running. Load a checkpoint first."
+                log_job_error(f"export.{export_type}", message, op_id)
+                return False, message, None
             # Checked under the lock the export holds, so no load can slip in before it starts.
             loaded = self.current_checkpoint
             if expected is not None and (
                 not loaded or os.path.realpath(loaded) != os.path.realpath(expected)
             ):
+                log_job_error(f"export.{export_type}", CHECKPOINT_CHANGED, op_id)
                 return False, CHECKPOINT_CHANGED, None
             if not self._begin_op(op_id):
                 return False, OP_CANCELLED, None
@@ -798,7 +810,7 @@ class ExportOrchestrator:
             self.clear_logs()
             self._active_op_kind = f"export_{export_type}"
             self._export_active = True
-            op_success, op_message, op_output_path = False, "", None
+            op_success, op_message, op_output_path = False, None, None
             try:
                 # Recheck before sending, else an install blocks in cleanup_memory behind a long export op.
                 from utils.transformers_version import sidecar_swap_in_progress
@@ -821,9 +833,10 @@ class ExportOrchestrator:
                         timeout = _EXPORT_INACTIVITY_TIMEOUT * max(1, _n),
                     )
                     op_success = resp.get("success", False)
-                    op_message = resp.get("message", "")
+                    message = resp.get("message", "")
+                    op_message = message or ""
                     op_output_path = resp.get("output_path")
-                    return op_success, op_message, op_output_path
+                    return op_success, message, op_output_path
                 except RuntimeError as exc:
                     op_success, op_message = False, str(exc)
                     return False, str(exc), None
@@ -846,9 +859,12 @@ class ExportOrchestrator:
                 self.decision = None
                 return True
 
+            # A cancellation belongs to the preceding operation, never to a fresh cleanup.
+            self._begin_op(None)
             self._active_op_kind = "cleanup"
             self._export_active = True
             success = False
+            diagnostic = None
             try:
                 try:
                     self._send_cmd({"type": "cleanup"})
@@ -858,8 +874,12 @@ class ExportOrchestrator:
                         max_wait = _CLEANUP_TIMEOUT,
                     )
                     success = resp.get("success", False)
-                except RuntimeError:
-                    success = False
+                    if not success:
+                        diagnostic = (
+                            resp.get("message") or "The export worker could not clean up memory."
+                        )
+                except RuntimeError as exc:
+                    diagnostic = str(exc)
 
                 self._shutdown_subprocess()
 
@@ -869,7 +889,7 @@ class ExportOrchestrator:
                 self.decision = None
                 return success
             finally:
-                self._record_op_finished(success, "", None)
+                self._record_op_finished(success, None, None, diagnostic = diagnostic)
                 self._active_op_kind = None
                 self._export_active = False
 

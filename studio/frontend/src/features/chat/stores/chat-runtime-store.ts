@@ -1213,6 +1213,16 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
   );
 }
 
+let globalReasoningEffortSaved = false;
+
+export function reasoningEffortSaved(): boolean {
+  return (
+    globalReasoningEffortSaved ||
+    activeThreadScopedSettings?.reasoningEffort !== undefined ||
+    isHeldThreadScopedField("reasoningEffort")
+  );
+}
+
 function reasoningEffortOnRecord(): ReasoningEffort | undefined {
   return (
     activeThreadScopedSettings?.reasoningEffort ??
@@ -2782,11 +2792,13 @@ export function reconcilePersistedGpuIds(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): number[] | null {
   return reconcilePersistedGpuSelection(
     ids,
     savedIndexKind,
     forDiffusion,
+    forGguf,
   ).ids;
 }
 
@@ -2794,8 +2806,9 @@ export function reconcilePersistedGpuSelection(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): ReconciledGpuSelection {
-  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion);
+  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
 }
 
 export function requestedGpuIdsFromResponse(resp: {
@@ -3019,6 +3032,7 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   supportsTools: boolean;
@@ -3145,6 +3159,7 @@ type ChatRuntimeStore = {
   mlxExpertOffloadReason: string | null;
   loadedMlxOffloadDiskBytes: number | null;
   loadedKvCacheDtype: string | null;
+  loadedEffectiveKvCacheDtype: string | null;
   speculativeType: string | null;
   loadedSpeculativeType: string | null;
   specFallbackReason: string | null;
@@ -4380,6 +4395,7 @@ function getHydratedSettingsState(
         value !== undefined &&
         scalarSettingMutationVersions[key] === versions.scalarSettings[key]
       ) {
+        if (key === "reasoningEffort") globalReasoningEffortSaved = true;
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;
@@ -4395,6 +4411,7 @@ function getHydratedSettingsState(
         nextState.deepResearchEnabled = false;
         continue;
       }
+      if (key === "reasoningEffort") globalReasoningEffortSaved = true;
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
@@ -4510,6 +4527,7 @@ function setScalarSettingVersion<K extends ScalarSettingKey>(
         reasoningEffort: value as ReasoningEffort,
       };
     }
+    if (key === "reasoningEffort") globalReasoningEffortSaved = true;
     scalarSettingMutationVersions[key] += 1;
     saveSettingsPatch({ [key]: value });
   };
@@ -5087,6 +5105,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   reasoningEffort: "medium",
   supportsReasoningOff: false,
   reasoningEffortLevels: ["low", "medium", "high"],
+  reasoningEffortDefault: null,
   lastOpenRouterChosenModel: null,
   supportsPreserveThinking: false,
   preserveThinking: false,
@@ -5184,6 +5203,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   mlxExpertOffloadReason: null,
   loadedMlxOffloadDiskBytes: null,
   loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: null,
   speculativeType: readPersistedSpeculativeType(),
   loadedSpeculativeType: null,
   specFallbackReason: null,
@@ -6282,6 +6302,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffortDefault: null,
       supportsPreserveThinking: false,
       supportsTools: false,
       supportsBuiltinWebSearch: false,
@@ -6321,6 +6342,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       mlxExpertOffloadReason: null,
       loadedMlxOffloadDiskBytes: null,
       loadedKvCacheDtype: null,
+      loadedEffectiveKvCacheDtype: null,
       speculativeType: readPersistedSpeculativeType(),
       loadedSpeculativeType: null,
       specFallbackReason: null,

@@ -164,7 +164,7 @@ test("a llama.cpp model that fills its window is also pointed at a q8_0 KV cache
   );
   assert.match(
     source,
-    /const kvCacheHint =\s*!isExternalRequest &&\s*offersKvCacheHint\(runtime\.loadedIsGguf, runtime\.loadedKvCacheDtype\);/,
+    /const kvCacheHint =\s*!isExternalRequest &&\s*offersKvCacheHint\(\s*runtime\.loadedIsGguf,[^)]*runtime\.loadedEffectiveKvCacheDtype \?\? runtime\.loadedKvCacheDtype,\s*\);/,
   );
 });
 

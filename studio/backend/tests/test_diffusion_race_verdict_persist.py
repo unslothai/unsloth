@@ -19,6 +19,7 @@ from core.inference import video_minimax_h3_rowmod as R
 _ENVS = (
     "UNSLOTH_DIFFUSION_PROBE_CACHE",
     "UNSLOTH_H3_ROW_MOD",
+    "UNSLOTH_H3_ROW_MOD_ROCM",
     "UNSLOTH_H3_QK_ROPE",
     "UNSLOTH_H3_QK_ROPE_MODE",
     "UNSLOTH_H3_QK_ROPE_BATCHED",

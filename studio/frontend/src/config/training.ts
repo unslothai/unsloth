@@ -171,7 +171,7 @@ export const DEFAULT_HYPERPARAMS = {
   lrSchedulerType: "linear",
   loraRank: 16,
   loraAlpha: 32,
-  loraDropout: 0.05,
+  loraDropout: 0,
   loraVariant: "lora" as const,
   batchSize: 4,
   gradientAccumulation: 8,

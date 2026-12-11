@@ -906,6 +906,8 @@ def _rollout_loop(loop_class, server, **config):
     loop._model_version_value = types.SimpleNamespace(value = 0)
     loop._counters = collections.defaultdict(int)
     loop._kv_cap = 512
+    # TRL >= 1.20 sends its EOS ids as stop_token_ids (set by __init__, which this harness skips).
+    loop.eos_token_ids = []
     return loop
 
 

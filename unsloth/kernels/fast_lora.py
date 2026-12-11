@@ -33,6 +33,7 @@ from .utils import (
 from . import rms_layernorm as _rms_layernorm
 from . import dequant_cache as _dq
 from .fp8_lora import has_fp8_dgrad
+from ..rocm_build import is_rocm_torch
 
 _is_compiling = torch.compiler.is_compiling
 
@@ -197,6 +198,9 @@ def _autocast_dtype_mismatch(X):
 # Set by patch_peft_model on attention / MLP modules whose LoRA bases are float32: their fused kernels run
 # only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
 _BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
+
+# Set when an earlier sibling branch also reads this QKV input (FalconH1 Mamba); QKV must not write dX into X.
+_QKV_INPUT_SHARED = "_unsloth_fused_lora_qkv_input_shared"
 
 
 def _autocast_master_dtype(module, projs, X):
@@ -422,6 +426,60 @@ def _t(x):
     return None if x is None else x.t()
 
 
+# gfx12 bf16 GEMMs can read past operands when the inner dim is not a multiple of 64 (#22051); see _tokens_addmm_.
+_KTAIL = 64
+_KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
+_KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
+_KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
+
+
+def _ktail_device_indices():
+    """Visible ROCm gfx12 device indices, read once at import: a lazy fill in the traced backward is a graph break."""
+    if _KTAIL_OFF or not is_rocm_torch(torch):
+        return frozenset()
+    try:
+        count = torch.cuda.device_count()
+    except Exception:
+        return frozenset()
+    indices = set()
+    for index in range(count):
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+        except Exception:
+            continue
+        if arch.startswith("gfx12"):
+            indices.add(index)
+    return frozenset(indices)
+
+
+_KTAIL_DEVICES = _ktail_device_indices()
+
+
+def _ktail_pad(x):
+    if _KTAIL_OFF:
+        return False
+    if _KTAIL_FORCE:
+        return True
+    return bool(_KTAIL_DEVICES) and x.is_cuda and x.device.index in _KTAIL_DEVICES
+
+
+def _tokens_addmm_(out, a, b, alpha):
+    # Device first: off-ROCm, a traced backward must not guard on the token count.
+    if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
+        return out.addmm_(a, b, alpha = alpha, beta = 0)
+    K = a.shape[1]
+    K0 = K - K % _KTAIL
+    tail_a = a.new_zeros((a.shape[0], _KTAIL))
+    tail_a[:, : K - K0] = a[:, K0:]
+    tail_b = b.new_zeros((_KTAIL, b.shape[1]))
+    tail_b[: K - K0] = b[K0:]
+    # Tail first: beta = 0 initializes out, which the main GEMM (if any) accumulates onto.
+    out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+    if K0:
+        out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+    return out
+
+
 def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor.
     if not (need_A or need_B):
@@ -430,10 +488,10 @@ def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     Xd = X if mask is None else _dropout_replay(X, mask, p)
     if need_A:
         d_A = torch.empty_like(A)
-        d_A.addmm_(Xd.t(), y_dB, alpha = S, beta = 0)
+        _tokens_addmm_(d_A, Xd.t(), y_dB, S)
     if need_B:
         d_B = torch.empty_like(B)
-        d_B.addmm_(A.t() @ Xd.t(), dY, alpha = S, beta = 0)
+        _tokens_addmm_(d_B, A.t() @ Xd.t(), dY, S)
     return d_A, d_B
 
 
@@ -464,7 +522,7 @@ def _shared_lora_backward(
     if any(need_B):
         for i, (AX_, dY, B) in enumerate(zip((A_rows @ X.t()).split_with_sizes(rs, 0), dYs, Bs)):
             if need_B[i]:
-                d_Bs[i] = torch.empty_like(B).addmm_(AX_, dY, alpha = S, beta = 0)
+                d_Bs[i] = _tokens_addmm_(torch.empty_like(B), AX_, dY, S)
         # The last view keeps the whole A @ X.t() buffer alive otherwise.
         del AX_
     if _is_compiling() or torch.is_grad_enabled():
@@ -477,7 +535,7 @@ def _shared_lora_backward(
     d_As = [None] * len(As)
     if any(need_A):
         dA = dB.new_empty((A_rows.shape[0], X.shape[1]))
-        dA.addmm_(dB.t(), X, alpha = S, beta = 0)
+        _tokens_addmm_(dA, dB.t(), X, S)
         d_As = [dA_.t() if need else None for dA_, need in zip(dA.split_with_sizes(rs, 0), need_A)]
         del dA
     if dX_out is None and _is_compiling():
@@ -738,8 +796,19 @@ def _dora_norm(
     if weight is None:
         if _is_compiling():
             return None
-        from peft.tuners.lora import dora as peft_dora
-        weight = peft_dora.dequantize_module_weight(base_layer)
+        w_raw = getattr(base_layer, "weight", None)
+        w_quant = _base_quant_state(base_layer, w_raw)
+        if w_raw is not None and w_raw.is_cuda and w_quant is not None and _dq._is_bnb_nf4(w_quant):
+            weight = _dq.dequantize(
+                w_raw,
+                w_quant,
+                use_global_buffer = False,
+                dtype = dtype if dtype in _dora._HALF else None,
+                rows = X.numel() // max(X.shape[-1], 1),
+            )
+        else:
+            from peft.tuners.lora import dora as peft_dora
+            weight = peft_dora.dequantize_module_weight(base_layer)
     if (
         not _dora._plain_2d(weight)
         or weight.dtype not in _dora._HALF
@@ -997,7 +1066,7 @@ class LoRA_MLP(torch.autograd.Function):
             gateXA = upXA = None
             # Eager only: traced, the shared intermediate fails the block compile (saved output aliasing).
             if fused and not _is_compiling() and gateA is not None and upA is not None:
-                gateXA, upXA = _shared_XA(X.view(-1, X.shape[-1]), (gateA, upA), dtype)
+                gateXA, upXA = _shared_XA(X.reshape(-1, X.shape[-1]), (gateA, upA), dtype)
             checked = dtype if fused else None
             e = matmul_lora(
                 X,
@@ -1123,9 +1192,10 @@ class LoRA_MLP(torch.autograd.Function):
         ) = ctx.saved_tensors
         gate_p, up_p, down_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         e = e.view(-1, e.shape[-1])
         g = g.view(-1, g.shape[-1])
         dtype = X.dtype
@@ -1229,10 +1299,10 @@ class LoRA_MLP(torch.autograd.Function):
         d_downA = d_downB = None
         if need_downA:
             d_downA = torch.empty_like(downA)
-            d_downA.addmm_(h.t(), dY @ downB.t(), alpha = downS, beta = 0)
+            _tokens_addmm_(d_downA, h.t(), dY @ downB.t(), downS)
         if need_downB:
             d_downB = torch.empty_like(downB)
-            d_downB.addmm_(downA.t() @ h.t(), dY, alpha = downS, beta = 0)
+            _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(
@@ -1258,7 +1328,7 @@ class LoRA_MLP(torch.autograd.Function):
             d_gateBias = d_upBias = None
             d_downBias = _lora_bias_grad(dY, downS) if ctx.biases[2] else None
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_gateA),
@@ -1329,7 +1399,7 @@ class LoRA_MLP(torch.autograd.Function):
         _add_lora_dX(dX, gate_dB, gateA, gateS, gate_mask, gate_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_gateA),
@@ -1758,7 +1828,7 @@ class LoRA_QKV(torch.autograd.Function):
         orig_shape = X.shape
         X_for_matmul = X
         if X.dim() == 3:
-            X_for_matmul = X.view(-1, X.shape[-1])
+            X_for_matmul = X.reshape(-1, X.shape[-1])  # a sliced X cannot be viewed flat
         if dropout_p is None and QBias is None and KBias is None and VBias is None:
             fused = _qkv_fused_ok(
                 QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16
@@ -1850,11 +1920,12 @@ class LoRA_QKV(torch.autograd.Function):
         ) = ctx.saved_tensors
         Q_p, K_p, V_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dQ = dQ.reshape(-1, dQ.shape[-1])
         dK = dK.reshape(-1, dK.shape[-1])  # view doesn't work on K.T
         dV = dV.reshape(-1, dV.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         dtype = X.dtype
 
         QA, QB, KA, KB, VA, VB = (
@@ -1902,7 +1973,7 @@ class LoRA_QKV(torch.autograd.Function):
                     _base_dgrad_accum(dX, dY_, W_, W_quant_)
                 del W_
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_QA),
@@ -1966,7 +2037,7 @@ class LoRA_QKV(torch.autograd.Function):
         _add_lora_dX(dX, v_dB, VA, VS, V_mask, V_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_QA),
@@ -1997,6 +2068,8 @@ def apply_lora_qkv(
     inplace = True,
 ):
     projs = (self.q_proj, self.k_proj, self.v_proj)
+    if self.__dict__.get(_QKV_INPUT_SHARED, False):
+        inplace = False
     route = _dora_route(self, projs, X)
     if route is not None:
         scales, X = route
@@ -2148,9 +2221,10 @@ class LoRA_W(torch.autograd.Function):
         W, W_quant, S = ctx.custom_saved_tensors
         A, B, X, mask = ctx.saved_tensors
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])  # Must be reshape
-        X = X.reshape(-1, X.shape[-1])  # Must be reshape
+        X = X.reshape(-1, hd)
         if mask is not None:
             mask = mask.reshape(-1, hd)
         dtype = X.dtype
@@ -2189,7 +2263,7 @@ class LoRA_W(torch.autograd.Function):
             del W
             _add_lora_dX(dX, y_dB, A, S, mask, ctx.dropout_p)
 
-        return dX.view(batch, seq_len, hd), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
+        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
 
 
 def apply_lora_o(self, X):

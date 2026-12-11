@@ -234,7 +234,40 @@ def _active_model_is_deepseek_ocr(backend) -> bool:
     )
 
 
-def _resize_image(img, max_size: int = 800):
+_CHAT_IMAGE_SIDE = 800
+_MAX_NATIVE_IMAGE_SIDE = 2048
+
+
+def _size_field(size, key) -> int:
+    # transformers 5 hands out a SizeDict, not a dict.
+    value = size.get(key) if isinstance(size, dict) else getattr(size, key, None)
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def _active_image_side(backend) -> int:
+    """800 px, raised to the loaded model's own declared side (Gemma 3 896, Pixtral 1024, Mistral
+    Small 3.1 1540), at most 2048. Never lowered: Mllama / LLaVA-NeXT tile beyond their 336-560 px."""
+    if _active_model_is_deepseek_ocr(backend):
+        from core.inference.model_ids import DEEPSEEK_OCR_MAX_IMAGE_SIDE
+        return DEEPSEEK_OCR_MAX_IMAGE_SIDE
+    models = getattr(backend, "models", None)
+    entry = (
+        models.get(getattr(backend, "active_model_name", None))
+        if isinstance(models, dict)
+        else None
+    ) or {}
+    processor = entry.get("processor") or entry.get("tokenizer")
+    size = getattr(getattr(processor, "image_processor", None), "size", None)
+    # Qwen-VL spells its pixel-area budget as shortest_edge / longest_edge.
+    if size is None or _size_field(size, "shortest_edge"):
+        return _CHAT_IMAGE_SIDE
+    side = _size_field(size, "longest_edge") or max(
+        _size_field(size, "height"), _size_field(size, "width")
+    )
+    return min(max(side, _CHAT_IMAGE_SIDE), _MAX_NATIVE_IMAGE_SIDE)
+
+
+def _resize_image(img, max_size: int = _CHAT_IMAGE_SIDE):
     """Resize image while maintaining aspect ratio."""
     if img is None:
         return None
@@ -884,11 +917,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 "has_audio_input": getattr(mc, "has_audio_input", False),
                 "can_batch": _load_can_batch(backend),
             }
-            if _active_model_is_deepseek_ocr(backend):
-                from core.inference.model_ids import DEEPSEEK_OCR_MAX_IMAGE_SIDE
-
-                # The route resizes before the IPC hop, so it needs the raised cap too.
-                model_info["max_image_side"] = DEEPSEEK_OCR_MAX_IMAGE_SIDE
+            # The route resizes before the IPC hop, so it needs the raised cap too.
+            model_info["max_image_side"] = _active_image_side(backend)
             _bm = getattr(backend, "models", {}) or {}
             _entry = (
                 _bm.get(mc.identifier) or _bm.get(getattr(backend, "active_model_name", None)) or {}
@@ -1237,9 +1267,8 @@ def _decoded_images(
     resize = _resize_image
     if as_taken:
         resize = lambda image: image  # noqa: E731
-    elif _active_model_is_deepseek_ocr(backend):
-        from core.inference.model_ids import DEEPSEEK_OCR_MAX_IMAGE_SIDE
-        resize = functools.partial(_resize_image, max_size = DEEPSEEK_OCR_MAX_IMAGE_SIDE)
+    else:
+        resize = functools.partial(_resize_image, max_size = _active_image_side(backend))
     return [resize(_decode_image(one)) for one in encoded or () if one]
 
 
