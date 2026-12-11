@@ -49,8 +49,10 @@ export function CharacterSpeakerBar() {
   const abort = useRef<AbortController | null>(null);
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
-  // Stays while a draft is being written, so it can still be stopped.
-  if (!thread || !threadId || !suggestions || (hasDraft && !writing)) return null;
+  if (!thread || !threadId || !suggestions) return null;
+  // Typing fades the row out but keeps its space, so the composer never changes height. A draft
+  // being written keeps it, so it can still be stopped.
+  const faded = hasDraft && !writing;
   const muted = new Set(thread.scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const canWrite = Boolean(checkpoint) && !isExternalModelId(checkpoint);
 
@@ -83,8 +85,14 @@ export function CharacterSpeakerBar() {
   const solo = !thread.isGroup ? thread.cast[0] : null;
   return (
     <div
-      className="character-speaker-bar flex min-w-0 items-center gap-1.5 px-0.5 pb-1.5"
+      className={cn(
+        "character-speaker-bar flex min-w-0 items-center gap-1.5 px-0.5 pb-1.5 transition-opacity duration-150",
+        faded && "pointer-events-none opacity-0",
+      )}
       aria-label={t("characters.chat.nextReply")}
+      aria-hidden={faded || undefined}
+      inert={faded || undefined}
+      data-faded={faded || undefined}
       data-testid="speaker-bar"
     >
       {solo ? (

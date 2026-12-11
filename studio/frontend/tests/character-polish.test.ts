@@ -24,7 +24,10 @@ test("the character reply chips sit inside the composer, not on a band above it"
   assert.equal(thread.match(/<CharacterSpeakerBar \/>/g)?.length, 1);
   assert.doesNotMatch(read("index.css"), /\.character-speaker-bar::before/);
   const bar = read("features/characters/chat/speaker-bar.tsx");
-  assert.match(bar, /if \(!thread \|\| !threadId \|\| !suggestions \|\| \(hasDraft && !writing\)\) return null;/);
+  assert.match(bar, /if \(!thread \|\| !threadId \|\| !suggestions\) return null;/);
+  // Typing fades the row but keeps its height.
+  assert.match(bar, /const faded = hasDraft && !writing;/);
+  assert.match(bar, /faded && "pointer-events-none opacity-0"/);
 });
 
 test("every play glyph is the shared coolicons play", () => {
