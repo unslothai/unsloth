@@ -5300,8 +5300,6 @@ def test_cached_flash_next_quant_needs_managed_mtp_before_it_is_downloaded(
         "drafter-unfinished",
         "truncated-main",
         "manifest-replaced",
-        "replaced-and-truncated",
-        "manifest-unsized",
         "main-current",
     ],
 )
@@ -5322,18 +5320,12 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
     mtp_name = "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
     blob = snapshot.parent.parent / "blobs" / ("b" * 64)
     blob.parent.mkdir()
-    truncated = cache_case in {"truncated-main", "replaced-and-truncated", "manifest-unsized"}
-    blob.write_bytes(b"GGUF" + b"m" * (60 if truncated else 96))
+    blob.write_bytes(b"GGUF" + b"m" * (60 if cache_case == "truncated-main" else 96))
     (snapshot / main_name).symlink_to(os.path.relpath(blob, snapshot))
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     if cache_case != "predates-drafter" and cache_case != "main-current":
-        # Size 0 is a size the Hub did not declare: the manifest then checks presence only.
-        planned = [
-            download_manifest.ExpectedFile(
-                main_name, 0 if cache_case == "manifest-unsized" else 100
-            )
-        ]
-        if cache_case not in {"truncated-main", "manifest-unsized"}:
+        planned = [download_manifest.ExpectedFile(main_name, 100)]
+        if cache_case != "truncated-main":
             planned.append(
                 download_manifest.ExpectedFile("MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 12)
             )
@@ -5346,7 +5338,7 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
             commit_hash = old_commit,
             metadata_derived = True,
         )
-    if cache_case in {"manifest-replaced", "replaced-and-truncated"}:
+    if cache_case == "manifest-replaced":
         assert download_manifest.write_manifest(
             "model",
             repo_id,
@@ -5356,13 +5348,6 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
             commit_hash = "c" * 40,
             metadata_derived = True,
         )
-    sized_commits = []
-
-    def _sizes(_repo_id, commit, paths, _token):
-        sized_commits.append(commit)
-        return {main_name: 100} if commit == old_commit else None
-
-    monkeypatch.setattr(gguf_variants, "_revision_file_sizes", _sizes)
     local_main = "main" if cache_case == "main-current" else "old-main"
     monkeypatch.setattr(
         gguf_variants,
@@ -5400,53 +5385,12 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
     row = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
     if cache_case in {"predates-drafter", "manifest-replaced"}:
         assert (row.partial, row.downloaded, row.update_available) == (False, True, True)
-        assert set(sized_commits) == {old_commit}
         assert row.pending_drafter_filename is None
         return
     assert (row.downloaded, row.update_available) == (False, False)
     if cache_case == "main-current":
         assert row.partial is True
         assert row.pending_drafter_filename == mtp_name
-
-
-def test_one_revision_size_lookup_serves_every_quant(monkeypatch):
-    """Quants of one revision share a single bounded lookup; a failed one is retried after the TTL."""
-    with gguf_variants._VARIANT_HASH_LOCK:
-        gguf_variants._REVISION_FILE_SIZES.clear()
-    replies = [
-        RuntimeError("stalled"),
-        [
-            SimpleNamespace(rfilename = "a.gguf", size = 10),
-            SimpleNamespace(rfilename = "b.gguf", size = 20),
-        ],
-    ]
-    timeouts = []
-
-    def _model_info(
-        _self,
-        *_args,
-        timeout = None,
-        **_kwargs,
-    ):
-        timeouts.append(timeout)
-        reply = replies.pop(0)
-        if isinstance(reply, Exception):
-            raise reply
-        return SimpleNamespace(siblings = reply)
-
-    monkeypatch.setattr("huggingface_hub.HfApi.model_info", _model_info)
-    commit = "c" * 40
-    assert gguf_variants._revision_file_sizes("org/repo", commit, ("a.gguf",), None) is None
-    assert gguf_variants._revision_file_sizes("org/repo", commit, ("b.gguf",), None) is None
-    assert len(timeouts) == 1
-    monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_NEG_TTL", 0.0)
-    assert gguf_variants._revision_file_sizes("org/repo", commit, ("a.gguf",), None) == {
-        "a.gguf": 10
-    }
-    assert gguf_variants._revision_file_sizes("org/repo", commit, ("b.gguf", "c.gguf"), None) == {
-        "b.gguf": 20
-    }
-    assert timeouts == [gguf_variants._GGUF_METADATA_TIMEOUT_SECONDS] * 2
 
 
 def test_a_cached_quant_missing_only_its_projector_stays_listed(monkeypatch, tmp_path):

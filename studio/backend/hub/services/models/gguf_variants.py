@@ -101,7 +101,6 @@ _VARIANT_REQUIREMENT_NEG_CACHE: "OrderedDict[tuple[str, str], float]" = OrderedD
 _VARIANT_HASH_MAX = 512
 # Keyed by commit, which never changes, so a successful lookup is kept; a failed one retries after the negative TTL.
 _SNAPSHOT_FILE_HASHES: "OrderedDict[tuple[str, str, str], tuple[dict[str, str], Optional[float]]]" = OrderedDict()
-_REVISION_FILE_SIZES: "OrderedDict[tuple[str, str, str], tuple[Optional[dict[str, int]], Optional[float]]]" = OrderedDict()
 # Hashes derive from mutable remote revision metadata; same TTL as requirements.
 _VARIANT_HASH_POS_TTL = 60.0
 # Requirements expire on a TTL so a moved repo revision is picked up, not pinned for the process.
@@ -701,50 +700,6 @@ def _snapshot_file_hashes(repo_id: str, commit: str, hf_token: Optional[str]) ->
         while len(_SNAPSHOT_FILE_HASHES) > _VARIANT_HASH_MAX:
             _SNAPSHOT_FILE_HASHES.popitem(last = False)
     return hashes
-
-
-def _revision_file_sizes(
-    repo_id: str, commit: str, paths: tuple[str, ...], hf_token: Optional[str]
-) -> Optional[dict[str, int]]:
-    """Sizes of *paths* at *commit*, as the loader checks a cached copy; None when the Hub cannot say."""
-    # Per revision, not per quant: one answer sizes every file, so quants share it.
-    key = (repo_id.lower(), commit, hf_cache_scan.token_fingerprint(hf_token))
-    with _VARIANT_HASH_LOCK:
-        cached = _REVISION_FILE_SIZES.get(key)
-    if cached is not None and (
-        cached[1] is None or (time.monotonic() - cached[1]) < _VARIANT_REQUIREMENT_NEG_TTL
-    ):
-        known = cached[0]
-    else:
-        known, failed_at = None, time.monotonic()
-        try:
-            from huggingface_hub import HfApi
-
-            # Not get_paths_info: it takes no timeout, and huggingface_hub's client has none.
-            info = call_with_anonymous_retry(
-                lambda token: HfApi(token = token).model_info(
-                    repo_id,
-                    revision = commit,
-                    files_metadata = True,
-                    timeout = _GGUF_METADATA_TIMEOUT_SECONDS,
-                ),
-                hf_token,
-            )
-            known = {s.rfilename: int(s.size) for s in info.siblings or () if s.size is not None}
-            if known:
-                failed_at = None
-            else:
-                known = None
-        except Exception as e:
-            logger.debug("Could not size %s at %s: %s", repo_id, commit, e)
-        with _VARIANT_HASH_LOCK:
-            _REVISION_FILE_SIZES[key] = (known, failed_at)
-            _REVISION_FILE_SIZES.move_to_end(key)
-            while len(_REVISION_FILE_SIZES) > _VARIANT_HASH_MAX:
-                _REVISION_FILE_SIZES.popitem(last = False)
-    if known is None:
-        return None
-    return {path: known[path] for path in paths if path in known}
 
 
 def _local_main_gguf_blobs_by_quant(
@@ -2996,31 +2951,6 @@ async def get_gguf_variants_answer(
                 for r in requirements_by_quant.values()
             )
 
-        def _main_sizes_hold_at_revision(
-            snap: Path, quant: str, filenames: frozenset[str], files: dict[str, int]
-        ) -> bool:
-            """Without a manifest for this revision, its Hub sizes decide, as in the loader's cache check."""
-            manifest = download_manifest.read_manifest(
-                "model", repo_id, quant, hub_cache = snap.parent.parent.parent
-            )
-            if manifest is not None and manifest.commit_hash == snap.name:
-                # The manifest check already verified these sizes, unless it recorded one as unknown (0).
-                recorded = {
-                    str(f.path).replace("\\", "/").lower(): int(f.size or 0)
-                    for f in manifest.expected_files
-                }
-                if all(recorded.get(name.replace("\\", "/").lower(), 0) > 0 for name in filenames):
-                    return True
-            if re.fullmatch(r"[0-9a-f]{40}", snap.name) is None:
-                return True
-            names = tuple(sorted(filenames))
-            expected = _revision_file_sizes(repo_id, snap.name, names, hf_token)
-            if expected is None:
-                return True
-            return all(
-                name in expected and files.get(name.lower(), 0) >= expected[name] for name in names
-            )
-
         def _has_previous_download(
             quant: str, requirement: Optional[_GgufVariantRequirement]
         ) -> bool:
@@ -3079,11 +3009,7 @@ async def get_gguf_variants_answer(
                             if model_file.read(4) != b"GGUF":
                                 break
                     else:
-                        if cached_gguf_manifest_complete(
-                            repo_id, quant, snap
-                        ) and _main_sizes_hold_at_revision(
-                            snap, quant, requirement.main_filenames, files
-                        ):
+                        if cached_gguf_manifest_complete(repo_id, quant, snap):
                             return True
                 except (OSError, RuntimeError, ValueError):
                     continue
