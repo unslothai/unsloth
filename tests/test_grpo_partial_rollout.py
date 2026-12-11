@@ -625,11 +625,7 @@ def test_more_history_dependent_params_never_cut(on, field, value):
     assert len(out["inputs"]) == 16 and not engine.aborted
 
 
-# Checkpoint resume of the carried pool (save_partial_rollout_carry / load_partial_rollout_carry).
-
-
 def scored_gas(trainer, inputs):
-    """original_gas plus a reward per completion and float64 group-normalized advantages, as GRPO scores them."""
     out = original_gas(trainer, inputs)
     rewards = torch.tensor(
         [float(sum((i + 1) * t for i, t in enumerate(c)) % 13) for c in out["completion_ids"]],
@@ -642,9 +638,6 @@ def scored_gas(trainer, inputs):
 
 
 class CkptTrainer(FakeTrainer):
-    """FakeTrainer with the Trainer pieces the checkpoint hooks read: TRL's micro-step counter and buffer, the batch
-    arguments and the two RNG-state hooks the carry rides with."""
-
     def __init__(self, engine, **kw):
         super().__init__(engine, **kw)
         self.num_iterations = 1
@@ -683,8 +676,7 @@ def ckpt_steps(trainer, start, stop):
 
 
 def resumed_trainer(old, global_step):
-    """A new Trainer + engine after resume_from_checkpoint. The sampler draw counter is carried over: it stands in for a
-    seeded vLLM sampler, so the resumed and the uninterrupted run see the same randomness."""
+    """Sampler draw counter carries over: it stands in for a seeded vLLM sampler, so both runs see the same draws."""
     engine = FakeEngine(slots = old.engine.slots)
     engine.draws = old.engine.draws
     trainer = CkptTrainer(engine, groups = old.groups, G = old.num_generations)
@@ -696,7 +688,7 @@ def resumed_trainer(old, global_step):
 def same_out(a, b):
     assert a["inputs"] == b["inputs"] and a["prompt_ids"] == b["prompt_ids"]
     assert a["completion_ids"] == b["completion_ids"]
-    for x, y in zip(a["logprobs"], b["logprobs"]):  # bitwise, not approximately
+    for x, y in zip(a["logprobs"], b["logprobs"]):
         assert [v.hex() for v in x] == [v.hex() for v in y]
     assert torch.equal(a["advantages"], b["advantages"])
 
@@ -733,7 +725,6 @@ def test_resume_restores_the_carry_bitwise(on, tmp_path):
     got += ckpt_steps(second, 4, 6)
     for a, b in zip(got, want):
         same_out(a, b)
-    # the restored group trained at the first resumed step with its old-version tokens
     old_prompts = {r.input["prompt"] for g in carry for r in g.rows}
     assert old_prompts <= {x["prompt"] for x in got[3]["inputs"]}
     assert second._metrics["train"]["partial_rollout/trained_groups"][0] == 4.0
@@ -796,7 +787,7 @@ def test_resume_with_partial_rollouts_off_ignores_the_file(on, tmp_path, monkeyp
 def test_no_carry_file_mid_buffer_or_when_off(on, tmp_path, monkeypatch):
     first = CkptTrainer(FakeEngine(slots = 6))
     ckpt_steps(first, 0, 2)
-    first._step += 1  # a checkpoint inside the generation buffer
+    first._step += 1
     first._save_rng_state(str(tmp_path / "mid"))
     assert not (tmp_path / "mid" / pr.CARRY_FILE).exists()
     monkeypatch.delenv("UNSLOTH_GRPO_PARTIAL_ROLLOUT")
@@ -812,7 +803,7 @@ def test_inexact_json_inputs_are_not_saved(on, tmp_path):
     ckpt_steps(first, 0, 2)
     for group in first._unsloth_partial_rollout.carry:
         for row in group.rows:
-            row.input = dict(row.input, extra = (1, 2))  # a tuple comes back from JSON as a list
+            row.input = dict(row.input, extra = (1, 2))
     first._save_rng_state(str(tmp_path))
     assert not (tmp_path / pr.CARRY_FILE).exists()
 
@@ -825,9 +816,7 @@ def test_restored_carry_dropped_when_the_rollout_is_refused(on, tmp_path):
     assert second._unsloth_partial_rollout_restored.carry
     out = ckpt_steps(second, 3, 4)[0]
     assert not hasattr(second, "_unsloth_partial_rollout_restored")
-    assert {x["prompt"] for x in out["inputs"]} == {
-        12 + g for g in range(4)
-    }  # the plain rollout, no old rows
+    assert {x["prompt"] for x in out["inputs"]} == {12 + g for g in range(4)}
 
 
 def test_restored_carry_of_another_run_is_dropped(on, tmp_path):

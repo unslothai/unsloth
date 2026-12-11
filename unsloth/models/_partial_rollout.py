@@ -30,11 +30,6 @@ may be carried at most UNSLOTH_GRPO_PARTIAL_ROLLOUT_MAX_AGE steps (default 2); o
 
 The first step trains B - E groups (the spare pool starts filling); every later step trains B. At the end of training
 the E carried groups are not trained.
-
-Checkpoints: a Trainer checkpoint saved where the generation buffer is fully consumed also stores the carry (whole
-groups with their tokens, sampler logprobs and per-token policy versions, ages, completion flags and the next group
-serial) in unsloth_partial_rollout.json, bound to the optimizer step and to the batch, sampler and rollout settings.
-resume_from_checkpoint restores it only if all of them match; otherwise the resumed run starts with an empty pool.
 """
 
 import functools
@@ -618,7 +613,6 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
             trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
             _warn_once(reason, reason)
             return original(trainer, inputs, *args, **kwargs)
-        # A carry restored from the checkpoint this run resumed from (load_partial_rollout_carry), else an empty pool.
         trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
         state = restored if restored is not None else PartialRolloutState(run)
     fraction, max_age = settings
@@ -709,7 +703,6 @@ def _plain(value):
 
 
 def _carry_binding(trainer, settings):
-    """Everything that fixes which prompts the dataloader yields after the saved step and how a carry is used."""
     args = getattr(trainer, "args", None)
     dataset = getattr(trainer, "train_dataset", None)
     try:
@@ -740,8 +733,7 @@ def _carry_binding(trainer, settings):
 
 
 def _at_generation_boundary(trainer):
-    """True when the generation buffer is consumed (TRL regenerates on the next micro-step), counted both in this run
-    and from the start of training, so a resume regenerates from the same dataloader batch an uninterrupted run would."""
+    """True when the generation buffer is consumed, so a resume regenerates the same batch as an uninterrupted run."""
     args = getattr(trainer, "args", None)
     every = int(getattr(args, "steps_per_generation", 1) or 1) * int(
         getattr(trainer, "num_iterations", getattr(args, "num_iterations", 1)) or 1
@@ -754,8 +746,6 @@ def _at_generation_boundary(trainer):
 
 
 def save_partial_rollout_carry(trainer, output_dir):
-    """Write the committed carry next to a Trainer checkpoint. Does nothing (no file) when partial rollouts are off or
-    the pool is empty."""
     state = trainer.__dict__.get("_unsloth_partial_rollout", None)
     if state is None or not state.carry or state.run != id(getattr(trainer, "state", None)):
         return False
@@ -823,8 +813,6 @@ def _restore_refused(message):
 
 
 def load_partial_rollout_carry(trainer, checkpoint):
-    """Restore the carry saved with `checkpoint` into this Trainer's run, if it belongs to exactly this point of
-    training. The restored groups are used by the next generation (after the usual support checks)."""
     trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
     if not checkpoint:
         return False
@@ -907,8 +895,7 @@ def wrap_grpo_partial_rollout(trainer_class):
     _generate_and_score_completions._unsloth_partial_rollout_wrapped = True
     trainer_class._generate_and_score_completions = _generate_and_score_completions
 
-    # The carry rides with the RNG state: both are written only by a full (not save_only_model) checkpoint and read
-    # once at resume_from_checkpoint, after TrainerState is loaded and before the first generation.
+    # The carry rides with the RNG-state hooks (full checkpoints only); read at resume, after TrainerState loads.
     save_rng = getattr(trainer_class, "_save_rng_state", None)
     if save_rng is not None and not getattr(save_rng, "_unsloth_partial_rollout_wrapped", False):
 
