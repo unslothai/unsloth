@@ -1677,6 +1677,10 @@ export const en = {
           label: "Toggle browser full view",
           description: "Show the browser across the whole window, with the chat floating over it",
         },
+        toggleEditorPreview: {
+          label: "Toggle editor preview",
+          description: "Show or hide the live editor viewport beside the chat",
+        },
         openSettings: {
           label: "Open settings",
           description: "Open the settings dialog",
@@ -1684,10 +1688,6 @@ export const en = {
         openKeyboardShortcuts: {
           label: "Keyboard shortcuts",
           description: "Open this shortcuts list",
-        },
-        toggleEditorPreview: {
-          label: "Toggle editor preview",
-          description: "Show or hide the live editor viewport beside the chat",
         },
         openCommandPalette: {
           label: "Command palette",
