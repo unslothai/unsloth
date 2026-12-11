@@ -211,9 +211,16 @@ class HeapSettleMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        # Under `--root-path /x`, uvicorn keeps the prefix in `path` (the same quirk
+        # main.py's body-limit middleware strips for); match exemptions on the route
+        # path the router sees, or a prefixed watch stream silently counts as work.
+        path = str(scope.get("path") or "")
+        root_path = str(scope.get("root_path") or "")
+        if root_path and path.startswith(root_path):
+            path = path[len(root_path) :] or "/"
         work = (
             str(scope.get("method") or "GET").upper() not in _LIGHT_METHODS
-            and scope.get("path") not in _WORK_EXEMPT_PATHS
+            and path not in _WORK_EXEMPT_PATHS
         )
         if work:
             _work_begin()
