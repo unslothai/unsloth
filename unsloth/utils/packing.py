@@ -2696,6 +2696,30 @@ def cover_padded_cu_seqlens(
     return result
 
 
+def cover_padded_cu_seqlens_qk(
+    seq_info: Tuple[torch.Tensor, torch.Tensor, int], total_tokens: int
+) -> Tuple[torch.Tensor, int]:
+    """cover_padded_cu_seqlens as a [2, N] tensor: row 0 for the queries, row 1 for the keys, equal values.
+    A Flash autograd Function given one tensor as both offsets is unsupported under torch.compile
+    (duplicate tensor input): a graph break per layer, an error under fullgraph. Built once per batch."""
+    cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total_tokens)
+    entry = (
+        None
+        if isinstance(seq_info, PackedVarlen)
+        else _PADDED_CU_SEQLENS_CACHE.get(seq_info[1].device)
+    )
+    if entry is None or entry["result"][0] is not cu_seqlens:
+        return torch.stack((cu_seqlens, cu_seqlens)), max_seqlen
+    pair = entry.get("qk")
+    if pair is None:
+        pair = torch.stack((cu_seqlens, cu_seqlens))
+        mode = _built_in_inference_mode()
+        # An inference-mode copy must not reach a later training step through a training entry.
+        if mode is False or (mode is True and entry["inference"] is True):
+            entry["qk"] = pair
+    return pair, max_seqlen
+
+
 def build_xformers_block_causal_mask(
     seq_info: Optional[Tuple[torch.Tensor, torch.Tensor, int]],
     *,
