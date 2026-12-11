@@ -17,9 +17,7 @@ LORA_BASE_PRECISION_LOAD_KWARGS: dict[str, dict[str, Any]] = {
     "mxfp4": {"load_in_4bit": "mxfp4"},
 }
 
-# Environment a choice sets in the training worker before the load (a fresh process per job, so nothing leaks).
-# load_in_fp8 on a 16-bit MoE converts only nn.Linear and keeps the routed-expert stacks (most of the weights) in 16
-# bit by default; this opts them into block FP8, about half their memory.
+# load_in_fp8 alone keeps a 16-bit MoE's routed-expert stacks in 16 bit; this env var opts them into block FP8.
 LORA_BASE_PRECISION_ENV: dict[str, dict[str, str]] = {
     "fp8_block_experts": {"UNSLOTH_MOE_EXPERTS_QUANTIZE": "fp8_block"},
 }
@@ -34,8 +32,6 @@ def _zoo_expert_formats() -> tuple:
 
 
 def lora_base_precision_env(precision: str) -> dict[str, str]:
-    """The environment ``precision`` sets before the load; raises when the installed unsloth_zoo cannot honour it
-    (an older one refuses an unknown UNSLOTH_MOE_EXPERTS_QUANTIZE mid-load)."""
     env = LORA_BASE_PRECISION_ENV.get(precision, {})
     fmt = env.get("UNSLOTH_MOE_EXPERTS_QUANTIZE")
     if fmt is not None and fmt not in _zoo_expert_formats():

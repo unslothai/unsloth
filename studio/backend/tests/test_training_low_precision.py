@@ -222,7 +222,6 @@ def test_trainer_load_arguments(precision, monkeypatch):
 
 @pytest.mark.parametrize("precision", ["default", *PRECISIONS])
 def test_block_fp8_experts_only_when_chosen(precision, monkeypatch):
-    # load_in_fp8 keeps a 16-bit MoE's routed experts in 16 bit unless Core reads this variable at load time.
     monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
     _zoo_formats(monkeypatch, ("nvfp4", "mxfp4", "nf4", "fp8_block"))
     _trainer(precision)._precision_load_kwargs(False, False)
@@ -232,7 +231,6 @@ def test_block_fp8_experts_only_when_chosen(precision, monkeypatch):
 
 
 def test_block_fp8_experts_refused_on_an_older_zoo(monkeypatch):
-    # An older unsloth_zoo raises on an unknown UNSLOTH_MOE_EXPERTS_QUANTIZE mid-load; refuse before it.
     monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
     _zoo_formats(monkeypatch, ("nvfp4", "mxfp4", "nf4"))
     with pytest.raises(RuntimeError, match = "newer unsloth_zoo"):
@@ -241,7 +239,6 @@ def test_block_fp8_experts_refused_on_an_older_zoo(monkeypatch):
 
 
 def test_server_env_choice_survives_other_precisions(monkeypatch):
-    # A Studio launched with UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4 keeps it for every other choice.
     monkeypatch.setenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", "nvfp4")
     _trainer("fp8")._precision_load_kwargs(False, False)
     assert os.environ["UNSLOTH_MOE_EXPERTS_QUANTIZE"] == "nvfp4"
