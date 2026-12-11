@@ -1368,6 +1368,18 @@ def _is_bnb_4bit_weight(weight) -> bool:
     )
 
 
+def _quant_state_on(quant_state, device):
+    """Move the quant state's scales to `device` in place: the CUDA decoder reads them where the packed bytes are."""
+    absmax = getattr(quant_state, "absmax", None)
+    if (
+        isinstance(absmax, torch.Tensor)
+        and absmax.device != device
+        and callable(getattr(quant_state, "to", None))
+    ):
+        quant_state.to(device)
+    return quant_state
+
+
 def _nf4_dense(weight, quant_state, device):
     from .utils import fast_dequantize
     packed = weight if weight.device == device else weight.to(device)
@@ -1408,11 +1420,13 @@ class Int8NF4BaseState(Int8LoRABaseState):
             self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
                 (N, K), (0, 1)
             )
-        if self.device.type != "cuda":
+        if self.device.type != "cuda" or getattr(self.quant_state, "quant_type", "nf4") != "nf4":
+            # Off the GPU, or FP4 (the int8 base was measured on NF4 only): the 4-bit kernels.
             self.wq = self.ws = self.wqt = None
             self._key = key
             return self
         with torch.inference_mode(False), torch.no_grad():
+            _quant_state_on(self.quant_state, self.device)
             dense = _nf4_dense(weight.detach(), self.quant_state, self.device)
             self.wq, self.ws = quantize_weight(dense)
             del dense
@@ -1498,6 +1512,28 @@ def nf4_eligible_base(module) -> Optional[str]:
     return None
 
 
+def _nf4_requantize_after_load(module, incompatible_keys):
+    """Re-quantize only when a load changed the packed weight: PyTorch runs this hook on adapter-only loads too."""
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None:
+        return
+    weight = module.weight
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is not None and getattr(quant_state, "quant_type", "nf4") != "nf4":
+        _quant_state_on(quant_state, state.device)
+        # PyTorch is iterating the post-load hooks: removing this one now would mutate that dict. It stays
+        # registered (inert without a state) until a reattach replaces it.
+        module.__dict__["_unsloth_nf4_inert_load_hook"] = module.__dict__.pop(
+            "_unsloth_fp8_lora_load_hook", None
+        )
+        _fp8.detach_fp8_lora_base(module)
+        return
+    if weight.is_inference():
+        # No version counter to catch an in-place copy under inference_mode(): re-quantize.
+        state._key = None
+    state.refresh(weight)
+
+
 def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
     import types
 
@@ -1510,9 +1546,12 @@ def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_nf4_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)
+        inert = module.__dict__.pop("_unsloth_nf4_inert_load_hook", None)
+        if inert is not None:
+            inert.remove()
         # A compiled forward skips refresh(): a loaded weight re-quantizes here, as for a 16-bit base.
         module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
-            _fp8_requantize_after_load
+            _nf4_requantize_after_load
         )
     if offload:
         state.offload(module)
