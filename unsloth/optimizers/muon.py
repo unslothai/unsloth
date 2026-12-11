@@ -1877,18 +1877,25 @@ class UnslothMuon(torch.optim.Optimizer):
         weights unchanged where one more split would fit. A stack that cannot split re-raises: the same allocation
         would fail again. A failed retry restores what it wrote, so the stack is as its first attempt left it."""
         filled = [0, False]
-        if journal is not None and not advanced and isinstance(c[0][0][2], _Q8Momentum):
-            journal.extend(_host_copies(t for _, _, buf, *_ in c[0] for t in buf[:2]))
+        mark = weights = None if journal is None else len(journal)
         try:
+            if journal is not None:
+                # Before the stack: a backup then never sits beside the Newton-Schulz output, and one that runs out
+                # of memory splits this stack like any other allocation here.
+                if not advanced and isinstance(c[0][0][2], _Q8Momentum):
+                    journal.extend(_host_copies(t for _, _, buf, *_ in c[0] for t in buf[:2]))
+                weights = len(journal)
+                journal.extend(_host_copies(p for p, *_ in c[0]))
             O = self._ns_chunk(c, ns, filled = filled, advanced = advanced)
         except torch.cuda.OutOfMemoryError:
             parts = _oom_parts(c, *filled, advanced = advanced, retry = retry)
             if parts is None:
                 raise
+            if mark is not None:
+                # No weight changed (and no momentum, before the fill): the smaller stacks back up their own parts.
+                del journal[(weights if filled[0] else mark) :]
             O = None
         if O is not None:
-            if journal is not None:
-                journal.extend(_host_copies(p for p, *_ in c[0]))
             self._ns_apply(c, O, apply)
             return
         # Out of the except block: its traceback no longer holds the failed stack.
@@ -1903,9 +1910,14 @@ class UnslothMuon(torch.optim.Optimizer):
             for part in parts:
                 self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
         except BaseException:
+            torch.cuda.empty_cache()
             with torch.no_grad():
                 for t, saved in reversed(journal):
-                    t.copy_(saved)
+                    try:
+                        t.copy_(saved)
+                    except torch.cuda.OutOfMemoryError:
+                        # Restore the rest; the original error is re-raised below.
+                        pass
             raise
         finally:
             del journal
@@ -3185,8 +3197,27 @@ def _q8_read(grad, buf, momentum, nesterov, out):
 
 
 def _host_copies(tensors):
-    """Copies to restore on an out of memory retry, kept in host memory since the device is short."""
-    return [(t, t.detach().to("cpu", copy = True)) for t in tensors]
+    """Copies to restore on an out of memory retry, kept in host memory since the device is short. A tensor with gaps
+    (a slice of a permuted expert stack) is copied one matrix at a time: a device copy goes through a contiguous
+    device buffer of the whole tensor otherwise, in both directions."""
+    out = []
+    for t in tensors:
+        t = t.detach()
+        if t.ndim > 2 and not _gapless(t):
+            out += [(u, u.to("cpu", copy = True)) for u in t.unbind(0)]
+        else:
+            out.append((t, t.to("cpu", copy = True)))
+    return out
+
+
+def _gapless(t):
+    """No gaps: the strides, in decreasing order, tile the storage (a permuted dense tensor copies in one piece)."""
+    size = 1
+    for stride, dim in sorted((st, d) for st, d in zip(t.stride(), t.shape) if d != 1):
+        if stride != size:
+            return False
+        size *= dim
+    return True
 
 
 def _split_chunk(c, per):
