@@ -1777,7 +1777,7 @@ def _snapshot_inputs(torch, device):
 @pytest.mark.parametrize("dtype", [None, "bfloat16"])
 def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
     torch = pytest.importorskip("torch")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = "cuda" if has_real_cuda() else "cpu"
     dtype = getattr(torch, dtype) if dtype else None
     tensors = _snapshot_inputs(torch, device)
     expected = _snapshot_reference(tensors, dtype)
