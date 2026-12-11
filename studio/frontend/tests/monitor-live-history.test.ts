@@ -372,7 +372,10 @@ test("the copied summary names the model, the last reply and the hardware", () =
       cpu: { logical_count: 16, usage_percent: 9 },
       memory: { total_gb: 64, available_gb: 27.7 },
     } as never,
-    counters: { cpu: { name: "Apple M3 Max", temperature_c: 45.2 } } as never,
+    counters: {
+      cpu: { name: "Apple M3 Max", temperature_c: 45.2 },
+      software: { studio: "2026.12.1", llama_cpp: "b9585", cuda: null },
+    } as never,
     gpus: [
       { name: "Apple M3 Max", gpu_utilization_pct: 87, temperature_c: 64 },
     ],
@@ -388,6 +391,7 @@ test("the copied summary names the model, the last reply and the hardware", () =
       "- Memory: 36.3 GiB / 64.0 GiB",
       "- GPU: Apple M3 Max, 87% load, 64°C",
       "- Platform: macOS-26.1-arm64, mlx",
+      "- Versions: Studio 2026.12.1, llama.cpp b9585",
     ].join("\n"),
   );
 });

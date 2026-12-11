@@ -279,7 +279,7 @@ export function SessionStrip({
       label: "Load average",
       value: load ? load[0].toFixed(2) : "–",
       hint: load
-        ? `last minute; ${load[1].toFixed(2)} over 5, ${load[2].toFixed(2)} over 15`
+        ? `5 min ${load[1].toFixed(2)} · 15 min ${load[2].toFixed(2)}`
         : "not reported on this system",
     },
   ];
@@ -394,6 +394,142 @@ export function ModelsTable({
             ))}
           </tbody>
         </table>
+      </div>
+    </section>
+  );
+}
+
+function formatUptime(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) {
+    return `${days}d ${hours}h`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  return minutes > 0
+    ? `${minutes}m ${Math.floor(seconds % 60)}s`
+    : `${Math.floor(seconds)}s`;
+}
+
+function formatBytes(bytes: number): string {
+  return bytes >= 1024 ** 3
+    ? `${(bytes / 1024 ** 3).toFixed(2)} GiB`
+    : `${Math.round(bytes / 1024 ** 2)} MiB`;
+}
+
+/** Versions and processes: rarely watched, so last on the page, but the first thing a bug report needs. */
+export function SystemSection({
+  counters,
+}: {
+  counters: LiveCounters | null;
+}): ReactElement {
+  const software = counters?.software;
+  const startedAt = counters?.process?.started_at;
+  const processes = counters?.process?.processes ?? [];
+  const facts = [
+    {
+      label: "Studio uptime",
+      value:
+        startedAt != null && counters
+          ? formatUptime(Math.max(0, counters.sampled_at - startedAt))
+          : null,
+    },
+    { label: "Studio", value: software?.studio },
+    { label: "llama.cpp", value: software?.llama_cpp },
+    { label: "NVIDIA driver", value: software?.nvidia_driver },
+    { label: "CUDA", value: software?.cuda },
+    { label: "ROCm", value: software?.rocm },
+    { label: "Python", value: software?.python },
+    { label: "System", value: software?.os },
+  ].filter((fact) => fact.value);
+  return (
+    <section
+      aria-label="System"
+      className={cn(
+        SURFACE,
+        "grid min-w-0 grid-cols-1 overflow-hidden @4xl/page:grid-cols-[minmax(0,calc(320px*var(--ui-space-scale,1)))_minmax(0,1fr)]",
+      )}
+    >
+      <div className="flex flex-col gap-3 p-5">
+        <h2 className="text-ui-13 font-medium text-foreground">System</h2>
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          {facts.map((fact) => (
+            <div key={fact.label} className="flex min-w-0 flex-col gap-0.5">
+              <dt className="truncate text-ui-11 text-muted-foreground">
+                {fact.label}
+              </dt>
+              <dd
+                className="truncate text-ui-13 text-foreground tabular-nums"
+                title={fact.value ?? undefined}
+              >
+                {fact.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+      <div
+        className={cn(
+          "flex min-w-0 flex-col border-t @4xl/page:border-t-0 @4xl/page:border-l",
+          DIVIDER,
+        )}
+      >
+        <h2 className="px-5 pt-4 pb-3 text-ui-13 font-medium text-foreground">
+          {processes.length === 1
+            ? "1 Unsloth process"
+            : `${processes.length} Unsloth processes`}
+        </h2>
+        <div className="min-w-0 overflow-x-auto pb-2">
+          <table className="w-full border-collapse text-ui-12">
+            <thead>
+              <tr className="text-left text-ui-11 text-muted-foreground">
+                {["Process", "PID", "CPU", "Memory", "Threads"].map(
+                  (header, index) => (
+                    <th
+                      key={header}
+                      scope="col"
+                      className={cn(
+                        "px-3 pb-2 font-normal first:pl-5 last:pr-5",
+                        index > 0 && "text-right",
+                      )}
+                    >
+                      {header}
+                    </th>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {processes.map((process) => (
+                <tr
+                  key={process.pid}
+                  className={cn("border-t tabular-nums", DIVIDER)}
+                >
+                  <td className="max-w-0 truncate py-2 pr-3 pl-5 font-mono text-ui-11 text-foreground">
+                    {process.name}
+                  </td>
+                  <td className="px-3 py-2 text-right text-muted-foreground">
+                    {process.pid}
+                  </td>
+                  <td className="px-3 py-2 text-right text-foreground">
+                    {process.cpu_percent == null
+                      ? "–"
+                      : `${process.cpu_percent.toFixed(1)}%`}
+                  </td>
+                  <td className="px-3 py-2 text-right text-foreground">
+                    {formatBytes(process.rss_bytes)}
+                  </td>
+                  <td className="py-2 pr-5 pl-3 text-right text-muted-foreground">
+                    {process.threads}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   );

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import functools
 import os
+import platform
+import re
 import subprocess
 import sys
 import threading
@@ -27,6 +29,16 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 MIN_WINDOW_S = 0.5
+SOFTWARE_TTL_S = 300.0
+
+
+@dataclass
+class _Process:
+    pid: int
+    name: str
+    cpu_s: float
+    rss_bytes: int
+    threads: int
 
 
 @dataclass
@@ -35,9 +47,9 @@ class _Sample:
     cores: Optional[list[tuple[float, float]]]
     disk: Optional[tuple[int, int]]
     network: Optional[tuple[int, int]]
-    process_cpu_s: Optional[float]
-    process_threads: Optional[int]
+    processes: Optional[list[_Process]]
     cpu_temperature_c: Optional[float] = None
+    started_at: Optional[float] = None
 
 
 _lock = threading.Lock()
@@ -86,39 +98,46 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
     return received, sent
 
 
-def _read_process(psutil: Any) -> tuple[Optional[float], Optional[int]]:
-    """CPU seconds and threads of Studio and its children (llama-server runs there)."""
+def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[float]]:
+    """Studio and its children (llama-server runs there), and when Studio started."""
     try:
         root = psutil.Process()
-        processes = [root, *root.children(recursive = True)]
+        tree = [root, *root.children(recursive = True)]
+        started_at = root.create_time()
     except Exception as e:
         logger.debug("Process tree unavailable: %s", e)
         return None, None
-    cpu_s = 0.0
-    threads = 0
-    for process in processes:
+    rows = []
+    for process in tree:
         try:
             with process.oneshot():
                 times = process.cpu_times()
-                cpu_s += times.user + times.system
-                threads += process.num_threads()
+                rows.append(
+                    _Process(
+                        pid = process.pid,
+                        name = "Unsloth Studio" if process.pid == root.pid else process.name(),
+                        cpu_s = times.user + times.system,
+                        rss_bytes = process.memory_info().rss,
+                        threads = process.num_threads(),
+                    )
+                )
         except Exception:
             # A child that exited mid-walk drops out of this sample.
             continue
-    return cpu_s, threads
+    return rows, started_at
 
 
 def _take_sample() -> _Sample:
     import psutil
-    process_cpu_s, process_threads = _read_process(psutil)
+    processes, started_at = _read_processes(psutil)
     return _Sample(
         at = time.monotonic(),
         cores = _read_cores(psutil),
         disk = _read_disk(psutil),
         network = _read_network(psutil),
-        process_cpu_s = process_cpu_s,
-        process_threads = process_threads,
+        processes = processes,
         cpu_temperature_c = cpu_temperature_c(),
+        started_at = started_at,
     )
 
 
@@ -207,6 +226,89 @@ def cpu_temperature_c() -> Optional[float]:
     return None
 
 
+@functools.cache
+def _nvidia_versions() -> tuple[Optional[str], Optional[str]]:
+    """Driver and the CUDA version it supports, from nvidia-smi's header; read once."""
+    try:
+        from utils.hardware import gpu_query
+        from utils.hardware.nvidia import _nvidia_smi_executable
+        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+
+        executable = _nvidia_smi_executable()
+        if not os.path.isfile(executable):
+            return None, None
+        result = gpu_query.run_nvidia_smi(
+            [executable],
+            timeout = 10,
+            kind = gpu_query.STATIC,
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except Exception as e:
+        logger.debug("nvidia-smi versions unavailable: %s", e)
+        return None, None
+    driver = re.search(r"Driver Version:\s*([\d.]+)", result.stdout or "")
+    cuda = re.search(r"CUDA Version:\s*([\d.]+)", result.stdout or "")
+    return (driver.group(1) if driver else None, cuda.group(1) if cuda else None)
+
+
+@functools.cache
+def _rocm_version() -> Optional[str]:
+    try:
+        with open("/opt/rocm/.info/version", encoding = "utf-8") as handle:
+            return handle.read().strip().split("-")[0] or None
+    except OSError:
+        return None
+
+
+def _llama_cpp_version() -> Optional[str]:
+    try:
+        from utils.llama_cpp_update import get_installed_llama_version
+        return get_installed_llama_version()
+    except Exception as e:
+        logger.debug("llama.cpp version unavailable: %s", e)
+        return None
+
+
+def _studio_version() -> Optional[str]:
+    try:
+        from utils.studio_version import get_studio_version
+        return get_studio_version()
+    except Exception:
+        return None
+
+
+_software_lock = threading.Lock()
+_software: Optional[tuple[float, dict[str, Optional[str]]]] = None
+
+
+def software_versions() -> dict[str, Optional[str]]:
+    """What a bug report asks for first. Rechecked every few minutes: an update swaps llama.cpp in place."""
+    global _software
+    with _software_lock:
+        if _software is not None and time.monotonic() - _software[0] < SOFTWARE_TTL_S:
+            return _software[1]
+        driver, cuda = (None, None) if sys.platform == "darwin" else _nvidia_versions()
+        versions = {
+            "studio": _studio_version(),
+            "llama_cpp": _llama_cpp_version(),
+            "python": platform.python_version(),
+            "os": (
+                f"macOS {platform.mac_ver()[0]}"
+                if sys.platform == "darwin"
+                else f"{platform.system()} {platform.release()}"
+            ),
+            "nvidia_driver": driver,
+            "cuda": cuda,
+            "rocm": _rocm_version() if sys.platform.startswith("linux") else None,
+        }
+        _software = (time.monotonic(), versions)
+        return versions
+
+
 def _load_average() -> Optional[list[float]]:
     # os.getloadavg only: psutil's Windows emulation starts a thread and reads 0 for its first 5 s.
     if not hasattr(os, "getloadavg"):
@@ -217,14 +319,40 @@ def _load_average() -> Optional[list[float]]:
         return None
 
 
+def _process_rows(
+    now: Optional[list[_Process]], before: Optional[list[_Process]], seconds: float, logical: int
+) -> Optional[list[dict[str, Any]]]:
+    if now is None:
+        return None
+    earlier = {process.pid: process for process in before or []}
+    rows = []
+    for process in now:
+        previous = earlier.get(process.pid)
+        percent = None
+        if previous is not None and seconds > 0:
+            share = (process.cpu_s - previous.cpu_s) / seconds / logical * 100
+            percent = round(max(0.0, min(100.0, share)), 1)
+        rows.append(
+            {
+                "pid": process.pid,
+                "name": process.name,
+                "cpu_percent": percent,
+                "rss_bytes": process.rss_bytes,
+                "threads": process.threads,
+            }
+        )
+    return sorted(rows, key = lambda row: row["rss_bytes"], reverse = True)
+
+
 def build_reading(now: _Sample, before: Optional[_Sample]) -> dict[str, Any]:
     seconds = now.at - before.at if before is not None else 0.0
     rated = before is not None and seconds > 0
     logical = len(now.cores) if now.cores else (os.cpu_count() or 1)
+    processes = _process_rows(now.processes, before.processes if rated else None, seconds, logical)
     process_percent = None
-    if rated and now.process_cpu_s is not None and before.process_cpu_s is not None:
-        share = (now.process_cpu_s - before.process_cpu_s) / seconds / logical * 100
-        process_percent = round(max(0.0, min(100.0, share)), 1)
+    if processes is not None and rated:
+        known = [row["cpu_percent"] for row in processes if row["cpu_percent"] is not None]
+        process_percent = round(min(100.0, sum(known)), 1) if known else None
     disk = network = None
     if rated and now.disk is not None and before.disk is not None:
         disk = {
@@ -249,7 +377,13 @@ def build_reading(now: _Sample, before: Optional[_Sample]) -> dict[str, Any]:
         "network": network,
         "process": {
             "cpu_percent": process_percent,
-            "threads": now.process_threads,
+            "threads": (
+                sum(process.threads for process in now.processes)
+                if now.processes is not None
+                else None
+            ),
+            "started_at": now.started_at,
+            "processes": processes,
         },
     }
 
@@ -259,13 +393,10 @@ def get_live_counters(current_subject: str = Depends(get_current_subject)) -> di
     """Rates since the previous sample; the first call only takes the baseline, so its rates are null."""
     global _previous, _reading
     with _lock:
-        if (
-            _reading is not None
-            and _previous is not None
-            and time.monotonic() - _previous.at < MIN_WINDOW_S
-        ):
-            return _reading
-        sample = _take_sample()
-        _reading = build_reading(sample, _previous)
-        _previous = sample
-        return _reading
+        if _reading is None or _previous is None or time.monotonic() - _previous.at >= MIN_WINDOW_S:
+            sample = _take_sample()
+            _reading = build_reading(sample, _previous)
+            _previous = sample
+        reading = _reading
+    # Outside the counters lock: the first nvidia-smi read can take a while.
+    return {**reading, "software": software_versions()}

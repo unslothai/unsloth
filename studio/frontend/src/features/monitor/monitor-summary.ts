@@ -99,5 +99,16 @@ export function monitorSummary({
   if (system?.platform && system.platform !== "Unknown") {
     lines.push(`- Platform: ${system.platform}, ${system.device_backend}`);
   }
+  const software = counters?.software;
+  const versions = [
+    software?.studio ? `Studio ${software.studio}` : null,
+    software?.llama_cpp ? `llama.cpp ${software.llama_cpp}` : null,
+    software?.nvidia_driver ? `NVIDIA driver ${software.nvidia_driver}` : null,
+    software?.cuda ? `CUDA ${software.cuda}` : null,
+    software?.rocm ? `ROCm ${software.rocm}` : null,
+  ].filter(Boolean);
+  if (versions.length > 0) {
+    lines.push(`- Versions: ${versions.join(", ")}`);
+  }
   return lines.join("\n");
 }

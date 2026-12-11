@@ -50,7 +50,12 @@ import {
   requestTotals,
   samplesInWindow,
 } from "./live-history";
-import { ModelsTable, SensorCards, SessionStrip } from "./monitor-detailed";
+import {
+  ModelsTable,
+  SensorCards,
+  SessionStrip,
+  SystemSection,
+} from "./monitor-detailed";
 import {
   COLORS,
   CardChart,
@@ -667,12 +672,14 @@ function MemoryCard({
 }
 
 function GpuCard({
+  label,
   device,
   sampleKey,
   unified,
   samples,
   windowMs,
 }: {
+  label?: string;
   device: GpuDevice;
   sampleKey: string;
   unified: boolean;
@@ -709,7 +716,7 @@ function GpuCard({
       icon={GpuIcon}
       tint={COLORS.warm}
       title={device.name ?? "GPU"}
-      badge={link ?? undefined}
+      badge={[label, link].filter(Boolean).join(" · ") || undefined}
       value={
         showsLoad
           ? String(Math.round(load))
@@ -900,12 +907,19 @@ function IoCard({
       icon={HardDriveIcon}
       tint={COLORS.tertiary}
       title="Disk and network"
-      badge={
-        disk && disk.total_gb > 0
-          ? `${Math.round(disk.free_gb)} GB free`
-          : undefined
-      }
     >
+      {disk && disk.total_gb > 0 && (
+        <Meter
+          label="Models drive"
+          readout={`${Math.round(disk.free_gb)} of ${Math.round(disk.total_gb)} GB free`}
+          percent={((disk.total_gb - disk.free_gb) / disk.total_gb) * 100}
+          color={
+            disk.free_gb / disk.total_gb < 0.1
+              ? "var(--destructive)"
+              : COLORS.tertiary
+          }
+        />
+      )}
       <IoRow
         label="Disk"
         first={{ label: "Read", value: read }}
@@ -1459,6 +1473,11 @@ export function MonitorPage(): ReactElement {
             devices.map((device, position) => (
               <GpuCard
                 key={gpuKey(device, position)}
+                label={
+                  devices.length > 1
+                    ? `GPU ${device.visible_ordinal ?? device.index ?? position}`
+                    : undefined
+                }
                 device={device}
                 sampleKey={gpuKey(device, position)}
                 unified={unified}
@@ -1495,6 +1514,8 @@ export function MonitorPage(): ReactElement {
           <ContextRing fill={fill} />
           <RequestsCard api={api} detailed={detailed} />
         </div>
+
+        {detailed && <SystemSection counters={counters} />}
       </div>
     </main>
   );

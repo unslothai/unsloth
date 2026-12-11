@@ -22,7 +22,32 @@ export interface LiveCounters {
     recv_bytes_per_s: number | null;
     sent_bytes_per_s: number | null;
   } | null;
-  process: { cpu_percent: number | null; threads: number | null } | null;
+  process: {
+    cpu_percent: number | null;
+    threads: number | null;
+    /** Epoch seconds Studio started. */
+    started_at?: number | null;
+    processes?: LiveProcess[] | null;
+  } | null;
+  software?: SoftwareVersions | null;
+}
+
+export interface LiveProcess {
+  pid: number;
+  name: string;
+  cpu_percent: number | null;
+  rss_bytes: number;
+  threads: number;
+}
+
+export interface SoftwareVersions {
+  studio?: string | null;
+  llama_cpp?: string | null;
+  python?: string | null;
+  os?: string | null;
+  nvidia_driver?: string | null;
+  cuda?: string | null;
+  rocm?: string | null;
 }
 
 export interface GpuSample {

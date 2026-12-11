@@ -13,7 +13,7 @@ import core.inference.api_monitor as api_monitor_module
 import routes.system_live as system_live
 from auth.authentication import get_current_subject
 from core.inference.api_monitor import ApiMonitor
-from routes.system_live import _Sample, build_reading
+from routes.system_live import _Process, _Sample, build_reading
 
 
 def _sample(
@@ -23,14 +23,18 @@ def _sample(
     disk = (0, 0),
     network = (0, 0),
     cpu_s = 0.0,
+    child = None,
 ):
+    processes = [_Process(pid = 1, name = "Unsloth Studio", cpu_s = cpu_s, rss_bytes = 100, threads = 12)]
+    if child is not None:
+        processes.append(child)
     return _Sample(
         at = at,
         cores = cores,
         disk = disk,
         network = network,
-        process_cpu_s = cpu_s,
-        process_threads = 12,
+        processes = processes,
+        started_at = 1_000.0,
     )
 
 
@@ -40,7 +44,12 @@ def test_first_reading_is_a_baseline_with_no_rates():
     assert reading["cpu"]["per_core_percent"] is None
     assert reading["disk"] is None
     assert reading["network"] is None
-    assert reading["process"] == {"cpu_percent": None, "threads": 12}
+    assert reading["process"]["cpu_percent"] is None
+    assert reading["process"]["threads"] == 12
+    assert reading["process"]["started_at"] == 1_000.0
+    assert reading["process"]["processes"] == [
+        {"pid": 1, "name": "Unsloth Studio", "cpu_percent": None, "rss_bytes": 100, "threads": 12}
+    ]
 
 
 def test_rates_are_deltas_over_the_window():
@@ -61,6 +70,39 @@ def test_rates_are_deltas_over_the_window():
     assert reading["network"] == {"recv_bytes_per_s": 2000.0, "sent_bytes_per_s": 500.0}
     # One CPU-second over two seconds on two logical cores is a quarter of the machine.
     assert reading["process"]["cpu_percent"] == 25.0
+
+
+def test_processes_rate_per_pid_and_a_new_child_has_no_rate_yet():
+    server = _Process(pid = 7, name = "llama-server", cpu_s = 10.0, rss_bytes = 5_000, threads = 4)
+    before = _sample(1.0, cores = [(0.0, 1.0), (0.0, 1.0)], cpu_s = 1.0, child = server)
+    busier = _Process(pid = 7, name = "llama-server", cpu_s = 12.0, rss_bytes = 6_000, threads = 4)
+    reading = build_reading(
+        _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)], cpu_s = 1.0, child = busier), before
+    )
+    rows = reading["process"]["processes"]
+    # Heaviest first; two CPU-seconds in one second on two cores is the whole machine.
+    assert [(row["name"], row["cpu_percent"]) for row in rows] == [
+        ("llama-server", 100.0),
+        ("Unsloth Studio", 0.0),
+    ]
+    assert reading["process"]["threads"] == 16
+    restarted = _Process(pid = 9, name = "llama-server", cpu_s = 0.5, rss_bytes = 6_000, threads = 4)
+    reading = build_reading(
+        _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)], cpu_s = 1.0, child = restarted), before
+    )
+    assert [row["cpu_percent"] for row in reading["process"]["processes"]] == [None, 0.0]
+    assert reading["process"]["cpu_percent"] == 0.0
+
+
+def test_software_versions_are_cached(monkeypatch):
+    calls = []
+    monkeypatch.setattr(system_live, "_software", None)
+    monkeypatch.setattr(system_live, "_llama_cpp_version", lambda: calls.append(1) or "b9585")
+    monkeypatch.setattr(system_live, "_nvidia_versions", lambda: ("595.112.07", "13.2"))
+    first = system_live.software_versions()
+    assert first["llama_cpp"] == "b9585"
+    assert system_live.software_versions() is first
+    assert len(calls) == 1
 
 
 def test_a_counter_reset_reads_zero_not_negative():
@@ -94,6 +136,8 @@ def test_route_reads_real_counters_and_shares_one_window(client, monkeypatch):
     monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
     second = client.get("/api/system/live").json()
     assert second["interval_s"] == pytest.approx(1.0)
+    assert second["software"]["python"]
+    assert second["process"]["processes"][0]["rss_bytes"] > 0
     assert isinstance(second["cpu"]["per_core_percent"], list)
     assert all(0 <= value <= 100 for value in second["cpu"]["per_core_percent"])
 
