@@ -32863,8 +32863,10 @@ async def _finish_external_compaction(
             truncation["checkpoint_started"] = True
             if plan.force == "manual":
                 truncation["manual"] = True
-        # The summary carries continuity; recall adds the exact wording of summarised turns the
-        # newest one asks about, within the prompt room left, as the evicting fit does.
+        # The summary carries continuity; recall adds the exact wording of summarised turns on the
+        # compaction turn (or whenever search_conversation is unavailable), matching _fit_external_context
+        # so replayed turns keep a stable prompt prefix for KV caching (#22817).
+        recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -32874,6 +32876,7 @@ async def _finish_external_compaction(
             query_messages = branch,
             thread_id = thread_id,
             style = "inline",
+            force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
             recall_budget_tokens = (
                 retrieval_budget(
