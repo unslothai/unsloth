@@ -887,8 +887,6 @@ def test_kappa_reads_the_norm_below_float32_square_underflow(norm):
 
 
 def test_below_the_work_gate_keeps_the_usual_cap(monkeypatch):
-    """20 experts of 512 x 768 on an L4 cannot reach the work gate even in one Gram-cap stack: they keep the usual
-    8 MB cap (a 64 MB stack would only add memory on the direct path). Enough of them take the Gram cap."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -911,8 +909,6 @@ def test_below_the_work_gate_keeps_the_usual_cap(monkeypatch):
 
 
 def test_layout_traces_without_device_queries(monkeypatch):
-    """Traced steps never take the Gram-space path: the layout keeps the usual cap there without reading the card
-    name or the fp16 accumulation flag (Dynamo cannot trace either)."""
     M = _load()
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
@@ -935,8 +931,6 @@ def test_layout_traces_without_device_queries(monkeypatch):
 
 @pytest.mark.parametrize("eight", [False, True])
 def test_gram_cap_stack_out_of_memory_takes_the_usual_cap(monkeypatch, eight):
-    """A Gram-cap stack that cannot be allocated is split into stacks of the usual cap: the step finishes with the
-    same update as without the Gram cap, momentum (also 8-bit) sliced per expert."""
     M = _load()
     m, n, usual, gram = 32, 48, 4, 16
     monkeypatch.setattr(M, "_stack_bytes", lambda device: usual * m * n * 4)
@@ -977,15 +971,12 @@ def test_gram_cap_stack_out_of_memory_takes_the_usual_cap(monkeypatch, eight):
 
     reference, _ = run(usual, 1 << 30)
     out, requests = run(gram, 2 * usual)
-    assert any(r > 2 * usual for r in requests)  # the injected out of memory was hit
+    assert any(r > 2 * usual for r in requests)
     for a, b in zip(out, reference):
         torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
 
 
 def test_directions_below_float16_range_stay_bounded(monkeypatch):
-    """A direction whose normalized entries sit below float16's range after the matrix-wide scaling (here 1e-12 next
-    to 1) is dropped by the float16 iterate; its exact update is at most |a|^steps times as small (~5e-10 here), far
-    under a bfloat16 weight's rounding step. Pins that bound, and that the strong direction is unchanged."""
     kernel = _kernel_module()
     monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
     X = torch.zeros((1, 16, 24), dtype = torch.bfloat16)

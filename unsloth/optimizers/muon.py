@@ -646,9 +646,7 @@ def _gram_stack_bytes(
     dtype,
     count = None,
 ):
-    """Stack cap for (m, n) matrices the Gram-space path may take on this device, else 0 (the usual cap). count: the
-    matrices of this shape to lay out; a Gram-cap stack of them that cannot reach the card's work gate keeps the usual
-    cap (a bigger stack would only add memory on the direct path)."""
+    """Gram-space stack cap for (m, n) matrices, else 0 (the usual cap); also 0 when count cannot reach the work gate."""
     if dtype != torch.bfloat16 or device.type != "cuda" or torch.version.hip is not None:
         return 0
     lo, hi = min(m, n), max(m, n)
@@ -3042,7 +3040,6 @@ def _static_shapes_traced():
 
 
 def _stack_or_none(c):
-    """[the Newton-Schulz stack of a chunk], or None when a stack bigger than the usual cap runs out of memory."""
     _, count, m, n, device, _, stack_dtype, _ = c
     try:
         return [torch.empty((count, m, n), dtype = stack_dtype, device = device)]
@@ -3053,7 +3050,6 @@ def _stack_or_none(c):
 
 
 def _split_chunk(c, per):
-    """A step chunk as chunks of at most per matrices (expert stacks sliced as _chunk_layout does)."""
     chunk, count, m, n, device, dtype, stack_dtype, alpha = c
     parts, cur, k_cur = [], [], 0
     for p, g, buf, owner, base in chunk:
