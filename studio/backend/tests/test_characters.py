@@ -348,12 +348,18 @@ def test_replace_from_card_keeps_identity_favorite_and_picture(client):
     ).json()["character"]
     assert repictured["avatarRev"] == original["avatarRev"] + 1
 
-    assert client.post(
-        f"/api/characters/{character_id}/replace?filename=x.png", content = _png()
-    ).status_code == 400
-    assert client.post(
-        "/api/characters/missing/replace?filename=x.json", content = json.dumps(newer).encode()
-    ).status_code == 404
+    assert (
+        client.post(
+            f"/api/characters/{character_id}/replace?filename=x.png", content = _png()
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/characters/missing/replace?filename=x.json", content = json.dumps(newer).encode()
+        ).status_code
+        == 404
+    )
 
 
 def test_a_book_without_limits_keeps_them_unset_so_settings_defaults_apply(client):

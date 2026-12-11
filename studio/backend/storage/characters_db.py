@@ -243,7 +243,10 @@ def seeded_starters() -> set[str]:
 
 
 def update_character(
-    character_id: str, fields: dict, *, card: Optional[dict] = None
+    character_id: str,
+    fields: dict,
+    *,
+    card: Optional[dict] = None,
 ) -> Optional[dict]:
     """With *card*, the stored source card is replaced too (export reads its unknown fields)."""
     values = _character_values(fields)

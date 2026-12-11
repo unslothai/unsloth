@@ -267,7 +267,9 @@ def delete_character(character_id: str):
 
 @router.post("/{character_id}/replace")
 async def replace_character(
-    character_id: str, request: Request, filename: str = Query("", max_length = 255)
+    character_id: str,
+    request: Request,
+    filename: str = Query("", max_length = 255),
 ):
     """Overwrites the definition from a card file; id, chats and favorite stay."""
     await asyncio.to_thread(_character_or_404, character_id)
@@ -278,9 +280,7 @@ async def replace_character(
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     fields = cards.character_fields(parsed)
     fields.pop("favorite", None)
-    updated = await asyncio.to_thread(
-        db.update_character, character_id, fields, card = parsed.card
-    )
+    updated = await asyncio.to_thread(db.update_character, character_id, fields, card = parsed.card)
     # A JSON card carries no picture, so the current one stays.
     if updated is not None and parsed.avatar:
         updated = await asyncio.to_thread(
