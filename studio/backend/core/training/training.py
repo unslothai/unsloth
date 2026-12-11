@@ -34,6 +34,7 @@ import traceback
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1170,6 +1171,7 @@ class _MLXTrainerAdapter:
                             and not self.training_progress.is_completed
                         ):
                             self.training_progress.error = "Training process exited unexpectedly"
+                            log_job_error("MLX training", self.training_progress.error)
                     self.is_training = False
                     self._event_queue = None
                     self._stop_queue = None
@@ -1242,10 +1244,12 @@ class _MLXTrainerAdapter:
             self.is_training = False
             return
         if etype == "error":
+            reason = event.get("error") or event.get("message") or "Training failed"
+            log_job_error("MLX training", reason, stack = event.get("stack"))
             self._update_progress(
                 is_training = False,
                 is_completed = False,
-                error = event.get("error") or event.get("message") or "Training failed",
+                error = reason,
             )
             self.is_training = False
             return
@@ -2425,7 +2429,7 @@ class TrainingBackend:
             if self.current_job_id != run_id:
                 return
             if error_message:
-                self._progress.status_message = self._progress.error = error_message
+                self._set_terminal_error(error_message)
             elif status != "completed":
                 self._progress.status_message = "Training stopped."
             # A completed run keeps its message; reaping a wedged worker must not relabel it.
@@ -3143,8 +3147,7 @@ class TrainingBackend:
                     if terminal_payload["clear_output_dir"]:
                         self._output_dir = self._progress.output_dir = None
                     if terminal_payload.get("error_message"):
-                        self._progress.error = terminal_payload["error_message"]
-                        self._progress.status_message = terminal_payload["error_message"]
+                        self._set_terminal_error(terminal_payload["error_message"])
                 self._finalize_run_in_db(**terminal_payload)
             except Exception:
                 logger.exception("Training event pump: finalization after worker exit failed")
@@ -3157,6 +3160,12 @@ class TrainingBackend:
             return False
         from core.training.resume import get_resume_checkpoint_path
         return get_resume_checkpoint_path(output_dir, expected_step = step) is not None
+
+    def _set_terminal_error(self, message: str) -> None:
+        # Callers hold _lock. The watchdog and pump can both finalize: log only a new reason.
+        if message != self._progress.error:
+            log_job_error("training", message, self.current_job_id)
+        self._progress.status_message = self._progress.error = message
 
     def _terminal_finalize_kwargs(self) -> dict:
         with self._lock:
@@ -3907,7 +3916,6 @@ class TrainingBackend:
                 clear_output_dir = not event.get("saved", True),
             )
         elif etype == "error":
-            logger.error("Training error for batch member %s: %s", run_id, event.get("error"))
             self._finish_member(run_id, "error", error_message = event.get("error", "Unknown error"))
 
     def _persist_member(
@@ -3984,6 +3992,8 @@ class TrainingBackend:
             if output_dir:
                 member["output_dir"] = output_dir
             clear_output_dir = clear_output_dir or member["cancelled"]
+        if status == "error":
+            log_job_error("batch training", error_message or "Training failed", run_id)
         # Retried like the finalize below: a member that fails before its first step needs its row created.
         for attempt in range(_DB_FINALIZE_RETRIES):
             self._persist_member(run_id, flush = True)

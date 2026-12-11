@@ -311,7 +311,12 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-const KV_CACHE_DTYPE_DEFAULT = "f16";
+const KV_CACHE_DTYPE_AUTO = "auto";
+
+function kvCacheAutoLabel(inUse: string | null | undefined): string {
+  return inUse ? `Auto (${inUse})` : "Auto";
+}
+
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
   string
@@ -794,7 +799,12 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion);
+  // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const gpuContext = pinnableGpuContext(
+    gpuDevices,
+    isDiffusion,
+    !ggufOnManagedEngine(true, config.engine),
+  );
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
@@ -2248,6 +2258,7 @@ function GgufAdvancedSettings({
   focusParallelSlots: boolean;
   /** Null unless this page is the loaded model. */
   served: {
+    kvCacheDtype: string | null;
     parallelSlots: number | null;
     nBatch: number | null;
     nUbatch: number | null;
@@ -2267,7 +2278,11 @@ function GgufAdvancedSettings({
   const ubatchExceedsBatch =
     config.nUbatch != null && config.nUbatch > effectiveBatch;
   const showGpuPicker =
-    (pinnableGpuContext(gpuDevices, isDiffusion).ids?.length ?? 0) > 1;
+    (pinnableGpuContext(
+      gpuDevices,
+      isDiffusion,
+      !ggufOnManagedEngine(true, config.engine),
+    ).ids?.length ?? 0) > 1;
   return (
     <>
       {(!isDiffusion || showGpuPicker) && (
@@ -2277,14 +2292,15 @@ function GgufAdvancedSettings({
         <div className="flex min-w-0 items-center gap-1.5">
           <span className={LABEL_CLASS}>KV Cache Dtype</span>
           <InfoHint>
-            Lower KV cache precision to save VRAM, at some cost to quality. f16
-            is the default; q8_0 through iq4_nl are quantized.
+            Lower KV cache precision to save VRAM, at some cost to quality.
+            Auto normally uses f16 and may choose q8_0 to save VRAM. Pick f16
+            to always keep it; q8_0 through iq4_nl are quantized.
           </InfoHint>
         </div>
         <Select
-          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_AUTO}
           onValueChange={(v) =>
-            update({ kvCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v })
+            update({ kvCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v })
           }
         >
           <SelectTrigger
@@ -2296,9 +2312,10 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-              {KV_CACHE_DTYPE_DEFAULT}
+            <SelectItem value={KV_CACHE_DTYPE_AUTO}>
+              {kvCacheAutoLabel(served?.kvCacheDtype)}
             </SelectItem>
+            <SelectItem value="f16">f16</SelectItem>
             {kvCacheDtypeOptions(llamaBackend, config.kvCacheDtype).map((dtype) => (
               <SelectItem key={dtype} value={dtype}>
                 {dtype}
@@ -2413,15 +2430,16 @@ function GgufAdvancedSettings({
             <span className={LABEL_CLASS_WRAP}>Spec Decoding KV Cache Dtype</span>
             <InfoHint>
               KV cache precision for the draft model's own context, separate
-              from the KV Cache Dtype above. f16 is the default; quantizing it
-              saves VRAM on a drafter the target verifies anyway.
+              from the KV Cache Dtype above. Auto uses f16 (on Vulkan, the main
+              KV type); quantizing it saves VRAM on a drafter the target
+              verifies anyway.
             </InfoHint>
           </div>
           <Select
-            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_AUTO}
             onValueChange={(v) =>
               update({
-                specDraftCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v,
+                specDraftCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v,
               })
             }
           >
@@ -2434,9 +2452,8 @@ function GgufAdvancedSettings({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-                {KV_CACHE_DTYPE_DEFAULT}
-              </SelectItem>
+              <SelectItem value={KV_CACHE_DTYPE_AUTO}>Auto</SelectItem>
+              <SelectItem value="f16">f16</SelectItem>
               {kvCacheDtypeOptions(
                 llamaBackend,
                 config.specDraftCacheDtype,
@@ -4874,6 +4891,8 @@ export function ModelConfigPage({
                 served={
                   isActiveModel
                     ? {
+                        kvCacheDtype:
+                          loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                         parallelSlots:
                           loadedConfig?.nParallel == null ? loadedParallelSlots : null,
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,

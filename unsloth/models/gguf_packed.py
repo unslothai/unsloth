@@ -3370,12 +3370,29 @@ def _shard_table(path):
     return metadata, entries, pos
 
 
+def _gguf_file_identities(path):
+    """(abspath, (dev, inode, size, mtime_ns)) per shard of `path`, or None if one cannot be read."""
+    try:
+        identities = []
+        for shard in gguf_split_paths(path):
+            st = os.stat(shard)
+            identities.append(
+                (os.path.abspath(shard), (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+            )
+        return identities
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def _record_gguf_base(
     model,
     path,
     fused_rows = None,
+    identities_before_load = None,
 ):
-    """Remember the base GGUF file and fused tensors' per-half rows, so an exported LoRA can name and target them."""
+    """Remember the base GGUF file and fused tensors' per-half rows, so an exported LoRA can name and target them.
+    `identities_before_load` (`_gguf_file_identities` taken before any byte was read) must match the files now,
+    else the streamed export, which copies tensors from these files, is not offered."""
     import re
 
     if not path:
@@ -3396,6 +3413,26 @@ def _record_gguf_base(
     except Exception:
         return
     model._unsloth_gguf_base = identity
+    # Streamed-merge source; not part of the identity written into exported LoRA metadata. The file identities
+    # are the ones from before the load: a file rewritten while it was read could mix two versions, so it is
+    # not recorded as a source at all.
+    identities = _gguf_file_identities(path)
+    if identities is not None and (
+        identities_before_load is None
+        or [stat for _, stat in identities] == [stat for _, stat in identities_before_load]
+    ):
+        model._unsloth_gguf_source = source = os.path.abspath(os.fspath(path))
+        own = next((stat for shard, stat in identities if shard == source), identities[0][1])
+        model._unsloth_gguf_source_mtime = own[3]
+        model._unsloth_gguf_source_identity = own
+        if len(identities) > 1:
+            model._unsloth_gguf_shard_identities = identities
+    try:
+        from .gguf_stream_merge import dense_fingerprints
+        model._unsloth_gguf_dense_fingerprints = dense_fingerprints(model)
+    except Exception as error:
+        model.__dict__.pop("_unsloth_gguf_dense_fingerprints", None)
+        model._unsloth_gguf_dense_fingerprint_error = f"{type(error).__name__}: {error}"[:300]
 
 
 def _gguf_field_value(field, gguf):
@@ -5137,6 +5174,9 @@ def _gguf_packed_patches():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
         def read_header(self, gguf_file):
+            # Before the first byte is read: the streamed export copies from these files and checks them against it.
+            # Unreadable: an empty list, which matches no file, so no source is recorded.
+            self._unsloth_identities_before_load = _gguf_file_identities(gguf_file) or []
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
             config = self.quantization_config
             asked_dequantize = config.dequantize
@@ -5214,6 +5254,7 @@ def _gguf_packed_patches():
                 model,
                 getattr(getattr(self, "header", None), "path", None),
                 getattr(self, "_unsloth_fused_rows", None),
+                getattr(self, "_unsloth_identities_before_load", None),
             )
             return model
 

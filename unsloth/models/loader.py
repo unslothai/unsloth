@@ -68,6 +68,7 @@ from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
+    warn_fp8_checkpoint_remapped,
     DEFAULT_DEVICE_MAP,
     deepspeed_zero3_device_map,
     OFFLOAD_EMBEDDING_AUTO,
@@ -2049,6 +2050,7 @@ class FastLanguageModel(FastLlamaModel):
                 )
                 new_model_name = old_model_name
                 fp8_kept_for_int8 = True
+            warn_fp8_checkpoint_remapped(old_model_name, new_model_name, load_in_fp8)
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -3178,6 +3180,7 @@ class FastModel(FastBaseModel):
                 )
                 new_model_name = old_model_name
                 fp8_kept_for_int8 = True
+            warn_fp8_checkpoint_remapped(old_model_name, new_model_name, load_in_fp8)
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:

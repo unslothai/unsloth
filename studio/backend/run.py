@@ -1813,6 +1813,10 @@ class _AsyncLogFile:
         return self._fh.fileno()
 
     def write(self, data):
+        # A text stream, so bytes raise as io.TextIOWrapper's do. click.echo probes write(b"") to tell a
+        # binary stream from a text one; accepting it made click send encoded bytes, which killed the writer.
+        if not isinstance(data, str):
+            raise TypeError(f"write() argument must be str, not {type(data).__name__}")
         if not data:
             return 0
         with self._cond:
@@ -1852,7 +1856,14 @@ class _AsyncLogFile:
                     self._cond.wait()
                 if not self._queue:
                     return
-                batch = "".join(self._queue)
+                try:
+                    batch = "".join(self._queue)
+                except TypeError:
+                    # Never let one bad item end the thread: every later write would be lost with it.
+                    text = [item for item in self._queue if isinstance(item, str)]
+                    batch = "".join(text)
+                    self._dropped += len(self._queue) - len(text)
+                    self._dropped_total += len(self._queue) - len(text)
                 self._queue.clear()
                 self._queued_chars = 0
                 dropped, self._dropped = self._dropped, 0

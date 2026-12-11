@@ -3,7 +3,7 @@
 
 import platform
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import typer
 
@@ -18,7 +18,41 @@ def _is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
-GGUF_QUANTS = ["q4_k_m", "q5_k_m", "q8_0", "f16"]
+# Copied from unsloth/save.py (importing it pulls in torch); a test keeps them in step.
+GGUF_QUANTS = [
+    "not_quantized", "fast_quantized", "quantized", "f32", "bf16", "f16", "q8_0", "q4_k_m",
+    "q5_k_m", "q2_k", "q2_k_l", "q3_k_l", "q3_k_m", "q3_k_s", "q4_0", "q4_1", "q4_k_s", "q4_k",
+    "q5_k", "q5_0", "q5_1", "q5_k_s", "q6_k", "q3_k_xs",
+]  # fmt: skip
+GGUF_IMATRIX_QUANTS = [
+    "iq1_s", "iq1_m", "iq2_xxs", "iq2_xs", "iq2_s", "iq2_m", "iq3_xxs", "iq3_s", "iq3_m",
+    "iq4_nl", "iq4_xs",
+]  # fmt: skip
+DEFAULT_GGUF_QUANT = "q4_k_m"
+
+
+def _parse_gguf_quants(values: Optional[List[str]]) -> List[str]:
+    """Lowercased, deduplicated quants from repeated or comma-separated -q values."""
+    quants: List[str] = []
+    for value in values or [DEFAULT_GGUF_QUANT]:
+        for quant in value.split(","):
+            quant = quant.strip().lower()
+            if not quant or quant in quants:
+                continue
+            if quant in GGUF_IMATRIX_QUANTS:
+                raise ValueError(
+                    f"'{quant}' is an IQ quant that needs an importance matrix, which "
+                    "`unsloth export` cannot pass yet. Use save_pretrained_gguf(..., "
+                    "imatrix_file = ...) from Python, or pick another quant."
+                )
+            if quant not in GGUF_QUANTS:
+                raise ValueError(
+                    f"Invalid quantization '{quant}'. Choose from: {', '.join(GGUF_QUANTS)}"
+                )
+            quants.append(quant)
+    if not quants:
+        raise ValueError(f"No quantization given. Choose from: {', '.join(GGUF_QUANTS)}")
+    return quants
 
 
 def list_checkpoints(
@@ -61,11 +95,15 @@ def export(
         "-f",
         help = f"Export format: {', '.join(EXPORT_FORMATS)}",
     ),
-    quantization: str = typer.Option(
-        "q4_k_m",
+    quantization: Optional[List[str]] = typer.Option(
+        None,
         "--quantization",
         "-q",
-        help = f"GGUF quantization method: {', '.join(GGUF_QUANTS)}",
+        help = (
+            f"GGUF quantization method (default {DEFAULT_GGUF_QUANT}). Repeat or comma-separate "
+            "to write several GGUFs from one model load, e.g. -q q4_k_m -q q8_0. "
+            f"Choose from: {', '.join(GGUF_QUANTS)}"
+        ),
     ),
     push_to_hub: bool = typer.Option(
         False, "--push-to-hub", help = "Push exported model to HuggingFace Hub."
@@ -103,6 +141,16 @@ def export(
             err = True,
         )
         raise typer.Exit(code = 2)
+
+    gguf_quants: List[str] = []
+    if format == "gguf":
+        try:
+            gguf_quants = _parse_gguf_quants(quantization)
+        except ValueError as exc:
+            typer.echo(f"Error: {exc}", err = True)
+            raise typer.Exit(code = 2)
+    elif quantization:
+        typer.echo("Warning: --quantization only applies to --format gguf; ignoring it.", err = True)
 
     if push_to_hub and not repo_id:
         typer.echo("Error: --repo-id required when using --push-to-hub", err = True)
@@ -176,7 +224,11 @@ def export(
     elif format == "gguf":
         success, message, output_path = backend.export_gguf(
             save_directory = str(output_dir),
-            quantization_method = quantization.upper(),
+            quantization_method = (
+                gguf_quants[0].upper()
+                if len(gguf_quants) == 1
+                else [q.upper() for q in gguf_quants]
+            ),
             push_to_hub = push_to_hub,
             repo_id = repo_id,
             hf_token = hf_token,

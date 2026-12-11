@@ -16,7 +16,14 @@ BLOCK = 256
 _LEVELS = 127.0
 _OK = {}
 
-__all__ = ["BLOCK", "q8_state", "q8_dequantize", "q8_update"]
+__all__ = [
+    "BLOCK",
+    "q8_state",
+    "q8_dequantize",
+    "q8_update",
+    "q8_row_absmax",
+    "q8_row_absmax_state",
+]
 
 
 def q8_blocks(matrix_numel):
@@ -27,10 +34,50 @@ def _matrices(t):
     return t.shape[0] if t.ndim == 3 else 1
 
 
+def q8_row_absmax(codes, absmax):
+    """absmax laid out as q8_state lays it out now: a 2-D weight whose rows are whole blocks keeps one absmax row per
+    weight row. Momentum saved before that layout holds the same blocks in one row; other states pass through."""
+    if (
+        type(codes) is torch.Tensor
+        and type(absmax) is torch.Tensor
+        and codes.ndim == 2
+        and codes.shape[0] > 1
+        and codes.shape[1] % BLOCK == 0
+        and absmax.ndim == 2
+        and absmax.shape[0] == 1
+        and absmax.shape[1] * BLOCK == codes.numel()
+    ):
+        return absmax.reshape(codes.shape[0], codes.shape[1] // BLOCK)
+    return absmax
+
+
+def q8_row_absmax_state(state_dict):
+    """q8_row_absmax over an optimizer state dict's entries (a copy where any changes)."""
+    entries = state_dict.get("state") if isinstance(state_dict, dict) else None
+    if not isinstance(entries, dict):
+        return state_dict
+    changed = {}
+    for key, entry in entries.items():
+        if isinstance(entry, dict) and "momentum_absmax" in entry:
+            absmax = q8_row_absmax(entry.get("momentum_q"), entry["momentum_absmax"])
+            if absmax is not entry["momentum_absmax"]:
+                changed[key] = {**entry, "momentum_absmax": absmax}
+    if not changed:
+        return state_dict
+    return {**state_dict, "state": {**entries, **changed}}
+
+
 def q8_state(like):
+    codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
+    if like.ndim == 2 and like.shape[1] % BLOCK == 0:
+        # Rows of whole blocks: one absmax row per weight row (the same blocks), so FSDP2 row shards tile it and a
+        # sharded checkpoint loads into one process and back.
+        absmax = torch.zeros(
+            (like.shape[0], like.shape[1] // BLOCK), dtype = torch.float32, device = like.device
+        )
+        return codes, absmax
     k = _matrices(like)
     n = like[0].numel() if like.ndim == 3 else like.numel()
-    codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
     absmax = torch.zeros((k, q8_blocks(n)), dtype = torch.float32, device = like.device)
     return codes, absmax
 
@@ -164,6 +211,9 @@ _FALLBACK_BLOCKS = 4096
 
 
 def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
+    if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
+        # Rows of whole blocks (q8_state): one pass over all rows, the same chunks and draws as one absmax row.
+        absmax = absmax.view(1, -1)
     k, nb = absmax.shape
     n = grad.numel() // k
     g_all, c_all = grad.reshape(k, n), codes.view(k, n)

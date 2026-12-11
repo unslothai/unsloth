@@ -19,6 +19,14 @@ from tests.test_gguf_packed_offload_auto import (
 )
 from unsloth.models import gguf_packed as gp
 
+
+@pytest.fixture(autouse = True)
+def _roomy_host(monkeypatch):
+    # The runner's own free RAM must not decide placement here; see tests/_roomy_host.py.
+    from tests._roomy_host import pin_roomy_host
+    pin_roomy_host(monkeypatch)
+
+
 _HIDDEN, _EXPERTS, _EXPERT_FFN, _LAYERS, _VOCAB = 256, 4, 256, 4, 512
 
 

@@ -133,9 +133,11 @@ from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_lim
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
+from integrations.editors import hosted_runtime
 from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
@@ -11203,10 +11205,11 @@ def approval_sandbox_paths(
         capability = os_sandbox.cached_tool_capability(name)
         if not capability or not capability[0]:
             return None
-        # A chosen project folder runs approved calls with software safeguards, not in the jail.
+        # A chosen project folder runs approved calls on the host unless the project keeps the sandbox.
         project = bool(session_id) and session_id.startswith(_PROJECT_SESSION_PREFIX)
         workdir = _tool_workdir_for_guard(session_id) if project else None
-        if workdir and _is_user_project_folder(session_id, workdir):
+        chosen = _chosen_project(session_id, workdir) if workdir else None
+        if chosen is not None and not chosen.get("sandboxWorkingFolder"):
             return None
         reads, writes, _dropped = _approved_host_grants(name, text)
         if sys.platform == "win32":
@@ -11268,8 +11271,14 @@ def _prepare_tool_launch(
         host_access_approved = False
         if not user_folder:
             plan = dataclasses.replace(plan, requested_mode = "required")
-    if host_access_approved and plan.requested_mode == "auto" and user_folder:
+    if (
+        host_access_approved
+        and plan.requested_mode == "auto"
+        and user_folder
+        and not folder_sandboxed
+    ):
         # A chosen project folder is never a sandbox workdir in auto, so its calls keep importing from it.
+        # A project that keeps the sandbox stays jailed: approval only grants the named paths below.
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
     if host_access_approved and grantable:
@@ -13931,6 +13940,10 @@ WEB_SEARCH_TOOL = {
                     "type": "string",
                     "description": "A URL to fetch full page content from (instead of searching). Use this to read a page found in search results.",
                 },
+                "start": {
+                    "type": "integer",
+                    "description": "Character offset to read the url's page from, to continue a page that was cut off.",
+                },
             },
             "required": [],
         },
@@ -13959,12 +13972,21 @@ def _resolve_web_search_args(arguments) -> tuple[str, str]:
     )
 
 
+def _web_search_start(arguments) -> int:
+    start = arguments.get("start") if isinstance(arguments, dict) else None
+    try:
+        return max(0, int(start or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def canonicalize_web_search_arguments(arguments) -> dict:
     # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
     if url:
-        return {"url": url}
+        start = _web_search_start(args)
+        return {"url": url, "start": start} if start else {"url": url}
     canonical: dict = {}
     if query:
         canonical["query"] = query
@@ -14980,14 +15002,31 @@ def _runs_local_mcp(server: dict) -> bool:
     return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
+def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
+    if hosted_blender.is_server(server):
+        return include_stdio and hosted_blender.authorized()
+    if runtime := hosted_runtime(server):
+        return include_stdio and runtime.authorized()
+    return not _runs_local_mcp(server) or (include_stdio and stdio_mcp_enabled())
+
+
+def _catalog_tools(server: dict) -> list[dict] | None:
+    if runtime := hosted_runtime(server):
+        return runtime.tools()
+    if hosted_blender.is_server(server):
+        # Never reuse a schema from the full local Blender runtime in hosted chat.
+        from integrations.blender import runtime_ready
+        return hosted_blender.tools() if runtime_ready() else None
+    return get_cached_tools(server["id"])
+
+
 def _cached_mcp_catalog() -> list[dict]:
     """Every model-visible MCP tool spec already cached for this account's enabled servers."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
-    if not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s)]
     specs: list[dict] = []
     for server in servers:
-        payload = get_cached_tools(server["id"])
+        payload = _catalog_tools(server)
         # An empty list can still carry resources (a resource-only server).
         if payload is not None:
             specs.extend(
@@ -15469,13 +15508,12 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
 def cached_mcp_tools(*, inventory: dict | None = None) -> tuple[list[dict], bool]:
     """Reads only cached MCP schemas so a background count never probes servers; complete is False for an uncached server not in cool-off; callers must decline."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
-    if not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s)]
 
     listed: list[tuple[dict, list[dict], list[dict]]] = []
     complete = True
     for server in servers:
-        payload = get_cached_tools(server["id"])
+        payload = _catalog_tools(server)
         if payload is None:
             if not in_failure_cooloff(server["id"]):
                 complete = False
@@ -15502,8 +15540,11 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     if server.get("builtin_id") == "blender":
         from integrations.blender import runtime_ready
         from integrations.blender.runtime import ensure_runtime
+
         if not runtime_ready():
             await asyncio.to_thread(ensure_runtime)
+        if hosted_blender.is_server(server):
+            return hosted_blender.tools()
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
@@ -15520,14 +15561,22 @@ async def get_enabled_mcp_tools(
     servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
-    if not include_stdio or not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     if not servers:
         return []
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
-    uncached = [s for s in servers if is_studio_tools(s["url"]) or needs_discovery(s["id"])]
+    uncached = [
+        s
+        for s in servers
+        if is_studio_tools(s["url"])
+        or (
+            (_catalog_tools(s) is None and not in_failure_cooloff(s["id"]))
+            if hosted_blender.is_server(s) or hosted_runtime(s)
+            else needs_discovery(s["id"])
+        )
+    ]
     if uncached:
         results = await asyncio.gather(
             *(_discover_mcp_tools(s) for s in uncached), return_exceptions = True
@@ -15558,7 +15607,7 @@ async def get_enabled_mcp_tools(
     def _listing() -> list[dict]:
         listed: list[tuple[dict, list[dict], list[dict]]] = []
         for server in servers:
-            payload = get_cached_tools(server["id"])
+            payload = _catalog_tools(server)
             if payload is None:
                 continue
             payload = [public_tool(server, tool) for tool in payload]
@@ -15595,11 +15644,10 @@ async def mcp_search_tools(
     servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
-    if not include_stdio or not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     found = []
     for server in servers:
-        for tool in get_cached_tools(server["id"]) or ():
+        for tool in _catalog_tools(server) or ():
             raw_name = tool.get("name") if isinstance(tool, dict) else None
             if not isinstance(raw_name, str) or not tool_visible_to(tool, "model"):
                 continue
@@ -15967,8 +16015,26 @@ def execute_tool(
         selected = _MCP_SERVER_IDS.get()
         if selected is not None and server_id not in selected:
             return f"Error: MCP server '{display}' is outside this run's selection"
-        if _runs_local_mcp(server) and not stdio_mcp_enabled():
+        if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
+        if runtime := hosted_runtime(server):
+            result = runtime.call(
+                tool_name,
+                arguments,
+                timeout = effective_timeout,
+                cancel_event = cancel_event,
+                thread_id = thread_id,
+            )
+            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+        if hosted_blender.is_server(server):
+            result = hosted_blender.call(
+                tool_name,
+                arguments,
+                timeout = effective_timeout,
+                cancel_event = cancel_event,
+                thread_id = thread_id,
+            )
+            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
         mcp_scope = mcp_session_scope(session_id, thread_id)
         headers = parse_server_headers(server)
         url = server["url"]
@@ -16086,8 +16152,9 @@ def execute_tool(
         image_queries = arguments.get("image_queries") if isinstance(arguments, dict) else None
         if not query and not url and not _clean_image_queries(image_queries):
             return "No query provided."
+        start = _web_search_start(arguments)
         if started_read is not None:
-            return _fit_result_to_room(started_read.result(), name)
+            return _fit_result_to_room(started_read.result(start), name)
         return _fit_result_to_room(
             _web_search(
                 query,
@@ -16097,6 +16164,7 @@ def execute_tool(
                 website_policy = website_policy,
                 include_images = search_images,
                 image_queries = image_queries,
+                start = start,
             ),
             name,
         )
@@ -17386,7 +17454,7 @@ def _meta_refresh_target(body: bytes, page_url: str) -> str | None:
     return None
 
 
-def _extract_pdf_text(data: bytes) -> str:
+def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     """Extract page-delimited text with the same parser used by RAG ingestion."""
     from ..rag.parsers import parse_pdf_bytes
 
@@ -17401,7 +17469,7 @@ def _extract_pdf_text(data: bytes) -> str:
             continue
         section = f"## Page {page.page_number}\n\n{page_text}"
         piece = ("\n\n" if parts else "") + section
-        remaining = _MAX_PAGE_CHARS - length
+        remaining = max_chars - length
         if len(piece) > remaining:
             parts.append(piece[:remaining])
             text_limited = True
@@ -17416,12 +17484,12 @@ def _extract_pdf_text(data: bytes) -> str:
         return ""
     limits = []
     if text_limited:
-        limits.append(f"text limited to {_MAX_PAGE_CHARS:,} characters")
+        limits.append(f"text limited to {max_chars:,} characters")
     if page_limit_reached:
         limits.append(f"page processing capped at {_MAX_WEB_PDF_PAGES} pages")
     if limits:
         marker = f"\n\n... (PDF extraction {'; '.join(limits)})"
-        text = text[: _MAX_PAGE_CHARS - len(marker)].rstrip() + marker
+        text = text[: max_chars - len(marker)].rstrip() + marker
     return text
 
 
@@ -18502,7 +18570,7 @@ def _fetch_url_raw(
                 # Time queued behind another PDF is not spent on this read.
                 if deadline is not None:
                     deadline += time.monotonic() - queued_at
-                pdf_text = _extract_pdf_text(raw_bytes)
+                pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
             except Exception as exc:
                 logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
                 return "(PDF content could not be read as text)", "", content_type
@@ -19083,13 +19151,24 @@ def _dense_char_limit(
     return min(max_chars, max(floor, fitted))
 
 
-def _truncate_page_text(text: str, max_chars: int) -> str:
+_PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
+_PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
+
+
+def _truncate_page_text(
+    text: str,
+    max_chars: int,
+    start: int = 0,
+) -> str:
     if not text:
         return EMPTY_PAGE_TEXT
-    max_chars = _dense_char_limit(text, max_chars)
-    if len(text) > max_chars:
-        return text[:max_chars] + f"\n\n... (truncated, {len(text)} chars total)"
-    return text
+    if start >= len(text):
+        return f"(start {start} is past the end of this page, which has {len(text)} chars)"
+    window = text[start:]
+    cut = _dense_char_limit(window, max_chars)
+    if len(window) <= cut:
+        return window
+    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
 
 
 def _fetch_page_text(
@@ -19099,12 +19178,13 @@ def _fetch_page_text(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    start: int = 0,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
-    return _render_page(page, max_chars)
+    return _render_page(page, max_chars, start)
 
 
 def _download_page(
@@ -19177,14 +19257,18 @@ def _download_page(
 
 
 # Reads the call's budget context vars: run inside execute_tool, never on a prefetch thread.
-def _render_page(page, max_chars: int | None = None) -> str:
+def _render_page(
+    page,
+    max_chars: int | None = None,
+    start: int = 0,
+) -> str:
     if isinstance(page, str):
         return page
     if max_chars is None:
         max_chars = _page_char_budget()
     kind, url, body = page
     if kind == "text":
-        return _truncate_page_text(body, max_chars)
+        return _truncate_page_text(body, max_chars, start)
     from ._html_to_md import SiteLinks, html_to_markdown
 
     if kind == "readme":
@@ -19196,6 +19280,7 @@ def _render_page(page, max_chars: int | None = None) -> str:
         return _truncate_page_text(
             f"README of {url} (fetched via the GitHub README API):\n\n" + readme_body,
             max_chars,
+            start,
         )
 
     site_links = SiteLinks(url)
@@ -19204,9 +19289,14 @@ def _render_page(page, max_chars: int | None = None) -> str:
         body, main_content = True, site_links = site_links, max_span_chars = max_chars // 2
     )
     # a page that fits keeps same-site links so the model can follow them.
-    if text and len(text) <= max_chars and len(text) <= _dense_char_limit(text, max_chars):
+    if (
+        not start
+        and text
+        and len(text) <= max_chars
+        and len(text) <= _dense_char_limit(text, max_chars)
+    ):
         return text
-    return _truncate_page_text(site_links.strip(text), max_chars)
+    return _truncate_page_text(site_links.strip(text), max_chars, start)
 
 
 def _is_ddgs_servfail(exc: BaseException) -> bool:
@@ -19559,11 +19649,11 @@ class StartedUrlRead:
         finally:
             self._done.set()
 
-    def result(self) -> str:
+    def result(self, start: int = 0) -> str:
         self._done.wait()
         if self._error is not None:
             raise self._error
-        return _render_page(self._value)
+        return _render_page(self._value, start = start)
 
 
 def _url_read_timeout(timeout):
@@ -19750,6 +19840,7 @@ def _web_search(
     website_policy: dict | None = None,
     include_images: bool = False,
     image_queries = None,
+    start: int = 0,
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
@@ -19758,6 +19849,7 @@ def _web_search(
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
+            start = start,
         )
 
     subjects = _clean_image_queries(image_queries)
@@ -23716,6 +23808,23 @@ def _fit_result_to_room(text, name = None):
         if not limit:
             return _zero_room_stub(len(body), None, True) + suffix
         return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    read_on = _PAGE_READ_ON_RE.search(body) if name == "web_search" else None
+    nudge = _appended_by_the_loop(body) if read_on else 0.0
+    if read_on and len(body) > _dense_char_limit(body, cap, reserve_tokens = nudge):
+        # The cut comes off the page, not the notice that says where to read on.
+        page = body[: read_on.start()]
+        limit = _dense_char_limit(
+            page,
+            cap,
+            reserve_tokens = _text_token_cost(read_on.group(0), _window_context_tokens()) + nudge,
+        )
+        total, next_start = int(read_on.group(1)), int(read_on.group(2))
+        if limit:
+            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
+        # No room for the notice: the short form, cut as any other result.
+        body = page + f"\n\n... (truncated, {total} chars total)"
+        text = body + suffix
     fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 

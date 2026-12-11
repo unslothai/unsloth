@@ -762,6 +762,34 @@ def test_a_replica_cancelled_while_starting_stops_its_child(monkeypatch):
     assert len(children) == 1 and children[0].returncode is not None and children[0].waited
 
 
+def test_a_replica_never_spawns_once_shutdown_has_begun(monkeypatch):
+    cr = _cr()
+    import utils.process_lifetime as pl
+
+    children: list = []
+    _fake_spawner(monkeypatch, children)
+    monkeypatch.setattr(pl, "is_process_shutting_down", lambda: True)
+    with pytest.raises(cr.ReplicaFailure, match = "shutting down"):
+        cr.ReplicaProcess(1).start({}, lambda: False)
+    assert children == []
+
+
+def test_a_replica_started_as_shutdown_begins_is_killed_and_forgotten(monkeypatch):
+    cr = _cr()
+    import utils.process_lifetime as pl
+
+    children: list = []
+    _fake_spawner(monkeypatch, children)
+    adopted, forgotten = [], []
+    monkeypatch.setattr(pl, "adopt_pid", adopted.append)
+    monkeypatch.setattr(pl, "forget_pid", forgotten.append)
+    monkeypatch.setattr(pl, "is_process_shutting_down", lambda: bool(adopted))
+    with pytest.raises(cr.ReplicaFailure, match = "began shutting down"):
+        cr.ReplicaProcess(1).start({}, lambda: False)
+    assert len(children) == 1 and children[0].returncode is not None and children[0].waited
+    assert adopted == forgotten == [children[0].pid]
+
+
 def test_a_lone_request_never_moves_automatics_placement(monkeypatch):
     rig = _Rig(_cr(), monkeypatch)
     pool = rig.pool(free_card = True)
