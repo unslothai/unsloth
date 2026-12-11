@@ -136,6 +136,7 @@ export function ParamsSection({
       const response = await fetchTokenPreview({
         config: useTrainingConfigStore.getState(),
         hfToken,
+        measurePool: true,
       });
       if (selection() !== requested) {
         return;

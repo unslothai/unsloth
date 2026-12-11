@@ -357,7 +357,7 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         texts, final_format, dataset_template = _format_pool(
             tokenizer, {**config, **request}, request["rows"]
         )
-        pool = texts
+        pool = texts if request.get("measure_pool") else None
         first_text = texts[0] if texts else None
         texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
     if not getattr(tokenizer, "chat_template", None):
@@ -389,8 +389,11 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         ]
         pool_lengths = full_lengths
         if pool:
-            pool_ids = tokenizer(pool, add_special_tokens = add_special_tokens)["input_ids"]
-            pool_lengths = [len(ids) for ids in pool_ids]
+            # One row at a time: long documents never hold every row's ids at once.
+            pool_lengths = [
+                len(tokenizer(row, add_special_tokens = add_special_tokens)["input_ids"])
+                for row in pool
+            ]
         masking = {"applied": False, "notes": []}
         labels = [None] * len(texts)
         if request.get("train_on_completions") and final_format != "raw_text" and any(texts):
@@ -424,8 +427,14 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         "bos_token": getattr(tokenizer, "bos_token", None),
         "eos_token": getattr(tokenizer, "eos_token", None),
         "example_text": example_text,
-        "max_row_tokens": max(pool_lengths, default = None),
-        "recommended_max_seq_length": _recommend_max_seq_length(pool_lengths, tokenizer),
+        **(
+            {
+                "max_row_tokens": max(pool_lengths, default = None),
+                "recommended_max_seq_length": _recommend_max_seq_length(pool_lengths, tokenizer),
+            }
+            if request.get("measure_pool")
+            else {}
+        ),
     }
 
 

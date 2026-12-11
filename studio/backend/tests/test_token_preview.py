@@ -651,8 +651,11 @@ def test_the_recommendation_covers_the_whole_pool_not_just_the_samples(monkeypat
         lambda dataset, **kwargs: {"dataset": dataset, "final_format": "pretokenized"},
     )
     monkeypatch.setattr(chat_templates, "get_training_chat_template", lambda tok, *args: tok)
+    request = {"rows": rows, "num_samples": 1, "seed": 0}
+    plain = token_preview_worker._preview(_IdTokenizer(), {"model_name": "m"}, dict(request))
+    assert "recommended_max_seq_length" not in plain
     out = token_preview_worker._preview(
-        _IdTokenizer(), {"model_name": "m"}, {"rows": rows, "num_samples": 1, "seed": 0}
+        _IdTokenizer(), {"model_name": "m"}, {**request, "measure_pool": True}
     )
     assert all(sample["num_tokens"] == 10 for sample in out["samples"])
     assert out["max_row_tokens"] == 700
