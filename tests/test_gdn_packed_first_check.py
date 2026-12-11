@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU only: a packed first batch self-checks the op on the packed layout first (the Triton binaries
-training launches), and defers the dense check to the first dense batch instead of skipping it."""
-
 import sys
 import types
 
@@ -52,7 +49,6 @@ def test_packed_first_batch_defers_the_dense_check(checks):
     assert _gdn_op._fla_ops(make_inputs, packed = True)
     assert calls == ["packed"]
     assert _gdn_op.varlen_ok() and _gdn_op.dense_pending() and not _gdn_op.dense_ok()
-    # The first dense batch runs the dense check before the op serves it.
     assert _gdn_op.dense_ok(make_inputs)
     assert calls == ["packed", "dense"] and not _gdn_op.dense_pending()
     assert _gdn_op.dense_ok(make_inputs) and calls == ["packed", "dense"]

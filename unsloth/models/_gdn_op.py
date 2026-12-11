@@ -154,8 +154,7 @@ _FLA = None
 
 
 def _check_context():
-    # The first call can come from a no_grad checkpoint forward, or a non-reentrant one whose
-    # hooks pack the check's tensors; detached so a failed check leaves no cycle.
+    # Checkpoint hooks may pack the check's tensors; detach so a failed check leaves no cycle.
     return saved_tensors_hooks(lambda t: t.detach(), lambda t: t)
 
 
@@ -169,11 +168,8 @@ def _fla_ops(make_inputs, packed = False):
     the first real layer's inputs, else False. Checked on real shapes and run through fla's
     Function first, so its pinned autotune configs are the ones the stock path would pick.
 
-    packed: the first real batch is padding-free (B = 1 plus cu_seqlens). fla's kernels take
-    cu_seqlens as a pointer or a None constexpr, so the packed and the dense layout are separate
-    Triton binaries, and the first layout checked is the one fla autotunes. Check the packed layout
-    first, so the kernels autotuned and compiled here are the ones training launches; the dense
-    check waits for the first dense batch (dense_ok), and dense calls stay on fla until it passed."""
+    packed: the first real batch is padding-free (B = 1 plus cu_seqlens). Packed and dense are
+    separate Triton binaries; fla autotunes the first layout checked, so packed goes first; dense waits."""
     global _FLA
     if _FLA is None:
         _FLA = False
@@ -191,7 +187,7 @@ def _fla_ops(make_inputs, packed = False):
                 _FLA = fns
                 if packed:
                     _VARLEN[0] = bool(_self_check_varlen(*inputs))
-                    # A packed check that fails can still leave dense batches on the op.
+                    # A failed packed check says nothing about dense, so check it too.
                     if not _VARLEN[0]:
                         _DENSE[0] = bool(_self_check(*inputs))
                     _FLA = fns if (_VARLEN[0] or _DENSE[0]) else False
@@ -211,7 +207,7 @@ def _fla_ops(make_inputs, packed = False):
     return _FLA
 
 
-# Dense (cu_seqlens = None) layout: None while unchecked (a packed first batch), then True / False.
+# Dense check result: None until the deferred check runs, then True / False.
 _DENSE = [None]
 
 
@@ -220,7 +216,6 @@ def dense_pending() -> bool:
 
 
 def dense_ok(make_inputs = None) -> bool:
-    """Whether dense calls may use the op; runs the deferred dense check if make_inputs is given."""
     if make_inputs is not None and dense_pending():
         _DENSE[0] = False
         try:
@@ -235,7 +230,6 @@ def dense_ok(make_inputs = None) -> bool:
     return bool(_FLA) and bool(_DENSE[0])
 
 
-# True once the op matched fla's Function on a packed (cu_seqlens) batch too.
 _VARLEN = [False]
 
 

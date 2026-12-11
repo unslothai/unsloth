@@ -2214,7 +2214,7 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
-# Dense batches through the op: False while a packed first batch deferred their self-check.
+# Dense self-check result; False while a packed first batch defers it.
 _GDN_DENSE = [True]
 _GDN_STATS = {
     "self_check": None,
@@ -2303,7 +2303,6 @@ def _gdn_chunk_adapter(original):
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
-            # Only the self-checked default; each layout only once its own self-check passed.
             and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False
@@ -2704,7 +2703,6 @@ def _conv_self_check_for(hidden_states):
 
 
 def _gdn_check_inputs(gdn, hidden_states):
-    """make_inputs for the op's self-check: random q / k / v / g / beta at this layer's shapes."""
     heads, dk, dv = gdn.num_v_heads, gdn.head_k_dim, gdn.head_v_dim
     # transformers >= 5.23 passes q / k unrepeated.
     qk_heads = getattr(gdn, "num_k_heads", heads)
@@ -2729,7 +2727,6 @@ def _gdn_check_inputs(gdn, hidden_states):
 
 
 def _gdn_dense_pending(layer, hidden_states, kwargs):
-    """The op passed its packed self-check, and this is the first dense batch since."""
     if not _GDN_OP[0] or _GDN_DENSE[0] or getattr(layer, "linear_attn", None) is None:
         return False
     if _packed_kwargs(kwargs) and hidden_states.shape[0] == 1:
@@ -2755,10 +2752,7 @@ def _prepare_gdn(
     hidden_states,
     packed = False,
 ):
-    """Self-check fla's opaque op on this layer's shapes, then point the GatedDeltaNet forward's
-    chunk kernel at the adapter. Runs eagerly, before the first trace; later instances (a second
-    load in the same process) are routed the same way. packed: this batch is padding-free
-    (B = 1 plus cu_seqlens), so the packed layout is checked first (see _fla_ops)."""
+    """Self-check fla's op, then route the GatedDeltaNet chunk kernel to the adapter. Runs eagerly, before the first trace."""
     gdn = getattr(layer, "linear_attn", None)
     if gdn is None:
         return

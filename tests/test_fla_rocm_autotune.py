@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU only: on ROCm, fla's autotune is narrowed to the listed config after fla's own pruning; CUDA,
-the opt-out, unlisted kernels and configs fla prunes keep full autotune."""
-
 import sys
 import types
 
@@ -39,7 +36,6 @@ def fake_fla(monkeypatch):
             self.keep = keep
 
         def prune_configs(self, kwargs):
-            # Stands in for fla's early_config_prune (e.g. shared memory limits).
             return [c for c in self.configs if self.keep is None or self.keep(c)]
 
     mod = types.ModuleType("fla.ops.utils.cache")
@@ -58,13 +54,12 @@ DHU = "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64"
 def test_rocm_narrows_listed_kernel_to_its_config(fake_fla, monkeypatch):
     monkeypatch.setattr(U, "DEVICE_TYPE", "hip")
     U.patch_fla_rocm_autotune()
-    U.patch_fla_rocm_autotune()  # idempotent
+    U.patch_fla_rocm_autotune()
     picked = fake_fla(DHU).prune_configs({})
     assert [(c.kwargs, c.num_warps, c.num_stages) for c in picked] == [({"BV": 32}, 4, 1)]
 
 
 def test_rocm_narrows_the_zoo_precompile_list_too(fake_fla, monkeypatch):
-    # unsloth_zoo's vendored fla cache stores its pruned list for a parallel precompile.
     monkeypatch.setattr(U, "DEVICE_TYPE", "hip")
     original = fake_fla.prune_configs
 
@@ -86,7 +81,6 @@ def test_rocm_keeps_full_autotune_when_unlisted_or_pruned(fake_fla, monkeypatch)
     monkeypatch.setattr(U, "DEVICE_TYPE", "hip")
     U.patch_fla_rocm_autotune()
     assert len(fake_fla("some_other_fla_kernel").prune_configs({})) == len(_configs())
-    # fla's pruning rejected the listed config for this shape: never forced back in.
     no_bv32 = fake_fla(DHU, keep = lambda c: c.kwargs["BV"] == 64)
     assert len(no_bv32.prune_configs({})) == 6
 
@@ -109,8 +103,6 @@ def test_cdna_keeps_full_autotune(fake_fla, monkeypatch):
 
 
 def test_listed_configs_exist_in_fla(monkeypatch):
-    """Every listed config is one of fla's own candidates (a renamed meta-parameter would silently
-    stop the narrowing, not break a kernel)."""
     pytest.importorskip("fla.ops.utils.cache")
     import gc
     import importlib

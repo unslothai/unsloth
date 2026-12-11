@@ -7000,14 +7000,7 @@ def _unsloth_cache_reuses_one_config(cache):
         return False
 
 
-# fla's Triton autotuner compiles every candidate config on the first launch. On ROCm each compile
-# goes through the LLVM AMDGPU backend serially in the training process (10-18 s for one dhu config
-# on gfx1151), so a cold first step spends most of its time there. These are the configs full
-# autotune picks on gfx1151 for Qwen3.5 gated-delta-rule shapes (K = V = 128), stable across runs.
-# Only gfx115x (Strix Halo / Strix Point, where these picks were measured) is narrowed; other RDNA
-# (gfx110x, gfx12) and CDNA keep full autotune until their picks are measured. A kernel not
-# listed here, or whose listed config fla's own pruning rejects for the shape at hand, keeps full
-# autotune. UNSLOTH_FLA_AUTOTUNE=1 restores full autotune for every kernel.
+# Measured full-autotune picks on gfx1151 (Qwen3.5 gated-delta-rule shapes, K = V = 128); gfx115x only.
 _FLA_ROCM_CONFIGS = {
     "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64": ({"BV": 32}, 4, 1),
     "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": ({"BV": 32}, 2, 1),
@@ -7024,7 +7017,6 @@ _FLA_ROCM_CONFIGS = {
 
 
 def _fla_rocm_preferred(autotuner, configs):
-    """The listed config among `configs` (fla's pruned candidates), else None."""
     want = _FLA_ROCM_CONFIGS.get(getattr(autotuner, "kernel_name", None))
     if want is None:
         return None
@@ -7049,9 +7041,6 @@ def _fla_rocm_configs_measured_here():
 
 
 def patch_fla_rocm_autotune():
-    """ROCm only: narrow fla's autotune to the known best config before the first launch, so a
-    cold start compiles one config per kernel instead of every candidate. Same kernel and config
-    full autotune selects on gfx1151, so the same numerics; UNSLOTH_FLA_AUTOTUNE=1 opts out."""
     if DEVICE_TYPE != "hip" or os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
         return
     if not _fla_rocm_configs_measured_here():
@@ -7072,8 +7061,7 @@ def patch_fla_rocm_autotune():
         if len(configs) > 1:
             preferred = _fla_rocm_preferred(self, configs)
             if preferred is not None:
-                # unsloth_zoo's fla cache precompiles its pruned list on a thread pool before the
-                # benchmark: hand it the narrowed list too, or every candidate still compiles.
+                # zoo precompiles its pruned list too; narrow it, or every candidate still compiles.
                 if "_unsloth_to_compile" in self.__dict__:
                     self._unsloth_to_compile = [preferred]
                 return [preferred]
