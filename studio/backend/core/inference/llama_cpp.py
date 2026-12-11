@@ -29935,7 +29935,9 @@ class LlamaCppBackend:
             self._llama_log_path = None
 
         _guard_moe_cache_direct_io(cmd, env)
-        _skip_rocm_mapped_experts_copy(cmd, env, self._moe_cache_on_rocm_mmap)
+        _skip_rocm_mapped_experts_copy(
+            cmd, env, bool(getattr(self, "_moe_cache_on_rocm_mmap", False))
+        )
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
