@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 const MENU = readSrc("features/chat/components/chat-header-menu.tsx");
 
-test("the chat menu splits into naming, marking, copying the chat, moving it out, scheduling, its folder, and removal", () => {
+test("the chat menu splits into naming and marking, copying the chat, moving it out, scheduling, its folder, and removal", () => {
   const body = MENU.slice(
     MENU.indexOf("  return (\n    <>\n      <Item icon={Edit03Icon}"),
   );

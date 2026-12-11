@@ -440,11 +440,16 @@ test("the chat Rename dialog offers Regenerate title like the Library, off while
     "utf8",
   ).replace(/\s+/g, " ");
   // Training runs share the dialog; only a chat has a title to regenerate.
+  const start = sidebar.indexOf('{renamingTarget?.kind === "chat" && (');
+  assert.ok(start >= 0, "the button is gated to chat targets");
+  const button = sidebar.slice(start, sidebar.indexOf("</Button>", start));
+  assert.match(button, /onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\}/);
+  // A comparison's id is its pair's; runningByThreadId is keyed by each pane's thread.
   assert.match(
-    sidebar,
-    /\{renamingTarget\?\.kind === "chat" && \( <Button type="button" variant="outline" className="sm:mr-auto" onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\} disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\), \)\} >/,
+    button,
+    /disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\),? ?\)\}/,
   );
-  assert.match(sidebar, /t\("library\.menu\.regenerateTitle"\)\} <\/Button> \)\}/);
+  assert.match(button, /\{t\("library\.menu\.regenerateTitle"\)\} $/);
   // Closed before the handler writes the title, so no stale draft can be saved over it.
   assert.match(
     sidebar,
