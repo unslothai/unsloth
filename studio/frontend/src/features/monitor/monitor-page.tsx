@@ -34,7 +34,13 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
-import { type ReactElement, useId, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactElement,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import {
   type ContextFill,
   MONITOR_WINDOWS_MS,
@@ -1367,11 +1373,14 @@ function IconButton({
   icon,
   onClick,
   pressed,
+  sizePx = 18,
 }: {
   label: string;
   icon: IconSvgElement;
   onClick: () => void;
   pressed?: boolean;
+  /** Glyphs differ in how much of their box they fill; this evens out their weight. */
+  sizePx?: number;
 }): ReactElement {
   return (
     <ToolbarTooltip label={label}>
@@ -1385,7 +1394,8 @@ function IconButton({
         <HugeiconsIcon
           icon={icon}
           strokeWidth={1.75}
-          className="size-[calc(18px*var(--ui-space-scale,1))]"
+          className="size-[calc(var(--icon-px)*var(--ui-space-scale,1))]"
+          style={{ "--icon-px": `${sizePx}px` } as CSSProperties}
         />
       </button>
     </ToolbarTooltip>
@@ -1499,12 +1509,14 @@ export function MonitorPage(): ReactElement {
             <IconButton
               label={paused ? "Resume" : "Pause"}
               icon={paused ? PlayIcon : PauseIcon}
+              sizePx={paused ? 16.5 : 18}
               pressed={paused}
               onClick={() => setPaused((value) => !value)}
             />
             <IconButton
               label="System settings"
               icon={Settings01Icon}
+              sizePx={19}
               onClick={() =>
                 useSettingsDialogStore.getState().openDialog("resources")
               }

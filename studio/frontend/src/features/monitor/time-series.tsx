@@ -216,7 +216,7 @@ export function TimeSeriesChart({
           })}
           <div
             className={cn(
-              "pointer-events-none absolute top-1 z-10 flex min-w-28 flex-col gap-0.5 rounded-lg border border-border/60 bg-popover px-2.5 py-1.5 text-ui-11 shadow-md",
+              "pointer-events-none absolute top-1 z-10 flex min-w-28 flex-col gap-0.5 rounded-md border border-border/60 bg-popover px-2.5 py-1.5 text-ui-11 shadow-md",
               hoverX > 0.6 ? "-translate-x-[calc(100%+8px)]" : "translate-x-2",
             )}
             style={{ left: `${hoverX * 100}%` }}

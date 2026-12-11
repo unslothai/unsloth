@@ -2,45 +2,22 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  holdsModelsInVram,
-  npuActive,
-  npuCard,
-  vramCards,
-} from "@/components/monitor-cards";
-import {
   MONITOR_DETAIL_METRICS,
   formatPower,
   formatTemperature,
   gpuTelemetryRows,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
-import { MemoryShareBar } from "@/components/monitor-memory";
-import {
-  MONITOR_REFRESH_OPTIONS_MS,
-  monitorRefreshMs,
-} from "@/components/monitor-refresh";
-import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { useIsAccountOwner } from "@/features/auth";
 import { formatBytes } from "@/features/hub";
-import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import { FolderBrowser } from "@/features/model-picker";
-import { InferenceEnginesSection } from "@/features/model-picker/components/inference-engines";
 import {
   openModelsDir,
   pickHuggingFaceCacheDir,
 } from "@/features/native-intents";
-import { useNpuStatus } from "@/features/npu";
 import {
   gpuMemoryDisplay,
   hasSharedMemoryHeadroom,
@@ -55,28 +32,27 @@ import {
   resolveGpuVramUsedGb,
 } from "@/hooks/gpu-vram";
 import {
-  type GpuDevice,
-  type SystemGpuInfo,
-  type SystemInfoResponse,
   aggregateGpuMemoryTotalGb,
   useSystemInfo,
+  type GpuDevice,
+  type SystemInfoResponse,
+  type SystemGpuInfo,
 } from "@/hooks/use-system";
-import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { ActivityIcon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { useNavigate } from "@tanstack/react-router";
-import { ArrowRightIcon } from "lucide-react";
+import { useT } from "@/i18n";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   type HuggingFaceCacheSettings,
   loadHuggingFaceCacheSettings,
   updateHuggingFaceCacheSettings,
 } from "../api/hugging-face-cache";
+import { InferenceEnginesSection } from "@/features/model-picker/components/inference-engines";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
+import { useIsAccountOwner } from "@/features/auth";
 import {
   CacheStorageRows,
   useCacheStorage,
@@ -93,12 +69,36 @@ import {
   SettingsCard,
   SettingsCardRow,
   StorageBar,
-  StorageOverview,
   type StorageSegment,
+  StorageOverview,
 } from "../components/storage-overview";
+import {
+  MONITOR_REFRESH_OPTIONS_MS,
+  monitorRefreshMs,
+} from "@/components/monitor-refresh";
 import { useMonitorOverlayStore } from "../stores/monitor-overlay-store";
-import { useSettingsDialogStore } from "../stores/settings-dialog-store";
+import { MemoryShareBar } from "@/components/monitor-memory";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
+import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
+import {
+  holdsModelsInVram,
+  npuActive,
+  npuCard,
+  vramCards,
+} from "@/components/monitor-cards";
+import { useNpuStatus } from "@/features/npu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useSettingsPanelPrefsStore } from "../stores/settings-panel-prefs-store";
+import { ActivityIcon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowRightIcon } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
 
 const POLL_MS = 3000;
 
@@ -679,17 +679,13 @@ export function ResourcesTab() {
     !memoryDisplay.sharedOnly &&
     holdsModelsInVram(vram.cards);
   const processMb =
-    systemInfo.memory?.process_tree_used_mb ??
-    systemInfo.memory?.process_used_mb;
+    systemInfo.memory?.process_tree_used_mb ?? systemInfo.memory?.process_used_mb;
   const split = poolSplit({
     entries: loadedModels,
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceCards: displayedInferenceCards(
-      systemInfo.gpu,
-      systemInfo.inference_gpu,
-    ),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -753,11 +749,7 @@ export function ResourcesTab() {
               void navigate({ to: "/monitor" });
             }}
           >
-            <HugeiconsIcon
-              icon={ActivityIcon}
-              data-icon="inline-start"
-              strokeWidth={1.75}
-            />
+            <HugeiconsIcon icon={ActivityIcon} data-icon="inline-start" strokeWidth={1.75} />
             {t("shell.navigation.monitor")}
             <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
           </Button>
@@ -961,9 +953,7 @@ export function ResourcesTab() {
         )}
         <SettingsRow
           label={t("settings.resources.liveMonitor.unslothShare")}
-          description={t(
-            "settings.resources.liveMonitor.unslothShareDescription",
-          )}
+          description={t("settings.resources.liveMonitor.unslothShareDescription")}
         >
           <Switch
             aria-label={t("settings.resources.liveMonitor.unslothShare")}
@@ -973,9 +963,7 @@ export function ResourcesTab() {
         </SettingsRow>
         <SettingsRow
           label={t("settings.resources.liveMonitor.modelBreakdown")}
-          description={t(
-            "settings.resources.liveMonitor.modelBreakdownDescription",
-          )}
+          description={t("settings.resources.liveMonitor.modelBreakdownDescription")}
         >
           <Switch
             aria-label={t("settings.resources.liveMonitor.modelBreakdown")}
@@ -1324,9 +1312,7 @@ export function ResourcesTab() {
         </SettingsRow>
         <SettingsRow
           label={t("settings.resources.liveMonitor.refreshRate")}
-          description={t(
-            "settings.resources.liveMonitor.refreshRateDescription",
-          )}
+          description={t("settings.resources.liveMonitor.refreshRateDescription")}
         >
           <Select
             value={String(monitorRefreshMs(refreshMs))}

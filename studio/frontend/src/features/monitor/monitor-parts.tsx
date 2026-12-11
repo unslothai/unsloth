@@ -68,14 +68,22 @@ export function latest<T>(values: readonly T[]): T | undefined {
   return values[values.length - 1];
 }
 
+// Muted: the accent's hue, greyed, for the cards that support the model card rather than lead.
+const MUTED_CHIP = {
+  "--chip-tint": "var(--muted-foreground)",
+  color:
+    "color-mix(in srgb, var(--control-accent) 35%, var(--muted-foreground))",
+} as CSSProperties;
+
 export function IconChip({
   icon,
   tint,
-}: { icon: IconSvgElement; tint: string }): ReactElement {
+  muted = false,
+}: { icon: IconSvgElement; tint: string; muted?: boolean }): ReactElement {
   return (
     <span
       className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full"
-      style={{ "--chip-tint": tint } as CSSProperties}
+      style={muted ? MUTED_CHIP : ({ "--chip-tint": tint } as CSSProperties)}
     >
       <HugeiconsIcon
         icon={icon}
@@ -150,7 +158,7 @@ export function MetricCard({
       )}
     >
       <div className="flex items-center gap-2.5 px-4 pt-4">
-        <IconChip icon={icon} tint={tint} />
+        <IconChip icon={icon} tint={tint} muted={true} />
         <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
           {title}
         </h2>
