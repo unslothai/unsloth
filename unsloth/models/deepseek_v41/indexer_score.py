@@ -18,7 +18,8 @@ score[b, i, j] = sum_h w[b, i, h] * relu(q[b, i, h] . k[b, j]), -inf where key j
 indexer runs as one query chunk, so that intermediate is s * heads * t * 4 bytes (16 GiB at 16K tokens with 32
 heads). The Triton kernel keeps a [BLOCK_M, BLOCK_N] tile per head in registers and writes only [b, s, t].
 
-Opaque custom op (no gradient: the indexer only selects). UNSLOTH_DSV41_INDEXER_FUSED=0 turns it off.
+Opaque custom op (no gradient: the indexer only selects). UNSLOTH_DSV41_INDEXER_FUSED=0 turns it off;
+UNSLOTH_DSV41_TIE_KERNEL=0 keeps lowest_index_topk's host-checked tie fix-up on CUDA.
 """
 
 import os
@@ -420,6 +421,7 @@ def _build_tie_kernel():
 def _tie_kernel_ok(score):
     return (
         score.is_cuda
+        and os.environ.get("UNSLOTH_DSV41_TIE_KERNEL", "1") != "0"
         and not is_rocm_torch(torch)
         and score.dtype in _KEY_DTYPES
         and score.device not in _TIE_KERNEL_BROKEN
@@ -432,6 +434,9 @@ def _fill_ties_on_device(score, picks, low, need, scratch):
     picks gives `_fix_tied_rows`' result. ``scratch``: a dead [..., k + 1] int64 buffer. False if the kernel cannot
     run (the caller takes the host-checked path; picks is then untouched)."""
     global _TIE_KERNEL
+    # The kernel indexes picks and scratch as dense [rows, k + 1].
+    if not (picks.is_contiguous() and scratch.is_contiguous()):
+        return False
     try:
         import triton
 
