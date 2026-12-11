@@ -3677,13 +3677,13 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
     ),
   };
 });
-// Connected has no size, download date or load history, so it sorts by what a hosted catalogue
-// does offer: the connection, or the name.
-type ConnectedSortKey = "provider" | "name";
+// Connected has no size or download date, so it sorts by the connection, the name or last use.
+type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
   { value: "provider", label: "Connection" },
   { value: "name", label: "Name" },
+  { value: "recent", label: "Recent" },
 ];
 
 // No Audio: connected models never take audio attachments.
@@ -3972,8 +3972,10 @@ export function HubModelPicker({
     loadedGgufVariantOverride !== undefined
       ? loadedGgufVariantOverride
       : storeGgufVariant;
-  // Last-loaded timestamps power the "Recent" sort (vs "Downloaded" = file date).
-  const loadTimes = useModelLoadTimes(loadStampId(value, valueLoaded));
+  // Last-loaded timestamps power the "Recent" sort; a connection needs no local load to count as used.
+  const loadTimes = useModelLoadTimes(
+    loadStampId(value, isExternalModelId(value) || valueLoaded),
+  );
   // Fade the list's top edge once scrolled, and its bottom edge while more rows sit below the fold.
   const [listScrolled, setListScrolled] = useState(false);
   const [listMoreBelow, setListMoreBelow] = useState(false);
@@ -6455,8 +6457,8 @@ export function HubModelPicker({
         models: group.models.sort((a, b) => a.name.localeCompare(b.name)),
       }))
       .sort((a, b) => a.providerName.localeCompare(b.providerName));
-    if (connectedSort !== "name") return groups;
-    // Name sort across connections is one unlabelled group.
+    if (connectedSort === "provider") return groups;
+    // Name and Recent sort across connections as one unlabelled group.
     return [
       {
         providerId: "__all__",
@@ -6464,10 +6466,15 @@ export function HubModelPicker({
         providerType: "",
         models: groups
           .flatMap((group) => group.models)
-          .sort((a, b) => a.name.localeCompare(b.name)),
+          .sort(
+            (a, b) =>
+              (connectedSort === "recent"
+                ? loadedAt(loadTimes, b.id) - loadedAt(loadTimes, a.id)
+                : 0) || a.name.localeCompare(b.name),
+          ),
       },
     ];
-  }, [connectedMatches, pinnedConnectedSet, connectedSort]);
+  }, [connectedMatches, pinnedConnectedSet, connectedSort, loadTimes]);
   const hubOptionKeys = useMemo(() => {
     const keys: string[] = loadedRows.map((m) =>
       makeModelOptionKey("loaded", m.checkpoint ?? m.id),

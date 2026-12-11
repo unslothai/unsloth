@@ -3041,7 +3041,9 @@ export function ComposerModelPicker({
   const [deviceSort, setDeviceSort] = useState<DeviceSort>("recent");
   const [deviceSortDesc, setDeviceSortDesc] = useState(DEVICE_SORT_DESC.recent);
   // Stamped here too: the header picker that used to record chat loads is gone from Chat.
-  const loadTimes = useModelLoadTimes(loadStampId(checkpoint, source?.loaded));
+  const loadTimes = useModelLoadTimes(
+    loadStampId(checkpoint, isExternalModelId(checkpoint) || source?.loaded),
+  );
   const sizeFilter = formatFilter === "mlx" || formatFilter === "safetensors";
   // Not shownRows: the fit filter reads these, so a hidden row would lose its size.
   const hubSizes = useHubRepoSizes(
@@ -3151,10 +3153,10 @@ export function ComposerModelPicker({
         return !isOverBudget(fit) || (fit === "ram" && noGpu);
       });
     }
-    if (viewed === CONNECTED_TAB || viewed.startsWith(EXT_PREFIX)) {
-      return sortConnectedRows(found, isFavorite);
-    }
     const lastLoaded = (row: Row) => loadedAt(loadTimes, row.id);
+    if (viewed === CONNECTED_TAB || viewed.startsWith(EXT_PREFIX)) {
+      return sortConnectedRows(found, isFavorite, lastLoaded);
+    }
     const favoritesFirst = (list: Row[]) =>
       [...list].sort((a, b) => Number(isFavorite(b)) - Number(isFavorite(a)));
     // A maker's tab reads like On Device's default: favorites, then last loaded or downloaded.

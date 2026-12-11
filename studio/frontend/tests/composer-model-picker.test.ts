@@ -578,7 +578,7 @@ test("the composer picker carries the header picker's remaining row actions", ()
   // Load times are stamped here now that Chat has no header picker.
   assert.match(
     picker,
-    /useModelLoadTimes\(loadStampId\(checkpoint, source\?\.loaded\)\)/,
+    /useModelLoadTimes\(\s*loadStampId\(checkpoint, isExternalModelId\(checkpoint\) \|\| source\?\.loaded\),?\s*\)/,
   );
 });
 
@@ -1104,6 +1104,19 @@ test("the Connected tab lists every connection's models, favorites then newest f
       .map((r) => r.key)
       .slice(0, 2),
     ["gpt-5.4", "gpt-6-astra"],
+  );
+  // Last used leads its connection, behind favorites.
+  const usedAt = (r: PickerRow) => (r.key === "gpt-5.5" ? 2 : r.key === "gpt-5.4-mini" ? 1 : -1);
+  assert.deepEqual(
+    sortConnectedRows(gpt, (r) => r.key === "gpt-5.4", usedAt)
+      .map((r) => r.key)
+      .slice(0, 4),
+    ["gpt-5.4", "gpt-5.5", "gpt-5.4-mini", "gpt-6-astra"],
+  );
+  assert.deepEqual(
+    sortConnectedRows(connected, undefined, (r) => (r.key === "gpt-5" ? 9 : r.key === "claude-haiku" ? 5 : -1))
+      .map((r) => r.key),
+    ["claude-haiku", "claude-opus", "gpt-5"],
   );
   // Each connection keeps its own tab too.
   assert.deepEqual(
