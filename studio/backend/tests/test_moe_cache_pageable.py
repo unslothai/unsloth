@@ -497,3 +497,61 @@ def test_the_cuda_toolkit_probe_reads_the_nvcc_stamp(tmp_path):
         (lib_dir / name).write_bytes(b"\x00junk" + payload + b"\x00junk")
         assert lc._ggml_cuda_toolkit(lib_dir) == expected, name
     assert lc._ggml_cuda_toolkit(tmp_path / "missing") is None
+
+
+_REAL_COPY_FITS = LlamaCppBackend._rocm_expert_copy_fits
+
+
+def _avail_when_judging_copy(monkeypatch, mib):
+    # A roomy host for the rest of the plan, so the prompt cache sizes to its default.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10**7)
+    )
+
+    def fits(self, *a):
+        # Only the copy's judgment sees this RAM; the rest of the plan keeps the host's.
+        self._available_system_memory_mib = lambda: mib
+        try:
+            return _REAL_COPY_FITS(self, *a)
+        finally:
+            del self._available_system_memory_mib
+
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", fits)
+
+
+@pytest.mark.parametrize("short_mib", [1024, 4096])
+def test_the_prompt_cache_shrinks_to_keep_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch, short_mib
+):
+    # #22880: a 9070 XT decoded ~2x slower after the update because the prompt cache was grown
+    # first and then left no room for the experts copy. A smaller prompt cache keeps the copy.
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy")
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    assert full_cache >= 2 * short_mib, cmd
+    full_peak = backend._host_peak_estimate_bytes
+    # RAM holds the copy only with short_mib less prompt cache.
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
+    cache = int(_flag(cmd, "--cache-ram"))
+    assert full_cache - short_mib - 1 <= cache <= full_cache - short_mib, (cache, full_cache)
+    assert backend._host_peak_estimate_bytes + 2 * GIB <= (full_peak + 2 * GIB) - short_mib * 1024**2
+
+
+def test_the_prompt_cache_is_kept_when_no_cache_size_fits_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    _backend, cmd = _spilled_qwen4(tmp_path / "roomy")
+    full_cache = _flag(cmd, "--cache-ram")
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, 1024)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0", _rocm_cache_env
+    assert _flag(cmd, "--cache-ram") == full_cache, cmd
