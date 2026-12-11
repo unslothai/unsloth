@@ -3,17 +3,14 @@
 
 import { createLucideIcon } from "lucide-react";
 
-// Play (linear) from the Solar icon set, CC BY 4.0.
-// No fill on the path, so `fill-current` callers still get a solid triangle.
-// The glyph nearly fills its box, so it is drawn at 80% around the centre to sit at the size of
-// the icons beside it; the stroke keeps the caller's width.
+// Play (linear) from the Solar icon set, CC BY 4.0, its points drawn at 80% around the centre:
+// the original nearly fills its box. Scaled points, not a transform, so the stroke stays the
+// caller's width like every other icon. No fill, so `fill-current` callers get a solid triangle.
 export const PlayIcon = createLucideIcon("play", [
   [
     "path",
     {
-      d: "M3 5.0329L3 18.9671C3 21.2763 5.53435 22.736 7.59662 21.6145L20.4086 14.6474C22.5305 13.4935 22.5305 10.5065 20.4086 9.35258L7.59661 2.38548C5.53435 1.26402 3 2.72368 3 5.0329Z",
-      transform: "translate(12 12) scale(0.8) translate(-12.6 -12)",
-      vectorEffect: "non-scaling-stroke",
+      d: "M4.32 6.4263L4.32 17.5737C4.32 19.421 6.3475 20.5888 7.9973 19.6916L18.2469 14.1179C19.9444 13.1948 19.9444 10.8052 18.2469 9.8821L7.9973 4.3084C6.3475 3.4112 4.32 4.5789 4.32 6.4263Z",
       key: "play",
     },
   ],
