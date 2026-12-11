@@ -167,8 +167,7 @@ class QuantState:
         assert set(qs_dict.keys()).issubset(cls.valid_qs_keys)
         if "nested_absmax" in qs_dict:
             nested_dtype = getattr(torch, qs_dict["nested_dtype"])
-            # In nested_dtype, not the global default dtype (loaders often set bfloat16 / float16),
-            # which would round the offset and shift every dequantized absmax (as bitsandbytes >= 0.51).
+            # Keep the offset in nested_dtype: a bfloat16 default dtype would round it and shift every absmax.
             offset = torch.tensor(
                 float(qs_dict["nested_offset"]), dtype = nested_dtype, device = device
             )

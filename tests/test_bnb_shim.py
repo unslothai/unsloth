@@ -181,8 +181,6 @@ def test_quant_state_packed_layout_matches_bitsandbytes():
 
 
 def test_quant_state_nested_offset_keeps_its_dtype_under_a_bf16_default():
-    # A loader building the model under torch.set_default_dtype(bfloat16) must not round the stored
-    # nested offset: every dequantized absmax of a compress_statistics weight would shift by the error.
     out = run(
         """
         shim.install()
@@ -203,7 +201,7 @@ def test_quant_state_nested_offset_keeps_its_dtype_under_a_bf16_default():
         }))
         """
     )
-    assert out["bf16_rounds"], out  # the case can fail: bfloat16 would change this offset
+    assert out["bf16_rounds"], out
     assert out["dtype"] == "torch.float32" and out["exact"] and out["dequant"], out
 
 

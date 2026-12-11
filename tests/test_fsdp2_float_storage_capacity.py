@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes <= 0.50 under-allocates float packed storage; 0.51 sizes it right, so no guard is installed there and
-the same checks run on its own quantize_4bit. Loaded from its file: importing unsloth needs a GPU."""
+"""fsdp2_qlora is loaded from its file: importing unsloth needs a GPU."""
 
 import importlib
 import importlib.util
@@ -67,8 +66,6 @@ def _byte_reference(A, nested):
 
 
 def _guard(q):
-    """Install the guard where this bitsandbytes needs it: True on builds that allocate short, else False with
-    bitsandbytes' own quantize_4bit left in place (0.51+)."""
     short = q._quantize_4bit_underallocates()
     original = F.quantize_4bit
     assert q._guard_float_storage_quantize() == short
@@ -82,7 +79,6 @@ def test_supported_releases_under_allocate(q):
     if version <= (0, 50):
         assert q._quantize_4bit_underallocates()
     else:
-        # 0.51 sizes float packed storage as ceil(ceil(n / 2) / itemsize) elements
         assert not q._quantize_4bit_underallocates()
 
 
@@ -153,7 +149,7 @@ def test_aligned_and_byte_storage_pass_straight_through(q):
     _byte_reference(torch.randn(3, 6, dtype = torch.bfloat16), False)
     F.quantize_4bit = spy
     if not _guard(q):
-        return  # nothing wraps bitsandbytes' own quantize_4bit
+        return
     A = torch.randn(64, 64, dtype = torch.bfloat16)
     F.quantize_4bit(A, quant_type = "nf4", quant_storage = torch.bfloat16)
     F.quantize_4bit(torch.randn(3, 6, dtype = torch.bfloat16), quant_type = "nf4")
@@ -189,6 +185,6 @@ def test_set_fsdp2_quant_storage_guards_float_storage(q, monkeypatch, survives, 
     config = _config(**kwargs)
     original = F.quantize_4bit
     q.set_fsdp2_quant_storage(config, torch.bfloat16)
-    guarded = guarded and q._quantize_4bit_underallocates()  # 0.51+: never wrapped
+    guarded = guarded and q._quantize_4bit_underallocates()
     assert (F.quantize_4bit is not original) == guarded
     assert getattr(F.quantize_4bit, "_unsloth_packed_capacity", False) == guarded
