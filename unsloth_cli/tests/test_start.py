@@ -9294,7 +9294,7 @@ def launched(monkeypatch):
     return calls
 
 
-_AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"]}
+_AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"], "vibe": ["-p", "hi"]}
 
 
 @pytest.mark.parametrize(
@@ -9309,6 +9309,13 @@ _AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"]}
         ("opencode", 8_192, "too few", 32768),
         ("opencode", 16_384, "tight", 32768),
         ("opencode", 32_768, "ok", None),
+        ("vibe", 8_192, "too few", 32768),
+        ("vibe", 13_333, "too few", 32768),
+        ("vibe", 14_336, "too few", 32768),
+        ("vibe", 16_384, "tight", 32768),
+        ("vibe", 24_576, "tight", 32768),
+        ("vibe", 32_768, "ok", None),
+        ("vibe", 131_072, "ok", None),
     ],
 )
 @pytest.mark.parametrize("mode", ["tui", "args", "no-launch"])
@@ -9448,7 +9455,7 @@ def test_claude_compaction_point_matches_claude_code(window, compacts_at):
 
 
 @pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize("agent", ["claude", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "opencode", "vibe"])
 def test_agent_context_check_refuses_before_installing_or_loading(
     fake_studio, launched, monkeypatch, agent, running
 ):
@@ -9463,7 +9470,8 @@ def test_agent_context_check_refuses_before_installing_or_loading(
     assert "unsloth/other-GGUF would load with 8,192 tokens of context, too few" in result.output
     assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
     assert not launched
-    assert bool(requirements) is running
+    assert bool(requirements) is (running and agent != "vibe")
+    assert ("for a Connection" in result.output) is (agent != "vibe")
 
 
 @pytest.mark.parametrize("agent", ["claude", "opencode"])
@@ -9482,7 +9490,9 @@ def test_agent_context_check_on_a_connection_never_suggests_a_resize(fake_studio
     assert not launched
 
 
-@pytest.mark.parametrize("agent, suggested", [("claude", 65536), ("opencode", 32768)])
+@pytest.mark.parametrize(
+    "agent, suggested", [("claude", 65536), ("opencode", 32768), ("vibe", 32768)]
+)
 @pytest.mark.parametrize("variant", [None, "Q8_0"])
 def test_agent_context_retry_keeps_the_requested_model(
     fake_studio, launched, agent, suggested, variant
@@ -9518,7 +9528,7 @@ def test_agent_context_check_does_not_resize_a_connection(fake_studio):
     assert "--max-seq-length 65536" not in result.output
 
 
-@pytest.mark.parametrize("agent", ["claude", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "opencode", "vibe"])
 def test_agent_context_retry_keeps_the_load_flags(fake_studio, launched, agent):
     flags = ["--no-load-in-4bit", "--tensor-parallel", "--gpu-memory-mode", "manual"]
     args = [
@@ -9581,6 +9591,8 @@ def test_agent_context_retry_names_a_typed_key_without_echoing_it(fake_studio, l
         ("claude", ["--resume"], 65536),
         ("opencode", ["-c"], 32768),
         ("opencode", ["--session", "ses_1", "--fork"], 32768),
+        ("vibe", ["--continue"], 32768),
+        ("vibe", ["--resume", "abc123"], 32768),
     ],
 )
 def test_agent_context_check_refuses_a_resumed_session(
@@ -9594,7 +9606,12 @@ def test_agent_context_check_refuses_a_resumed_session(
 
 
 @pytest.mark.parametrize(
-    "agent, args", [("claude", ["-p", "SECRET_PROMPT"]), ("opencode", ["run", "SECRET_PROMPT"])]
+    "agent, args",
+    [
+        ("claude", ["-p", "SECRET_PROMPT"]),
+        ("opencode", ["run", "SECRET_PROMPT"]),
+        ("vibe", ["-p", "SECRET_PROMPT"]),
+    ],
 )
 def test_agent_context_warning_never_echoes_a_scripted_prompt(fake_studio, launched, agent, args):
     fake_studio.state["models"] = [{**MODEL, "context_length": 8_192}]
@@ -9628,7 +9645,9 @@ def test_opencode_context_retry_keeps_max_tokens(fake_studio, launched):
     assert launched
 
 
-@pytest.mark.parametrize("agent, suggested", [("claude", 65536), ("opencode", 32768)])
+@pytest.mark.parametrize(
+    "agent, suggested", [("claude", 65536), ("opencode", 32768), ("vibe", 32768)]
+)
 def test_agent_context_retry_restarts_the_model_after_fitting(
     fake_studio, launched, monkeypatch, agent, suggested
 ):
