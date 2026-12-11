@@ -700,7 +700,6 @@ def test_paged_alias_cache_lets_the_state_go(env, monkeypatch):
     del t
     gc.collect()
     assert ref() is None and own._PAGED_ALIASES == {}
-    # an alias still held keeps the memory: readable and writable
     assert torch.equal(alias, torch.arange(64, dtype = torch.float32))
     alias.add_(1)
     assert alias[0].item() == 1.0

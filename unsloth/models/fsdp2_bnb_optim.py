@@ -134,7 +134,7 @@ def _local_grad(grad, DTensor):
     return grad
 
 
-# id(local shard) -> (weakref to it, its alias): one alias per shard, so the per-weight route's caches keep hitting.
+# One alias per shard, so the per-weight route's caches keep hitting.
 _SHARD_ALIASES = {}
 
 

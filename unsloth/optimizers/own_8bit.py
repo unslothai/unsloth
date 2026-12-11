@@ -537,7 +537,7 @@ def _embedding_get_config(original):
 _PAGED_ALIASES = {}
 
 
-# torch < 2.9 imports on the memory's device (managed: where it was allocated), then copies to a requested device.
+# torch < 2.9 imports on the memory's device (managed: where it was allocated), not the requested one.
 _CAI_ON_REQUESTED_DEVICE = tuple(
     int(x) for x in torch.__version__.split("+")[0].split(".")[:2] if x.isdigit()
 ) >= (2, 9)
@@ -562,7 +562,7 @@ def _paged_alias(t, device):
     key = id(t)
     seen = _PAGED_ALIASES.get(key)
     if seen is not None and seen[0]() is t:
-        return seen[1]  # None: cannot be aliased; cached, so it is tried once
+        return seen[1]
     alias = None
     if t.is_contiguous() and t.numel() > 0:
         try:
