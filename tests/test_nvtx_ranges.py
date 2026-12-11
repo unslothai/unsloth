@@ -66,7 +66,7 @@ def test_ranges_on(monkeypatch, tmp_path):
     trainer = _tiny_trainer(tmp_path)
     installed = mod.maybe_install_nvtx_ranges(trainer)
     assert set(PHASES) <= set(installed)
-    assert mod.maybe_install_nvtx_ranges(trainer) == []  # idempotent
+    assert mod.maybe_install_nvtx_ranges(trainer) == []
     names = _profile_names(trainer)
     for phase in PHASES:
         assert phase in names, (phase, sorted(n for n in names if "unsloth" in n))
@@ -78,7 +78,6 @@ def test_ranges_off(monkeypatch, tmp_path):
     trainer = _tiny_trainer(tmp_path)
     n_callbacks = len(trainer.callback_handler.callbacks)
     assert mod.maybe_install_nvtx_ranges(trainer) == []
-    # Nothing wrapped, nothing added: the step runs the same code as without the feature.
     assert "compute_loss" not in vars(trainer)
     assert "backward" not in vars(trainer.accelerator)
     assert len(trainer.callback_handler.callbacks) == n_callbacks
@@ -153,7 +152,6 @@ def test_trainer_wiring_source():
 
 
 def test_off_step_time_unchanged(monkeypatch, tmp_path):
-    """A/A guard: off path is the untouched Trainer, so step time matches a trainer that never saw the hook."""
     mod = _load(False, monkeypatch)
 
     def timed(install):
@@ -164,7 +162,7 @@ def test_off_step_time_unchanged(monkeypatch, tmp_path):
         trainer.train()
         return time.perf_counter() - t0
 
-    timed(False)  # warm up
+    timed(False)
     base = sorted(timed(False) for _ in range(3))[1]
     off = sorted(timed(True) for _ in range(3))[1]
     assert off < base * 1.5 + 0.05, (base, off)

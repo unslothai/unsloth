@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_NVTX=1 phase ranges (unsloth::forward, backward, optimizer_step, grpo_*) for nsys and
-torch.profiler. Read once at import: off wraps nothing. Ranges sit on trainer methods, outside torch.compile.
-"""
+"""Opt-in UNSLOTH_NVTX=1 phase ranges for nsys/torch.profiler. Ranges wrap trainer methods, outside torch.compile."""
 
 import functools
 import os
@@ -39,8 +37,6 @@ def _use_cuda_nvtx():
 
 
 class nvtx_range:
-    """Context manager: record_function always, plus an NVTX range when CUDA is available."""
-
     __slots__ = ("name", "_rf", "_nvtx")
 
     def __init__(self, name):
@@ -101,8 +97,6 @@ _RL_METHODS = (
 def _optimizer_callback():
     from transformers import TrainerCallback
     class UnslothNvtxOptimizerCallback(TrainerCallback):
-        """Brackets optimizer.step(): Trainer calls on_pre_optimizer_step right before it, on_optimizer_step right after."""
-
         def __init__(self):
             self._range = None
 
@@ -120,7 +114,6 @@ def _optimizer_callback():
 
 
 def install_nvtx_ranges(trainer):
-    """Wrap this trainer's phases in named ranges. Idempotent. Returns the list of installed range names."""
     if getattr(trainer, "_unsloth_nvtx_installed", False):
         return []
     installed = []
@@ -147,7 +140,6 @@ def install_nvtx_ranges(trainer):
 
 
 def maybe_install_nvtx_ranges(trainer):
-    """Init time hook: a no-op unless UNSLOTH_NVTX=1 was set before import."""
     if not NVTX_ENABLED:
         return []
     try:

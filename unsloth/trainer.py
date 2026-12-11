@@ -1714,7 +1714,7 @@ def _super_create_optimizer_takes_model():
     return _SUPER_CREATE_OPTIMIZER_TAKES_MODEL
 
 
-# UNSLOTH_NVTX=1, read once at import: phase ranges for nsys / torch.profiler. Off adds nothing per step.
+# UNSLOTH_NVTX is read once, at import; changing it afterwards has no effect.
 from .utils.nvtx_ranges import (
     NVTX_ENABLED as _NVTX_ENABLED,
     maybe_install_nvtx_ranges as _maybe_install_nvtx_ranges,
