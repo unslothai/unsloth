@@ -306,7 +306,9 @@ def test_bootstrap_uses_gloo_without_nccl(monkeypatch):
         "paged_ademamix_8bit",
     ],
 )
-def test_bnb_optimizers_without_torch_equivalent_are_refused(optim):
+def test_bnb_optimizers_without_torch_equivalent_are_refused(optim, monkeypatch):
+    # Lion / AdEMAMix step local shards by default; without that (UNSLOTH_FSDP2_BNB_LOCAL=0) nothing replaces them.
+    monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
     native = _load_native()
     args = types.SimpleNamespace(optim = optim)
     with pytest.raises(ValueError, match = "adamw_torch"):

@@ -1,0 +1,387 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""bitsandbytes Lion and AdEMAMix (8-bit and 32-bit) under native FSDP2, stepped on the local shards (gloo
+world of 2, CPU, bitsandbytes' CPU kernels). Both updates are elementwise, as AdamW's, so:
+
+* the local-shard optimizer equals bitsandbytes stepping each rank's plain shard (bitwise), 32-bit Lion equals
+  one process stepping the full tensors (bitwise), and the 8-bit ones stay close to it (blocks differ);
+* the full optimizer state round-trips (Lion: state1 only; AdEMAMix: state1 holds both EMAs, (2, *shape)), its
+  shapes are the full parameter's (world size independent), and a step after the reload equals one without it;
+* a Trainer with optim = 'lion_8bit' / 'ademamix_8bit' keeps bitsandbytes on the local shards (it was refused
+  before) and a checkpoint resume ends on the same weights as the uninterrupted run;
+* UNSLOTH_FSDP2_BNB_LOCAL=0 still refuses them (torch has no Lion / AdEMAMix to switch to)."""
+
+import multiprocessing
+import os
+
+if multiprocessing.parent_process() is not None or getattr(
+    multiprocessing.current_process(), "_inheriting", False
+):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+
+import datetime  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+import types  # noqa: E402
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_fsdp2_native_units import _load_native  # noqa: E402
+from test_fsdp2_native_trainer_ckpt_gloo import _free_port, _model, _stub_unsloth_save  # noqa: E402
+from test_fsdp2_native_trainer_args_gloo import _install_wrapped_trainer_init  # noqa: E402
+from test_fsdp2_native_bnb_8bit_gloo import (  # noqa: E402
+    _SHAPES,
+    _Toy,
+    _grads,
+    _groups,
+    _locals,
+    _raw,
+    _set_grads,
+)
+
+pytest.importorskip("bitsandbytes")
+
+# name -> (bitsandbytes class name, kwargs, 8-bit state)
+_OPTIMS = {
+    "lion_8bit": ("Lion", {"optim_bits": 8}, True),
+    "lion_32bit": ("Lion", {"optim_bits": 32}, False),
+    "paged_lion_8bit": ("Lion", {"optim_bits": 8, "is_paged": True}, True),
+    "ademamix_8bit": ("AdEMAMix", {"optim_bits": 8}, True),
+    "ademamix_8bit_sched": ("AdEMAMix", {"optim_bits": 8, "t_alpha": 5, "t_beta3": 5}, True),
+}
+
+
+def _build(name, groups):
+    import bitsandbytes as bnb
+    cls_name, kwargs, _ = _OPTIMS[name]
+    return getattr(bnb.optim, cls_name)(groups, lr = 1e-2, weight_decay = 0.01, **kwargs)
+
+
+def _case_unit(rank, tmp, name):
+    import bitsandbytes as bnb
+    from torch.distributed.device_mesh import init_device_mesh
+
+    from unsloth.models.fsdp2_bnb_optim import is_local_shard_bnb_optimizer, localize_bnb_optimizer
+
+    mesh = init_device_mesh("cpu", (2,))
+    model = _Toy(mesh, 0)
+    optimizer = _build(name, _groups(model))
+    res = {"localized": bool(localize_bnb_optimizer(optimizer))}
+    if not res["localized"]:
+        return res
+    assert is_local_shard_bnb_optimizer(optimizer)
+
+    # bitsandbytes over this rank's plain shards, with one process's 8-bit choice (full numel >= min_8bit_size).
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    local0 = _locals(model)
+    ref = {n: torch.nn.Parameter(t.clone()) for n, t in local0.items() if t.numel() > 0}
+    for n, p in ref.items():
+        manager.override_config(
+            p, "min_8bit_size", 0 if getattr(model, n).numel() >= 4096 else 10**9
+        )
+    ref_opt = _build(
+        name,
+        [
+            {"params": [ref[n] for n in ("w", "b", "row") if n in ref]},
+            {"params": [ref[n] for n in ("odd", "mis", "rep") if n in ref], "lr": 5e-3},
+        ],
+    )
+    # One process over the full tensors.
+    single = {
+        n: torch.nn.Parameter(
+            (
+                getattr(model, n).full_tensor() if n in _SHAPES else getattr(model, n).detach()
+            ).clone()
+        )
+        for n in local0
+    }
+    single_opt = _build(
+        name,
+        [
+            {"params": [single[n] for n in ("w", "b", "row")]},
+            {"params": [single[n] for n in ("odd", "mis", "rep")], "lr": 5e-3},
+        ],
+    )
+    for step in range(3):
+        if step == 2:
+            for opt in (optimizer, ref_opt, single_opt):
+                opt.param_groups[0]["lr"] = 2e-3
+        grads = _grads(step)
+        _set_grads(model, grads)
+        for n, p in ref.items():
+            g = getattr(model, n).grad
+            p.grad = (g._local_tensor if hasattr(g, "_local_tensor") else g).clone()
+        for n, p in single.items():
+            p.grad = grads[n].clone()
+        optimizer.step()
+        ref_opt.step()
+        single_opt.step()
+        optimizer.zero_grad(set_to_none = True)
+    now = _locals(model)
+    res["vs_shard_bnb"] = max((now[n] - ref[n].detach()).abs().max().item() for n in ref)
+    res["moved"] = min((now[n] - local0[n]).abs().max().item() for n in ref)
+    rel = {}
+    for n in local0:
+        got = getattr(model, n)
+        got = got.full_tensor() if n in _SHAPES else got.detach()
+        rel[n] = ((got - single[n].detach()).norm() / (single[n].detach().norm() + 1e-12)).item()
+    res["vs_single_rel"] = max(rel.values())
+    res["state_keys"] = sorted(k for k in optimizer.state[model.w] if k.startswith("state"))
+    res["dtype_w"] = str(optimizer.state[model.w]["state1"].dtype)
+
+    native = sys.modules["unsloth.models.fsdp2_native"]
+    path = os.path.join(tmp, f"optimizer_{name}.pt")
+    native.native_save_optimizer(model, optimizer, path)  # collective, written by rank 0
+    full = torch.load(path, map_location = "cpu", weights_only = True)
+    res["full_shapes"] = {
+        n: {k: list(v.shape) for k, v in full["state"][n].items() if k.startswith("state")}
+        for n in local0
+    }
+    if name == "lion_32bit":  # fp32 elementwise: the full state equals one process's, bit for bit
+        res["full_vs_single"] = max(
+            (full["state"][n]["state1"] - single_opt.state[single[n]]["state1"]).abs().max().item()
+            for n in local0
+        )
+    model2 = _Toy(mesh, 0)
+    with torch.no_grad():
+        for (_, p), (_, q) in zip(model.named_parameters(), model2.named_parameters()):
+            (q._local_tensor if hasattr(q, "_local_tensor") else q).copy_(
+                p._local_tensor if hasattr(p, "_local_tensor") else p
+            )
+    optimizer2 = _build(name, _groups(model2))
+    localize_bnb_optimizer(optimizer2)
+    native.native_load_optimizer(model2, optimizer2, path)
+    raw1, raw2 = _raw(optimizer, model), _raw(optimizer2, model2)
+    mismatch = []
+    for n in raw1:
+        if sorted(raw1[n]) != sorted(raw2[n]):
+            mismatch.append((n, sorted(raw1[n]), sorted(raw2[n])))
+            continue
+        for k, v in raw1[n].items():
+            if not (torch.equal(v, raw2[n][k]) if torch.is_tensor(v) else v == raw2[n][k]):
+                mismatch.append((n, k))
+    res["reload_mismatch"] = mismatch
+    grads = _grads(7)
+    _set_grads(model, grads)
+    _set_grads(model2, grads)
+    optimizer.step()
+    optimizer2.step()
+    a, b = _locals(model), _locals(model2)
+    res["after_reload_step_diff"] = max((a[n] - b[n]).abs().max().item() for n in a if a[n].numel())
+    return res
+
+
+def _trainer_case(
+    tmp,
+    optim,
+    resume_from = None,
+    max_steps = 4,
+):
+    from datasets import Dataset
+    from transformers import Trainer, TrainingArguments
+
+    _install_wrapped_trainer_init()
+    rows = [{"input_ids": list(range(5, 37)), "labels": list(range(5, 37))}] * 8
+    args = TrainingArguments(
+        output_dir = os.path.join(tmp, "out_" + optim),
+        report_to = [],
+        use_cpu = True,
+        optim = optim,
+        max_steps = max_steps,
+        learning_rate = 1e-4,
+        per_device_train_batch_size = 1,
+        lr_scheduler_type = "linear",
+        save_strategy = "steps",
+        save_steps = 2,
+        logging_steps = 1,
+        seed = 0,
+        data_seed = 0,
+    )
+    trainer = Trainer(model = _model(False, 1, tmp), args = args, train_dataset = Dataset.from_list(rows))
+    trainer.train(resume_from_checkpoint = resume_from)
+    return trainer
+
+
+def _case_trainer(rank, tmp, optim):
+    import torch.distributed as dist
+    from torch.distributed.tensor import DTensor
+
+    native = _load_native()
+    _stub_unsloth_save()
+    trainer = _trainer_case(tmp, optim)
+    inner = native._inner_optimizer(trainer.optimizer)
+    res = {
+        "optim": str(getattr(trainer.args.optim, "value", trainer.args.optim)),
+        "cls": type(inner).__name__,
+        "name": getattr(inner, "optimizer_name", None),
+        "local_shards": getattr(type(inner), "_unsloth_fsdp2_local_shards", False),
+        "losses": [h["loss"] for h in trainer.state.log_history if "loss" in h],
+    }
+    model = native._native_root(trainer.model)
+    final = {
+        n: (p.full_tensor() if isinstance(p, DTensor) else p).detach().clone()
+        for n, p in model.named_parameters()
+    }
+    ckpt = os.path.join(tmp, "out_" + optim, "checkpoint-2")
+    dist.barrier()
+    resumed = _trainer_case(tmp, optim, resume_from = ckpt)
+    again = {
+        n: (p.full_tensor() if isinstance(p, DTensor) else p).detach().clone()
+        for n, p in native._native_root(resumed.model).named_parameters()
+    }
+    res["resume_diff"] = max((again[n] - final[n]).abs().max().item() for n in final)
+    res["resume_steps"] = resumed.state.global_step
+    return res
+
+
+def _worker(rank, world, port, out, case, tmp, arg):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        WORLD_SIZE = str(world),
+        LOCAL_RANK = str(rank),
+        LOCAL_WORLD_SIZE = str(world),
+        UNSLOTH_FSDP2 = "1",
+    )
+    import torch.distributed as dist
+
+    dist.init_process_group(
+        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
+    )
+    try:
+        _load_native()
+        res = {"unit": _case_unit, "trainer": _case_trainer}[case](rank, tmp, arg)
+        out.put((rank, res))
+    except Exception as exc:
+        import traceback
+        out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
+    finally:
+        try:
+            dist.destroy_process_group()
+        except Exception:
+            pass
+
+
+def _run(
+    case,
+    tmp_path,
+    arg,
+    timeout = 300,
+):
+    import torch.multiprocessing as mp
+
+    out = mp.get_context("spawn").Queue()
+    procs = mp.start_processes(
+        _worker,
+        args = (2, _free_port(), out, case, str(tmp_path), arg),
+        nprocs = 2,
+        join = False,
+        start_method = "spawn",
+    )
+    deadline = time.time() + timeout
+    try:
+        while not procs.join(timeout = 5):
+            if time.time() > deadline:
+                for p in procs.processes:
+                    p.kill()
+                pytest.fail(
+                    f"{case}: the ranks did not finish within {timeout} s (hung collective)"
+                )
+    except mp.ProcessExitedException as exc:
+        pytest.fail(f"{case}: a rank died ({exc})")
+    results = {}
+    while not out.empty():
+        rank, r = out.get(timeout = 5)
+        results[rank] = r
+    assert sorted(results) == [0, 1], results
+    for rank, r in results.items():
+        print("LION_ADEMAMIX_RESULT", case, arg, rank, r)
+        assert "crash" not in r, r["crash"]
+    return results
+
+
+_CPU_FSDP2 = pytest.mark.skipif(
+    not hasattr(torch.distributed, "init_process_group")
+    or not torch.distributed.is_gloo_available(),
+    reason = "needs torch.distributed with gloo",
+)
+
+
+@_CPU_FSDP2
+@pytest.mark.parametrize("name", list(_OPTIMS))
+def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
+    results = _run("unit", tmp_path, name)
+    eight_bit = _OPTIMS[name][2]
+    ademamix = name.startswith("ademamix")
+    for rank, r in results.items():
+        assert r["localized"], r
+        assert r["vs_shard_bnb"] == 0.0, r  # bitwise bitsandbytes on the plain shard
+        assert r["moved"] > 0.0, r
+        assert r["dtype_w"] == ("torch.uint8" if eight_bit else "torch.float32"), r
+        assert r["state_keys"] == (["state1", "state2"] if ademamix else ["state1"]), r
+        # one process: exact for fp32 Lion; the 8-bit blocks (and AdEMAMix's fp32 rounding order) differ.
+        assert r["vs_single_rel"] < (0.0 + 1e-12 if name == "lion_32bit" else 2e-2), r
+        assert r["reload_mismatch"] == [], r
+        assert r["after_reload_step_diff"] == 0.0, r
+    full = results[0]["full_shapes"]
+    for n, shape in {**_SHAPES, "rep": (4096,)}.items():
+        want = (
+            {"state1": [2, *shape], "state2": list(shape)} if ademamix else {"state1": list(shape)}
+        )
+        assert full[n] == want, (n, full[n])
+    if name == "lion_32bit":
+        assert results[0]["full_vs_single"] == 0.0, results[0]
+
+
+@_CPU_FSDP2
+@pytest.mark.parametrize("optim", ["lion_8bit", "ademamix_8bit"])
+def test_trainer_keeps_lion_and_ademamix_and_resumes(optim, tmp_path):
+    pytest.importorskip("datasets")
+    results = _run("trainer", tmp_path, optim, timeout = 600)
+    want_name = "lion" if optim.startswith("lion") else "ademamix"
+    for rank, r in results.items():
+        assert r["optim"] == optim, r
+        assert r["name"] == want_name and r["local_shards"] is True, r
+        assert r["losses"] and all(x == x for x in r["losses"]), r
+        assert r["resume_steps"] == 4, r
+        assert r["resume_diff"] == 0.0, r
+
+
+@pytest.mark.parametrize(
+    "optim", ["lion_8bit", "paged_lion_32bit", "ademamix", "paged_ademamix_8bit"]
+)
+def test_swap_keeps_lion_and_ademamix_and_refuses_them_when_local_is_off(optim, monkeypatch):
+    native = _load_native()
+    monkeypatch.setattr(native, "_bnb_local_shards_available", lambda cpu_shards = False: True)
+    args = types.SimpleNamespace(optim = optim)
+    assert native._swap_bnb_optimizer(args) is False
+    assert args.optim == optim
+    monkeypatch.setattr(native, "_bnb_local_shards_available", lambda cpu_shards = False: False)
+    with pytest.raises(ValueError, match = "adamw_torch"):
+        native._swap_bnb_optimizer(args)
+    assert args.optim == optim
+
+
+def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
+    import bitsandbytes as bnb
+
+    from unsloth.models.fsdp2_bnb_optim import supports_local_shards
+
+    p = [torch.nn.Parameter(torch.zeros(8))]
+    for cls, kwargs in (
+        (bnb.optim.Lion8bit, {}),
+        (bnb.optim.Lion32bit, {}),
+        (bnb.optim.PagedLion8bit, {}),
+        (bnb.optim.AdEMAMix8bit, {}),
+        (bnb.optim.AdEMAMix, {"optim_bits": 32}),
+        (bnb.optim.PagedAdEMAMix8bit, {}),
+        (bnb.optim.AdamW8bit, {}),
+    ):
+        assert supports_local_shards(cls(p, **kwargs)), cls.__name__
+    # Per-tensor trust ratios (LAMB, LARS) are not shard local.
+    assert not supports_local_shards(bnb.optim.LAMB8bit(p))
+    assert not supports_local_shards(bnb.optim.LARS8bit(p, lr = 1e-3, momentum = 0.9))

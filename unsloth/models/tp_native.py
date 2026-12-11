@@ -8434,7 +8434,8 @@ def _tp_localize_bnb(optimizer):
         return
     raise RuntimeError(
         f"Unsloth: a tensor parallel model's parameters are DTensors, which this bitsandbytes optimizer "
-        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW step local shards. Use optim = "
+        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards. "
+        "Use optim = "
         "'adamw_8bit' or 'adamw_torch'." + _env_hint()
     )
 
