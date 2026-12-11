@@ -35962,31 +35962,32 @@ async def openai_chat_completions(
     return response
 
 
-async def _connection_memory_window(payload) -> Optional[int]:
-    """The window saved memory is sized against on a connection chat.
+# Self-hosted servers may serve a smaller window than any catalogue lists.
+_MEMORY_SELF_HOSTED_PROVIDERS = _SERVED_WINDOW_PROVIDERS | {
+    "lemonade",
+    REMOTE_UNSLOTH_PROVIDER_TYPE,
+}
 
-    The UI sends context_window only for catalogued models with auto-compaction on; without it
-    memory fell back to a 4K window and kept about one fact, so a cloud model could not read or
-    edit the rest.
-    """
+
+async def _connection_memory_window(payload) -> Optional[int]:
+    """Without context_window (auto-compaction off) memory fell back to 4K and kept about one fact."""
     if payload.context_window:
         return payload.context_window
     provider_type = payload.provider_type
     if not provider_type and payload.provider_id:
         config = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
         provider_type = config["provider_type"] if config else None
+    if not provider_type or provider_type in _MEMORY_SELF_HOSTED_PROVIDERS:
+        return None
     model = payload.external_model or payload.model
-    if provider_type and model:
+    if model:
         from routes.providers import cached_catalog_model_context
         window = cached_catalog_model_context(provider_type, model)
         if window:
             return window
-    # A self-hosted server may serve a small window; keep the conservative default there.
-    if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
-        return None
     from core.chat_memory import MAX_BYTES
 
-    # Room for every saved fact: 16 window tokens per memory byte, both 2 KB scopes plus their keys.
+    # 16 window tokens per memory byte: room for both full scopes plus their keys.
     return 16 * 4 * MAX_BYTES
 
 

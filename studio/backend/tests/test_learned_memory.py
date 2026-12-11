@@ -386,12 +386,13 @@ def test_memory_budget_uses_serving_window_after_routing(db, monkeypatch, hosted
 @pytest.mark.parametrize(
     "provider_type, catalogued, expected_window",
     [
-        # Hosted and not catalogued: every saved fact, not the 4K local fallback.
         ("openrouter", None, 131072),
-        # Catalogued but sent without context_window (auto-compaction off).
         ("openai", 8192, 8192),
-        # A self-hosted server may serve a small window, so it keeps the default.
+        # Self-hosted: the served window may be smaller than the catalogued one.
         ("vllm", None, 4096),
+        ("ollama", 131072, 4096),
+        ("lemonade", None, 4096),
+        ("unsloth_studio", 131072, 4096),
     ],
 )
 def test_connection_memory_is_sized_without_a_request_window(
