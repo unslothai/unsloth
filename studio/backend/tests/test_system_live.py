@@ -171,6 +171,31 @@ def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
     assert monitor.get(entry_id)["live_completion_tokens"] is None
 
 
+def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    # A thinking model streams reasoning first, through mark_first_token only.
+    for _ in range(11):
+        monitor.mark_first_token(entry_id)
+        clock["now"] += 0.1
+    snapshot = monitor.get(entry_id)
+    assert snapshot["live_tok_per_sec"] == pytest.approx(10 / 1.1, abs = 0.01)
+    assert snapshot["live_completion_tokens"] == 11
+
+    for _ in range(10):
+        monitor.append_reply(entry_id, "b")
+        clock["now"] += 0.1
+    assert monitor.get(entry_id)["live_completion_tokens"] == 21
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20 / 2.1, abs = 0.01)
+
+    # Output the model did not decode is not a token.
+    monitor.mark_first_token(entry_id, decoded = False)
+    assert monitor.get(entry_id)["live_completion_tokens"] == 21
+
+
 class _Temp:
     def __init__(self, label, current):
         self.label = label

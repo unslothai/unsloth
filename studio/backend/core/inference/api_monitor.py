@@ -766,6 +766,9 @@ class ApiMonitor:
                 entry.first_token_monotonic = now
             if decoded and entry.first_decode_monotonic is None:
                 entry.first_decode_monotonic = now
+            # Reasoning and tool-call deltas land here, not in append_reply; count them for the live rate.
+            if decoded and entry.status == "running":
+                entry.stream_deltas += 1
             entry.running_phase = "token_generation" if decoded else None
 
     def set_reply(self, entry_id: Optional[str], text: str) -> None:
