@@ -215,6 +215,8 @@ if triton is not None:
 
 
 _H = {}
+# X is a CUDA tensor here, so CUDA is initialized: skip torch.cuda.current_device()'s lazy-init check.
+_current_device = getattr(torch._C, "_cuda_getDevice", None) or torch.cuda.current_device
 _CONFIG_ENV = os.environ.get("UNSLOTH_INT8_DECODE_CONFIG", "")
 
 
@@ -280,14 +282,16 @@ def int8_decode_linear(
     """X [M, K] (16 bit, M <= MAX_ROWS) @ W^T (+ scale * (X @ A^T) @ B^T) -> [M, N]; W from the rotated codes Q, S."""
     M, K = X.shape
     N = Q.shape[0]
+    device = X.device
     if out is None:
-        out = torch.empty((M, N), dtype = X.dtype, device = X.device)
+        out = torch.empty((M, N), dtype = X.dtype, device = device)
     has_lora = A is not None
     R = A.shape[0] if has_lora else 0
-    block_r = max(16, triton.next_power_of_2(R)) if has_lora else 16
-    block_m = max(16, triton.next_power_of_2(M))
-    index = X.device.index
-    current = torch.cuda.current_device()
+    # max(16, next power of two), without a Python call per size.
+    block_r = max(16, 1 << (R - 1).bit_length()) if has_lora else 16
+    block_m = max(16, 1 << (M - 1).bit_length())
+    index = device.index
+    current = _current_device()
     if index is None:
         index = current
     # One lookup per call: the tile for this shape on this device, or _NO_FIT once it overflowed shared memory.
@@ -307,12 +311,12 @@ def int8_decode_linear(
     sk = -(-K // k_per_split)
     partials = (
         torch.empty(
-            sk * block_m * (N + (block_r if has_lora else 0)), dtype = torch.float32, device = X.device
+            sk * block_m * (N + (block_r if has_lora else 0)), dtype = torch.float32, device = device
         )
         if sk > 1
         else out
     )
-    h = _hadamard(X.device, X.dtype)
+    h = _hadamard(device, X.dtype)
     inv_norm = 1.0 / (GROUP**0.5)
     try:
         # Triton launches on the current device: a layer on another GPU (device_map) launches under its own.
@@ -413,12 +417,12 @@ _forward_ad = torch.autograd.forward_ad
 def _tracing():
     """A TorchFunctionMode / TorchDispatchMode (make_fx, fake tensors), torch.func transform, forward AD or JIT
     trace never sees the raw-pointer write: those keep the dispatched ops."""
-    return (
-        getattr(_forward_ad, "_current_level", -1) >= 0
+    return bool(
+        _function_mode_on()
+        or _dispatch_depth()
         or _functorch_active()
-        or _function_mode_on()
-        or _dispatch_depth() != 0
         or _jit_state() is not None
+        or _forward_ad._current_level >= 0
     )
 
 
@@ -441,13 +445,14 @@ def decode_linear_for_state(state, X, A, B, scale, out):
         return None
     bsz, _, K = X.shape
     wq, ws = state.wq, state.ws
+    device = X.device
     if (
         wq is None
         or not (1 <= bsz <= MAX_ROWS)
         or X.dtype not in (torch.bfloat16, torch.float16)
-        or not X.is_cuda
-        or wq.device != X.device
-        or not device_supported(X.device)
+        or device.type != "cuda"
+        or wq.device != device
+        or not device_supported(device)
         or wq.shape[1] != K
         or K % GROUP
         or wq.stride(1) != 1
@@ -457,8 +462,14 @@ def decode_linear_for_state(state, X, A, B, scale, out):
     if torch.is_grad_enabled() and X.requires_grad:
         STATS["rejected"] += 1
         return None
-    # BLAS never reads the adapters at scale 0; here 0 * (a NaN or an fp16 overflow in X @ A) would be NaN.
-    if (A is not None and scale == 0) or _tracing():
+    # _tracing() inlined (per projection per token): C-level reads only, the commonest mode first.
+    if (
+        _function_mode_on()
+        or _dispatch_depth()
+        or _functorch_active()
+        or _jit_state() is not None
+        or _forward_ad._current_level >= 0
+    ):
         STATS["rejected"] += 1
         return None
     N = wq.shape[0]
@@ -467,6 +478,10 @@ def decode_linear_for_state(state, X, A, B, scale, out):
         return None
     X2 = X.view(bsz, K) if X.is_contiguous() else X.reshape(bsz, K).contiguous()
     if A is not None:
+        # BLAS never reads the adapters at scale 0; here 0 * (a NaN or an fp16 overflow in X @ A) would be NaN.
+        if scale == 0:
+            STATS["rejected"] += 1
+            return None
         if A.stride(1) != 1 or B.stride(1) != 1 or A.dtype != X.dtype or B.dtype != X.dtype:
             A, B = A.to(X.dtype).contiguous(), B.to(X.dtype).contiguous()
     o2 = None
