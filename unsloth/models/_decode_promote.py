@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() on a model with offload_layers disk-tier layers: every decode token reads each of them from the drive.
-Before a generate, as many as fit move into the card memory the generate does not need (sized from the KV cache of
-the request and the working set measured on earlier generates of that shape); they go back to disk when training
-resumes (for_training, or the trainer's model.train()). An out-of-memory error after a promotion puts them back and
-retries the generate without it, once, then leaves promotion off. UNSLOTH_DECODE_PROMOTE = 0 turns it off."""
-
 import functools
 import os
 import time
@@ -15,14 +9,14 @@ import torch
 
 __all__ = ["generate_with_decode_promote", "demote_for_training"]
 
-# A generate that cannot fit beside promoted layers turns promotion off for the rest of the process.
+# Set by an out-of-memory generate after a promotion: promotion stays off for the process.
 _DISABLED = [False]
 # Promoting costs about one token's reads of the moved layers: shorter generates keep them on disk.
 _MIN_NEW_TOKENS = 4
-# Working set floor before a generate of this shape was measured, and the margin on top of every estimate.
+# Working-set floor and the safety margin, applied to every estimate.
 _FLOOR_BYTES = 5 << 28
 _MARGIN = 1.10
-# Per decode step only the memory left after each forward is seen: the forward's own peak sits above it.
+# Samples are taken after each forward; the forward's own peak sits above them.
 _STEP_PEAK = 1.25
 _WS = "_unsloth_decode_working_set"
 _PROMOTED = "_unsloth_decode_promoted"
@@ -40,7 +34,6 @@ def _enabled():
 
 
 def _swapper(model):
-    """The model's block swap when it can promote reversibly and has layers on disk, else None."""
     swapper = getattr(model, "_unsloth_block_swap", None)
     if (
         swapper is None
@@ -48,7 +41,7 @@ def _swapper(model):
         or not hasattr(swapper, "demote_vram_promotions")
     ):
         return None
-    # Layers an earlier generate moved keep the swap eligible: a larger generate may need them back on disk.
+    # Keep the swap eligible while promoted layers can still be demoted.
     if not swapper.__dict__.get("_vram_demotable") and not any(
         getattr(b, "disk", None) is not None for b in getattr(swapper, "blocks", ())
     ):
@@ -84,14 +77,11 @@ def _rows(model, kwargs, batch):
 
 
 def _bucket(n):
-    """Prompt lengths in powers of two: shapes in one bucket share a measured working set."""
     return 1 << max(0, int(n) - 1).bit_length()
 
 
 def _kv_bytes(model, rows, tokens):
-    """KV cache bytes of a generate: attention layers grow with every token (sliding ones too: Unsloth's fast decode
-    buffers keep the whole sequence and only attend within the window), linear attention ones keep a fixed state
-    (inside the measured working set)."""
+    """KV bytes: every attention layer counts the full length, sliding ones too (the fast decode buffers keep it all)."""
     config = getattr(model, "config", None)
     config = getattr(config, "text_config", None) or config
     if config is None:
@@ -118,11 +108,9 @@ def _kv_bytes(model, rows, tokens):
 
 
 def _working_set(model, key):
-    """Bytes a generate of this (rows, prompt bucket) shape needed on top of what it found allocated: measured, or
-    scaled linearly in rows x length from the nearest shape measured, else the floor."""
     table = model.__dict__.get(_WS) or {}
     if key in table:
-        # Never below the floor: forward-end samples miss peaks inside a forward (expert and staging temporaries).
+        # Measurements are floored too: forward-end samples miss peaks inside a forward.
         return max(_FLOOR_BYTES, table[key])
     if not table:
         return _FLOOR_BYTES
@@ -136,7 +124,6 @@ def _promote(model, swapper, device, need):
     torch.cuda.empty_cache()
     free, _ = torch.cuda.mem_get_info(device)
     if free < need and swapper.__dict__.get("_vram_demotable"):
-        # An earlier generate's layers leave this one too little room: back to disk first.
         demote_for_training(model)
         torch.cuda.empty_cache()
         free, _ = torch.cuda.mem_get_info(device)
@@ -150,7 +137,6 @@ def _promote(model, swapper, device, need):
 
 
 def demote_for_training(model):
-    """Put back on disk what a generate promoted (for_training, the trainer's model.train()). Cheap when nothing is."""
     swapper = getattr(model, "_unsloth_block_swap", None)
     demote = getattr(swapper, "demote_vram_promotions", None)
     if demote is None or not swapper.__dict__.get("_vram_demotable"):
@@ -160,8 +146,6 @@ def demote_for_training(model):
 
 
 def _demote_on_train(model):
-    """The next model.train() (a trainer resuming) demotes: a flag on the model plus a check in its class's train()
-    (installed once per class), so eval-mode train(False) calls and other models pass through."""
     cls = type(model)
     if not getattr(cls.train, "_unsloth_decode_demote", False):
         original = cls.train
@@ -204,8 +188,7 @@ def _set_rng_state(saved):
 
 
 def _training_state(model):
-    """What a generate's own restore puts back on success (training mode, checkpointing, module modes): a generate
-    that raises skips it, so the out-of-memory retry starts from it instead of the inference state left behind."""
+    """The training state a successful generate restores; a raising one skips that, so the retry restores this first."""
     mode = _checkpointing_mode()
     training = getattr(model, "training", False) is True
     checkpointing = mode(model)
@@ -217,9 +200,7 @@ def _training_state(model):
 
 
 def generate_with_decode_promote(generate, for_training = None):
-    """Wrap an Unsloth generate (keeps its name): no-op without disk-tier layers or with the kill switch.
-    `for_training(model, use_gradient_checkpointing = ...)`: restores the training state before an out-of-memory
-    retry, for a generate that does not restore it when it raises."""
+    """Wrap an Unsloth generate (keeps its name); `for_training` restores training state before an out-of-memory retry."""
 
     @functools.wraps(generate)
     def promoting(self, *args, **kwargs):
@@ -232,7 +213,6 @@ def generate_with_decode_promote(generate, for_training = None):
             batch, prompt_len = int(ids.shape[0]), int(ids.shape[-1])
             new_tokens = _max_new_tokens(self, kwargs, prompt_len)
         if new_tokens is None or new_tokens < _MIN_NEW_TOKENS:
-            # Not sized or recovered here: layers an earlier generate kept go back to disk first.
             demote_for_training(self)
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
@@ -251,7 +231,7 @@ def generate_with_decode_promote(generate, for_training = None):
             )
         base = torch.cuda.memory_allocated(device)
         peak = [base]
-        # The allocator's high-water mark catches peaks inside a forward, but only when this call sets a new one.
+        # The allocator's high-water mark counts for this call only if it set a new one.
         prior_peak = torch.cuda.max_memory_allocated(device)
 
         def record(module, inputs, output):
@@ -279,7 +259,7 @@ def generate_with_decode_promote(generate, for_training = None):
         finally:
             hook.remove()
         if out_of_memory:
-            # Outside the handler: its traceback holds the failed call's frames (cache, activations).
+            # Outside the handler: its traceback keeps the failed call's frames alive.
             demote_for_training(self)
             torch.cuda.empty_cache()
             _DISABLED[0] = True
@@ -296,7 +276,6 @@ def generate_with_decode_promote(generate, for_training = None):
             if rng is not None:
                 _set_rng_state(rng)
             return generate(self, *args, **kwargs)
-        # The working set without the KV cache (estimated separately per request).
         high = torch.cuda.max_memory_allocated(device)
         if high > prior_peak:
             peak[0] = max(peak[0], high)

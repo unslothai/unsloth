@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() with offload_layers disk-tier layers borrows spare card memory for them and gives it back when training
-resumes; an out-of-memory error after a promotion is retried once without it. Loaded from the file (no GPU)."""
-
 import importlib.util, os, types
 
 import pytest
@@ -25,7 +22,7 @@ def mod(monkeypatch):
     spec.loader.exec_module(m)
     monkeypatch.delenv("UNSLOTH_DECODE_PROMOTE", raising = False)
     monkeypatch.setattr(m, "_on_cuda", lambda t: True)
-    # Loaded outside the package: the real check (test_replayable_is_the_decode_graphs_check) needs unsloth.
+    # Stubbed: loaded outside the package; the real check is covered by test_replayable_is_the_decode_graphs_check.
     monkeypatch.setattr(m, "_replayable", lambda kwargs: kwargs.get("streamer") is None)
     cuda = types.SimpleNamespace(free = 4 * GIB, allocated = 10 * GIB, calls = [])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -109,7 +106,7 @@ def _generate(log, fail = 0):
         if state["fail"]:
             state["fail"] -= 1
             raise torch.OutOfMemoryError("CUDA out of memory")
-        self(torch.zeros(1, 2))  # one forward: the working set hook sees it
+        self(torch.zeros(1, 2))
         return "tokens"
 
     return generate
@@ -122,11 +119,11 @@ def test_disk_layers_move_for_a_generate_and_back_at_train(mod):
     gen = mod.generate_with_decode_promote(_generate(log))
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
-    assert log == [3]  # free 4 GiB minus a 1.25 GiB floor plus KV: all three 0.5 GiB layers moved
+    assert log == [3]
     assert model._unsloth_decode_promoted is True
-    model.eval()  # an eval callback: nothing goes back yet
+    model.eval()
     assert sum(b.disk is None for b in sw.blocks) == 3
-    model.train()  # the trainer resumes
+    model.train()
     assert (
         sum(b.disk is None for b in sw.blocks) == 0
         and "_unsloth_decode_promoted" not in model.__dict__
@@ -156,14 +153,14 @@ def test_an_out_of_memory_generate_is_retried_without_promotion_once(mod, capsys
     gen = mod.generate_with_decode_promote(_generate(log, fail = 1))
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
-    assert log == [3, 0]  # the failed call ran with three layers moved, the retry with none
+    assert log == [3, 0]  # the failed call ran with three layers promoted, the retry with none
     assert "ran out of memory" in capsys.readouterr().out
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
-    assert log[-1] == 0 and len(sw.budgets) == 1  # off for the rest of the session
+    assert log[-1] == 0 and len(sw.budgets) == 1
 
 
 def test_an_out_of_memory_without_promotion_is_not_swallowed(mod):
-    sw = _Swapper(per = 8 * GIB)  # nothing fits
+    sw = _Swapper(per = 8 * GIB)
     model = _Model(sw)
     gen = mod.generate_with_decode_promote(_generate([], fail = 1))
     with pytest.raises(torch.OutOfMemoryError):
@@ -177,14 +174,11 @@ def test_headroom_follows_the_measured_working_set_by_shape(mod):
     assert mod._working_set(model, (2, 128)) == mod._FLOOR_BYTES
     model.__dict__[mod._WS] = {(2, 128): 3 * GIB}
     assert mod._working_set(model, (2, 128)) == 3 * GIB
-    # A shape not seen yet scales with rows x length from the nearest measured one, never under the floor.
     assert mod._working_set(model, (4, 128)) == 6 * GIB
     assert mod._working_set(model, (1, 16)) == mod._FLOOR_BYTES
-    # A measurement under the floor (forward-end samples miss peaks inside a forward) still leaves the floor free.
     model.__dict__[mod._WS] = {(4, 32): GIB // 4}
     assert mod._working_set(model, (4, 32)) == mod._FLOOR_BYTES
     assert mod._bucket(100) == 128 and mod._bucket(128) == 128 and mod._bucket(129) == 256
-    # GRPO's num_generations x batch rows.
     assert mod._rows(model, {"num_return_sequences": 8}, 2) == 16
     del ids
 
@@ -200,7 +194,6 @@ def test_kv_cache_counts_every_attention_layer_at_full_length(mod):
         "linear_attention",
     ]
     model.config.sliding_window = 10
-    # Sliding layers count every token: the fast decode buffers hold the whole sequence.
     assert mod._kv_bytes(model, rows = 1, tokens = 100) == per_token_layer * (100 + 100 + 100)
 
 
@@ -212,7 +205,6 @@ def test_demote_for_training_is_cheap_without_promotions(mod):
 
 
 def _inference_generate(log, fail = 0):
-    """A generate that leaves inference mode behind when it raises (it restores training only on success)."""
     inner = _generate(log, fail)
 
     def generate(self, *args, **kwargs):
@@ -241,7 +233,6 @@ def test_an_out_of_memory_retry_starts_from_the_training_state(mod, monkeypatch)
         _inference_generate(log, fail = 1), for_training = for_training
     )
     assert gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 32) == "tokens"
-    # The failed call left the model in eval: the retry ran after the training state (and checkpointing) came back.
     assert log == [3, 0] and restored == [("unsloth", False)] and model.training
 
 
@@ -254,11 +245,10 @@ def test_an_eval_loop_keeps_its_promotions_recoverable(mod):
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
     assert log == [3] and not any(b.disk is not None for b in sw.blocks)
-    # A larger generate in the same eval loop: too little room beside the kept layers, so they go back first.
+    # Too little room beside the kept layers for the larger generate: they go back first.
     mod.cuda.free = GIB // 4
     assert gen(model, input_ids = torch.zeros(8, 10, dtype = torch.long), max_new_tokens = 32) == "tokens"
     assert log == [3, 0] and all(b.disk is not None for b in sw.blocks)
-    # Every layer moved and the next generate runs out of memory anyway: still retried without them.
     mod.cuda.free = 4 * GIB
     gen = mod.generate_with_decode_promote(_generate(log, fail = 0))
     gen(model, input_ids = ids, max_new_tokens = 32)
@@ -279,7 +269,6 @@ def test_an_out_of_memory_with_caller_state_is_not_retried(mod):
             max_new_tokens = 32,
             streamer = object(),
         )
-    # One attempt only (a retry would stream the prefix twice); the layers are back on disk, promotion off.
     assert log == [3] and all(b.disk is not None for b in sw.blocks) and mod._DISABLED[0]
 
 
@@ -319,7 +308,6 @@ def test_a_generate_left_alone_first_puts_kept_layers_back(mod, monkeypatch):
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
     assert log == [3]
-    # A short generate (not sized, no out-of-memory retry) runs with the original plan.
     assert gen(model, input_ids = torch.zeros(8, 10, dtype = torch.long), max_new_tokens = 2) == "tokens"
     assert log == [3, 0]
     gen(model, input_ids = ids, max_new_tokens = 32)
