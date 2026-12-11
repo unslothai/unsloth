@@ -18,7 +18,8 @@ beats a cold compile (15 s; both graphs took 12-14 s inside a run on a Xeon, 4 t
 without a Trainer, stay eager and never pay it. UNSLOTH_CPU_FUSED_RMS_NORM=1 compiles on the first call, =0 keeps
 the module's own forward. Calls traced by torch.compile (the whole-model CPU compile fuses the norm itself),
 inference mode, small row counts and any module whose forward is not the standard one keep the original forward. A
-failed compile falls back to it for good."""
+failed compile falls back to it for good. So do compiled graphs that move a bf16 rounding point (checked once on a
+probe; Inductor's CPU codegen keeps them from torch 2.13)."""
 
 import inspect
 import os
@@ -142,6 +143,35 @@ def _compile_possible():
     return True
 
 
+def _rounds_like_eager(
+    kernels,
+    rows = 128,
+    width = 256,
+):
+    """Kernels if the compiled graphs keep the bf16 rounding points, else False (the module's forward stays).
+
+    Inductor's CPU codegen honours emulate_precision_casts from torch 2.13; before it about a quarter of the bf16
+    outputs land one ulp off the module's."""
+    try:
+        with torch.no_grad(), torch.inference_mode(False), torch.autocast("cpu", enabled = False):
+            gen = torch.Generator().manual_seed(0)
+            x = torch.randn(rows, width, generator = gen).to(torch.bfloat16)
+            w = (1 + 0.1 * torch.randn(width, generator = gen)).to(torch.bfloat16)
+            g = torch.randn(rows, width, generator = gen).to(torch.bfloat16)
+            out, rstd = kernels[0](x, w, 1e-6)
+            dx, dw = kernels[1](g, x, w, rstd, True)
+            ref_out, ref_rstd = _forward(x, w, 1e-6)
+            ref_dx, ref_dw = _backward(g, x, w, ref_rstd, True)
+            # Only the float32 row sums may reorder: a stray ulp, never a fraction of the outputs.
+            off = max(
+                (a != b).float().mean().item()
+                for a, b in ((out, ref_out), (dx, ref_dx), (dw, ref_dw))
+            )
+    except Exception:
+        return False
+    return kernels if off <= 1e-2 else False
+
+
 def _compiled():
     state = STATE[1]
     if state is None:
@@ -150,7 +180,7 @@ def _compiled():
                 ok = _compile_possible()
                 # Rows vary with every batch: dynamic, so one graph covers every length (and width).
                 options = {"emulate_precision_casts": True}
-                STATE[1] = (
+                kernels = (
                     (
                         torch.compile(_forward, dynamic = True, options = options),
                         torch.compile(_backward, dynamic = True, options = options),
@@ -158,6 +188,7 @@ def _compiled():
                     if ok
                     else False
                 )
+                STATE[1] = kernels and _rounds_like_eager(kernels)
         state = STATE[1]
     return state
 

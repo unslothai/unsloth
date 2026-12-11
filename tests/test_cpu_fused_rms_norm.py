@@ -49,6 +49,13 @@ def fused(monkeypatch):
     _restore(m)
 
 
+def _require_kernels(m):
+    if m._compiled() is False:
+        pytest.skip(
+            "this torch's Inductor drops the bf16 rounding points: the fused path stays off"
+        )
+
+
 def _model(
     cls,
     width = 128,
@@ -103,6 +110,7 @@ def test_matches_module_forward_and_backward(fused, dtype, trainable, autocast):
     _, qwen3 = _norm_classes()
     model = _model(qwen3, dtype = dtype, trainable = trainable)
     assert fused.patch_model_rms_norms(model) == ["Qwen3RMSNorm"]
+    _require_kernels(fused)
     torch.manual_seed(1)
     # (batch, length, heads, head_dim) as a q norm sees it, then a transposed (non-contiguous) gradient.
     x = torch.randn(2, 96, 4, 128).to(dtype)
@@ -149,6 +157,7 @@ def test_eager_until_planned_and_small_inputs(monkeypatch):
         with torch.inference_mode():
             model(torch.randn(4, 64, 128).to(torch.bfloat16))
         assert m.ENGAGED[0] == 0
+        _require_kernels(m)
         model(torch.randn(4, 64, 128).to(torch.bfloat16))  # no grad: fused forward only
         assert m.ENGAGED[0] == 2
     finally:
@@ -247,3 +256,23 @@ def test_traced_calls_do_not_guard_on_the_kernel_state(monkeypatch):
     finally:
         torch._dynamo.reset()
         _restore(m)
+
+
+def test_self_check_rejects_kernels_that_move_the_rounding(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    m = _load()
+    exact = (m._forward, m._backward)
+    assert m._rounds_like_eager(exact) is exact
+
+    def drifted(
+        x, weight, eps
+    ):  # the normalized value kept in float32: no rounding before the weight
+        h = x.to(torch.float32)
+        rstd = torch.rsqrt(h.pow(2).mean(-1, keepdim = True) + eps)
+        return (weight * (h * rstd)).to(x.dtype), rstd
+
+    def broken(*args):
+        raise RuntimeError("no C++ compiler")
+
+    assert m._rounds_like_eager((drifted, m._backward)) is False
+    assert m._rounds_like_eager((m._forward, broken)) is False
