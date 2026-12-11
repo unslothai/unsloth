@@ -71,6 +71,7 @@ INT8_LORA_STATS = {
     "fwd_int_mm": 0,
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
+    "nf4_tile_decode": 0,  # NF4 row chunks decoded one at a time while quantizing
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -1079,14 +1080,29 @@ def int8_lora_dgrad(
     return _dgrad_mm(dyq, dys, wqt, delta, dy.dtype)
 
 
-def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = 4096):
+QUANTIZE_ROWS = 4096  # rows per quantize_weight chunk
+
+
+def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = QUANTIZE_ROWS):
     """W [N, K] -> (int8 codes of W @ H / sqrt(128) per row [N, K], fp32 row scales [N]), in row chunks."""
     N, K = weight.shape
-    h = _hadamard_pm1(weight.device, torch.float32) / math.sqrt(GROUP)
-    q = torch.empty((N, K), device = weight.device, dtype = torch.int8)
-    s = torch.empty((N,), device = weight.device, dtype = torch.float32)
+    return _quantize_weight_rows(N, K, weight.device, lambda r0, r1: weight[r0:r1], rows_per_chunk)
+
+
+def _quantize_weight_rows(
+    N,
+    K,
+    device,
+    read_rows,
+    rows_per_chunk: int = QUANTIZE_ROWS,
+):
+    """quantize_weight over rows [r0, r1) that read_rows(r0, r1) returns one chunk at a time, so a
+    caller can decode each chunk just before it is quantized."""
+    h = _hadamard_pm1(device, torch.float32) / math.sqrt(GROUP)
+    q = torch.empty((N, K), device = device, dtype = torch.int8)
+    s = torch.empty((N,), device = device, dtype = torch.float32)
     for r0 in range(0, N, rows_per_chunk):
-        w = weight[r0 : r0 + rows_per_chunk].float()
+        w = read_rows(r0, min(N, r0 + rows_per_chunk)).float()
         wr = (w.view(-1, K // GROUP, GROUP) @ h).view(-1, K)
         amax = wr.abs().amax(1).clamp_min(1e-30)
         q[r0 : r0 + rows_per_chunk] = (
@@ -1386,6 +1402,100 @@ def _nf4_dense(weight, quant_state, device):
     return fast_dequantize(packed, quant_state)
 
 
+def nf4_row_tiles(
+    weight,
+    quant_state,
+    rows_per_chunk: int = QUANTIZE_ROWS,
+) -> bool:
+    """True when quantize_weight's row chunks of this NF4 weight can be decoded one at a time: the
+    weight is taller than one chunk and every chunk boundary falls on an NF4 quantization block, a
+    nested absmax block and a packed storage word. Otherwise the whole weight is decoded first."""
+    if type(quant_state) is list or getattr(quant_state, "quant_type", "nf4") != "nf4":
+        return False
+    shape = tuple(getattr(quant_state, "shape", ()) or ())
+    absmax = getattr(quant_state, "absmax", None)
+    blocksize = getattr(quant_state, "blocksize", None)
+    if len(shape) != 2 or not isinstance(absmax, torch.Tensor) or not blocksize:
+        return False
+    N, K = (int(x) for x in shape)
+    blocksize = int(blocksize)
+    if N <= rows_per_chunk or K <= 0 or absmax.dim() != 1:
+        return False
+    if (
+        not isinstance(weight, torch.Tensor)
+        or weight.dim() != 2
+        or weight.shape[1] != 1
+        or not weight.is_contiguous()
+        or weight.numel() * weight.element_size() * 2 != N * K
+    ):
+        return False
+    step = rows_per_chunk * K
+    if step % blocksize or (step // 2) % weight.element_size():
+        return False
+    blocks = -(-N * K // blocksize)
+    if absmax.numel() != blocks:
+        return False
+    state2 = getattr(quant_state, "state2", None) if getattr(quant_state, "nested", False) else None
+    if state2 is not None:
+        absmax2 = getattr(state2, "absmax", None)
+        blocksize2 = int(getattr(state2, "blocksize", 0) or 0)
+        if (
+            not isinstance(absmax2, torch.Tensor)
+            or blocksize2 <= 0
+            or (step // blocksize) % blocksize2
+            or absmax2.numel() != -(-blocks // blocksize2)
+        ):
+            return False
+    elif getattr(quant_state, "nested", False):
+        return False
+    return True
+
+
+def _nf4_row_tile(weight, quant_state, r0, r1):
+    """(packed bytes, quant state) of rows [r0, r1) of a weight nf4_row_tiles accepts: views into the
+    packed storage and absmax, so decoding the tile matches the same rows of the whole decode."""
+    import copy
+
+    N, K = (int(x) for x in quant_state.shape)
+    blocksize = int(quant_state.blocksize)
+    item = weight.element_size()
+    e0, e1 = r0 * K, r1 * K
+    flat = weight.view(-1)
+    packed = flat[e0 // 2 // item : (flat.numel() if r1 == N else e1 // 2 // item)].view(-1, 1)
+    b0, b1 = e0 // blocksize, -(-e1 // blocksize)
+    tile = copy.copy(quant_state)
+    tile.shape = torch.Size((r1 - r0, K))
+    tile.absmax = quant_state.absmax[b0:b1]
+    if "_unsloth_nf4_plan" in getattr(tile, "__dict__", {}):
+        tile._unsloth_nf4_plan = None
+    state2 = quant_state.state2 if getattr(quant_state, "nested", False) else None
+    if state2 is not None:
+        blocksize2 = int(state2.blocksize)
+        tile.state2 = copy.copy(state2)
+        tile.state2.absmax = state2.absmax[b0 // blocksize2 : -(-b1 // blocksize2)]
+    return packed, tile
+
+
+def quantize_nf4_weight(
+    weight,
+    quant_state,
+    device,
+    rows_per_chunk: int = QUANTIZE_ROWS,
+):
+    """quantize_weight of the decoded NF4 weight. When nf4_row_tiles accepts the layout, each row
+    chunk is decoded just before it is quantized, so only one chunk of 16-bit weights is live instead
+    of the whole [N, K] matrix; the codes and scales are the same bits either way."""
+    N, K = (int(x) for x in quant_state.shape)
+    if not nf4_row_tiles(weight, quant_state, rows_per_chunk):
+        return quantize_weight(_nf4_dense(weight, quant_state, device), rows_per_chunk)
+
+    def read_rows(r0, r1):
+        _count("nf4_tile_decode")
+        return _nf4_dense(*_nf4_row_tile(weight, quant_state, r0, r1), device)
+
+    return _quantize_weight_rows(N, K, device, read_rows, rows_per_chunk)
+
+
 class Int8NF4BaseState(Int8LoRABaseState):
     _unsloth_int8_nf4 = True
 
@@ -1427,9 +1537,7 @@ class Int8NF4BaseState(Int8LoRABaseState):
             return self
         with torch.inference_mode(False), torch.no_grad():
             _quant_state_on(self.quant_state, self.device)
-            dense = _nf4_dense(weight.detach(), self.quant_state, self.device)
-            self.wq, self.ws = quantize_weight(dense)
-            del dense
+            self.wq, self.ws = quantize_nf4_weight(weight.detach(), self.quant_state, self.device)
             self.wqt = _fp8.fp8_transpose(self.wq) if _CACHE_T else None
         self._key = key
         self.quantizations += 1
