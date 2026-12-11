@@ -63,7 +63,13 @@ class TinyVLM(torch.nn.Module):
         return self.lin(input_ids.float())
 
 
-def _set_generate_param(kwargs, name, value, overwrite = True, force = False):
+def _set_generate_param(
+    kwargs,
+    name,
+    value,
+    overwrite = True,
+    force = False,
+):
     config = kwargs.get("generation_config")
     if config is None:
         kwargs[name] = value

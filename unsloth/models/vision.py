@@ -2619,14 +2619,15 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             False,
         )
     try:
-
         FastBaseModel.for_inference(self)
         _router_logits_off_for_generate(self, kwargs)
         dtype = _get_dtype(dtype_from_config(self.config))
         # Stamped by from_pretrained: the env var stays "1" after one float32 mixed precision load, so it only answers for unstamped models.
         do_bfloat16_mixed_precision = getattr(self, "_unsloth_bfloat16_mixed_precision", None)
         if do_bfloat16_mixed_precision is None:
-            do_bfloat16_mixed_precision = os.environ.get("UNSLOTH_BFLOAT16_MIXED_PRECISION", "0") == "1"
+            do_bfloat16_mixed_precision = (
+                os.environ.get("UNSLOTH_BFLOAT16_MIXED_PRECISION", "0") == "1"
+            )
         if do_bfloat16_mixed_precision:
             dtype = torch.bfloat16
 
@@ -2673,7 +2674,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         else:
             # v5's own injection is guarded by `"logits_to_keep" not in model_kwargs`, so it is a DEFAULT: an explicit caller value survives, and popping unconditionally would rewrite logits_to_keep=0 (full sequence) into 1. Strip only what the strict validator raises on: num_logits_to_keep everywhere (renamed away in v5), and logits_to_keep on the VLMs whose top-level forward does not take it.
             for _logits_kwarg in ("logits_to_keep", "num_logits_to_keep"):
-                if _logits_kwarg in kwargs and not _unsloth_generate_accepts_kwarg(self, _logits_kwarg):
+                if _logits_kwarg in kwargs and not _unsloth_generate_accepts_kwarg(
+                    self, _logits_kwarg
+                ):
                     kwargs.pop(_logits_kwarg, None)
 
         model_eos_token_id = getattr(self.config, "eos_token_id", None)
@@ -2694,7 +2697,10 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
             default_pad_token_id = config_pad_token_id
         _set_generate_param(
-            kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+            kwargs,
+            "pad_token_id",
+            kwargs.get("pad_token_id", default_pad_token_id),
+            overwrite = False,
         )
 
         try:
@@ -2797,7 +2803,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         if do_bfloat16_mixed_precision:
             cache_implementation = None
         # transformers refuses a static cache beside the caller's cache or assisted decoding (kwarg or generation config) (#4232).
-        generation_config = kwargs.get("generation_config") or getattr(self, "generation_config", None)
+        generation_config = kwargs.get("generation_config") or getattr(
+            self, "generation_config", None
+        )
         if _caller_cache is not None or any(
             (kwargs[k] if k in kwargs else getattr(generation_config, k, None)) is not None
             for k in ("assistant_model", "prompt_lookup_num_tokens", "assistant_early_exit")
@@ -2814,7 +2822,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         # synced_gpus (expert parallel sets it; ZeRO-3 callers too): a rank that finishes first keeps running forwards
         # until every rank is done, past the static cache sized for its own prompt + max_new_tokens (the mask and the
         # keys then disagree by one slot). A growing cache takes those extra steps.
-        if not force_dynamic_cache and cache_implementation is not None and kwargs.get("synced_gpus"):
+        if (
+            not force_dynamic_cache
+            and cache_implementation is not None
+            and kwargs.get("synced_gpus")
+        ):
             force_dynamic_cache = True
         if force_dynamic_cache:
             cache_implementation = None
@@ -2829,7 +2841,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             and _compiles_decode(self)
             # transformers compiles only on these devices; elsewhere a bucketed cache only costs memory.
             and getattr(getattr(self, "device", None), "type", None) == "cuda"
-            and not kwargs.get("disable_compile", getattr(generation_config, "disable_compile", False))
+            and not kwargs.get(
+                "disable_compile", getattr(generation_config, "disable_compile", False)
+            )
             and hasattr(self, "_prepare_static_cache")
             and hasattr(self, "_valid_auto_compile_criteria")
             and "_prepare_static_cache" not in self.__dict__
@@ -2873,7 +2887,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 
         try:
             with _decode_graphs.generate_scope():
-                if cache_implementation == "static" and not force_dynamic_cache and not compile_decode:
+                if (
+                    cache_implementation == "static"
+                    and not force_dynamic_cache
+                    and not compile_decode
+                ):
                     plan = _generic_decode_graphs.plan(self, args, kwargs, input_ids)
                 else:
                     plan = _generic_decode_graphs.ineligible(self)
@@ -2903,13 +2921,13 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 
         return output
 
-
     finally:
         if restore_training_mode:
             FastBaseModel.for_training(
                 self,
                 use_gradient_checkpointing = use_gradient_checkpointing,
             )
+
 
 _RELEASE_DECODE_ON_TRAIN = "_unsloth_release_decode_on_train"
 
