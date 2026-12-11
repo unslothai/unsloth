@@ -9,6 +9,7 @@ import zlib
 
 import torch
 
+
 def _is_rocm_torch(torch_mod):
     # Inlined, not imported: gloo test workers load this file standalone. The +rocm version tag backs up a build
     # that leaves torch.version.hip unset.
@@ -21,6 +22,7 @@ def _is_rocm_torch(torch_mod):
     if type(version) is not str:
         version = str(version or "")
     return "rocm" in version.lower()
+
 
 __all__ = [
     "UnslothMuon",
