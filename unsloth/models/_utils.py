@@ -13692,6 +13692,8 @@ class _AutoCheckpointSkip:
                 planner.foreign += grown
                 planner.sizing["usable"] = max(0, planner.sizing["usable"] - grown)
                 planner.planned = min(planner.planned, planner.count_for(*planner.sizing["target"]))
+                if planner.applied > planner.planned:
+                    planner._apply(planner.planned)
                 if not planner.quiet:
                     print(
                         f'Unsloth: checkpoint_skip_layers = "auto": shared memory shrank by {grown / 2**30:.2f} GB, '

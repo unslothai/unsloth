@@ -1014,6 +1014,7 @@ def test_shared_memory_growth_shrinks_the_budget_instead(monkeypatch):
     foreign[0] = 64 * gib
     _backward(model)
     optimizer.step()
+    assert planner.planned == 0 and planner.applied == 0 and planner.kept == []
     model(torch.zeros(1, 16, 4))
     assert planner.sizing is not None and planner.kept == [] and planner.planned == 0
     monkeypatch.undo()
