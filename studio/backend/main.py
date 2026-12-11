@@ -525,6 +525,7 @@ from routes import (
     video_openai_router,
     youtube_router,
 )
+from routes.chat_watch import router as chat_watch_router
 import routes.browser as _browser_routes
 from routes.llama import router as llama_router
 from routes.engines import router as engines_router
@@ -1382,9 +1383,12 @@ logger = LogConfig.setup_logging(
 
 app.add_middleware(LoggingMiddleware)
 
-from core.inference.diffusion_gc_settle import HeapSettleMiddleware  # noqa: E402
+from core.inference.diffusion_gc_settle import HeapSettleMiddleware, register_work_exempt_path  # noqa: E402
 
 app.add_middleware(HeapSettleMiddleware)
+# The chat watch is a subscription, not foreground work: its stream stays open for a
+# client's lifetime and must not hold the GC settle (or any idle check) hostage.
+register_work_exempt_path("/api/chat/watch")
 
 from utils.first_response_gate import FirstResponseGateMiddleware  # noqa: E402
 
@@ -2373,6 +2377,7 @@ app.include_router(
 app.include_router(training_router, prefix = "/api/train", tags = ["training"])
 app.include_router(models_router, prefix = "/api/models", tags = ["models"])
 app.include_router(chat_history_router, prefix = "/api/chat", tags = ["chat"])
+app.include_router(chat_watch_router, prefix = "/api/chat", tags = ["chat"])
 app.include_router(chat_export_router, prefix = "/api/chat-export", tags = ["chat"])
 app.include_router(research_runs_router, prefix = "/api/chat/research-runs", tags = ["research-runs"])
 app.include_router(

@@ -317,3 +317,146 @@ def test_back_to_back_requests_defer_the_collection_until_the_server_is_quiet(
     _join_settle_thread()
     assert 2 in full_collections
     assert not settle.armed()
+
+
+def test_an_exempt_path_stays_open_without_holding_the_settle(full_collections):
+    _join_settle_thread()
+    settle.register_work_exempt_path("/api/chat/watch")
+    settle.arm_after_load(None)
+    in_flight_during = []
+
+    async def app(scope, receive, send):
+        in_flight_during.append(settle.work_in_flight())
+        await asyncio.sleep(0.3)
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def noop(message):
+        return None
+
+    async def main():
+        middleware = settle.HeapSettleMiddleware(app)
+        watch = asyncio.create_task(
+            middleware(
+                {"type": "http", "method": "POST", "path": "/api/chat/watch"},
+                None,
+                noop,
+            )
+        )
+        await asyncio.sleep(0.05)
+        # The watch stream is open, but it is a subscription: nothing is in flight,
+        # so the owed collection runs instead of waiting for the stream to close.
+        assert settle.work_in_flight() == 0
+        thread = settle.schedule_settle()
+        assert thread is not None
+        thread.join(5)
+        assert 2 in full_collections
+        await watch
+
+    asyncio.run(main())
+    assert in_flight_during == [0]
+    assert not settle.armed()
+
+
+def test_an_unexempt_post_still_counts_as_work(full_collections):
+    async def app(scope, receive, send):
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def noop(message):
+        return None
+
+    async def main():
+        seen = []
+
+        async def spy(scope, receive, send):
+            seen.append(settle.work_in_flight())
+            await app(scope, receive, send)
+
+        await settle.HeapSettleMiddleware(spy)(
+            {"type": "http", "method": "POST", "path": "/api/chat/watch/other"},
+            None,
+            noop,
+        )
+        assert seen == [1]
+        assert settle.work_in_flight() == 0
+
+    asyncio.run(main())
+
+
+def test_an_exempt_path_under_a_root_path_stays_open_without_holding_the_settle(full_collections):
+    _join_settle_thread()
+    settle.register_work_exempt_path("/api/chat/watch")
+    settle.arm_after_load(None)
+    in_flight_during = []
+
+    async def app(scope, receive, send):
+        in_flight_during.append(settle.work_in_flight())
+        await asyncio.sleep(0.3)
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def noop(message):
+        return None
+
+    async def main():
+        middleware = settle.HeapSettleMiddleware(app)
+        # Under `--root-path /hub`, uvicorn keeps the prefix in `path`; the exemption
+        # must still apply, or the watch stream holds the settle for its whole life.
+        watch = asyncio.create_task(
+            middleware(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/hub/api/chat/watch",
+                    "root_path": "/hub",
+                },
+                None,
+                noop,
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert settle.work_in_flight() == 0
+        thread = settle.schedule_settle()
+        assert thread is not None
+        thread.join(5)
+        assert 2 in full_collections
+        await watch
+
+    asyncio.run(main())
+    assert in_flight_during == [0]
+    assert not settle.armed()
+
+
+def test_a_near_miss_path_under_a_root_path_still_counts_as_work(full_collections):
+    settle.register_work_exempt_path("/api/chat/watch")
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def noop(message):
+        return None
+
+    async def main():
+        seen = []
+
+        async def spy(scope, receive, send):
+            seen.append(settle.work_in_flight())
+            await app(scope, receive, send)
+
+        await settle.HeapSettleMiddleware(spy)(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/hub/api/chat/watch/other",
+                "root_path": "/hub",
+            },
+            None,
+            noop,
+        )
+        assert seen == [1]
+        assert settle.work_in_flight() == 0
+
+    asyncio.run(main())
+
+
+def test_main_registers_the_chat_watch_exemption():
+    main = (BACKEND / "main.py").read_text(encoding = "utf-8")
+    assert 'register_work_exempt_path("/api/chat/watch")' in main
