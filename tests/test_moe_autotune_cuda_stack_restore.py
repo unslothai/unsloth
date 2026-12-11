@@ -69,7 +69,7 @@ def driver(ac, monkeypatch):
 
 def _spilling_tuner(fake, grown = 7728):
     def run(*args, **kwargs):
-        fake.limit = grown  # limit the driver grows to for a 7.5 KiB stack frame
+        fake.limit = grown
         return ("fwd", "dX", "dW")
 
     return run

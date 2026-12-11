@@ -536,7 +536,7 @@ def _run_moe_autotuning(
         )
 
 
-# The driver never shrinks the CUDA stack limit, and a grown one stays reserved for every resident thread until exit.
+# The driver does not shrink the stack limit on its own; a grown one stays reserved for resident threads until restored.
 _CU_LIMIT_STACK_SIZE = 0
 _CUDA_DRIVER = []
 
