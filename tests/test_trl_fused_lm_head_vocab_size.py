@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_UnslothFusedLinearHead against TRL's kernel with a trailing ``vocab_size`` bound (forward and backward)."""
-
 from __future__ import annotations
 
 import ast
