@@ -3023,6 +3023,7 @@ export function ChatPage({
   );
   const navigate = useNavigate();
 
+  // Mobile only; elsewhere it is a browser tab.
   const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);

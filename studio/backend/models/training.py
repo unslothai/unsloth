@@ -720,6 +720,14 @@ class TrainingStartRequest(BaseModel):
             "and expert parallel runs save synchronously, so it is refused there"
         ),
     )
+    nvtx_ranges: bool = Field(
+        False,
+        description = (
+            "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
+            "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
+            "unless a profiler is attached"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")

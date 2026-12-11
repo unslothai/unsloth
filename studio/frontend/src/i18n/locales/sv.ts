@@ -6331,6 +6331,8 @@ export const sv = {
       deleteAttachment: "Den tas också bort från chatten den bifogades i.",
       deleteImage: "Den tas också bort från ditt bildgalleri.",
       deleteVideo: "Den tas också bort från ditt videogalleri.",
+      deleteChatImage: "Bilden tas också bort från ditt bildgalleri och från chatten där den skapades.",
+      deleteChatVideo: "Videon tas också bort från ditt videogalleri och från chatten där den skapades.",
       deleteAudio: "Den tas också bort från ditt ljudgalleri.",
       deleteSandbox: "Den tas också bort från chatten som skapade den.",
       deleteModel: "Detta tar bort modellen permanent från disken.",

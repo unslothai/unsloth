@@ -41,7 +41,6 @@ import {
   PinIcon,
   PinOffIcon,
   PlusSignIcon,
-  Refresh01Icon,
   ViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
@@ -80,7 +79,6 @@ import {
   chatExportOptions,
   exportConversationByFormat,
   getSidebarItemThreadIds,
-  regenerateChatTitleWithToast,
 } from "./chat-row-menu";
 import {
   chatFolderSessionId,
@@ -270,9 +268,6 @@ function ChatMenuItems({
   const favorite = useChatFavoritesStore((state) =>
     state.chatIds.includes(menu.item.id),
   );
-  const generating = useChatRuntimeStore((s) =>
-    getSidebarItemThreadIds(menu.item).some((id) => Boolean(s.runningByThreadId[id])),
-  );
   // As the Library exports one: each thread behind the chat, a comparison's two included.
   const exportAs = async (format: ConversationExportFormat) => {
     try {
@@ -290,14 +285,6 @@ function ChatMenuItems({
       <Item icon={Edit03Icon} onSelect={menu.rename} shortcut="renameChat">
         {t("common.rename")}
       </Item>
-      <Item
-        icon={Refresh01Icon}
-        onSelect={() => void regenerateChatTitleWithToast(menu.item)}
-        disabled={generating}
-      >
-        {t("library.menu.regenerateTitle")}
-      </Item>
-      <DropdownMenuSeparator className="mx-3" />
       <Item
         icon={menu.pinned ? PinOffIcon : PinIcon}
         onSelect={menu.togglePin}

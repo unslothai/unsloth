@@ -28,6 +28,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { authFetch } from "@/features/auth";
 import { ContractArrowsIcon, ExpandArrowsIcon } from "@/lib/expand-icons";
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import { readFrames, readSocketFrames } from "./frame-stream";
 
@@ -302,6 +303,14 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
       if (!response.body) throw new Error("The viewport stream has no response body.");
       await readFrames(response.body, onFrame);
     };
+    function stopFrames() {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      window.clearInterval(watch);
+      window.cancelAnimationFrame(animation);
+      latest = undefined;
+      for (const bitmap of bitmaps.splice(0)) bitmap.close();
+    }
     void receive().catch((cause: unknown) => {
       if (controller.signal.aborted || active.current !== session) return;
       if (session.hosted) {
@@ -312,14 +321,11 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
         setError(cause instanceof Error ? cause.message : "Viewport disconnected.");
       }
     }).finally(() => {
-      if (!controller.signal.aborted) setStatus("ended");
+      if (controller.signal.aborted) return;
+      stopFrames();
+      setStatus("ended");
     });
-    return () => {
-      controller.abort();
-      window.clearInterval(watch);
-      window.cancelAnimationFrame(animation);
-      for (const bitmap of bitmaps) bitmap.close();
-    };
+    return stopFrames;
   }, [disconnect, session]);
 
   const input = useCallback((delta: Gesture) => {
@@ -392,13 +398,9 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
     setError("");
     try {
       const response = await request("/adapters/" + editor);
-      const href = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = "unsloth-preview-" + editor + ".zip";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(href), 2000);
+      await downloadBlobStreaming(await response.blob(), "unsloth-preview-" + editor + ".zip");
     } catch (cause) {
+      if (isDownloadCancelled(cause)) return;
       setError(cause instanceof Error ? cause.message : "Could not download adapter.");
     }
   }

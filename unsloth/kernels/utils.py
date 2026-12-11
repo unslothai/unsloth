@@ -628,7 +628,7 @@ def get_lora_parameters(proj):
     )
 
 
-def get_lora_parameters_bias(proj):
+def get_lora_parameters_bias(proj, _master = False):
     localize = proj.__dict__.get("_unsloth_tp_local")
     if localize is not None:
         return localize(proj, bias = True)
@@ -636,7 +636,7 @@ def get_lora_parameters_bias(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
-    if packed is None:
+    if packed is None and not _master:
         W = _int8_nf4_proxy(base_layer, W)
 
     W_quant = getattr(W, "quant_state", None)
@@ -694,11 +694,10 @@ def get_lora_master_parameters_bias(proj):
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is None or not getattr(type(state), "_unsloth_int8_nf4", False):
         return get_lora_parameters_bias(proj)
-    del base_layer.__dict__["_unsloth_fp8_lora"]
-    try:
-        W, W_quant, A, B, s, bias = get_lora_parameters_bias(proj)
-    finally:
-        base_layer.__dict__["_unsloth_fp8_lora"] = state
+    # The state stays attached: a forward running beside the read still finds it.
+    W, W_quant, A, B, s, bias = get_lora_parameters_bias(proj, _master = True)
+    if W_quant is None or W_quant is state:
+        W_quant = state.quant_state
     if W.device != state.device:
         W = W.data.to(state.device)
     return W, W_quant, A, B, s, bias

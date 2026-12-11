@@ -385,7 +385,12 @@ def test_translate_history_is_shared_newest_first_and_replaces_removed_entries(c
     _add(client, "a", 1, model = "Hy-MT2")
     _add(client, "b", 2, source = "Hi")
     body = _add(client, "c", 3, source = "Hi there", removes = ["b"]).json()["entries"]
-    assert body[1] == {**_translation("a", 1, model = "Hy-MT2"), "from": None, "settings": None}
+    assert body[1] == {
+        **_translation("a", 1, model = "Hy-MT2"),
+        "from": None,
+        "settings": None,
+        "clipped": None,
+    }
     assert _ids(client.get(_HISTORY)) == ["c", "a"]
 
 
@@ -448,3 +453,11 @@ def test_translate_history_keeps_the_settings_key_and_counts_it_in_the_cap(clien
     _add(client, "older", 2, source = "x" * (quarter - 100))
     _add(client, "newer", 3, source = "y", settings = "z" * (2 * quarter + 1000))
     assert _ids(client.get(_HISTORY)) == ["newer"], "settings count toward the size cap"
+
+
+def test_translate_history_keeps_whether_the_source_was_cut(client):
+    _add(client, "cut", 1, clipped = True)
+    _add(client, "old", 2)
+    entries = {entry["id"]: entry for entry in client.get(_HISTORY).json()["entries"]}
+    assert entries["cut"]["clipped"] is True
+    assert entries["old"]["clipped"] is None

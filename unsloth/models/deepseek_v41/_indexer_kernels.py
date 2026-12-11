@@ -94,8 +94,8 @@ def _fill_ties_kernel(
     stride_b,
     stride_c,
     K1,
-    BLOCK: tl.constexpr,
-    BLOCK_K: tl.constexpr,
+    BLOCK: tl.constexpr,  # score columns scanned per loop step
+    BLOCK_K: tl.constexpr,  # K1 padded to a power of two, one tile over the picks row
 ):
     row = tl.program_id(0).to(tl.int64)
     need = tl.load(NEED + row)

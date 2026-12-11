@@ -350,7 +350,7 @@ def test_tie_kernel_layout_never_copies_and_failures_stay_per_dtype(monkeypatch)
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None,
+    not has_real_cuda() or torch.version.hip is not None,
     reason = "the tie kernel runs on NVIDIA CUDA only (ROCm keeps the host-checked path)",
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])

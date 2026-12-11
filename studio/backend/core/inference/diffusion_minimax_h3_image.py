@@ -2243,9 +2243,7 @@ def replan_for_encoder(
 
 
 class ModuleListStreamer:
-    """Streams the non-resident members of a ModuleList through the device: a forward pre-hook swaps each tensor for
-    a device copy, the post-hook swaps the host original back (no device-to-host copy). Works for torchao
-    tensor-subclass weights, whose ``.to(device)`` returns a device subclass tensor."""
+    """Pageable streamer: tensors keep identity unless tied, unwrappable or non-strided (clears keeps_parameters)."""
 
     def __init__(self, modules: Any, device: Any, resident: int) -> None:
         import torch
@@ -2253,43 +2251,188 @@ class ModuleListStreamer:
         self.device = torch.device(device)
         self.handles = []
         self.streamed = 0
+        self.keeps_parameters = True
         self._host: dict = {}
+        self._blocks: dict = {}
+        self.left_gemm = 0
         modules = list(modules)
         # host first: rebuilt after a spread pinned streamer, other blocks become resident, so free before placing
         for module in modules[max(0, int(resident)) :]:
             module.to("cpu")
+        streamed = [m for i, m in enumerate(modules) if i >= resident]
+        seen: dict = {}
+        for module in streamed:
+            for owner in module.modules():
+                for table in (owner._parameters, owner._buffers):
+                    for tensor in table.values():
+                        if tensor is not None:
+                            seen[id(tensor)] = seen.get(id(tensor), 0) + 1
         for index, module in enumerate(modules):
             if index < resident:
                 module.to(self.device)
                 continue
-            self._host[id(module)] = [
-                (owner, kind, name, tensor)
-                for owner in module.modules()
-                for kind, table in (("p", owner._parameters), ("b", owner._buffers))
-                for name, tensor in table.items()
-                if tensor is not None
-            ]
+            entries = []
+            for owner in module.modules():
+                for kind, table in (("p", owner._parameters), ("b", owner._buffers)):
+                    for name, tensor in table.items():
+                        if tensor is None:
+                            continue
+                        # tied: whichever post-hook ran first would point it back
+                        host = _host_snapshot(tensor) if seen.get(id(tensor), 0) == 1 else None
+                        entries.append([owner, kind, name, tensor, host])
+            # only parameters key the int8 routes; a buffer on the per-call swap leaves them on
+            if any(host is None and kind == "p" for _o, kind, _n, _t, host in entries):
+                self.keeps_parameters = False
+            self._host[id(module)] = entries
+            self._blocks[id(module)] = module
             self.handles.append(module.register_forward_pre_hook(self._onload))
             self.handles.append(module.register_forward_hook(self._offload))
             self.streamed += 1
 
     def _onload(self, module: Any, args: Any) -> None:
         import torch
-        for owner, kind, name, tensor in self._host[id(module)]:
-            moved = tensor.to(self.device, non_blocking = True)
-            if kind == "p":
-                owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
-            else:
-                owner._buffers[name] = moved
+
+        from .diffusion_offload_prefetch import _to_device
+        for owner, kind, name, tensor, host in self._host[id(module)]:
+            if host is None:
+                moved = tensor.to(self.device, non_blocking = True)
+                if kind == "p":
+                    owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
+                else:
+                    owner._buffers[name] = moved
+                continue
+            # copied on the current stream, which the block's compute follows: no event to wait on
+            moved = _to_device(host, self.device)
+            if not _point(tensor, moved):
+                self._to_legacy(owner, kind, name, moved)
+
+    def _to_legacy(
+        self,
+        owner: Any,
+        kind: str,
+        name: str,
+        moved: Any,
+        rehome: bool = False,
+    ) -> None:
+        """Refused wrapper swap: slot goes per-call. ``rehome``: refused on the way back, slot takes ``moved``."""
+        import torch
+
+        value = torch.nn.Parameter(moved, requires_grad = False) if kind == "p" else moved
+        for entries in self._host.values():
+            for entry in entries:
+                if entry[0] is owner and entry[2] == name:
+                    entry[4] = None
+                    if rehome:
+                        entry[3] = value
+        (owner._parameters if kind == "p" else owner._buffers)[name] = value
+        if kind == "p":
+            self.keeps_parameters = False
+            self._repad(owner)
+
+    def _repad(self, owner: Any) -> None:
+        from .diffusion_int8_gemm import _REC
+        if _REC not in owner.__dict__:
+            return
+        for block in self._blocks.values():
+            for fqn, child in block.named_modules():
+                if child is owner and fqn:
+                    parent_name, _, leaf = fqn.rpartition(".")
+                    parent = block.get_submodule(parent_name) if parent_name else block
+                    if type(parent).__name__ == "H3ImageRowPad":
+                        return
+                    try:
+                        self.left_gemm += wrap_row_multiple(parent, [leaf])
+                    except Exception:  # noqa: BLE001 - the stock path still runs, unpadded
+                        pass
+                    return
 
     def _offload(self, module: Any, args: Any, output: Any) -> None:
-        for owner, kind, name, tensor in self._host[id(module)]:
-            (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+        for owner, kind, name, tensor, host in self._host[id(module)]:
+            if host is None:
+                (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+            elif not _point_back(tensor, host, check = False):
+                self._to_legacy(owner, kind, name, host, rehome = True)
 
     def remove(self) -> None:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        # a forward that raised skipped its post-hook: its block may still read device copies
+        for entries in self._host.values():
+            for owner, kind, name, tensor, host in entries:
+                if host is None:
+                    (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+                elif not _point_back(tensor, host):
+                    self._to_legacy(owner, kind, name, host, rehome = True)
+
+
+def _host_snapshot(tensor: Any) -> Any:
+    import torch
+
+    from .diffusion_offload_prefetch import _inner, _plain_leaves, _rewrap
+    try:
+        if any(leaf.layout != torch.strided for leaf in _plain_leaves(tensor)):
+            return None
+        if not _inner(tensor):
+            return tensor.data if type(tensor) in (torch.Tensor, torch.nn.Parameter) else None
+        return _rewrap(tensor)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _swap_into(tensor: Any, source: Any) -> bool:
+    """False when torch refuses (weakref): copying only the inner tensors would leave the wrapper on the wrong device."""
+    import torch
+
+    marker = tensor.__dict__.get("_is_param")
+    if marker is not None:
+        source.__dict__["_is_param"] = marker
+    try:
+        torch.utils.swap_tensors(tensor, source)
+    except RuntimeError:
+        return False
+    return True
+
+
+def _point(tensor: Any, moved: Any) -> bool:
+    from .diffusion_offload_prefetch import _inner
+
+    if _inner(tensor):
+        return _swap_into(tensor, moved)
+    tensor.data = moved
+    return True
+
+
+def _point_back(
+    tensor: Any,
+    host: Any,
+    check: bool = True,
+) -> bool:
+    from .diffusion_offload_prefetch import _inner, _rewrap
+
+    if (
+        check
+        and not _leaves_off(tensor, host)
+        and getattr(tensor, "device", None) == getattr(host, "device", None)
+    ):
+        return True
+    inner = _inner(host)
+    if inner:
+        if _swap_into(tensor, _rewrap(host)):
+            return True
+        for name, x in inner:
+            setattr(tensor, name, x)
+        return False
+    tensor.data = host
+    return True
+
+
+def _leaves_off(tensor: Any, host: Any) -> bool:
+    from .diffusion_offload_prefetch import _plain_leaves
+
+    have = [x.data_ptr() for x in _plain_leaves(tensor)]
+    want = [x.data_ptr() for x in _plain_leaves(host)]
+    return have != want
 
 
 PARKED_ATTR = "_unsloth_h3_parked"
@@ -6198,6 +6341,8 @@ def demote_dit_blocks(
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:
         old.remove()
         new = ModuleListStreamer(blocks, device, keep)
+        if gemm and getattr(old, "keeps_parameters", False) and not new.keeps_parameters:
+            restore_row_pads(transformer)
     else:
         others = [s for s in streamers if s is not old]
         reuse = old.detach() if isinstance(old, PrefetchedListStreamer) else None
@@ -6223,16 +6368,15 @@ def demote_dit_blocks(
             keep = resident
             new = _pinned(resident)
             if new is None:
-                # last resort: pageable swaps parameters, so torchao's stock path needs the row pads back
-                # (else cuBLASLt refuses packed row counts and torchao falls back to fp32 matmul)
-                padded = restore_row_pads(transformer) if gemm else 0
+                new = ModuleListStreamer(blocks, device, resident)
+                # a per-call swap leaves the GEMM: row pads back, else cuBLASLt refuses packed row counts
+                padded = restore_row_pads(transformer) if gemm and not new.keeps_parameters else 0
                 logger.warning(
                     "diffusion.minimax_h3_image: the pinned DiT streamer could not be rebuilt: %d resident "
                     "blocks, the rest stream from pageable memory (%d int8 Linears padded again)",
                     resident,
                     padded,
                 )
-                new = ModuleListStreamer(blocks, device, resident)
         if new is None:
             if gemm:
                 for block in list(blocks)[:resident]:

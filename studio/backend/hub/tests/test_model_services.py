@@ -8332,6 +8332,41 @@ def _gguf_with_architecture(path: Path, architecture: str) -> None:
     path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 1) + metadata)
 
 
+@pytest.mark.parametrize("architecture, is_table", [("strata-ple", True), ("qwen3", False)])
+@pytest.mark.parametrize("filename", ["Qwen4-35B-A3B-PLE-Q4.gguf", "Qwen4-35B-A3B-PLE-Q8_0.gguf"])
+def test_strata_table_name_requires_matching_gguf_header(
+    tmp_path, filename, architecture, is_table
+):
+    from hub.services.models.common import _classify_local_path
+
+    path = tmp_path / filename
+    _gguf_with_architecture(path, architecture)
+    assert _classify_local_path(path, "custom")[0].is_strata_ple is is_table
+    answer = asyncio.run(
+        gguf_variants.get_gguf_variants_answer(str(tmp_path), prefer_local_cache = True, offline = True)
+    )
+    assert [(v.filename, v.is_strata_ple) for v in answer.response.variants] == [
+        (filename, is_table)
+    ]
+
+
+def test_cached_strata_table_uses_the_selected_snapshot_header(tmp_path):
+    repo_id = "strata-engine/Qwen4-35B-A3B-Strata"
+    snapshots = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata" / "snapshots"
+    filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf"
+    for revision, architecture in [("a" * 40, "strata-ple"), ("b" * 40, "qwen3")]:
+        snapshot = snapshots / revision
+        _gguf_with_architecture(snapshot / filename, architecture)
+        response = asyncio.run(
+            gguf_variants.get_gguf_variants_response(
+                repo_id, local_path = str(snapshot), prefer_local_cache = True, offline = True
+            )
+        )
+        assert [(v.filename, v.is_strata_ple) for v in response.variants] == [
+            (filename, architecture == "strata-ple")
+        ]
+
+
 def test_cached_gguf_task_describes_the_revision_the_load_id_resolves_to(tmp_path):
     """Classify the task from refs/main, the revision a bare repo id loads, not the newest snapshot."""
     hub_cache = tmp_path / "hub"

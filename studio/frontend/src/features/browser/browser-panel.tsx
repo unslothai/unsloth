@@ -2466,6 +2466,7 @@ function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
   const open = new Set(tabs.map((tab) => tab.id));
+  // Unmounting ends the editor preview's live session.
   const kept = new Set(
     tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
   );
