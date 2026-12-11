@@ -176,9 +176,8 @@ def _fast_step(optimizer):
         lr = groups[s]["lr"]
         wd = float(groups[s]["weight_decay"]) if optimizer.is_adamw else 0.0
         lrs.append(float(lr))
-        lrwds.append(
-            float(lr * wd)
-        )  # one launch per (dense, dtype, step, betas, eps): bias corrections are per launch.
+        lrwds.append(float(lr * wd))
+    # one launch per (dense, dtype, step, betas, eps): bias corrections are per launch
     by_kind = {}
     for m in members:
         g = m[1]
