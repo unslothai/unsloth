@@ -5981,7 +5981,7 @@ def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatc
     assert not [e for e in events if e["type"] == "client_tool_calls"]
 
 
-# A forced tool the template dropped forces nothing (lookup), one it renders does (web_search).
+# A forced tool the template drops forces nothing (lookup); one it renders does (web_search).
 @pytest.mark.parametrize("clients", [True, False])
 @pytest.mark.parametrize(
     "pages, turns_left, forced, raised",
@@ -6082,7 +6082,6 @@ _FLIP_XML = (
     "reply, expected, heal",
     [
         (_FLIP_XML, {"invert": False, "n": 3, "x": "1e3"}, True),
-        # Typing is a heal: with Auto-Heal off the call comes back as sampled.
         (_FLIP_XML, {"invert": "false", "n": "3", "x": "1e3"}, False),
         # GLM's parser types values already; a schema the coercion cannot read keeps them.
         (

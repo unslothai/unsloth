@@ -644,9 +644,8 @@ def run_safetensors_tool_loop(
     client_tool_names: frozenset = frozenset(),
     reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
 ) -> Generator[dict, None, None]:
-    """Yields status, content, tool_start and tool_end event dicts; content is cumulative per turn.
+    """Yields status, content, tool_start and tool_end events; content is cumulative per turn.
     A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
-    # Client tools open none of Unsloth's paths here.
     studio_tools = tools
     if client_tool_names:
         studio_tools = [
@@ -831,7 +830,7 @@ def run_safetensors_tool_loop(
                 active_tools = forced_turn_tools(tool_choice, active_tools)
 
         tool_protocol_active = not final_attempt_done and (unrestricted_tools or bool(active_tools))
-        # Decoded under a grammar, as llama-server does: the forced tool, or any offered one if required.
+        # Grammar-decoded as llama-server does: the forced tool, or any offered one if required.
         _forced_names = None
         if (
             tool_protocol_active
@@ -1514,7 +1513,7 @@ def run_safetensors_tool_loop(
             if disable_parallel_tool_use and len(tool_calls) > 1:
                 tool_calls, over_cap = tool_calls[:1], []
 
-        # After dedupe and the parallel cut, offered names only; batched Unsloth calls do not run.
+        # After dedupe and the parallel cut; batched Unsloth calls do not run.
         _offered = set(_active_tool_names(active_tools))
         _client_calls = client_tool_calls_in(
             tool_calls,
@@ -1522,7 +1521,7 @@ def run_safetensors_tool_loop(
             tool_controller.resolved_tool_name,
         )
         if _client_calls:
-            # Typed to the caller's schema as the passthrough does: XML calls carry string values.
+            # Typed to the caller's schema as the passthrough does; XML values arrive as strings.
             _schemas = _tool_schemas_by_name(active_tools)
             for _call in _client_calls if auto_heal_tool_calls else ():
                 _function = _call["function"]

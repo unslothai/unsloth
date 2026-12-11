@@ -116,7 +116,7 @@ _TAG = re.compile(r"(<[^<>\s]+>)")
 
 
 class _Grammar:
-    """Lark rules. Added tokens are referenced by id: llguidance never matches them as text."""
+    """Added tokens are referenced by id: llguidance never matches them as text."""
 
     # Bounded: unbounded whitespace is a way to put the call off for good.
     SPACE = "/[ \\n]{1,4}/?"
@@ -162,7 +162,7 @@ class _Grammar:
             **schema,
             "x-guidance": {"coerce_one_of": True, **(schema.get("x-guidance") or {})},
         }
-        # Not sort_keys: %json holds keys to the schema's order, which is the order the model saw.
+        # Not sort_keys: %json keeps the schema's key order, which the model saw.
         self._rules.append(f"{name}: %json {json.dumps(schema)}")
         return name
 
@@ -203,7 +203,6 @@ def _hermes_call(g: _Grammar, tool: dict, typed: bool) -> str:
     name = json.dumps(tool["function"]["name"], ensure_ascii = False)
     params = tool["function"].get("parameters")
     args = g.json({"type": "object", **params} if isinstance(params, dict) else None, typed)
-    # Spacing differs across templates in the Hermes family (none, a space, a newline).
     parts = [*map(g.lit, ("{", '"name":', name, ",", '"arguments":')), args, g.lit("}")]
     return " ".join(f"{g.SPACE} {part}" for part in [*parts, g.lit("</tool_call>")])
 
@@ -221,7 +220,7 @@ def _qwen_xml_call(g: _Grammar, tool: dict, typed: bool) -> str:
         opening = g.lit(f"<parameter={name}>\n")
         kind = schema.get("type") if isinstance(schema, dict) else None
         kinds = set(kind) if isinstance(kind, list) else {kind}
-        # Anything that may be a string is raw text, as the parser reads it; other values are JSON.
+        # Raw text for anything that may be a string; other types are JSON when typed.
         if typed and not kinds & {None, "string"}:
             closer = g.lit(_NL + "</parameter>" + _NL)
             params.append(f"{opening} {g.json(schema, True)} {closer}")
@@ -247,7 +246,6 @@ def _layout_refusal(tokenizer, inner, call) -> Optional[str]:
         return "its chat template renders no call to check the grammar against"
     try:
         grammar = _Grammar(inner).build(call, ForcedToolCall((_PROBE,)), (), False, True)
-        # Raises for a slow tokenizer llguidance cannot bind; the except below makes that a refusal.
         matcher = _llg.LLMatcher(_cached_ll_tokenizer(inner, len(inner)), grammar)
         ids = inner.encode(written, add_special_tokens = False)
         if all(matcher.consume_token(i) for i in ids) and matcher.is_accepting():

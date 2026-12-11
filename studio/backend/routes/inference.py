@@ -39531,7 +39531,7 @@ async def produce_openai_chat_completions(
 
     _sf_single_block = _response_format_constrains_decoding(payload)
     _sf_text_tally = [0, 0]
-    # Turns end at the loop's blank status. ends: since the text; first: the text predates them all.
+    # A turn ends at the loop's blank status. ends: turn ends since the text; first: no turn ended before it.
     _sf_reply = {"reasoning": "", "visible": "", "ends": 0, "turns": 0, "first": True, "card": None}
 
     def _sf_turn_ended() -> None:
@@ -39549,11 +39549,10 @@ async def produce_openai_chat_completions(
             # Once per thread: a recovery whose own thought is cut ends as before.
             or _cut_recovery is not None
             or _wants_multiple_choices(payload)
-            # Loop text closes on one boundary: more means a later turn ran, none the loop's own notice.
+            # The text must be the last turn's: exactly one turn end after it, none before any turn.
             or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
             # Its turn opened a render_html card: the window cut a call, not a thought.
             or _sf_reply["card"] == _sf_reply["turns"] - _sf_reply["ends"]
-            # The loop's raw text, which still holds call markup, shows the thought ended.
             or (stats or {}).get("thought_cut") is False
             or cancelled
             or not _cut_thought_recoverable(payload)
@@ -40259,7 +40258,6 @@ async def produce_openai_chat_completions(
             api_monitor.finish(monitor_id, "cancelled" if cancel_event.is_set() else "completed")
             _sf_msg_kwargs = {"content": _visible_text}
             if client_calls and not cancel_event.is_set():
-                # A pure tool-call turn carries content=null, as OpenAI sends it.
                 _sf_msg_kwargs = {"content": _visible_text or None, "tool_calls": client_calls}
             else:
                 _sf_mark_cut_thought(_reasoning_text, _visible_text, _stats, cancel_event.is_set())
@@ -48380,7 +48378,7 @@ async def _mlx_count_chat_tokens(
         _count_studio_tools = _tools_to_use
         # The loop renders the request's own tools after Unsloth's; the nudge names Unsloth's only.
         _count_client_tools = _client_tools_beside_studio_tools(payload, _tools_to_use)
-        # Only the client-only case: a count refuses images, bar replayed ones a text-only model drops.
+        # Client-only passthrough: count with no tools.
         if (
             payload.tools
             and not _tools_to_use

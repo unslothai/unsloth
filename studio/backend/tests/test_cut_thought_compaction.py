@@ -610,7 +610,6 @@ _SEARCH = [{"type": "function", "function": {"name": "search_conversation", "par
 
 @pytest.mark.parametrize("tools", [None, _SEARCH], ids = ["plain", "tool-loop"])
 @pytest.mark.parametrize("stream", [False, True])
-# A length stop short of the 2_048 window is another cap (as MLX's media default).
 @pytest.mark.parametrize(
     "max_tokens, finish, spent, answer, held",
     [
@@ -688,7 +687,6 @@ def test_after_a_turn_ended_only_the_last_turns_cut_thought_is_held(
         ("", (), False),
         ("", ((3, 4),), True),
         (" ok", ((3, 4),), False),
-        # The last span decides: an earlier answered thought does not.
         (" ok <think>b</think>", ((3, 4), (26, 1)), True),
     ],
 )

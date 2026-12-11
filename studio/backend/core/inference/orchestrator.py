@@ -362,7 +362,7 @@ def _thought_left_open(text: str) -> bool:
         at, length = spans[-1]
         close = at + len("<think>") + length
     else:
-        # The first run of blocks: a later "<think>" can be text inside a call's arguments.
+        # First run of blocks only: a later <think> can be text inside call arguments.
         opened = text.find("<think>")
         if opened < 0:
             return False
@@ -4052,7 +4052,7 @@ class InferenceOrchestrator:
             )
             from core.inference.mcp_images import image_marker_parts
 
-            # One picture per marker, priced only while its marker survives, as the real fit does.
+            # Price each picture only while its marker survives, as the real fit does.
             pictures = _encoded_images(loop_images, self._pil_to_base64)
             markers = image_marker_parts(conversation) if pictures else []
             if (
@@ -4144,7 +4144,7 @@ class InferenceOrchestrator:
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
             client_tool_names = client_tool_names,
-            # The fit resets only an MLX prompt, so only there can a page take the room it frees.
+            # Only the MLX fit resets, so only there can a page take the room it frees.
             reset_preview = _reset_preview
             if context_overflow == "truncate_oldest" and _model_info.get("is_mlx")
             else None,

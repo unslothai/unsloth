@@ -158,7 +158,6 @@ def test_a_picture_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls
     assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 300 * kept
 
 
-# A picture with no marker cannot be priced as the real fit prices it, so nothing is previewed.
 @pytest.mark.parametrize("marked", [True, False])
 def test_a_page_read_previews_a_reset_that_drops_a_pictured_turn(
     monkeypatch, archive_calls, marked
@@ -471,7 +470,6 @@ def test_a_page_read_previews_the_reset_without_archiving_anything(
     monkeypatch, archive_calls, policy
 ):
     backend = _backend()
-    # The thread fits this window, so only a forced reset frees room.
     backend.models["mlx-test"]["context_length"] = 4_000
     preview = _loop_preview(
         monkeypatch,
@@ -501,7 +499,6 @@ _RESUMED = [QUESTION, {"role": "assistant", "content": "The answer is"}]
         (True, "plan</think> Done.", False, [QUESTION]),
         (True, "plan</think>", True, [QUESTION]),
         (False, "Let me reason", False, [QUESTION]),
-        # Resumed visible text is not inside the prefilled thought.
         (True, " that it changed", False, _RESUMED),
     ],
 )
