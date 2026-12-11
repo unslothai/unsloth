@@ -1224,12 +1224,14 @@ def _nf4_int8_growth(bases):
     from ..kernels import int8_lora
 
     codes = 2 if int8_lora._CACHE_T else 1
+    rows = int8_lora.QUANTIZE_ROWS
     grow = peak = 0
     for base in bases:
         weight = base.weight
         N, K = (int(x) for x in weight.quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        peak = max(peak, (2 + codes) * N * K + 16 * min(N, 4096) * K)
+        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
+        peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
     return grow, peak
 
 
