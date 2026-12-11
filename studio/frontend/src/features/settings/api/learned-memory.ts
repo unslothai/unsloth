@@ -120,6 +120,7 @@ function isMemoryFact(fact: unknown): fact is MemoryFact {
   );
 }
 
+/** A connection chat: the backend sizes its memory as the chat request does. */
 export type MemoryConnection = {
   providerType?: string | null;
   providerId?: string | null;
