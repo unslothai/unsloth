@@ -108,7 +108,9 @@ def _placement_devices(device_map, device_count, current):
         if isinstance(value, int):
             return value
         if isinstance(value, torch.device):
-            return value.index if value.type == "cuda" else None
+            if value.type != "cuda":
+                return None
+            return current if value.index is None else value.index
         if isinstance(value, str):
             if value == "cuda":
                 return current
@@ -133,7 +135,7 @@ def _placement_devices(device_map, device_count, current):
     if isinstance(device_map, str) and device_map in _STRATEGIES:
         return [current] + [i for i in range(device_count) if i != current]
     # The untouched default (a sentinel object) plans like "unsloth".
-    if not isinstance(device_map, (str, dict)):
+    if not isinstance(device_map, (str, dict, torch.device)):
         return [current] + [i for i in range(device_count) if i != current]
     return None
 
