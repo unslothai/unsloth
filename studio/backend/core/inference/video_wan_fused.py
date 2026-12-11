@@ -731,7 +731,7 @@ def _lean_block(
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
     # ROCm kill switch flipped after load: the exact diffusers forward ROCm ran before, not the lean variant
-    if _lean_ok(block, args[2]) and not (_rocm_disabled() and _is_rocm()):
+    if _lean_ok(block, args[2]) and not (_is_rocm() and _rocm_disabled()):
         return _lean_block(block, *args)
     return stock(block, *args)
 
