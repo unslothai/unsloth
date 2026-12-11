@@ -120,7 +120,6 @@ def _harness(layer_bytes, free_after_load):
         for n in mod.body
         if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
     }
-    # Module constants the helpers read (`NAME = value` at top level).
     nodes.update(
         {
             n.targets[0].id: n
@@ -633,7 +632,6 @@ def test_instance_evaluate_override_is_wrapped_once(monkeypatch):
 
 
 def test_no_room_at_first_step_retries_in_a_later_train_run(monkeypatch):
-    """A first step without room must not latch: a later train() (a new TrainerState) whose card has room promotes."""
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model)
     trainer.state = types.SimpleNamespace()
@@ -641,17 +639,13 @@ def test_no_room_at_first_step_retries_in_a_later_train_run(monkeypatch):
     state.free = 1 * GiB
     assert ns["_promote_host_layers_at_step"](trainer) == 0
     state.free = 10 * GiB
-    # Same run: tried once, not re-checked every step.
     assert ns["_promote_host_layers_at_step"](trainer) == 0 and state.host_promoted == []
-    # train() again builds a new TrainerState: the room it finds now is used.
     trainer.state = types.SimpleNamespace()
     assert ns["_promote_host_layers_at_step"](trainer) == 1
     assert len(state.host_promoted) == 1
 
 
 def test_host_promotion_wraps_outside_layer_major():
-    """Layer-major gradient accumulation returns a window's losses without calling the training_step it wraps, so the
-    first-step host promotion must be installed after (outside) it, or windowed steps never promote."""
     tree = ast.parse(SRC)
     fn = next(
         n
@@ -673,11 +667,7 @@ def test_host_promotion_wraps_outside_layer_major():
 
 
 def test_replanned_auto_plan_still_gets_the_first_step_copy(monkeypatch):
-    """A load whose get_peft_model re-plan fit (a card capped by max_memory) never set the constructor's
-    disk-promotion margin: the trainer prices the first-step copy of host RAM layers for it too."""
     monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", raising = False)
-    # Sized from the attention-only reserve alone (transformers 4 and 5 price expert adapters differently): the
-    # re-plan fits and keeps 2 of the 6 load-time layers in host RAM.
     dense_reserve = _sizes()[2]
     layer_bytes = dense_reserve // 3
     ns, state = _harness(layer_bytes, dense_reserve - (3 * layer_bytes) // 2)

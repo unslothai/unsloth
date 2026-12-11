@@ -381,7 +381,6 @@ def test_rewritten_inputs_after_a_window_raise_instead_of_counting_twice(ga, tmp
         self.training_step = rewriting
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
-    # Graphs first (with the rewrite, which a standard step allows): a cold window refuses a step that compiles.
     _train(mod, tmp_path / "warm", monkeypatch, "0")
     with pytest.raises(RuntimeError, match = "already ran micro-batch 1"):
         _train(mod, tmp_path, monkeypatch, "1")

@@ -7658,8 +7658,7 @@ def patch_gradient_accumulation_fix(Trainer):
     except Exception as e:
         logger.warning_once(f"Unsloth: layer-major gradient accumulation not installed ({e})")
 
-    # Host RAM layers go to spare VRAM at the first training step (and come back before evaluate / predict). Outermost,
-    # over layer-major gradient accumulation: a step its window runs never reaches the wrappers inside it.
+    # Outermost, over layer-major accumulation: a step its window runs never reaches the wrappers inside it.
     if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
         _training_step_before_host_promotion = Trainer.training_step
 
@@ -15234,9 +15233,7 @@ def _promote_host_layers_by_estimate(trainer, model, swapper):
 
 
 def _arm_first_step_host_promotion(trainer):
-    """Only a load too big to re-plan priced the first-step copy of host RAM layers (_promote_disk_layers_for_trainer):
-    an offload_layers = "auto" plan that re-planned (for example on a card capped by max_memory) gets the same margin,
-    so _promote_host_layers_at_step copies layers whenever the card has that room."""
+    """Set the first-step host copy margin for a re-planned auto plan; only a load too big to re-plan gets one."""
     model = getattr(trainer, "model", None)
     swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
     if (
@@ -15271,7 +15268,6 @@ def _arm_first_step_host_promotion(trainer):
 
 
 def _host_promotion_run(trainer):
-    """A token for this train() run, kept on the TrainerState it built (a new run builds a new one); None without."""
     state = getattr(trainer, "state", None)
     try:
         return state.__dict__.setdefault("_unsloth_host_promotion_run", object())
@@ -15334,7 +15330,7 @@ def _demote_host_layers_for_eval(trainer):
     # Cleared only once the copies are given back: a failed drain keeps them and leaves the demotion pending.
     moved, _ = demote()
     swapper.__dict__["_unsloth_host_promoted_now"] = False
-    # The next training step copies them again.
+    # Lets the next training step promote again within this run.
     swapper.__dict__.pop("_unsloth_host_promotion_run", None)
     if moved:
         torch.cuda.empty_cache()
