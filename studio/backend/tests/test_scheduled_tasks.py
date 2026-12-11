@@ -1672,6 +1672,16 @@ def test_scheduled_replies_respect_the_cap_and_one_override(monkeypatch, externa
             assert producer.payload is None
 
 
+def test_a_capped_run_without_a_loaded_model_reports_the_cap(monkeypatch):
+    from core.inference import token_limit
+
+    monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: False)
+    _seed_usage()
+    token_limit.update_settings({"enabled": True, "limit": 100})
+    with pytest.raises(RunFailed, match = "token limit"):
+        generate(monkeypatch, FakeProducer(completion("Done.")), make_task())
+
+
 def test_a_scheduled_run_refused_before_inference_keeps_its_override(monkeypatch):
     from fastapi import HTTPException
 
