@@ -34,8 +34,20 @@ _E32 = 1024
 _CB = 1024
 _RG = 16
 _CM_ITER = 2
-# only ROCm needs _sqrt_rn's subnormal rescale: CUDA's sqrt.rn is exact there (same bits).
-_SUBNORMAL_FIX = is_rocm_torch(torch)
+
+
+def _triton_flushes_sqrt():
+    """CUDA Triton before 3.6 lowers sqrt_rn to sqrt.rn.ftz.f32, which flushes a subnormal input to 0."""
+    try:
+        major, minor = (int(x) for x in triton.__version__.split(".")[:2])
+    except Exception:
+        return True
+    return (major, minor) < (3, 6)
+
+
+# _sqrt_rn's subnormal rescale: ROCm (sqrt of a subnormal is NaN) and CUDA Triton < 3.6 (flushed to 0, so a
+# block of ~1e-20 gradients got v_scale 0). CUDA Triton >= 3.6 is exact on subnormals (same bits without it).
+_SUBNORMAL_FIX = is_rocm_torch(torch) or _triton_flushes_sqrt()
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 
@@ -43,16 +55,18 @@ _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 @triton.jit
 def _sqrt_rn(
     x,
-    SUBNORMAL_FIX: tl.constexpr = True,  # scale float32 subnormals by 2**64 around the sqrt (ROCm Triton NaN)
+    SUBNORMAL_FIX: tl.constexpr = True,  # scale float32 subnormals by 2**64 around the sqrt (see _SUBNORMAL_FIX)
 ):
-    # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient);
-    # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit.
+    # ROCm Triton 3.6 (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient) and
+    # CUDA Triton < 3.6 flushes it to 0; scaling by 2**64 before the one sqrt is exact, so the result matches a
+    # correct sqrt bit for bit.
     if SUBNORMAL_FIX:
         tiny = x < 1.1754943508222875e-38
-        y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
-        return tl.where(tiny, y * 2.3283064365386963e-10, y)
-    else:
-        return tl.sqrt_rn(x)
+        x = tl.where(tiny, x * 18446744073709551616.0, x)
+    y = tl.sqrt_rn(x)
+    if SUBNORMAL_FIX:
+        y = tl.where(tiny, y * 2.3283064365386963e-10, y)
+    return y
 
 
 @triton.jit
@@ -143,7 +157,7 @@ def _new_sqrt_v(
     b2,
     omb2,
     FASTCOL: tl.constexpr,  # cols is a multiple of 128: one modulo per block for the column index
-    SUBNORMAL_FIX: tl.constexpr,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
+    SUBNORMAL_FIX: tl.constexpr,  # ROCm, CUDA Triton < 3.6: scale float32 subnormals by 2**64 around the sqrt
 ):
     """Old (sq0, sq1) and new (s0, s1) sqrt(v) for the NB blocks of one weight."""
     j = tl.arange(0, 64).to(tl.int64)
@@ -175,7 +189,7 @@ def _colmax_kernel(
     DTYPE: tl.constexpr, RG: tl.constexpr,  # weight dtype; rows per tile step
     ITER: tl.constexpr = 1,  # tile steps per program (RG * ITER rows)
     FASTCOL: tl.constexpr = True,  # cols is a multiple of 128: one modulo per block for the column index
-    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
+    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm, CUDA Triton < 3.6: scale float32 subnormals by 2**64 around the sqrt
 ):  # fmt: skip
     """Column max of the new sqrt(v) into SCR (zeroed before). One atomic per column per program."""
     b = tl.program_id(0)
@@ -186,13 +200,13 @@ def _colmax_kernel(
     col_blocks = cols // 128
     r0 = (jt // col_blocks) * (RG * ITER)
     cb = jt % col_blocks
-    ptrs = _weight(PTRS, T, t, DTYPE)
-    g_ptr, vc_ptr, vs_ptr, col_ptr = ptrs[1], ptrs[4], ptrs[5], ptrs[6]
+    # tuple unpacking, not subscripts: Triton 3.2 rejects a constexpr index into a returned tuple
+    _p, g_ptr, _mc, _ms, vc_ptr, vs_ptr, col_ptr = _weight(PTRS, T, t, DTYPE)
     # Combine tile maxima with nan-ignoring max (an int max of the bits gives nan): ITER tiles = one RG*ITER-row tile.
     for i in tl.static_range(ITER):
         r = r0 + i * RG + tl.arange(0, RG).to(tl.int64)
         blk = r * col_blocks + cb
-        sv = _new_sqrt_v(
+        _sq0, _sq1, _g0, _g1, s0, s1, _c0 = _new_sqrt_v(
             g_ptr,
             vc_ptr,
             vs_ptr,
@@ -206,7 +220,6 @@ def _colmax_kernel(
             FASTCOL,
             SUBNORMAL_FIX,
         )
-        s0, s1 = sv[4], sv[5]
         if i == 0:
             x0, x1 = tl.max(s0, axis = 0), tl.max(s1, axis = 0)
         else:
@@ -239,7 +252,7 @@ def _adamw4bit_kernel(
     NB: tl.constexpr,  # 128-value blocks per program
     FASTCOL: tl.constexpr = True,  # cols is a multiple of 128: one modulo per block for the column index
     BSEARCH: tl.constexpr = True,  # binary search for the NF4 / v codes, else a linear count
-    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
+    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm, CUDA Triton < 3.6: scale float32 subnormals by 2**64 around the sqrt
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -373,7 +386,7 @@ def _adamw32_sr_multi_kernel(
     WF0, WF1, WF2, WF3,
     DTYPE: tl.constexpr,  # the weight and gradient dtype
     E: tl.constexpr,  # elements per program
-    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
+    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm, CUDA Triton < 3.6: scale float32 subnormals by 2**64 around the sqrt
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
