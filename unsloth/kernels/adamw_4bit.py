@@ -182,11 +182,9 @@ def _colmax_kernel(
     cb = jt % col_blocks
     ptrs = _weight(PTRS, T, t, DTYPE)
     g_ptr, vc_ptr, vs_ptr, col_ptr = ptrs[1], ptrs[4], ptrs[5], ptrs[6]
-    # Tile maxima combine as the atomics would: sqrt(v) is +0, positive or the (positive) canonical nan, whose
-    # float max is the integer max of the bits, so a nan tile max carries through as it does across programs.
-    x0 = tl.zeros([64], tl.int32)
-    x1 = tl.zeros([64], tl.int32)
-    for i in tl.range(0, ITER):
+    # Tile maxima combine with the same nan-ignoring max as tl.max, so the ITER tiles give one RG * ITER-row tile's
+    # bits: a column that is nan in one tile but not in another stays finite (an int max of the bits would give nan).
+    for i in tl.static_range(ITER):
         r = r0 + i * RG + tl.arange(0, RG).to(tl.int64)
         blk = r * col_blocks + cb
         sv = _new_sqrt_v(
@@ -204,11 +202,14 @@ def _colmax_kernel(
             SUBNORMAL_FIX,
         )
         s0, s1 = sv[4], sv[5]
-        x0 = tl.maximum(x0, tl.max(s0, axis = 0).to(tl.int32, bitcast = True))
-        x1 = tl.maximum(x1, tl.max(s1, axis = 0).to(tl.int32, bitcast = True))
+        if i == 0:
+            x0, x1 = tl.max(s0, axis = 0), tl.max(s1, axis = 0)
+        else:
+            x0 = tl.maximum(x0, tl.max(s0, axis = 0))
+            x1 = tl.maximum(x1, tl.max(s1, axis = 0))
     scr = SCR + tl.load(SCR_OFF + t) + cb * 128 + tl.arange(0, 64).to(tl.int64)
-    tl.atomic_max(scr, x0.to(tl.float32, bitcast = True))
-    tl.atomic_max(scr + 64, x1.to(tl.float32, bitcast = True))
+    tl.atomic_max(scr, x0)
+    tl.atomic_max(scr + 64, x1)
 
 
 @triton.jit(do_not_specialize = ["T", "seed"])

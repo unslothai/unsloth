@@ -4,7 +4,7 @@
 """CPU, Triton interpreter: the 4-bit AdamW step (unsloth/kernels/adamw_4bit.py) writes the same bits with its
 fast paths (one column modulo per block, 4-step binary search for the v and m codes, several row tiles per column
 max program, 4 blocks per step program, no subnormal sqrt rescale) as with the reference paths (per element modulo,
-15 comparisons per code, one row tile, 8 blocks, the rescale), over steps with zero, outlier, tiny and huge gradients and every
+15 comparisons per code, one row tile, 8 blocks, the rescale), over steps with zero, outlier, tiny, huge and nan gradients and every
 weight dtype; and one multi-tensor launch over float32-state weights writes the per-weight kernel's bits.
 TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
 
@@ -51,7 +51,7 @@ SCRIPT = textwrap.dedent(
             nblocks = torch.tensor([p.numel() // K.BLOCK for p in params]),
             scr = torch.zeros(max(1, sum(cols)), dtype = torch.float32),
             main = K._chunk_table([-(p.numel() // K.BLOCK // -(4 if it > 1 else 8)) for p in params], "cpu"),
-            tile = K._chunk_table([-(r // -(K._RG * it)) * (c // K.BLOCK) for r, c in zip(rows, cols)], "cpu"),
+            tile = K._chunk_table([-(r // -(K._RG * K._CM_ITER)) * (c // K.BLOCK) for r, c in zip(rows, cols)], "cpu"),
             col = K._chunk_table([-(c // -K._CB) for c in cols], "cpu"),
         )
 
@@ -62,7 +62,8 @@ SCRIPT = textwrap.dedent(
         ss, isb, wf = lr / (1 - b1**t), (1 - b2**t) ** -0.5, 1 - lr * wd
         n, bt, bj = tb["tile"]
         K._colmax_kernel[(n,)](tb["ptrs"], tb["cols"], tb["offs"], tb["rows"], bt, bj, tb["scr"], table, T,
-                               b2, 1 - b2, DTYPE = dtype, RG = K._RG, ITER = 3 if fast else 1, FASTCOL = fast,
+                               b2, 1 - b2, DTYPE = dtype, RG = K._RG if fast else K._RG * K._CM_ITER,
+                               ITER = K._CM_ITER if fast else 1, FASTCOL = fast,
                                SUBNORMAL_FIX = not fast)
         n, bt, bj = tb["main"]
         K._adamw4bit_kernel[(n,)](
@@ -104,6 +105,8 @@ SCRIPT = textwrap.dedent(
                         f[f.numel() // 2 :] = torch.randn(f.numel() - f.numel() // 2, generator = gen) * 1e-20
                     elif t == 4 and g.dim() > 1:
                         g[..., 5] *= 1e4
+                    elif t == 5 and g.dim() == 2 and g.shape[0] > K._RG:
+                        g[: K._RG, 5] = float("nan")  # nan in one row tile of a column, finite in the next
                     grads.append(g.to(dtype))
                 step(params, grads, states, tb, table, t, fast)
             runs.append((params, states))
