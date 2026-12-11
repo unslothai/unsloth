@@ -1836,7 +1836,16 @@ def resolve_for_load(loader, args, kwargs):
             load_in_8bit = load_in_8bit and not load_in_16bit,
             full_finetuning = full,
             dtype_bytes = dtype_bytes,
-            skip_modules = _quant_skip_modules(model_types, load_in_4bit and not load_in_16bit)
+            # The loader's gate (nf4_hybrid_load_skip_modules): only Unsloth's own NF4 config on a 16-bit
+            # checkpoint gets the hybrid list; an FP8 converter or a caller's skip list owns its own.
+            skip_modules = _quant_skip_modules(
+                model_types,
+                load_in_4bit
+                and not load_in_16bit
+                and fp8 == "kept"
+                and not any(dt.startswith("F8") or dt in _PACKED for _, dt, _ in tensors)
+                and call.get("llm_int8_skip_modules") is None,
+            )
             if quantize
             else None,
             hidden_size = _hidden_size(name, call, revision),
