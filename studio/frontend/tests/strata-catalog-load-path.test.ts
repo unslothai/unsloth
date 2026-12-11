@@ -11,7 +11,6 @@ const SNAPSHOT =
   "/home/me/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc";
 
 test("a cached Qwen4 row loads on Strata by repo id, not by its snapshot path", () => {
-  // Strata refuses a local copy of its catalog builds; the backend links the cached shards.
   assert.equal(
     loadPathForEngine("strata", "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT),
     "unsloth/Qwen4-35B-A3B-GGUF",
@@ -41,7 +40,6 @@ test("the chat load names, cancels and records the path /load was sent", () => {
     /const loadedPath = loadRequest\(\)\.model_path;\s*loadRun\.loadAttemptPath = loadedPath;/,
   );
   assert.match(runtime, /activeLoadId: loadedPath === modelId \? null : loadedPath,/);
-  // A pick of the resident Strata model adopts it rather than reloading by path.
   assert.match(
     runtime,
     /const adoptPath = loadPathForEngine\(comparedConfig\.engine, modelId, loadPath\);/,

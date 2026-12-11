@@ -24,8 +24,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "fake_engine_server.py"
 
 @pytest.fixture(autouse = True)
 def _no_search_beyond_the_test_cache(monkeypatch):
-    # A Strata catalog launch also searches the machine's other caches and scan folders, where a
-    # real Qwen4 copy would be hashed. A test that wants other locations supplies them.
+    # Catalog launches also search this machine's caches, where a real Qwen4 copy would be hashed.
     from core.inference import model_cache_search
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: None)
 
@@ -1190,7 +1189,6 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     repo = "unsloth/Qwen4-35B-A3B-GGUF"
     filename = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
     cache = tmp_path / "custom models" / "hub"
-    # Another place Studio searches for cached models (a remembered cache or a scan folder).
     other = tmp_path / "scan folder"
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: find(other))
     home = other if source == "other-location" else cache
@@ -1287,7 +1285,6 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     data = cache / ".unsloth-strata"
     assert argv[argv.index("--data-dir") + 1] == str(data)
     if source == "hash-fallback":
-        # The active copy's first shard fails its hash; the other location's copy is linked.
         fallback = other / first.relative_to(cache)
         assert argv[argv.index("--model") + 1] == build
         folder = data / "models" / "qwen4-35b-a3b"
@@ -1337,8 +1334,7 @@ def _strata_copy(
 def test_strata_takes_only_a_finished_complete_answer_from_other_locations(
     tmp_path, monkeypatch, case
 ):
-    # Each location is checked inside the search's time budget, and only the value a finished
-    # check returns is used: a check that ran past its budget cannot add a copy afterwards.
+    # late-answer: a check that ran past its budget cannot add a copy afterwards.
     from core.inference import engine_strata, model_cache_search
 
     build = "UD-Q4_K_XL"
@@ -1348,7 +1344,6 @@ def test_strata_takes_only_a_finished_complete_answer_from_other_locations(
     cache, other = tmp_path / "active", tmp_path / "scan folder"
     cache.mkdir()
     if case == "bad-active-hash":
-        # Right size, wrong bytes: the active copy is checked first and must not end the search.
         _strata_copy(cache, build, first = b"wrong")
     snapshot = _strata_copy(other, build, second = None if case == "missing-shard" else b"part2")
     if case == "unfinished":
@@ -1358,7 +1353,6 @@ def test_strata_takes_only_a_finished_complete_answer_from_other_locations(
     checked = []
 
     def search(repo, check):
-        # The active cache first, then each other location, as find_in_hub_caches does.
         for location in (cache, other):
             checked.append(check(location))
             if checked[-1] is not None:
@@ -1371,7 +1365,7 @@ def test_strata_takes_only_a_finished_complete_answer_from_other_locations(
     data = cache / ".unsloth-strata"
     folder = data / "models" / "qwen4-35b-a3b"
     reused = engine_strata._reuse_catalog_files(launch, gguf_file, build, data)
-    assert checked[0] is None  # the active cache is never an answer
+    assert checked[0] is None
     if case in ("complete", "bad-active-hash"):
         assert reused and (folder / Path(gguf_file).name).samefile(snapshot / gguf_file)
     else:

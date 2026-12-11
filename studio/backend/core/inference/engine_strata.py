@@ -90,7 +90,6 @@ QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 
 def qwen4_catalog_build(model, gguf_file):
     """Only the official Hub selection may be resolved through Strata's signed catalog."""
-    # Hub repo ids are case-insensitive, and a cache folder can keep another spelling.
     if not isinstance(model, str) or model.lower() != QWEN4_REPO.lower():
         return None
     for build in _QWEN4_SHARDS:
@@ -233,9 +232,7 @@ def _complete_copy(snapshot: Path, gguf_file: str, build: str) -> bool:
 
 
 def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | None:
-    """The first complete copy outside the active cache, from the remembered caches and scan
-    folders Studio searches for cached models. The whole check runs inside that search's
-    per-folder time budget, and only a finished check's answer is used."""
+    """First complete copy in another cache or scan folder, within the search's time budget."""
     from core.inference.model_cache_search import find_in_hub_caches
     from hub.utils.gguf import iter_hf_cache_snapshots
 
@@ -265,7 +262,6 @@ def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path)
         for snapshot in iter_hf_cache_snapshots(QWEN4_REPO, root = launch.hub_cache):
             if _complete_copy(snapshot, gguf_file, build):
                 yield snapshot
-        # Other locations only for a shard the active cache did not supply (absent, or a bad hash).
         if not ((folder / Path(gguf_file).name).is_file() and (folder / _TABLE[0]).is_file()):
             other = _other_cached_copy(launch, gguf_file, build)
             if other is not None:

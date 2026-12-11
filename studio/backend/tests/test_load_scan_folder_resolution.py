@@ -266,7 +266,6 @@ def test_scan_folder_nested_inside_the_hub_cache_still_loads_from_disk(roots, mo
 def test_strata_loads_its_catalog_builds_by_repo_id(
     monkeypatch, repo, engine, variant, keeps_repo_id
 ):
-    # Strata refuses a local copy of a catalog build; its launch links the cached shards instead.
     snapshot = "C:/scan-folder/models--" + repo.replace("/", "--") + "/snapshots/abc"
     monkeypatch.setattr(
         resolver, "resolve_local_gguf", lambda wanted, **kwargs: (snapshot, variant, "loader")

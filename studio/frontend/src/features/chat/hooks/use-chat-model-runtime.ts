@@ -2708,7 +2708,6 @@ export function useChatModelRuntime() {
               chatModelLifecycleGate.markLoading(lifecycleLease);
             }
             // Bind the request ID before the POST so an early cancel lands as a backend tombstone.
-            // A Strata catalog row loads by repo id (loadPathForEngine), so record what /load names.
             const loadedPath = loadRequest().model_path;
             loadRun.loadAttemptPath = loadedPath;
 

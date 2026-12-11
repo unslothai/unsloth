@@ -57,8 +57,7 @@ export function engineLoadsModel(
 
 const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
 
-/** Strata refuses a local copy of its Qwen4 catalog builds and links any cached shards itself, so
- * a cached row of the official repo loads by repo id rather than by its snapshot path. */
+/** Strata refuses local copies of its Qwen4 catalog builds, so their cached rows load by repo id. */
 export function loadPathForEngine(
   engine: unknown,
   modelId: string,
