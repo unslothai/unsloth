@@ -27,7 +27,14 @@ export function getConfigErrors(config: NodeConfig | null): string[] {
       }
       const weights = config.weights ?? [];
       const hasWeights = weights.some((weight) => weight !== null);
-      if (hasWeights && weights.some((weight) => weight === null)) {
+      if (
+        hasWeights &&
+        (weights.length !== values.length ||
+          values.some(
+            (_, index) =>
+              weights[index] === null || weights[index] === undefined,
+          ))
+      ) {
         errors.push("Weights must be set for all values.");
       }
       for (const [condition, params] of Object.entries(
@@ -51,7 +58,11 @@ export function getConfigErrors(config: NodeConfig | null): string[] {
         if (
           hasConditionalWeights &&
           (conditionalWeights.length !== conditionalValues.length ||
-            conditionalWeights.some((weight) => weight === null))
+            conditionalValues.some(
+              (_, index) =>
+                conditionalWeights[index] === null ||
+                conditionalWeights[index] === undefined,
+            ))
         ) {
           errors.push(
             `Category conditional '${condition}' weights must be set for all values.`,
