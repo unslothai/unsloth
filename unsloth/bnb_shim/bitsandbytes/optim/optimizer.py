@@ -816,14 +816,20 @@ class Optimizer8bit(torch.optim.Optimizer):
         if not self.initialized:
             self.check_overrides()
         if any(
-            _unsupported(c, self)
+            _unsupported(c, self) or c.get("optim_bits", 32) not in (8, 32)
             for d in (self.mng.index2config, self.mng.pid2config)
             for c in d.values()
         ):
             for gindex, group in enumerate(self.param_groups):
                 for pindex, p in enumerate(group["params"]):
                     if p.grad is not None:
-                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
+                        config = self.get_config(gindex, pindex, group)
+                        _refuse_unsupported(config, self)
+                        # init_state's refusal of other state widths, raised before an earlier weight steps
+                        if config["optim_bits"] not in (8, 32) and not self.state.get(p):
+                            raise NotImplementedError(
+                                f"Amount of optimizer bits not supported: {config['optim_bits']}"
+                            )
 
     def check_overrides(self):
         for module, attr, config in self.mng.module_weight_config_triple:

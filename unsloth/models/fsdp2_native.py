@@ -5863,12 +5863,28 @@ def _match_saved_optimizer_keys(
       state, or the parameter (same sharding), when the global shape matches, else a plain tensor
       read whole.
     Returns the parameters left without state."""
+    from .fsdp2_bnb_optim import _AUX_KEYS
+
     metadata = _read_dcp_metadata(directory)
     per_param = state.setdefault("state", {})
     unstepped = []
+    # History is one vector per rank: saved at another world size it can't be resharded, so it's dropped.
+    resized = set()
+    for fqn, entry in per_param.items():
+        for name in _AUX_KEYS:
+            value, md = entry.get(name), metadata.get(f"state.{fqn}.{name}")
+            size = getattr(md, "size", None)
+            if (
+                isinstance(value, torch.Tensor)
+                and size is not None
+                and tuple(value.shape) != tuple(size)
+            ):
+                resized.add(f"state.{fqn}.{name}")
     for fqn in list(per_param):
         entry = per_param[fqn]
-        for name in [n for n in entry if f"state.{fqn}.{n}" not in metadata]:
+        for name in [
+            n for n in entry if f"state.{fqn}.{n}" not in metadata or f"state.{fqn}.{n}" in resized
+        ]:
             del entry[name]
         for name, value in list(entry.items()):
             # Torch AdamW tensor steps are read as tensors; the rename converts them to int.
@@ -5894,7 +5910,7 @@ def _match_saved_optimizer_keys(
             params.get(fqn),
         )
         for key, md in metadata.items():
-            if not key.startswith(prefix):
+            if not key.startswith(prefix) or key in resized:
                 continue
             name = key[len(prefix) :]
             size = getattr(md, "size", None)
