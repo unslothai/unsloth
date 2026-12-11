@@ -15373,7 +15373,9 @@ class LlamaCppBackend:
 
     @classmethod
     def _lists_only_rocm_gpus(
-        cls, binary: Optional[str], env: Optional[Mapping[str, str]] = None
+        cls,
+        binary: Optional[str],
+        env: Optional[Mapping[str, str]] = None,
     ) -> bool:
         """Whether llama-server's --list-devices shows GPUs and every one is a ROCm device; CUDA,
         mixed, none listed or an unreadable probe answer no."""
@@ -40810,9 +40812,7 @@ class LlamaCppBackend:
                                 _ckpt_flag,
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
-                        _skip_rocm_mapped_experts_copy(
-                            run_cmd, env, self._moe_cache_on_rocm_mmap
-                        )
+                        _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
