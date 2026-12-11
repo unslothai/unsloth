@@ -133,8 +133,7 @@ class _RowShardedLookup(torch.autograd.Function):
         out = torch.zeros((ctx.rows, every.shape[-1]), dtype = ctx.weight_dtype, device = every.device)
         if ctx.rows > 0:
             rows = torch.where(keep, index, 0)
-            # Zero the masked rows in place: a multiply by a 0/1 mask would carry a NaN / Inf from
-            # another rank's token or padding into row 0, and allocate another gathered-size tensor.
+            # masked_fill, not a 0/1 multiply: 0 * NaN / Inf would leak a dropped gradient into row 0.
             every.masked_fill_(~keep.unsqueeze(-1), 0)
             out.index_add_(0, rows, every.to(ctx.weight_dtype))
         out.div_(world)  # FSDP2 averages the reduce-scattered gradient over the shard group

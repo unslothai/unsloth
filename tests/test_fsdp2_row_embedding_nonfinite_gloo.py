@@ -1,21 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 row-sharded input embedding (gloo world of 2): a NaN / Inf gradient stays on the row it belongs to.
-
-Every rank gathers the output gradient of every rank's tokens and drops the ones it does not own (another
-rank's tokens and padding). A dropped token's gradient must not reach any local row: a NaN / Inf on a padding
-token or on a token owned by the other rank leaves local row 0 finite. The gradient must match an unsharded
-nn.Embedding fed every rank's ids (FSDP2's mean over the shard group), NaN where the dense one is NaN, in
-float32 and bfloat16, with uneven token counts and an empty rank."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import datetime  # noqa: E402
 import importlib.util  # noqa: E402
@@ -28,10 +20,9 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo rank
 
 HIDDEN = 8
 WORLD = 2
-VOCAB = 16  # rank 0 owns ids 0..7, rank 1 owns 8..15
+VOCAB = 16
 NAN, INF = float("nan"), float("inf")
 CASES = {
-    # name: (padding_idx, ids of rank 0, ids of rank 1, {(rank, position): nonfinite gradient value})
     "nan_on_padding": (3, [3, 1, 9, 3], [12, 5, 0], {(0, 0): NAN}),
     "nan_on_padding_owned_by_peer": (11, [2, 11, 0], [11, 8, 4], {(1, 0): NAN}),
     "nan_on_peer_token": (None, [9, 1, 8], [2, 12, 0], {(0, 0): NAN}),
@@ -86,7 +77,7 @@ def _case(case, dtype_name, rank):
     grad = table.weight.grad
     grad = (grad.full_tensor() if isinstance(grad, DTensor) else grad).detach().float()
 
-    # Unsharded float32 reference: every rank's ids and output gradients, FSDP2's mean over the shard group.
+    # FSDP2 averages grads over the shard group, hence the / WORLD.
     for r, rank_ids in enumerate(all_ids):
         x = torch.tensor(rank_ids, dtype = torch.long).reshape(1, -1)
         g = _grad_out(r, x.shape[1], poison, dtype).float()
@@ -159,7 +150,6 @@ def test_row_sharded_embedding_nonfinite_grad_stays_on_its_row(case, dtype_name)
         assert "crash" not in result, (rank, result)
         assert result["file"].startswith(expected_root), result["file"]
         assert result["forward"] == 1 and result["backward"] == 1, result
-        # The dense reference keeps every local row 0 here finite: the sharded one must too.
         assert result["ref_row0_finite"], (rank, result)
         assert result["local_row0_finite"], (rank, result)
         assert result["nonfinite_match"], (rank, result)
