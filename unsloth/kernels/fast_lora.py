@@ -472,8 +472,12 @@ def _ktail_keep(t, device):
     key = (t, device)
     keep = _KTAIL_KEEP.get(key)
     if keep is None:
-        keep = torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
-        _KTAIL_KEEP[key] = keep
+        # Kernels do not run during graph capture: a mask built there holds garbage outside the graph.
+        capturing = device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+        with torch.inference_mode(False):
+            keep = torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
+        if not capturing:
+            _KTAIL_KEEP[key] = keep
     return keep
 
 

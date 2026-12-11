@@ -348,3 +348,13 @@ def test_eager_tail_misaligned_view_falls_back(ktail):
         fast_lora._tokens_addmm_(out, a, b, 1.0)
     assert "where" not in rec.ops and "new_zeros" in rec.ops, rec.ops
     assert _rel(out, a.double() @ b.double()) < 1e-5
+
+
+def test_tail_mask_cached_outside_inference_mode(ktail, monkeypatch):
+    # A mask first built under inference_mode must stay usable by later autograd-tracked calls.
+    monkeypatch.setattr(fast_lora, "_KTAIL_KEEP", {})
+    with torch.inference_mode():
+        keep = fast_lora._ktail_keep(5, torch.device("cpu"))
+    assert not keep.is_inference()
+    assert keep.sum().item() == 5 and bool(keep[-5:].all())
+    assert fast_lora._ktail_keep(5, torch.device("cpu")) is keep
