@@ -408,9 +408,11 @@ async function baseRequest(
       max_tokens: TRANSLATE_MAX_TOKENS,
       ...sampling,
       // As in buildTitleRequest: the flag alone is outranked by a hub's
-      // --enable-tools policy; the empty allowlist is what withdraws the catalog.
+      // --enable-tools policy; the empty allowlist is what withdraws the catalog,
+      // and tool_choice "none" is the kill switch for the paths around it.
       enable_tools: false,
       enabled_tools: [],
+      tool_choice: "none",
       enable_thinking: false,
     };
   }

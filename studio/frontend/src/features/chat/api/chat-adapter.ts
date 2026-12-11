@@ -76,6 +76,10 @@ import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
  * model chat for this slice, so none of these may reach a hub even if a toggle stayed on.
  * `enabled_tools` is deliberately absent: it is not deleted but pinned to an empty list
  * below, because an omitted allowlist resolves to the hub's full tool catalog.
+ * `max_tool_calls_per_message` is likewise pinned (to 0) rather than deleted, and
+ * `tool_choice` is pinned to "none": those two are the hub's own kill switches, and
+ * without them the hub re-adds tools around the empty allowlist — conversation recall
+ * for an archived thread, and the chat-memory tools for a thread with saved memory.
  */
 const REMOTE_CHAT_EXECUTION_FIELDS = [
   "mcp_enabled",
@@ -86,12 +90,12 @@ const REMOTE_CHAT_EXECUTION_FIELDS = [
   "sandbox_level",
   "bypass_permissions",
   "confirm_tool_calls",
-  "max_tool_calls_per_message",
   "tool_call_timeout",
   "auto_heal_tool_calls",
   "nudge_tool_calls",
   "deduplicate_tool_calls",
   "run_tools_locally",
+  "background_tool_calls",
   "session_id",
   "sandbox_attachments",
   "openai_code_exec_container_id",
@@ -106,6 +110,11 @@ const REMOTE_CHAT_EXECUTION_FIELDS = [
  * `enabled_tools` selects every built-in tool, and a hub launched with `--enable-tools`
  * lets that CLI policy outrank `enable_tools: false` — only an explicit empty list is
  * the backend's hard-off contract, so plain chat holds whatever the hub's policy is.
+ * The empty list alone is not the whole contract, though: the hub appends
+ * `search_conversation` for archived threads "regardless of allowlist" and offers the
+ * chat-memory tools whenever the thread has saved memory, and both paths stand down
+ * only for the hub's documented kill switches — `tool_choice: "none"` (which also
+ * withdraws the memory offer) and a per-message tool-call budget of 0. Pin both.
  */
 export function applyRemoteChatToolPolicy<T>(
   payload: T,
@@ -116,6 +125,8 @@ export function applyRemoteChatToolPolicy<T>(
     ...(payload as Record<string, unknown>),
     enable_tools: false,
     enabled_tools: [],
+    tool_choice: "none",
+    max_tool_calls_per_message: 0,
   };
   for (const field of REMOTE_CHAT_EXECUTION_FIELDS) {
     delete guarded[field];
