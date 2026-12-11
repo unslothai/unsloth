@@ -673,7 +673,7 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     listed = client.get("/api/characters").json()["characters"]
     starters = [c for c in listed if "Starter" in c["tags"]]
     assert len(starters) == len(STARTERS)
-    assert all(c["hasAvatar"] and c["creator"] == "Unsloth Studio" for c in starters)
+    assert all(c["hasAvatar"] and c["creator"] == "Unsloth" for c in starters)
     rin = next(c for c in starters if c["name"] == "Rin Takeda")
     full = client.get(f"/api/characters/{rin['id']}").json()
     assert full["firstMes"] and full["alternateGreetings"] and full["characterBook"]["entries"]
@@ -696,7 +696,7 @@ def test_starter_cards_are_original_and_export_cleanly(client):
     for starter in STARTERS:
         card = json.loads((STARTER_DIR / f"{starter}.json").read_text())
         data = card["data"]
-        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth Studio"
+        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
         text = json.dumps(data, ensure_ascii = False)
         assert "\u2014" not in text and "\u2013" not in text
         assert (STARTER_DIR / f"{starter}.webp").read_bytes()[8:12] == b"WEBP"

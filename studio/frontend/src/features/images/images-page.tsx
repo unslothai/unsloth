@@ -41,6 +41,7 @@ import {
   ImageCropIcon,
   InformationCircleIcon,
   PlusSignIcon,
+  Refresh01Icon,
   SparklesIcon,
   UndoIcon,
 } from "@hugeicons/core-free-icons";
@@ -7966,7 +7967,8 @@ export function ImagesPage({
                         disabled={busy !== null}
                         onClick={handleReapply}
                       >
-                        X                        Reapply
+                        <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                        Reapply
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>Reload the current model with the advanced options</TooltipContent>

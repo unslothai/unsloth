@@ -15,7 +15,7 @@ import {
 import { activateLorebook, loreBudget, parseKeyList } from "../src/features/characters/prompt/lorebook.ts";
 import { applyMacros, applyNameMacros } from "../src/features/characters/prompt/macros.ts";
 import { alternatingTurns, hiddenRoleplayTurnKind } from "../src/features/characters/meta.ts";
-import { tidyCharacterDisplay } from "../src/features/characters/prompt/display.ts";
+import { cleanReplyText, tidyCharacterDisplay, trimIncompleteSentence } from "../src/features/characters/prompt/display.ts";
 import { nextInRound, resolveSpeaker, textOf } from "../src/features/characters/prompt/round.ts";
 import { mentionedIds, planReplies, seededRandom, shortName } from "../src/features/characters/prompt/speakers.ts";
 import type { Character, ChatScene, Lorebook, LorebookEntry } from "../src/features/characters/types.ts";
@@ -832,4 +832,62 @@ test("a macro limit stops expansion instead of building the whole text", () => {
   assert.equal(out, applyMacros("{{group}}", { char: group[0], user: "U", group }).slice(0, 1_000));
   assert.equal(applyMacros("Hi {{user}}, I'm {{char}}.", { char: "Ann", user: "Bo", limit: 8 }), "Hi Bo, I'm .");
   assert.equal(applyMacros("Hi {{user}}", { char: "Ann", user: "Bo" }), "Hi Bo");
+});
+
+test("Settings > Characters options shape the prompt: examples, reply cleanup and lorebook defaults", () => {
+  const mira = character({
+    id: "m",
+    name: "Mira",
+    mesExample: "<START>\n{{user}}: Hi\n{{char}}: Hello.",
+    characterBook: book([entry({ keys: ["fern"], content: "Ferns." })], { scan_depth: 0, token_budget: 0 }),
+  });
+  const history = [
+    { role: "user" as const, text: "fern" },
+    {
+      role: "assistant" as const,
+      text: "One.\n\n\n\nTwo. And then she",
+      meta: { kind: "reply" as const, speakerId: "m", speakerName: "Mira" },
+    },
+    { role: "user" as const, text: "go on" },
+    { role: "user" as const, text: "and?" },
+  ];
+  const build = (options = {}, cast = [mira]) =>
+    buildCharacterPrompt({ cast, speakerId: "m", persona: { name: "Pat", description: "" }, scene: {}, history, now: NOW, options });
+  assert.match(build().system, /## Example dialogue/);
+  assert.doesNotMatch(build({ examples: "never" }).system, /## Example dialogue/);
+  assert.equal(build().texts[1], "One.\n\n\n\nTwo. And then she");
+  assert.equal(build({ trimIncomplete: true, collapseBlankLines: true }).texts[1], "One.\n\nTwo.");
+  // "fern" is four messages back: the default depth of 4 finds it, a depth of 1 does not.
+  assert.match(build().system, /## Lore\nFerns\./);
+  assert.doesNotMatch(build({ loreScanDepth: 1 }).system, /## Lore/);
+  // A book's own depth still wins over the setting.
+  const own = { ...mira, characterBook: book([entry({ keys: ["fern"], content: "Ferns." })], { scan_depth: 4 }) };
+  assert.match(build({ loreScanDepth: 1 }, [own]).system, /## Lore/);
+});
+
+test("trimming keeps a reply with no sentence end and ends on closing quotes or markup", () => {
+  assert.equal(trimIncompleteSentence("no stop at all"), "no stop at all");
+  assert.equal(trimIncompleteSentence('*She smiles.* "Hello there." and the'), '*She smiles.* "Hello there."');
+  assert.equal(cleanReplyText("a\n\n\n\nb", { collapseBlankLines: true }), "a\n\nb");
+});
+
+test("a group chat with no reply order of its own follows the Settings default", () => {
+  const cast = [member("a", "Ann"), member("b", "Bo")];
+  const scene: ChatScene = {
+    threadId: "t",
+    personaId: null,
+    settings: {},
+    cast: [
+      { characterId: "a", position: 0, muted: false },
+      { characterId: "b", position: 1, muted: false },
+    ],
+  };
+  const user = { id: "u1", role: "user", content: [{ type: "text", text: "Hello" }] };
+  assert.deepEqual(resolveSpeaker({ scene, cast, messages: [user], defaults: { replyOrder: "list" } }), {
+    speakerId: "a",
+    plan: ["a", "b"],
+  });
+  // The chat's own choice wins over the default.
+  const own = { ...scene, settings: { replyOrder: "manual" as const } };
+  assert.equal(resolveSpeaker({ scene: own, cast, messages: [user], defaults: { replyOrder: "list" } })?.plan?.length, 1);
 });

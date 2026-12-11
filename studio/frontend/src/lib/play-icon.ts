@@ -3,7 +3,7 @@
 
 import { createLucideIcon } from "lucide-react";
 
-// "play" from coolicons v4 by Kryston Schwarze, CC BY 4.0 (https://github.com/krystonschwarze/coolicons).
+// Play icon by Kryston Schwarze, CC BY 4.0.
 // No fill on the path, so `fill-current` callers still get a solid triangle.
 export const PlayIcon = createLucideIcon("play", [
   [

@@ -34,3 +34,30 @@ export function tidyCharacterDisplay(text: string): string {
     })
     .join("\n");
 }
+
+// A reply may end on closing punctuation, quotes, brackets or markup.
+const SENTENCE_END = new Set([
+  ".", "!", "?", "*", '"', ")", "}", "`", "]", "$", "。", "！", "？", "”", "）", "】", "’", "」", "_", "…", "~",
+]);
+
+/** A finished reply cut back to its last full sentence; text with no sentence end is left whole. */
+export function trimIncompleteSentence(text: string): string {
+  const trimmed = text.trimEnd();
+  for (let index = trimmed.length - 1; index >= 0; index -= 1) {
+    if (SENTENCE_END.has(trimmed[index])) return trimmed.slice(0, index + 1);
+  }
+  return text;
+}
+
+export interface ReplyCleanup {
+  trimIncomplete?: boolean;
+  collapseBlankLines?: boolean;
+}
+
+/** The same cleanup for what a reply shows and what later prompts replay, so the model sees what the user saw. */
+export function cleanReplyText(text: string, cleanup: ReplyCleanup): string {
+  let out = text;
+  if (cleanup.collapseBlankLines) out = out.replace(/\n[ \t]*(\n[ \t]*){2,}/g, "\n\n");
+  if (cleanup.trimIncomplete) out = trimIncompleteSentence(out);
+  return out;
+}

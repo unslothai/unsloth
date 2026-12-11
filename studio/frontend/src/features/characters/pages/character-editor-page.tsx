@@ -135,12 +135,12 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
           </EditorSection>
 
           <EditorSection title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
-            <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")}>
+            <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")} hideLabel={true}>
               <Textarea
                 id="character-examples"
                 value={draft.mesExample}
                 placeholder={"<START>\n{{user}}: ...\n{{char}}: ..."}
-                className="max-h-[55vh] min-h-28 font-mono text-ui-12"
+                className="max-h-[55vh] min-h-28 font-mono text-ui-11 md:text-ui-11 placeholder:text-ui-11"
                 onChange={(event) => set("mesExample", event.target.value)}
               />
             </EditorField>
@@ -227,8 +227,8 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
       </div>
 
       {/* The Library selection bar's floating pill. */}
-      <div className="pointer-events-none sticky bottom-6 z-30 mt-10 flex justify-center">
-        <div className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 has-[>span:empty]:pl-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
+      <div data-floating-bar={true} className="pointer-events-none sticky bottom-6 z-30 mt-10 flex justify-center">
+        <div data-testid="editor-save-bar" className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 has-[>span:empty]:pl-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
           <span className="mr-4 min-w-0 truncate text-sm font-medium empty:hidden" data-testid="editor-token-estimate">
             {permanent > 0 ? t("characters.editor.tokens", { count: formatNumber(permanent, locale, {}) }) : null}
             {permanent > 0 && contextLength

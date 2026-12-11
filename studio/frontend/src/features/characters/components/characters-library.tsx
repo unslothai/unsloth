@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon, StarIcon, Upload01Icon, UserGroupIcon, WinkingIcon } from "@hugeicons/core-free-icons";
@@ -44,6 +45,7 @@ export function CharactersLibrary() {
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
   const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const tagStrip = useDragScroll<HTMLDivElement>();
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
 
@@ -104,7 +106,10 @@ export function CharactersLibrary() {
 
       {list.length > 0 ? (
         <div className="mt-6 flex items-center gap-2">
-          <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [scrollbar-width:none]">
+          <div
+            ref={tagStrip}
+            className="-mx-1 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-4.5rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+          >
             <FilterChip
               active={!favoritesOnly && !tag}
               onClick={() => {

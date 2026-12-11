@@ -30,9 +30,9 @@ test("the character reply chips sit inside the composer, not on a band above it"
   assert.match(bar, /faded && "pointer-events-none opacity-0"/);
 });
 
-test("every play glyph is the shared coolicons play", () => {
+test("every play glyph is the shared play icon", () => {
   const icon = read("lib/play-icon.ts");
-  assert.match(icon, /coolicons v4 by Kryston Schwarze, CC BY 4\.0/);
+  assert.match(icon, /Play icon by Kryston Schwarze, CC BY 4\.0\./);
   for (const file of [
     "features/chat/editor-preview/editor-preview-panel.tsx",
     "features/characters/chat/speaker-bar.tsx",
@@ -46,9 +46,15 @@ test("every play glyph is the shared coolicons play", () => {
 
 test("Settings has a Characters page wired to the character preferences", () => {
   const tab = read("features/settings/tabs/characters-tab.tsx");
-  for (const key of ["cardShape", "chatPortraits", "replySuggestions"]) {
-    assert.match(tab, new RegExp(`prefs\\.set\\(\\{ ${key}`), key);
+  for (const key of ["cardShape", "chatAvatars", "exampleDialogue", "replyOrder"]) {
+    assert.match(tab, new RegExp(`choice\\("${key}"`), key);
   }
+  for (const key of ["timestamps", "replySuggestions", "trimIncomplete", "collapseBlankLines", "allowSelfReplies"]) {
+    assert.match(tab, new RegExp(`toggle\\("${key}"`), key);
+  }
+  for (const key of ["loreScanDepth", "loreBudget"]) assert.match(tab, new RegExp(`number\\("${key}"`), key);
+  assert.match(read("features/characters/chat-runtime.ts"), /options: characterPromptOptions\(\)/);
+  assert.match(read("features/characters/chat/write-my-reply.ts"), /options: characterPromptOptions\(\)/);
   assert.match(read("features/characters/components/character-card.tsx"), /square \? "aspect-square" : "aspect-\[2\/3\]"/);
   assert.match(read("features/characters/chat/message-parts.tsx"), /\{portraits \? portrait : null\}/);
 });

@@ -19,7 +19,7 @@ export function GroupSelectBar({
 }) {
   const t = useT();
   return (
-    <div className="pointer-events-none sticky bottom-6 z-20 mt-8 flex justify-center">
+    <div data-floating-bar={true} className="pointer-events-none sticky bottom-6 z-20 mt-8 flex justify-center">
       <div className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-3 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
         <span className="whitespace-nowrap text-sm font-medium">
           {selected.length < 2

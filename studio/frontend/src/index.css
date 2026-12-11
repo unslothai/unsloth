@@ -8267,6 +8267,12 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace]
   -webkit-backdrop-filter: blur(calc(16px * var(--glass-on)));
   backdrop-filter: blur(calc(16px * var(--glass-on)));
 }
+/* A full-width sticky row that only carries a floating pill: the pill brings its own glass, and
+   frost on the empty row reads as a smudge beside it. */
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .sticky[data-floating-bar] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* At rest nothing scrolls under these, so their frost read as a strip. */
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] :is(.library-header-row.sticky:not([data-stuck]), [data-page-model-header], .hub-detail-bar:not([data-scrolled])) {
   -webkit-backdrop-filter: none;

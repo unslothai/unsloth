@@ -538,13 +538,15 @@ const ROW_SELECTED =
 function RequestRowMenu({
   entry,
   onDelete,
+  onOpenChange,
 }: {
   entry: ApiMonitorEntry;
   onDelete: (id: string) => void;
+  onOpenChange: (open: boolean) => void;
 }): ReactElement {
   const running = entry.status === "running";
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
@@ -595,17 +597,22 @@ const RequestRow = memo(function RequestRow({
 }): ReactElement {
   useTimeFormat();
   const model = useNpuDisplayNames(false)(entry.model) ?? entry.model;
+  // State, not group-has-*: a :has() rule restyles the whole list on every change.
+  const [menuOpen, setMenuOpen] = useState(false);
   // The menu takes the age's place on hover, so the first line keeps its width.
   const corner = (
     <div className="absolute right-2 top-2 flex h-7 items-center">
       <span
         title={formatFullTime(entry.started_at)}
-        className="pr-1.5 text-ui-11 tabular-nums text-muted-foreground transition-opacity group-hover/req:opacity-0 group-has-[[aria-expanded=true]]/req:opacity-0 pointer-coarse:hidden"
+        className={cn(
+          "pr-1.5 text-ui-11 tabular-nums text-muted-foreground transition-opacity group-hover/req:opacity-0 pointer-coarse:hidden",
+          menuOpen && "opacity-0",
+        )}
       >
         {formatAgo(entry.started_at, now)}
       </span>
       <div className="absolute right-0">
-        <RequestRowMenu entry={entry} onDelete={onDelete} />
+        <RequestRowMenu entry={entry} onDelete={onDelete} onOpenChange={setMenuOpen} />
       </div>
     </div>
   );

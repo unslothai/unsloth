@@ -15,6 +15,7 @@ import {
   type BuiltPrompt,
   type PromptCharacter,
 } from "./prompt/build";
+import { characterPromptOptions, useCharacterPreferences } from "./preferences-store";
 import { castOf, resolveSpeaker, textOf } from "./prompt/round";
 import { useCharactersStore } from "./store";
 import type { Character, CharacterReplyMeta, ChatScene, ResolvedPersona } from "./types";
@@ -170,11 +171,13 @@ export async function prepareCharacterRun(args: {
     throw new CharacterChatUnavailableError(null);
   }
   const requested = args.runConfig?.custom?.[CHARACTER_SPEAKER_RUN_KEY];
+  const prefs = useCharacterPreferences.getState();
   const speaker = resolveSpeaker({
     scene,
     cast,
     messages,
     requested: typeof requested === "string" ? requested : null,
+    defaults: { replyOrder: prefs.replyOrder, allowSelfReplies: prefs.allowSelfReplies },
   });
   if (!speaker) return null;
   const { chat, input } = promptHistoryOf(threadId, messages);
@@ -184,6 +187,7 @@ export async function prepareCharacterRun(args: {
     persona: { name: persona.name, description: persona.description },
     scene: scene.settings,
     ...input,
+    options: characterPromptOptions(),
   });
   const byId = new Map(chat.map((m, index) => [m.id, built.texts[index]]));
   const unsent = new Set(chat.filter((_m, index) => !built.sent[index]).map((m) => m.id));

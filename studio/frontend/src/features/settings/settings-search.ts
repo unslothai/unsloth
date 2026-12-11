@@ -288,8 +288,16 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   characters: [
     "settings.characters.cardShape",
     "settings.characters.sort",
-    "settings.characters.chatPortraits",
+    "settings.characters.avatars",
+    "settings.characters.timestamps",
     "settings.characters.replySuggestions",
+    "settings.characters.trimIncomplete",
+    "settings.characters.collapseBlankLines",
+    "settings.characters.examples",
+    "settings.characters.loreScanDepth",
+    "settings.characters.loreBudget",
+    "settings.characters.replyOrder",
+    "settings.characters.selfReplies",
   ],
   "api-keys": [
     "settings.apiKeys.title",
