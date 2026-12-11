@@ -14304,12 +14304,9 @@ def _promote_disk_layers_to_spare_vram(
             print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
             return 0
         if moved:
-            # What the disk layers took is gone from the budget.
             free = {device: usable_cuda_bytes(device) for device in budgets}
             budgets = {device: f - keep for device, f in free.items() if f > keep}
-    # The load planned room for LoRA on every linear and expert stack; with the real adapters and batch the rest of
-    # the card serves host RAM layers too (Qwen4-35B-A3B on a 22 GB L4 with attention LoRA: the load kept 13.2 GiB free
-    # for a step that peaks 4.5 GiB above the weights, while 29 of 40 layers crossed PCIe twice per micro-batch).
+    # The load reserved LoRA room for all linears and expert stacks; the real adapters leave more for host RAM layers.
     promote_host = getattr(swapper, "promote_host_to_vram", None)
     if promote_host is not None and budgets:
         try:
