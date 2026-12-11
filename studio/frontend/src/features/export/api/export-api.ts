@@ -308,10 +308,8 @@ export interface ExportLoRAParams {
   adapter_format?: "mlx" | "peft";
 }
 
-/** A run the server drives end to end: load, each export, then cleanup. */
 export interface ExportRun {
   id: string;
-  /** A finished phase is reported once the export worker has been freed. */
   phase: "loading" | "exporting" | "success" | "error" | "cancelled";
   steps_done: number;
   steps_total: number;
@@ -373,7 +371,6 @@ export interface ExportStatus {
   last_op_error?: string | null;
   /** {layout, adapter_only} when the loaded checkpoint is a decision model. */
   decision?: { layout: "clef" | "laya"; adapter_only: boolean } | null;
-  /** The latest server-driven run, while it runs and after it ends. */
   run?: ExportRun | null;
 }
 

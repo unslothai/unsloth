@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# POST /api/export/run sequences load, export and cleanup on the server, so the page that asked
-# for the export can reload or close without the export stopping after the load.
-
 from __future__ import annotations
 
 import asyncio

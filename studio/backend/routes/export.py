@@ -913,7 +913,6 @@ async def export_lora_adapter(
 
 # Referenced here so a run outlives the request that started it.
 _export_runs: set = set()
-# One run at a time: a second one waits for the first to free the worker.
 _export_run_lock = asyncio.Lock()
 
 
@@ -977,9 +976,8 @@ async def run_export(
 ):
     """Load a checkpoint, make every requested export from it, then free the worker.
 
-    The whole sequence runs on the server, so it finishes when the caller's page reloads or
-    closes. GET /api/export/status reports it as `run`. A run started while another is going
-    waits its turn.
+    Runs on the server, so it finishes even if the caller's page reloads or closes; GET
+    /api/export/status reports it as `run`. A run started while another is going waits its turn.
     """
     if not (request.merged or request.gguf or request.lora):
         raise HTTPException(status_code = 400, detail = "Name at least one export to run.")

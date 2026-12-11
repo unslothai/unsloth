@@ -201,7 +201,6 @@ test("status moves this page's own run from loading to exporting", async () => {
     const mine = { id: request?.op_id, steps_total: 2 };
     assert.equal(useExportRuntimeStore.getState().phase, "loading");
 
-    // An earlier run still on status is not this page's run.
     store.applyBackendStatus(status(false, { phase: "exporting" }));
     assert.equal(useExportRuntimeStore.getState().phase, "loading");
 

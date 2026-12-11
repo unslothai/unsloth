@@ -40,13 +40,12 @@ class ExportCanceledError extends Error {
 
 // Recovery when a Cloudflare 524 cuts off the blocking run POST while the run keeps going.
 const RECOVERY_POLL_INTERVAL_MS = 1500;
-const RECOVERY_GRACE_MS = 15000; // wait this long for the run to appear on status
+const RECOVERY_GRACE_MS = 15000;
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
 const RECOVERY_MAX_STATUS_FAILS = 5;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Settle a run whose POST hit a tunnel timeout by polling for its id. */
 async function recoverViaStatus(
   opId: string,
   isCurrent: () => boolean,
@@ -80,7 +79,6 @@ async function recoverViaStatus(
       if (run.phase === "error") throw new Error(run.error || "Export failed");
       continue;
     }
-    // Another export is ahead of this run.
     if (
       st.is_export_active ||
       run?.phase === "loading" ||
@@ -107,7 +105,6 @@ export function decisionQuantizations(
     : requested.map((q) => q.toUpperCase());
 }
 
-/** quantIndex as a run moves it: one step per merged format, all at once for GGUF. */
 function runQuantIndex(
   run: ExportRun,
   method: ExportMethod | null,
@@ -171,7 +168,6 @@ export interface ExportRunSummary {
   destination: ExportDestination;
   /** REAP expert pruning applied before the export, e.g. "25% of experts removed", else null. */
   reapLabel?: string | null;
-  /** Set by runExport; the summary travels with the run so a reloaded page can show it. */
   isAdapter?: boolean;
   outputLabels?: string[];
   npuQ4nx?: boolean;
@@ -373,7 +369,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
           return { ...base, phase: runPhase, quantIndex };
         }
       }
-      // Follow a run started before this store existed (reload or another tab).
       if (run && runPhase && !state.ownsRun) {
         const summary = (run.summary as ExportRunSummary | null) ?? null;
         const method = summary?.method ?? null;
@@ -506,7 +501,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
             : [params.loraGguf ? "GGUF LoRA adapter" : "LoRA adapter"],
       npuQ4nx: params.exportMethod === "gguf" && Boolean(params.npuQ4nx),
     };
-    // The cancel target: the server runs every step of the run under this id.
     const opId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
     set({
@@ -604,7 +598,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
                 save_directory: params.saveDirectory,
                 push_to_hub: pushToHub,
                 repo_id: params.repoId,
-                // Fall back to the load token; both are the same HF token.
                 hf_token: params.token ?? params.loadToken ?? null,
                 private: params.privateRepo,
                 gguf: params.loraGguf ?? false,
@@ -619,7 +612,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
       try {
         run = await startExportRun(request);
       } catch (err) {
-        // Survive a Cloudflare 524 by settling a recoverable failure through status polls.
         if (!isRecoverableTransportError(err)) throw err;
         set({ reconnecting: true });
         try {

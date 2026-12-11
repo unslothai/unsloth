@@ -80,8 +80,6 @@ class ExportCancelRequest(BaseModel):
 
 
 class ExportRunStatus(BaseModel):
-    """A run started with POST /api/export/run: load, every export, then cleanup."""
-
     id: str = Field(..., description = "The op_id the run was started with")
     phase: Literal["loading", "exporting", "success", "error", "cancelled"] = Field(
         ...,
@@ -456,8 +454,6 @@ class ExportLoRAAdapterRequest(ExportCommonOptions):
 
 
 class ExportRunRequest(BaseModel):
-    """One export run: the checkpoint to load and the exports to make from it."""
-
     op_id: str = Field(
         ...,
         min_length = 1,

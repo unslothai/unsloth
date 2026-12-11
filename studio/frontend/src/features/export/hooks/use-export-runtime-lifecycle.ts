@@ -14,7 +14,6 @@ import {
 } from "../stores/export-runtime-store";
 
 const STATUS_POLL_INTERVAL_MS = 5000;
-// While a run loads, status is the only sign that it moved on to exporting.
 const LOADING_STATUS_POLL_INTERVAL_MS = 1000;
 // Idle: only catches a run started in another tab, so slow and skipped while hidden.
 const IDLE_STATUS_POLL_INTERVAL_MS = 30_000;
