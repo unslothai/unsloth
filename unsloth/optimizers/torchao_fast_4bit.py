@@ -177,7 +177,7 @@ def _fast_step(optimizer):
         wd = float(groups[s]["weight_decay"]) if optimizer.is_adamw else 0.0
         lrs.append(float(lr))
         lrwds.append(float(lr * wd))
-    # one launch per (dense, dtype, step, betas, eps): bias corrections are per launch
+    # bias corrections are per launch, so step is part of the key
     by_kind = {}
     for m in members:
         g = m[1]
@@ -247,7 +247,7 @@ def _fast_step(optimizer):
 
 
 def fast_torchao_4bit_step(optimizer):
-    """Hook torchao's 4-bit step. Call after chunk_torchao_low_bit_step, before an LR scheduler wraps optimizer.step."""
+    """Call after chunk_torchao_low_bit_step, before an LR scheduler wraps optimizer.step."""
     if optimizer is None or not _is_torchao_4bit(optimizer) or optimizer.__dict__.get(_MARK):
         return False
     if int(getattr(optimizer, "block_size", 0)) != _BLOCK:
@@ -285,7 +285,7 @@ def fast_torchao_4bit_step(optimizer):
         for p in stepped:
             p.grad = None
         try:
-            rest(self, None)  # torchao's loop steps the rest; it skips a weight without a gradient
+            rest(self, None)  # torchao's loop skips a weight without a gradient
         finally:
             for p, g in zip(stepped, grads):
                 p.grad = g

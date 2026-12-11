@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One Triton launch for torchao's 4-bit Adam / AdamW state, arithmetic as torchao's single_param_adam.
-
-Byte i holds elements 2i (high nibble) and 2i + 1 (low nibble); m uses the signed map, v the unsigned map without 0."""
+"""Arithmetic as torchao's single_param_adam; byte i packs elements 2i (high nibble) and 2i + 1."""
 
 import torch
 import triton
@@ -24,7 +22,7 @@ _TL_DTYPE = {torch.float32: tl.float32, torch.bfloat16: tl.bfloat16}
 
 @triton.jit
 def _code(x, tab_ptr):
-    """torchao's quantize_4bit_with_qmap: branchless binary search on the sorted map, then round to nearest."""
+    """Nearest 4-bit code, matching torchao's quantize_4bit_with_qmap."""
     c = tl.where(x >= tl.load(tab_ptr + 8), 8, 0)
     c += tl.where(x >= tl.load(tab_ptr + c + 4), 4, 0)
     c += tl.where(x >= tl.load(tab_ptr + c + 2), 2, 0)
@@ -164,7 +162,7 @@ def _chunk_table(counts, device):
 
 
 class TorchaoMultiTensorPlan4bit:
-    """Pointer tables for one step; reuse only while the weight and state pointers are unchanged."""
+    """Pointer tables; reuse across steps only while weight and state pointers are unchanged."""
 
     def __init__(
         self,
