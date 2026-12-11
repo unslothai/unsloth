@@ -4254,6 +4254,42 @@ class TestAnthropicMessagesToolRouting:
         assert "does not advertise tools" in body["error"]["message"]
         assert backend.calls == []
 
+    @pytest.mark.parametrize("max_tokens", [0, -1])
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_max_tokens_below_one_is_an_anthropic_400_before_any_load(
+        self, monkeypatch, max_tokens, stream
+    ):
+        import routes.inference as inf_mod
+
+        switches = []
+
+        async def _switch(*args, **kwargs):
+            switches.append(args)
+
+        backend = _mock_backend(monkeypatch)
+        client = self._v1_client(monkeypatch, backend)
+        monkeypatch.setattr(inf_mod, "_maybe_auto_switch_model", _switch)
+
+        resp = client.post(
+            "/v1/messages",
+            json = {
+                "model": "test-model",
+                "max_tokens": max_tokens,
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": stream,
+            },
+        )
+
+        assert resp.status_code == 400
+        body = resp.json()
+        assert body["type"] == "error"
+        assert body["error"] == {
+            "type": "invalid_request_error",
+            "message": "max_tokens: Input should be greater than or equal to 1",
+        }
+        assert switches == []
+        assert backend.calls == []
+
     def test_plain_non_streaming_records_api_monitor_entry(self, monkeypatch):
         import routes.inference as inf_mod
 
