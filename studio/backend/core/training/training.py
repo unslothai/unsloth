@@ -87,7 +87,6 @@ PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
 TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
-# torchao's 4-bit AdamW; Unsloth steps its state with one Triton launch on CUDA (unsloth/optimizers/torchao_fast_4bit.py).
 TORCHAO_4BIT_TRAINING_OPTIMIZER = "adamw_torch_4bit"
 TORCHAO_TRAINING_OPTIMIZERS = frozenset(
     (TORCHAO_TRAINING_OPTIMIZER, TORCHAO_4BIT_TRAINING_OPTIMIZER)

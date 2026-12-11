@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""nvtx_ranges reaches the training worker as UNSLOTH_NVTX=1, which Core reads when unsloth is imported."""
-
 from __future__ import annotations
 
 import ast
@@ -54,7 +52,6 @@ def test_off_keeps_the_users_environment(monkeypatch):
 
 
 def test_core_reads_the_same_variable():
-    # Studio sets the name Core's nvtx_ranges module reads; a rename on either side fails here.
     from pathlib import Path
 
     core = Path(__file__).resolve().parents[3] / "unsloth" / "utils" / "nvtx_ranges.py"
