@@ -27,9 +27,9 @@ import {
   ArrowRight01Icon,
   Copy01Icon,
   CpuIcon,
+  Edit03Icon,
   GpuIcon,
   HardDriveIcon,
-  PencilEdit01Icon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -1688,7 +1688,7 @@ export function MonitorPage(): ReactElement {
             />
             <IconButton
               label={editing ? "Done customizing" : "Customize layout"}
-              icon={PencilEdit01Icon}
+              icon={Edit03Icon}
               pressed={editing}
               onClick={() => setEditing((value) => !value)}
             />
