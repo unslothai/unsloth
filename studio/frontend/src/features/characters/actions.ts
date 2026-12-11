@@ -14,7 +14,7 @@ import { useCallback, useRef, useState } from "react";
 import * as charactersApi from "./api";
 import { resolvePersona } from "./persona";
 import { clipField, MAX_FIELD_CHARS } from "./draft";
-import { applyMacros } from "./prompt/macros";
+import { applyMacros, applyNameMacros } from "./prompt/macros";
 import { useCharactersStore } from "./store";
 import type { Character, Persona } from "./types";
 
@@ -201,7 +201,8 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      description: character.description,
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from.
+      description: applyNameMacros(character.description, "{{user}}", "{{char}}"),
     });
     if (!sameSession()) return;
     const store = useCharactersStore.getState();

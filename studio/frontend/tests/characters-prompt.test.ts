@@ -904,3 +904,10 @@ test("a group chat with no reply order of its own follows the Settings default",
   const own = { ...scene, settings: { replyOrder: "manual" as const } };
   assert.equal(resolveSpeaker({ scene: own, cast, messages: [user], defaults: { replyOrder: "list" } })?.plan?.length, 1);
 });
+
+test("swapping the name macros turns a card's self-description into a persona's", () => {
+  assert.equal(
+    applyNameMacros("{{char}} guides {{user}}; <BOT> waves at <USER>.", "{{user}}", "{{char}}"),
+    "{{user}} guides {{char}}; {{user}} waves at {{char}}.",
+  );
+});
