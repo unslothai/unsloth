@@ -33,8 +33,7 @@ def enabled() -> bool:
     return os.environ.get("UNSLOTH_INT8_ROLLOUT_DECODE", "0") == "1"
 
 
-# Devices where the kernel does not compile at all. A tile over the device's shared memory is per shape
-# (_PLANS below): other shapes keep the fused path.
+# Devices where the kernel does not compile. A shape's shared-memory overflow is recorded in _PLANS instead.
 _UNSUPPORTED = set()
 
 
@@ -68,7 +67,6 @@ def _launch_errors():
 
 
 _LAUNCH_ERRORS = _launch_errors() if triton is not None else ()
-# OutOfResources (shared memory) when present; it stays in _LAUNCH_ERRORS for the device-wide fallback.
 _OUT_OF_RESOURCES = tuple(e for e in _LAUNCH_ERRORS if e.__name__ == "OutOfResources")
 
 
@@ -111,7 +109,7 @@ if triton is not None:
         rg = tl.arange(0, GROUP_K)
         m_mask = rm < M
         n_mask = rn < N
-        # 64 bit row offsets: (N - 1) * stride_qn passes 2**31 on wide projections (int8_lora does the same).
+        # 64 bit row offsets: (N - 1) * stride_qn passes 2**31 on wide projections.
         q_rows = Q + rn.to(tl.int64)[None, :] * stride_qn
         h = tl.load(H + rg[:, None] * GROUP_K + rg[None, :])
         acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
@@ -215,7 +213,7 @@ if triton is not None:
 
 
 _H = {}
-# X is a CUDA tensor here, so CUDA is initialized: skip torch.cuda.current_device()'s lazy-init check.
+# X is on CUDA here, so CUDA is initialized; skip current_device()'s lazy-init check.
 _current_device = getattr(torch._C, "_cuda_getDevice", None) or torch.cuda.current_device
 _CONFIG_ENV = os.environ.get("UNSLOTH_INT8_DECODE_CONFIG", "")
 
@@ -287,14 +285,12 @@ def int8_decode_linear(
         out = torch.empty((M, N), dtype = X.dtype, device = device)
     has_lora = A is not None
     R = A.shape[0] if has_lora else 0
-    # max(16, next power of two), without a Python call per size.
     block_r = max(16, 1 << (R - 1).bit_length()) if has_lora else 16
     block_m = max(16, 1 << (M - 1).bit_length())
     index = device.index
     current = _current_device()
     if index is None:
         index = current
-    # One lookup per call: the tile for this shape on this device, or _NO_FIT once it overflowed shared memory.
     key = (N, K, index, block_m, block_r, has_lora, config)
     plan = _PLANS.get(key)
     if plan is None:
@@ -303,7 +299,6 @@ def int8_decode_linear(
         raise NoTileFits(key)
     bn, warps, sk, stages = plan
     if not has_lora:
-        # Disabled or merged adapters pass no LoRA scale (None).
         A = B = X
         scale = 0.0
     groups = K // GROUP
@@ -319,7 +314,7 @@ def int8_decode_linear(
     h = _hadamard(device, X.dtype)
     inv_norm = 1.0 / (GROUP**0.5)
     try:
-        # Triton launches on the current device: a layer on another GPU (device_map) launches under its own.
+        # Triton launches on the current device; a layer on another GPU (device_map) switches to its own.
         if index != current:
             with torch.cuda.device(index):
                 _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
@@ -328,17 +323,14 @@ def int8_decode_linear(
             _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
                     has_lora, sk, block_m, bn, block_r, warps, stages)  # fmt: skip
     except _OUT_OF_RESOURCES:
-        # Shared memory is checked when the kernel loads, before anything runs. Rank 64+ adapters at 32+ rows
-        # overflow it on sm_89 / sm_120; a smaller pipeline (or the base here plus cuBLAS LoRA) measured slower
-        # than the W8A8 path on L4, so only this shape keeps that path.
+        # Checked at kernel load, before anything runs. Rank 64+ at 32+ rows overflows sm_89 / sm_120; a smaller
+        # pipeline (or base here plus cuBLAS LoRA) measured slower than W8A8 on L4, so only this shape falls back.
         _PLANS[key] = _NO_FIT
         raise NoTileFits(key) from None
     STATS["calls"] += 1
     return out
 
 
-# (N, K, device, BLOCK_M, BLOCK_R, LoRA, config) -> (BLOCK_N, num_warps, SPLIT_K, num_stages), or _NO_FIT for a
-# tile over the device's shared memory (that shape keeps the caller's other path).
 _PLANS = {}
 _NO_FIT = "no_fit"
 
@@ -415,8 +407,7 @@ _forward_ad = torch.autograd.forward_ad
 
 
 def _tracing():
-    """A TorchFunctionMode / TorchDispatchMode (make_fx, fake tensors), torch.func transform, forward AD or JIT
-    trace never sees the raw-pointer write: those keep the dispatched ops."""
+    """Function/dispatch modes, torch.func, forward AD or JIT trace never see the raw-pointer write."""
     return bool(
         _function_mode_on()
         or _dispatch_depth()
@@ -427,7 +418,6 @@ def _tracing():
 
 
 def state_supported(state) -> bool:
-    """Whether decode_linear_for_state can take this state's codes (rows and dtype are checked per call)."""
     wq = getattr(state, "wq", None)
     if triton is None or wq is None or not wq.is_cuda or wq.dim() != 2:
         return False
@@ -462,7 +452,7 @@ def decode_linear_for_state(state, X, A, B, scale, out):
     if torch.is_grad_enabled() and X.requires_grad:
         STATS["rejected"] += 1
         return None
-    # _tracing() inlined (per projection per token): C-level reads only, the commonest mode first.
+    # _tracing() inlined: this runs per projection per token, so C-level reads only.
     if (
         _function_mode_on()
         or _dispatch_depth()
@@ -478,7 +468,7 @@ def decode_linear_for_state(state, X, A, B, scale, out):
         return None
     X2 = X.view(bsz, K) if X.is_contiguous() else X.reshape(bsz, K).contiguous()
     if A is not None:
-        # BLAS never reads the adapters at scale 0; here 0 * (a NaN or an fp16 overflow in X @ A) would be NaN.
+        # BLAS skips the adapters at scale 0; here 0 * (a NaN or an fp16 overflow in X @ A) is NaN.
         if scale == 0:
             STATS["rejected"] += 1
             return None
@@ -490,7 +480,6 @@ def decode_linear_for_state(state, X, A, B, scale, out):
     try:
         result = int8_decode_linear(X2, wq, ws, A, B, scale, o2)
     except NoTileFits:
-        # Only this tile shape (a very large LoRA rank): other shapes on this GPU keep the fused path.
         STATS["rejected"] += 1
         return None
     except _LAUNCH_ERRORS:

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Int8 rollout decode: a tile over shared memory falls back for its shape only, tracing / zero-scale guards, 64 bit offsets
-and the generic decoder's fingerprint of a retained host master."""
-
 import pytest
 import torch
 from torch.overrides import TorchFunctionMode
@@ -93,10 +90,9 @@ def test_tile_over_shared_memory_falls_back_for_that_shape_only(rows, N, K, rank
     A = torch.randn(rank, K, device = "cuda", dtype = dtype) * 0.02
     B = torch.randn(N, rank, device = "cuda", dtype = dtype) * 0.02
     calls = int8_decode.STATS["calls"]
-    for _ in range(2):  # the second call reads the cached verdict
+    for _ in range(2):
         y = int8_decode.decode_linear_for_state(state, X, A, B, 2.0, None)
         if y is not None:
-            # A GPU with enough shared memory (A100 / H100) runs it fused.
             assert (
                 _relative_error(y.view(rows, N), X.view(rows, K), state.wq, state.ws, A, B, 2.0)
                 < 4e-3
@@ -105,7 +101,6 @@ def test_tile_over_shared_memory_falls_back_for_that_shape_only(rows, N, K, rank
     assert int8_decode.STATS["calls"] == calls + fused
     if y is None:
         assert int8_decode._NO_FIT in int8_decode._PLANS.values()
-    # The device keeps the fused path for every shape that fits.
     assert torch.cuda.current_device() not in int8_decode._UNSUPPORTED
     small = torch.nn.Linear(2560, 1024, bias = False, device = "cuda", dtype = dtype)
     small.weight.requires_grad_(False)

@@ -2527,8 +2527,7 @@ def _int8_rollout_decode(bases) -> bool:
         from ..kernels import utils as kernel_utils
     except Exception:
         return False
-    # The projection dispatch reads UNSLOTH_INT8_ROLLOUT_DECODE once at import: keeping the int8 codes attached
-    # with that dispatch off would decode through the W8A8 path instead.
+    # The dispatch reads UNSLOTH_INT8_ROLLOUT_DECODE at import: with it off, kept codes decode via W8A8.
     if not getattr(kernel_utils, "_INT8_DECODE", False) or int8_decode.triton is None:
         return False
     for module in bases:

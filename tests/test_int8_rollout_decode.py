@@ -127,14 +127,13 @@ def test_rollout_decode_gate(monkeypatch):
     )
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(int8_decode, "_capability_ok", lambda index: True)
-    # Retention follows the projection dispatch's import-time flag, not a later environment change.
+    # Retention follows the import-time flag, not a later env change.
     monkeypatch.setattr(kernel_utils, "_INT8_DECODE", False)
     monkeypatch.setenv("UNSLOTH_INT8_ROLLOUT_DECODE", "1")
     assert int8_decode.enabled()
     assert not float8_training._int8_rollout_decode((base(state),))
     monkeypatch.setattr(kernel_utils, "_INT8_DECODE", True)
     assert float8_training._int8_rollout_decode((base(state),))
-    # Codes the fused kernel cannot read keep the detach.
     state.wq.shape = (1024, 2600)
     assert not float8_training._int8_rollout_decode((base(state),))
     state.wq.shape = (1024, 2560)

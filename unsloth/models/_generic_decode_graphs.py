@@ -1976,8 +1976,7 @@ def _hooks_align_only(model):
 
 
 def _int8_host_masters(model):
-    """id(weight) -> int8 codes of the bases UNSLOTH_INT8_ROLLOUT_DECODE keeps attached through a rollout: their
-    16-bit master stays on the host and the step reads only the codes."""
+    """id(weight) -> (wq, ws) data_ptrs of int8-decoded bases whose 16-bit master stays on the host."""
     from ..kernels import utils as K
 
     if not getattr(K, "_INT8_DECODE", False):
@@ -2024,7 +2023,6 @@ def _fingerprint(model, state = None):
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
     exempt = {id(p) for p in host.parameters()} if host is not None else ()
-    # Host masters of int8-decoded bases are exempt like the legacy fingerprint: their codes are keyed instead.
     masters = _int8_host_masters(model)
     for p in model.parameters():
         if id(p) in exempt:
