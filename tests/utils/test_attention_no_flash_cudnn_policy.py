@@ -250,8 +250,9 @@ def test_failed_trace_restores_order(monkeypatch):
         torch._dynamo.reset()
 
 
-def test_globally_disabled_backend_keeps_route_after_priority_scope(route):
-    # sdpa_kernel(set_priority = True) exits with globally disabled backends moved last.
+def test_globally_disabled_backend_after_priority_scope_keeps_callers_order(route):
+    # sdpa_kernel(set_priority = True) exits with globally disabled backends moved last. That order is
+    # also what an explicit set_priority list in torch's stock order leaves, so the caller's order wins.
     seen, probes = route
     start = _state()
     torch.backends.cuda.enable_flash_sdp(False)
@@ -261,8 +262,150 @@ def test_globally_disabled_backend_keeps_route_after_priority_scope(route):
         before = _state()
         assert before[-1] != start[-1]
         ad._training_sdpa(*_qkv(), is_causal = True)
-        assert len(probes) == 1 and _cudnn_first(seen[0][-1]) and seen[0][:4] == before[:4]
+        assert probes == [] and seen == [before]
         assert _state() == before
     finally:
         torch.backends.cuda.enable_flash_sdp(start[0])
         torch._C._set_sdp_priority_order(list(start[-1]))
+
+
+def test_explicit_priority_in_stock_order_wins(route):
+    seen, probes = route
+    with sdpa_kernel(
+        [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH, SDPBackend.CUDNN_ATTENTION],
+        set_priority = True,
+    ):
+        before = _state()
+        ad._training_sdpa(*_qkv(), is_causal = True)
+        assert _state() == before
+    assert probes == [] and seen == [before]
+
+
+def test_default_order_is_torchs_not_the_import_time_one():
+    # Imported inside a caller's explicit scope: that order must not become "the default".
+    import importlib.util
+    import sys
+
+    stock = _state()[-1]
+    name = "unsloth.utils._attention_dispatch_import_in_scope"
+    spec = importlib.util.spec_from_file_location(name, ad.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    sys.modules[name] = fresh
+    try:
+        with sdpa_kernel(
+            [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.CUDNN_ATTENTION, SDPBackend.MATH],
+            set_priority = True,
+        ):
+            spec.loader.exec_module(fresh)
+            inside = fresh._cudnn_first_orders()
+        assert fresh._DEFAULT_SDP_ORDER == stock
+        assert inside is None
+        assert fresh._cudnn_first_orders() is not None
+    finally:
+        sys.modules.pop(name, None)
+        torch._C._set_sdp_priority_order(list(stock))
+
+
+def test_cudnn_oom_is_not_remembered_and_retry_excludes_cudnn(monkeypatch, route):
+    seen, _ = route
+    oom = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
+    calls, fail = [], [oom("CUDA out of memory. Tried to allocate 2.00 GiB")]
+
+    def oom_sdpa(q, k, v, **kwargs):
+        calls.append(_state())
+        if fail and _cudnn_first(calls[-1][-1]):
+            raise fail.pop()
+        return torch.zeros_like(q)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", oom_sdpa)
+    before = _state()
+    ad._training_sdpa(*_qkv(q_len = 300), is_causal = True)
+    # The retry runs without cuDNN, then the caller's flags come back.
+    assert len(calls) == 2 and calls[1][3] is False and calls[1][:3] == before[:3]
+    assert _state() == before and not ad._NO_FLASH_CUDNN_FAILED
+    ad._training_sdpa(*_qkv(q_len = 300), is_causal = True)
+    assert len(calls) == 3 and _cudnn_first(calls[2][-1])
+
+
+def test_cudnn_only_caller_keeps_cudnn_on_retry():
+    sdpa_calls = []
+
+    def fake(*args, **kwargs):
+        sdpa_calls.append(_state())
+
+    orig = ad.scaled_dot_product_attention
+    ad.scaled_dot_product_attention = fake
+    try:
+        with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
+            inside = _state()
+            ad._cudnn_free_retry()
+    finally:
+        ad.scaled_dot_product_attention = orig
+    assert sdpa_calls == [inside]
+
+
+def test_compiled_gate_does_not_bake_policy_and_settles_probe(monkeypatch, route):
+    # Traced, the policy is read by the graph node at run time; the probe must give a final answer.
+    seen, probes = route
+    asked = []
+
+    def probe(*args):
+        asked.append(args)
+        return True
+
+    monkeypatch.setattr(ad, "_no_flash_cudnn_ok", probe)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    with sdpa_kernel([SDPBackend.MATH]):
+        assert ad._no_flash_cudnn_applies(*_qkv(), is_causal = True)
+    assert len(asked) == 1 and asked[0][-1] is True
+
+
+def test_probe_settles_through_transient_ooms(monkeypatch):
+    monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_OK", {})
+    monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_OOMS", {})
+    key = ("cpu", torch.bfloat16, 8, 2, 2, False)
+    attempts = []
+
+    def eager(*k):
+        # First attempt: a transient out-of-memory decline, nothing cached.
+        attempts.append(k)
+        if len(attempts) == 1:
+            return False
+        ad._NO_FLASH_CUDNN_OK[tuple(k)] = True
+        return True
+
+    monkeypatch.setattr(ad, "_no_flash_cudnn_ok_eager", eager)
+    assert ad._no_flash_cudnn_ok_settled(*key, True) is True and len(attempts) == 2
+    attempts.clear()
+    ad._NO_FLASH_CUDNN_OK.clear()
+    assert ad._no_flash_cudnn_ok_settled(*key, False) is False and len(attempts) == 1
+
+
+def test_compiled_node_declining_policy_is_not_padded(monkeypatch):
+    seen = []
+
+    @torch._dynamo.allow_in_graph
+    def recording_sdpa(q, k, v, **kwargs):
+        seen.append(q.shape[-2])
+        return _REAL_SDPA(q, k, v, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", recording_sdpa)
+    monkeypatch.setattr(ad, "_NO_CUDNN_TRAINING", frozenset())
+    monkeypatch.setattr(
+        ad, "_no_flash_cudnn_applies", lambda Q, *a, is_causal = False, **k: is_causal
+    )
+    torch._dynamo.reset()
+    fn = torch.compile(
+        lambda q, k, v: ad._training_sdpa(q, k, v, is_causal = True),
+        backend = "eager",
+        fullgraph = True,
+    )
+    qkv = _qkv(q_len = 129, cuda_looking = False, dtype = torch.float32)
+    try:
+        fn(*qkv)
+        assert seen[-1] % 128 == 0
+        with sdpa_kernel([SDPBackend.MATH]):
+            torch.testing.assert_close(fn(*qkv), _REAL_SDPA(*qkv, is_causal = True))
+        assert seen[-1] == 129
+    finally:
+        torch._dynamo.reset()
