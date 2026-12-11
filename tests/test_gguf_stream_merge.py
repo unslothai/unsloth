@@ -70,6 +70,33 @@ def test_legacy_q4_requantizer_matches_ggml_on_edge_blocks(ggml_type):
     assert hashlib.sha256(blocks.numpy().tobytes()).hexdigest() == _GGML_LEGACY_Q4_EDGES[ggml_type]
 
 
+# quantize_row_q{4,5}_K_ref sha256 for blocks whose bytes move when av_x = sqrt(...) is 1 ulp off:
+# the first three move Q4_K, the last moves Q5_K.
+_GGML_SQRT_EDGES = {
+    12: "1ea193e91a3ac466eade55e03bdf72d9a18a8c37ca06cd6c96e8dc35bad3adad",
+    13: "81b4407ff0f3a6ab98caaccbf94f3857df74f7b532653cc59171953caff8daff",
+}
+
+
+def _sqrt_edge_input():
+    q4 = (np.random.default_rng(3).standard_normal((18952, 256)) * 0.02).astype(np.float32)
+    q5 = (np.random.default_rng(4).standard_normal((5593, 256)) * 0.02).astype(np.float32)
+    return torch.from_numpy(np.concatenate([q4[[1121, 12390, 18951]], q5[[5592]]]))
+
+
+@pytest.mark.parametrize("ggml_type", sorted(_GGML_SQRT_EDGES))
+def test_k_quant_weights_use_a_correctly_rounded_sqrt(ggml_type):
+    # torch's vectorized CPU sqrt is 1 ulp off on some inputs; C's sqrtf and CUDA's are not.
+    blocks = rq.quantize_rows(_sqrt_edge_input(), ggml_type)
+    assert hashlib.sha256(blocks.numpy().tobytes()).hexdigest() == _GGML_SQRT_EDGES[ggml_type]
+
+
+def test_requantizer_sqrt_is_correctly_rounded():
+    x = torch.from_numpy(np.random.default_rng(0).uniform(0, 1, 1 << 16).astype(np.float32))
+    exact = torch.from_numpy(np.sqrt(x.numpy()))
+    assert torch.equal(rq._sqrt(x), exact)
+
+
 @pytest.mark.parametrize(
     "ggml_type,limit", ((2, 0.2), (3, 0.2), (8, 0.01), (14, 0.03), (13, 0.06), (12, 0.12))
 )
@@ -89,12 +116,14 @@ def test_requantizer_chunks_rows_without_changing_bytes():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
-@pytest.mark.parametrize("ggml_type", (2, 3, 8))
+@pytest.mark.parametrize("ggml_type", (2, 3, 8, 12, 13, 14))
 def test_requantizer_on_cuda_matches_the_cpu_bytes(ggml_type):
     # CUDA's tensor / scalar multiplies by a rounded reciprocal; the GPU merge must still write ggml's bytes.
     rng = np.random.default_rng(3)
     x = torch.from_numpy((rng.standard_normal((512, 256)) * 0.02).astype(np.float32))
-    x = torch.cat([x, _golden_input().reshape(-1, 256), _legacy_q4_edge_input()])
+    x = torch.cat(
+        [x, _golden_input().reshape(-1, 256), _legacy_q4_edge_input(), _sqrt_edge_input()]
+    )
     cpu = rq.quantize_rows(x, ggml_type)
     assert torch.equal(rq.quantize_rows(x.cuda(), ggml_type).cpu(), cpu)
 
