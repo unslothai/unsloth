@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """video_wan_fused on ROCm: the gate (measured arch, Triton 3.6 / 3.8+, kill switch, NVIDIA unchanged), the per-call
-card / kill-switch guard, the ROCm kernel build (no PTX; multiply and add separately rounded on gfx1151, compiled
-offline with Triton's AMD backend) and the fused block against the stock block through the Triton interpreter."""
+card / kill-switch guard."""
 
 import os
 import re
@@ -63,7 +62,35 @@ def test_rocm_gfx1151_installs(rocm):
     assert wf.install(torch.float16, "cuda:0") is True
 
 
-@pytest.mark.parametrize("arch", ["gfx1201", "gfx1100", "gfx942", "gfx90a", ""])
+# R9700, measured: fused == stock bit for bit, Studio render faster
+MEASURED_RDNA = ["gfx1201"]
+
+
+@pytest.mark.parametrize("arch", MEASURED_RDNA)
+def test_rocm_measured_rdna_archs_install(rocm, arch):
+    _cached(rocm, arch = arch)
+    assert wf.install(torch.bfloat16, "cuda") is True
+    wf.uninstall()
+    assert wf.install(torch.float16, "cuda:0") is True
+
+
+@pytest.mark.parametrize(
+    "arch",
+    [
+        "gfx1200",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1150",
+        "gfx1152",
+        "gfx942",
+        "gfx90a",
+        "",
+    ],
+)
 def test_rocm_other_archs_keep_stock(rocm, arch):
     _cached(rocm, arch = arch)
     stock = WanTransformerBlock.forward
@@ -146,7 +173,7 @@ def _x(index):
 
 
 def test_per_call_guard_card_and_kill_switch(rocm, monkeypatch):
-    monkeypatch.setattr(wf, "_gfx_arch", lambda index = None: "gfx1151" if index == 0 else "gfx1201")
+    monkeypatch.setattr(wf, "_gfx_arch", lambda index = None: "gfx1151" if index == 0 else "gfx1100")
     assert wf._rocm_call_ok(_x(0))
     assert not wf._rocm_call_ok(_x(1))  # a second, unmeasured card of a mixed host
     monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")  # set after load
@@ -213,8 +240,13 @@ def test_nvidia_eligibility_is_unchanged(monkeypatch):
         assert _reaches_later_checks(monkeypatch, _FakeX(ptr = 4096 + 2))
 
 
-def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
-    """amdgcn assembly of each fused kernel for gfx1151, built offline by Triton's AMD backend (own cache dir: the
+def _amd_compile(
+    rocm_variant: bool,
+    cache_dir,
+    monkeypatch,
+    arch = "gfx1151",
+):
+    """Own cache dir (the
     two _mul_rn variants are closures, which Triton's on-disk cache key does not tell apart)."""
     monkeypatch.setenv("TRITON_CACHE_DIR", str(cache_dir))
     triton = pytest.importorskip("triton")
@@ -314,14 +346,32 @@ def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
         )
         compiled = triton.compile(
             ASTSource(jit, sig, cx),
-            target = GPUTarget("hip", "gfx1151", 32),
+            target = GPUTarget("hip", arch, 32),
             options = {"enable_fp_fusion": False, "num_warps": 4},
         )
         out[name] = compiled.asm["amdgcn"]
     return out
 
 
-_F32_FMA = re.compile(r"\bv_(?:pk_)?fma(?:c|mk|ak)?_f32|\bv_(?:mac|mad)_f32")
+_F32_FMA = re.compile(r"\bv_(?:pk_|dual_)?fma(?:c|mk|ak)?_f32|\bv_(?:mac|mad)_f32")
+
+
+@pytest.mark.parametrize(
+    "line, fma",
+    [
+        ("v_fma_f32 v1, v2, v3, v4", True),
+        ("v_fmac_f32_e32 v1, v2, v3", True),
+        ("v_pk_fma_f32 v[0:1], v[2:3], v[4:5], v[6:7]", True),
+        ("v_dual_mul_f32 v1, v2, v3 :: v_dual_fmac_f32 v4, v5, v6", True),
+        ("v_dual_fmaak_f32 v1, v2, v3, 0x3f800000 :: v_dual_mov_b32 v4, v5", True),
+        ("v_dual_fmamk_f32 v1, v2, 0x3f800000, v3 :: v_dual_add_f32 v4, v5, v6", True),
+        ("v_dual_mul_f32 v1, v2, v3 :: v_dual_add_f32 v4, v5, v6", False),
+        ("v_mul_f32_e32 v1, v2, v3", False),
+        ("v_fma_mix_f32 v1, v2, v3, v4", False),
+    ],
+)
+def test_fma_pattern_covers_gfx12_dual_issue(line, fma):
+    assert bool(_F32_FMA.search(line)) is fma
 
 
 def _skip_without_amd_linker(exc):
@@ -330,9 +380,10 @@ def _skip_without_amd_linker(exc):
         pytest.skip(f"no AMD linker for the offline build: {exc}")
 
 
-def test_rocm_kernels_build_for_gfx1151_without_fused_multiply_add(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1200", *MEASURED_RDNA])
+def test_rocm_kernels_build_without_fused_multiply_add(tmp_path, monkeypatch, arch):
     try:
-        asm = _amd_compile(True, tmp_path, monkeypatch)
+        asm = _amd_compile(True, tmp_path, monkeypatch, arch)
     except Exception as exc:  # noqa: BLE001
         _skip_without_amd_linker(exc)
         raise
