@@ -1099,8 +1099,10 @@ def _call(
                 if _cpu_compile_possible():
                     # Lookup tables built now, not inside the first trace: a table built while tracing breaks
                     # the graph, and torch 2.6 then cannot trace the store and recompiles it on every call.
-                    for name in _TABLE_BUILDERS:
-                        _table(name, torch.device("cpu"))
+                    # CPU device context: an ambient default device (meta, cuda) would build them elsewhere.
+                    with torch.device("cpu"):
+                        for name in _TABLE_BUILDERS:
+                            _table(name, torch.device("cpu"))
                 state[1] = (
                     torch.compile(_writer(fn, ggml_type), dynamic = False)
                     if _cpu_compile_possible()

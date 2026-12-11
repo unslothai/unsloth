@@ -165,6 +165,7 @@ def test_packed_linear_forward_and_dx_take_the_fast_decode(fresh):
 def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
     # A `with torch.device(...)` / set_default_device elsewhere must not move the decoded CPU weight.
     fresh.setattr(ref.torch, "compile", lambda fn, **kw: fn)
+    fresh.setattr(ref, "_TABLES", {})
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
     t = ref.GGML_TYPE_IDS["Q4_K"]
     packed = _blocks("Q4_K", 64, 256)
