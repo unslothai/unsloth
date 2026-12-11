@@ -499,8 +499,12 @@ def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_spli
         pipe.release()
 
 
-def test_the_pageable_last_resort_pads_the_int8_rows_again(h3i, speed, monkeypatch):
-    """Pageable fallback after both pinned rebuilds fail must restore the row pads torchao's stock path needs."""
+@pytest.mark.parametrize("keeps", [True, False])
+def test_the_pageable_last_resort_pads_the_int8_rows_only_off_the_gemm(
+    h3i, speed, monkeypatch, keeps
+):
+    """Pageable fallback after both pinned rebuilds fail: a streamer that swaps parameters leaves the GEMM, so the
+    row pads torchao's stock path needs come back; one that keeps them (the default) keeps the GEMM and no pads."""
     import torch
 
     pytest.importorskip("torchao")
@@ -555,12 +559,21 @@ def test_the_pageable_last_resort_pads_the_int8_rows_again(h3i, speed, monkeypat
         _device = lambda: torch.device("cpu"),
     )
     setattr(pipe, speed.LEVERS_ATTR, ("h3_int8_gemm_streamed",))
+    if not keeps:
+        monkeypatch.setattr(h3i, "_host_snapshot", lambda t: None)
     assert not h3i.demote_dit_blocks(pipe, 0, "pin failure")
     new = pipe._unsloth_h3_streamers[0]
     assert (
         isinstance(new, h3i.ModuleListStreamer) and new._unsloth_resident == 1 and new.streamed == 1
     )
     assert plan.dit_resident_blocks == 1
+    assert new.keeps_parameters is keeps
+    if keeps:
+        for b in blocks:
+            assert type(b.attn.to_q).__name__ != "H3ImageRowPad"
+        with torch.no_grad():
+            assert torch.equal(blocks[1].attn.to_q(x), want)
+        return
     for b in blocks:
         assert type(b.attn.to_q).__name__ == "H3ImageRowPad"
         assert type(b.attn.to_q.inner).__name__ != "H3ImageRowPad"

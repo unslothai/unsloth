@@ -165,3 +165,93 @@ def test_remove_points_a_block_left_mid_forward_back_at_its_host_data(h3i, copie
     for (_o, _k, _n, tensor, host), same in zip(entries, objects):
         assert tensor is same and not h3i._leaves_off(tensor, host)
     assert torch.equal(_run(blocks, x), want)
+
+
+def test_a_wrapper_weight_reports_its_payload_device_and_stays_a_parameter(h3i, monkeypatch):
+    """torchao wrappers are swapped whole each way: after the call the weight reports the host again, over host
+    payloads, and is still a Parameter (a one-way swap left it reporting the device over CPU payloads)."""
+    import torch
+
+    blocks = _blocks(quant = True)
+    w = blocks[0].proj.weight
+    if h3i._host_snapshot(w) is None or type(w) in (torch.Tensor, torch.nn.Parameter):
+        pytest.skip("this torchao gives no wrapper weight")
+    import copy
+
+    from core.inference import diffusion_offload_prefetch as op
+    from core.inference.diffusion_offload_prefetch import _plain_leaves
+
+    real = op._to_device
+    # the wrappers go to "meta" (another device on a CPU host); a plain CPU tensor cannot take a meta .data
+    monkeypatch.setattr(
+        op,
+        "_to_device",
+        lambda src, device: real(src, device) if op._inner(src) else copy.deepcopy(src),
+    )
+    streamer = h3i.ModuleListStreamer(blocks, "meta", 0)
+    assert streamer.keeps_parameters
+    streamer._onload(blocks[0], ())
+    assert blocks[0].proj.weight is w and w.device.type == "meta"
+    assert all(x.device.type == "meta" for x in _plain_leaves(w))
+    streamer._offload(blocks[0], (), None)
+    assert blocks[0].proj.weight is w and w.device.type == "cpu"
+    assert all(x.device.type == "cpu" for x in _plain_leaves(w))
+    assert isinstance(w, torch.nn.Parameter)
+    # an onload whose post-hook never ran: remove points it back too
+    streamer._onload(blocks[1], ())
+    streamer.remove()
+    w1 = blocks[1].proj.weight
+    assert w1.device.type == "cpu" and all(x.device.type == "cpu" for x in _plain_leaves(w1))
+    assert isinstance(w1, torch.nn.Parameter)
+    blocks[1].proj.register_parameter("weight", w1)
+
+
+def test_a_sparse_buffer_keeps_the_per_call_swap_and_remove_completes(h3i):
+    import torch
+
+    blocks = _blocks()
+    blocks[1].register_buffer("sparse", torch.eye(4).to_sparse())
+    x = torch.randn(2, 37, 256, dtype = torch.bfloat16)
+    want = _run(blocks, x)
+    streamer = h3i.ModuleListStreamer(blocks, "cpu", 0)
+    # a buffer keys no int8 route: the parameters keep their identity
+    assert streamer.keeps_parameters
+    hosts = {name: host for _o, _k, name, _t, host in streamer._host[id(blocks[1])]}
+    assert hosts["sparse"] is None and hosts["weight"] is not None
+    assert torch.equal(_run(blocks, x), want)
+    streamer.remove()
+    assert torch.equal(_run(blocks, x), want)
+
+
+def test_a_tied_tensor_keeps_the_per_call_swap(h3i, copies):
+    """A tensor two streamed blocks share would be pointed back by the first post-hook while the other block may
+    still read it (nested calls): it keeps the per-call swap, the untied ones keep their identity."""
+    import torch
+
+    blocks = _blocks()
+    blocks[2].gain = blocks[1].gain
+    blocks[2].proj.bias = blocks[1].proj.bias
+    x = torch.randn(2, 37, 256, dtype = torch.bfloat16)
+    want = _run(blocks, x)
+    streamer = h3i.ModuleListStreamer(blocks, "cpu", 0)
+    # a tied parameter: the int8 routes cannot rely on its identity
+    assert not streamer.keeps_parameters
+    hosts = {name: host for _o, _k, name, _t, host in streamer._host[id(blocks[1])]}
+    assert hosts["gain"] is None and hosts["bias"] is None and hosts["weight"] is not None
+    assert torch.equal(_run(blocks, x), want)
+    streamer.remove()
+    assert blocks[2].gain is blocks[1].gain
+
+
+def test_the_batch_verdict_key_names_the_streamed_int8_gemm(h3i, speed, monkeypatch):
+    from core.inference import diffusion_batch_race as race
+    from core.inference import diffusion_minimax_h3_image_batch_race as br
+
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    pipe = types.SimpleNamespace()
+    state = types.SimpleNamespace(pipe = pipe)
+    setattr(pipe, speed.LEVERS_ATTR, ("h3_strided_attn",))
+    off = br.verdict_key(state, 1024, 1024, 6, 2)
+    setattr(pipe, speed.LEVERS_ATTR, ("h3_strided_attn", "h3_int8_gemm_streamed"))
+    on = br.verdict_key(state, 1024, 1024, 6, 2)
+    assert on != off and on.endswith("#i8s")

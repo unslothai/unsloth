@@ -99,7 +99,16 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
     except Exception:  # noqa: BLE001
         rm_stock = not row_mod_enabled()
     rm = "#rmstock" if rm_stock else ""
-    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}"
+    # the streamed tier's int8 GEMM (pinned or pageable stream; UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps it off)
+    # changes the bytes and the speed a verdict was raced on: its own verdict
+    i8 = ""
+    try:
+        from .diffusion_minimax_h3_image_speed import speed_levers
+        if "h3_int8_gemm_streamed" in (speed_levers(getattr(state, "pipe", None)) or ()):
+            i8 = "#i8s"
+    except Exception:  # noqa: BLE001
+        pass
+    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}{i8}"
 
 
 def lookup(state: Any, width: Any, height: Any, steps: Any, size: int) -> Optional[dict]:
