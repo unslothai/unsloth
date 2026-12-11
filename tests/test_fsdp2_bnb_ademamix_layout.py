@@ -21,7 +21,9 @@ def _bo():
     import unsloth.models.fsdp2_bnb_optim as bo
 
     if not bo.bnb_steps_cpu_tensors():
-        pytest.skip("this bitsandbytes cannot step CPU tensors")
+        pytest.skip(
+            reason = "this bitsandbytes has no CPU optimizer kernels (older releases need GPU tensors)"
+        )
     return bo
 
 
