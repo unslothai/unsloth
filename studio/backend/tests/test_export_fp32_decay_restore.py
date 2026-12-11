@@ -12,7 +12,10 @@ torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 Qwen3NextConfig = getattr(transformers, "Qwen3NextConfig", None)
 if Qwen3NextConfig is None:
-    pytest.skip("transformers has no Qwen3-Next", allow_module_level = True)
+    pytest.skip(
+        reason = "the tiny model is a Qwen3-Next config, which this transformers lacks",
+        allow_module_level = True,
+    )
 
 from safetensors import safe_open  # noqa: E402
 
