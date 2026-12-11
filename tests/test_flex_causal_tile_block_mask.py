@@ -22,14 +22,14 @@ _FIELDS = (
     "full_q_indices",
 )
 _needs_tile_builder = pytest.mark.skipif(
-    not U._from_kv_blocks_skips_q_blocks(), reason="BlockMask.from_kv_blocks lacks compute_q_blocks"
+    not U._from_kv_blocks_skips_q_blocks(), reason = "BlockMask.from_kv_blocks lacks compute_q_blocks"
 )
 _Q_LENS = (1, 2, 63, 127, 128, 129, 255, 256, 257, 300, 384, 511, 640, 1000, 1025, 2049)
 _KV_LENS = (1, 7, 127, 128, 129, 200, 256, 257, 383, 512, 777, 1024, 1153, 1500, 2048)
 
 
 def _reference(q_len, kv_len):
-    return create_block_mask(lambda b, h, q, kv: q >= kv, None, None, q_len, kv_len, device="cpu")
+    return create_block_mask(lambda b, h, q, kv: q >= kv, None, None, q_len, kv_len, device = "cpu")
 
 
 def _assert_same(direct, reference):
@@ -69,7 +69,7 @@ def test_flex_forward_matches(length):
     q, k, v = (torch.randn(1, 2, length, 16) for _ in range(3))
     outputs = [
         flex_attention(
-            q, k, v, block_mask=mask, score_mod=lambda s, b, h, i, j: torch.tanh(s / 8) * 8
+            q, k, v, block_mask = mask, score_mod = lambda s, b, h, i, j: torch.tanh(s / 8) * 8
         )
         for mask in (
             U._causal_block_mask_from_tiles(length, length, torch.device("cpu")),
