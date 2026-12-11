@@ -1205,7 +1205,7 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 
 
 # What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
-_LAST_AUTO_PLAN = {"expert_lora_note": None}
+_LAST_AUTO_PLAN = {"expert_lora_note": None, "plan": None}
 
 
 def expert_lora_shortfall_note(plan):
@@ -1222,6 +1222,10 @@ def expert_lora_shortfall_note(plan):
 def auto_plan_expert_lora_note():
     """The expert-stack note of the last resolve_auto_block_swap, or None."""
     return _LAST_AUTO_PLAN["expert_lora_note"]
+
+
+def auto_block_swap_last_plan():
+    return _LAST_AUTO_PLAN.get("plan")
 
 
 def resolve_auto_block_swap(
@@ -1247,6 +1251,7 @@ def resolve_auto_block_swap(
         return 0, device_map, None
 
     _LAST_AUTO_PLAN["expert_lora_note"] = None
+    _LAST_AUTO_PLAN["plan"] = None
 
     if skip_reason is not None:
         return _none(skip_reason)
@@ -1334,6 +1339,7 @@ def resolve_auto_block_swap(
         **options,
         **config_kwargs,
     )
+    _LAST_AUTO_PLAN["plan"] = plan
     print(
         "Unsloth: "
         + plan.describe().splitlines()[0].replace("block swap:", "offload_layers = 'auto':")

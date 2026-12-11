@@ -351,6 +351,7 @@ from .loader_utils import (
     raise_if_bnb_cpu_spill,
     requested_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
@@ -439,6 +440,15 @@ try:
 except:
     from huggingface_hub.utils._token import get_token
 from .._gc_passes import collect_garbage
+from .fp8_to_nf4 import UNSLOTH_FP8_TO_NF4_ATTR
+from .nf4_hybrid import (
+    nf4_hybrid_auto_offload_decision,
+    nf4_hybrid_auto_resident_fits,
+    nf4_hybrid_experts_only_fits,
+    nf4_hybrid_experts_only_mode,
+    nf4_hybrid_load_skip_modules,
+    nf4_hybrid_prefetch_sizes,
+)
 from ..device_type import (
     xpu_keeps_explicit_bf16,
     xpu_vllm_refuses_bf16,
@@ -5315,6 +5325,116 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
+        _nf4_hybrid_skip = nf4_hybrid_load_skip_modules(
+            model_types,
+            load_in_4bit,
+            user_quantization_config = user_quantization_config,
+            user_skip_modules = kwargs.get("llm_int8_skip_modules"),
+            # An armed FP8 -> NF4 load parked the checkpoint's FP8 config: its converter owns the 16-bit list.
+            checkpoint_quantization_config = getattr(auto_config, "quantization_config", None)
+            or getattr(auto_config, UNSLOTH_FP8_TO_NF4_ATTR, None),
+            gguf_packed = _gguf_packed_load,
+            load_in_16bit = load_in_16bit,
+            full_finetuning = full_finetuning,
+        )
+        _nf4_hybrid_extra = None
+        _nf4_hybrid_dtype_bytes = (
+            torch_dtype.itemsize if isinstance(torch_dtype, torch.dtype) else 2
+        )
+        if _nf4_hybrid_skip and nf4_hybrid_experts_only_mode() != "force":
+            nf4_hybrid_prefetch_sizes(
+                model_name,
+                SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                _nf4_hybrid_skip,
+                token = token,
+                revision = _revision,
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+                variant = kwargs.get("variant"),
+                dtype_bytes = _nf4_hybrid_dtype_bytes,
+            )
+
+        def _nf4_hybrid_fits(hybrid = None):
+            return nf4_hybrid_experts_only_fits(
+                model_name,
+                SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                _nf4_hybrid_skip if hybrid is None else hybrid,
+                requested_device_map(device_map),
+                token = token,
+                revision = _revision,
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+                variant = kwargs.get("variant"),
+                dtype_bytes = _nf4_hybrid_dtype_bytes,
+                max_memory = (
+                    planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs) or {}
+                ).get("max_memory"),
+            )
+
+        def _nf4_hybrid_not_kept(reason):
+            extra = f" (+{_nf4_hybrid_extra / 1024**3:.1f} GB)" if _nf4_hybrid_extra else ""
+            print(
+                "Unsloth: NF4 on every linear of this hybrid MoE, as before: keeping attention, linear attention "
+                f"and the shared expert in 16 bit{extra} was skipped because {reason}. "
+                "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 keeps them anyway."
+            )
+            return []
+
+        def _nf4_hybrid_kept():
+            extra = f" (+{_nf4_hybrid_extra / 1024**3:.1f} GB)" if _nf4_hybrid_extra else ""
+            print(
+                "Unsloth: NF4 quantizes only the routed experts of this hybrid MoE; attention, linear "
+                f"attention and the shared expert stay in 16 bit{extra}. "
+                "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0 quantizes them too."
+            )
+
+        def _nf4_hybrid_before_auto_plan():
+            # (the list wanted, the list the planner sizes): the old NF4 list unless forced.
+            check = bool(_nf4_hybrid_skip) and nf4_hybrid_experts_only_mode() != "force"
+            return _nf4_hybrid_skip, ([] if check else _nf4_hybrid_skip)
+
+        def _nf4_hybrid_after_auto_plan(wanted, layers, planned_map, embedding):
+            # The 16-bit modules join only if the old NF4 plan offloads nothing and their headers fit its budgets.
+            nonlocal _nf4_hybrid_extra
+            if not wanted or _nf4_hybrid_skip:
+                if _nf4_hybrid_skip:
+                    _nf4_hybrid_kept()
+                return _nf4_hybrid_skip
+            keep, reason = nf4_hybrid_auto_offload_decision((layers, planned_map, embedding))
+            plan = auto_block_swap_last_plan()
+            if keep and plan is None:
+                # The planner declined (every layer loads onto the GPU): size it as a plain load.
+                keep, _nf4_hybrid_extra, reason = _nf4_hybrid_fits(wanted)
+            elif keep:
+                keep, _nf4_hybrid_extra, reason = nf4_hybrid_auto_resident_fits(
+                    model_name,
+                    SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                    wanted,
+                    getattr(plan, "budgets", None),
+                    getattr(plan, "reserve_bytes", 0),
+                    token = token,
+                    revision = _revision,
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only,
+                    variant = kwargs.get("variant"),
+                    dtype_bytes = _nf4_hybrid_dtype_bytes,
+                )
+            if not keep:
+                return _nf4_hybrid_not_kept(reason)
+            _nf4_hybrid_kept()
+            return wanted
+
+        # offload_layers = "auto" decides from its own plan below.
+        if _nf4_hybrid_skip and _offload_layers != "auto":
+            _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = _nf4_hybrid_fits()
+            if _nf4_hybrid_keep:
+                _nf4_hybrid_kept()
+            else:
+                _nf4_hybrid_skip = _nf4_hybrid_not_kept(_nf4_hybrid_reason)
+
         _auto_offload_multi_gpu = _offload_layers == "auto" and auto_block_swap_spans_gpus(
             requested_device_map(device_map),
             planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
@@ -5362,7 +5482,8 @@ class FastBaseModel:
                         auto_config,
                         SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
                     ),
-                    extra_skip_modules = _architecture_skip_modules(model_types) or None,
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
+                    or None,
                 ),
             )
 
@@ -5398,6 +5519,7 @@ class FastBaseModel:
                 if _gguf_packed_load
                 else ({}, None)
             )
+            _nf4_hybrid_wanted, _nf4_hybrid_skip = _nf4_hybrid_before_auto_plan()
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
                 requested_device_map(device_map),
@@ -5431,9 +5553,13 @@ class FastBaseModel:
                         auto_config,
                         SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
                     ),
-                    extra_skip_modules = _architecture_skip_modules(model_types) or None,
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
+                    or None,
                 ),
                 **_gguf_plan_kwargs,
+            )
+            _nf4_hybrid_skip = _nf4_hybrid_after_auto_plan(
+                _nf4_hybrid_wanted, _offload_layers, device_map, _embedding_needed
             )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             if _auto_offload_multi_gpu and not _offload_layers:
@@ -5510,7 +5636,8 @@ class FastBaseModel:
                 bnb_4bit_use_double_quant = True,
                 bnb_4bit_quant_type = "nf4",
                 bnb_4bit_compute_dtype = bnb_compute_dtype,
-                llm_int8_skip_modules = _skip_modules,
+                llm_int8_skip_modules = _skip_modules
+                + [m for m in _nf4_hybrid_skip if m not in _skip_modules],
             )
             if fsdp2_requested():
                 # FSDP2 shards packed 4-bit bytes only in a float storage dtype; the compute dtype makes its
