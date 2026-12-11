@@ -142,20 +142,57 @@ def test_tiny_gradient_full_step_matches_float32_route(monkeypatch):
         assert (fused_w - copy_w).abs().max() <= w.float().abs().max() * 2**-7
 
 
-def _jit_sqrt_calls(path, name):
+def _constexpr_params(fn):
+    import ast
+    args = fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+    return {
+        a.arg
+        for a in args
+        if isinstance(a.annotation, ast.Attribute) and a.annotation.attr == "constexpr"
+    }
+
+
+def _sqrt_calls_on_one_path(nodes, constexprs):
+    """sqrt calls one compiled kernel can run. An `if` on a tl.constexpr compiles to one of its two branches, so it
+    costs the larger branch; anything else (a tl.where, a runtime if) evaluates every sqrt it holds."""
     import ast
 
-    with open(path, encoding = "utf-8") as fh:
-        tree = ast.parse(fh.read())
-    fns = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name]
-    assert fns, name
-    return [
-        c.func.attr
-        for c in ast.walk(fns[0])
-        if isinstance(c, ast.Call)
-        and isinstance(c.func, ast.Attribute)
-        and c.func.attr in ("sqrt", "sqrt_rn")
+    calls = []
+    for node in nodes:
+        if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id in constexprs
+        ):
+            arms = [
+                _sqrt_calls_on_one_path(node.body, constexprs),
+                _sqrt_calls_on_one_path(node.orelse, constexprs),
+            ]
+            calls.extend(max(arms, key = len))
+            continue
+        calls.extend(
+            c.func.attr
+            for c in ast.walk(node)
+            if isinstance(c, ast.Call)
+            and isinstance(c.func, ast.Attribute)
+            and c.func.attr in ("sqrt", "sqrt_rn")
+        )
+    return calls
+
+
+def _jit_sqrt_calls_in_source(source, name):
+    import ast
+
+    fns = [
+        n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == name
     ]
+    assert fns, name
+    return _sqrt_calls_on_one_path(fns[0].body, _constexpr_params(fns[0]))
+
+
+def _jit_sqrt_calls(path, name):
+    with open(path, encoding = "utf-8") as fh:
+        return _jit_sqrt_calls_in_source(fh.read(), name)
 
 
 _ADAMW_4BIT = os.path.join(os.path.dirname(os.path.dirname(_PATH)), "kernels", "adamw_4bit.py")
@@ -169,6 +206,49 @@ _ADAMW_4BIT = os.path.join(os.path.dirname(os.path.dirname(_PATH)), "kernels", "
 def test_subnormal_sqrt_takes_one_sqrt(path, name):
     # Two square roots per element (one per tl.where branch) slowed the AdamW kernels by up to 25% on NVIDIA.
     assert len(_jit_sqrt_calls(path, name)) == 1
+
+
+_ONE_SQRT_PER_PATH = """
+def f(x, FIX: tl.constexpr = True):
+    if FIX:
+        return tl.sqrt_rn(tl.where(x < 1, x * 4.0, x))
+    else:
+        return tl.sqrt_rn(x)
+"""
+_TWO_SQRTS_IN_A_WHERE = """
+def f(x):
+    return tl.where(x < 1, tl.sqrt_rn(x * 4.0) * 0.5, tl.sqrt_rn(x))
+"""
+_TWO_SQRTS_BEHIND_A_RUNTIME_IF = """
+def f(x, fix):
+    if fix:
+        y = tl.sqrt_rn(x)
+    else:
+        y = x
+    return y + tl.sqrt_rn(x)
+"""
+_TWO_SQRTS_IN_ONE_CONSTEXPR_ARM = """
+def f(x, FIX: tl.constexpr = True):
+    if FIX:
+        return tl.where(x < 1, tl.sqrt_rn(x * 4.0) * 0.5, tl.sqrt_rn(x))
+    else:
+        return tl.sqrt_rn(x)
+"""
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (_ONE_SQRT_PER_PATH, 1),
+        (_TWO_SQRTS_IN_A_WHERE, 2),
+        (_TWO_SQRTS_BEHIND_A_RUNTIME_IF, 2),
+        (_TWO_SQRTS_IN_ONE_CONSTEXPR_ARM, 2),
+    ],
+    ids = ["constexpr-branches", "where", "runtime-if", "constexpr-arm-with-where"],
+)
+def test_sqrt_count_follows_the_compiled_path(source, expected):
+    # A tl.constexpr branch compiles away, so it must not count twice; a tl.where or a runtime branch must.
+    assert len(_jit_sqrt_calls_in_source(source, "f")) == expected
 
 
 _EMULATED = r"""
