@@ -38125,6 +38125,10 @@ class LlamaCppBackend:
                             # A torch-free install can still see GPUs through the launcher's
                             # memory probe, which already accounts for visibility masks.
                             _split_gpus = len(_detected_gpus)
+                            _discrete = [i for i, _f in _detected_gpus if i not in _shared_gpu_ids]
+                            if _named_gpus is None and _discrete:
+                                # Unpinned, llama.cpp adds integrated GPUs only when it finds no discrete one.
+                                _split_gpus = len(_discrete)
                             if _named_gpus is not None:
                                 _split_gpus = min(_split_gpus, _named_gpus)
                         _sanitized_split = self._sanitize_tensor_split(tensor_split)
