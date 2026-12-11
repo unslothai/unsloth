@@ -84,7 +84,7 @@ export function SettingsRow({
                     type="button"
                     aria-label={hint}
                     className={cn(
-                      "ml-1.5 inline-flex align-baseline rounded-full text-muted-foreground transition-[color,opacity] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      "relative top-[0.075em] ml-1.5 inline-flex align-baseline rounded-full text-muted-foreground transition-[color,opacity] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                       compact &&
                         "opacity-0 group-hover/settings-row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
                     )}
@@ -108,7 +108,8 @@ export function SettingsRow({
                 </TooltipContent>
               </Tooltip>
             ) : null}
-            {afterHint ? <span className="ml-1 inline-flex align-middle">{afterHint}</span> : null}
+            {/* The em offsets here and on the hint put both glyphs on the label's cap centre: the font sets its caps high. */}
+            {afterHint ? <span className="relative -top-[0.085em] ml-1 inline-flex align-middle">{afterHint}</span> : null}
           </span>
           {description ? (
             <span className="text-xs text-muted-foreground leading-snug">
