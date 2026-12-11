@@ -298,20 +298,34 @@ def capture_baseline(
     return ExitBaseline(started_at = time.time(), oom_counters = sample, gpu_ids = ids)
 
 
-def _gpu_bus_ids(gpu_ids: Optional[list[int]]) -> Optional[set[tuple[int, str]]]:
+def _gpu_bus_ids(
+    gpu_ids: Optional[list[int]],
+    *,
+    parent_ids: Optional[Callable[[], list[int]]] = None,
+    cuda_devices: Optional[Callable[[], Optional[list]]] = None,
+) -> Optional[set[tuple[int, str]]]:
+    """PCI ids of the worker's GPUs, or None when they cannot be named for certain.
+
+    ``gpu_ids`` live in the parent's CUDA device space (numeric mask entries, MIG device ids), not
+    nvidia-smi rows, so they are joined through CUDA's own per-ordinal PCI ids."""
     if not gpu_ids:
         return None
     try:
-        from utils.hardware import nvidia
-        bus_ids = nvidia.get_pci_bus_ids()
+        if parent_ids is None:
+            from utils.hardware import get_parent_visible_gpu_ids as parent_ids
+        if cuda_devices is None:
+            from utils.hardware.nvidia import get_cuda_device_info as cuda_devices
+        ids = list(parent_ids())
+        devices = cuda_devices()
     except Exception:
         return None
+    if not devices or len(devices) != len(ids) or any(device is None for device in devices):
+        return None
+    by_id = dict(zip(ids, devices))
     out = set()
     for index in gpu_ids:
-        domain_rest = bus_ids.get(index)
-        if domain_rest is None:
-            return None
-        key = normalize_pci(f"{domain_rest[0]:x}:{domain_rest[1]}")
+        device = by_id.get(index)
+        key = normalize_pci(device[0]) if device is not None else None
         if key is None:
             return None
         out.add(key)

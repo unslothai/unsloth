@@ -292,3 +292,24 @@ def test_run_quietly_keeps_only_the_tail(monkeypatch):
 def test_run_quietly_gives_up_on_a_slow_reader(monkeypatch):
     monkeypatch.setattr(wec, "_KERNEL_LOG_TIMEOUT_S", 0.3)
     assert wec._run_quietly(["sh", "-c", "printf x; sleep 5"]) is None
+
+
+def test_gpu_bus_ids_join_through_cuda_ordinals_not_smi_rows():
+    # Mask "5,2": worker id 2 is CUDA ordinal 1, whatever nvidia-smi row 2 is.
+    devices = [("00000000:51:00.0", False, 0, "a"), ("00000000:62:00.0", False, 0, "b")]
+    got = wec._gpu_bus_ids([2], parent_ids = lambda: [5, 2], cuda_devices = lambda: devices)
+    assert got == {(0, "62:00")}
+
+
+def test_gpu_bus_ids_mig_slices_share_the_parent_card():
+    devices = [("00000000:51:00.0", False, 0, "mig0"), ("00000000:51:00.0", False, 0, "mig1")]
+    got = wec._gpu_bus_ids([1], parent_ids = lambda: [0, 1], cuda_devices = lambda: devices)
+    assert got == {(0, "51:00")}
+
+
+def test_gpu_bus_ids_unknown_when_the_join_is_not_certain():
+    one = [("00000000:51:00.0", False, 0, "a")]
+    assert wec._gpu_bus_ids([0], parent_ids = lambda: [0, 1], cuda_devices = lambda: one) is None
+    assert wec._gpu_bus_ids([3], parent_ids = lambda: [0], cuda_devices = lambda: one) is None
+    assert wec._gpu_bus_ids([0], parent_ids = lambda: [0], cuda_devices = lambda: [None]) is None
+    assert wec._gpu_bus_ids([0], parent_ids = lambda: [0], cuda_devices = lambda: None) is None
