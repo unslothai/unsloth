@@ -14554,6 +14554,79 @@ def _wrapper_chain(model):
 
 
 EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
+# The highest LoRA rank offload_layers = 'auto' planned room for on the expert stacks (rank 16 there fit no count).
+EXPERT_LORA_RANK_ATTR = "_unsloth_auto_offload_expert_lora_rank"
+
+
+def _expert_rank_pattern_key(name):
+    """rank_pattern / alpha_pattern key for one target_parameters entry. PEFT matches a parameter adapter by the
+    parameter's path on newer releases and by its module's path on older ones: the key takes either."""
+    module, _, param = str(name).rpartition(".")
+    if not module:
+        return re.escape(str(name))
+    return f"{re.escape(module)}(?:\\.{re.escape(param)})?"
+
+
+def _pattern_names(patterns, name):
+    """Whether a rank_pattern / alpha_pattern key covers target parameter `name` under PEFT's get_pattern_key rule (a
+    key matches a dotted suffix), keyed by the parameter's path or by its module's (PEFT releases differ)."""
+    name = str(name)
+    paths = (name, name.rpartition(".")[0]) if "." in name else (name,)
+    return any(re.match(rf"(.*\.)?({key})$", path) for key in (patterns or {}) for path in paths)
+
+
+def cap_expert_lora_rank(
+    model,
+    r,
+    lora_alpha,
+    target_parameters,
+    rank_pattern = None,
+    alpha_pattern = None,
+    use_rslora = False,
+):
+    """offload_layers = 'auto' found room for LoRA on the expert stacks only below rank `r`: train them at the
+    planned rank instead of running out of memory (or dropping them). The expert stacks get rank_pattern /
+    alpha_pattern entries at that rank, with alpha scaled so their update scale (alpha / r, or alpha / sqrt(r) under
+    rsLoRA) stays what `r` and `lora_alpha` give. Entries the caller already set for the expert stacks are kept.
+    Returns (rank_pattern, alpha_pattern), unchanged when nothing is capped."""
+    cap = next(
+        (
+            getattr(m, EXPERT_LORA_RANK_ATTR)
+            for m in _wrapper_chain(model)
+            if getattr(m, EXPERT_LORA_RANK_ATTR, None)
+        ),
+        None,
+    )
+    if (
+        not cap
+        or not target_parameters
+        or isinstance(target_parameters, str)
+        or not isinstance(r, int)
+        or isinstance(r, bool)
+        or r <= cap
+    ):
+        return rank_pattern, alpha_pattern
+    names = [t for t in target_parameters if not _pattern_names(rank_pattern, t)]
+    if not names:
+        return rank_pattern, alpha_pattern
+    callers_alpha = dict(alpha_pattern or {})
+    rank_pattern = dict(rank_pattern or {})
+    alpha_pattern = dict(alpha_pattern or {})
+    alpha = lora_alpha * ((cap / r) ** 0.5 if use_rslora else cap / r)
+    if float(alpha).is_integer():
+        alpha = int(alpha)
+    for name in names:
+        key = _expert_rank_pattern_key(name)
+        rank_pattern[key] = cap
+        if not _pattern_names(callers_alpha, name):
+            alpha_pattern[key] = alpha
+    print(
+        f"Unsloth: LoRA rank {r} requested, the expert stacks train at rank {cap} (lora_alpha {alpha}, the same "
+        f"update scale; every other adapter keeps rank {r}): offload_layers = 'auto' found no layer count with room "
+        f"for rank {r} on them on this GPU. To force rank {r} there, load with a fixed offload_layers count (more "
+        "layers offloaded, slower) instead of 'auto'."
+    )
+    return rank_pattern, alpha_pattern
 
 
 def raise_if_expert_lora_shortfall(model, error):

@@ -323,7 +323,12 @@ from .gguf_packed import (
     gguf_offload_placement_message,
     keep_gguf_int8_codes,
 )
-from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
+from ._utils import (
+    EXPERT_LORA_NOTE_ATTR,
+    EXPERT_LORA_RANK_ATTR,
+    cap_expert_lora_rank,
+    raise_if_expert_lora_shortfall,
+)
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -359,6 +364,7 @@ from .loader_utils import (
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
+    auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     resolve_unsloth_device_map,
@@ -5541,6 +5547,7 @@ class FastBaseModel:
         _embedding_needed = None
         _ddp_auto_swap = False
         _expert_lora_note = None
+        _expert_lora_rank = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5602,6 +5609,7 @@ class FastBaseModel:
                 device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
+            _expert_lora_rank = auto_plan_expert_lora_rank()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6729,6 +6737,8 @@ class FastBaseModel:
         )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if _expert_lora_rank:
+            setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)
         if (
             _offload_layers_auto
             and _embedding_needed is not None
@@ -7229,6 +7239,19 @@ class FastBaseModel:
         from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
+        _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
+            model,
+            r,
+            lora_alpha,
+            target_parameters,
+            kwargs.get("rank_pattern"),
+            kwargs.get("alpha_pattern"),
+            use_rslora,
+        )
+        if _rank_pattern:
+            kwargs["rank_pattern"] = _rank_pattern
+        if _alpha_pattern:
+            kwargs["alpha_pattern"] = _alpha_pattern
 
         local_variables = {
             **locals(),

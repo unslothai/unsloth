@@ -1205,7 +1205,7 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 
 
 # What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
-_LAST_AUTO_PLAN = {"expert_lora_note": None, "plan": None}
+_LAST_AUTO_PLAN = {"expert_lora_note": None, "expert_lora_rank": None, "plan": None}
 
 
 def expert_lora_shortfall_note(plan):
@@ -1222,6 +1222,18 @@ def expert_lora_shortfall_note(plan):
 def auto_plan_expert_lora_note():
     """The expert-stack note of the last resolve_auto_block_swap, or None."""
     return _LAST_AUTO_PLAN["expert_lora_note"]
+
+
+def expert_lora_rank_cap(plan):
+    """The lower LoRA rank the plan's reserve fits on the expert stacks (rank 16 there fit no layer count, a lower one
+    did), or None (the plan covers rank 16 there, plans for the dense linears only, or this zoo cannot say)."""
+    rank = getattr(plan, "expert_lora_rank", None)
+    return rank if isinstance(rank, int) and not isinstance(rank, bool) and rank > 0 else None
+
+
+def auto_plan_expert_lora_rank():
+    """The expert-stack rank cap of the last resolve_auto_block_swap, or None."""
+    return _LAST_AUTO_PLAN["expert_lora_rank"]
 
 
 def auto_block_swap_last_plan():
@@ -1251,6 +1263,7 @@ def resolve_auto_block_swap(
         return 0, device_map, None
 
     _LAST_AUTO_PLAN["expert_lora_note"] = None
+    _LAST_AUTO_PLAN["expert_lora_rank"] = None
     _LAST_AUTO_PLAN["plan"] = None
 
     if skip_reason is not None:
@@ -1348,6 +1361,17 @@ def resolve_auto_block_swap(
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
         print(f"Unsloth: offload_layers = 'auto': {note}")
+    rank = expert_lora_rank_cap(plan)
+    if rank is not None:
+        _LAST_AUTO_PLAN["expert_lora_rank"] = rank
+        reason = next(
+            (n for n in getattr(plan, "notes", None) or () if "every expert stack would need" in n),
+            None,
+        )
+        print(
+            f"Unsloth: offload_layers = 'auto': {reason or 'LoRA on the expert stacks fits this card only at a lower rank.'}"
+            f" get_peft_model trains the expert stacks at rank {rank} at most (the other adapters keep their rank)."
+        )
     embedding = bool(getattr(plan, "offload_embedding", False))
     if distributed:
         # No collective: a loader only some ranks run would hang. Plans may differ per rank.
