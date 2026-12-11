@@ -190,8 +190,6 @@ class _DiskModel(_Model):
 
 
 class _DiskBlock:
-    """Disk-tier BlockSwap block on the CPU: each host_views() or fetch() counts as one disk read of the layer."""
-
     def __init__(self, layer, counter):
         self.params = list(dict.fromkeys(layer.parameters()))
         self.index = {id(p): k for k, p in enumerate(self.params)}
