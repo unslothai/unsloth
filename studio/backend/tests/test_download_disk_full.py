@@ -247,6 +247,23 @@ def test_a_shared_file_already_in_a_no_symlink_snapshot_is_not_needed_again(
     )
 
 
+def test_a_peer_file_finishing_into_a_no_symlink_snapshot_mid_scan_is_not_held(
+    monkeypatch, tmp_path, running_download
+):
+    peer = "a" * 64
+    running_download(tmp_path, "org/first-GGUF", {peer: 39 * MB})
+    scan = download_registry.existing_blob_bytes
+
+    def peer_finishes_during_scan(repo_type, repo_id, blob_hashes, **kwargs):
+        if peer in blob_hashes:
+            _finished_snapshot_file(tmp_path, repo_id, peer, 39 * MB)
+        return scan(repo_type, repo_id, blob_hashes, **kwargs)
+
+    monkeypatch.setattr(download_registry, "existing_blob_bytes", peer_finishes_during_scan)
+
+    _preflight(monkeypatch, tmp_path, "org/second-GGUF", OTHER_Q8, free = 33 * MB)
+
+
 def test_a_download_on_another_volume_holds_nothing_here(monkeypatch, tmp_path, running_download):
     shm = Path("/dev/shm")
     if not shm.is_dir() or shm.stat().st_dev == tmp_path.stat().st_dev:

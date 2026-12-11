@@ -15,6 +15,34 @@ _LEDGER_LOCK_TIMEOUT_SECONDS = 10.0
 _held_locks: list = []
 
 
+def pending_bytes(
+    repo_type: str,
+    repo_id: str,
+    commit_hash: Optional[str],
+    files: list,
+    root,
+    skip: Callable[[str], bool] = lambda _h: False,
+) -> tuple[dict[str, int], int, int]:
+    """(size by blob hash, unhashed bytes, bytes already in blobs/) for the files not yet in the snapshot."""
+    from hub.utils.download_registry import existing_blob_bytes
+    from hub.utils.snapshot_reuse import paths_in_snapshot
+
+    paths = [path for _, path, _ in files]
+    # A no-symlink cache moves each finished file into snapshots/ and leaves no blob behind, so a file
+    # finishing between the two reads would count in neither: reread until the snapshot is stable.
+    finished = paths_in_snapshot(repo_type, repo_id, commit_hash, paths, hub_cache = root)
+    for _ in range(len(files) + 1):
+        pending = [(h, size) for h, path, size in files if path not in finished]
+        sizes = {h: size for h, size in pending if h and not skip(h)}
+        unhashed_bytes = sum(size for h, size in pending if not h)
+        have = existing_blob_bytes(repo_type, repo_id, frozenset(sizes), root = Path(root))
+        again = paths_in_snapshot(repo_type, repo_id, commit_hash, paths, hub_cache = root)
+        if again == finished:
+            break
+        finished = again
+    return sizes, unhashed_bytes, have
+
+
 def claim(
     repo_type: str,
     repo_id: str,
@@ -24,9 +52,6 @@ def claim(
     measure: Callable[[], tuple[int, int]],
 ) -> tuple[int, int, int]:
     from filelock import FileLock, SoftFileLock, Timeout
-
-    from hub.utils.download_registry import existing_blob_bytes
-    from hub.utils.snapshot_reuse import paths_in_snapshot
 
     parent = state_dir.reservations_dir()
     if parent is None:
@@ -58,24 +83,15 @@ def claim(
             if entry["device"] != device:
                 continue
             repo = (entry["root"], entry["repo_type"], entry["repo_id"].lower())
-            # A no-symlink cache moves each finished file into snapshots/ and leaves no blob behind.
-            finished = paths_in_snapshot(
+            sizes, unhashed_bytes, have = pending_bytes(
                 entry["repo_type"],
                 entry["repo_id"],
                 entry["commit_hash"],
-                [path for _, path, _ in entry["files"]],
-                hub_cache = entry["root"],
+                entry["files"],
+                entry["root"],
+                skip = lambda h, repo = repo: (*repo, h) in counted,
             )
-            pending = [(h, p, size) for h, p, size in entry["files"] if p not in finished]
-            sizes = {h: size for h, _, size in pending if h and (*repo, h) not in counted}
-            unhashed_bytes = sum(size for h, _, size in pending if not h)
             counted.update((*repo, blob_hash) for blob_hash in sizes)
-            have = existing_blob_bytes(
-                entry["repo_type"],
-                entry["repo_id"],
-                frozenset(sizes),
-                root = Path(entry["root"]),
-            )
             reserved += max(0, sum(sizes.values()) + unhashed_bytes - have)
         # Measured after the tally: a peer's bytes written mid-scan then shrink both sides alike.
         remaining, free = measure()

@@ -736,9 +736,7 @@ def _preflight_disk_space(
 ) -> None:
     """Fail fast when the active HF cache filesystem cannot hold what is left to download. Fail-open: any inability to size the work or read free space skips the check, so a real download is never blocked by an estimation gap."""
     from hub.utils import download_reservations
-    from hub.utils.download_registry import existing_blob_bytes
     from hub.utils.hf_cache_state import hf_cache_root
-    from hub.utils.snapshot_reuse import paths_in_snapshot
     from utils.download_capacity import download_free_bytes
 
     try:
@@ -755,16 +753,10 @@ def _preflight_disk_space(
             return
 
         def still_needed() -> int:
-            # A no-symlink cache moves a finished file into snapshots/, so a peer finishing a shared file leaves no blob.
-            finished = paths_in_snapshot(
-                repo_type, repo_id, commit_hash, [path for _, path, _ in files], hub_cache = root
+            sizes, unhashed_bytes, have = download_reservations.pending_bytes(
+                repo_type, repo_id, commit_hash, files, root
             )
-            pending = [(h, size) for h, path, size in files if path not in finished]
-            # Dedup by content hash: a blob listed under two filenames is written once, so count it once.
-            size_by_hash = {h: size for h, size in pending if h}
-            unhashed_bytes = sum(size for h, size in pending if not h)
-            already_have = existing_blob_bytes(repo_type, repo_id, frozenset(size_by_hash))
-            return max(0, sum(size_by_hash.values()) + unhashed_bytes - already_have)
+            return max(0, sum(sizes.values()) + unhashed_bytes - have)
 
         if still_needed() <= 0:
             return
