@@ -5391,7 +5391,7 @@ export const zhCN = {
       descriptionHint: "角色是谁：外貌、经历、说话方式。始终发送给模型。",
       descriptionPlaceholder: "{{char}} 是一位退休的灯塔看守人，他...",
       greetings: "开场白",
-      greetingsHint: "新聊天的开场方式。额外的开场白是备选项，可以在聊天中切换。",
+      greetingsHint: "新聊天的开场方式。",
       mainGreeting: "主要",
       alternateGreeting: "备选 {number}",
       addGreeting: "添加开场白",

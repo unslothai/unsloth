@@ -285,6 +285,12 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.fineTuneExport",
   ],
   knowledge: [],
+  characters: [
+    "settings.characters.cardShape",
+    "settings.characters.sort",
+    "settings.characters.chatPortraits",
+    "settings.characters.replySuggestions",
+  ],
   "api-keys": [
     "settings.apiKeys.title",
     "settings.apiKeys.description",

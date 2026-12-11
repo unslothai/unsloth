@@ -123,7 +123,7 @@ import {
   filterEntries,
   useApiMonitor,
 } from "./use-api-monitor";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useFreshApiKeyStore } from "@/features/settings/stores/fresh-api-key-store";
 import { useTranscriptionModels } from "./use-transcription-models";
 import {

@@ -7,8 +7,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatActivityTime } from "@/features/library/format";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
-  ArrowLeft01Icon,
   BubbleChatIcon,
   Edit03Icon,
   MoreHorizontalIcon,
@@ -314,7 +314,7 @@ function BackLink() {
       to="/characters"
       className="inline-flex items-center gap-1.5 rounded-full text-ui-14 font-medium text-muted-foreground transition-colors hover:text-foreground"
     >
-      <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-4" />
+      <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
       {t("characters.allCharacters")}
     </Link>
   );

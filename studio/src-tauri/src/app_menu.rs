@@ -69,6 +69,7 @@ const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-appearance", "Appearance", ""),
     Row::Action("settings-resources", "System", ""),
     Row::Action("settings-chat", "Chat", ""),
+    Row::Action("settings-characters", "Characters", ""),
     Row::Action("settings-personalization", "Personalization", ""),
     Row::Action("settings-import-export", "Import & export", ""),
     Row::Action("settings-data", "Data & Archive", ""),

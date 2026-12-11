@@ -5871,7 +5871,7 @@ export const cs = {
       descriptionHint: "Kdo postava je: vzhled, minulost, způsob řeči. Vždy se odesílá modelu.",
       descriptionPlaceholder: "{{char}} je bývalý strážce majáku, který...",
       greetings: "Pozdravy",
-      greetingsHint: "Jak začíná nový chat. Další pozdravy jsou alternativy, mezi kterými můžete v chatu přepínat.",
+      greetingsHint: "Jak začíná nový chat.",
       mainGreeting: "Hlavní",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Přidat pozdrav",

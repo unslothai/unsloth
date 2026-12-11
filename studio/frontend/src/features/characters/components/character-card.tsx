@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { MoreHorizontalIcon, StarIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRef } from "react";
+import { useCharacterPreferences } from "../preferences-store";
 import type { Character } from "../types";
 import { CharacterActionsMenu } from "./character-actions-menu";
 import { Portrait } from "./portrait";
@@ -37,6 +38,7 @@ export function CharacterCard({
   const holder = useRef<HTMLDivElement>(null);
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
+  const square = useCharacterPreferences((s) => s.cardShape === "square");
   const subtitle =
     character.chatCount === 0
       ? t("characters.noChatsYet")
@@ -47,8 +49,7 @@ export function CharacterCard({
     <div
       ref={holder}
       className={cn(
-        "group/char relative isolate overflow-hidden rounded-[22px] bg-muted shadow-[0_1px_0_rgb(0_0_0/0.04)] ring-1 ring-black/[0.04] transition-[transform,box-shadow] duration-200 dark:ring-white/[0.06]",
-        "hover:-translate-y-0.5 hover:shadow-[0_14px_32px_-18px_rgb(0_0_0/0.45)]",
+        "group/char relative isolate overflow-hidden rounded-[22px] bg-muted shadow-[0_1px_0_rgb(0_0_0/0.04)] ring-1 ring-black/[0.04] dark:ring-white/[0.06]",
         // The portrait covers the button, so its keyboard focus shows on the card.
         "has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring",
         selected && "ring-2 ring-primary dark:ring-primary",
@@ -66,7 +67,10 @@ export function CharacterCard({
         <Portrait
           subject={seen ? character : { ...character, hasAvatar: false }}
           variant="card"
-          className="aspect-[2/3] w-full"
+          className={cn(
+            "w-full transition-[filter] duration-150 group-hover/char:brightness-[1.08]",
+            square ? "aspect-square" : "aspect-[2/3]",
+          )}
         />
         <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
         <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-3.5 pb-3 text-white">

@@ -17,6 +17,7 @@ import { toggleOnStage } from "../stage-focus";
 import { hiddenRoleplayTurnKind, roleplayMetaOf } from "../meta";
 import { stripSpeakerPrefix } from "../prompt/build";
 import { tidyCharacterDisplay } from "../prompt/display";
+import { useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import { useCharacterChat } from "./character-chat-context";
 
@@ -113,16 +114,19 @@ function SpeakerFrame({
   speakerId?: string;
   children: ReactNode;
 }) {
+  const portraits = useCharacterPreferences((s) => s.chatPortraits);
   return (
     <div
       className={cn(
-        "relative min-h-[calc(4rem*var(--ui-space-scale,1))] pl-[calc(3.75rem*var(--ui-space-scale,1))] max-sm:pl-[calc(3.25rem*var(--ui-space-scale,1))]",
+        "relative",
+        portraits &&
+          "min-h-[calc(4rem*var(--ui-space-scale,1))] pl-[calc(3.75rem*var(--ui-space-scale,1))] max-sm:pl-[calc(3.25rem*var(--ui-space-scale,1))]",
         "[&_.aui-assistant-message-content_em]:text-[color-mix(in_oklab,currentColor_62%,transparent)] [&_.aui-user-message-content_em]:text-[color-mix(in_oklab,currentColor_62%,transparent)]",
         className,
       )}
       data-speaker={speakerId}
     >
-      {portrait}
+      {portraits ? portrait : null}
       <div className="mb-1 flex h-[calc(1.25rem*var(--ui-space-scale,1))] items-center gap-2">{name}</div>
       {children}
     </div>

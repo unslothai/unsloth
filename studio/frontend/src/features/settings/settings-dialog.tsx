@@ -38,6 +38,7 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
+  WinkingIcon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
@@ -97,6 +98,8 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  characters: () =>
+    import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
   personalization: () =>
     import("./tabs/personalization-tab").then((m) => ({
       default: m.PersonalizationTab,
@@ -293,6 +296,11 @@ const TABS: TabDef[] = [
     icon: MessageCircleIcon,
   },
   {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: WinkingIcon,
+  },
+  {
     id: "personalization",
     labelKey: "settings.tabs.personalization",
     icon: PersonalizationIcon,
@@ -388,6 +396,7 @@ export const SETTINGS_NAV_GROUPS: {
       "appearance",
       "resources",
       "chat",
+      "characters",
       "personalization",
       "voice",
       "browser",
@@ -723,6 +732,7 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    characters: null,
     personalization: null,
     sandbox: null,
     browser: null,

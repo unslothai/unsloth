@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { emptyLorebook, newLorebookEntry, parseKeyList } from "../../prompt/lorebook";
@@ -148,7 +149,7 @@ function LorebookEntryRow({
           onClick={onToggle}
         >
           <HugeiconsIcon
-            icon={ArrowDown01Icon}
+            icon={ChevronDownStandardIcon}
             strokeWidth={1.75}
             className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !expanded && "-rotate-90")}
           />

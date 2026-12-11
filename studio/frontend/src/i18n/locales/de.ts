@@ -5588,7 +5588,7 @@ export const de = {
       descriptionHint: "Wer der Charakter ist: Aussehen, Vorgeschichte, Sprechweise. Wird immer an das Modell gesendet.",
       descriptionPlaceholder: "{{char}} ist ein pensionierter Leuchtturmwärter, der...",
       greetings: "Begrüßungen",
-      greetingsHint: "So beginnt ein neuer Chat. Weitere Begrüßungen sind Alternativen, zwischen denen Sie im Chat wechseln können.",
+      greetingsHint: "So beginnt ein neuer Chat.",
       mainGreeting: "Haupt",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Begrüßung hinzufügen",

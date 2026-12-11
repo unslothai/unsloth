@@ -22,6 +22,7 @@ import {
   writeSort,
   type SortKey,
 } from "../library-filters";
+import { useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character } from "../types";
 import { CharacterCard } from "./character-card";
@@ -42,6 +43,7 @@ export function CharactersLibrary() {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
+  const square = useCharacterPreferences((s) => s.cardShape === "square");
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
 
@@ -72,6 +74,7 @@ export function CharactersLibrary() {
   return (
     <div className="relative min-h-[60vh]" ref={drop.ref} {...drop.dragHandlers}>
       <CharactersPageHeader
+        tab="characters"
         description={t("characters.description")}
         actions={
           <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
@@ -158,7 +161,7 @@ export function CharactersLibrary() {
       {loading && list.length === 0 ? (
         <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3">
           {Array.from({ length: 6 }).map((_, index) => (
-            <Skeleton key={index} className="aspect-[2/3] w-full rounded-[22px]" />
+            <Skeleton key={index} className={cn("w-full rounded-[22px]", square ? "aspect-square" : "aspect-[2/3]")} />
           ))}
         </div>
       ) : status === "error" && list.length === 0 ? (

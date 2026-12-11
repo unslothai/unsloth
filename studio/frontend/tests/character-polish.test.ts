@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+
+test("the sleep dialog keeps one height, lists times without arrow bands and names the time zone", () => {
+  const dialog = read("features/chat/components/sleep-until-dialog.tsx");
+  assert.match(dialog, /showOutsideDays=\{false\}[\s\S]*?fixedWeeks/);
+  assert.match(dialog, /<SelectContent\s+scrollButtons=\{false\}/);
+  assert.match(dialog, /`\$\{timeFormat\.format\(until\)\} \$\{zone\}`/);
+  const select = read("components/ui/select.tsx");
+  assert.match(select, /\{scrollButtons && <SelectScrollUpButton \/>\}/);
+  assert.match(select, /\{scrollButtons && <SelectScrollDownButton \/>\}/);
+});
+
+test("the character reply chips sit inside the composer, not on a band above it", () => {
+  const thread = read("components/assistant-ui/thread.tsx");
+  const content = thread.slice(thread.indexOf("const composerContent = ("));
+  assert.match(content.slice(0, 400), /<CharacterSpeakerBar \/>/);
+  assert.equal(thread.match(/<CharacterSpeakerBar \/>/g)?.length, 1);
+  assert.doesNotMatch(read("index.css"), /\.character-speaker-bar::before/);
+  const bar = read("features/characters/chat/speaker-bar.tsx");
+  assert.match(bar, /if \(!thread \|\| !threadId \|\| !suggestions \|\| \(hasDraft && !writing\)\) return null;/);
+});
+
+test("every play glyph is the shared coolicons play", () => {
+  const icon = read("lib/play-icon.ts");
+  assert.match(icon, /coolicons v4 by Kryston Schwarze, CC BY 4\.0/);
+  for (const file of [
+    "features/chat/editor-preview/editor-preview-panel.tsx",
+    "features/characters/chat/speaker-bar.tsx",
+    "features/browser/video-file.tsx",
+  ]) {
+    const source = read(file);
+    assert.match(source, /import \{ PlayIcon \} from "@\/lib\/play-icon";/, file);
+    assert.doesNotMatch(source, /icon=\{PlayIcon\}/, file);
+  }
+});
+
+test("Settings has a Characters page wired to the character preferences", () => {
+  const tab = read("features/settings/tabs/characters-tab.tsx");
+  for (const key of ["cardShape", "chatPortraits", "replySuggestions"]) {
+    assert.match(tab, new RegExp(`prefs\\.set\\(\\{ ${key}`), key);
+  }
+  assert.match(read("features/characters/components/character-card.tsx"), /square \? "aspect-square" : "aspect-\[2\/3\]"/);
+  assert.match(read("features/characters/chat/message-parts.tsx"), /\{portraits \? portrait : null\}/);
+});
+
+test("the Knowledge page also carries the Documents and RAG settings, under the list only", () => {
+  assert.match(read("features/settings/tabs/knowledge-tab.tsx"), /listFooter=\{isOwner \? <DocumentsRagSection \/> : null\}/);
+  assert.match(read("features/rag/components/knowledge-base-dialog.tsx"), /\{view\.kind === "list" \? listFooter : null\}/);
+});

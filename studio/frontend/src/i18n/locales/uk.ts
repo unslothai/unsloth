@@ -5888,7 +5888,7 @@ export const uk = {
       descriptionHint: "Хто це: зовнішність, історія, манера мовлення. Завжди надсилається моделі.",
       descriptionPlaceholder: "{{char}} багато років доглядав маяк, а тепер...",
       greetings: "Привітання",
-      greetingsHint: "Як починається новий чат. Додаткові привітання можна гортати в чаті як альтернативи.",
+      greetingsHint: "Як починається новий чат.",
       mainGreeting: "Основне",
       alternateGreeting: "Альт. {number}",
       addGreeting: "Додати привітання",

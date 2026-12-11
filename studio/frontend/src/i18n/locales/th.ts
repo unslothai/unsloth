@@ -5616,7 +5616,7 @@ export const th = {
       descriptionHint: "ตัวละครเป็นใคร: รูปลักษณ์ ประวัติ วิธีพูด ส่งให้โมเดลเสมอ",
       descriptionPlaceholder: "{{char}} เป็นอดีตผู้ดูแลประภาคารที่...",
       greetings: "คำทักทาย",
-      greetingsHint: "วิธีเปิดแชทใหม่ คำทักทายเพิ่มเติมเป็นตัวเลือกอื่นที่คุณสลับดูได้ในแชท",
+      greetingsHint: "วิธีเปิดแชทใหม่",
       mainGreeting: "หลัก",
       alternateGreeting: "ตัวเลือก {number}",
       addGreeting: "เพิ่มคำทักทาย",

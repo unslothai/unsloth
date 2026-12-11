@@ -5582,7 +5582,7 @@ export const he = {
       descriptionHint: "מי הדמות: מראה, רקע, אופן דיבור. נשלח תמיד למודל.",
       descriptionPlaceholder: "{{char}} הוא שומר מגדלור בגמלאות ש...",
       greetings: "ברכות פתיחה",
-      greetingsHint: "איך צ'אט חדש נפתח. ברכות נוספות הן חלופות שאפשר לדפדף ביניהן בצ'אט.",
+      greetingsHint: "איך צ'אט חדש נפתח.",
       mainGreeting: "ראשית",
       alternateGreeting: "חלופה {number}",
       addGreeting: "הוסף ברכה",

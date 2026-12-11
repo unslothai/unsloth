@@ -5519,7 +5519,7 @@ export const hi = {
       descriptionHint: "वे कौन हैं: रूप-रंग, इतिहास, बात करने का ढंग। हमेशा मॉडल को भेजा जाता है।",
       descriptionPlaceholder: "{{char}} एक रिटायर्ड लाइटहाउस कीपर है जो...",
       greetings: "अभिवादन",
-      greetingsHint: "नई चैट कैसे शुरू होती है। अतिरिक्त अभिवादन विकल्प हैं जिन्हें आप चैट में बदल सकते हैं।",
+      greetingsHint: "नई चैट कैसे शुरू होती है।",
       mainGreeting: "मुख्य",
       alternateGreeting: "विकल्प {number}",
       addGreeting: "अभिवादन जोड़ें",

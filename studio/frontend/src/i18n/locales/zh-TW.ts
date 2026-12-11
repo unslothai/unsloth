@@ -5560,7 +5560,7 @@ export const zhTW = {
       descriptionHint: "角色是誰：外貌、經歷、說話方式。一律傳送給模型。",
       descriptionPlaceholder: "{{char}} 是一位退休的燈塔看守人，他...",
       greetings: "開場白",
-      greetingsHint: "新聊天的開場方式。額外的開場白是替代選項，可以在聊天中切換。",
+      greetingsHint: "新聊天的開場方式。",
       mainGreeting: "主要",
       alternateGreeting: "替代 {number}",
       addGreeting: "新增開場白",

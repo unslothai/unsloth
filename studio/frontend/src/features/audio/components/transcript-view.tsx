@@ -3,7 +3,7 @@
 
 import { ClosedCaptionIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { Button } from "@/components/ui/button";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { Input } from "@/components/ui/input";

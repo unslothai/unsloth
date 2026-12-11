@@ -8,11 +8,11 @@ import {
   Copy01Icon,
   Download01Icon,
   HelpCircleIcon,
-  PlayIcon,
   ThreeDViewIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -592,7 +592,7 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void;
                   disabled={busy}
                   onClick={() => void start()}
                 >
-                  {busy ? <Spinner /> : <HugeiconsIcon icon={PlayIcon} />}
+                  {busy ? <Spinner /> : <PlayIcon />}
                   {busy ? "Starting…" : "Start preview"}
                 </Button>
               )}

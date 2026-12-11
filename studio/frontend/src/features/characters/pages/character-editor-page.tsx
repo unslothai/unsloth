@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useLoadedContextLength } from "@/hooks/use-loaded-context-length";
 import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
-import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { ClampedNumberInput } from "../components/clamped-number-input";
@@ -24,6 +24,10 @@ import { addTags, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
+import { cn } from "@/lib/utils";
+
+const BAR_PILL =
+  "flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
 
 export function CharacterEditorPage({ characterId }: { characterId: string | null }) {
   const t = useT();
@@ -50,7 +54,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
   const nameMissing = !draft.name.trim();
   const title = original ? t("characters.editor.editTitle", { name: original.name }) : t("characters.editor.newTitle");
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10">
+    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
       <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"
@@ -59,7 +63,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
           aria-label={t("characters.editor.back")}
           onClick={() => window.history.length > 1 ? window.history.back() : void navigate({ to: "/characters" })}
         >
-          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-icon" />
+          <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-icon" />
         </Button>
         <h1 className="min-w-0 flex-1 truncate text-ui-28 font-semibold tracking-[-0.025em] text-foreground">{title}</h1>
       </div>
@@ -136,7 +140,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
                 id="character-examples"
                 value={draft.mesExample}
                 placeholder={"<START>\n{{user}}: ...\n{{char}}: ..."}
-                className="max-h-[55vh] min-h-28 font-mono text-ui-13"
+                className="max-h-[55vh] min-h-28 font-mono text-ui-12"
                 onChange={(event) => set("mesExample", event.target.value)}
               />
             </EditorField>
@@ -222,20 +226,26 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
         </div>
       </div>
 
-      <div className="sticky bottom-4 z-30 mt-10">
-        <div className="flex w-full items-center gap-3 rounded-full bg-popover/95 py-2 pl-5 pr-2 shadow-[0_16px_40px_-18px_rgb(0_0_0/0.45)] ring-1 ring-border backdrop-blur">
-          <span className="min-w-0 flex-1 truncate text-ui-13 text-muted-foreground" data-testid="editor-token-estimate">
+      {/* The Library selection bar's floating pill. */}
+      <div className="pointer-events-none sticky bottom-6 z-30 mt-10 flex justify-center">
+        <div className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 has-[>span:empty]:pl-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
+          <span className="mr-4 min-w-0 truncate text-sm font-medium empty:hidden" data-testid="editor-token-estimate">
             {permanent > 0 ? t("characters.editor.tokens", { count: formatNumber(permanent, locale, {}) }) : null}
             {permanent > 0 && contextLength
               ? ` · ${t("characters.editor.tokensOfContext", { percent: Math.max(1, Math.round((permanent / contextLength) * 100)) })}`
               : ""}
           </span>
-          <Button variant="ghost" className="rounded-full" disabled={saving} onClick={() => void save(true)}>
+          <button type="button" className={cn(BAR_PILL, "btn-fill transition-colors")} disabled={saving} onClick={() => void save(true)}>
             {t("characters.editor.saveAndChat")}
-          </Button>
-          <Button variant="dark" className="rounded-full px-5" disabled={saving} onClick={() => void save(false)}>
+          </button>
+          <button
+            type="button"
+            className={cn(BAR_PILL, "bg-action px-4 text-background transition-opacity hover:opacity-85")}
+            disabled={saving}
+            onClick={() => void save(false)}
+          >
             {saving ? t("common.saving") : t("common.save")}
-          </Button>
+          </button>
         </div>
       </div>
 
