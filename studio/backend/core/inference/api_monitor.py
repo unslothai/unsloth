@@ -703,6 +703,8 @@ class ApiMonitor:
                 entry.first_token_monotonic = now
             if entry.first_decode_monotonic is None:
                 entry.first_decode_monotonic = now
+            if entry.status == "running":
+                entry.stream_deltas += 1
             _advance_updated_at(entry)
 
     def take_openai_tool_calls(

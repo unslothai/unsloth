@@ -196,6 +196,28 @@ def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):
     assert monitor.get(entry_id)["live_completion_tokens"] == 21
 
 
+def test_streamed_tool_call_deltas_count_toward_the_live_rate(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    # A tool-only stream never reaches append_reply.
+    for position in range(11):
+        monitor.accumulate_openai_tool_call(
+            entry_id,
+            choice_index = 0,
+            tool_index = 0,
+            call_id = "call_1" if position == 0 else None,
+            name_fragment = "get_weather" if position == 0 else None,
+            arguments_fragment = "{" if position == 0 else "x",
+        )
+        clock["now"] += 0.1
+    snapshot = monitor.get(entry_id)
+    assert snapshot["live_completion_tokens"] == 11
+    assert snapshot["live_tok_per_sec"] == pytest.approx(10 / 1.1, abs = 0.01)
+
+
 class _Temp:
     def __init__(self, label, current):
         self.label = label
