@@ -141,3 +141,20 @@ def test_host_codes_copied_once_across_rollouts():
         assert int8_lora.attach_int8_lora_base(layer, offload = True) is state
         assert torch.equal(state.wq, wq)
     assert fp8_lora._PARK_STATS["host_copies"] == copies + 1
+
+
+@cuda
+def test_requantized_state_does_not_reuse_stale_host_codes():
+    fp8_lora, int8_lora = _kernels()
+    layer = _layer()
+    state = int8_lora.attach_int8_lora_base(layer, offload = True)
+    fp8_lora.detach_fp8_lora_base(layer, park = True, codes_to = "host")
+    assert int8_lora.attach_int8_lora_base(layer, offload = True) is state
+    # New base weights through load_state_dict: the load hook quantizes them again, the host copy is now stale.
+    new = _layer(seed = 1).weight.detach().cpu()
+    layer.load_state_dict({"weight": new})
+    assert fp8_lora.parked_code_bytes(layer) > 0
+    fp8_lora.detach_fp8_lora_base(layer, park = True, codes_to = "host")
+    again = int8_lora.attach_int8_lora_base(layer, offload = True)
+    wq, ws = _fresh_codes(new)
+    assert torch.equal(again.wq, wq) and torch.equal(again.ws, ws)

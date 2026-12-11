@@ -1224,7 +1224,7 @@ def _state_tensors(state):
 def parked_code_bytes(module) -> int:
     """Host bytes a rollout park of this base would newly pin for its codes (0 once its host copy exists)."""
     state = module.__dict__.get("_unsloth_fp8_lora")
-    if not _parkable(state) or state.__dict__.get(_HOST_CODES) is not None:
+    if not _parkable(state) or _cached_host_codes(state) is not None:
         return 0
     return sum(
         getattr(state, name).numel() * getattr(state, name).element_size()
@@ -1251,12 +1251,20 @@ def _parkable(state):
 
 
 _HOST_CODES = "_unsloth_host_codes"
+_HOST_CODES_AT = "_unsloth_host_codes_at"
+
+
+def _cached_host_codes(state):
+    # Valid only for the quantization it copied: a later refresh() (load_state_dict hook, PEFT merge) makes new codes.
+    if state.__dict__.get(_HOST_CODES_AT) != state.quantizations:
+        return None
+    return state.__dict__.get(_HOST_CODES)
 
 
 def _host_codes(state, names):
     """Pinned host copies of the state's codes, made once and reused by every later rollout: the codes are a pure
     function of the frozen master, so a re-attach only uploads them (no device to host copy per rollout)."""
-    cache = state.__dict__.get(_HOST_CODES)
+    cache = _cached_host_codes(state)
     if (
         cache is not None
         and set(cache) == set(names)
@@ -1278,6 +1286,7 @@ def _host_codes(state, names):
         copy.copy_(value, non_blocking = True)
         cache[name] = copy
     state.__dict__[_HOST_CODES] = cache
+    state.__dict__[_HOST_CODES_AT] = state.quantizations
     _PARK_STATS["host_copies"] += 1
     return cache
 
@@ -1329,7 +1338,7 @@ def unpark_fp8_lora_base(module, offload = True):
         _PARK_STATS["mismatch"] += 1
         return None
     with torch.inference_mode(False), torch.no_grad():
-        cache = state.__dict__.get(_HOST_CODES) or {}
+        cache = _cached_host_codes(state) or {}
         for name in parked["moved"]:
             # Asynchronous from pinned memory: the upload overlaps the rest of the re-attach on the host.
             setattr(state, name, cache[name].to(state.device, non_blocking = True))
