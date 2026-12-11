@@ -45,7 +45,6 @@ export function resolveSpeaker(input: {
   cast: Character[];
   messages: readonly RoundMessage[];
   requested?: string | null;
-  /** Settings > Characters, for a chat that has not picked its own. */
   defaults?: { replyOrder?: ReplyOrder; allowSelfReplies?: boolean };
 }): { speakerId: string; plan?: string[] } | null {
   const { scene, cast, messages } = input;

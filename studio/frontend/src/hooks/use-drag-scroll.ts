@@ -5,10 +5,7 @@ import { useCallback, useRef } from "react";
 
 const DRAG_THRESHOLD_PX = 4;
 
-/**
- * A sideways strip with a hidden scrollbar: a mouse drags it, a vertical wheel scrolls it, and
- * `data-at-end` marks when nothing is left to the right (so its fade can drop). Touch keeps native scrolling.
- */
+/** A drag-scrolled strip; `data-at-end` drops its fade. Touch keeps native scrolling. */
 export function useDragScroll<T extends HTMLElement>(): (element: T | null) => void {
   const cleanup = useRef<(() => void) | null>(null);
   return useCallback((element: T | null) => {

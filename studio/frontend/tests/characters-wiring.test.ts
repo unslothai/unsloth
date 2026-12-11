@@ -144,7 +144,6 @@ test("a token count rebuilds its character run after a card, persona or scene ed
   assert.match(count, /const \{ characters, personas, scenes \} = useCharactersStore\.getState\(\);/);
   assert.match(count, /cached\.inputs\.every\(\(value, index\) => value === inputs\[index\]\)/);
   assert.match(count, /else entry\.inputs = countInputs\(threadId\);/);
-  // Settings > Characters values the prompt reads also invalidate a cached count.
   for (const key of ["exampleDialogue", "trimIncomplete", "collapseBlankLines", "loreScanDepth", "loreBudget", "replyOrder", "allowSelfReplies"]) {
     assert.match(count, new RegExp(`prefs\\.${key},`), key);
   }

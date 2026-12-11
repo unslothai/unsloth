@@ -4614,7 +4614,6 @@ export function AppSidebar() {
         copyMarkdown: () => void copyChatItemAsMarkdown(item),
         copySessionId: () => void copyChatSessionId(item),
         archive: () => void handleArchiveThread(item),
-        // The sidebar row's rule: "when finished" only for a single chat mid-reply.
         sleep: sleepSupported
           ? {
               generating: item.type === "single" && generating,

@@ -31,10 +31,8 @@ export interface HistoryEntry {
   meta?: RoleplayMessageMeta | null;
 }
 
-/** Settings > Characters, read by every prompt. */
 export interface CharacterPromptOptions {
   examples?: "always" | "never";
-  /** Replayed replies get the same cleanup the chat shows them with. */
   trimIncomplete?: boolean;
   collapseBlankLines?: boolean;
   loreScanDepth?: number;

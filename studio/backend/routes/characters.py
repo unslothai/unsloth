@@ -281,7 +281,6 @@ async def replace_character(
     fields = cards.character_fields(parsed)
     fields.pop("favorite", None)
     updated = await asyncio.to_thread(db.update_character, character_id, fields, card = parsed.card)
-    # A JSON card carries no picture, so the current one stays.
     if updated is not None and parsed.avatar:
         updated = await asyncio.to_thread(
             db.set_character_avatar, character_id, parsed.avatar, parsed.avatar_type

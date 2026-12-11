@@ -193,7 +193,6 @@ async function replaceFromCard(character: Character, file: File, t: T): Promise<
   }
 }
 
-/** A new persona with the character's name, description and picture. */
 export async function makePersonaFromCharacter(character: Character, t: T): Promise<void> {
   // A sign-out or account switch mid-way must not put this persona into the next session's list.
   const epoch = getAuthSessionEpoch();
@@ -215,7 +214,6 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
         if (!sameSession()) return;
         store.upsertPersona(withPicture);
       } catch {
-        // The persona is still usable without a picture; the editor can add one.
       }
     }
     toast.success(t("characters.madePersona", { name: persona.name }));
