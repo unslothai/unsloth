@@ -17,6 +17,8 @@ export type VramBudgetSettings = {
   minFraction: number;
   maxFraction: number;
   reloadRequired: boolean;
+  /** Per-GPU overrides keyed by GPU index; GPUs absent here use `fraction`. */
+  perGpu: Record<number, number>;
 };
 
 type ApiVramBudgetSettings = {
@@ -31,6 +33,8 @@ type ApiVramBudgetSettings = {
   max_fraction: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  per_gpu?: Record<string, number>;
 };
 
 let inFlightVramBudget: Promise<VramBudgetSettings> | null = null;
@@ -114,6 +118,9 @@ function fromApi(settings: ApiVramBudgetSettings): VramBudgetSettings {
     minFraction: settings.min_fraction,
     maxFraction: settings.max_fraction,
     reloadRequired: settings.reload_required,
+    perGpu: Object.fromEntries(
+      Object.entries(settings.per_gpu ?? {}).map(([k, v]) => [Number(k), v]),
+    ),
   };
 }
 
@@ -237,4 +244,21 @@ export function updateVramBudgetSettings(
       throw error;
     },
   );
+}
+
+/** `null` or an empty map clears every per-GPU override, leaving the global budget in force. */
+export async function updateVramBudgetPerGpu(
+  fractions: Record<number, number> | null,
+): Promise<VramBudgetSettings> {
+  const res = await authFetch("/api/settings/vram-budget/per-gpu", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fractions }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await readFastApiError(res, "Failed update VRAM budget per GPU"),
+    );
+  }
+  return publishVramBudget(fromApi(await res.json()));
 }

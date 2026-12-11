@@ -398,6 +398,26 @@ test("a superseded read is refused, not handed back to the caller", () => {
   assert.match(row, /if \(cancelled \|\| !loaded\) \{ return; \}/);
 });
 
+test("per-GPU overrides map from the API's per_gpu to numeric keys", () => {
+  const flat = VRAM_BUDGET.replace(/\s+/g, " ");
+  assert.match(
+    flat,
+    /perGpu: Object\.fromEntries\( Object\.entries\(settings\.per_gpu \?\? \{\}\)\.map\(\(\[k, v\]\) => \[Number\(k\), v\]\), \)/,
+  );
+});
+
+test("the per-GPU budget is written to its own route, not the global one", () => {
+  const update = VRAM_BUDGET.slice(
+    VRAM_BUDGET.indexOf("export async function updateVramBudgetPerGpu"),
+  ).replace(/\s+/g, " ");
+  assert.match(
+    update,
+    /authFetch\("\/api\/settings\/vram-budget\/per-gpu", \{ method: "PUT"/,
+  );
+  assert.match(update, /body: JSON\.stringify\(\{ fractions \}\)/);
+  assert.match(update, /return publishVramBudget\(fromApi\(await res\.json\(\)\)\)/);
+});
+
 test("budget advice is a short muted line, the full reason in its tooltip", () => {
   const row = vramBudgetRowSource();
   assert.doesNotMatch(row, /text-amber-500/);
