@@ -1254,8 +1254,8 @@ def test_rounded_stacks_out_of_memory_retries_on_the_usual_cap(monkeypatch):
 )
 def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skips):
     pytest.importorskip("triton")
-    if has_real_cuda():
-        pytest.skip("on a GPU every kernel import error is real")
+    # On a GPU every kernel import error is real, the driverless one included.
+    skips = skips and not has_real_cuda()
 
     class Loader:
         def create_module(self, spec):
