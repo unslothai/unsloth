@@ -1094,8 +1094,9 @@ function MoreMenuItem({
       className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {badge && <span className={NAV_TAG}>{badge}</span>}
+      {/* A badge follows the label, not the row's far edge: rows narrower than the menu have slack. */}
+      <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
+      {badge && <span className={cn(NAV_TAG, "mr-auto")}>{badge}</span>}
       {spinner && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
       {newAction && (
         <button

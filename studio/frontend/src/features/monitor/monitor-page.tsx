@@ -27,7 +27,6 @@ import {
   ArrowRight01Icon,
   Copy01Icon,
   CpuIcon,
-  DashboardSpeed01Icon,
   GpuIcon,
   HardDriveIcon,
   RamMemoryIcon,
@@ -69,7 +68,6 @@ import {
   COLORS,
   CardChart,
   DIVIDER,
-  IconChip,
   LiveDot,
   Meter,
   MetricCard,
@@ -364,7 +362,6 @@ function ModelCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3">
         <div className="flex min-w-0 items-center gap-3">
-          <IconChip icon={DashboardSpeed01Icon} tint="var(--control-accent)" />
           <div className="flex min-w-0 flex-col">
             <span className="text-ui-11 text-muted-foreground">Model</span>
             <span
@@ -503,7 +500,6 @@ function CpuCard({
     <MetricCard
       testId="monitor-cpu"
       icon={CpuIcon}
-      tint={COLORS.primary}
       title="CPU"
       badge={
         [
@@ -599,7 +595,6 @@ function MemoryCard({
     <MetricCard
       testId="monitor-memory"
       icon={RamMemoryIcon}
-      tint={COLORS.secondary}
       title={unified ? "Unified memory" : "Memory"}
       badge={usedPct != null ? `${Math.round(usedPct)}% used` : undefined}
       value={used == null || total === 0 ? "–" : used.toFixed(1)}
@@ -724,7 +719,6 @@ function GpuCard({
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      tint={COLORS.warm}
       title={device.name ?? "GPU"}
       badge={[label, link].filter(Boolean).join(" · ") || undefined}
       value={
@@ -814,7 +808,6 @@ function NoGpuCard({
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      tint={COLORS.warm}
       title="GPU"
       value="–"
       caption={
@@ -915,7 +908,6 @@ function IoCard({
     <MetricCard
       testId="monitor-io"
       icon={HardDriveIcon}
-      tint={COLORS.tertiary}
       title="Disk and network"
     >
       {disk && disk.total_gb > 0 && (

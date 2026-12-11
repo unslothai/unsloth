@@ -74,7 +74,6 @@ export function SensorCards({
         key="cpu-temp"
         testId="monitor-cpu-temperature"
         icon={TemperatureIcon}
-        tint={COLORS.tertiary}
         title="CPU temperature"
         value={cpuTemp == null ? "–" : String(Math.round(cpuTemp))}
         unit="°C"
@@ -118,7 +117,6 @@ export function SensorCards({
           key={`${key}-temp`}
           testId="monitor-gpu-temperature"
           icon={TemperatureIcon}
-          tint={COLORS.warm}
           title={`${name} temperature`}
           value={temperature == null ? "–" : String(Math.round(temperature))}
           unit="°C"
@@ -152,7 +150,6 @@ export function SensorCards({
           key={`${key}-power`}
           testId="monitor-gpu-power"
           icon={ZapIcon}
-          tint={COLORS.tertiary}
           title={`${name} power`}
           badge={
             energy != null
@@ -191,7 +188,6 @@ export function SensorCards({
           key={`${key}-vram`}
           testId="monitor-gpu-vram"
           icon={Layers01Icon}
-          tint={COLORS.secondary}
           title={`${name} VRAM`}
           value={used == null ? "–" : used.toFixed(1)}
           unit={`/ ${formatGiB(total)}`}
