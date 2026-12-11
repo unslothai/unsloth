@@ -39,9 +39,9 @@ export function CharacterCard({
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
   const square = useCharacterPreferences((s) => s.cardShape === "square");
-  const subtitle =
+  const chats =
     character.chatCount === 0
-      ? t("characters.noChatsYet")
+      ? null
       : character.chatCount === 1
         ? t("characters.chatsOne")
         : t("characters.chatsMany", { count: character.chatCount });
@@ -74,10 +74,10 @@ export function CharacterCard({
         />
         <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
         <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-3.5 pb-3 text-white">
+          {chats ? <span className="text-ui-12 text-white/75">{chats}</span> : null}
           <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
             {character.name}
           </span>
-          <span className="text-ui-12 text-white/75">{subtitle}</span>
         </span>
       </button>
 
@@ -114,6 +114,7 @@ export function CharacterCard({
           <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/char:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
             <CharacterActionsMenu
               character={character}
+              onChat={onChat}
               onEdit={onEdit}
               trigger={
                 <button

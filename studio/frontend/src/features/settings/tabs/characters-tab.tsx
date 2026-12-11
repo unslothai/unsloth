@@ -85,17 +85,22 @@ export function CharactersTab() {
     range: { min: number; max: number },
     label: TranslationKey,
     description: TranslationKey,
+    unit: TranslationKey,
   ) => (
     <SettingsRow label={t(label)} description={t(description)}>
-      <ClampedNumberInput
-        min={range.min}
-        max={range.max}
-        value={prefs[key]}
-        commitOnBlur={true}
-        className="h-control w-24"
-        aria-label={t(label)}
-        onChange={(value) => prefs.set({ [key]: value })}
-      />
+      <div className="flex items-center gap-1.5">
+        <ClampedNumberInput
+          min={range.min}
+          max={range.max}
+          value={prefs[key]}
+          commitOnBlur={true}
+          className="h-control w-24"
+          aria-label={t(label)}
+          onChange={(value) => prefs.set({ [key]: value })}
+        />
+        {/* Fixed width so both inputs line up whatever the unit's length. */}
+        <span className="w-16 text-xs font-medium text-muted-foreground">{t(unit)}</span>
+      </div>
     </SettingsRow>
   );
 
@@ -140,8 +145,8 @@ export function CharactersTab() {
       </SettingsSection>
 
       <SettingsSection title={t("settings.characters.loreSection")}>
-        {number("loreScanDepth", LORE_SCAN_DEPTH_RANGE, "settings.characters.loreScanDepth", "settings.characters.loreScanDepthDescription")}
-        {number("loreBudget", LORE_BUDGET_RANGE, "settings.characters.loreBudget", "settings.characters.loreBudgetDescription")}
+        {number("loreScanDepth", LORE_SCAN_DEPTH_RANGE, "settings.characters.loreScanDepth", "settings.characters.loreScanDepthDescription", "settings.characters.loreScanDepthUnit")}
+        {number("loreBudget", LORE_BUDGET_RANGE, "settings.characters.loreBudget", "settings.characters.loreBudgetDescription", "settings.characters.loreBudgetUnit")}
       </SettingsSection>
 
       <SettingsSection title={t("settings.characters.groupSection")}>

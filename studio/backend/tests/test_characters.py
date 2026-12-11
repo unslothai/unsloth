@@ -319,6 +319,43 @@ def test_import_rejects_a_plain_image(client):
     assert "no character card" in response.json()["detail"]
 
 
+def test_replace_from_card_keeps_identity_favorite_and_picture(client):
+    original = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = original["id"]
+    client.patch(f"/api/characters/{character_id}", json = {"favorite": False})
+    newer = json.loads(json.dumps(V2))
+    newer["data"].update(
+        {"name": "Mira Reborn", "description": "New description.", "unknown_v2_field": "newer"}
+    )
+    newer["data"].pop("character_book", None)
+
+    replaced = client.post(
+        f"/api/characters/{character_id}/replace?filename=mira.json",
+        content = json.dumps(newer).encode(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    character = replaced.json()["character"]
+    assert character["id"] == character_id and character["name"] == "Mira Reborn"
+    assert character["description"] == "New description." and character["characterBook"] is None
+    # A JSON card has no picture, so the imported one stays; the card says fav but the user unset it.
+    assert character["favorite"] is False and character["avatarRev"] == original["avatarRev"]
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert exported["data"]["unknown_v2_field"] == "newer"
+
+    repictured = client.post(
+        f"/api/characters/{character_id}/replace?filename=mira.png",
+        content = _with_text(_png((10, 200, 90)), "chara", newer),
+    ).json()["character"]
+    assert repictured["avatarRev"] == original["avatarRev"] + 1
+
+    assert client.post(
+        f"/api/characters/{character_id}/replace?filename=x.png", content = _png()
+    ).status_code == 400
+    assert client.post(
+        "/api/characters/missing/replace?filename=x.json", content = json.dumps(newer).encode()
+    ).status_code == 404
+
+
 def test_create_validates_and_uploads_a_portrait(client):
     assert client.post("/api/characters", json = {"name": "  "}).status_code == 422
     created = client.post("/api/characters", json = {"name": "Rowan", "firstMes": "Yo."}).json()

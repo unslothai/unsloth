@@ -164,6 +164,58 @@ export async function duplicateCharacter(character: Character, t: T): Promise<Ch
   }
 }
 
+/** Opens the file chooser and overwrites the character from the chosen card; chats stay. */
+export function pickReplacementCard(character: Character, t: T): void {
+  openFilePicker(CARD_ACCEPT, (files) => {
+    const file = files[0];
+    if (file) void replaceFromCard(character, file, t);
+  });
+}
+
+async function replaceFromCard(character: Character, file: File, t: T): Promise<void> {
+  const epoch = getAuthSessionEpoch();
+  const toastId = toast.loading(t("characters.importing", { name: file.name }));
+  try {
+    const result = await charactersApi.replaceCharacterFromFile(character.id, file, file.name);
+    if (getAuthSessionEpoch() !== epoch) {
+      toast.dismiss(toastId);
+      return;
+    }
+    useCharactersStore.getState().upsert(result.character);
+    const message = t("characters.replaced", { name: result.character.name });
+    if (result.warnings.length) {
+      toast.warning(message, { id: toastId, description: result.warnings.join(" ") });
+    } else {
+      toast.success(message, { id: toastId });
+    }
+  } catch (error) {
+    toast.error(t("characters.replaceFailed"), { id: toastId, description: errorMessage(error) });
+  }
+}
+
+/** A new persona with the character's name, description and picture. */
+export async function makePersonaFromCharacter(character: Character, t: T): Promise<void> {
+  try {
+    const persona = await charactersApi.createPersona({
+      name: character.name,
+      description: character.description,
+    });
+    const store = useCharactersStore.getState();
+    store.upsertPersona(persona);
+    if (character.hasAvatar) {
+      try {
+        const picture = await charactersApi.fetchAvatar("character", character.id, character.avatarRev);
+        store.upsertPersona(await charactersApi.uploadPersonaAvatar(persona.id, picture));
+      } catch {
+        // The persona is still usable without a picture; the editor can add one.
+      }
+    }
+    toast.success(t("characters.madePersona", { name: persona.name }));
+  } catch (error) {
+    toast.error(t("characters.makePersonaFailed"), { description: errorMessage(error) });
+  }
+}
+
 export async function deleteCharacter(character: Character, t: T): Promise<boolean> {
   try {
     await charactersApi.deleteCharacter(character.id);
