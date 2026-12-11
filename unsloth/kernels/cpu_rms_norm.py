@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU backend: fused RMSNorm forward and backward for the standard (Llama-style) RMSNorm modules.
-
-The transformers RMSNorm runs as ~6 eager ops over float32 copies of its input, and autograd keeps those float32
-copies for the backward, which is another ~10 ops. On CPU that is memory traffic, not math: for Qwen3-0.6B (2 x 512
-tokens, 4 threads, bf16) one hidden-size norm forward + backward took 4.0 ms eager against 0.42 ms with Inductor's
-C++ kernels, the per-head q norm 5.2 against 0.72 ms, and a 2 s LoRA step 7.5% faster. The fused forward rounds
-exactly where the module does (float32 math, the normalized value rounded to the input dtype, then scaled by the
-weight); the backward is the closed form d/dx of that in float32. Only the per-row 1 / rms (float32) is kept for the
-backward instead of the float32 copies. CPU autocast (the Trainer's bf16) changes none of the norm's ops, so the
-kernels run with it off.
-
-The kernels are compiled only when they repay it. Every Trainer gets a callback that, from step 2, projects the
-saving (1.5 x the fastest step's eager forward norm seconds, times the steps left) and plans the compile once that
-beats a cold compile (15 s; both graphs took 12-14 s inside a run on a Xeon, 4 threads), so short runs, and code
-without a Trainer, stay eager and never pay it. UNSLOTH_CPU_FUSED_RMS_NORM=1 compiles on the first call, =0 keeps
-the module's own forward. Calls traced by torch.compile (the whole-model CPU compile fuses the norm itself),
-inference mode, small row counts and any module whose forward is not the standard one keep the original forward. A
-failed compile falls back to it for good. So do compiled graphs that move a bf16 rounding point (checked once on a
-probe; Inductor's CPU codegen keeps them from torch 2.13)."""
+"""Fused RMSNorm forward/backward for standard (Llama-style) RMSNorm modules on CPU, rounding where the module does."""
 
 import inspect
 import os
@@ -29,20 +11,14 @@ import time
 
 import torch
 
-_MIN_ROWS = (
-    64  # below this a compiled call costs about what the eager ops do (decode steps, tiny batches)
-)
+_MIN_ROWS = 64  # below this, compiled calls cost about what the eager ops do
 _LOCK = threading.Lock()
-# [eager seconds so far, (forward, backward) compiled | None (not yet) | False (unavailable)]
 STATE = [0.0, None]
-# compile: planned once the projected saving beats a compile; last: eager seconds at the last step end; step: the
-# fastest step's eager norm seconds.
 PLAN = {"compile": False, "last": 0.0, "step": None}
-# Saved seconds per eager forward norm second: only the forward is timed (the eager backward runs inside autograd);
-# forward + backward saved 0.145 s per step against 0.075 s of eager forward norms (Qwen3-0.6B, 2 x 512, 1.9x).
+# Saved seconds per eager forward-norm second (only the forward is timed); 1.5 is below the measured ~1.9x.
 _SAVED_PER_FORWARD_SECOND = 1.5
-ENGAGED = [0]  # fused forward calls (tests / benchmarks read it)
-_PATCHED = {}  # class -> original forward
+ENGAGED = [0]
+_PATCHED = {}
 
 _CANONICAL = (
     "input_dtype = hidden_states.dtype",
@@ -63,16 +39,15 @@ def _mode():
 
 
 def _compile_seconds():
-    # A cold compile of both graphs inside a training run: 12-14 s (Xeon 8559C, 4 threads, shared host).
+    # Measured cold compile of both graphs in a training run: 12-14 s.
     return 15.0
 
 
 def _step_end(global_step, max_steps):
-    """Trainer step end: project the saving over the steps left and plan the compile once it beats one."""
     if STATE[1] is not None or PLAN["compile"] or _mode() != "auto":
         return
     spent, PLAN["last"] = STATE[0] - PLAN["last"], STATE[0]
-    if global_step < 2:  # step 1 also pays for warm-up
+    if global_step < 2:  # step 1 pays for warm-up: never measured
         return
     PLAN["step"] = spent if PLAN["step"] is None else min(PLAN["step"], spent)
     left = (max_steps or 0) - global_step
@@ -93,7 +68,7 @@ def _callback_class():
 
 
 def _install_callback():
-    """Every Trainer built from now on gets the callback (transformers instantiates DEFAULT_CALLBACKS per Trainer)."""
+    """Every later Trainer gets the callback: transformers instantiates DEFAULT_CALLBACKS per Trainer."""
     try:
         import transformers.trainer as trainer
         callbacks = trainer.DEFAULT_CALLBACKS
@@ -113,7 +88,7 @@ def _forward(x, weight, eps: float):
 def _backward(grad, x, weight, rstd, weight_grad: bool):
     h = x.to(torch.float32)
     normed = h * rstd
-    # The module's graph: d(normed) = grad * weight in the output dtype, rounded to the input dtype.
+    # Rounded to the input dtype first, as the module's autograd does.
     dn = (grad * weight).to(x.dtype).to(torch.float32)
     dot = (dn * normed).sum(-1, keepdim = True) * (1.0 / x.shape[-1])
     dx = ((dn - normed * dot) * rstd).to(x.dtype)
@@ -124,8 +99,7 @@ def _backward(grad, x, weight, rstd, weight_grad: bool):
 
 
 def _compile_possible():
-    # As the packed GGUF decoders (kernels/gguf_reference.py), which this module cannot import: unsloth.kernels
-    # pulls in the GPU stack.
+    # Mirrors kernels/gguf_reference.py; this module cannot import it (unsloth.kernels pulls in the GPU stack).
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip().lower() in ("1", "true"):
         return False
     if os.environ.get("UNSLOTH_CPU_COMPILE", "").strip().lower() in ("0", "false", "no", "off"):
@@ -135,7 +109,6 @@ def _compile_possible():
         if getattr(torch._dynamo.config, "disable", False):
             return False
         if sys.platform == "win32":
-            # Inductor needs MSVC's cl; the zoo loads the Visual Studio environment once per process.
             from unsloth_zoo.cpu.loader import _load_msvc_environment
             return bool(_load_msvc_environment())
     except Exception:
@@ -148,10 +121,7 @@ def _rounds_like_eager(
     rows = 128,
     width = 256,
 ):
-    """Kernels if the compiled graphs keep the bf16 rounding points, else False (the module's forward stays).
-
-    Inductor's CPU codegen honours emulate_precision_casts from torch 2.13; before it about a quarter of the bf16
-    outputs land one ulp off the module's."""
+    """Kernels if they keep the bf16 rounding points, else False: Inductor's CPU codegen drops them before torch 2.13."""
     try:
         with torch.no_grad(), torch.inference_mode(False), torch.autocast("cpu", enabled = False):
             gen = torch.Generator().manual_seed(0)
@@ -178,7 +148,6 @@ def _compiled():
         with _LOCK:
             if STATE[1] is None:
                 ok = _compile_possible()
-                # Rows vary with every batch: dynamic, so one graph covers every length (and width).
                 options = {"emulate_precision_casts": True}
                 kernels = (
                     (
@@ -212,7 +181,6 @@ class _FusedRMSNorm(torch.autograd.Function):
             with torch.no_grad(), torch.autocast("cpu", enabled = False):
                 dx, dw = ctx.kernels[1](grad2, x2, weight, rstd, bool(need_w))
         except Exception:
-            # The backward graph failed to build: this one call goes through autograd on the module's math.
             STATE[1] = False
             with torch.enable_grad():
                 xr = x2.detach().requires_grad_(need_x)
@@ -278,7 +246,6 @@ def _make_forward(original):
                     out = kernels[0](x2, self.weight, eps)[0]
                 out = out.view(*hidden_states.shape[:-1], out.shape[-1])
         except Exception:
-            # No working C++ toolchain, or a graph Inductor cannot build: the module's own forward from now on.
             STATE[1] = False
             return original(self, hidden_states)
         ENGAGED[0] += 1

@@ -123,7 +123,6 @@ _patch_cpu_dora_factored_norm()
 
 
 def _patch_cpu_rms_norms(model):
-    # Fused RMSNorm kernels once the eager norms have cost a compile; UNSLOTH_CPU_FUSED_RMS_NORM=0 disables it.
     try:
         return _load_by_file("_cpu_rms_norm", "kernels", "cpu_rms_norm.py").patch_model_rms_norms(
             model
