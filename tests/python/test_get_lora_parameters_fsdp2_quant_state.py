@@ -5,33 +5,18 @@
 LoRA kernels must then read the Linear4bit module's own QuantState, not treat the packed (N, 1) bytes as
 a dense weight."""
 
-import ast
-from pathlib import Path
-
 import torch
 
-_SOURCE = Path(__file__).parents[2] / "unsloth" / "kernels" / "utils.py"
-_HELPERS = ("_packed_base", "_is_packed_state", "_base_quant_state", "_fp8_lora_state")
+from tests.python._kernel_utils_functions import load_function
 
 
 def _load_function(name, fsdp2_qlora_prepared = True):
-    # Extract functions from kernels/utils.py without importing unsloth (which needs a GPU).
-    tree = ast.parse(_SOURCE.read_text(encoding = "utf-8"))
-    funcs = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name in (name, *_HELPERS)
-    ]
-    assert [f.name for f in funcs].count(name) == 1, (name, funcs)
     namespace = {
         "torch_Tensor": torch.Tensor,
         "_FP8_WEIGHT_DTYPES": (),
         "_FSDP2_QLORA_PREPARED": fsdp2_qlora_prepared,
     }
-    module = ast.Module(body = funcs, type_ignores = [])
-    ast.fix_missing_locations(module)
-    exec(compile(module, str(_SOURCE), "exec"), namespace)
-    return namespace[name]
+    return load_function(name, namespace)
 
 
 class _Obj:
