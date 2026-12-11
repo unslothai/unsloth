@@ -13536,6 +13536,18 @@ class LlamaCppBackend:
             logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
             return False
 
+    def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str] = None) -> bool:
+        """ROCm launch on an AMD-only host: HIP shipped beside CUDA proves nothing about the card used."""
+        if self._mtp_draft_gpu_backend(binary) != "rocm":
+            return False
+        try:
+            from utils.llama_cpp_path_settings import host_gpu_vendors
+
+            return host_gpu_vendors() == {"amd"}
+        except Exception as exc:  # noqa: BLE001 -- unknown keeps the q8_0 step
+            logger.debug("GPU vendor probe failed: %s", exc)
+            return False
+
     def _inkling2_banded(self) -> "_Inkling2BandedSupport":
         support = getattr(self, "_inkling2_banded_support", _INKLING2_BANDED_LEGACY)
         if support is None:
@@ -34201,7 +34213,7 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and not _kv_step_cuda_q8
                                 and _moe_switch(_QWEN4_KV_ROCM_F16_ENV) != "off"
-                                and self._mtp_draft_gpu_backend(binary) == "rocm"
+                                and self._qwen4_kv_rocm_f16_applies(binary)
                             )
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,

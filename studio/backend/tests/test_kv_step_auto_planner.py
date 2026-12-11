@@ -779,8 +779,14 @@ def _qwen4_rocm_plan(
     backend = "rocm",
     memory = None,
     qwen4 = True,
+    vendors = ("amd",),
 ):
+    import utils.llama_cpp_path_settings as path_settings
+
     _gate(monkeypatch, {**_NEW_CUDA, "backend": "rocm"})
+    monkeypatch.setattr(
+        path_settings, "host_gpu_vendors", lambda **_k: None if vendors is None else set(vendors)
+    )
     monkeypatch.delenv(_ROCM_F16_ENV, raising = False)
     monkeypatch.setattr(
         LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend
@@ -842,3 +848,13 @@ def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
     spills[None] = False
     plans[None] = 60_000
     assert pick(f16_enough_resident = 65536)[0] == "q8_0"
+
+
+@pytest.mark.parametrize(
+    "vendors", [("amd", "nvidia"), ("nvidia",), None], ids = ["mixed", "nvidia_only", "unknown"]
+)
+def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendors):
+    # A multi-backend build with HIP beside CUDA classifies as ROCm; only the host's cards can tell.
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, vendors = vendors)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
