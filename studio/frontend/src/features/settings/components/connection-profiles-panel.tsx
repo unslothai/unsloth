@@ -85,7 +85,10 @@ function verifiedHubIdOf(verified: unknown): string | null {
  */
 function assertPinnedHubIdentity(profile: ConnectionProfile, verified: unknown): string | null {
   const hubId = verifiedHubIdOf(verified);
-  if (profile.hubId && hubId && hubId !== profile.hubId) {
+  if (profile.hubId && hubId !== profile.hubId) {
+    // Also when the verification reports no identity at all: a pinned
+    // profile is trusted only on a matching identity (fail closed, like the
+    // mirror syncs).
     throw new Error(
       `The hub at ${profile.hubUrl} is not the install this profile was paired with (its identity changed). Remove the profile and add the hub again to trust the new install.`,
     );
@@ -127,17 +130,24 @@ export function createConnectionProfilesController(
     const name = requireName(input.name);
     if (!(await confirmHubTransport(hubUrl, deps))) return false;
     const verified = await deps.verifyHub(hubUrl);
+    const hubId = verifiedHubIdOf(verified);
+    if (!hubId) {
+      // Pairing exists to pin an identity; a hub that reports none (the
+      // verifiers normally reject this first) cannot be paired.
+      throw new Error(
+        "The hub did not report an install identity, so it cannot be paired.",
+      );
+    }
     // Only verified, user-selected public origins reach the native CSP mirror, and every
     // previously verified hub stays in it so another profile remains selectable after restart.
     const storedOrigins = await deps.verifiedStoredHubUrls(state.profiles);
     const sync = await deps.syncHubOrigins([...storedOrigins, hubUrl]);
-    const hubId = verifiedHubIdOf(verified);
     const profile: ConnectionProfile = {
       id: deps.createProfileId(),
       name,
       hubUrl,
       // Pin the install identity at pairing; later connects must match it.
-      ...(hubId ? { hubId } : {}),
+      hubId,
     };
     const profiles = [...state.profiles, profile];
     deps.persistProfiles(profiles);

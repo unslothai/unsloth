@@ -26,7 +26,7 @@ export {
   AUTH_SESSION_ENDING_EVENT,
 } from "./session-events";
 export { isAuthSessionBoundaryEvent } from "./session-boundary";
-export { readProfileSession } from "./profile-sessions";
+export { clearProfileSession, readProfileSession } from "./profile-sessions";
 export { fetchAuthStatus } from "./login-client";
 export {
   AUTH_SESSION_CLEARED_EVENT,

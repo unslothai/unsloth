@@ -36,6 +36,7 @@ import {
   type CopySupportDiagnosticsResult,
 } from "@/lib/tauri-diagnostics";
 import {
+  clearProfileSession,
   clearTauriAuthFailure,
   CONNECTION_PROFILE_SELECTED_EVENT,
   getTauriAuthFailure,
@@ -137,8 +138,18 @@ async function verifyRemoteHubNatively(
 }
 
 function hubIdentityError(profile: ConnectionProfile): Error {
-  return new Error(
+  const error = new Error(
     `The Studio hub at ${profile.hubUrl} is not the install this profile was paired with (its identity changed). Remove the profile and add the hub again to trust the new install.`,
+  ) as Error & { code?: string };
+  error.code = "hub-identity-changed";
+  return error;
+}
+
+function isHubIdentityError(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    (cause as { code?: unknown }).code === "hub-identity-changed"
   );
 }
 
@@ -440,6 +451,12 @@ export function useTauriBackend() {
       startRemoteHubHealthPoll(profile);
     } catch (cause) {
       if (generation !== remoteGenerationRef.current) return;
+      if (isHubIdentityError(cause)) {
+        // The paired install is gone: retire its stored session so no later
+        // request can present the old install's tokens to the new one. The
+        // target stays remote — an identity change never falls back either.
+        clearProfileSession(profile.id);
+      }
       // A hub that was never healthy gets no poll; the next tick would only re-report it.
       stopRemoteHubHealthPoll();
       setBackendError(String(cause));
@@ -447,6 +464,22 @@ export function useTauriBackend() {
   }
 
   async function signInRemote(profile: ConnectionProfile) {
+    if (profile.hubId) {
+      // Recovery sign-in must not bypass an identity refusal: a pinned
+      // profile signs in only to the install it was paired with. Other
+      // verification failures (a hub that is simply down) keep the existing
+      // flow — the sign-in attempt itself surfaces them.
+      try {
+        const verified = await verifyStudioHub(profile.hubUrl);
+        assertProfileHubIdentity(profile, verified.studioRootId);
+      } catch (cause) {
+        if (isHubIdentityError(cause)) {
+          clearProfileSession(profile.id);
+          setBackendError(String(cause));
+          return;
+        }
+      }
+    }
     ++remoteGenerationRef.current;
     ++remoteActivationRef.current;
     setRemoteApiBase(profile.id, profile.hubUrl);
@@ -566,9 +599,12 @@ export function useTauriBackend() {
         const verified = await verifyStudioHub(profile.hubUrl);
         if (!pollIsCurrent()) return;
         if (profile.hubId && verified.studioRootId !== profile.hubId) {
-          // Identity changes do not heal by retrying: stop trusting this hub.
+          // Identity changes do not heal by retrying: stop trusting this hub,
+          // and retire the paired install's session so its tokens cannot be
+          // presented to the install that replaced it.
           remoteHubHealthFailedRef.current = true;
           stopRemoteHubHealthPoll();
+          clearProfileSession(profile.id);
           setBackendError(String(hubIdentityError(profile)));
           return;
         }

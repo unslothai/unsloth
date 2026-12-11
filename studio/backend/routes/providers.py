@@ -828,8 +828,13 @@ async def delete_provider_config(
                 with closing(credential_secrets.get_connection()) as conn, conn:
                     github_copilot_auth.delete_credentials(provider_id, connection = conn)
                     providers_db.delete_provider(provider_id, connection = conn)
-        # A deleted connection leaves no mesh registration behind.
-        nodes_db.delete_registration(provider_id)
+        # A deleted connection leaves no mesh registration behind. Best effort:
+        # the deletion above has committed, so a cleanup failure must not
+        # report the delete itself as failed.
+        try:
+            nodes_db.delete_registration(provider_id)
+        except Exception:
+            logger.warning("mesh.registration_cleanup_failed", provider_id = provider_id)
         return
 
     await openai_codex_auth.cancel_provider_flows(provider_id)
@@ -878,8 +883,12 @@ async def delete_provider_config(
                 raise
             # Release the per-process catalog only after the delete commits; a rollback still needs it.
             openai_codex_client.forget_subscription_models(provider_id)
-            # A deleted connection leaves no mesh registration behind.
-            nodes_db.delete_registration(provider_id)
+            # A deleted connection leaves no mesh registration behind. Best
+            # effort, for the same reason: the delete has already succeeded.
+            try:
+                nodes_db.delete_registration(provider_id)
+            except Exception:
+                logger.warning("mesh.registration_cleanup_failed", provider_id = provider_id)
 
 
 def _is_shared_saved_target(payload) -> bool:

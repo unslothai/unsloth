@@ -473,6 +473,52 @@ def test_managed_lifecycle_rechecks_remote_identity(monkeypatch):
     assert "identity changed" in caught.value.detail
 
 
+def test_managed_lifecycle_backfills_an_unpinned_registration(monkeypatch):
+    monkeypatch.setattr(
+        mesh_route.providers_db,
+        "get_provider",
+        lambda _id: _probe_row(id = "mac01"),
+    )
+    monkeypatch.setattr(
+        mesh_route.nodes_db,
+        "get_registration",
+        lambda provider_id: {"provider_id": provider_id, "remote_id": None},
+    )
+    pinned = []
+    monkeypatch.setattr(
+        mesh_route.nodes_db,
+        "register_node",
+        lambda provider_id, remote_id: pinned.append((provider_id, remote_id)),
+    )
+    monkeypatch.setattr(mesh_route, "resolve_provider_api_key_or_400", lambda *_args, **_kwargs: "")
+
+    class Client:
+        async def studio_health(self):
+            return {"service": "Unsloth UI Backend", "studio_root_id": "install-1"}
+
+        async def manage_studio_model(self, action, model):
+            return {"success": True, "model": model}
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(mesh_route, "ExternalProviderClient", lambda **_kwargs: Client())
+
+    result = asyncio.run(
+        mesh_route.manage_mesh_model(
+            "studio-node:mac01",
+            "load",
+            mesh_route.MeshModelAction(model = "qwen3"),
+            False,
+        )
+    )
+
+    assert result["success"] is True
+    # A registration created before identity pinning gains its pin from the
+    # first verified health, so the identity recheck governs it afterwards.
+    assert pinned == [("mac01", "install-1")]
+
+
 def test_managed_lifecycle_uses_the_connection_model_allowlist(monkeypatch):
     monkeypatch.setattr(
         mesh_route.providers_db,

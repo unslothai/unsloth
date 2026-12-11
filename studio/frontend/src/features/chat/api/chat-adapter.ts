@@ -6291,21 +6291,28 @@ export function createOpenAIStreamAdapter(
           };
 
           const result = await generateAudio(
-            {
-              model: params.checkpoint,
-              messages: outboundMessages,
-              // Same run in both registries, or the stop-chats prompt counts it twice.
-              ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
-              stream: false,
-              temperature: params.temperature,
-              top_p: params.topP,
-              max_tokens: params.maxTokens,
-              top_k: params.topK,
-              min_p: params.minP,
-              repetition_penalty: params.repetitionPenalty,
-              presence_penalty: params.presencePenalty,
-              ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
-            },
+            // This branch builds its own completions body, so it passes the
+            // same remote guard as every other built body: with no tool
+            // fields at all, a tools-on hub would apply its own policy and
+            // select the full catalog for a speech request.
+            applyRemoteChatToolPolicy(
+              {
+                model: params.checkpoint,
+                messages: outboundMessages,
+                // Same run in both registries, or the stop-chats prompt counts it twice.
+                ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
+                stream: false,
+                temperature: params.temperature,
+                top_p: params.topP,
+                max_tokens: params.maxTokens,
+                top_k: params.topK,
+                min_p: params.minP,
+                repetition_penalty: params.repetitionPenalty,
+                presence_penalty: params.presencePenalty,
+                ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
+              },
+              getApiTarget(),
+            ),
             runSignal,
             // A speech model would read the user's line or a turn instruction aloud as the reply.
             { requireText: Boolean(characterRun) },
