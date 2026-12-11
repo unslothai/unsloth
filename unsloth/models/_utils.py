@@ -7665,7 +7665,9 @@ def patch_gradient_accumulation_fix(Trainer):
         @functools.wraps(_training_step_before_host_promotion)
         def _unsloth_training_step_promoting_host_layers(self, *args, **kwargs):
             try:
-                _promote_host_layers_at_step(self)
+                _promote_host_layers_at_step(
+                    self, args[1] if len(args) > 1 else kwargs.get("inputs")
+                )
             except Exception:
                 pass
             return _training_step_before_host_promotion(self, *args, **kwargs)
@@ -14846,7 +14848,7 @@ def _replan_auto_offload_safely(trainer):
     try:
         swapper = replan_auto_offload_for_trainer(trainer)
         _promote_disk_layers_for_trainer(trainer)
-        _arm_first_step_host_promotion(trainer)
+        _arm_measured_host_promotion(trainer)
         return swapper
     except AutoOffloadDoesNotFit:
         raise
@@ -15188,13 +15190,15 @@ def _host_promotion_swapper(trainer):
     return model, swapper
 
 
-def _promote_host_layers_at_step(trainer):
+def _promote_host_layers_at_step(trainer, inputs = None):
     """First training step (and the first after an evaluate / predict): copy host RAM layers into the room the trainer
-    measured at its constructor (_promote_disk_layers_to_spare_vram's reserve plus margin), as free now."""
+    measured at its constructor (_promote_disk_layers_to_spare_vram's reserve plus margin), as free now. Once a whole
+    optimizer step has run, the room it left unused takes more (_promote_host_layers_measured)."""
     model, swapper = _host_promotion_swapper(trainer)
     if swapper is None:
         return 0
-    return _promote_host_layers_by_estimate(trainer, model, swapper)
+    moved = _promote_host_layers_by_estimate(trainer, model, swapper)
+    return moved + _promote_host_layers_measured(trainer, model, swapper, inputs)
 
 
 def _promote_host_layers_by_estimate(trainer, model, swapper):
@@ -15232,13 +15236,22 @@ def _promote_host_layers_by_estimate(trainer, model, swapper):
     return moved
 
 
-def _arm_first_step_host_promotion(trainer):
-    """Set the first-step host copy margin for a re-planned auto plan; only a load too big to re-plan gets one."""
+# The step's own peak can hide (a callback resets the peak counters, an empty_cache drops the cached blocks): the
+# estimate's share below which the measured need is never taken, and the room always left beside the measured step.
+_MEASURED_PROMOTION_FLOOR = 3
+_MEASURED_PROMOTION_MARGIN = 1536 * 1024**2
+_MEASURED_PROMOTION_MARGIN_SHARE = 16
+
+
+def _arm_measured_host_promotion(trainer):
+    """An offload_layers = "auto" plan streams layers it priced with the reserve estimate, which runs high (the fused
+    loss chunks its logits, the allocator slack is charged on everything): after the first optimizer step the room
+    that step left unused takes more host RAM layers (_promote_host_layers_measured). Same trainers as the promotion
+    the constructor prices; UNSLOTH_OFFLOAD_MEASURED_PROMOTION=0 turns it off."""
     model = getattr(trainer, "model", None)
     swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
     if (
         swapper is None
-        or "_unsloth_host_promotion_keep" in swapper.__dict__
         or getattr(swapper, "promote_host_to_vram", None) is None
         or not getattr(swapper, "indices", None)
         or (
@@ -15250,21 +15263,113 @@ def _arm_first_step_host_promotion(trainer):
     ):
         return None
     batch, rows, seq_len, optim = _trainer_batch(trainer)
-    # Same pricing as _promote_disk_layers_for_trainer: the real batch, floored at get_peft_model's batch-2 pricing.
-    reserve = max(
-        _training_reserve_bytes(
-            model,
-            seq_len,
-            batch_size = rows,
-            optim = optim,
-            args = getattr(trainer, "args", None),
-            options = _trainer_optim_options(trainer),
-        )[0],
-        _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
-    )
-    keep = reserve + max(2 * 1024**3, reserve // 4)
-    swapper.__dict__["_unsloth_host_promotion_keep"] = keep
-    return keep
+    args = getattr(trainer, "args", None)
+    seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
+    reserve = _training_reserve_bytes(
+        model,
+        seq_len,
+        batch_size = rows,
+        optim = optim,
+        args = args,
+        options = _trainer_optim_options(trainer),
+    )[0]
+    if "_unsloth_host_promotion_keep" not in swapper.__dict__:
+        # Only a plan too big to re-plan priced the first-step copy (_promote_disk_layers_for_trainer): one that
+        # re-planned (for example on a card capped by max_memory) gets the same estimate-priced copy.
+        floor = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0]
+        keep = max(reserve, floor)
+        swapper.__dict__["_unsloth_host_promotion_keep"] = keep + max(2 * 1024**3, keep // 4)
+    if os.environ.get("UNSLOTH_OFFLOAD_MEASURED_PROMOTION", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": 1}
+    swapper.__dict__["_unsloth_measured_promotion"] = plan
+    return plan
+
+
+def _input_tokens(inputs):
+    ids = inputs.get("input_ids") if isinstance(inputs, dict) else None
+    if ids is None and isinstance(inputs, dict):
+        ids = inputs.get("inputs_embeds")
+        if ids is not None and getattr(ids, "dim", lambda: 0)() >= 2:
+            return int(ids.shape[0]) * int(ids.shape[1])
+    try:
+        return int(ids.numel())
+    except Exception:
+        return 0
+
+
+def _activation_growth_bytes(model, seen, tokens):
+    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one)."""
+    if seen <= 0 or seen >= tokens or estimate_training_reserve_bytes is None:
+        return 0
+    try:
+        grow = estimate_training_reserve_bytes(model.config, tokens, batch_size = 1)
+        have = estimate_training_reserve_bytes(model.config, seen, batch_size = 1)
+        return max(0, int(grow) - int(have))
+    except Exception:
+        return 0
+
+
+def _promote_host_layers_measured(
+    trainer,
+    model,
+    swapper,
+    inputs = None,
+):
+    """After the first optimizer step (and the first after an evaluate / predict gave the copies back): copy more host
+    RAM layers into what that step left unused, measured per card as the usable bytes less the step's own peak above
+    what it holds between steps (the larger of the peak and the allocator's cached blocks, never below a third of the
+    estimate), less a margin and the growth to the longest batch the trainer can send."""
+    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    if plan is None or plan.get("done"):
+        return 0
+    state = getattr(trainer, "state", None)
+    step = int(getattr(state, "global_step", 0) or 0)
+    if step < plan.get("after", 1):
+        plan["seen"] = max(plan.get("seen", 0), _input_tokens(inputs))
+        return 0
+    plan["done"] = True
+    if _trainer_generates_or_teaches(trainer) or os.environ.get(
+        "UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1"
+    ).strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    caps = _offload_device_caps(model)
+    growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0))
+    budgets = {}
+    for device in _layer_devices(find_decoder_layers(model)):
+        try:
+            usable = _capped_usable_bytes(device, caps)
+            held = torch.cuda.memory_allocated(device)
+            # The peak counter covers the step (an earlier, higher peak only makes this safer).
+            step_need = max(
+                torch.cuda.max_memory_allocated(device) - held,
+                torch.cuda.memory_reserved(device) - held,
+                plan["reserve"] // _MEASURED_PROMOTION_FLOOR,
+            )
+            # What this process can address (held plus usable), not the card: other tenants' memory is not ours.
+            total = held + usable
+        except Exception:
+            continue
+        margin = max(_MEASURED_PROMOTION_MARGIN, total // _MEASURED_PROMOTION_MARGIN_SHARE)
+        room = usable - step_need - growth - margin
+        if room > 0:
+            budgets[device] = room
+    if not budgets:
+        return 0
+    try:
+        moved, _ = swapper.promote_host_to_vram(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+        return 0
+    if moved:
+        swapper.__dict__["_unsloth_host_promoted_now"] = True
+        _demote_host_layers_before_eval(trainer)
+    return moved
 
 
 def _host_promotion_run(trainer):
@@ -15330,8 +15435,12 @@ def _demote_host_layers_for_eval(trainer):
     # Cleared only once the copies are given back: a failed drain keeps them and leaves the demotion pending.
     moved, _ = demote()
     swapper.__dict__["_unsloth_host_promoted_now"] = False
-    # Lets the next training step promote again within this run.
+    # The next training step copies them again, and the step after it measures again.
     swapper.__dict__.pop("_unsloth_host_promotion_run", None)
+    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    if plan is not None and plan.get("done"):
+        state = getattr(trainer, "state", None)
+        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1)
     if moved:
         torch.cuda.empty_cache()
     return moved
