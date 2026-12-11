@@ -101,6 +101,10 @@ _VARIANT_REQUIREMENT_NEG_CACHE: "OrderedDict[tuple[str, str], float]" = OrderedD
 _VARIANT_HASH_MAX = 512
 # Keyed by commit, which never changes, so a successful lookup is kept; a failed one retries after the negative TTL.
 _SNAPSHOT_FILE_HASHES: "OrderedDict[tuple[str, str, str], tuple[dict[str, str], Optional[float]]]" = OrderedDict()
+# Sizes of files at one commit, which never change; a failed lookup retries after the negative TTL.
+_REVISION_FILE_SIZES: "OrderedDict[tuple, tuple[Optional[dict[str, int]], Optional[float]]]" = (
+    OrderedDict()
+)
 # Hashes derive from mutable remote revision metadata; same TTL as requirements.
 _VARIANT_HASH_POS_TTL = 60.0
 # Requirements expire on a TTL so a moved repo revision is picked up, not pinned for the process.
@@ -700,6 +704,47 @@ def _snapshot_file_hashes(repo_id: str, commit: str, hf_token: Optional[str]) ->
         while len(_SNAPSHOT_FILE_HASHES) > _VARIANT_HASH_MAX:
             _SNAPSHOT_FILE_HASHES.popitem(last = False)
     return hashes
+
+
+def _revision_file_sizes(
+    repo_id: str, commit: str, paths: tuple[str, ...], hf_token: Optional[str]
+) -> Optional[dict[str, int]]:
+    """Sizes of *paths* at *commit*, as the loader checks a cached copy; None when the Hub cannot say."""
+    key = (repo_id.lower(), commit, paths, hf_cache_scan.token_fingerprint(hf_token))
+    with _VARIANT_HASH_LOCK:
+        cached = _REVISION_FILE_SIZES.get(key)
+    if cached is not None and (
+        cached[1] is None or (time.monotonic() - cached[1]) < _VARIANT_REQUIREMENT_NEG_TTL
+    ):
+        return cached[0]
+    sizes, failed_at = None, time.monotonic()
+    try:
+        from huggingface_hub import get_paths_info
+        infos = list(
+            call_with_anonymous_retry(
+                lambda token: get_paths_info(
+                    repo_id,
+                    list(paths),
+                    revision = commit,
+                    token = token,
+                ),
+                hf_token,
+            )
+        )
+        # An unknown revision answers empty rather than failing, so it stays unverified like an error.
+        if infos:
+            sizes = {info.path: int(info.size) for info in infos if info.size is not None}
+            # Only a full answer is final; a missing size is asked again after the negative TTL.
+            if all(path in sizes for path in paths):
+                failed_at = None
+    except Exception as e:
+        logger.debug("Could not size %s at %s: %s", repo_id, commit, e)
+    with _VARIANT_HASH_LOCK:
+        _REVISION_FILE_SIZES[key] = (sizes, failed_at)
+        _REVISION_FILE_SIZES.move_to_end(key)
+        while len(_REVISION_FILE_SIZES) > _VARIANT_HASH_MAX:
+            _REVISION_FILE_SIZES.popitem(last = False)
+    return sizes
 
 
 def _local_main_gguf_blobs_by_quant(
@@ -2897,28 +2942,6 @@ async def get_gguf_variants_answer(
                         ),
                     )
 
-        # Complete main, unstarted companion: no partial signal; stay visible unless readiness says loadable.
-        for variant in partial_scan_variants:
-            if variant.quant in partial_quants:
-                continue
-            requirement = requirements_by_quant.get(variant.quant.lower())
-            if requirement is None or _is_fully_downloaded(variant):
-                continue
-            if not (
-                _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
-                or _quant_and_companions_ready(variant.quant.lower(), variant.size_bytes, ())
-            ):
-                continue
-            partial_quants.add(variant.quant)
-            partial_quant_transports.setdefault(
-                variant.quant,
-                _partial_transport_for_variant(
-                    repo_id,
-                    variant.quant,
-                    repo_cache_dir,
-                ),
-            )
-
         local_blobs_by_quant = (
             _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir, hf_token)
             if cache_reads_authorized
@@ -2973,6 +2996,31 @@ async def get_gguf_variants_answer(
                 for r in requirements_by_quant.values()
             )
 
+        def _main_sizes_hold_at_revision(
+            snap: Path, quant: str, filenames: frozenset[str], files: dict[str, int]
+        ) -> bool:
+            """Without a manifest for this revision, its Hub sizes decide, as in the loader's cache check."""
+            manifest = download_manifest.read_manifest(
+                "model", repo_id, quant, hub_cache = snap.parent.parent.parent
+            )
+            if manifest is not None and manifest.commit_hash == snap.name:
+                # The manifest check already verified these sizes, unless it recorded one as unknown (0).
+                recorded = {
+                    str(f.path).replace("\\", "/").lower(): int(f.size or 0)
+                    for f in manifest.expected_files
+                }
+                if all(recorded.get(name.replace("\\", "/").lower(), 0) > 0 for name in filenames):
+                    return True
+            if re.fullmatch(r"[0-9a-f]{40}", snap.name) is None:
+                return True
+            names = tuple(sorted(filenames))
+            expected = _revision_file_sizes(repo_id, snap.name, names, hf_token)
+            if expected is None:
+                return True
+            return all(
+                name in expected and files.get(name.lower(), 0) >= expected[name] for name in names
+            )
+
         def _has_previous_download(
             quant: str, requirement: Optional[_GgufVariantRequirement]
         ) -> bool:
@@ -2980,10 +3028,9 @@ async def get_gguf_variants_answer(
                 return False
             from hub.utils.gguf_sources import cached_gguf_manifest_complete
 
-            companions = _non_mmproj_companions(requirement)
+            # Judged by its own revision, not today's plan: a drafter published later cannot be in an
+            # older copy, and the manifest check below holds the drafters and sizes that revision had.
             for snap, (files, _) in zip(cached_snapshot_paths, cached_snapshots):
-                if not _snapshot_has_companions(files, companions):
-                    continue
                 if requirement.mmproj_filenames and not _any_mmproj_cached(
                     requirement.mmproj_filenames
                 ):
@@ -3033,11 +3080,46 @@ async def get_gguf_variants_answer(
                             if model_file.read(4) != b"GGUF":
                                 break
                     else:
-                        if cached_gguf_manifest_complete(repo_id, quant, snap):
+                        if cached_gguf_manifest_complete(
+                            repo_id, quant, snap
+                        ) and _main_sizes_hold_at_revision(
+                            snap, quant, requirement.main_filenames, files
+                        ):
                             return True
                 except (OSError, RuntimeError, ValueError):
                     continue
             return False
+
+        # Complete main, unstarted companion: no partial signal; stay visible unless readiness says loadable.
+        for variant in partial_scan_variants:
+            if variant.quant in partial_quants:
+                continue
+            requirement = requirements_by_quant.get(variant.quant.lower())
+            if requirement is None or _is_fully_downloaded(variant):
+                continue
+            # A finished copy of a revision whose files changed upstream is out of date, not partial.
+            if _variant_update_available_from_requirement(
+                local_blobs_by_quant.get(variant.quant.lower(), {}),
+                requirement,
+                variant.quant,
+                alternates,
+                missing_is_update = False,
+            ) and _has_previous_download(variant.quant, requirement):
+                continue
+            if not (
+                _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
+                or _quant_and_companions_ready(variant.quant.lower(), variant.size_bytes, ())
+            ):
+                continue
+            partial_quants.add(variant.quant)
+            partial_quant_transports.setdefault(
+                variant.quant,
+                _partial_transport_for_variant(
+                    repo_id,
+                    variant.quant,
+                    repo_cache_dir,
+                ),
+            )
 
         hf_update_requirements = (
             _hf_update_requirements(repo_id)

@@ -5293,6 +5293,146 @@ def test_cached_flash_next_quant_needs_managed_mtp_before_it_is_downloaded(
     assert after.variants[0].pending_drafter_size_bytes == 0
 
 
+@pytest.mark.parametrize(
+    "cache_case",
+    [
+        "predates-drafter",
+        "drafter-unfinished",
+        "truncated-main",
+        "manifest-replaced",
+        "replaced-and-truncated",
+        "manifest-unsized",
+        "main-current",
+    ],
+)
+def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cache_case):
+    """A finished copy of a changed quant offers Update even when today's plan adds a drafter."""
+    with gguf_variants._VARIANT_HASH_LOCK:
+        gguf_variants._VARIANT_REQUIREMENT_CACHE.clear()
+
+    async def _run_inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    repo_id = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    old_commit = "a" * 40
+    hub_cache = tmp_path / "cache"
+    snapshot = hub_cache / "models--unsloth--Qwen3.8-Flash-Next-GGUF" / "snapshots" / old_commit
+    snapshot.mkdir(parents = True)
+    main_name = "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"
+    mtp_name = "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
+    blob = snapshot.parent.parent / "blobs" / ("b" * 64)
+    blob.parent.mkdir()
+    # A truncated blob keeps its name and header, not the size its revision recorded.
+    truncated = cache_case in {"truncated-main", "replaced-and-truncated", "manifest-unsized"}
+    blob.write_bytes(b"GGUF" + b"m" * (60 if truncated else 96))
+    (snapshot / main_name).symlink_to(os.path.relpath(blob, snapshot))
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    if cache_case != "predates-drafter" and cache_case != "main-current":
+        # Studio's manifest for that revision: its own drafter (Q4 then, Q8 now) and sizes.
+        # Size 0 records a size the Hub did not declare: the manifest then checks presence only.
+        planned = [
+            download_manifest.ExpectedFile(
+                main_name, 0 if cache_case == "manifest-unsized" else 100
+            )
+        ]
+        if cache_case not in {"truncated-main", "manifest-unsized"}:
+            planned.append(
+                download_manifest.ExpectedFile("MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 12)
+            )
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            "UD-Q4_K_XL",
+            planned,
+            hub_cache = hub_cache,
+            commit_hash = old_commit,
+            metadata_derived = True,
+        )
+    if cache_case in {"manifest-replaced", "replaced-and-truncated"}:
+        # A download of a newer revision replaces the quant's manifest. The older copy is then
+        # judged by its revision's Hub sizes, as the loader's cached-copy check judges it.
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            "UD-Q4_K_XL",
+            [download_manifest.ExpectedFile(main_name, 100)],
+            hub_cache = hub_cache,
+            commit_hash = "c" * 40,
+            metadata_derived = True,
+        )
+    sized_commits = []
+
+    def _sizes(_repo_id, commit, paths, _token):
+        sized_commits.append(commit)
+        return {main_name: 100} if commit == old_commit else None
+
+    monkeypatch.setattr(gguf_variants, "_revision_file_sizes", _sizes)
+    local_main = "main" if cache_case == "main-current" else "old-main"
+    monkeypatch.setattr(
+        gguf_variants,
+        "_local_main_gguf_blobs_by_quant",
+        lambda *_args: {"ud-q4_k_xl": {main_name: {local_main}}},
+    )
+    monkeypatch.setattr(gguf_variants.asyncio, "to_thread", _run_inline)
+    monkeypatch.setattr(
+        gguf_variants,
+        "list_gguf_variants",
+        lambda *_args, **_kwargs: (
+            [
+                SimpleNamespace(
+                    filename = main_name,
+                    quant = "UD-Q4_K_XL",
+                    display_label = None,
+                    size_bytes = 100,
+                )
+            ],
+            False,
+            [_sibling(main_name, 100, "main"), _sibling(mtp_name, 20, "mtp")],
+        ),
+    )
+    monkeypatch.setattr(
+        gguf_variants,
+        "iter_hf_cache_snapshots",
+        lambda _repo_id, root = None: [snapshot],
+    )
+    monkeypatch.setattr(
+        gguf_variants.download_registry,
+        "incomplete_blob_hashes",
+        lambda *_args, **_kwargs: set(),
+    )
+
+    row = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
+    if cache_case in {"predates-drafter", "manifest-replaced"}:
+        assert (row.partial, row.downloaded, row.update_available) == (False, True, True)
+        # No manifest for that revision: its Hub sizes were checked.
+        assert set(sized_commits) == {old_commit}
+        assert row.pending_drafter_filename is None
+        return
+    assert (row.downloaded, row.update_available) == (False, False)
+    # Same main bytes: only the drafter is missing, so the drafter-only offer stays.
+    if cache_case == "main-current":
+        assert row.partial is True
+        assert row.pending_drafter_filename == mtp_name
+
+
+def test_a_revision_size_answer_missing_a_path_is_asked_again(monkeypatch):
+    """Only a full answer is cached for good; a partial one retries after the negative TTL."""
+    with gguf_variants._VARIANT_HASH_LOCK:
+        gguf_variants._REVISION_FILE_SIZES.clear()
+    replies = [
+        [SimpleNamespace(path = "a.gguf", size = 10)],
+        [SimpleNamespace(path = "a.gguf", size = 10), SimpleNamespace(path = "b.gguf", size = 20)],
+    ]
+    monkeypatch.setattr("huggingface_hub.get_paths_info", lambda *a, **k: replies.pop(0))
+    monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_NEG_TTL", 0.0)
+    paths = ("a.gguf", "b.gguf")
+    assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == {"a.gguf": 10}
+    full = {"a.gguf": 10, "b.gguf": 20}
+    assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
+    # A full answer stays cached even with a zero negative TTL.
+    assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
+
+
 def test_a_cached_quant_missing_only_its_projector_stays_listed(monkeypatch, tmp_path):
     """Keep cached weights visible when their required projector is missing."""
     with gguf_variants._VARIANT_HASH_LOCK:
