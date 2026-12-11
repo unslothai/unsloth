@@ -135,11 +135,11 @@ def _real_kernel():
     trl_utils = pytest.importorskip("trl.trainer.utils")
     kernel = getattr(trl_utils, "_ChunkedLogProbFunction", None)
     if kernel is None:
-        pytest.skip("this TRL has no fused LM head")
+        pytest.skip(reason = "this TRL has no fused LM head")
     while "function" in getattr(kernel, "__dict__", {}):
         kernel = kernel.function
     if "vocab_size" not in inspect.signature(kernel.forward).parameters:
-        pytest.skip("this TRL's kernel takes no vocab_size")
+        pytest.skip(reason = "this TRL's kernel predates the trailing vocab_size argument")
     return trl_utils, kernel
 
 
