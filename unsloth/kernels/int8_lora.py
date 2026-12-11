@@ -1527,6 +1527,9 @@ def _nf4_requantize_after_load(module, incompatible_keys):
         _quant_state_on(quant_state, state.device)
         _fp8.detach_fp8_lora_base(module)
         return
+    if weight.is_inference():
+        # No version counter: an in-place copy under inference_mode() would keep the key, so re-quantize.
+        state._key = None
     state.refresh(weight)
 
 

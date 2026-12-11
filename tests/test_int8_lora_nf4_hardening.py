@@ -82,6 +82,11 @@ def test_an_inference_mode_weight_loads(monkeypatch):
         weight = _replacement(2)
     base.load_state_dict({"weight": weight}, assign = True)
     assert state.wq is not None and state._key[1] is None
+    # An inference tensor changes in place under inference_mode() without a version bump: still re-quantized.
+    quantized = state.quantizations
+    with torch.inference_mode():
+        base.load_state_dict({"weight": _replacement(5)})
+    assert state.quantizations == quantized + 1
 
 
 @pytest.fixture
