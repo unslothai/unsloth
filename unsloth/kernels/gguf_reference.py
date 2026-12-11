@@ -981,8 +981,9 @@ def dequantize_gguf(
 # CPU training / inference on packed GGUF weights decodes every frozen weight twice per step (forward and dX). The
 # eager decoders run ~10 elementwise ops over fp32 intermediates, which costs more than the matmul they feed
 # (Q4_K 3072 x 1024: 9.3 ms eager vs 0.8 ms compiled vs 3.0 ms for its 1024-token bf16 matmul, 4 threads).
-# Inductor's C++ backend fuses each decoder into one loop with bitwise equal output. A type is compiled only once
-# its eager decodes have cost more than a cold compile (seconds), so short runs and one-off decodes stay eager.
+# Inductor's C++ backend fuses each decoder, its cast and the store into the output slice into one loop with bitwise
+# equal output. A type is compiled only once its eager decodes have cost more than a cold compile (seconds), so
+# short runs and one-off decodes stay eager.
 # UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling.
 # The graphs are static over fixed slices of _CPU_COMPILE_ELEMS elements and a quarter of that (the tail zero
 # padded): two graphs per type. A dynamic-shape graph ran about 2x slower (Q8_0 at one thread slower than eager).
@@ -1025,6 +1026,36 @@ def _msvc_available():
         return False
 
 
+# IQ4_NL / IQ4_XS decode 1.26-1.28x slower fused with the store (Inductor halves the vector width of their table
+# gather when storing into the output), so their graphs return the float32 tile and the store runs eagerly.
+_DECODE_THEN_STORE = frozenset((GGML_TYPE_IDS["IQ4_NL"], GGML_TYPE_IDS["IQ4_XS"]))
+
+
+def _writer(fn, ggml_type):
+    """fn's decode written straight into the output slice (its dtype), so Inductor fuses the cast and the store:
+    no float32 tile per slice to copy afterwards. One code object per type: dynamo keeps its graphs per code
+    object, so a shared one would run every type into the recompile limit."""
+    if ggml_type in _DECODE_THEN_STORE:
+
+        def write(blocks):
+            return fn(blocks)
+
+    else:
+
+        def write(blocks, out):
+            out.copy_(fn(blocks))
+
+    write.__code__ = write.__code__.replace(co_name = f"write_gguf_{ggml_type}")
+    return write
+
+
+def _store(compiled, ggml_type, blocks, out):
+    if ggml_type in _DECODE_THEN_STORE:
+        out.copy_(compiled(blocks))
+    else:
+        compiled(blocks, out)
+
+
 def _eager(fn, blocks, dtype, out):
     if out is None:
         return fn(blocks).to(dtype)
@@ -1065,7 +1096,18 @@ def _call(
             return result
         with _CPU_DECODER_LOCK:
             if state[1] is None:
-                state[1] = torch.compile(fn, dynamic = False) if _cpu_compile_possible() else False
+                if _cpu_compile_possible():
+                    # Lookup tables built now, not inside the first trace: a table built while tracing breaks
+                    # the graph, and torch 2.6 then cannot trace the store and recompiles it on every call.
+                    # CPU device context: an ambient default device (meta, cuda) would build them elsewhere.
+                    with torch.device("cpu"):
+                        for name in _TABLE_BUILDERS:
+                            _table(name, torch.device("cpu"))
+                state[1] = (
+                    torch.compile(_writer(fn, ggml_type), dynamic = False)
+                    if _cpu_compile_possible()
+                    else False
+                )
         compiled = state[1]
     if compiled is False:
         return _eager(fn, blocks, dtype, out)
@@ -1076,7 +1118,7 @@ def _call(
         # no_grad: one grad mode for every caller (forward, dX), so no recompile per mode.
         with torch.no_grad():
             for start in range(0, full, big):
-                out[start : start + big] = compiled(blocks[start : start + big])
+                _store(compiled, ggml_type, blocks[start : start + big], out[start : start + big])
             # The rest in quarter slices, the last zero padded: two static graphs per type, little padded work.
             for start in range(full, n, small):
                 piece = blocks[start : start + small]
@@ -1084,7 +1126,12 @@ def _call(
                     piece = torch.cat(
                         [piece, piece.new_zeros((small - piece.shape[0], piece.shape[1]))]
                     )
-                out[start : start + small] = compiled(piece)[: n - start]
+                if start + small <= n:
+                    _store(compiled, ggml_type, piece, out[start : start + small])
+                else:
+                    tail = torch.empty((small, block), dtype = out.dtype, device = out.device)
+                    _store(compiled, ggml_type, piece, tail)
+                    out[start:n] = tail[: n - start]
     except Exception:
         # No working C++ toolchain, or a decoder Inductor cannot build: this type stays eager.
         state[1] = False

@@ -165,6 +165,7 @@ def test_packed_linear_forward_and_dx_take_the_fast_decode(fresh):
 def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
     # A `with torch.device(...)` / set_default_device elsewhere must not move the decoded CPU weight.
     fresh.setattr(ref.torch, "compile", lambda fn, **kw: fn)
+    fresh.setattr(ref, "_TABLES", {})
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
     t = ref.GGML_TYPE_IDS["Q4_K"]
     packed = _blocks("Q4_K", 64, 256)
@@ -172,3 +173,91 @@ def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
         fast = ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16, fast_cpu = True)
     assert fast.device.type == "cpu"
     assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16))
+
+
+def test_compiled_decoder_writes_into_the_output_slice(fresh):
+    # The compiled graph takes the destination slice: decode, cast and store fuse, no float32 tile per slice.
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            calls.append(tuple(a.dtype for a in args))
+            return fn(*args)
+
+        return run
+
+    fresh.setattr(torch, "compile", fake_compile)
+    name = "Q4_K"
+    t = ref.GGML_TYPE_IDS[name]
+    rows, cols = 64, 512
+    packed = _blocks(name, rows, cols)
+    for dtype in (torch.bfloat16, torch.float32):
+        calls.clear()
+        fast = ref.dequantize_gguf(packed, t, (rows, cols), dtype, fast_cpu = True)
+        assert torch.equal(fast, ref.dequantize_gguf(packed, t, (rows, cols), dtype))
+        assert calls and all(c == (torch.uint8, dtype) for c in calls), calls
+
+
+def test_each_type_compiles_its_own_code_object():
+    # Dynamo keeps graphs per code object: one shared writer for every type hit the recompile limit (8) and sent
+    # later types back to eager decode.
+    fn = ref._DEQUANT[ref.GGML_TYPE_IDS["Q4_K"]]
+    codes = {ref._writer(fn, t).__code__ for t in ref._DEQUANT}
+    assert len(codes) == len(ref._DEQUANT)
+
+
+def test_many_types_and_dtypes_stay_compiled(fresh):
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    for name in sorted(_F16_FIELDS):
+        t = ref.GGML_TYPE_IDS[name]
+        packed = _blocks(name, 64, 512)
+        for dtype in (torch.bfloat16, torch.float32, torch.float16):
+            fast = ref.dequantize_gguf(packed, t, (64, 512), dtype, fast_cpu = True)
+            assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 512), dtype)), (
+                name,
+                dtype,
+            )
+        assert callable(ref._CPU_DECODERS[t][1]), name
+
+
+def test_table_types_return_the_tile_and_store_eagerly(fresh):
+    # IQ4_NL / IQ4_XS decode slower fused with the store: their graph takes only the blocks.
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            calls.append(len(args))
+            return fn(*args)
+
+        return run
+
+    fresh.setattr(torch, "compile", fake_compile)
+    for name, n_args in (("IQ4_XS", 1), ("Q4_K", 2)):
+        t = ref.GGML_TYPE_IDS[name]
+        packed = _blocks(name, 64, 512)
+        calls.clear()
+        fast = ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16, fast_cpu = True)
+        assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16))
+        assert calls and set(calls) == {n_args}, (name, calls)
+
+
+def test_tables_are_built_before_the_first_compile(fresh):
+    # A table built while tracing breaks the graph (torch 2.6 then recompiles the store on every call).
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    fresh.setattr(ref, "_TABLES", {})
+    seen = []
+
+    def fake_compile(fn, **kwargs):
+        seen.append(set(ref._TABLES))
+        return fn
+
+    fresh.setattr(torch, "compile", fake_compile)
+    t = ref.GGML_TYPE_IDS["IQ3_XXS"]
+    packed = _blocks("IQ3_XXS", 64, 512)
+    ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16, fast_cpu = True)
+    cpu = torch.device("cpu")
+    assert seen and {(name, cpu) for name in ref._TABLE_BUILDERS} <= seen[0]
