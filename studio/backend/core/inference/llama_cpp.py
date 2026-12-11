@@ -9451,16 +9451,10 @@ def _guard_moe_cache_direct_io(
 
 
 def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool) -> bool:
-    """Set LLAMA_MOE_CACHE_MATERIALIZE=0 when ``planned`` (the planner admitted the expert cache on
-    a memory-mapped load as ROCm, whose experts it treats as pageable, and llama-server lists only
-    ROCm GPUs) and cmd carries the cache, so the launch keeps the experts the planner priced.
-    llama.cpp first
-    registers the mapping for the device lookup; only when that fails (6900 XT on Windows:
-    "failed to map 20400.00 MiB of host memory") does materialize_mapped make an anonymous host
-    copy of every routed expert (20928 MiB there) and then try to register that copy. Studio had
-    refused to pin those same experts and never priced the copy. The variable skips that fallback
-    copy and leaves a successful registration alone. Any value the user set, an empty one
-    included, is left as it is."""
+    """Set LLAMA_MOE_CACHE_MATERIALIZE=0 when cmd carries the cache and ``planned`` (the planner's
+    ROCm mapped-cache path, which prices the experts as pageable). When ROCm cannot register the
+    mapping, materialize_mapped otherwise copies every routed expert into RAM, unpriced; a
+    successful registration is unaffected. Any value the user set, an empty one included, stays."""
     if not planned or _MOE_CACHE_MATERIALIZE_ENV in env:
         return False
     if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
@@ -31289,7 +31283,6 @@ class LlamaCppBackend:
                 _pin_for_cache_kwargs: Optional[dict] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
-                # The mapped cache was admitted on ROCm's terms: its experts must stay pageable.
                 _moe_cache_on_mmap_rocm = False
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
