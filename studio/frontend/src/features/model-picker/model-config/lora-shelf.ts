@@ -12,6 +12,8 @@ export interface ShelvedLora {
   path: string;
   scale: number;
   enabled: boolean;
+  // Removed while the running model still had it: kept so the stale loaded copy isn't adopted back.
+  removed?: boolean;
 }
 
 export type LoraCollectionEntry = ShelvedLora;
@@ -39,7 +41,12 @@ export function normalizeShelf(value: unknown): ShelvedLora[] {
     }
     seen.add(path);
     const scale = Number(item.scale);
-    out.push({ path, scale: Number.isFinite(scale) ? scale : 1, enabled: item.enabled !== false });
+    const entry: ShelvedLora = { path, scale: Number.isFinite(scale) ? scale : 1, enabled: item.enabled !== false };
+    if (item.removed === true) {
+      entry.enabled = false;
+      entry.removed = true;
+    }
+    out.push(entry);
   }
   return out;
 }
@@ -62,7 +69,7 @@ export function saveLoraShelf(modelKey: string, shelf: readonly ShelvedLora[]): 
   }
 }
 
-/** Shelf entries as saved, then attached adapters the shelf hasn't seen (an imported preset, hand-typed args). */
+/** Shelf entries as saved (removed ones included, switched off), then attached adapters the shelf hasn't seen. */
 export function loraCollection(
   shelf: readonly ShelvedLora[],
   attached: readonly AttachedLoraAdapter[],
@@ -76,4 +83,14 @@ export function loraCollection(
     }
   }
   return entries;
+}
+
+/** Drops removal markers once neither the draft nor the running model carries that adapter. */
+export function pruneRemovedLoras(
+  shelf: readonly ShelvedLora[],
+  draft: readonly AttachedLoraAdapter[],
+  loaded: readonly AttachedLoraAdapter[],
+): ShelvedLora[] {
+  const present = new Set([...draft, ...loaded].map((a) => a.path));
+  return shelf.filter((s) => !s.removed || present.has(s.path));
 }

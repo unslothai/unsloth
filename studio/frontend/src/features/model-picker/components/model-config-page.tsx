@@ -4713,6 +4713,7 @@ export function ModelConfigPage({
                 update={update}
                 modelKey={target.id}
                 reloadPending={loraPending}
+                loadedArgs={loadedConfig?.llamaExtraArgs}
               />
             )}
 

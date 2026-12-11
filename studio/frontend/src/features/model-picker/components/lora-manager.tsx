@@ -28,12 +28,12 @@ import {
   loraScaleSupported,
   splitLoraChoicesByBase,
   withLoraCollection,
-  withoutLoraAdapter,
 } from "../model-config/lora-adapter-args";
 import {
   type ShelvedLora,
   loadLoraShelf,
   loraCollection,
+  pruneRemovedLoras,
   saveLoraShelf,
 } from "../model-config/lora-shelf";
 import type { PerModelConfig } from "../model-config/per-model-config";
@@ -121,11 +121,13 @@ export function LoraManager({
   update,
   modelKey,
   reloadPending = false,
+  loadedArgs = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   modelKey: string;
   reloadPending?: boolean;
+  loadedArgs?: readonly string[] | null;
 }) {
   const loras = useChatRuntimeStore((s) => s.loras);
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -145,13 +147,23 @@ export function LoraManager({
     }
     // biome-ignore lint/correctness/useExhaustiveDependencies: drifted settles once reconciled lands
   }, [drifted]);
-  const inCollection = new Set(collection.map((e) => e.path));
+  const visible = collection.filter((e) => !e.removed);
+  const inCollection = new Set(visible.map((e) => e.path));
+  const loadedKey = (loadedArgs ?? []).join("\u0000");
+  useEffect(() => {
+    const pruned = pruneRemovedLoras(shelf, attached, attachedLoraAdapters(loadedArgs));
+    if (pruned.length !== shelf.length) {
+      setShelf(pruned);
+      saveLoraShelf(modelKey, pruned);
+    }
+    // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the loaded args' contents
+  }, [loadedKey, modelKey]);
   const { matching, other } = splitLoraChoicesByBase(
     choices.filter((c) => !inCollection.has(c.path)),
     modelKey,
   );
   const available = matching.length + other.length;
-  const enabledCount = collection.filter((e) => e.enabled).length;
+  const enabledCount = visible.filter((e) => e.enabled).length;
 
   const [pathDraft, setPathDraft] = useState("");
   const [pickEpoch, setPickEpoch] = useState(0);
@@ -160,11 +172,10 @@ export function LoraManager({
   const pathMode = available === 0 || otherOpen;
   const pathPlaceholder = choices.length > 0 ? "Other path to LoRA" : "Path to LoRA";
 
-  const commit = (entries: ShelvedLora[], dropped?: string) => {
+  const commit = (entries: ShelvedLora[]) => {
     setShelf(entries);
     saveLoraShelf(modelKey, entries);
-    const base = dropped ? withoutLoraAdapter(config.llamaExtraArgs, dropped) : config.llamaExtraArgs;
-    update({ llamaExtraArgs: withLoraCollection(base, entries) });
+    update({ llamaExtraArgs: withLoraCollection(config.llamaExtraArgs, entries) });
   };
   const patchEntry = (path: string, patch: Partial<ShelvedLora>) =>
     commit(collection.map((e) => (e.path === path ? { ...e, ...patch } : e)));
@@ -174,8 +185,8 @@ export function LoraManager({
     if (!trimmed) {
       return;
     }
-    if (inCollection.has(trimmed)) {
-      patchEntry(trimmed, { enabled: true });
+    if (collection.some((e) => e.path === trimmed)) {
+      patchEntry(trimmed, { enabled: true, removed: false });
     } else {
       commit([...collection, { path: trimmed, scale: 1, enabled: true }]);
     }
@@ -185,11 +196,8 @@ export function LoraManager({
     setPathDraft("");
     setOtherOpen(false);
   };
-    const remove = (path: string) =>
-    commit(
-      collection.filter((e) => e.path !== path),
-      path,
-    );
+    // A marker, not a delete: the running model's copy would otherwise be adopted back on remount.
+  const remove = (path: string) => patchEntry(path, { enabled: false, removed: true });
 
   const choiceItems = (list: typeof matching) =>
     list.map((choice) => (
@@ -283,9 +291,9 @@ export function LoraManager({
           )}
         </div>
       </div>
-      {collection.length > 0 && (
+      {visible.length > 0 && (
         <ul className="space-y-1" aria-label="LoRA adapters for this model">
-          {collection.map((entry) => {
+          {visible.map((entry) => {
             const label = loraAdapterLabel(entry.path);
             const scalable = loraScaleSupported(entry.path);
             return (

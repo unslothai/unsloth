@@ -17,6 +17,7 @@ import {
   loadLoraShelf,
   loraCollection,
   normalizeShelf,
+  pruneRemovedLoras,
   saveLoraShelf,
 } from "../src/features/model-picker/model-config/lora-shelf.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -150,4 +151,28 @@ test("the manager puts the saved list back on the draft, and the page flags the 
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(page, /loraReloadPending\(\s*isActiveModel,\s*config\.llamaExtraArgs,\s*loadedConfig\?\.llamaExtraArgs,/);
   assert.match(page, /data-lora-reload-pending=\{loraPending \? "" : undefined\}/);
+});
+
+test("a removed adapter stays gone on remount until the running model drops it", () => {
+  const loaded = ["--lora", A, "--lora", B];
+  // B removed while still loaded: a marker, not a delete.
+  const shelf = normalizeShelf([
+    { path: A, scale: 1, enabled: true },
+    { path: B, scale: 1, enabled: true, removed: true },
+  ]);
+  assert.deepEqual(shelf[1], { path: B, scale: 1, enabled: false, removed: true });
+  // Remount re-seeds the draft from the loaded config; B must not be adopted back.
+  const collection = loraCollection(shelf, attachedLoraAdapters(loaded));
+  assert.deepEqual(
+    collection.filter((e) => !e.removed).map((e) => e.path),
+    [A],
+  );
+  const draft = withLoraCollection(loaded, collection);
+  assert.deepEqual(draft, ["--lora", A]);
+  // Still loaded: the marker stays. After Reload model drops it: the marker goes.
+  assert.equal(pruneRemovedLoras(shelf, attachedLoraAdapters(draft), attachedLoraAdapters(loaded)).length, 2);
+  assert.deepEqual(
+    pruneRemovedLoras(shelf, attachedLoraAdapters(draft), attachedLoraAdapters(draft)).map((e) => e.path),
+    [A],
+  );
 });
