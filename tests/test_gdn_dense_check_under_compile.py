@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed first batch defers the GDN op's dense check. A later dense call traced by an enclosing
-torch.compile must still run that check (without a graph break) and use the op, not fall back to
-fla's Dynamo-disabled path. CPU stand-ins replace fla's kernels; the block wrapper and Dynamo are real."""
-
 import sys
 import types
 
@@ -108,7 +104,6 @@ def harness(monkeypatch):
     log = []
 
     def dense(*inputs):
-        # Runs for real, even when Dynamo is tracing the caller: real tensors and real autograd.
         assert all(type(t) is torch.Tensor for t in inputs)
         x = inputs[2].detach().requires_grad_()
         out = torch.ops.unsloth.qwen3_5_gdn_chunk_v2(*inputs[:2], x, *inputs[3:], 0.5)[0]
@@ -171,7 +166,7 @@ def test_dense_after_packed_warmup_uses_the_op_under_enclosing_compile(
 ):
     log = harness
     layer = _layer(monkeypatch)
-    _step(layer, 1, 8, packed = True)  # eager packed warmup: packed checked, dense deferred
+    _step(layer, 1, 8, packed = True)
     assert [kind for kind, _ in log] == ["packed"]
     backend = CompileCounterWithBackend("aot_eager")
     wrapped = torch.compile(layer, backend = backend, fullgraph = fullgraph)
@@ -179,14 +174,12 @@ def test_dense_after_packed_warmup_uses_the_op_under_enclosing_compile(
         _step(wrapped, 1, length, packed = True)
     op_before = B._GDN_STATS["op"]
     fallback_before = B._GDN_STATS["fallback"]
-    # Dense: previously fell to the disabled fla path (graph break, or Unsupported at fullgraph).
     _step(wrapped, 2, 8, packed = False)
     assert [kind for kind, _ in log] == ["packed", "dense"]
     assert B._GDN_DENSE[0] is True
     assert B._GDN_STATS["op"] > op_before and B._GDN_STATS["fallback"] == fallback_before
     assert sum(counters["graph_break"].values()) == 0
     frames = backend.frame_count
-    # Later dense calls reuse the graph: the check ran before the trace read its result.
     _step(wrapped, 2, 8, packed = False)
     assert backend.frame_count == frames
     assert [kind for kind, _ in log] == ["packed", "dense"]
@@ -210,7 +203,7 @@ def test_deferred_dense_check_runs_at_a_bounded_shape(harness, monkeypatch):
     log = harness
     layer = _layer(monkeypatch)
     _step(layer, 1, 4096, packed = True)
-    _step(layer, 4, 2048, packed = False)  # eager dense batch: the deferred check runs here
+    _step(layer, 4, 2048, packed = False)
     max_b, max_t = B._GDN_DENSE_CHECK_SHAPE
     assert log[0] == ("packed", (1, 4096))
     assert log[1][0] == "dense" and log[1][1] == (max_b, max_t) and max_b * max_t < 4 * 2048

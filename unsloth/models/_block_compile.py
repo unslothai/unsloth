@@ -2216,7 +2216,6 @@ _GDN_OP = [None]
 _GDN_VARLEN = [False]
 # Dense self-check result; False while a packed first batch defers it.
 _GDN_DENSE = [True]
-# The deferred dense check's inputs, at a bounded shape (B, T) <= _GDN_DENSE_CHECK_SHAPE.
 _GDN_DENSE_INPUTS = [None]
 _GDN_DENSE_CHECK_SHAPE = (2, 512)
 _GDN_STATS = {
@@ -2762,8 +2761,6 @@ def _check_gdn_dense(layer, hidden_states):
 
 
 def _check_gdn_dense_now(ctx = None):
-    """The deferred dense check, run for real while Dynamo traces a dense call (via comptime: no
-    graph break, no recompile), so the trace that follows already sees the op enabled for dense."""
     make_inputs = _GDN_DENSE_INPUTS[0]
     if make_inputs is None or not _GDN_OP[0] or _GDN_DENSE[0]:
         return
@@ -4087,7 +4084,6 @@ def _wrap(
             if _eager_setup_pending(self):
                 _eager_setup(self, hidden_states)
             elif _GDN_OP[0]:
-                # A packed first batch deferred the dense check: run it before this trace reads it.
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
         if _experts_decision_stale(self):

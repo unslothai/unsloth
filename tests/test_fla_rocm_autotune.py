@@ -140,7 +140,6 @@ class _Operand:
 
 @pytest.mark.parametrize("archs", [("gfx1151", "gfx942"), ("gfx942", "gfx1151")])
 def test_mixed_host_narrows_per_launch_device(fake_fla, monkeypatch, archs):
-    # Device 0's arch must not decide pruning for a launch on device 1, in either order.
     monkeypatch.setattr(U, "DEVICE_TYPE", "hip")
     monkeypatch.setattr(U, "_fla_rocm_configs_measured_here", _REAL_MEASURED_HERE)
     if _REAL_DEVICE_MEASURED is not None:
@@ -158,6 +157,5 @@ def test_mixed_host_narrows_per_launch_device(fake_fla, monkeypatch, archs):
     for index, arch in enumerate(archs):
         kept = fake_fla(DHU).prune_configs({"q": _Operand(index)})
         assert (len(kept) == 1) == narrowed[arch], (index, arch, kept)
-    # No tensor operand: the current device decides.
     kept = fake_fla(DHU).prune_configs({})
     assert (len(kept) == 1) == narrowed[archs[0]]

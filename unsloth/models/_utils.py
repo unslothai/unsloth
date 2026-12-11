@@ -7057,7 +7057,6 @@ def _fla_rocm_configs_measured_here():
 
 
 def _fla_rocm_launch_device(args, kwargs):
-    # The launch's device is its tensor operands' device (prune_configs gets the call's arguments).
     for value in (*args, *kwargs.values()):
         values = value.values() if isinstance(value, dict) else (value,)
         for item in values:
