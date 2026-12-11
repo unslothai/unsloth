@@ -430,3 +430,17 @@ test("auxiliary chat payload call sites pass through the same guard", () => {
     assert.match(source, /getApiTarget\(\)/, `${path} does not read the target`);
   }
 });
+
+test("the speech-model branch guards its own completions body", () => {
+  // The audio branch builds a body outside buildRequestPayload and sends it
+  // to the same completions route; unguarded, it carries no tool fields at
+  // all and a tools-on hub would apply its own policy to the request.
+  const audioAt = ADAPTER.indexOf("const result = await generateAudio(");
+  assert.ok(audioAt > 0, "the speech-model generateAudio call is gone");
+  const audioWindow = ADAPTER.slice(audioAt, audioAt + 400);
+  assert.match(
+    audioWindow,
+    /applyRemoteChatToolPolicy\(/,
+    "the speech-model body bypasses the remote payload guard",
+  );
+});
