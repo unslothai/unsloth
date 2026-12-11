@@ -253,8 +253,7 @@ _READ_BLOCKS = 1024
 
 
 def _flat_range(t, lo, hi):
-    """t.reshape(-1)[lo:hi] without copying t: a view when t flattens in place, else a copy of only the rows the
-    range covers (a transposed slice would copy whole)."""
+    """t.reshape(-1)[lo:hi] as a view if t flattens in place, else copying only the rows it spans, never all of t."""
     try:
         return t.view(-1)[lo:hi]
     except RuntimeError:
@@ -272,7 +271,6 @@ def _flat_range(t, lo, hi):
 
 
 def _row(t, k, j):
-    """Row j of t taken as (k, numel // k), without a reshape copy of t."""
     if k == 1:
         return t
     if t.shape[0] == k:
@@ -282,8 +280,7 @@ def _row(t, k, j):
 
 def q8_read(grad, codes, absmax, beta, nesterov, out):
     """q8_update's output from momentum it already advanced, written into out in bounded passes: the stored value,
-    Nesterov-mixed with the gradient, with the same float32 math as q8_update. The gradient and codes are read one
-    pass at a time (a whole-tensor reshape copies a transposed retry slice)."""
+    Nesterov-mixed with the gradient, in the same float32 math as q8_update, so results match it exactly."""
     if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
         absmax = absmax.view(1, -1)
     k, nb = absmax.shape

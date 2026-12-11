@@ -1072,8 +1072,7 @@ def _oom_run(
     faulty_from = 0,
 ):
     """Two steps of fp32 weights (bf16 Newton-Schulz stacks) with a cap-sized Gram stack; fault(op, size) raises
-    out of memory (from step faulty_from on; faulty_from[0] when a list, which the caller's own wrappers read).
-    Returns the weights, the momenta and the faulted calls."""
+    out of memory from step faulty_from on (a list is appended to, one gate per step, for the callers' wrappers)."""
     gate = faulty_from if isinstance(faulty_from, list) else [faulty_from]
     m, n, usual = 32, 48, 4
     usual_bytes = usual * m * n * 2 if stack_bytes is None else stack_bytes
@@ -1278,9 +1277,7 @@ def _state_of(
     read_fault = None,
     fill_fault = None,
 ):
-    """Weights and momenta after a clean step and a second step whose faults (from the second step on) raise."""
     import _pytest.monkeypatch
-
     with _pytest.monkeypatch.MonkeyPatch.context() as mp:
         gate = [1]
         if read_fault is not None:
@@ -1313,9 +1310,6 @@ def _state_of(
 
 
 def test_gram_cap_8bit_terminal_readback_out_of_memory_restores_every_child(monkeypatch):
-    """A retry whose later child runs out of memory down to one matrix used to re-raise with the earlier children's
-    weights already written. Every position of the terminal failure now leaves the weights exactly as before the
-    step and the momentum exactly as the fill left it (advanced once, as before the retry)."""
     bmm = lambda name, size: name == "bmm" and size > 8
     M = _load_pkg()
     before_w, _, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1)
@@ -1336,14 +1330,10 @@ def test_gram_cap_8bit_terminal_readback_out_of_memory_restores_every_child(monk
             assert torch.equal(a, b), first_bad
         for a, b in zip(mom, advanced_m):
             assert torch.equal(a, b), first_bad
-    # Positions past the first child: a successful child followed by a terminal one.
     assert reads >= 3 and first_bad > reads
 
 
 def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypatch):
-    """The Gram stack runs out of memory before its fill: each smaller stack fills (advances) its own momentum. A
-    later child that cannot fill re-raises; the earlier children's weights and momenta are restored, so the step
-    leaves both exactly as before it (the retried stack: an earlier stack that finished stays applied)."""
     empty = lambda name, size: name == "empty" and size > 8
     M = _load_pkg()
     before_w, before_m, _ = _oom_run(
@@ -1354,8 +1344,7 @@ def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypa
         M = _load_pkg()
         w, mom, calls = _state_of(M, True, fault = empty, fill_fault = lambda call: call >= first_bad)
         if ("empty", 5) in calls:
-            # The fault reached the next stack (the 5-matrix one, no retry): the retried 13-matrix stack applied
-            # whole, a completed stack, not a half-applied one.
+            # The fault reached the next stack: the retried 13-matrix stack stays applied whole, so stop checking.
             break
         fills += 1
         for a, b in zip(w + mom, before_w + before_m):
@@ -1364,8 +1353,6 @@ def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypa
 
 
 def test_q8_readback_does_not_copy_a_transposed_gradient(monkeypatch):
-    """A transposed retry slice does not flatten in place: the readback used to reshape (copy) the whole gradient
-    even with Nesterov off. It now reads one pass of rows at a time and writes exactly what the fill wrote."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     M = _load_pkg()

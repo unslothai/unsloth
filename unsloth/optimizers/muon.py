@@ -1875,9 +1875,7 @@ class UnslothMuon(torch.optim.Optimizer):
         The momentum already advanced (8-bit: in the fill) is read back, never advanced twice. A retried stack out of
         memory halves again, down to one matrix, so the retry cannot stop with its momentum advanced and some of its
         weights unchanged where one more split would fit. A stack that cannot split re-raises: the same allocation
-        would fail again. The retry keeps host copies of what it writes (weights before each smaller stack applies,
-        8-bit momentum before a smaller stack fills it) and restores them before a re-raise, so a retry that fails
-        leaves the stack as its first attempt did; the first attempt itself copies nothing."""
+        would fail again. A failed retry restores what it wrote, so the stack is as its first attempt left it."""
         filled = [0, False]
         if journal is not None and not advanced and isinstance(c[0][0][2], _Q8Momentum):
             journal.extend(_host_copies(t for _, _, buf, *_ in c[0] for t in buf[:2]))
@@ -3187,7 +3185,7 @@ def _q8_read(grad, buf, momentum, nesterov, out):
 
 
 def _host_copies(tensors):
-    """(tensor, host copy) pairs for an out of memory retry to restore: host memory, since the device is short."""
+    """Copies to restore on an out of memory retry, kept in host memory since the device is short."""
     return [(t, t.detach().to("cpu", copy = True)) for t in tensors]
 
 
