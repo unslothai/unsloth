@@ -529,7 +529,6 @@ function ContextUsageBar({ value }: { value?: number | null }): ReactElement {
   );
 }
 
-// A foreground wash, so the row states follow the contrast setting and read on glass.
 const ROW_HOVER =
   "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]";
 const ROW_SELECTED =

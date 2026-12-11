@@ -50,8 +50,7 @@ export function CharacterSpeakerBar() {
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
   if (!thread || !threadId || !suggestions) return null;
-  // Typing fades the row out but keeps its space, so the composer never changes height. A draft
-  // being written keeps it, so it can still be stopped.
+  // Typing fades the row but keeps its space, so the composer never changes height; a running draft keeps it.
   const faded = hasDraft && !writing;
   const muted = new Set(thread.scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const canWrite = Boolean(checkpoint) && !isExternalModelId(checkpoint);

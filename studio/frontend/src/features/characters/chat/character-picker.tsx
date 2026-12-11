@@ -61,7 +61,6 @@ export function CharacterPickerDialog({ open, mode, exclude = [], onClose, onPic
       .filter((c) => c && !excluded.has(c.id))
       .filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.tags.some((tag) => tag.toLowerCase().includes(needle)));
   }, [order, characters, excludeKey, query]);
-  // Top and bottom fades show only where the list runs on past its edge.
   const fades = useScrollFades();
   const { refresh } = fades;
   useEffect(() => refresh(), [list.length, refresh]);

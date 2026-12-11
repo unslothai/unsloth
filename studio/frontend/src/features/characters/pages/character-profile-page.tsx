@@ -161,7 +161,6 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
               <div className="flex flex-wrap items-center gap-2 text-ui-14 text-muted-foreground">
                 {meta.length ? <span>{meta.join(" · ")}</span> : null}
                 {character.tags.map((tag) => (
-                  // Hellix sets its caps about 0.07em above the middle of its line box.
                   <span key={tag} className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-ui-12 font-medium dark:bg-card">
                     <span className="relative top-[0.07em]">{tag}</span>
                   </span>

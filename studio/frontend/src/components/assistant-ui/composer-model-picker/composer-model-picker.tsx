@@ -4274,7 +4274,6 @@ export function ComposerModelPicker({
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
   const effortTip = showEffort && !(modelLoading || pending);
   const chipTip = effortTip || chipDetail !== undefined;
-  // Icon-only chips show just the model name, from their index.css tooltip.
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
     return label instanceof HTMLElement && getComputedStyle(label).display === "none";

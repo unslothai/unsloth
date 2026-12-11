@@ -42,13 +42,10 @@ export interface CharacterPreferenceValues {
   cardShape: CardShape;
   chatAvatars: ChatAvatarStyle;
   timestamps: boolean;
-  /** "{name}, go on" and "Write my reply" in the empty composer. */
   replySuggestions: boolean;
   exampleDialogue: "always" | "never";
-  /** Cut a reply back to its last full sentence once it finishes. */
   trimIncomplete: boolean;
   collapseBlankLines: boolean;
-  /** For lorebooks that set no scan depth or token budget of their own. */
   loreScanDepth: number;
   loreBudget: number;
   replyOrder: ReplyOrder;

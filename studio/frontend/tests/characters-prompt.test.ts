@@ -460,7 +460,6 @@ test("a replayed reply with tools between its texts keeps their order", () => {
     tool,
     { type: "text", text: "Found it." },
   ]);
-  // Cleanup reaches every replayed part, as each part is cleaned on screen.
   const trimmed = { role: "assistant", content: [{ type: "text", text: "Done. And then" }, tool, { type: "text", text: "Ok. but" }] };
   assert.deepEqual(shapeReplayMessage(trimmed, "unused", "Bo", false, "Bo", { trimIncomplete: true }).content, [
     { type: "text", text: "Done." },
@@ -867,7 +866,6 @@ test("Settings > Characters options shape the prompt: examples, reply cleanup an
   // "fern" is four messages back: the default depth of 4 finds it, a depth of 1 does not.
   assert.match(build().system, /## Lore\nFerns\./);
   assert.doesNotMatch(build({ loreScanDepth: 1 }).system, /## Lore/);
-  // A book's own depth still wins over the setting.
   const own = { ...mira, characterBook: book([entry({ keys: ["fern"], content: "Ferns." })], { scan_depth: 4 }) };
   assert.match(build({ loreScanDepth: 1 }, [own]).system, /## Lore/);
 });
@@ -900,7 +898,6 @@ test("a group chat with no reply order of its own follows the Settings default",
     speakerId: "a",
     plan: ["a", "b"],
   });
-  // The chat's own choice wins over the default.
   const own = { ...scene, settings: { replyOrder: "manual" as const } };
   assert.equal(resolveSpeaker({ scene: own, cast, messages: [user], defaults: { replyOrder: "list" } })?.plan?.length, 1);
 });
