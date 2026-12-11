@@ -249,3 +249,18 @@ def test_linux_cpu_temperature_prefers_the_package_sensor():
     assert read(_Sensors({"cpu_thermal": [_Temp("", 48.0), _Temp("", 51.0)]})) == 51.0
     assert read(_Sensors({"nvme": [_Temp("Composite", 40.0)]})) is None
     assert read(object()) is None
+
+
+def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
+    clock = {"now": 1000.0}
+    reads = []
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(system_live, "_temperature", None)
+    monkeypatch.setattr(system_live, "cpu_temperature_c", lambda: reads.append(1) or 40.0 + len(reads))
+
+    assert system_live._cached_cpu_temperature() == 41.0
+    clock["now"] += 1.0
+    assert system_live._cached_cpu_temperature() == 41.0
+    clock["now"] += system_live.TEMPERATURE_TTL_S
+    assert system_live._cached_cpu_temperature() == 42.0
+    assert len(reads) == 2

@@ -28,6 +28,8 @@ MIN_WINDOW_S = 0.5
 # An older baseline means the page was hidden; its rate would average the gap.
 MAX_WINDOW_S = 15.0
 SOFTWARE_TTL_S = 300.0
+# macOS reads ~100 SMC sensors per call; die temperature moves slower than this.
+TEMPERATURE_TTL_S = 5.0
 
 
 @dataclass
@@ -132,7 +134,7 @@ def _take_sample() -> _Sample:
         disk = _read_disk(psutil),
         network = _read_network(psutil),
         processes = processes,
-        cpu_temperature_c = cpu_temperature_c(),
+        cpu_temperature_c = _cached_cpu_temperature(),
         started_at = started_at,
     )
 
@@ -219,6 +221,17 @@ def cpu_temperature_c() -> Optional[float]:
     except Exception as e:
         logger.debug("CPU temperature unavailable: %s", e)
     return None
+
+
+_temperature: Optional[tuple[float, Optional[float]]] = None
+
+
+def _cached_cpu_temperature() -> Optional[float]:
+    global _temperature
+    now = time.monotonic()
+    if _temperature is None or now - _temperature[0] >= TEMPERATURE_TTL_S:
+        _temperature = (now, cpu_temperature_c())
+    return _temperature[1]
 
 
 @functools.cache
