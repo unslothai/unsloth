@@ -441,7 +441,64 @@ def test_checkpoint_replay_routing_shapes(layout, monkeypatch):
     shard = types.SimpleNamespace(leaf = None, experts = E, by_expert = True if dense else None)
     with pytest.raises(Stop):
         tpn._sharded_experts(shard, None, torch.randn(T, H), index, weights)
-    assert seen == [((T, K), (T, E if layout == "dense_weights" else K))]
+    assert seen == [((T, K), (T, K))]
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
+def test_dense_checkpoint_replay_keeps_top_k_scores(dtype, monkeypatch):
+    # Zoo's checkpoint frame keeps each call's routing weights until backward: [tokens, top_k], not [tokens, E].
+    # The replay routes in another slot order; values and gradients still match the eager whole call.
+    import types
+
+    gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
+    monkeypatch.setattr(tpn, "_experts_copy", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_experts_reduce", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: gc.moe_checkpoint_routing)
+    torch.manual_seed(0)
+    E, H, T, K, tp = 8, 4, 9, 2, 2
+    full = _Experts(E, H, dense = True).to(dtype)
+    x0 = torch.randn(T, H, dtype = dtype)
+    probs = torch.randn(T, E).softmax(-1).to(dtype)
+    index = probs.topk(K, dim = -1).indices
+    x, w = x0.clone().requires_grad_(True), probs.clone().requires_grad_(True)
+    full(x, index, w).square().sum().backward()
+    target = full(x0, index, probs).detach()
+    per_rank = -(-E // tp)
+    y_sum, dx_sum, dw_sum = 0, 0, 0
+    for rank in range(tp):
+        lo, hi = rank * per_rank, (rank + 1) * per_rank
+        local = _Experts(per_rank, H, dense = True).to(dtype)
+        with torch.no_grad():
+            local.weight.copy_(full.weight[lo:hi])
+        shard = types.SimpleNamespace(
+            block = None,
+            leaf = local,
+            group = None,
+            lo = lo,
+            hi = hi,
+            per_rank = per_rank,
+            experts = E,
+            swaps = [],
+            frozen = {},
+            by_expert = None,
+        )
+        xr, wr = x0.clone().requires_grad_(True), probs.clone().requires_grad_(True)
+        frame = gc._new_checkpoint_routing_frame((xr,))
+        with torch.no_grad(), gc._checkpoint_routing_scope(frame, False):
+            first = tpn._sharded_experts(shard, local.forward, xr, index, wr)
+        [(_, kept)] = frame.entries
+        assert kept.shape == (T, K)
+        assert kept.untyped_storage().nbytes() == T * K * kept.element_size()
+        with gc._checkpoint_routing_scope(frame, True):
+            y = tpn._sharded_experts(shard, local.forward, xr, index.flip(-1), wr)
+            assert frame.cursor == 1
+            torch.testing.assert_close(y, first, rtol = 0, atol = 0)
+            y.backward(2 * target)
+        y_sum, dx_sum, dw_sum = y_sum + y.detach(), dx_sum + xr.grad, dw_sum + wr.grad
+    tol = dict(rtol = 1e-5, atol = 1e-5) if dtype == torch.float64 else dict(rtol = 2e-2, atol = 2e-2)
+    torch.testing.assert_close(y_sum, target, **tol)
+    torch.testing.assert_close(dx_sum, x.grad, **tol)
+    torch.testing.assert_close(dw_sum, w.grad, **tol)
 
 
 @pytest.mark.parametrize("by_expert", [None, True])

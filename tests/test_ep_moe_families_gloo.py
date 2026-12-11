@@ -1068,4 +1068,70 @@ def test_ep_checkpoint_replay_routing_shapes(layout, monkeypatch):
     shard = types.SimpleNamespace(leaf = None, experts = E, by_expert = True if dense else None)
     with pytest.raises(Stop):
         epn._ep_experts(shard, None, torch.randn(1, T, H), index.unsqueeze(0), weights)
-    assert seen == [((T, K), (T, E if layout == "dense_weights" else K))]
+    assert seen == [((T, K), (T, K))]
+
+
+def test_ep_dense_checkpoint_replay_keeps_top_k_scores(monkeypatch, tmp_path):
+    # Zoo's checkpoint frame keeps each call's routing weights until backward: [tokens, top_k], not [tokens, E].
+    # One gloo rank owns every expert; the replay routes in another slot order and matches the eager call.
+    import types
+    import torch.distributed as dist
+
+    gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
+    if dist.is_initialized():
+        pytest.skip("a process group is already initialized")
+    _, tpn, epn = _modules()
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: gc.moe_checkpoint_routing)
+    torch.manual_seed(0)
+    E, H, B, S, K = 8, 4, 2, 3, 2
+    T = B * S
+    scale = torch.randn(E, H, dtype = torch.float64)
+
+    def whole(x, index, weights):  # dense [T, E] weights, read by expert id
+        return sum(
+            weights.gather(1, index[:, k : k + 1]) * x * scale[index[:, k]] for k in range(K)
+        )
+
+    def local_experts(
+        x, index, weights
+    ):  # [rows, 1] local ids, weights widened to the local experts
+        return weights.gather(1, index) * x * scale[index[:, 0]]
+
+    x0 = torch.randn(B, S, H, dtype = torch.float64)
+    probs = torch.randn(T, E, dtype = torch.float64).softmax(-1)
+    index = probs.topk(K, dim = -1).indices
+    x, w = x0.clone().requires_grad_(True), probs.clone().requires_grad_(True)
+    whole(x.reshape(T, H), index, w).square().sum().backward()
+    target = whole(x0.reshape(T, H), index, probs)
+    leaf = torch.nn.Identity()
+    shard = types.SimpleNamespace(
+        experts = E,
+        per_rank = E,
+        leaf = leaf,
+        by_expert = True,
+        group = None,
+        lo = 0,
+        hi = E,
+        ep = 1,
+        calls = 0,
+        swaps = [],
+    )
+    dist.init_process_group("gloo", init_method = f"file://{tmp_path}/init", rank = 0, world_size = 1)
+    try:
+        xr, wr = x0.clone().requires_grad_(True), probs.clone().requires_grad_(True)
+        frame = gc._new_checkpoint_routing_frame((xr,))
+        with torch.no_grad(), gc._checkpoint_routing_scope(frame, False):
+            first = epn._ep_experts(shard, local_experts, xr, index.reshape(B, S, K), wr)
+        [(_, kept)] = frame.entries
+        assert kept.shape == (T, K)
+        assert kept.untyped_storage().nbytes() == T * K * kept.element_size()
+        with gc._checkpoint_routing_scope(frame, True):
+            y = epn._ep_experts(shard, local_experts, xr, index.flip(-1).reshape(B, S, K), wr)
+            assert frame.cursor == 1
+            torch.testing.assert_close(y, first, rtol = 0, atol = 0)
+            y.reshape(T, H).backward(2 * target)
+    finally:
+        dist.destroy_process_group()
+    torch.testing.assert_close(y.detach().reshape(T, H), target)
+    torch.testing.assert_close(xr.grad, x.grad)
+    torch.testing.assert_close(wr.grad, w.grad)
