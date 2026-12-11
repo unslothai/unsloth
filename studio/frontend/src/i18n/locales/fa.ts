@@ -5830,7 +5830,7 @@ export const fa = {
       descriptionHint: "او کیست: ظاهر، گذشته، شیوهٔ حرف زدن. همیشه برای مدل فرستاده می‌شود.",
       descriptionPlaceholder: "{{char}} نگهبان بازنشستهٔ یک فانوس دریایی است که...",
       greetings: "خوشامدها",
-      greetingsHint: "اینکه گفتگوی جدید چطور شروع شود. خوشامدهای اضافی گزینه‌های جایگزینی هستند که در گفتگو می‌توانید بینشان جابه‌جا شوید.",
+      greetingsHint: "اینکه گفتگوی جدید چطور شروع شود.",
       mainGreeting: "اصلی",
       alternateGreeting: "جایگزین {number}",
       addGreeting: "افزودن خوشامد",

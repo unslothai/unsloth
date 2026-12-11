@@ -5605,7 +5605,7 @@ export const fr = {
       descriptionHint: "Qui il est : apparence, histoire, façon de parler. Toujours envoyé au modèle.",
       descriptionPlaceholder: "{{char}} est un gardien de phare à la retraite qui...",
       greetings: "Messages d'accueil",
-      greetingsHint: "La façon dont une nouvelle discussion commence. Les messages supplémentaires sont des variantes que vous pouvez parcourir dans la discussion.",
+      greetingsHint: "La façon dont une nouvelle discussion commence.",
       mainGreeting: "Principal",
       alternateGreeting: "Variante {number}",
       addGreeting: "Ajouter un message d'accueil",

@@ -5449,7 +5449,7 @@ export const ja = {
       descriptionHint: "どんな人物か: 外見、経歴、話し方。常にモデルに送信されます。",
       descriptionPlaceholder: "{{char}} は引退した灯台守で...",
       greetings: "挨拶",
-      greetingsHint: "新しいチャットの始まり方。追加の挨拶は、チャット内で切り替えられる別バージョンです。",
+      greetingsHint: "新しいチャットの始まり方。",
       mainGreeting: "メイン",
       alternateGreeting: "別案 {number}",
       addGreeting: "挨拶を追加",

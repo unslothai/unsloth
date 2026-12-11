@@ -5731,7 +5731,7 @@ export const sv = {
       descriptionHint: "Vem karaktären är: utseende, bakgrund, sätt att prata. Skickas alltid till modellen.",
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
-      greetingsHint: "Hur en ny chatt börjar. Extra hälsningar är alternativ som du kan bläddra mellan i chatten.",
+      greetingsHint: "Hur en ny chatt börjar.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",

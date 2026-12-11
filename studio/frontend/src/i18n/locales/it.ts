@@ -5586,7 +5586,7 @@ export const it = {
       descriptionHint: "Chi è: aspetto, storia, modo di parlare. Sempre inviata al modello.",
       descriptionPlaceholder: "{{char}} è un guardiano del faro in pensione che...",
       greetings: "Saluti",
-      greetingsHint: "Come si apre una nuova chat. I saluti extra sono alternative che puoi scorrere nella chat.",
+      greetingsHint: "Come si apre una nuova chat.",
       mainGreeting: "Principale",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Aggiungi un saluto",

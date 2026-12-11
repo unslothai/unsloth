@@ -5854,7 +5854,7 @@ export const tr = {
       descriptionHint: "Karakterin kim olduğu: görünüşü, geçmişi, konuşma tarzı. Her zaman modele gönderilir.",
       descriptionPlaceholder: "{{char}} emekli bir deniz feneri bekçisidir ve...",
       greetings: "Karşılamalar",
-      greetingsHint: "Yeni bir sohbetin nasıl açıldığı. Ek karşılamalar, sohbette arasında geçiş yapabileceğiniz alternatiflerdir.",
+      greetingsHint: "Yeni bir sohbetin nasıl açıldığı.",
       mainGreeting: "Ana",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Karşılama ekle",

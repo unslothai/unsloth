@@ -5856,7 +5856,7 @@ export const id = {
       descriptionHint: "Siapa mereka: penampilan, latar belakang, cara bicara. Selalu dikirim ke model.",
       descriptionPlaceholder: "{{char}} adalah penjaga mercusuar pensiunan yang...",
       greetings: "Sapaan",
-      greetingsHint: "Cara chat baru dibuka. Sapaan tambahan adalah alternatif yang bisa Anda ganti di chat.",
+      greetingsHint: "Cara chat baru dibuka.",
       mainGreeting: "Utama",
       alternateGreeting: "Alt {number}",
       addGreeting: "Tambahkan sapaan",

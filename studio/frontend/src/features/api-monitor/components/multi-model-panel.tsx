@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useIsAccountOwner } from "@/features/auth";
 import {
@@ -18,8 +19,9 @@ import {
   CompactRowsContext,
   SettingsRow,
 } from "@/features/settings/components/settings-row";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 
 const READ_FAILED = "Failed to read the multiple models setting";
@@ -109,31 +111,31 @@ export function MultiModelPanel(): ReactElement | null {
     }
   };
 
-  // Off is the default and has no options, so it is only the one row; on, a chevron beside the
-  // label opens the switching options.
-  const expander = on ? (
-    <button
+  // Always shown, so the options can be read before switching on; off, they show but are inert.
+  const expander = (
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-xs"
       onClick={togglePanel}
       aria-expanded={panelOpen}
       aria-label="Switching options"
-      className="inline-flex align-middle rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="rounded-full text-muted-foreground hover:text-foreground aria-expanded:bg-transparent aria-expanded:hover:bg-muted"
     >
-      <ChevronDownIcon
-        className={cn(
-          "size-4 transition-transform",
-          !panelOpen && "-rotate-90",
-        )}
+      <HugeiconsIcon
+        icon={ChevronDownStandardIcon}
+        strokeWidth={1.75}
+        className={cn("size-4 transition-transform", panelOpen && "rotate-180")}
       />
-    </button>
-  ) : null;
+    </Button>
+  );
 
   return (
     <CompactRowsContext.Provider value={true}>
       <div className="flex flex-col">
         <SettingsRow
           label="Load multiple models"
-          badge={expander}
+          afterHint={expander}
           hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
           below={
             error ? (
@@ -153,7 +155,11 @@ export function MultiModelPanel(): ReactElement | null {
             aria-label="Load multiple models"
           />
         </SettingsRow>
-        {on && panelOpen ? <ModelAutoSwitchSection compact={true} /> : null}
+        {panelOpen ? (
+          <div className={cn("mb-3 pl-4", !on && "pointer-events-none opacity-50")} inert={!on} aria-disabled={!on}>
+            <ModelAutoSwitchSection compact={true} />
+          </div>
+        ) : null}
       </div>
     </CompactRowsContext.Provider>
   );

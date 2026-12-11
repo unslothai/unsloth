@@ -176,7 +176,7 @@ import { useShortcutLabel } from "@/features/settings/hooks/use-shortcut";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
-import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import {
   ChevronDownStandardIcon,
@@ -4295,14 +4295,9 @@ export function ComposerModelPicker({
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
   const effortTip = showEffort && !(modelLoading || pending);
   const chipTip = effortTip || chipDetail !== undefined;
-  // Small icon-only chips use their index.css tooltip, which carries the detail.
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
-    return (
-      isMobileViewport() &&
-      label instanceof HTMLElement &&
-      getComputedStyle(label).display === "none"
-    );
+    return label instanceof HTMLElement && getComputedStyle(label).display === "none";
   };
   const ejectsAll = loadedModels.length > 1;
 

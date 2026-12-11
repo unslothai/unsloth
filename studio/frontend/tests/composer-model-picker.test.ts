@@ -1856,10 +1856,22 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.match(picker, /const smallScreen = useIsMobile\(\);/);
   assert.match(picker, /data-pill-detail=\{chipDetail\}/);
   assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
-  assert.match(picker, /isMobileViewport\(\) &&\s+label instanceof HTMLElement/);
+});
+
+test("the collapsed icon chip never ejects and its tooltip names only the model", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /return label instanceof HTMLElement && getComputedStyle\(label\)\.display === "none";/);
   const css = readSrc("index.css");
-  const small = css.slice(css.indexOf("@media (width < 48rem) {"));
-  assert.match(small, /\.composer-model-chip \[data-eject-hit\] \{\s+pointer-events: none;/);
+  const collapsed = css.slice(css.indexOf("@container (max-width: 36rem) {"));
+  const beforeSmall = collapsed.slice(0, collapsed.indexOf("@media (width < 48rem) {"));
+  assert.match(
+    beforeSmall,
+    /\.composer-model-chip:not\(\.composer-model-chip-empty\) \[data-eject-hit\] \{\s+pointer-events: none;/,
+  );
+  assert.match(beforeSmall, /content: attr\(data-pill-label\);/);
+  assert.doesNotMatch(css, /attr\(data-pill-label\) " · " attr\(data-pill-detail\)/);
 });
 
 test("hiding the star on small screens never strands Favorite", () => {

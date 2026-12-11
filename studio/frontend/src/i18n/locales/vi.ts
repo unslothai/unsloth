@@ -5851,7 +5851,7 @@ export const vi = {
       descriptionHint: "Nhân vật là ai: ngoại hình, quá khứ, cách nói chuyện. Luôn được gửi cho mô hình.",
       descriptionPlaceholder: "{{char}} là một người gác hải đăng đã nghỉ hưu, người...",
       greetings: "Lời chào",
-      greetingsHint: "Cách một cuộc trò chuyện mới mở đầu. Các lời chào bổ sung là phương án thay thế bạn có thể lật qua trong cuộc trò chuyện.",
+      greetingsHint: "Cách một cuộc trò chuyện mới mở đầu.",
       mainGreeting: "Chính",
       alternateGreeting: "Phụ {number}",
       addGreeting: "Thêm lời chào",

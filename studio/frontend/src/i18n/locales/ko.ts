@@ -5487,7 +5487,7 @@ export const ko = {
       descriptionHint: "어떤 인물인지: 외모, 배경, 말투. 항상 모델에 전송됩니다.",
       descriptionPlaceholder: "{{char}}은(는) 은퇴한 등대지기로...",
       greetings: "인사말",
-      greetingsHint: "새 채팅이 시작되는 방식입니다. 추가 인사말은 채팅에서 넘겨 볼 수 있는 대안입니다.",
+      greetingsHint: "새 채팅이 시작되는 방식입니다.",
       mainGreeting: "기본",
       alternateGreeting: "대안 {number}",
       addGreeting: "인사말 추가",

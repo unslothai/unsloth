@@ -5906,7 +5906,7 @@ export const pl = {
       descriptionHint: "Kim jest: wygląd, historia, sposób mówienia. Zawsze wysyłany do modelu.",
       descriptionPlaceholder: "{{char}} to emerytowany latarnik, który...",
       greetings: "Powitania",
-      greetingsHint: "Jak zaczyna się nowy czat. Dodatkowe powitania to alternatywy, które można przełączać w czacie.",
+      greetingsHint: "Jak zaczyna się nowy czat.",
       mainGreeting: "Główne",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Dodaj powitanie",

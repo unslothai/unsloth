@@ -1065,6 +1065,27 @@ class ApiMonitor:
                 if entry.shared or not self._attributed(entry, subject) or entry.status == "running"
             )
 
+    def remove(
+        self,
+        entry_id: str,
+        *,
+        subject: Optional[str] = None,
+    ) -> str:
+        """One row of ``clear``: "removed", "running" (kept, as clear keeps it) or "missing"."""
+        with self._lock:
+            entry = self._find_locked(entry_id)
+            if entry is None or not self._visible(entry, subject):
+                return "missing"
+            if entry.status == "running":
+                return "running"
+            if entry.shared and subject is not None:
+                self._hidden_shared.setdefault((current_account_id(), subject), set()).add(entry.id)
+                return "removed"
+            if not self._attributed(entry, subject):
+                return "missing"
+            self._entries = deque(e for e in self._entries if e.id != entry_id)
+            return "removed"
+
     def _visible(self, entry: ApiMonitorEntry, subject: Optional[str]) -> bool:
         if subject is None:
             return True

@@ -5902,7 +5902,7 @@ export const nl = {
       descriptionHint: "Wie het personage is: uiterlijk, achtergrond, manier van praten. Altijd naar het model gestuurd.",
       descriptionPlaceholder: "{{char}} is een gepensioneerde vuurtorenwachter die...",
       greetings: "Begroetingen",
-      greetingsHint: "Hoe een nieuwe chat begint. Extra begroetingen zijn alternatieven waar je in de chat doorheen kunt bladeren.",
+      greetingsHint: "Hoe een nieuwe chat begint.",
       mainGreeting: "Hoofd",
       alternateGreeting: "Alt {number}",
       addGreeting: "Begroeting toevoegen",

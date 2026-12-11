@@ -76,31 +76,13 @@
 		display: block;
 		padding-inline-start: calc(4 * var(--spacing));
 	}
-	summary.context-row-label {
-		list-style: none;
-	}
-	summary.context-row-label::-webkit-details-marker {
-		display: none;
-	}
-	.context-row-marker,
-	summary.context-row-label::before {
+	.context-row-marker {
 		position: absolute;
 		inset-inline-start: 0;
 		inset-block-start: 0.5lh;
 		width: calc(2 * var(--spacing));
 		height: calc(2 * var(--spacing));
 		translate: 0 -50%;
-	}
-	summary.context-row-label::before {
-		content: "";
-		background-color: var(--muted-foreground);
-		clip-path: polygon(0 0, 100% 50%, 0 100%);
-	}
-	summary.context-row-label:dir(rtl)::before {
-		scale: -1 1;
-	}
-	details[open] > summary.context-row-label::before {
-		clip-path: polygon(0 0, 100% 0, 50% 100%);
 	}
 
 	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
@@ -3991,22 +3973,19 @@ html[data-chat-font] .aui-root {
 			@apply pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-50 -translate-x-1/2 rounded-full bg-(--tooltip-bg) px-2.5 py-1.5 text-ui-11 font-medium leading-snug whitespace-nowrap text-(--tooltip-fg) shadow-(--tooltip-shadow);
 		}
 
-		/* The icon chip opens the picker, which has Eject. */
+		/* The icon chip has no eject: a stray tap near it would unload the model. The picker has Eject. */
+		.composer-model-chip:not(.composer-model-chip-empty) [data-eject-hit] {
+			pointer-events: none;
+		}
+		.composer-model-chip:not(.composer-model-chip-empty) [data-eject-hit] > span {
+			visibility: visible !important;
+		}
+		.composer-model-chip:not(.composer-model-chip-empty) [data-eject-hit] > svg {
+			visibility: hidden !important;
+		}
 		@media (width < 48rem) {
 			.composer-model-chip .composer-chip-mark {
 				scale: 1.2;
-			}
-			.composer-model-chip [data-eject-hit] {
-				pointer-events: none;
-			}
-			.composer-model-chip [data-eject-hit] > span {
-				visibility: visible !important;
-			}
-			.composer-model-chip [data-eject-hit] > svg {
-				visibility: hidden !important;
-			}
-			.composer-model-chip[data-pill-detail]:not([data-state="open"]):hover::after {
-				content: attr(data-pill-label) " · " attr(data-pill-detail);
 			}
 			.composer-model-chip[data-pill-label]:not([data-state="open"]):hover::after {
 				left: auto;
@@ -4019,8 +3998,7 @@ html[data-chat-font] .aui-root {
 		}
 		/* A tap leaves :hover stuck. */
 		@media (width < 48rem) and (hover: none) {
-			.unsloth-thinking-pill[data-pill-label]:not([data-state="open"]):hover::after,
-			.composer-model-chip[data-pill-detail]:not([data-state="open"]):hover::after {
+			.unsloth-thinking-pill[data-pill-label]:not([data-state="open"]):hover::after {
 				content: none;
 			}
 		}
@@ -7499,8 +7477,8 @@ html[data-glass] .wallpaper-preview[data-wallpaper-conversation] .wallpaper-prev
   --glass-composer-boost: 9%;
   --glass-blur: calc(max(var(--glass-read-blur) + var(--glass-rise) * max(0px, 2 * (var(--glass-blur-base) + 5px) - 12px), (var(--glass-blur-base) + 5px) * var(--glass-strength, 1)) + var(--glass-repaint, 0) * .01px);
 }
-/* No blur: the thread viewport's mask is a backdrop root. */
-html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content {
+/* No blur: the thread viewport's mask is a backdrop root. A character chat's own turns are unboxed text, like the replies. */
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-user-message-content:not(.character-user *) {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-composer-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
@@ -8274,6 +8252,12 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace]
   -webkit-backdrop-filter: blur(calc(16px * var(--glass-on)));
   backdrop-filter: blur(calc(16px * var(--glass-on)));
 }
+/* A full-width sticky row that only carries a floating pill: the pill brings its own glass, and
+   frost on the empty row reads as a smudge beside it. */
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .sticky[data-floating-bar] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* At rest nothing scrolls under these, so their frost read as a strip. */
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] > [data-slot="sidebar-inset"] :is(.library-header-row.sticky:not([data-stuck]), [data-page-model-header], .hub-detail-bar:not([data-scrolled])) {
   -webkit-backdrop-filter: none;
@@ -8600,20 +8584,6 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 .character-reply + .aui-assistant-reveal-sentinel,
 .character-user + .aui-user-reveal-sentinel {
   display: block;
-}
-
-/* The bar brings its own backdrop where the composer fade turns clear. */
-.character-speaker-bar::before {
-  content: "";
-  position: absolute;
-  inset: -0.75rem -0.5rem -0.5rem;
-  z-index: -1;
-  pointer-events: none;
-  background: linear-gradient(to top, var(--background) 72%, transparent);
-}
-/* The novel panel fades its messages out above the bar instead: a backdrop would read as a band on its glass. */
-.character-novel-dialogue .character-speaker-bar::before {
-  display: none;
 }
 
 /* Stage view: keep the conversation centered beside the docked picture when there's room.

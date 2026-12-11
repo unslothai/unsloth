@@ -5515,7 +5515,7 @@ export const ar = {
       descriptionHint: "من هي الشخصية: مظهرها وماضيها وطريقة كلامها. يُرسل دائمًا إلى النموذج.",
       descriptionPlaceholder: "{{char}} حارس منارة متقاعد...",
       greetings: "التحيات",
-      greetingsHint: "كيف تبدأ المحادثة الجديدة. التحيات الإضافية بدائل يمكنك التنقل بينها في المحادثة.",
+      greetingsHint: "كيف تبدأ المحادثة الجديدة.",
       mainGreeting: "الرئيسية",
       alternateGreeting: "بديلة {number}",
       addGreeting: "إضافة تحية",

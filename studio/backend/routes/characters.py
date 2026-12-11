@@ -265,6 +265,31 @@ def delete_character(character_id: str):
     return Response(status_code = 204)
 
 
+@router.post("/{character_id}/replace")
+async def replace_character(
+    character_id: str,
+    request: Request,
+    filename: str = Query("", max_length = 255),
+):
+    """Overwrites the definition from a card file; id, chats and favorite stay."""
+    await asyncio.to_thread(_character_or_404, character_id)
+    data = await read_limited_body(request, cards.MAX_CARD_BYTES, _TOO_LARGE)
+    try:
+        parsed = await asyncio.to_thread(cards.parse_card_file, data, filename)
+    except cards.CardError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    fields = cards.character_fields(parsed)
+    fields.pop("favorite", None)
+    updated = await asyncio.to_thread(db.update_character, character_id, fields, card = parsed.card)
+    if updated is not None and parsed.avatar:
+        updated = await asyncio.to_thread(
+            db.set_character_avatar, character_id, parsed.avatar, parsed.avatar_type
+        )
+    if updated is None:
+        raise HTTPException(status_code = 404, detail = _NOT_FOUND)
+    return {"character": _without_card(updated), "warnings": parsed.warnings}
+
+
 @router.post("/{character_id}/duplicate", status_code = 201)
 def duplicate_character(character_id: str):
     source = _character_or_404(character_id)

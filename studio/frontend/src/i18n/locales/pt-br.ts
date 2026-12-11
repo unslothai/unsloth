@@ -5545,7 +5545,7 @@ export const ptBR = {
       descriptionHint: "Quem ele é: aparência, história, jeito de falar. Sempre enviado ao modelo.",
       descriptionPlaceholder: "{{char}} é um faroleiro aposentado que...",
       greetings: "Saudações",
-      greetingsHint: "Como um novo chat começa. Saudações extras são alternativas que você pode alternar no chat.",
+      greetingsHint: "Como um novo chat começa.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Adicionar saudação",
