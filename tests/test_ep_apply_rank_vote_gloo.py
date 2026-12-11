@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "_shared"))
 
 REPO = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
-STACKS = ("mlp.experts.gate_up_proj", "mlp.experts.down_proj")
+EXPERTS = ".mlp.experts."  # fused stacks on transformers 5, per-expert Linear lists on 4.x
 
 
 def _case(rank, world, tmp, stale_rank):
@@ -35,11 +35,14 @@ def _case(rank, world, tmp, stale_rank):
     lists = load_models_module("ep_expert_lists")
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     model = build(REPO, lora = False)
-    shapes = {k: tuple(p.shape) for k, p in model.named_parameters() if k.endswith(STACKS)}
-    out = {"ep_native": epn.__file__, "shapes": shapes}
+    shapes = {k: tuple(p.shape) for k, p in model.named_parameters() if EXPERTS in k}
+    numel = sum(
+        p.numel() for k, p in model.named_parameters() if EXPERTS in k and p.device.type != "meta"
+    )
+    out = {"ep_native": epn.__file__, "shapes": shapes, "numel": numel}
     if rank == stale_rank:
         # A stand-in kept for another rank of this mesh: check_remote_layout refuses it on this rank only.
-        name, p = next((k, p) for k, p in model.named_parameters() if k.endswith(STACKS))
+        name, p = next((k, p) for k, p in model.named_parameters() if EXPERTS in k)
         setattr(
             p,
             lists._REMOTE,
@@ -51,7 +54,10 @@ def _case(rank, world, tmp, stale_rank):
         out["error"] = None
     except Exception as exc:
         out["error"] = f"{type(exc).__name__}: {exc}"
-    out["after"] = {k: tuple(p.shape) for k, p in model.named_parameters() if k.endswith(STACKS)}
+    out["after"] = {k: tuple(p.shape) for k, p in model.named_parameters() if EXPERTS in k}
+    out["numel_after"] = sum(
+        p.numel() for k, p in model.named_parameters() if EXPERTS in k and p.device.type != "meta"
+    )
     out["is_ep"] = epn.is_expert_parallel(model)
     if out["error"] is None:
         with torch.no_grad():
@@ -128,4 +134,5 @@ def test_ep_apply_all_ranks_valid_still_shards():
     assert all(r is not None and "crash" not in r for r in results), results
     for r in results:
         assert r["error"] is None and r["is_ep"] and r.get("forward"), r
-        assert r["after"] and all(r["after"][k][0] * 2 == r["shapes"][k][0] for k in r["shapes"]), r
+        # each rank keeps half of the routed experts' weights in memory
+        assert r["numel"] and r["numel_after"] * 2 == r["numel"], (r["numel"], r["numel_after"])
