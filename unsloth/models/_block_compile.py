@@ -2737,7 +2737,6 @@ def _gdn_dense_pending(layer, hidden_states, kwargs):
 
 
 def _check_gdn_dense(layer, hidden_states):
-    """Deferred dense self-check (see _fla_ops), eagerly before this batch traces."""
     try:
         from ._gdn_op import dense_ok
         _GDN_DENSE[0] = dense_ok(_gdn_check_inputs(layer.linear_attn, hidden_states))
@@ -2752,7 +2751,7 @@ def _prepare_gdn(
     hidden_states,
     packed = False,
 ):
-    """Self-check fla's op, then route the GatedDeltaNet chunk kernel to the adapter. Runs eagerly, before the first trace."""
+    """Runs eagerly, before the first trace."""
     gdn = getattr(layer, "linear_attn", None)
     if gdn is None:
         return

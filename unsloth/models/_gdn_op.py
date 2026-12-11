@@ -154,7 +154,7 @@ _FLA = None
 
 
 def _check_context():
-    # Checkpoint hooks may pack the check's tensors; detach so a failed check leaves no cycle.
+    # saved_tensors_hooks may pack the check's tensors; detach so a failed check leaves no cycle.
     return saved_tensors_hooks(lambda t: t.detach(), lambda t: t)
 
 
@@ -168,8 +168,7 @@ def _fla_ops(make_inputs, packed = False):
     the first real layer's inputs, else False. Checked on real shapes and run through fla's
     Function first, so its pinned autotune configs are the ones the stock path would pick.
 
-    packed: the first real batch is padding-free (B = 1 plus cu_seqlens). Packed and dense are
-    separate Triton binaries; fla autotunes the first layout checked, so packed goes first; dense waits."""
+    fla autotunes the first layout checked, so packed goes first; dense waits."""
     global _FLA
     if _FLA is None:
         _FLA = False
@@ -207,7 +206,6 @@ def _fla_ops(make_inputs, packed = False):
     return _FLA
 
 
-# Dense check result: None until the deferred check runs, then True / False.
 _DENSE = [None]
 
 
