@@ -41,21 +41,16 @@ export function birthKeepsTurn(now = Date.now()): boolean {
 
 interface VoiceClipComposer {
   addAttachment(file: File): Promise<void>;
-  getState(): { attachments: readonly { id: string; name: string }[] };
+  getState(): { attachments: readonly { id: string; name: string; file?: File }[] };
   attachment(at: { id: string }): { remove(): Promise<void> };
 }
 
-/** Drops the newest voice clip from the composer, so a discarded turn's audio never rides a later send. */
-export function removeVoiceClip(composer: VoiceClipComposer): Promise<void> {
+/** Drops a voice clip from the composer: `file`'s own attachment, or the newest one when not given. */
+export function removeVoiceClip(composer: VoiceClipComposer, file?: File): Promise<void> {
   const voice = [...composer.getState().attachments]
     .reverse()
-    .find((a) => a.name === "voice.wav");
-  return voice
-    ? composer
-        .attachment({ id: voice.id })
-        .remove()
-        .catch(() => {})
-    : Promise.resolve();
+    .find((a) => (file ? a.file === file : a.name === "voice.wav"));
+  return voice ? composer.attachment({ id: voice.id }).remove().catch(() => {}) : Promise.resolve();
 }
 
 /** Attaches a turn's clip; if the turn went stale while attaching, takes it back out and returns false. */
@@ -73,6 +68,6 @@ export async function attachVoiceClip(
     onError(error);
   }
   if (stillWanted()) return true;
-  if (added) await removeVoiceClip(composer);
+  if (added) await removeVoiceClip(composer, file);
   return false;
 }

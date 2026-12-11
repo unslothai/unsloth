@@ -7,7 +7,7 @@ import test from "node:test";
 import { attachVoiceClip } from "../src/features/chat/voice/first-send.ts";
 
 function composer(fail = false) {
-  const attachments: { id: string; name: string }[] = [
+  const attachments: { id: string; name: string; file?: File }[] = [
     { id: "doc", name: "notes.pdf" },
   ];
   let n = 0;
@@ -15,7 +15,7 @@ function composer(fail = false) {
     attachments,
     addAttachment: async (file: File) => {
       if (fail) throw new Error("too big");
-      attachments.push({ id: `a${n++}`, name: file.name });
+      attachments.push({ id: `a${n++}`, name: file.name, file });
     },
     getState: () => ({ attachments }),
     attachment: ({ id }: { id: string }) => ({
@@ -67,4 +67,20 @@ test("a failed attach on a discarded turn removes nothing it didn't add", async 
     c.attachments.map((a) => a.name),
     ["notes.pdf"],
   );
+});
+
+test("a stale clip finishing after a newer turn's clip removes only its own", async () => {
+  const c = composer();
+  const stale = clip();
+  let release!: () => void;
+  const add = c.addAttachment;
+  c.addAttachment = async (file: File) => {
+    await add(file);
+    if (file === stale) await new Promise<void>((r) => (release = r));
+  };
+  const discarded = attachVoiceClip(c, stale, () => false);
+  await attachVoiceClip(c, clip(), () => true);
+  release();
+  assert.equal(await discarded, false);
+  assert.deepEqual(c.attachments.map((a) => a.id), ["doc", "a1"]);
 });
