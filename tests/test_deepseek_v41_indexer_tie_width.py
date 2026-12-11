@@ -7,6 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from real_accelerator import has_real_cuda  # noqa: E402  tests/_shared, on sys.path via tests/conftest.py
 from unsloth.models.deepseek_v41 import indexer_score  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 from unsloth.models.deepseek_v41.configuration import DeepseekV41Config  # noqa: E402
@@ -214,7 +215,7 @@ def test_document_scores_the_same_at_every_padded_width(path):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None,
+    not has_real_cuda() or torch.version.hip is not None,
     reason = "the tie kernel runs on NVIDIA CUDA only (ROCm keeps the host-checked path)",
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
