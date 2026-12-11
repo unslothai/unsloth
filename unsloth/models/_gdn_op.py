@@ -153,39 +153,86 @@ def conv_op_ready(x, weight, bias, activation):
 _FLA = None
 
 
-def _fla_ops(make_inputs):
+def _check_context():
+    # The first call can come from a no_grad checkpoint forward, or a non-reentrant one whose
+    # hooks pack the check's tensors; detached so a failed check leaves no cycle.
+    return saved_tensors_hooks(lambda t: t.detach(), lambda t: t)
+
+
+def _check_inputs(make_inputs):
+    with torch.inference_mode(False), torch.no_grad():
+        return [t.detach().clone() for t in make_inputs()]
+
+
+def _fla_ops(make_inputs, packed = False):
     """fla's (fwd, bwd, l2norm_fwd, l2norm_bwd) once the opaque op matched fla's own Function on
     the first real layer's inputs, else False. Checked on real shapes and run through fla's
-    Function first, so its pinned autotune configs are the ones the stock path would pick."""
+    Function first, so its pinned autotune configs are the ones the stock path would pick.
+
+    packed: the first real batch is padding-free (B = 1 plus cu_seqlens). fla's kernels take
+    cu_seqlens as a pointer or a None constexpr, so the packed and the dense layout are separate
+    Triton binaries, and the first layout checked is the one fla autotunes. Check the packed layout
+    first, so the kernels autotuned and compiled here are the ones training launches; the dense
+    check waits for the first dense batch (dense_ok), and dense calls stay on fla until it passed."""
     global _FLA
     if _FLA is None:
         _FLA = False
         try:
             import fla.ops.gated_delta_rule.chunk as C
+
             fns = (
                 C.chunk_gated_delta_rule_fwd,
                 C.chunk_gated_delta_rule_bwd,
                 C.l2norm_fwd,
                 C.l2norm_bwd,
             )
-            # The first call can come from a no_grad checkpoint forward, or a non-reentrant one
-            # whose hooks pack the check's tensors; detached so a failed check leaves no cycle.
-            with torch.inference_mode(False):
-                with torch.no_grad():
-                    inputs = [t.detach().clone() for t in make_inputs()]
-                with torch.enable_grad(), saved_tensors_hooks(lambda t: t.detach(), lambda t: t):
-                    _FLA = fns
-                    _FLA = fns if _self_check(*inputs) else False
+            inputs = _check_inputs(make_inputs)
+            with torch.inference_mode(False), torch.enable_grad(), _check_context():
+                _FLA = fns
+                if packed:
+                    _VARLEN[0] = bool(_self_check_varlen(*inputs))
+                    # A packed check that fails can still leave dense batches on the op.
+                    if not _VARLEN[0]:
+                        _DENSE[0] = bool(_self_check(*inputs))
+                    _FLA = fns if (_VARLEN[0] or _DENSE[0]) else False
+                else:
+                    _DENSE[0] = bool(_self_check(*inputs))
+                    _FLA = fns if _DENSE[0] else False
                     # Packed (padding-free) batches: B = 1 plus cu_seqlens, checked the same way.
                     _VARLEN[0] = bool(_FLA) and _self_check_varlen(*inputs)
         except torch.OutOfMemoryError:
             # Transient: check again on the next call instead of keeping the slow path.
-            _FLA, _VARLEN[0] = None, False
+            _FLA, _VARLEN[0], _DENSE[0] = None, False, None
             raise
         except Exception:
             _FLA = False
             _VARLEN[0] = False
+            _DENSE[0] = False
     return _FLA
+
+
+# Dense (cu_seqlens = None) layout: None while unchecked (a packed first batch), then True / False.
+_DENSE = [None]
+
+
+def dense_pending() -> bool:
+    return bool(_FLA) and _DENSE[0] is None
+
+
+def dense_ok(make_inputs = None) -> bool:
+    """Whether dense calls may use the op; runs the deferred dense check if make_inputs is given."""
+    if make_inputs is not None and dense_pending():
+        _DENSE[0] = False
+        try:
+            inputs = _check_inputs(make_inputs)
+            with torch.inference_mode(False), torch.enable_grad(), _check_context():
+                _DENSE[0] = bool(_self_check(*inputs))
+        except torch.OutOfMemoryError:
+            _DENSE[0] = None
+            raise
+        except Exception:
+            _DENSE[0] = False
+    return bool(_FLA) and bool(_DENSE[0])
 
 
 # True once the op matched fla's Function on a packed (cu_seqlens) batch too.
