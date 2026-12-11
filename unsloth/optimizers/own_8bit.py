@@ -537,11 +537,20 @@ def _embedding_get_config(original):
 _PAGED_ALIASES = {}
 
 
+# torch < 2.9 imports a __cuda_array_interface__ on the device CUDA reports for the pointer (for managed memory: the
+# device current when it was allocated) and then copies it with .to(device); 2.9+ imports it on the requested device.
+_CAI_ON_REQUESTED_DEVICE = tuple(
+    int(x) for x in torch.__version__.split("+")[0].split(".")[:2] if x.isdigit()
+) >= (2, 9)
+
+
 class _ManagedMapping:
-    """__cuda_array_interface__ over bitsandbytes' managed (paged) memory: the device reads it at the same pointer."""
+    """__cuda_array_interface__ over bitsandbytes' managed (paged) memory: the device reads it at the same pointer.
+    Holds the state's storage, not the state tensor: the alias keeps this object alive, and the alias cache entry must
+    not keep the state alive (its weakref drops the entry), while an alias still held keeps the memory valid."""
 
     def __init__(self, t):
-        self.t = t  # keeps the managed buffer alive for the alias's lifetime
+        self.storage = t.untyped_storage()
         self.__cuda_array_interface__ = {
             "shape": (t.numel() * t.element_size(),),
             "typestr": "|u1",
@@ -556,17 +565,21 @@ def _paged_alias(t, device):
     key = id(t)
     seen = _PAGED_ALIASES.get(key)
     if seen is not None and seen[0]() is t:
-        return seen[1]
-    if not t.is_contiguous() or t.numel() == 0:
-        return None
-    try:
-        with torch.cuda.device(device):
-            raw = torch.as_tensor(_ManagedMapping(t), device = device)
-    except Exception:
-        return None
-    if raw.data_ptr() != t.data_ptr() or raw.device != device:
-        return None
-    alias = raw.view(t.dtype).view(t.shape)
+        return seen[1]  # None: this buffer cannot be aliased, tried once
+    alias = None
+    if t.is_contiguous() and t.numel() > 0:
+        try:
+            with torch.cuda.device(device):
+                if _CAI_ON_REQUESTED_DEVICE:
+                    raw = torch.as_tensor(_ManagedMapping(t), device = device)
+                else:  # no device: never the full copy torch < 2.9 makes for memory allocated under another device
+                    raw = torch.as_tensor(_ManagedMapping(t))
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:
+            raw = None
+        if raw is not None and raw.data_ptr() == t.data_ptr() and raw.device == device:
+            alias = raw.view(t.dtype).view(t.shape)
 
     def drop(ref, key = key):
         old = _PAGED_ALIASES.get(key)
@@ -583,11 +596,18 @@ def _paged_on_device(a):
     kernel the same managed memory through a CUDA alias on the weight's device, so it steps that weight in
     place as bitsandbytes' kernel would (same pages, same prefetch and fences around it). Unchanged when the
     state is not paged or cannot be aliased (then the kernel gate keeps bitsandbytes)."""
+    if torch.compiler.is_compiling():
+        return a  # before reading is_paged, which would add a guard (and a recompile) to the traced graph
     keys = [k for k in ("state1", "state2") if getattr(a.get(k), "is_paged", False)]
     if not keys:
         return a
     p = a.get("p")
-    if type(p) not in _PLAIN or p.device.type != "cuda" or _tracing():
+    if (
+        type(p) not in _PLAIN
+        or p.device.type != "cuda"
+        or a.get("optimizer_name") not in _enabled_families()
+        or _tracing()
+    ):
         return a
     stand_in = _stand_in()
     paged_on = getattr(stand_in, "_paged_on", None)

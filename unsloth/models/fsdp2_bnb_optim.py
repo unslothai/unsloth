@@ -10,6 +10,7 @@ import functools
 import os
 
 import torch
+import weakref
 
 __all__ = [
     "bnb_local_shards_enabled",
@@ -131,6 +132,36 @@ def _local_grad(grad, DTensor):
     if DTensor is not None and isinstance(grad, DTensor):
         return grad._local_tensor
     return grad
+
+
+# id(local shard) -> (weakref to it, its detached alias): the same alias every step, so the per-weight route's verdict
+# and launch plan caches (keyed on the weight object) hold from step to step. Dropped with the shard.
+_SHARD_ALIASES = {}
+
+
+def _shard_alias(local):
+    """A detached alias of a contiguous local shard, reused while it still views the same memory the same way."""
+    key = id(local)
+    seen = _SHARD_ALIASES.get(key)
+    if seen is not None and seen[0]() is local:
+        alias = seen[1]
+        if (
+            alias.data_ptr() == local.data_ptr()
+            and alias.dtype == local.dtype
+            and alias.shape == local.shape
+            and alias.stride() == local.stride()
+            and alias.grad is None
+        ):
+            return alias
+    alias = local.detach()
+
+    def drop(ref, key = key):
+        old = _SHARD_ALIASES.get(key)
+        if old is not None and old[0] is ref:
+            del _SHARD_ALIASES[key]
+
+    _SHARD_ALIASES[key] = (weakref.ref(local, drop), alias)
+    return alias
 
 
 # Blocks per pass bound the temporaries; blocks are independent, so chunking never changes results.
@@ -276,7 +307,7 @@ class _LocalShardMixin:
             self.state[p] = state
             return None
         work = local if local.is_contiguous() else local.contiguous()
-        alias = work.detach()
+        alias = _shard_alias(local) if work is local else work.detach()
         if with_grad:
             alias.grad = _local_grad(p.grad, DTensor).detach()
         self.state[alias] = state
