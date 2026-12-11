@@ -52,6 +52,7 @@ NAMES = (
     "_host_promotion_swapper",
     "_promote_host_layers_at_step",
     "_demote_host_layers_for_eval",
+    "_demote_host_layers_before_eval",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6
@@ -170,7 +171,7 @@ def _harness(layer_bytes, free_after_load):
 
         def promote_host_to_vram(self, budgets):
             state.host_promoted.append(dict(budgets))
-            return 0, 0
+            return 1, 1
 
         def remove(self):
             state.removed.append(self)
@@ -210,6 +211,8 @@ def _harness(layer_bytes, free_after_load):
         "_block_swap_swappable": None,
         "disk_tier_reason": None,
         "inspect": __import__("inspect"),
+        "functools": __import__("functools"),
+        "weakref": __import__("weakref"),
         "os": os,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
@@ -487,3 +490,31 @@ def test_host_promotion_needs_room_and_the_zoo_method(monkeypatch):
     finally:
         del model._unsloth_block_swap.__class__.promote_host_to_vram
     assert len(state.promoted) == 1 and state.host_promoted == []
+
+
+class EvalTrainer(SFTTrainer):
+    # Stands in for UnslothSFTTrainer, whose evaluate / predict were bound before any class-level patch.
+    def evaluate(self, *args, **kwargs):
+        self.calls.append(("evaluate", self.state.host_demoted))
+        return "metrics"
+
+    def predict(self, test_dataset, **kwargs):
+        self.calls.append(("predict", self.state.host_demoted))
+        return test_dataset
+
+
+def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+    ns["_replan_auto_offload_safely"](trainer)
+    # Nothing promoted yet: the class methods stay as they are.
+    assert "predict" not in trainer.__dict__
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    assert trainer.predict("ds") == "ds" and trainer.calls[-1] == ("predict", 1)
+    # Already given back: a second call demotes nothing more.
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 2)
+    assert EvalTrainer.__dict__["predict"].__name__ == "predict"

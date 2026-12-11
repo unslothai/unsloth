@@ -161,6 +161,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 import functools
+import weakref
 import threading
 import textwrap
 import logging
@@ -7310,7 +7311,7 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
         Trainer._unsloth_settles_int8_lora_auto = True
 
-    # Host RAM layers go to spare VRAM at the first training step and come back before evaluate / predict.
+    # Host RAM layers go to spare VRAM at the first training step (and come back before evaluate / predict).
     if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
         _training_step_before_host_promotion = Trainer.training_step
 
@@ -7323,20 +7324,6 @@ def patch_gradient_accumulation_fix(Trainer):
             return _training_step_before_host_promotion(self, *args, **kwargs)
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
-
-        def _demoting_host_layers(original):
-            @functools.wraps(original)
-            def wrapper(self, *args, **kwargs):
-                try:
-                    _demote_host_layers_for_eval(self)
-                except Exception:
-                    pass
-                return original(self, *args, **kwargs)
-
-            return wrapper
-
-        Trainer.evaluate = _demoting_host_layers(Trainer.evaluate)
-        Trainer.predict = _demoting_host_layers(Trainer.predict)
         Trainer._unsloth_host_promotion_wrapped = True
 
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
@@ -15051,7 +15038,33 @@ def _promote_host_layers_at_step(trainer):
     except Exception as e:
         print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
         return 0
+    if moved:
+        _demote_host_layers_before_eval(trainer)
     return moved
+
+
+def _demote_host_layers_before_eval(trainer):
+    """Wrap evaluate / predict on this trainer instance: the class methods of generated trainers (UnslothSFTTrainer)
+    bind Trainer.evaluate / predict when the class is built, before any class-level patch here could apply."""
+    ref = weakref.ref(trainer)
+    for name in ("evaluate", "predict"):
+        method = getattr(type(trainer), name, None)
+        if method is None or name in trainer.__dict__:
+            continue
+
+        def _make(method):
+            @functools.wraps(method)
+            def wrapper(*args, **kwargs):
+                owner = ref()
+                try:
+                    _demote_host_layers_for_eval(owner)
+                except Exception:
+                    pass
+                return method(owner, *args, **kwargs)
+
+            return wrapper
+
+        trainer.__dict__[name] = _make(method)
 
 
 def _demote_host_layers_for_eval(trainer):
