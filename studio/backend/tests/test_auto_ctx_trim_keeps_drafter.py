@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto trims a Studio-chosen context a little so the drafter fits, instead of dropping it.
-
-L4 (22.5 GB), Qwen4-35B-A3B UD-IQ4_XS: the model fit at Auto's 65536 but the MTP head
-missed its budget by about 0.1 GB, so Auto served n-gram only.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -49,7 +43,6 @@ def _info_lines(monkeypatch) -> list[str]:
 
 
 def _qwen4_like_head(tmp_path, monkeypatch, *, ctx_with: int):
-    """Embedded (non-MLA) MTP head whose largest fitting context is ``ctx_with``; Auto alone: 64K."""
     backend, gguf = embedded._embedded_qwen35(tmp_path, monkeypatch, ctx_with = ctx_with)
     read = backend._read_gguf_metadata
 
@@ -68,17 +61,12 @@ def test_the_small_trim_rule():
     file_pays = lc._drafter_file_pays_ctx
     assert lc._DRAFTER_TRIM_CTX_FLOOR == 32768
     for fn in (pays, file_pays):
-        # 64K Auto context, drafter misses by a little: trim, keep the drafter.
         assert fn(65536, 64000)
         assert fn(65536, 56064)
-        # Over the share bound: dropped as before.
         assert not fn(65536, 49152)
-        # The floor: a small trim never goes under 32K.
         assert fn(36864, 32768)
         assert not fn(36864, 32512)
-        # Under the floor nothing is trimmed.
         assert not fn(32768, 32512) and fn(32768, 32768)
-    # A drafter file still pays any share down to the 64K floor.
     assert file_pays(171008, 108288)
     assert not pays(171008, 108288)
 
@@ -122,8 +110,7 @@ def test_a_resident_head_keeps_the_full_auto_context(tmp_path, monkeypatch):
     assert not any("context reduced from" in line for line in lines), lines
 
 
-# Sidecar drafters (MTP file, DSpark; DFlash shares the predicate): card sized so the target
-# alone takes the whole 64K Auto context and the drafter misses it by a small margin.
+# Card where the target alone fits 64K Auto and a sidecar drafter misses by a small margin.
 _SMALL_MISS_CARD_MIB = 15_100
 
 

@@ -5466,8 +5466,7 @@ _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
-# Floor for a small (<= _EMBEDDED_MTP_CTX_LOSS_MAX) Auto trim that keeps a drafter: a 64K Auto
-# context that misses by ~0.1 GB (L4, Qwen4-35B-A3B) gives up a few K tokens, not the 1.3-1.9x.
+# Floor for a small Auto trim: a ~0.1 GB miss at 64K costs a few K tokens, not 1.3-1.9x speed.
 _DRAFTER_TRIM_CTX_FLOOR = 32768
 
 
@@ -5484,8 +5483,7 @@ def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
 
 
 def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
-    """Any share down to the fast-MTP floor (a share bound would drop it on a big card that a
-    spilled card keeps), or a small trim down to _DRAFTER_TRIM_CTX_FLOOR."""
+    """Any share down to the fast-MTP floor (a share bound drops big-card heads), or a small trim."""
     return (
         0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
     ) or _small_drafter_ctx_trim(ctx_without, ctx_with)
