@@ -7066,8 +7066,84 @@ def _fla_rocm_launch_device(args, kwargs):
     return None
 
 
+_FLA_ROCM_DEVICE_ARCH = {}
+
+
+def _fla_rocm_device_arch(index):
+    if index is None:
+        index = torch.cuda.current_device()
+    arch = _FLA_ROCM_DEVICE_ARCH.get(index)
+    if arch is None:
+        try:
+            arch = str(torch.cuda.get_device_properties(index).gcnArchName).split(":", 1)[0].lower()
+        except Exception:
+            arch = ""
+        _FLA_ROCM_DEVICE_ARCH[index] = arch
+    return arch
+
+
+def _fla_rocm_host_is_mixed():
+    try:
+        return len({_fla_rocm_device_arch(index) for index in range(torch.cuda.device_count())}) > 1
+    except Exception:
+        return False
+
+
+def _fla_rocm_arch_tuner(self, args, kwargs):
+    # Triton's key has no device: a shared tuner launches one architecture's config on the other.
+    arch = _fla_rocm_device_arch(_fla_rocm_launch_device(args, kwargs))
+    tuners = self.__dict__.get("_unsloth_arch_tuners")
+    if tuners is None:
+        tuners = self.__dict__.setdefault("_unsloth_arch_tuners", {})
+    tuner = tuners.get(arch)
+    if tuner is None:
+        tuner = copy.copy(self)
+        for name in (
+            "_unsloth_arch_tuners",
+            "_unsloth_fixed_config",
+            "_unsloth_fixed_kwargs",
+            "_unsloth_to_compile",
+            "best_config",
+        ):
+            tuner.__dict__.pop(name, None)
+        tuner.cache = copy.copy(self.cache)
+        tuner.cache.clear()
+        tuner = tuners.setdefault(arch, tuner)
+    elif type(tuner.cache) is not type(self.cache):
+        # zoo swapped in its reuse cache after this architecture's first launch.
+        cache = copy.copy(self.cache)
+        cache.clear()
+        cache.update(tuner.cache)
+        tuner.cache = cache
+    return tuner
+
+
+def _patch_fla_rocm_per_arch_tuners(CachedAutotuner):
+    inner = getattr(CachedAutotuner, "run", None)
+    if inner is None or getattr(inner, "_unsloth_per_arch", False) or not _fla_rocm_host_is_mixed():
+        return
+
+    @functools.wraps(inner)
+    def run(self, *args, **kwargs):
+        tuner = _fla_rocm_arch_tuner(self, args, kwargs)
+        try:
+            return inner(tuner, *args, **kwargs)
+        finally:
+            self.best_config = getattr(tuner, "best_config", None)
+
+    run._unsloth_per_arch = True
+    CachedAutotuner.run = run
+
+
 def patch_fla_rocm_autotune():
-    if DEVICE_TYPE != "hip" or os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
+    if DEVICE_TYPE != "hip":
+        return
+    try:
+        import fla.ops.utils.cache as fla_cache
+        _patch_fla_rocm_per_arch_tuners(fla_cache.CachedAutotuner)
+    except Exception:
+        pass
+    if os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
         return
     if not _fla_rocm_configs_measured_here():
         return
@@ -7087,7 +7163,10 @@ def patch_fla_rocm_autotune():
         if len(configs) > 1:
             # Measured on gfx115x only: a mixed host decides per launch device, not device 0.
             try:
-                measured = _fla_rocm_device_measured(_fla_rocm_launch_device(args, kwargs))
+                # Triton hands prune_configs the keyword operands only; positional ones sit in nargs.
+                nargs = getattr(self, "nargs", None)
+                operands = args + (nargs,) if isinstance(nargs, dict) else args
+                measured = _fla_rocm_device_measured(_fla_rocm_launch_device(operands, kwargs))
             except Exception:
                 measured = False
             preferred = _fla_rocm_preferred(self, configs) if measured else None
@@ -7124,6 +7203,9 @@ def patch_fla_autotuner_fast_path():
     if getattr(cache_mode, "value", None) == "always":
         return
     original_run = CachedAutotuner.run
+    per_arch = getattr(original_run, "_unsloth_per_arch", False)
+    if per_arch:
+        original_run = original_run.__wrapped__
 
     @functools.wraps(original_run)
     def run(self, *args, **kwargs):
@@ -7146,6 +7228,8 @@ def patch_fla_autotuner_fast_path():
 
     run._unsloth_fast_path = True
     CachedAutotuner.run = run
+    if per_arch:
+        _patch_fla_rocm_per_arch_tuners(CachedAutotuner)
 
 
 def _is_seq2seq_lm_config(config):
@@ -13005,6 +13089,19 @@ def _foreign_cuda_bytes(device):
         return 0
 
 
+def _shares_host_memory(device):
+    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
+    try:
+        if not getattr(torch.version, "hip", None) or device.type != "cuda":
+            return False
+        from unsloth_zoo.integrated_device import device_shares_host_memory
+
+        index = torch.cuda.current_device() if device.index is None else device.index
+        return bool(device_shares_host_memory(index))
+    except Exception:
+        return False
+
+
 def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
     vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
@@ -13688,6 +13785,7 @@ class _AutoCheckpointSkip:
 
         self.handles.append(hook(_seen))
         self.foreign = _foreign_cuda_bytes(device)
+        self.shared_host = _shares_host_memory(device)
         try:
             from torch.optim.optimizer import register_optimizer_step_post_hook
         except ImportError:
@@ -13703,7 +13801,20 @@ class _AutoCheckpointSkip:
                 return
             planner.forwards_seen = planner.forwards
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
-            if _foreign_cuda_bytes(device) - planner.foreign > margin:
+            grown = _foreign_cuda_bytes(device) - planner.foreign
+            if grown > margin and getattr(planner, "shared_host", False):
+                # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
+                planner.foreign += grown
+                planner.sizing["usable"] = max(0, planner.sizing["usable"] - grown)
+                planner.planned = min(planner.planned, planner.count_for(*planner.sizing["target"]))
+                if planner.applied > planner.planned:
+                    planner._apply(planner.planned)
+                if not planner.quiet:
+                    print(
+                        f'Unsloth: checkpoint_skip_layers = "auto": shared memory shrank by {grown / 2**30:.2f} GB, '
+                        f"so it now keeps at most {planner.planned} layers."
+                    )
+            elif grown > margin:
                 planner._stop_resizing(0)
                 if not planner.quiet:
                     print(
@@ -14554,6 +14665,134 @@ def _wrapper_chain(model):
 
 
 EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
+EXPERT_LORA_RANK_ATTR = "_unsloth_auto_offload_expert_lora_rank"
+
+
+def _expert_rank_pattern_key(name):
+    """Pattern key for a target parameter: matches its path (newer PEFT) or its module's path (older PEFT)."""
+    module, _, param = str(name).rpartition(".")
+    if not module:
+        return re.escape(str(name))
+    return f"{re.escape(module)}(?:\\.{re.escape(param)})?"
+
+
+def _pattern_names(patterns, name):
+    """Whether a rank / alpha pattern key covers target parameter `name` by its path or its module's (dotted suffix)."""
+    name = str(name)
+    paths = (name, name.rpartition(".")[0]) if "." in name else (name,)
+    return any(re.match(rf"(.*\.)?({key})$", path) for key in (patterns or {}) for path in paths)
+
+
+def _names_an_expert_stack(name):
+    return any("expert" in part.lower() for part in str(name).split(".")[:-1])
+
+
+def _expert_stack_targets(model, target_parameters):
+    """Expert-stack entries of target_parameters; a bare suffix expands only to the expert params it names."""
+    out, params = [], None
+    for target in map(str, target_parameters):
+        if _names_an_expert_stack(target):
+            out.append(target)
+            continue
+        if params is None:
+            params = [name for name, _ in model.named_parameters()]
+        out.extend(
+            name
+            for name in params
+            if (name == target or name.endswith("." + target)) and _names_an_expert_stack(name)
+        )
+    return list(dict.fromkeys(out))
+
+
+def _expert_lora_lower_rank_opted_in():
+    return os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _agree_on_expert_lora_rank(model, cap, r):
+    """Lowest expert-stack rank any DDP rank has room for, so adapter shapes match (None when all fit `r`)."""
+    import torch.distributed as dist
+
+    if not dist.is_available():
+        return cap
+    device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    if not dist.is_initialized():
+        # The group the Trainer's accelerate state would create; the Trainer reuses it.
+        from ..nccl_env import init_default_process_group
+        init_default_process_group("nccl" if device is not None else "gloo", device = device)
+    if "nccl" not in str(dist.get_backend()).lower():
+        device = torch.device("cpu")
+    elif device is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    agreed = torch.tensor([cap or r], dtype = torch.int64, device = device)
+    dist.all_reduce(agreed, op = dist.ReduceOp.MIN)
+    agreed = int(agreed.item())
+    return agreed if agreed < r else None
+
+
+def cap_expert_lora_rank(
+    model,
+    r,
+    lora_alpha,
+    target_parameters,
+    rank_pattern = None,
+    alpha_pattern = None,
+    use_rslora = False,
+):
+    # 0 = the 'auto' plan ran and capped nothing (it still joins the DDP agreement); absent = no 'auto' plan.
+    planned = [
+        getattr(m, EXPERT_LORA_RANK_ATTR)
+        for m in _wrapper_chain(model)
+        if getattr(m, EXPERT_LORA_RANK_ATTR, None) is not None
+    ]
+    if (
+        not planned
+        or not target_parameters
+        or isinstance(target_parameters, str)
+        or not isinstance(r, int)
+        or isinstance(r, bool)
+    ):
+        return rank_pattern, alpha_pattern
+    cap = next((c for c in planned if c), None)
+    # Same on every rank, so either all ranks reach the collective or none do.
+    if _expert_lora_lower_rank_opted_in():
+        from .loader_utils import is_distributed
+        if is_distributed():
+            cap = _agree_on_expert_lora_rank(model, cap, r)
+    if not cap or r <= cap:
+        return rank_pattern, alpha_pattern
+    names = [
+        t
+        for t in _expert_stack_targets(model, target_parameters)
+        if not _pattern_names(rank_pattern, t)
+    ]
+    if not names:
+        return rank_pattern, alpha_pattern
+    callers_alpha = dict(alpha_pattern or {})
+    rank_pattern = dict(rank_pattern or {})
+    alpha_pattern = dict(alpha_pattern or {})
+    # First matching key wins in PEFT: pin the caller's rank keys to lora_alpha ahead of the expert keys.
+    for key in rank_pattern:
+        alpha_pattern.setdefault(key, lora_alpha)
+    alpha = lora_alpha * ((cap / r) ** 0.5 if use_rslora else cap / r)
+    if float(alpha).is_integer():
+        alpha = int(alpha)
+    for name in names:
+        key = _expert_rank_pattern_key(name)
+        rank_pattern[key] = cap
+        if not _pattern_names(callers_alpha, name):
+            alpha_pattern[key] = alpha
+    print(
+        f"Unsloth: LoRA rank {r} requested, the expert stacks train at rank {cap} (lora_alpha {alpha:.4g}, the same "
+        f"update scale; every other adapter keeps rank {r}): offload_layers = 'auto' found no layer count with room "
+        f"for rank {r} on them on this GPU. To force rank {r} there, load with a fixed offload_layers count (more "
+        "layers offloaded, slower) instead of 'auto'."
+    )
+    return rank_pattern, alpha_pattern
 
 
 def raise_if_expert_lora_shortfall(model, error):

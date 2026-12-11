@@ -2218,6 +2218,32 @@ _GDN_VARLEN = [False]
 _GDN_DENSE = [True]
 _GDN_DENSE_INPUTS = [None]
 _GDN_DENSE_CHECK_SHAPE = (2, 512)
+# ROCm gfx11 device indices where fla's float32 kernels fault: float32 q/k/v keep the stock path.
+_GDN_FP32_FAULTS = [frozenset()]
+
+
+def _rocm_fp32_fault_devices():
+    if not getattr(torch.version, "hip", None):
+        return frozenset()
+    try:
+        return frozenset(
+            index
+            for index in range(torch.cuda.device_count())
+            if str(torch.cuda.get_device_properties(index).gcnArchName).lower().startswith("gfx11")
+        )
+    except Exception:
+        return frozenset()
+
+
+def _gdn_fp32_faults(q):
+    return (
+        q.dtype == torch.float32
+        and bool(_GDN_FP32_FAULTS[0])
+        and q.device.type == "cuda"
+        and q.device.index in _GDN_FP32_FAULTS[0]
+    )
+
+
 _GDN_STATS = {
     "self_check": None,
     "routed": 0,
@@ -2305,6 +2331,7 @@ def _gdn_chunk_adapter(original):
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
+            and not _gdn_fp32_faults(q)
             and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False
@@ -2807,6 +2834,7 @@ def _prepare_gdn(
                 _rank0_note("gdn_unrouted", _GDN_UNROUTED_NOTE.format(type(gdn).__name__))
         return
     _GDN_OP[0] = False
+    _GDN_FP32_FAULTS[0] = _rocm_fp32_fault_devices()
     try:
         _route_sm_count()
     except Exception:
