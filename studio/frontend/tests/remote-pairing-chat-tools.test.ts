@@ -17,7 +17,6 @@ const ADAPTER_URL = new URL(
 const ADAPTER = readFileSync(ADAPTER_URL, "utf8");
 
 const EXECUTION_FIELDS = [
-  "enabled_tools",
   "mcp_enabled",
   "mcp_image",
   "rag_scope",
@@ -261,6 +260,14 @@ test("remote payloads arm no execution capability in any chat-adapter branch", (
   for (const [name, payload] of BRANCHES) {
     const guarded = applyRemoteChatToolPolicy(payload, REMOTE);
     assert.equal(guarded.enable_tools, false, `${name}: enable_tools`);
+    // The allowlist is pinned empty, never omitted: on the hub an omitted
+    // `enabled_tools` selects the full catalog, and a hub launched with
+    // `--enable-tools` lets that CLI policy outrank `enable_tools: false`.
+    assert.deepEqual(
+      guarded.enabled_tools,
+      [],
+      `${name}: enabled_tools was not pinned to an empty list`,
+    );
     for (const field of EXECUTION_FIELDS) {
       assert.equal(
         Object.hasOwn(guarded, field),
@@ -393,6 +400,7 @@ test("a target switch during deferred payload construction re-guards both sends"
   const armedWhileLocal = localToolsPayload();
   const reGuarded = applyRemoteChatToolPolicy(armedWhileLocal, REMOTE);
   assert.equal(reGuarded.enable_tools, false);
+  assert.deepEqual(reGuarded.enabled_tools, []);
   for (const field of EXECUTION_FIELDS) {
     assert.equal(Object.hasOwn(reGuarded, field), false, `${field} survived`);
   }

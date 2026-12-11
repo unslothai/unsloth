@@ -74,9 +74,10 @@ import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
 /**
  * Requests that can execute code, touch files, or use a tool loop. Remote mode is plain
  * model chat for this slice, so none of these may reach a hub even if a toggle stayed on.
+ * `enabled_tools` is deliberately absent: it is not deleted but pinned to an empty list
+ * below, because an omitted allowlist resolves to the hub's full tool catalog.
  */
 const REMOTE_CHAT_EXECUTION_FIELDS = [
-  "enabled_tools",
   "mcp_enabled",
   "mcp_image",
   "rag_scope",
@@ -101,6 +102,10 @@ const REMOTE_CHAT_EXECUTION_FIELDS = [
 /**
  * The common outgoing-payload guard: local mode is returned untouched, remote mode loses
  * every execution-capable field while keeping model, messages, and stream settings.
+ * The allowlist is pinned empty rather than removed: on the hub, an omitted
+ * `enabled_tools` selects every built-in tool, and a hub launched with `--enable-tools`
+ * lets that CLI policy outrank `enable_tools: false` — only an explicit empty list is
+ * the backend's hard-off contract, so plain chat holds whatever the hub's policy is.
  */
 export function applyRemoteChatToolPolicy<T>(
   payload: T,
@@ -110,6 +115,7 @@ export function applyRemoteChatToolPolicy<T>(
   const guarded: Record<string, unknown> = {
     ...(payload as Record<string, unknown>),
     enable_tools: false,
+    enabled_tools: [],
   };
   for (const field of REMOTE_CHAT_EXECUTION_FIELDS) {
     delete guarded[field];
