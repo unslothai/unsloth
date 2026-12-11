@@ -343,6 +343,8 @@ test("without a model a newest message that is more than a thanks still names th
     ["Docker? Docker!", "Docker"],
     ["Kubernetes kubernetes", "Kubernetes kubernetes"],
     ["Gracias. ¿Y cómo exporto a GGUF?", "Exporto a GGUF"],
+    ['Explain "merci beaucoup"', "Merci beaucoup"],
+    ['How do I use "vielen Dank"?', "Vielen Dank"],
   ]) {
     assert.equal(heuristicChatTitle([message(0, "user", text(last))]), title);
     assert.equal(
