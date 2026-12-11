@@ -424,7 +424,7 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     monkeypatch.setattr(strata, "install", install)
     job = _install("strata")
     assert job["state"] == "success", job
-    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
     gguf = tmp_path / "model.gguf"
     gguf.write_bytes(b"GGUF")
     engine = managed_engine.ManagedEngine("strata")
@@ -1108,7 +1108,7 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
     ],
 )
 def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, build):
-    from core.inference import engine_strata
+    from core.inference import engine_strata, managed_engine
     from core.inference.managed_engine import ManagedEngine
     from utils import hf_cache_settings
 
@@ -1177,6 +1177,7 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     monkeypatch.setattr(
         manager, "_local_snapshot", lambda *a: pytest.fail("unexpected HF download")
     )
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
     launch_args = (
         {"path": str(install / "strata"), "platform": "cuda"},
         {"HF_HUB_CACHE": str(cache)},
@@ -1261,6 +1262,125 @@ def test_strata_switching_back_finds_the_build_in_the_original_root(tmp_path, mo
     )
     argv = [str(x) for x in engine_specs.SERVER_ENGINES["strata"].command(launch).argv]
     assert argv[argv.index("--data-dir") + 1] == str(original)
+
+
+WHOLE_GPU = {"physical_index": "0", "uuid": "GPU-dddddddd-0000-0000-0000-000000000000"}
+MIG_INSTANCE = {
+    "physical_index": "1",
+    "uuid": "MIG-aaaaaaaa-0000-0000-0000-000000000000",
+    "mig": "1",
+}
+
+
+@pytest.mark.parametrize(
+    "engine, platform, picked, env_extra, mig_cards, rows, gpu_arg",
+    [
+        ("strata", "cuda", [1], {}, set(), None, "1"),
+        ("strata", "cuda", [2, 0], {}, set(), None, "2,0"),
+        ("strata", "rocm", [1], {}, set(), None, "1"),
+        # HIP counts cards after an inherited ROCr mask: physical GPU 1 is HIP ordinal 0.
+        ("strata", "rocm", [1], {"ROCR_VISIBLE_DEVICES": "1"}, set(), None, "0"),
+        # A MIG host numbers CUDA devices: device 1 here is whole card 0.
+        ("strata", "cuda", [1], {}, {1}, [WHOLE_GPU], "0"),
+        ("strata", "cuda", [1], {}, {1}, [MIG_INSTANCE], None),
+        ("strata", "cuda", [1], {}, {1}, None, None),
+        ("strata", "cuda", [1], {}, None, None, None),
+        ("tabbyapi", "cuda", [1], {}, set(), None, [0]),
+    ],
+)
+def test_only_engines_that_mask_themselves_get_card_numbers(
+    tmp_path, monkeypatch, engine, platform, picked, env_extra, mig_cards, rows, gpu_arg
+):
+    from core.inference import engine_strata, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in env_extra.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: mig_cards)
+    monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: False)
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", lambda ids: list(ids))
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: rows)
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    manager = ManagedEngine(engine)
+    launches = []
+    if engine != "strata":
+        monkeypatch.setattr(
+            manager.server, "command", lambda launch: launches.append(launch) or Command(["x"])
+        )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    inherited = {"CUDA_VISIBLE_DEVICES": "0,1,2", "HIP_VISIBLE_DEVICES": "0,1,2"}
+    launch = lambda: manager._server_command(
+        {"path": str(tmp_path / "engines" / engine), "platform": platform},
+        {"HF_HUB_CACHE": str(tmp_path / "hub"), **inherited},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    if gpu_arg is None:
+        with pytest.raises(ValueError, match = "MIG"):
+            launch()
+        with pytest.raises(ValueError, match = "MIG"):
+            managed_engine._card_numbers("Strata", platform, picked)
+        return
+    argv, env, _ = launch()
+    if engine == "strata":
+        assert argv[argv.index("--gpu") + 1] == gpu_arg
+        assert {name: env[name] for name in inherited} == inherited
+    else:
+        assert launches[0].gpu_ids == gpu_arg
+        assert env["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
+    from core.inference import managed_engine
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "cuda"})
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *a: None)
+    monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: [1])
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: [MIG_INSTANCE])
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: {1})
+    monkeypatch.setattr(managed_engine, "installed", lambda engine: pytest.fail("checked first"))
+    request = SimpleNamespace(gpu_ids = [1])
+    with pytest.raises(ValueError, match = "not MIG instances"):
+        managed_engine.validate_load("strata", request)
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    with pytest.raises(ValueError, match = "could not confirm which whole GPU"):
+        managed_engine.validate_load("strata", request)
+
+    monkeypatch.setattr(managed_engine, "_mig_cards", lambda: set())
+    monkeypatch.setattr(hardware, "_get_parent_visible_gpu_spec", lambda: {})
+    # A numeric mask under FASTEST_FIRST holds CUDA ordinals, which Strata reads in PCI order.
+    monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: True)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+    with pytest.raises(ValueError, match = "Set CUDA_DEVICE_ORDER=PCI_BUS_ID"):
+        managed_engine.validate_load("strata", request)
+
+    monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: False)
+
+    def outside(ids):
+        raise ValueError(f"Invalid gpu_ids {ids}: outside the parent-visible GPUs")
+
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", outside)
+    with pytest.raises(ValueError, match = "outside the parent-visible"):
+        managed_engine._card_numbers("Strata", "cuda", [1])
+    monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", lambda ids: list(ids))
+    assert managed_engine._card_numbers("Strata", "cuda", [1]) == [1]
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])

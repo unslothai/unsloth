@@ -213,6 +213,8 @@ class Strata(ServerEngine):
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
+    # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
+    sets_device_mask = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 
