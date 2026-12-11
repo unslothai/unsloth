@@ -80,6 +80,10 @@ def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
     return None if counters is None else (counters.read_bytes, counters.write_bytes)
 
 
+# lo (Linux), lo0 (macOS), "Loopback Pseudo-Interface 1" (Windows); not "Local Area Connection".
+_LOOPBACK = re.compile(r"^lo\d*$|loopback", re.IGNORECASE)
+
+
 def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
     # Loopback is Studio's own traffic to llama-server.
     try:
@@ -91,7 +95,7 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
         return None
     received = sent = 0
     for name, counters in per_nic.items():
-        if name.lower().startswith("lo"):
+        if _LOOPBACK.search(name):
             continue
         received += counters.bytes_recv
         sent += counters.bytes_sent

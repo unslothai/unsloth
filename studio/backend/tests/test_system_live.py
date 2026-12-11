@@ -226,6 +226,31 @@ def test_streamed_tool_call_deltas_count_toward_the_live_rate(monkeypatch):
     assert snapshot["live_tok_per_sec"] == pytest.approx(10 / 1.1, abs = 0.01)
 
 
+class _Nic:
+    def __init__(self, received, sent):
+        self.bytes_recv = received
+        self.bytes_sent = sent
+
+
+class _Nics:
+    def __init__(self, nics):
+        self._nics = nics
+
+    def net_io_counters(self, pernic = False):
+        return self._nics
+
+
+def test_network_skips_loopback_but_not_a_nic_named_local_area_connection():
+    nics = {
+        "lo": _Nic(1_000, 1_000),
+        "lo0": _Nic(1_000, 1_000),
+        "Loopback Pseudo-Interface 1": _Nic(1_000, 1_000),
+        "Local Area Connection": _Nic(5, 7),
+        "Ethernet": _Nic(10, 20),
+    }
+    assert system_live._read_network(_Nics(nics)) == (15, 27)
+
+
 class _Temp:
     def __init__(self, label, current):
         self.label = label
