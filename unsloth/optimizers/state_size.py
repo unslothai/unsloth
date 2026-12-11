@@ -221,7 +221,8 @@ def state_bytes_fn(
             if p.numel() in embeddings and embedding_bits == 8:
                 # uint8 m and v, a float32 absmax per 256 each, two 256-entry float32 maps
                 return 2 * n + 2 * (-(n // -_BNB_BLOCK)) * 4 + 2 * 256 * 4
-            if p.numel() not in embeddings and n >= min_numel and n % _4BIT_BLOCK == 0:
+            # As AdamW4bit._bits: the full weight's size picks 4-bit, the local shard's must fit whole blocks.
+            if p.numel() not in embeddings and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
                 cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
             return 8 * n

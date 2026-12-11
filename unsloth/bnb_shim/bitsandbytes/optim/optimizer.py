@@ -374,11 +374,10 @@ def _multi_tensor_step(
         )
         if scalars.setdefault(gindex, value) != value:
             return False
-    for gindex, pindex, group, p in active:
-        if len(optimizer.state[p]) == 0:
-            optimizer.init_state(group, p, gindex, pindex)
+    fresh = _init_fresh(optimizer, active, device)
     parts = {}
     paged = []
+    fresh_bytes = 0
     floored = _v_floor_check()
     for gindex, pindex, group, p in active:
         st = optimizer.state[p]
@@ -398,13 +397,15 @@ def _multi_tensor_step(
                 if not _paged_on(v, device):
                     return False
                 paged.append(v)
+                if id(p) in fresh:
+                    fresh_bytes += v.numel() * v.element_size()
         # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
         # rounding the weight as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
         parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
     # Before any plan is built: a declined step runs bitsandbytes' own, which advances the step counts the plans
     # check, so a plan built here would be rebuilt on every declined step.
-    if paged and not _paged_fits(paged, device):
+    if paged and not _paged_fits(optimizer, paged, fresh_bytes, device):
         return False
     plans = optimizer.__dict__.setdefault(_PLANS, {})
     if any(
@@ -480,6 +481,22 @@ _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
 _LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
 
 
+def _init_fresh(optimizer, active, device):
+    """init_state on `device`: bitsandbytes zero-fills it on the current device; the fit gate credits it to `device`."""
+    # Once per weight: a weight listed twice in a group (torch only warns) would otherwise allocate two pairs of paged
+    # moments, and bitsandbytes' page manager keeps the first pair after the second replaces it in the state.
+    fresh, seen = [], set()
+    for gindex, pindex, group, p in active:
+        if len(optimizer.state[p]) == 0 and id(p) not in seen:
+            seen.add(id(p))
+            fresh.append((gindex, pindex, group, p))
+    if fresh:
+        with torch.cuda.device(device):
+            for gindex, pindex, group, p in fresh:
+                optimizer.init_state(group, p, gindex, pindex)
+    return {id(p) for _, _, _, p in fresh}
+
+
 def _paged_on(t, device):
     """Installed bitsandbytes' paged state: managed memory on a CPU-typed tensor, page_deviceid names the device."""
     return (
@@ -549,17 +566,45 @@ def _paged_margin(total):
     return max(1 << 30, total // 10)
 
 
-def _paged_fits(paged, device):
-    """One launch touches every paged buffer at once: only while free memory alone holds all of it plus a margin
-    (max(1 GiB, 10% of the card)). Pages of it already on the card are not credited: device-wide usage cannot be told
-    apart from another process's allocation, so a state that is resident on a full card takes bitsandbytes' per-weight
-    step (no slower than before). Otherwise pages would thrash (2.6-3.3x slower steps on a T4 at 50% spill)."""
+# (paged state tensor ids, free memory once all of it is on the card, torch's reserved memory) after a step that
+# fits; None when unknown.
+_PAGED_RESIDENT = "_unsloth_paged_resident"
+
+
+def _paged_fits(optimizer, paged, fresh_bytes, device):
+    """One launch touches every paged buffer at once: only while free memory holds the part of it not on the card
+    plus a margin (max(1 GiB, 10% of the card)). Otherwise pages would thrash (2.6-3.3x slower steps on a T4 at 50%
+    spill). Known on the card: state bitsandbytes just created (it zero-fills it with a kernel on the device), and
+    state a step that fitted left there. Since that step, free + torch's reserved + this state's resident pages +
+    everything else on the card is constant, so a change of free + reserved is pages leaving (or, unseen, another
+    allocation coming or going): either direction counts as off the card. Device-wide usage is never credited by
+    itself: it cannot be told apart from another process's allocation."""
     need = sum(t.numel() * t.element_size() for t in paged)
     try:
         free, total = torch.cuda.mem_get_info(device)
+        reserved = torch.cuda.memory_reserved(device)
     except Exception:
+        optimizer.__dict__[_PAGED_RESIDENT] = None
         return False
-    return free >= need + _paged_margin(total)
+    margin = _paged_margin(total)
+    if need + margin > total:
+        # never all on the card with the margin free; creating it may have evicted its own first buffers
+        optimizer.__dict__[_PAGED_RESIDENT] = None
+        return False
+    key = tuple(map(id, paged))
+    last = optimizer.__dict__.get(_PAGED_RESIDENT)
+    credited = 0
+    if last is not None and last[0] == key:
+        missing = min(need, abs(free - last[1] + reserved - last[2]))
+    else:
+        credited = min(need, fresh_bytes)
+        missing = need - credited
+    fits = free >= missing + margin
+    # Either step (this launch or bitsandbytes' per weight) leaves all of it on the card when the missing part fits.
+    # Creation credit holds only with the margin still free: a card it filled may have evicted earlier buffers.
+    fits_now = free >= missing and (fits or not credited)
+    optimizer.__dict__[_PAGED_RESIDENT] = (key, free - missing, reserved) if fits_now else None
+    return fits
 
 
 def _prefetch(paged):
@@ -816,14 +861,20 @@ class Optimizer8bit(torch.optim.Optimizer):
         if not self.initialized:
             self.check_overrides()
         if any(
-            _unsupported(c, self)
+            _unsupported(c, self) or c.get("optim_bits", 32) not in (8, 32)
             for d in (self.mng.index2config, self.mng.pid2config)
             for c in d.values()
         ):
             for gindex, group in enumerate(self.param_groups):
                 for pindex, p in enumerate(group["params"]):
                     if p.grad is not None:
-                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
+                        config = self.get_config(gindex, pindex, group)
+                        _refuse_unsupported(config, self)
+                        # init_state's refusal of other state widths, raised before an earlier weight steps
+                        if config["optim_bits"] not in (8, 32) and not self.state.get(p):
+                            raise NotImplementedError(
+                                f"Amount of optimizer bits not supported: {config['optim_bits']}"
+                            )
 
     def check_overrides(self):
         for module, attr, config in self.mng.module_weight_config_triple:

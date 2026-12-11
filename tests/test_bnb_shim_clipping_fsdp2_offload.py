@@ -3,9 +3,12 @@
 
 """The stand-in's clipping under the FSDP2 local-shard optimizer and the optimizer-state offload chunk loop, CPU:
 resuming a checkpoint saved without percentile clipping with clipping on moves the weights on the first resumed
-step (the FSDP2 loader allocates a zero history that must be seeded, not clipped against), on 2 Gloo ranks; an
-invalid per-weight percentile override on a later weight is refused before any weight steps, in the FSDP2 step
-loop (2 Gloo ranks) and in the offload chunk loop (one chunk per weight)."""
+step (the FSDP2 loader allocates a zero history that must be seeded, not clipped against), on 2 Gloo ranks,
+through the optimizer state dict, the native full optimizer.pt and the native sharded checkpoint, also after a
+save made before the first resumed step; a sharded or full checkpoint with clipping history resumes on another
+world size (2 -> 1 and 1 -> 2 ranks) with a fresh history; an invalid per-weight percentile or optim_bits
+override on a later weight is refused before any weight steps, in the FSDP2 step loop (2 Gloo ranks) and in the
+offload chunk loop (one chunk per weight)."""
 
 import json
 import os
@@ -20,6 +23,7 @@ pytest.importorskip("torch")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.join(REPO, "unsloth")
 _BAD = (-1, 101, 5.5)
+_FORMATS = ("local", "pt", "dcp")
 
 PRELUDE = f"""
 import importlib.machinery as M, importlib.util, json, os, sys, types
@@ -45,20 +49,105 @@ out = {{}}
 FSDP2 = (
     PRELUDE
     + f"""
+import copy
 import torch.distributed as dist
 from torch.distributed.tensor import Shard, distribute_tensor, init_device_mesh
+from unsloth.models import fsdp2_native as native
 from unsloth.models.fsdp2_bnb_optim import localize_bnb_optimizer
+mode, directory = sys.argv[1], sys.argv[2]
 dist.init_process_group("gloo")
-mesh = init_device_mesh("cpu", (dist.get_world_size(),))
+world = dist.get_world_size()
+mesh = init_device_mesh("cpu", (world,))
 
 def weight():
     return torch.nn.Parameter(distribute_tensor(torch.ones(512), mesh, [Shard(0)]))
+
+def model_for(w):
+    model = torch.nn.Module()
+    model.register_parameter("weight", w)
+    return model
+
+def save(opt, w, fmt, name):
+    if fmt == "local":
+        return copy.deepcopy(opt.state_dict())
+    path = os.path.join(directory, f"{{name}}.{{fmt}}")
+    if fmt == "pt":
+        native.native_save_optimizer(model_for(w), opt, path)
+    else:
+        native.native_save_optimizer_sharded(model_for(w), opt, path)
+    dist.barrier()
+    return path
+
+def load(opt, w, fmt, checkpoint):
+    if fmt == "local":
+        opt.load_state_dict(copy.deepcopy(checkpoint))
+    else:
+        native.native_load_optimizer(model_for(w), opt, checkpoint)
+
+def first_move(opt, w, steps = 3):
+    for i in range(1, steps + 1):
+        before = w.to_local().detach().clone()
+        w.grad = torch.ones_like(w)
+        opt.step()
+        if not torch.equal(w.to_local(), before):
+            return i
+    return None
 
 def make(params, bits, percentile):
     opt = bnb.optim.AdamW(params, lr = 0.1, betas = (0.0, 0.999), weight_decay = 0.0, optim_bits = bits,
                           min_8bit_size = 0, percentile_clipping = percentile)
     assert localize_bnb_optimizer(opt)
     return opt
+
+def history(bits = 32):
+    # a percentile-5 run that stepped once: a real, nonzero clipping history on every rank
+    w = weight()
+    opt = make([w], bits, 5)
+    w.grad = torch.ones_like(w)
+    opt.step()
+    opt.zero_grad(set_to_none = True)
+    return opt, w
+
+def resume_resized(fmt, saved_world):
+    w = weight()
+    opt = make([w], 32, 5)
+    try:
+        load(opt, w, fmt, os.path.join(directory, f"history_ws{{saved_world}}.{{fmt}}"))
+    except Exception as e:
+        return type(e).__name__
+    return first_move(opt, w)
+
+if mode == "save":  # the history checkpoints another world size resumes
+    for fmt in ("pt", "dcp"):
+        opt, w = history()
+        save(opt, w, fmt, f"history_ws{{world}}")
+if mode.startswith("load_"):  # load_<fmt>_<saved world size>: resume it on this world size
+    _, fmt, saved_world = mode.split("_")
+    out[f"resized_{{fmt}}_{{saved_world}}_{{world}}"] = resume_resized(fmt, int(saved_world))
+if mode == "kernel":  # the stand-in blind to the marker, as the bitsandbytes CUDA kernel: the wrapper seeds
+    import bitsandbytes.optim.optimizer as stand_in
+    stand_in._GNORM_UNSEEDED = "_unsloth_marker_not_read"
+    for fmt in {_FORMATS!r}:
+        for bits in (8, 32):
+            w = weight()
+            source = make([w], bits, 100)
+            w.grad = torch.zeros_like(w)
+            source.step()
+            checkpoint = save(source, w, fmt, f"kernel_plain_{{bits}}")
+            w = weight()
+            opt = make([w], bits, 5)
+            load(opt, w, fmt, checkpoint)
+            resaved = save(opt, w, fmt, f"kernel_resaved_{{bits}}")
+            out[f"kernel_{{fmt}}_{{bits}}"] = first_move(opt, w)
+            w = weight()
+            opt = make([w], bits, 5)
+            load(opt, w, fmt, resaved)
+            out[f"kernel_resaved_{{fmt}}_{{bits}}"] = first_move(opt, w)
+if mode != "main":
+    if dist.get_rank() == 0:
+        print("OUT " + json.dumps(out), flush = True)
+    dist.destroy_process_group()
+    sys.exit(0)
 
 # 1. resume a clipping-off checkpoint with percentile clipping on
 for bits in (8, 32):
@@ -81,19 +170,53 @@ for bits in (8, 32):
                 first = i
         out[f"resume_{{bits}}_{{percentile}}"] = first
 
+# 1b. the same through each checkpoint format, and after a save made before the first resumed step
+for fmt in {_FORMATS!r}:
+    for bits in (8, 32):
+        w = weight()
+        source = make([w], bits, 100)
+        w.grad = torch.zeros_like(w)
+        source.step()
+        checkpoint = save(source, w, fmt, f"plain_{{bits}}")
+        w = weight()
+        opt = make([w], bits, 5)
+        load(opt, w, fmt, checkpoint)
+        resaved = save(opt, w, fmt, f"resaved_{{bits}}")
+        out[f"native_{{fmt}}_{{bits}}"] = first_move(opt, w)
+        w = weight()
+        opt = make([w], bits, 5)
+        load(opt, w, fmt, resaved)
+        out[f"resaved_{{fmt}}_{{bits}}"] = first_move(opt, w)
+
+# 1c. a restored, nonzero history is kept: the first step is clipped against it, not re-seeded
+for fmt in {_FORMATS!r}:
+    opt, w = history()
+    checkpoint = save(opt, w, fmt, "history_same")
+    w = weight()
+    opt = make([w], 32, 5)
+    load(opt, w, fmt, checkpoint)
+    out[f"kept_{{fmt}}"] = torch.equal(opt.state[w]["gnorm_vec"], torch.full((100,), 256.0)) and not opt.state[w].get(
+        "_unsloth_gnorm_vec_unseeded", False
+    )
+
+# 1d. this world size's history checkpoints, for the 1-rank resume
+for fmt in ("pt", "dcp"):
+    opt, w = history()
+    save(opt, w, fmt, f"history_ws{{world}}")
+
 # 2. an invalid override on the second weight is refused before the first weight steps
 manager = bnb.optim.GlobalOptimManager.get_instance()
-for bad in {_BAD!r}:
+for key, bad in [("percentile_clipping", b) for b in {_BAD!r}] + [("optim_bits", 16)]:
     manager.initialize()
     x, y = weight(), weight()
     opt = make([x, y], 32, 100)
     manager.register_parameters([x, y])
-    manager.override_config(y, "percentile_clipping", bad)
+    manager.override_config(y, key, bad)
     x.grad, y.grad = torch.ones_like(x), torch.ones_like(y)
     try:
         opt.step()
         error = None
-    except ValueError as e:
+    except (ValueError, NotImplementedError) as e:
         error = type(e).__name__
     out[f"invalid_{{bad}}"] = dict(
         error = error,
@@ -112,13 +235,13 @@ OFFLOAD = (
     + f"""
 from unsloth.optimizers.state_offload import _StateOffloader
 manager = bnb.optim.GlobalOptimManager.get_instance()
-for bad in {_BAD!r} + (5,):
+for key, bad in [("percentile_clipping", b) for b in {_BAD!r} + (5,)] + [("optim_bits", 16)]:
     manager.initialize()
     first, second = [torch.nn.Parameter(torch.ones(64)) for _ in range(2)]
     params = [first, second]
     opt = bnb.optim.AdamW(params, lr = 0.1, weight_decay = 0.0)
     manager.register_parameters(params)
-    manager.override_config(second, "percentile_clipping", bad)
+    manager.override_config(second, key, bad)
     for p in params:
         p.grad = torch.ones_like(p)
     offloader = _StateOffloader(opt, pin_memory = False, chunk_bytes = 512)
@@ -126,7 +249,7 @@ for bad in {_BAD!r} + (5,):
     try:
         offloader._step_params(opt, (), {{}}, params)
         error = None
-    except ValueError as e:
+    except (ValueError, NotImplementedError) as e:
         error = type(e).__name__
     out[str(bad)] = dict(
         error = error,
@@ -154,15 +277,13 @@ def _out(proc):
     return json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
 
 
-@pytest.fixture(scope = "module")
-def fsdp2(tmp_path_factory):
-    dist = pytest.importorskip("torch.distributed")
-    if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip(
-            reason = "the FSDP2 cases spawn 2 CPU ranks, which need torch.distributed with Gloo"
-        )
-    script = tmp_path_factory.mktemp("fsdp2_clip") / "worker.py"
-    script.write_text(textwrap.dedent(FSDP2))
+def _ranks(
+    script,
+    n,
+    mode,
+    directory,
+    check = True,
+):
     proc = subprocess.run(
         [
             sys.executable,
@@ -170,8 +291,10 @@ def fsdp2(tmp_path_factory):
             "torch.distributed.run",
             "--standalone",
             "--nproc_per_node",
-            "2",
+            str(n),
             str(script),
+            mode,
+            str(directory),
         ],
         capture_output = True,
         text = True,
@@ -179,7 +302,38 @@ def fsdp2(tmp_path_factory):
         timeout = 600,
         cwd = REPO,
     )
+    if not check and proc.returncode != 0:
+        return {"error": proc.stderr[-4000:]}
     return _out(proc)
+
+
+@pytest.fixture(scope = "module")
+def fsdp2(tmp_path_factory):
+    dist = pytest.importorskip("torch.distributed")
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip(
+            reason = "the FSDP2 cases spawn 2 CPU ranks, which need torch.distributed with Gloo"
+        )
+    try:
+        from torch.distributed.tensor import Shard, distribute_tensor, init_device_mesh  # noqa: F401
+    except ImportError:
+        pytest.skip(
+            reason = "the FSDP2 cases need the public torch.distributed.tensor (torch >= 2.5)"
+        )
+    directory = tmp_path_factory.mktemp("fsdp2_clip")
+    script = directory / "worker.py"
+    script.write_text(textwrap.dedent(FSDP2))
+    # 1 and 2 ranks save clipping history (2 ranks also run the other cases); then each resumes on the other
+    out = _ranks(script, 1, "save", directory)
+    out.update(_ranks(script, 2, "main", directory))
+    out.update(_ranks(script, 2, "kernel", directory))
+    for fmt in ("pt", "dcp"):
+        for saved, loaded in ((2, 1), (1, 2)):
+            result = _ranks(script, loaded, f"load_{fmt}_{saved}", directory, check = False)
+            out[f"resized_{fmt}_{saved}_{loaded}"] = result.get(
+                f"resized_{fmt}_{saved}_{loaded}", result
+            )
+    return out
 
 
 @pytest.fixture(scope = "module")
@@ -202,17 +356,52 @@ def test_fsdp2_resume_without_history_moves_on_first_step(fsdp2, bits, percentil
     assert fsdp2[f"resume_{bits}_{percentile}"] == 1, fsdp2
 
 
-@pytest.mark.parametrize("bad", _BAD)
+@pytest.mark.parametrize("fmt", _FORMATS)
+@pytest.mark.parametrize("bits", [8, 32])
+def test_fsdp2_checkpoint_without_history_moves_on_first_step(fsdp2, fmt, bits):
+    # Before (pt): torch's full-state load template kept its zero-gradient-step history, read as restored.
+    assert fsdp2[f"native_{fmt}_{bits}"] == 1, fsdp2
+
+
+@pytest.mark.parametrize("fmt", _FORMATS)
+@pytest.mark.parametrize("bits", [8, 32])
+def test_fsdp2_save_before_first_step_keeps_history_unseeded(fsdp2, fmt, bits):
+    # Before: the re-save exported the pending zero history and the next resume clipped against it.
+    assert fsdp2[f"resaved_{fmt}_{bits}"] == 1, fsdp2
+
+
+@pytest.mark.parametrize("fmt", _FORMATS)
+@pytest.mark.parametrize("bits", [8, 32])
+def test_fsdp2_wrapper_seeds_history_for_bitsandbytes_kernel(fsdp2, fmt, bits):
+    # bitsandbytes fills the history only on step 1, so the FSDP2 wrapper seeds it before a resumed step.
+    assert fsdp2[f"kernel_{fmt}_{bits}"] == 1, fsdp2
+    assert fsdp2[f"kernel_resaved_{fmt}_{bits}"] == 1, fsdp2
+
+
+@pytest.mark.parametrize("fmt", _FORMATS)
+def test_fsdp2_restored_history_is_kept(fsdp2, fmt):
+    assert fsdp2[f"kept_{fmt}"] is True, fsdp2
+
+
+@pytest.mark.parametrize("fmt", ["pt", "dcp"])
+@pytest.mark.parametrize("saved, loaded", [(2, 1), (1, 2)])
+def test_fsdp2_history_resumes_on_another_world_size(fsdp2, fmt, saved, loaded):
+    # Before (dcp): the mesh-sized history failed dcp.load's size check before the loader could drop it.
+    assert fsdp2[f"resized_{fmt}_{saved}_{loaded}"] == 1, fsdp2
+
+
+@pytest.mark.parametrize("bad", _BAD + (16,))
 def test_fsdp2_invalid_override_refused_before_any_weight_steps(fsdp2, bad):
     result = fsdp2[f"invalid_{bad}"]
-    assert result == dict(error = "ValueError", x_unchanged = True, x_step = 0), result
+    error = "NotImplementedError" if bad == 16 else "ValueError"
+    assert result == dict(error = error, x_unchanged = True, x_step = 0), result
 
 
-@pytest.mark.parametrize("bad", _BAD)
+@pytest.mark.parametrize("bad", _BAD + (16,))
 def test_offload_chunks_invalid_override_refused_before_any_chunk_steps(offload, bad):
     result = offload[str(bad)]
     assert result == dict(
-        error = "ValueError",
+        error = "NotImplementedError" if bad == 16 else "ValueError",
         first_unchanged = True,
         second_unchanged = True,
         first_step = 0,

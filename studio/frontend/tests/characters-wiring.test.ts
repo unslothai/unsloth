@@ -144,6 +144,14 @@ test("a token count rebuilds its character run after a card, persona or scene ed
   assert.match(count, /const \{ characters, personas, scenes \} = useCharactersStore\.getState\(\);/);
   assert.match(count, /cached\.inputs\.every\(\(value, index\) => value === inputs\[index\]\)/);
   assert.match(count, /else entry\.inputs = countInputs\(threadId\);/);
+  for (const key of ["exampleDialogue", "trimIncomplete", "collapseBlankLines", "loreScanDepth", "loreBudget", "replyOrder", "allowSelfReplies"]) {
+    assert.match(count, new RegExp(`prefs\\.${key},`), key);
+  }
+});
+
+test("Use as persona swaps the card's {{char}} and {{user}}, so the persona describes itself", () => {
+  const actions = read("features/characters/actions.ts");
+  assert.match(actions, /description: applyNameMacros\(character\.description, "\{\{user\}\}", "\{\{char\}\}"\)/);
 });
 
 test("a card import batch stops when the signed-in account changes", () => {

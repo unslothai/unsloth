@@ -623,10 +623,29 @@ def _load_quantizing(
     return loaded
 
 
+def _gguf_scaled_params(hf_quantizer):
+    """Model parameter names a `.scale` tensor of the GGUF scales; None when they cannot be resolved (every
+    parameter is then treated as scaled)."""
+    if not getattr(hf_quantizer, "_unsloth_weight_scales", None):
+        return frozenset()
+    if "_unsloth_fsdp2_scaled_params" in hf_quantizer.__dict__:
+        return hf_quantizer.__dict__["_unsloth_fsdp2_scaled_params"]
+    try:
+        from .gguf_packed import _weight_scale_targets
+        names = frozenset(_weight_scale_targets(hf_quantizer)[0])
+    except Exception:
+        names = None
+    hf_quantizer.__dict__["_unsloth_fsdp2_scaled_params"] = names
+    return names
+
+
 def _gguf_chunk_target(model, module_path, module, pname, p, hf_quantizer):
     if not isinstance(p, torch.Tensor) or p.is_meta or p.dtype != torch.uint8 or p.dim() < 2:
         return False
-    if _preload(p) is not None or getattr(hf_quantizer, "_unsloth_weight_scales", None):
+    if _preload(p) is not None:
+        return False
+    scaled = _gguf_scaled_params(hf_quantizer)
+    if scaled is None or f"{module_path}.{pname}" in scaled:
         return False  # a GGUF weight scale is folded into the whole weight after the load
     if pname in (module.__dict__.get("_unsloth_gguf_expert_types") or {}):
         # Expert parallel loading reads its own expert range (gguf_packed._cut_expert_rows).
@@ -730,7 +749,7 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
     if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
         print(
             "Unsloth: this GGUF has weight scales, which are folded into whole weights after the load, so native "
-            "FSDP2 loads it in full on every rank (and shards it afterwards)."
+            "FSDP2 loads the scaled weights in full on every rank (and shards them afterwards)."
         )
     if live and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
         whole = counts["loaded_bytes"]

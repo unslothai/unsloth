@@ -81,8 +81,10 @@ export function modelConfigTarget(
   id: string,
   meta: ModelSelectorChangeMeta,
   displayName?: string,
+  exportTag?: string,
 ): ModelPickTarget {
   const name = displayName?.trim() || modelDisplayName(id);
+  const tag = [exportTag?.trim(), meta.ggufVariant].filter(Boolean).join(" · ");
   const isGguf = meta.isGguf ?? Boolean(meta.ggufVariant);
   const separateLoadId =
     meta.source === "hub" && Boolean(meta.loadId?.trim()) && meta.loadId !== id
@@ -91,7 +93,8 @@ export function modelConfigTarget(
   const loadId = separateLoadId ?? id;
   return {
     id: loadId,
-    displayName: meta.ggufVariant ? `${name} · ${meta.ggufVariant}` : name,
+    displayName: tag ? `${name} · ${tag}` : name,
+    ...(exportTag?.trim() ? { nameTag: { name, tag } } : {}),
     ggufVariant: meta.ggufVariant ?? null,
     isGguf,
     apiLoadable: apiAutoSwitchMayLoad([id, loadId], meta.isLora),

@@ -1589,7 +1589,7 @@ export function ChatSettingsPanel({
                 value={params.topP}
                 min={0}
                 max={1}
-                step={0.05}
+                step={0.01}
                 onChange={set("topP")}
                 format={(v) => (v === 1 ? "Off" : undefined)}
                 info="Nucleus sampling. Restricts choices to the smallest set of tokens whose cumulative probability reaches this threshold. 1.0 = off."
@@ -1654,7 +1654,7 @@ export function ChatSettingsPanel({
                 value={params.repetitionPenalty}
                 min={1}
                 max={2}
-                step={0.05}
+                step={0.01}
                 onChange={set("repetitionPenalty")}
                 format={(v) => (v === 1 ? "Off" : undefined)}
                 info="Down-weights tokens that have already appeared, reducing repetition. 1.0 = off; higher values penalize more strongly."
@@ -1666,7 +1666,7 @@ export function ChatSettingsPanel({
                 value={params.presencePenalty}
                 min={0}
                 max={2}
-                step={0.1}
+                step={0.01}
                 onChange={set("presencePenalty")}
                 format={(v) => (v === 0 ? "Off" : undefined)}
                 info="Penalizes any token that has already appeared at least once, encouraging the model to introduce new topics. 0 = off."

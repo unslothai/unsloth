@@ -32,6 +32,8 @@ def _lift(
         "keep_gguf_int8_codes": _keep_codes,
         "_generic_decode_graphs": types.SimpleNamespace(_ATTR = "_unsloth_generic_decode_graphs"),
         "_release_decode_graphs_on_train": lambda model: _DEFERRED.append(model),
+        "fp8_lora_attached": lambda model: False,
+        "reattach_fp8_lora_on_train": lambda model: None,
     }
     exec(compile(ast.Module(body = [node], type_ignores = []), VISION, "exec"), ns)
     return ns["_generate_restoring_training_mode"]
