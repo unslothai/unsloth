@@ -223,15 +223,17 @@ def generate_with_decode_promote(generate, for_training = None):
 
     @functools.wraps(generate)
     def promoting(self, *args, **kwargs):
-        if not _enabled() or not torch.cuda.is_available():
+        swapper = _swapper(self) if torch.cuda.is_available() else None
+        if swapper is None:
             return generate(self, *args, **kwargs)
-        swapper = _swapper(self)
-        ids = _input_ids(args, kwargs) if swapper is not None else None
-        if ids is None or not _on_cuda(ids):
-            return generate(self, *args, **kwargs)
-        batch, prompt_len = int(ids.shape[0]), int(ids.shape[-1])
-        new_tokens = _max_new_tokens(self, kwargs, prompt_len)
+        ids = _input_ids(args, kwargs) if _enabled() else None
+        batch = prompt_len = new_tokens = None
+        if ids is not None and _on_cuda(ids):
+            batch, prompt_len = int(ids.shape[0]), int(ids.shape[-1])
+            new_tokens = _max_new_tokens(self, kwargs, prompt_len)
         if new_tokens is None or new_tokens < _MIN_NEW_TOKENS:
+            # Not sized or recovered here: layers an earlier generate kept go back to disk first.
+            demote_for_training(self)
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
         key = (rows, _bucket(prompt_len))
