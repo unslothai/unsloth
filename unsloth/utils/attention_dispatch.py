@@ -163,8 +163,7 @@ def _masked_sdpa_needs_alignment(Q, K, attn_mask):
 
 
 def _segment_training_sdpa(*args, **kwargs):
-    """Per-segment packed calls: many small, varying shapes, where cuDNN's per-call cost beats its
-    faster kernel (RTX 5090 Windows padding-free SFT 1.29x slower), so the no-flash cuDNN route is skipped."""
+    """Packed segments skip the no-flash cuDNN route: cuDNN loses on small calls (RTX 5090 SFT: 1.29x slower)."""
     return _training_sdpa(*args, _no_flash_cudnn = False, **kwargs)
 
 
@@ -199,15 +198,12 @@ def _training_sdpa_call(
             with _sdpa_kernel(backends):
                 return scaled_dot_product_attention(*args, **kwargs)
     if _no_flash_cudnn and len(args) >= 3 and _no_flash_cudnn_applies(*args[:3], **kwargs):
-        # cuDNN first, mem-efficient / math behind it; length-bucketed to bound cuDNN's per-length plans.
-        # A static length already on the bucket grid is its own plan: no padded spare bucket.
-        # Keeps the caller's policy: cuDNN disabled stays off, a disabled fallback stays disabled.
+        # Length-bucketed to bound cuDNN's per-length plans; aligned lengths are not padded.
         backends = _CUDNN_FIRST_BY_INDEX[_cudnn_first_index()]
         if backends is not None:
             if torch.compiler.is_compiling():
                 return _cudnn_first_sdpa(backends, *args, **kwargs)
-            # sdpa_kernel(set_priority = True) restores only the enabled backends' order, moving
-            # disabled ones (e.g. flash) to the end for the rest of the process.
+            # Restore the full order: sdpa_kernel(set_priority) leaves disabled backends (flash) last.
             order = torch._C._get_sdp_priority_order()
             try:
                 return _cudnn_first_sdpa(backends, *args, **kwargs)
@@ -236,7 +232,6 @@ def _no_flash_cudnn_applies(
     is_causal = False,
     **kwargs,
 ):
-    """Plain causal training calls on a card in _NO_FLASH_CUDNN_TRAINING whose shape cuDNN passed."""
     if not _NO_FLASH_CUDNN_TRAINING or attn_mask is not None or dropout_p or not is_causal:
         return False
     if not (isinstance(Q, Tensor) and Q.is_cuda and Q.device.index in _NO_FLASH_CUDNN_TRAINING):
@@ -421,7 +416,6 @@ try:
         if _CUDNN_CHOICE is not None
         else None
     )
-    # Index from _cudnn_first_index: cuDNN first, then the caller's enabled efficient / math.
     _CUDNN_FIRST_BY_INDEX = (
         (None,)
         + tuple(
@@ -493,11 +487,8 @@ def _sdpa_kernel_takes_priority():
 
 
 def _no_flash_cudnn_training_devices():
-    """CUDA sm_80+ device indices whose causal training SDPA runs cuDNN attention ahead of
-    mem-efficient, on torch builds without the bundled flash kernel (every Windows wheel). There
-    SDPA falls back to mem-efficient attention, whose backward is ~3x slower than cuDNN's (RTX 5090,
-    Windows, 32q / 8kv heads, head_dim 128: 5.39 -> 1.79 ms forward + backward at 2 x 2048).
-    UNSLOTH_SDPA_NO_FLASH_CUDNN=0 keeps mem-efficient."""
+    """sm_80+ devices running causal training SDPA cuDNN-first on flash-less builds (all Windows wheels).
+    Mem-efficient's backward is ~3x slower there (RTX 5090 Windows: 5.39 -> 1.79 ms fwd+bwd at 2 x 2048)."""
     if os.environ.get("UNSLOTH_SDPA_NO_FLASH_CUDNN", "1").lower() in ("0", "false", "no", "off"):
         return frozenset()
     if torch.version.hip is not None or not torch.cuda.is_available():
@@ -955,8 +946,6 @@ def _constant_probe(fn):
 
 
 def _cudnn_first_index():
-    """_CUDNN_FIRST_BY_INDEX index: 0 when the caller disabled cuDNN SDPA, else 1 + efficient (1) /
-    math (2) enabled bits."""
     cuda = torch.backends.cuda
     if not cuda.cudnn_sdp_enabled():
         return 0
@@ -1711,8 +1700,7 @@ _NO_FLASH_CUDNN_OK = {}
 
 
 def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
-    """cuDNN is SDPA's pick for this causal shape under _CUDNN_FIRST_BACKENDS and one real forward
-    and backward matches mem-efficient attention; cached per shape (False keeps mem-efficient)."""
+    """True if cuDNN is SDPA's pick here and a real fwd+bwd matches mem-efficient; cached per shape."""
     key = (device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa)
     if key not in _NO_FLASH_CUDNN_OK:
         from .hf_packed_attention import _no_saved_tensor_hooks

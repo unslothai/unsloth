@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Torch builds without the bundled flash kernel (Windows wheels): causal training SDPA runs cuDNN
-attention ahead of mem-efficient on sm_80+ when the shape probe passes; everything else is unchanged."""
 
 import pytest
 import torch
@@ -72,9 +70,7 @@ def test_causal_training_call_runs_cudnn_first(monkeypatch):
     assert call["cudnn"] and not call["flash"]
     if call["order"]:
         assert call["order"][0] == int(torch.nn.attention.SDPBackend.CUDNN_ATTENTION)
-    # Unaligned length: padded to the cuDNN length bucket, sliced back.
     assert call["q_len"] % ad._CUDNN_LENGTH_BUCKET == 0
-    # The caller's policy is restored afterwards.
     assert torch.backends.cuda.flash_sdp_enabled()
 
 
@@ -122,7 +118,6 @@ def test_device_set_gates(monkeypatch):
     monkeypatch.delenv("UNSLOTH_SDPA_NO_FLASH_CUDNN", raising = False)
     monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)
     assert ad._no_flash_cudnn_training_devices() == frozenset({0, 2})
-    # Builds with flash keep SDPA's own pick.
     monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)
     assert ad._no_flash_cudnn_training_devices() == frozenset()
     monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)
@@ -143,7 +138,6 @@ def test_probe_on_gpu():
 
 
 def test_packed_segment_calls_keep_their_kernel(monkeypatch):
-    # Padding-free / packed rows run one small SDPA call per segment length: cuDNN's per-call cost loses there.
     seen = _record(monkeypatch)
     q, k, v = _qkv(q_len = 6)
     lengths = (2, 4)
@@ -185,7 +179,6 @@ def test_caller_disabled_fallback_stays_disabled(monkeypatch):
 
 
 def test_priority_order_is_restored_exactly(monkeypatch):
-    # sdpa_kernel(set_priority = True) alone moves a disabled backend to the end on exit.
     if not hasattr(torch._C, "_get_sdp_priority_order"):
         pytest.skip("this torch has no SDPA priority order to restore")
     seen = _record(monkeypatch)
