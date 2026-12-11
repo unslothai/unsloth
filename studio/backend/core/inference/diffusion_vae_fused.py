@@ -501,7 +501,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 tl.float32
             )
             acc += tl.sum(v * v, axis = 0)
-        inv = scale / tl.maximum(tl.sqrt(acc), 1e-12)  # F.normalize: x / max(||x||_2, 1e-12)
+        inv = scale / tl.maximum(
+            tl.sqrt(acc), 1e-12, propagate_nan = tl.PropagateNan.ALL
+        )  # F.normalize's clamp
         for c0 in range(0, C, BLOCK_C):
             c = c0 + tl.arange(0, BLOCK_C)
             cm = c < C
@@ -556,12 +558,44 @@ _ROCM_BLOCK_S = 128
 _ROCM_BLOCK_C = 16
 
 
-def _gfx_arch(torch: Any) -> str:
+_ROCM_MIN_TRITON = (
+    3,
+    8,
+)  # the measured stack; 3.7.x miscompiles runtime-bounded loops on gfx1151 (triton#11378)
+
+
+def _gfx_arch(torch: Any, index: Optional[int] = None) -> str:
     try:
-        props = torch.cuda.get_device_properties(torch.cuda.current_device())
+        props = torch.cuda.get_device_properties(
+            torch.cuda.current_device() if index is None else index
+        )
         return str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
     except Exception:  # noqa: BLE001
         return ""
+
+
+@lru_cache(maxsize = 16)
+def _rocm_device_ok(index: int) -> bool:
+    """The operand's own card is a measured arch (a mixed-GPU host may hold others)."""
+    return _gfx_arch(_torch(), index) in _ROCM_ARCHS
+
+
+@lru_cache(maxsize = 1)
+def _rocm_triton_ok() -> bool:
+    try:
+        import re
+
+        import triton
+
+        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
+        return bool(m) and (int(m.group(1)), int(m.group(2))) >= _ROCM_MIN_TRITON
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _has_offload_hook(module: Any) -> bool:
+    """An accelerate hook (sequential / leaf offload) owns this module's forward slot: leave it stock."""
+    return any(getattr(m, "_hf_hook", None) is not None for m in module.modules())
 
 
 def rocm_runtime_ok() -> bool:
@@ -578,11 +612,20 @@ def rocm_runtime_ok() -> bool:
         or _gfx_arch(torch) not in _ROCM_ARCHS
     ):
         return False
-    return _triton_version_ok() and _toolchain_ok() and _kernels() is not None
+    return _rocm_triton_ok() and _toolchain_ok() and _kernels() is not None
 
 
 def _rms_nchw_fusable(x: Any, norm: Any) -> bool:
-    return x.is_cuda and _rms_nchw_shape_ok(x, norm)
+    torch = _torch()
+    return (
+        x.is_cuda
+        and _rocm_device_ok(
+            x.device.index if x.device.index is not None else torch.cuda.current_device()
+        )
+        and _rms_nchw_shape_ok(x, norm)
+        # stock returns a differentiable result there; this kernel does not
+        and not (torch.is_grad_enabled() and (x.requires_grad or norm.gamma.requires_grad))
+    )
 
 
 def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
@@ -597,6 +640,13 @@ def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
         and getattr(norm, "channel_first", False)
         and not _is_pixel_norm(norm)
         and _rms_params(norm) is not None
+        # same dtype and card as x: stock promotes mixed dtypes (bf16 x, fp32 gamma -> fp32 out)
+        and norm.gamma.dtype == x.dtype
+        and norm.gamma.device == x.device
+        and (
+            not isinstance(norm.bias, torch.Tensor)
+            or (norm.bias.dtype == x.dtype and norm.bias.device == x.device)
+        )
     )
 
 
@@ -627,7 +677,12 @@ def rms_norm_act_nchw(
 
 
 def rocm_will_install(vae: Any) -> bool:
-    return vae is not None and type(vae).__name__ in _ROCM_VAES and rocm_runtime_ok()
+    return (
+        vae is not None
+        and type(vae).__name__ in _ROCM_VAES
+        and not _has_offload_hook(getattr(vae, "decoder", None) or vae)
+        and rocm_runtime_ok()
+    )
 
 
 def install_rocm(vae: Any, logger: Any = None) -> int:
@@ -640,7 +695,11 @@ def install_rocm(vae: Any, logger: Any = None) -> int:
     if done:
         return done
     dec = getattr(vae, "decoder", None)
-    if dec is None:
+    if dec is None or _has_offload_hook(dec):
+        if dec is not None and logger is not None:
+            logger.info(
+                "diffusion.vae_fused: ROCm RMS norm pass skipped: the decoder is offload-hooked"
+            )
         return 0
     owners: dict = {}
     for m in dec.modules():

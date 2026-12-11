@@ -18,24 +18,28 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_vae_fused as F  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1]
+_REAL_ROCM_TRITON_OK = F._rocm_triton_ok
 
 
 @pytest.fixture
 def rocm(monkeypatch):
     """A ROCm build on gfx1151 with a usable Triton, faked on any host."""
     state = {"arch": "gfx1151"}
-    diffusers = pytest.importorskip("diffusers")
-    for name in (
-        "AutoencoderKL",
-        "AutoencoderKLWan",
-        "AutoencoderKLQwenImage",
-        "AutoencoderKLQwenImage21",
-    ):
-        getattr(diffusers, name)  # import before CUDA is faked available
+    try:
+        import diffusers
+        for name in (
+            "AutoencoderKL",
+            "AutoencoderKLWan",
+            "AutoencoderKLQwenImage",
+            "AutoencoderKLQwenImage21",
+        ):
+            getattr(diffusers, name, None)  # import before CUDA is faked available
+    except ImportError:
+        pass
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(F, "is_rocm_torch", lambda *_a, **_k: True)
-    monkeypatch.setattr(F, "_gfx_arch", lambda _t: state["arch"])
-    monkeypatch.setattr(F, "_triton_version_ok", lambda: True)
+    monkeypatch.setattr(F, "_gfx_arch", lambda *_a: state["arch"])
+    monkeypatch.setattr(F, "_rocm_triton_ok", lambda: True)
     monkeypatch.setattr(F, "_toolchain_ok", lambda: True)
     monkeypatch.setattr(F, "_kernels", lambda: object())
     monkeypatch.delenv(F.VAE_FUSED_ENV, raising = False)
@@ -60,17 +64,39 @@ def test_rocm_gate_measured_arch_only(rocm, monkeypatch):
 def test_rocm_gate_off_on_nvidia(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(F, "is_rocm_torch", lambda *_a, **_k: False)
-    monkeypatch.setattr(F, "_gfx_arch", lambda _t: "gfx1151")
+    monkeypatch.setattr(F, "_gfx_arch", lambda *_a: "gfx1151")
     assert not F.rocm_runtime_ok()
 
 
-def test_rocm_gate_needs_triton(rocm, monkeypatch):
-    monkeypatch.setattr(F, "_triton_version_ok", lambda: False)
+def test_rocm_gate_needs_the_measured_triton(rocm, monkeypatch):
+    monkeypatch.setattr(F, "_rocm_triton_ok", lambda: False)
     assert not F.rocm_runtime_ok()
+
+    class Triton:
+        __version__ = "3.7.1"
+
+    monkeypatch.setitem(sys.modules, "triton", Triton)
+    assert (
+        not _REAL_ROCM_TRITON_OK.__wrapped__()
+    )  # 3.7.x: runtime-bounded loops miscompile on gfx1151
+    Triton.__version__ = "3.8.0"
+    assert _REAL_ROCM_TRITON_OK.__wrapped__()
+
+
+def test_rocm_device_check_reads_the_operand_card(monkeypatch):
+    archs = {0: "gfx1151", 1: "gfx942"}
+    monkeypatch.setattr(F, "_gfx_arch", lambda _t, index = None: archs[0 if index is None else index])
+    F._rocm_device_ok.cache_clear()
+    try:
+        assert F._rocm_device_ok(0) and not F._rocm_device_ok(1)
+    finally:
+        F._rocm_device_ok.cache_clear()
 
 
 def _qwen21():
     diffusers = pytest.importorskip("diffusers")
+    if not hasattr(diffusers, "AutoencoderKLQwenImage21"):
+        pytest.skip("diffusers without AutoencoderKLQwenImage21")
     torch.manual_seed(0)
     return diffusers.AutoencoderKLQwenImage21(
         base_dim = 16, decoder_base_dim = 16, z_dim = 8, dim_mult = [1, 2, 2], num_res_blocks = 1, in_channels = 4,
@@ -84,6 +110,35 @@ def _qwen():
     return diffusers.AutoencoderKLQwenImage(
         base_dim = 16, z_dim = 4, dim_mult = [1, 2, 2], num_res_blocks = 1, temperal_downsample = [False, True]
     ).eval()  # fmt: skip
+
+
+def test_install_rocm_skips_offload_hooked_decoder(rocm, monkeypatch):
+    _fake_kernel(monkeypatch)
+    vae = _qwen21()
+    next(
+        m for m in vae.decoder.modules() if F._is_rms(m)
+    )._hf_hook = object()  # accelerate's leaf hook marker
+    assert not F.rocm_will_install(vae)
+    assert F.install(vae) == 0 and not any("forward" in m.__dict__ for m in vae.modules())
+
+
+def test_rocm_mixed_dtype_or_grad_runs_stock(rocm, monkeypatch):
+    vae = _qwen21()
+    norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
+    x = torch.randn(1, norm.gamma.shape[0], 1, 4, 6)
+    assert F._rms_nchw_shape_ok(x, norm)
+    assert not F._rms_nchw_shape_ok(
+        x.to(torch.bfloat16), norm
+    )  # stock promotes bf16 x fp32 gamma to fp32
+    monkeypatch.setattr(F, "_rocm_device_ok", lambda _i: True)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda _s: True))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    with torch.no_grad():
+        assert F._rms_nchw_fusable(x, norm)
+    with torch.enable_grad():
+        assert not F._rms_nchw_fusable(
+            x, norm
+        )  # gamma requires grad: stock keeps the autograd graph
 
 
 def _fake_kernel(monkeypatch):
@@ -176,11 +231,21 @@ def test_rocm_fused_planned_keeps_vae_compile_off(monkeypatch):
         vae = object()
         transformer = object()
 
-    monkeypatch.setattr(F, "rocm_will_install", lambda _v: True)
+    class Unet(Pipe):
+        unet = (
+            object()
+        )  # a U-Net always compiles its VAE decode: the control that flips with the ROCm plan
+
     monkeypatch.setattr(S, "_fused_vae_planned", lambda _p: False)
+    monkeypatch.setattr(S, "_denoiser_unet", lambda p: getattr(p, "unet", None))
     monkeypatch.delenv(S.COMPILE_VAE_ENV, raising = False)
-    assert S._rocm_fused_vae_planned(Pipe()) is True
-    assert S._vae_decode_compile_allowed(Pipe(), "max") is False
+    monkeypatch.setattr(F, "rocm_will_install", lambda _v: False)
+    assert S._vae_decode_compile_allowed(Unet(), "default") is True
+    monkeypatch.setattr(F, "rocm_will_install", lambda _v: True)
+    assert S._rocm_fused_vae_planned(Unet()) is True
+    assert S._vae_decode_compile_allowed(Unet(), "default") is False
+    monkeypatch.setenv(S.COMPILE_VAE_ENV, "1")  # forced compile: the ROCm pass is not planned
+    assert S._rocm_fused_vae_planned(Unet()) is False
 
 
 _KERNEL_CHILD = textwrap.dedent(
@@ -216,6 +281,13 @@ _KERNEL_CHILD = textwrap.dedent(
             fused = F.rms_norm_act_nchw(xb, nb, True).float()
         # bf16: one rounding, so no further from the fp32 math than the stock chain
         assert (fused - ref32).norm() <= (stock - ref32).norm() * 1.01, ((fused - ref32).norm(), (stock - ref32).norm())
+    nan_norm = QwenImage21RMS_norm(4, images = False)
+    xn = torch.randn(1, 4, 1, 2, 3)
+    xn[0, 1, 0, 1, 2] = float("nan")
+    with torch.no_grad():
+        got = F.rms_norm_act_nchw(xn, nan_norm, False)
+        want = type(nan_norm).forward(nan_norm, xn)
+    assert torch.equal(got.isnan(), want.isnan()), (got, want)  # the whole pixel is NaN, like F.normalize
     assert F.ENGAGED.get("rocm_rms_act", 0) >= 4 and F.ENGAGED.get("rocm_rms", 0) >= 4
     assert worst < 1e-5, worst
     print("OK", worst)
