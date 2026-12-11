@@ -8,7 +8,6 @@
   "plugins": [
     {
       "name": "unsloth",
-      "displayName": "Unsloth",
       "source": "./plugins/unsloth",
       "description": "Teach coding agents how to install Unsloth, start agents against local models, fine-tune with the Core API, and connect Studio MCP.",
       "category": "development",
