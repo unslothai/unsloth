@@ -311,6 +311,8 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .inkling2_default_load import inkling2_nf4_experts_only
+from .inkling2_packed import convert_inkling2_packed_experts_to_nf4
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
     _remember_gguf_load,
@@ -5994,6 +5996,8 @@ class FastBaseModel:
                 quantize_moe_experts_if_requested(
                     model, full_finetuning = full_finetuning, load_in_fp8 = load_in_fp8
                 )
+                if inkling2_nf4_experts_only():
+                    convert_inkling2_packed_experts_to_nf4(model, dtype = torch_dtype)
                 if full_finetuning:
                     _dequantize_bitsandbytes_for_full_finetuning(model, torch_dtype, model_name)
                 elif fsdp2_requested():

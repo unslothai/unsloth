@@ -40,6 +40,7 @@ from .inkling2_default_load import (
     inkling2_default_load_device_map,
     inkling2_default_load_scope,
     resolve_inkling2_default_load,
+    resolve_inkling2_nf4_experts_only,
 )
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
@@ -1974,6 +1975,24 @@ class FastLanguageModel(FastLlamaModel):
             max_memory = kwargs.get("max_memory", None)
             or (device_map_planner_kwargs or {}).get("max_memory", None),
         )
+        load_in_4bit, load_in_16bit = resolve_inkling2_nf4_experts_only(
+            model_name,
+            load_in_4bit,
+            load_in_16bit,
+            load_in_8bit = load_in_8bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,
+            quantization_config = kwargs.get("quantization_config", None),
+            llm_int8_skip_modules = kwargs.get("llm_int8_skip_modules", None),
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+            dtype = dtype,
+        )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
@@ -3105,6 +3124,24 @@ class FastModel(FastBaseModel):
             cache_dir = kwargs.get("cache_dir", None),
             max_memory = kwargs.get("max_memory", None)
             or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        load_in_4bit, load_in_16bit = resolve_inkling2_nf4_experts_only(
+            model_name,
+            load_in_4bit,
+            load_in_16bit,
+            load_in_8bit = load_in_8bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,
+            quantization_config = kwargs.get("quantization_config", None),
+            llm_int8_skip_modules = kwargs.get("llm_int8_skip_modules", None),
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+            dtype = dtype,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
