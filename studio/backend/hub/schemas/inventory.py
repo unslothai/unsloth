@@ -522,3 +522,28 @@ class ModelsFolderResponse(BaseModel):
         ...,
         description = "Path to the model download directory.",
     )
+
+
+class MoveLocalModelRequest(BaseModel):
+    """Request body for moving an on-device model between registered folders."""
+
+    path: str = Field(..., description = "Current local or HF cache path of the model")
+    destination_dir: str = Field(
+        ..., description = "Target registered custom folder or active HF cache root"
+    )
+    id: Optional[str] = Field(None, description = "Optional inventory/load row identifier")
+    leave_symlink: bool = Field(
+        False,
+        description = "Leave a symbolic link at the original path pointing to the moved model",
+    )
+
+
+class MoveLocalModelResponse(BaseModel):
+    """Result of moving an on-device model between registered folders."""
+
+    status: str = Field(..., description = "Move status ('moved')")
+    source_path: str = Field(..., description = "Original path before the move")
+    destination_path: str = Field(..., description = "Final moved path inside destination folder")
+    symlink_created: bool = Field(
+        False, description = "Whether a compatibility symlink was left at the original path"
+    )

@@ -43,6 +43,8 @@ from hub.schemas.inventory import (
     HiddenModelsResponse,
     LocalModelListResponse,
     ModelsFolderResponse,
+    MoveLocalModelRequest,
+    MoveLocalModelResponse,
     OrphanCompanionsResponse,
     RemoveScanFolderResponse,
     ScanFolderInfo,
@@ -56,6 +58,7 @@ from hub.services.models import (
     gguf_variants,
     local_inventory,
     local_model_actions,
+    model_mover,
 )
 
 router = APIRouter()
@@ -406,6 +409,29 @@ async def delete_local_model(
     return await local_model_actions.delete_local_model_response(
         resolve_host_path_reference(path) or path, resolve_host_path_reference(id) or id
     )
+
+
+@router.post("/local/move", response_model = MoveLocalModelResponse)
+async def move_local_model(
+    body: MoveLocalModelRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """Move an on-device or HF-cached model into another registered folder."""
+    try:
+        payload = await model_mover.move_local_model_response(
+            resolve_host_path_reference(body.path) or body.path,
+            resolve_host_path_reference(body.destination_dir) or body.destination_dir,
+            row_id = resolve_host_path_reference(body.id) or body.id,
+            leave_symlink = body.leave_symlink,
+        )
+    except HTTPException as error:
+        raise HTTPException(
+            status_code = error.status_code,
+            detail = redact_inventory_error_detail(error.detail, via_api_key = via_api_key),
+            headers = error.headers,
+        ) from error
+    return redact_host_paths(payload, via_api_key = via_api_key)
 
 
 @router.delete(
