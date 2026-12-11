@@ -20,11 +20,11 @@ export const SidebarRunSettingsRow = memo(function SidebarRunSettingsRow({
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-3",
+        "flex min-w-0 flex-col items-start gap-2",
         failed && "rounded-lg bg-amber-500/[0.08] px-3 py-2",
       )}
     >
-      <div className="min-w-0 flex-1">
+      <div className="w-full min-w-0">
         <p
           className="truncate text-ui-13 font-medium text-foreground"
           title={displayName}
@@ -41,7 +41,6 @@ export const SidebarRunSettingsRow = memo(function SidebarRunSettingsRow({
         type="button"
         variant="outline"
         size="sm"
-        className="shrink-0"
         data-test-id="sidebar-edit-run-settings"
         onClick={onEdit}
       >
