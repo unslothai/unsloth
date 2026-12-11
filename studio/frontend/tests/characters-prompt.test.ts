@@ -72,6 +72,16 @@ test("macros cover the names, comments, trim, dice and picks cards use", () => {
   assert.equal(applyMacros("{{group}}", { ...ctx, group: ["Mira", "Bo"] }), "Mira, Bo");
 });
 
+test("macros also cover the older angle-bracket names and CCv3 comment, hidden_key and reverse", () => {
+  const ctx = { char: "Mira", user: "Pat", group: ["Mira", "Bo"], now: NOW, random: () => 0 };
+  assert.equal(applyMacros("<CHAR> waves at <user>; <Group> wave back.", ctx), "Mira waves at Pat; Mira, Bo wave back.");
+  assert.equal(applyMacros("<CHARIFNOTGROUP> nods.", ctx), "Mira, Bo nods.");
+  assert.equal(applyMacros("<CHARIFNOTGROUP> nods.", { ...ctx, group: ["Mira"] }), "Mira nods.");
+  assert.equal(applyMacros("Hi{{comment: for the reader}} there{{ hidden_key: dragon }}.", ctx), "Hi there.");
+  assert.equal(applyMacros("{{reverse:Hello}} {{REVERSE: a\u{1F600}b }}", ctx), "olleH b\u{1F600}a");
+  assert.equal(applyNameMacros("<CHAR> meets <USER>", "Mira", "Pat"), "Mira meets Pat");
+});
+
 test("lorebook entries fire on whole-word keys, honor secondary logic, and keep to the budget", () => {
   const lore = book([
     entry({ id: "cat", keys: ["cat"], content: "Cats rule." }),

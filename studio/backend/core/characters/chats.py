@@ -29,7 +29,7 @@ OPENING_TEXT = "[Start a new chat]"
 MAX_GREETING_COPY_ROWS = 512
 
 _MACRO_PATTERNS = (
-    (re.compile(r"\{\{\s*char\s*\}\}|<BOT>", re.IGNORECASE), "char"),
+    (re.compile(r"\{\{\s*char\s*\}\}|<BOT>|<CHAR>", re.IGNORECASE), "char"),
     (re.compile(r"\{\{\s*user\s*\}\}|<USER>", re.IGNORECASE), "user"),
 )
 

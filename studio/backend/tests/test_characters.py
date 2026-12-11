@@ -698,6 +698,7 @@ def test_fill_names_handles_both_macro_spellings():
         chats.fill_names("{{char}} & <USER> & {{ User }}", "Ann", "Pat\\1")
         == "Ann & Pat\\1 & Pat\\1"
     )
+    assert chats.fill_names("<CHAR> waves at <char>", "Ann", "Pat") == "Ann waves at Ann"
 
 
 def test_malformed_cards_are_read_or_refused_cleanly():
