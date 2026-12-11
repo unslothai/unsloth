@@ -2864,9 +2864,7 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 HAS_UB = scale_ub is not None,
                 BLOCK_K = block_k,
                 ONE_BLOCK = block_k >= K,
-                RN_CAST = _fp8_rowwise_rn_cast(
-                    X.device
-                ),  # the route already requires a CUDA (non-ROCm) X
+                RN_CAST = _fp8_rowwise_rn_cast(X.device),  # route: CUDA, not ROCm
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
