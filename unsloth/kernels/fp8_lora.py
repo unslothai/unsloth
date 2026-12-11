@@ -1201,7 +1201,14 @@ if triton is not None:
 
     @triton.jit
     def _master_digest_kernel(
-        words_ptr, a_ptr, b_ptr, out_ptr, rows, cols, BLOCK_R: tl.constexpr, BLOCK_C: tl.constexpr
+        words_ptr,
+        a_ptr,
+        b_ptr,
+        out_ptr,
+        rows,
+        cols,
+        BLOCK_R: tl.constexpr,  # master rows per program, fixed 8
+        BLOCK_C: tl.constexpr,  # 32-bit words per column step, fixed 256
     ):
         # One read of the master: this program's rows, sum_c word * b_c, then weighted by a_r (int64, wrapping).
         r = tl.program_id(0).to(tl.int64) * BLOCK_R + tl.arange(0, BLOCK_R)
@@ -1228,7 +1235,17 @@ def _master_digest_triton(words, a, b):
     partial = torch.empty((programs,), dtype = torch.int64, device = words.device)
     with torch.cuda.device(words.device):
         _master_digest_kernel[(programs,)](
-            words, a, b, partial, rows, cols, BLOCK_R = block_r, BLOCK_C = 256, num_warps = 4
+            words,
+            a,
+            b,
+            partial,
+            rows,
+            cols,
+            BLOCK_R = block_r,
+            BLOCK_C = 256,
+            num_warps = 4,
+            # Integer-only math: nothing to fuse, so the flag only keeps every launch explicit (Triton's default).
+            enable_fp_fusion = True,
         )
     return partial.sum()
 

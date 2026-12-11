@@ -41,7 +41,10 @@ _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 
 
 @triton.jit
-def _sqrt_rn(x, SUBNORMAL_FIX: tl.constexpr = True):
+def _sqrt_rn(
+    x,
+    SUBNORMAL_FIX: tl.constexpr = True,  # scale float32 subnormals by 2**64 around the sqrt (ROCm Triton NaN)
+):
     # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient);
     # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit.
     if SUBNORMAL_FIX:
@@ -96,7 +99,12 @@ def _round_store_at(
 
 
 @triton.jit
-def _nf4_code(r, rmax, tab_ptr, BSEARCH: tl.constexpr):
+def _nf4_code(
+    r,
+    rmax,
+    tab_ptr,
+    BSEARCH: tl.constexpr,  # binary search over the midpoints, else a linear count
+):
     """Count of k in 0..14 with r > rmax * mid[k]. Sorted bounds (rmax >= 0 or nan, mids rise) make the search exact."""
     if BSEARCH:
         c = (r > rmax * tl.load(tab_ptr + 23)).to(tl.int32) * 8
@@ -134,8 +142,8 @@ def _new_sqrt_v(
     cols,
     b2,
     omb2,
-    FASTCOL: tl.constexpr,
-    SUBNORMAL_FIX: tl.constexpr,
+    FASTCOL: tl.constexpr,  # cols is a multiple of 128: one modulo per block for the column index
+    SUBNORMAL_FIX: tl.constexpr,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
 ):
     """Old (sq0, sq1) and new (s0, s1) sqrt(v) for the NB blocks of one weight."""
     j = tl.arange(0, 64).to(tl.int64)
@@ -164,10 +172,10 @@ def _new_sqrt_v(
 @triton.jit(do_not_specialize = ["T"])
 def _colmax_kernel(
     PTRS, COLS, SCR_OFF, ROWS, TILE_T, TILE_J, SCR, tab_ptr, T, b2, omb2,
-    DTYPE: tl.constexpr, RG: tl.constexpr,
-    ITER: tl.constexpr = 1,
-    FASTCOL: tl.constexpr = True,
-    SUBNORMAL_FIX: tl.constexpr = True,
+    DTYPE: tl.constexpr, RG: tl.constexpr,  # weight dtype; rows per tile step
+    ITER: tl.constexpr = 1,  # tile steps per program (RG * ITER rows)
+    FASTCOL: tl.constexpr = True,  # cols is a multiple of 128: one modulo per block for the column index
+    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
 ):  # fmt: skip
     """Column max of the new sqrt(v) into SCR (zeroed before). One atomic per column per program."""
     b = tl.program_id(0)
@@ -229,9 +237,9 @@ def _adamw4bit_kernel(
     seed,
     DTYPE: tl.constexpr,  # the weight and gradient dtype
     NB: tl.constexpr,  # 128-value blocks per program
-    FASTCOL: tl.constexpr = True,
-    BSEARCH: tl.constexpr = True,
-    SUBNORMAL_FIX: tl.constexpr = True,
+    FASTCOL: tl.constexpr = True,  # cols is a multiple of 128: one modulo per block for the column index
+    BSEARCH: tl.constexpr = True,  # binary search for the NF4 / v codes, else a linear count
+    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -285,7 +293,14 @@ def _adamw4bit_kernel(
 
 
 @triton.jit
-def _sr_code(s, n, tab_ptr, offs, seed, BSEARCH: tl.constexpr):
+def _sr_code(
+    s,
+    n,
+    tab_ptr,
+    offs,
+    seed,
+    BSEARCH: tl.constexpr,  # binary search over the v levels, else a linear count
+):
     """Stochastic code of s / n on the v levels, unbiased in sqrt(v).
     n == 0 (all-zero block): code 0, which dequantizes to 0."""
     if BSEARCH:
@@ -356,9 +371,9 @@ def _adamw32_sr_multi_kernel(
     b1, b2, omb1, omb2, eps, inv_sqrt_bc2,
     SS0, SS1, SS2, SS3,
     WF0, WF1, WF2, WF3,
-    DTYPE: tl.constexpr,
-    E: tl.constexpr,
-    SUBNORMAL_FIX: tl.constexpr = True,
+    DTYPE: tl.constexpr,  # the weight and gradient dtype
+    E: tl.constexpr,  # elements per program
+    SUBNORMAL_FIX: tl.constexpr = True,  # ROCm: scale float32 subnormals by 2**64 around the sqrt (see _sqrt_rn)
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
