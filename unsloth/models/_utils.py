@@ -7000,6 +7000,77 @@ def _unsloth_cache_reuses_one_config(cache):
         return False
 
 
+# Measured full-autotune picks on gfx1151 (Qwen3.5 gated-delta-rule shapes, K = V = 128); gfx115x only.
+_FLA_ROCM_CONFIGS = {
+    "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64": ({"BV": 32}, 4, 1),
+    "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": ({"BV": 32}, 2, 1),
+    "chunk_bwd_kernel_dqkwg": ({}, 4, 2),
+    "chunk_bwd_kernel_dv_local": ({}, 4, 2),
+    "chunk_fwd_kernel_o": ({"BK": 32, "BV": 32}, 2, 3),
+    "chunk_gated_delta_rule_fwd_kkt_solve_kernel": ({"BK": 32}, 2, 3),
+    "prepare_wy_repr_bwd_kernel": ({}, 2, 2),
+    "recompute_w_u_fwd_kernel": ({}, 8, 3),
+    "chunk_local_cumsum_scalar_kernel": ({}, 4, 3),
+    "l2norm_fwd_kernel": ({"BT": 32}, 4, 3),
+    "l2norm_bwd_kernel": ({"BT": 16}, 4, 3),
+}
+
+
+def _fla_rocm_preferred(autotuner, configs):
+    want = _FLA_ROCM_CONFIGS.get(getattr(autotuner, "kernel_name", None))
+    if want is None:
+        return None
+    kwargs, num_warps, num_stages = want
+    for config in configs:
+        if (
+            config.kwargs == kwargs
+            and config.num_warps == num_warps
+            and config.num_stages == num_stages
+            and config.pre_hook is None
+        ):
+            return config
+    return None
+
+
+def _fla_rocm_configs_measured_here():
+    try:
+        arch = str(torch.cuda.get_device_properties(0).gcnArchName)
+    except Exception:
+        return False
+    return arch.startswith("gfx115")
+
+
+def patch_fla_rocm_autotune():
+    if DEVICE_TYPE != "hip" or os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
+        return
+    if not _fla_rocm_configs_measured_here():
+        return
+    try:
+        import fla.ops.utils.cache as fla_cache
+    except Exception:
+        return
+    CachedAutotuner = getattr(fla_cache, "CachedAutotuner", None)
+    prune_configs = getattr(CachedAutotuner, "prune_configs", None)
+    if prune_configs is None or getattr(prune_configs, "_unsloth_rocm_narrow", False):
+        return
+
+    @functools.wraps(prune_configs)
+    def narrowed_prune_configs(self, *args, **kwargs):
+        # fla's early_config_prune runs first: a config it rejects for this shape is never forced.
+        configs = prune_configs(self, *args, **kwargs)
+        if len(configs) > 1:
+            preferred = _fla_rocm_preferred(self, configs)
+            if preferred is not None:
+                # zoo precompiles its pruned list too; narrow it, or every candidate still compiles.
+                if "_unsloth_to_compile" in self.__dict__:
+                    self._unsloth_to_compile = [preferred]
+                return [preferred]
+        return configs
+
+    narrowed_prune_configs._unsloth_rocm_narrow = True
+    CachedAutotuner.prune_configs = narrowed_prune_configs
+
+
 def patch_fla_autotuner_fast_path():
     """unsloth_zoo's `compile_fla_no_autotune` makes every fla Triton autotuner reuse its first
     tuned config for every key (`_ReuseBestCache`). After that, fla's `CachedAutotuner.run` still
@@ -7009,6 +7080,7 @@ def patch_fla_autotuner_fast_path():
     step. Once the config is settled, launch the kernel with it directly: same config, same kernel,
     same numerics.
     """
+    patch_fla_rocm_autotune()
     try:
         import fla.ops.utils.cache as fla_cache
     except Exception:
@@ -9563,6 +9635,8 @@ def unsloth_compile_transformers(
         )
         _finish_layernorm_check(model_type, prior_high_precision)
     _run_temporary_patches("post_compile")
+    # Before the model's first fla launch (zoo's compile above imports fla).
+    patch_fla_rocm_autotune()
     return model_types, supports_sdpa[0]
 
 
