@@ -1734,14 +1734,47 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         default = max(0, len(messages) - 1),
     )
     messages = messages[:cutoff]
-    live = {id(message) for message in conversation}
+    is_live = _live_test(conversation)
     count = 0
     for message in messages:
         if message.get("role") in ("system", "developer"):
             continue
-        if id(message) not in live:
+        if not is_live(message):
             count += 1
     return count
+
+
+def _user_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    for part in content if isinstance(content, list) else ():
+        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
+            return str(part.get("text") or "")
+    return ""
+
+
+def _live_test(conversation: list[dict]) -> Callable[[dict], bool]:
+    # A turn sent with a recall block in front is a copy, so identity alone would count it evicted.
+    from core.inference.tools import _RECALL_BLOCK
+
+    opener, closer = _RECALL_BLOCK.split("{text}")
+    live = {id(message) for message in conversation}
+    recalled = [
+        text
+        for message in conversation
+        if message.get("role") == "user" and (text := _user_text(message)).startswith(opener)
+    ]
+
+    def is_live(message: dict) -> bool:
+        if id(message) in live:
+            return True
+        if not recalled or message.get("role") != "user":
+            return False
+        tail = closer + _user_text(message)
+        return any(text.endswith(tail) for text in recalled)
+
+    return is_live
 
 
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
@@ -1808,9 +1841,9 @@ def _branch_non_system(branch: Optional[list[dict]]) -> list[dict]:
 def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict]]) -> str:
     """Text, not id or index, taken after the last eviction (first survivor may be a pin). Only moves the boundary shallower; a stale anchor never evicts live turns."""
     messages = _branch_non_system(branch)
-    live = {id(message) for message in conversation}
+    is_live = _live_test(conversation)
     last_dropped = max(
-        (index for index, message in enumerate(messages) if id(message) not in live),
+        (index for index, message in enumerate(messages) if not is_live(message)),
         default = -1,
     )
     first = last_dropped + 1
@@ -2361,9 +2394,7 @@ def _archive_and_recall(
     if not thread_id:
         return result
     try:
-        from core.inference.tools import build_conversation_recall
         from core.rag import conversation_archive
-        from core.rag.retrieval import query_vector_memo
 
         if not conversation_archive.enabled():
             return result
@@ -2397,80 +2428,219 @@ def _archive_and_recall(
         if recall_done or (cancel_check is not None and cancel_check()):
             result["counts"] = counts
             return result
-        if not force_recall:
-            # Checkpoint mode past the first turn: archiving still runs (the epoch stops being searchable otherwise); auto lookup only on the reset turn.
-            result["counts"] = counts
-            return result
 
-        top_k = _recall_top_k(recall_budget_tokens)
-        if top_k <= 0:
-            # No room, but archiving still runs so turns stay searchable and the next fit can recall them.
-            result["counts"] = counts
-            return result
+        head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
+        newest = max(keys, default = None)
+        room = max(0, int(recall_budget_tokens or 0))
+        earlier = [
+            index
+            for index in sorted(keys)
+            if index != newest and index not in attached and keys[index] in blocks
+        ]
+        # Dropping any block but the previous turn's moves the cache break back: keep those first.
+        held = sum(blocks[keys[index]]["cost"] for index in earlier[:-1])
 
-        # Exact recount decides; on overflow halve the turn count (4 -> 2 -> 1) instead of giving up.
-        attempts = []
-        attempt_k = top_k
-        while True:
-            attempts.append(attempt_k)
-            if attempt_k <= 1:
-                break
-            attempt_k = max(1, attempt_k // 2)
+        def lookup(budget: int):
+            return _search_recall(
+                conversation,
+                thread_id,
+                style = style,
+                budget_tokens = budget,
+                count_tokens = count_tokens,
+                branch_messages = branch_messages,
+                query_messages = query_messages,
+            )
 
-        recall_kwargs = {"branch_messages": branch_messages}
-        if query_messages is not None:
-            recall_kwargs["query_messages"] = query_messages
-        # Retries re-ask the same queries: encode each once and reuse lexical passes and branch checks.
-        with query_vector_memo(), conversation_archive.recall_session():
-            for index, k in enumerate(attempts):
-                recall = build_conversation_recall(
-                    conversation,
-                    thread_id,
-                    style = style,
-                    top_k = k,
-                    **recall_kwargs,
-                )
-                if not recall:
-                    result["counts"] = counts
-                    return result
+        found = None
+        if newest is not None and newest not in attached:
+            reused = blocks.get(keys[newest])
+            if reused is not None and reused["cost"] <= room:
+                found = (_inject_recall(conversation, reused, "inline"), reused, reused["cost"])
+            elif force_recall:
+                # Checkpoint mode past the first turn skips this: auto lookup only on the reset turn.
+                found = lookup(room)
+                if found is not None and held and room > held and (found[2] or 0) + held > room:
+                    found = lookup(room - held) or found
 
-                candidate = _inject_recall(conversation, recall, style)
-                if candidate is None:
-                    result["counts"] = counts
-                    return result
-
-                grew = None
-                if count_tokens is not None and recall_budget_tokens > 0:
-                    try:
-                        grew = count_tokens(candidate["conversation"]) - count_tokens(conversation)
-                    except Exception:
-                        grew = None
-                if grew is not None and grew > recall_budget_tokens:
-                    logger.info(
-                        "conversation_recall.over_budget grew=%s budget=%s top_k=%s",
-                        grew,
-                        recall_budget_tokens,
-                        k,
-                    )
-                    if index + 1 < len(attempts):
-                        continue
-                    logger.info(
-                        "conversation_recall.dropped_over_budget budget=%s", recall_budget_tokens
-                    )
-                    result["counts"] = counts
-                    return result
-
-                result["conversation"] = candidate["conversation"]
-                result["events"] = candidate["events"]
-                result["anchored"] = candidate["anchored"]
-                break
-
-        counts["recalled_chunks"] = int(recall.get("sources") or 0)
+        kept = {}
+        updated = conversation
+        if found is not None:
+            candidate, recall, cost = found
+            updated = candidate["conversation"]
+            room -= cost or 0
+            if recall.get("prefix") and cost is not None:
+                kept[keys[newest]] = {
+                    "prefix": recall["prefix"],
+                    "cost": cost,
+                    "sources": int(recall.get("sources") or 0),
+                }
+        for index in sorted(attached):
+            kept[keys[index]] = blocks[keys[index]]
+        for index in earlier:
+            block = blocks[keys[index]]
+            if block["cost"] > room:
+                continue
+            room -= block["cost"]
+            if updated is conversation:
+                updated = list(conversation)
+            updated[index] = _prefix_user_text(updated[index], block["prefix"])
+            kept[keys[index]] = block
+        _remember_recall(thread_id, head, kept)
+        result["conversation"] = updated
+        if found is not None:
+            result["events"] = candidate["events"]
+            result["anchored"] = candidate["anchored"]
+            result["recalled"] = True
+            counts["recalled_chunks"] = int(recall.get("sources") or 0)
         result["counts"] = counts
-        result["recalled"] = True
     except Exception as exc:
         logger.warning("Could not archive or recall compacted turns: %s", exc)
     return result
+
+
+def _search_recall(
+    conversation: list[dict],
+    thread_id: str,
+    *,
+    style: str,
+    budget_tokens: int,
+    count_tokens: Optional[Callable[[list[dict]], int]],
+    branch_messages: Optional[list[dict]],
+    query_messages: Optional[list[dict]],
+) -> Optional[tuple[dict, dict, Optional[int]]]:
+    from core.inference.tools import build_conversation_recall
+    from core.rag import conversation_archive
+    from core.rag.retrieval import query_vector_memo
+
+    top_k = _recall_top_k(budget_tokens)
+    if top_k <= 0:
+        return None
+
+    # Exact recount decides; on overflow halve the turn count (4 -> 2 -> 1) instead of giving up.
+    attempts = []
+    attempt_k = top_k
+    while True:
+        attempts.append(attempt_k)
+        if attempt_k <= 1:
+            break
+        attempt_k = max(1, attempt_k // 2)
+
+    recall_kwargs = {"branch_messages": branch_messages}
+    if query_messages is not None:
+        recall_kwargs["query_messages"] = query_messages
+    # Retries re-ask the same queries: encode each once and reuse lexical passes and branch checks.
+    with query_vector_memo(), conversation_archive.recall_session():
+        for index, k in enumerate(attempts):
+            recall = build_conversation_recall(
+                conversation,
+                thread_id,
+                style = style,
+                top_k = k,
+                **recall_kwargs,
+            )
+            if not recall:
+                return None
+
+            candidate = _inject_recall(conversation, recall, style)
+            if candidate is None:
+                return None
+
+            grew = None
+            if count_tokens is not None and budget_tokens > 0:
+                try:
+                    grew = count_tokens(candidate["conversation"]) - count_tokens(conversation)
+                except Exception:
+                    grew = None
+            if grew is not None and grew > budget_tokens:
+                logger.info(
+                    "conversation_recall.over_budget grew=%s budget=%s top_k=%s",
+                    grew,
+                    budget_tokens,
+                    k,
+                )
+                if index + 1 < len(attempts):
+                    continue
+                logger.info("conversation_recall.dropped_over_budget budget=%s", budget_tokens)
+                return None
+            return candidate, recall, grew
+    return None
+
+
+# The block each user turn was sent with, replayed so the prompt only grows (#22817).
+_STICKY_RECALL_LOCK = threading.Lock()
+_STICKY_RECALL: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
+_STICKY_RECALL_THREADS = 32
+
+
+def _without_recall(message: dict, prefixes: list[str]) -> dict:
+    if not prefixes or message.get("role") != "user":
+        return message
+    content = message.get("content")
+    if isinstance(content, str):
+        for prefix in prefixes:
+            if content.startswith(prefix):
+                return {**message, "content": content[len(prefix) :]}
+        return message
+    if not isinstance(content, list):
+        return message
+    for index, part in enumerate(content):
+        if not isinstance(part, dict) or part.get("type") not in ("text", "input_text"):
+            continue
+        text = str(part.get("text") or "")
+        for prefix in prefixes:
+            if not text.startswith(prefix):
+                continue
+            rest = content[index + 1 :]
+            if text == prefix and index == 0 and part == {"type": "text", "text": prefix}:
+                if not any(
+                    isinstance(other, dict) and other.get("type") in ("text", "input_text")
+                    for other in rest
+                ):
+                    return {**message, "content": list(rest)}
+            parts = list(content)
+            parts[index] = {**part, "text": text[len(prefix) :]}
+            return {**message, "content": parts}
+        return message
+    return message
+
+
+def _sticky_recall_state(
+    thread_id: str, conversation: list[dict]
+) -> tuple[str, dict[int, str], set[int], dict[str, dict]]:
+    # Taken without the blocks: a new summary or eviction moves the head and resets them.
+    with _STICKY_RECALL_LOCK:
+        state = _STICKY_RECALL.get(thread_id) or {}
+    stored = state.get("blocks") or {}
+    prefixes = [block["prefix"] for block in stored.values()]
+    plain = [_without_recall(message, prefixes) for message in conversation]
+    digests = [_message_digest(message) for message in plain]
+    first = next(
+        (
+            index
+            for index, message in enumerate(plain)
+            if message.get("role") not in ("system", "developer")
+        ),
+        len(plain),
+    )
+    head = _message_digest(digests[: first + 1])
+    keys = {
+        index: _message_digest([digests[index - 1] if index else None, digests[index]])
+        for index, message in enumerate(plain)
+        if message.get("role") == "user"
+    }
+    blocks = stored if state.get("head") == head else {}
+    attached = {
+        index for index in keys if plain[index] is not conversation[index] and keys[index] in blocks
+    }
+    return head, keys, attached, blocks
+
+
+def _remember_recall(thread_id: str, head: str, blocks: dict[str, dict]) -> None:
+    with _STICKY_RECALL_LOCK:
+        _STICKY_RECALL.pop(thread_id, None)
+        _STICKY_RECALL[thread_id] = {"head": head, "blocks": blocks}
+        while len(_STICKY_RECALL) > _STICKY_RECALL_THREADS:
+            _STICKY_RECALL.popitem(last = False)
 
 
 def _inject_recall(conversation: list[dict], recall: dict, style: str) -> Optional[dict]:

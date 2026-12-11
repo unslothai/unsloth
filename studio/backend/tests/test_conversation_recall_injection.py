@@ -1712,3 +1712,140 @@ def test_a_short_earlier_prompt_is_still_worth_searching_for(
     assert block is not None, "the nudge was searched for nothing at all"
     assert calls[0] == ("continue", ["Write a story about Mars"]), calls
     assert "Mars" in block["prefix"]
+
+
+def _text(message):
+    content = message["content"]
+    return content if isinstance(content, str) else content[0]["text"]
+
+
+def _chars(messages):
+    return sum(len(_text(message)) for message in messages)
+
+
+def _summarised(*turns, summary = "[Conversation summary]\nthe pelican chat so far"):
+    return [
+        {"role": "system", "content": "you are helpful"},
+        {"role": "user", "content": summary},
+        {"role": "assistant", "content": "Understood."},
+        *({"role": role, "content": text} for role, text in turns),
+    ]
+
+
+@pytest.fixture
+def sticky(archived, monkeypatch):
+    import collections
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict(), raising = False)
+    monkeypatch.setattr(
+        conversation_archive,
+        "recall",
+        lambda thread_id, query, **_kwargs: (f"passage about {query}", [{"id": "1"}]),
+    )
+
+    def send(conversation, budget = 100_000):
+        return llama_cpp._archive_and_recall(
+            conversation,
+            conversation,
+            thread_id = THREAD,
+            style = "inline",
+            recall_done = False,
+            recall_budget_tokens = budget,
+            count_tokens = _chars,
+        )
+
+    return send
+
+
+def test_an_earlier_turn_keeps_its_recall_block_so_the_prompt_only_grows(sticky):
+    first = sticky(_summarised(("user", "what rhymed with pelican")))["conversation"]
+    second = sticky(
+        _summarised(
+            ("user", "what rhymed with pelican"),
+            ("assistant", "belly can"),
+            ("user", "and who wrote the limerick"),
+        )
+    )["conversation"]
+
+    assert second[: len(first)] == first
+    assert "passage about what rhymed with pelican" in _text(first[-1])
+    assert "passage about and who wrote the limerick" in _text(second[-1])
+
+
+def test_kept_recall_blocks_stay_inside_the_recall_budget(sticky):
+    first = sticky(_summarised(("user", "what rhymed with pelican")))["conversation"]
+    block = _chars(first) - _chars(_summarised(("user", "what rhymed with pelican")))
+    plain = _summarised(
+        ("user", "what rhymed with pelican"),
+        ("assistant", "belly can"),
+        ("user", "and who wrote it"),
+    )
+
+    second = sticky(plain, budget = block + 10)["conversation"]
+
+    assert _chars(second) - _chars(plain) <= block + 10
+    assert second[3] == plain[3]
+    assert "passage about and who wrote it" in _text(second[-1])
+
+
+def test_a_new_summary_drops_the_kept_recall_blocks(sticky):
+    sticky(_summarised(("user", "what rhymed with pelican")))
+    turns = (("user", "what rhymed with pelican"), ("assistant", "belly can"), ("user", "who"))
+
+    second = sticky(_summarised(*turns, summary = "[Conversation summary]\na newer summary"))
+
+    assert second["conversation"][3]["content"] == "what rhymed with pelican"
+
+
+def test_an_edited_turn_gets_its_own_recall_not_the_old_one(sticky):
+    sticky(_summarised(("user", "what rhymed with pelican")))
+
+    edited = sticky(_summarised(("user", "what rhymed with heron")))["conversation"]
+
+    text = _text(edited[-1])
+    assert "passage about what rhymed with heron" in text
+    assert "pelican" not in text
+
+
+def test_a_turn_sent_with_its_recall_block_still_counts_as_kept():
+    branch = [
+        {"role": "user", "content": "evicted"},
+        {"role": "assistant", "content": "gone"},
+        {"role": "user", "content": "kept question"},
+        {"role": "assistant", "content": "kept answer"},
+        {"role": "user", "content": "newest"},
+    ]
+    block = tools_mod._RECALL_BLOCK.format(text = "earlier")
+    fitted = [llama_cpp._prefix_user_text(branch[2], block), *branch[3:]]
+
+    assert llama_cpp._branch_boundary(fitted, branch) == 2
+    assert llama_cpp._branch_boundary_anchor(fitted, branch) == "kept question"
+
+
+def test_a_full_recall_room_drops_only_the_previous_turns_block(sticky, monkeypatch):
+    monkeypatch.setattr(
+        conversation_archive,
+        "recall",
+        lambda thread_id, query, top_k = None, **_kwargs: (
+            "\n".join(f"passage {i} about {query} " + "x" * 400 for i in range(top_k or 1)),
+            [{"id": str(i)} for i in range(top_k or 1)],
+        ),
+    )
+    turns = []
+    sent = None
+    for question in ("first question", "second question", "third question"):
+        turns += [("user", question)]
+        sent = sticky(_summarised(*turns))["conversation"]
+        turns += [("assistant", f"answer to {question}")]
+    blocks = [
+        _chars([sent[index]]) - len(question)
+        for index, question in ((3, "first question"), (5, "second question"))
+    ]
+
+    fourth = sticky(_summarised(*turns, ("user", "fourth question")), budget = sum(blocks) + 1000)[
+        "conversation"
+    ]
+
+    assert fourth[:7] == sent[:7]
+    assert fourth[7] == {"role": "user", "content": "third question"}
+    assert "passage 0 about fourth question" in _text(fourth[-1])
