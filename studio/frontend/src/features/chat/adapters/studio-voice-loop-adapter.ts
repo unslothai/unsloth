@@ -852,7 +852,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       let dropped = false;
       const vad = detectClip(wav, bargedIn);
       let heard: Promise<string> | null = null;
-      if (live && live.modelId === modelId) {
+      if (live && live.modelId !== modelId) {
+        // The sidecar refuses to load another model while a live session is open.
+        live.session.drop();
+        live = null;
+      }
+      if (live) {
         feedLive();
         heard = live.session.finish();
         heard.catch(() => {});
