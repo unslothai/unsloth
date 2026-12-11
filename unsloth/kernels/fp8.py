@@ -2196,9 +2196,10 @@ def _quantize_fp8_per_row(x, scale_ub = None):
 
 
 def _fp16_sticky_bit(y):
-    # float32 bit 13 is the fp16 last bit for |y| >= 2**-14 (smaller values cast to 0 either way).
+    # float32 bit 13 is the fp16 last bit for |y| >= 2**-14 (smaller values cast to 0 either way). Adding 0x1FFF
+    # carries into bit 13 exactly when a lower bit is set, so this ORs in (low 13 bits != 0) with three integer ops.
     bits = y.view(torch.int32)
-    return (bits | (((bits & 0x1FFF) != 0).to(torch.int32) << 13)).view(torch.float32)
+    return (bits | ((bits + 0x1FFF) & 0x2000)).view(torch.float32)
 
 
 def _clear_failed_probe(device):
