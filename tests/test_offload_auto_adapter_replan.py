@@ -6,7 +6,7 @@ expert stack. get_peft_model re-plans once the real targets are known: attention
 layers back to the GPU, adapters on the experts keep the load-time plan. A tiny Qwen3-MoE with real PEFT
 adapters on CPU; the planner's GPU side (free memory, BlockSwap) is faked, helpers extracted from _utils.py."""
 
-import ast, contextlib, os, types
+import ast, collections, contextlib, os, types
 
 import pytest
 import torch
@@ -245,6 +245,7 @@ def _harness(layer_bytes, free_after_load):
         "inspect": __import__("inspect"),
         "functools": __import__("functools"),
         "weakref": __import__("weakref"),
+        "collections": collections,
         "os": os,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
@@ -759,6 +760,8 @@ def test_measured_promotion_counts_cached_blocks_and_longer_batches(monkeypatch)
 
 def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypatch):
     ns, state, model, trainer = _armed(monkeypatch)
+    state.free = 3 * GiB // 4
+    assert ns["_promote_host_layers_at_step"](trainer, None) == 0
     trainer.state.global_step = 1
     # 0.75 GiB usable: the 0.5 GiB step peak and the 1.5 GiB margin leave nothing.
     state.free = 3 * GiB // 4
@@ -775,6 +778,7 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
     ns, state, model, trainer = _armed(monkeypatch, cls = GRPOTrainer)
     assert "_unsloth_measured_promotion" not in model._unsloth_block_swap.__dict__
     ns, state, model, trainer = _armed(monkeypatch, teacher_model = object())
+    ns["_promote_host_layers_at_step"](trainer, None)
     trainer.state.global_step = 1
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 5 * GiB, 5 * GiB)
@@ -783,7 +787,10 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
 
 def test_measured_promotion_measures_again_after_an_evaluate(monkeypatch):
     ns, state, model, trainer = _armed(monkeypatch, cls = EvalTrainer, calls = [], state = None)
-    trainer.state = types.SimpleNamespace(global_step = 1, host_demoted = 0)
+    trainer.state = types.SimpleNamespace(global_step = 0, host_demoted = 0)
+    state.free = 1 * GiB
+    ns["_promote_host_layers_at_step"](trainer, None)
+    trainer.state.global_step = 1
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 5 * GiB, 5 * GiB)
     ns["_promote_host_layers_at_step"](trainer, None)
@@ -818,3 +825,20 @@ def test_replanned_auto_plan_still_gets_the_first_step_copy(monkeypatch):
     state.free = keep + 3 * GiB
     assert ns["_promote_host_layers_at_step"](trainer) == 1
     assert state.host_promoted == [{"cuda:0": 3 * GiB}]
+
+
+def test_measured_promotion_waits_for_a_step_of_this_run_and_reads_batch_encodings(monkeypatch):
+    """A run resumed from a checkpoint starts past step 1: its first step is not measured yet. A BatchEncoding
+    (a UserDict, not a dict) still gives the measured step's token count."""
+    ns, state, model, trainer = _armed(monkeypatch)
+    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
+    trainer.state.global_step = 50
+    state.free = 1 * GiB
+    held = 5 * GiB
+    _measured_card(ns, state, held, held + 1 * GiB, held)
+    inputs = collections.UserDict(_step_inputs(plan["tokens"] // 2))
+    assert ns["_promote_host_layers_at_step"](trainer, inputs) == 0
+    assert plan["seen"] == plan["tokens"] // 2 and not plan.get("done")
+    trainer.state.global_step = 51
+    state.free = 8 * GiB
+    assert ns["_promote_host_layers_at_step"](trainer, inputs) == 1 and plan["done"]

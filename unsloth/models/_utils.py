@@ -15286,14 +15286,17 @@ def _arm_measured_host_promotion(trainer):
         "off",
     ):
         return None
-    plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": 1}
+    # "after" is set from the first step this run sees: a run resumed from a checkpoint starts past step 1.
+    plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": None}
     swapper.__dict__["_unsloth_measured_promotion"] = plan
     return plan
 
 
 def _input_tokens(inputs):
-    ids = inputs.get("input_ids") if isinstance(inputs, dict) else None
-    if ids is None and isinstance(inputs, dict):
+    # Mapping, not dict: transformers' BatchEncoding (DataCollatorWithPadding) is a UserDict.
+    mapping = isinstance(inputs, collections.abc.Mapping)
+    ids = inputs.get("input_ids") if mapping else None
+    if ids is None and mapping:
         ids = inputs.get("inputs_embeds")
         if ids is not None and getattr(ids, "dim", lambda: 0)() >= 2:
             return int(ids.shape[0]) * int(ids.shape[1])
@@ -15330,7 +15333,9 @@ def _promote_host_layers_measured(
         return 0
     state = getattr(trainer, "state", None)
     step = int(getattr(state, "global_step", 0) or 0)
-    if step < plan.get("after", 1):
+    if plan.get("after") is None:
+        plan["after"] = step + 1
+    if step < plan["after"]:
         plan["seen"] = max(plan.get("seen", 0), _input_tokens(inputs))
         return 0
     plan["done"] = True
