@@ -419,8 +419,8 @@ _FP8_ROWWISE_RN_CAST_BY_DEVICE = {}
 
 
 def _fp8_rowwise_rn_cast(device):
-    # Only sm_89 lowers .to(tl.float8e4nv) through fp16 (two roundings). sm_90+ already converts fp32 in one
-    # cvt.rn, where the packed native cast is faster than the one-element PTX, so its kernel stays as it was.
+    # Only sm_89 lowers .to(tl.float8e4nv) through fp16 (two roundings). sm_90+ already converts fp32 with one
+    # cvt.rn, so the rowwise kernel and the compiled quantizer stay as they were there.
     rn = _FP8_ROWWISE_RN_CAST_BY_DEVICE.get(device)
     if rn is None:
         rn = _FP8_RN_CAST and tuple(torch.cuda.get_device_capability(device)) == (8, 9)
@@ -2727,7 +2727,7 @@ def _fp8_act_quant_per_row_kernel(
     HAS_UB: tl.constexpr,  # scale upper bound present
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
-    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (sm_89 only; fixed per device)
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
     row = tl.program_id(0).to(tl.int64)
