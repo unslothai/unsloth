@@ -256,7 +256,9 @@ def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
     reads = []
     monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
     monkeypatch.setattr(system_live, "_temperature", None)
-    monkeypatch.setattr(system_live, "cpu_temperature_c", lambda: reads.append(1) or 40.0 + len(reads))
+    monkeypatch.setattr(
+        system_live, "cpu_temperature_c", lambda: reads.append(1) or 40.0 + len(reads)
+    )
 
     assert system_live._cached_cpu_temperature() == 41.0
     clock["now"] += 1.0
