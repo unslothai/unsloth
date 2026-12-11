@@ -15307,8 +15307,10 @@ def _input_tokens(inputs):
 
 
 def _activation_growth_bytes(model, seen, tokens):
-    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one)."""
-    if seen <= 0 or seen >= tokens or estimate_training_reserve_bytes is None:
+    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one);
+    an unknown measured length (seen 0) is charged the growth from one token."""
+    seen = max(int(seen), 1)
+    if seen >= tokens or estimate_training_reserve_bytes is None:
         return 0
     try:
         grow = estimate_training_reserve_bytes(model.config, tokens, batch_size = 1)
@@ -15336,7 +15338,11 @@ def _promote_host_layers_measured(
     if plan.get("after") is None:
         plan["after"] = step + 1
     if step < plan["after"]:
-        plan["seen"] = max(plan.get("seen", 0), _input_tokens(inputs))
+        tokens = _input_tokens(inputs)
+        # One micro-batch of unknown length makes the measured step's length unknown.
+        plan["seen"] = (
+            -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
+        )
         return 0
     plan["done"] = True
     if _trainer_generates_or_teaches(trainer) or os.environ.get(

@@ -842,3 +842,24 @@ def test_measured_promotion_waits_for_a_step_of_this_run_and_reads_batch_encodin
     trainer.state.global_step = 51
     state.free = 8 * GiB
     assert ns["_promote_host_layers_at_step"](trainer, inputs) == 1 and plan["done"]
+
+
+def test_measured_promotion_charges_full_growth_for_an_unknown_batch(monkeypatch):
+    """A measured step whose batch length is unknown keeps the estimate's growth from one token to the longest batch."""
+    ns, state, model, trainer = _armed(monkeypatch)
+    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
+    plan["reserve"] = 0
+    ns["estimate_training_reserve_bytes"] = (
+        lambda config, seq_len, batch_size = 1, **kw: int(seq_len) * 1024
+    )
+    state.free = 1 * GiB
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
+    ns["_promote_host_layers_at_step"](trainer, [[1, 2, 3]])
+    assert plan["seen"] == -1
+    trainer.state.global_step = 1
+    state.free = 8 * GiB
+    held = 5 * GiB
+    _measured_card(ns, state, held, held + 1 * GiB, held)
+    assert ns["_promote_host_layers_at_step"](trainer, None) == 1
+    growth = (plan["tokens"] - 1) * 1024
+    assert state.host_promoted == [{"cuda:0": 8 * GiB - 1 * GiB - growth - 1536 * 1024**2}]
