@@ -37900,7 +37900,9 @@ class LlamaCppBackend:
                                     _cache_fit,
                                     self._llama_server_growth_bytes(mib * 1024 * 1024, _map_state),
                                     _moe_host_expert_bytes,
-                                    locked = _argv_locks_pages(_fit_extras or ()),
+                                    # Model Memory's keep-resident lock lands later in the argv.
+                                    locked = _argv_locks_pages(_fit_extras or ())
+                                    or (_mem_settings[0] and not _mem_settings[1]),
                                 )
                                 return peak is not None and self._rocm_expert_copy_fits(
                                     peak, _moe_host_expert_bytes

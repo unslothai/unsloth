@@ -557,3 +557,25 @@ def test_the_prompt_cache_is_kept_when_no_cache_size_fits_the_rocm_copy(
     assert placement._has_moe_cache(cmd), cmd
     assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0", _rocm_cache_env
     assert _flag(cmd, "--cache-ram") == full_cache, cmd
+
+
+def test_the_keep_resident_lock_is_priced_when_sizing_for_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    # Model Memory's keep-resident adds --load-mode mmap+mlock after the cache is sized; locked
+    # source pages stay beside the copy, so the sizer must price the full copy on top.
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (True, False))
+    (tmp_path / "roomy").mkdir()
+    _avail_when_judging_copy(monkeypatch, 10**7)
+    backend, cmd = _spilled_qwen4(tmp_path / "roomy")
+    assert lc._argv_locks_pages(cmd), cmd
+    full_cache = int(_flag(cmd, "--cache-ram"))
+    full_peak = backend._host_peak_estimate_bytes
+    short_mib = 1024
+    _rocm_cache_env.clear()
+    _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
+    assert int(_flag(cmd, "--cache-ram")) <= full_cache - short_mib, cmd
