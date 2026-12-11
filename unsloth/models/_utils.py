@@ -7303,8 +7303,9 @@ def patch_gradient_accumulation_fix(Trainer):
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
-                except Exception:
-                    pass
+                except Exception as error:
+                    if type(error).__name__ == "Int8LoRAConversionError":
+                        raise
             return _training_step_before_int8_auto(self, *args, **kwargs)
 
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
