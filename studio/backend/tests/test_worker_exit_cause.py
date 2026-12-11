@@ -210,7 +210,6 @@ def test_kernel_log_naming_the_worker_pid_attributes_without_cgroup():
 
 
 def test_oom_increment_without_sigkill_is_not_attributed():
-    # Another process in the cgroup was killed; this worker exited on its own.
     assert _explain(_baseline({"v2:oom_kill": 0}), 1, {"v2:oom_kill": 1}) == ""
 
 
@@ -295,7 +294,6 @@ def test_run_quietly_gives_up_on_a_slow_reader(monkeypatch):
 
 
 def test_gpu_bus_ids_join_through_cuda_ordinals_not_smi_rows():
-    # Mask "5,2": worker id 2 is CUDA ordinal 1, whatever nvidia-smi row 2 is.
     devices = [("00000000:51:00.0", False, 0, "a"), ("00000000:62:00.0", False, 0, "b")]
     got = wec._gpu_bus_ids([2], parent_ids = lambda: [5, 2], cuda_devices = lambda: devices)
     assert got == {(0, "62:00")}

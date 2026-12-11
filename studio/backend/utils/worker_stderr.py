@@ -225,7 +225,6 @@ def unexpected_exit_message(
 ) -> str:
     message = _unexpected_exit_reason(pid, exitcode, text)
     if cause:
-        # A crash line may already end the sentence.
         return f"{message} {cause}" if message.endswith((".", "!", "?")) else f"{message}. {cause}"
     return message
 

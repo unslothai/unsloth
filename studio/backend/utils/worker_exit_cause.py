@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Why a worker died without a traceback on Linux: sampled at spawn and exit, never mid-run."""
-
 from __future__ import annotations
 
 import os
@@ -18,12 +16,10 @@ from typing import Callable, Iterable, Optional
 
 from utils.host_memory import CGROUP_ROOT, PROC_SELF_CGROUP
 
-# memory.events (v2): oom_group_kill exists on 5.17+. memory.oom_control (v1): oom_kill on 4.13+.
 _V2_KEYS = ("oom_kill", "oom_group_kill")
 _V1_KEYS = ("oom_kill",)
 _KERNEL_LOG_TIMEOUT_S = 3.0
 _KERNEL_LOG_MAX_BYTES = 2 * 1024 * 1024
-# Kernel log clocks can lag the wall clock, so the window opens slightly before spawn.
 _WINDOW_SLACK_S = 2.0
 _MAX_XID_REPORTS = 3
 
@@ -40,7 +36,7 @@ _JOURNAL_LINE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s+(.*)$")
 @dataclass(frozen = True)
 class XidEvent:
     code: int
-    pci: tuple[int, str]  # (domain, "BUS:DEV"), upper case
+    pci: tuple[int, str]
     timestamp: float
     pid: Optional[int] = None
     context: str = ""
@@ -258,7 +254,6 @@ def _run_quietly(argv: list[str]) -> Optional[str]:
 
 
 def read_kernel_log(start: float) -> list[tuple[float, str]]:
-    """Kernel messages since ``start`` that this user may read without privileges; [] otherwise."""
     lines: list[tuple[float, str]] = []
     since = f"@{int(max(start - _WINDOW_SLACK_S, 0))}"
     journal = _run_quietly(
@@ -269,7 +264,6 @@ def read_kernel_log(start: float) -> list[tuple[float, str]]:
     dmesg = _run_quietly(["dmesg"])
     if dmesg:
         try:
-            # printk stamps are seconds since boot on a clock close to CLOCK_MONOTONIC.
             boot_epoch = time.time() - time.clock_gettime(time.CLOCK_MONOTONIC)
         except (AttributeError, OSError):
             boot_epoch = None
@@ -304,10 +298,7 @@ def _gpu_bus_ids(
     parent_ids: Optional[Callable[[], list[int]]] = None,
     cuda_devices: Optional[Callable[[], Optional[list]]] = None,
 ) -> Optional[set[tuple[int, str]]]:
-    """PCI ids of the worker's GPUs, or None when they cannot be named for certain.
-
-    ``gpu_ids`` live in the parent's CUDA device space (numeric mask entries, MIG device ids), not
-    nvidia-smi rows, so they are joined through CUDA's own per-ordinal PCI ids."""
+    """PCI ids of the worker's GPUs, or None if unsure; gpu_ids are not nvidia-smi rows."""
     if not gpu_ids:
         return None
     try:
@@ -407,7 +398,6 @@ def explain_worker_exit(
     gpu_bus_ids: Optional[Callable[[Optional[list[int]]], Optional[set]]] = None,
     ram_summary: Optional[Callable[[], str]] = None,
 ) -> str:
-    """Exit-time sample against ``baseline``; "" off Linux, without a baseline, or without evidence."""
     if baseline is None:
         return ""
     end = time.time()
