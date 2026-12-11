@@ -1034,6 +1034,122 @@ def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
     return bus_ids
 
 
+_REMAP_FIELDS = (
+    "gpu_uuid",
+    "gpu_bus_id",
+    "remapped_rows.correctable",
+    "remapped_rows.uncorrectable",
+    "remapped_rows.pending",
+    "remapped_rows.failure",
+)
+REMAP_PENDING_WARNING = "pending row remap: reboot the GPU"
+REMAP_FAILURE_WARNING = "row remap failure"
+
+
+def _remap_flag(raw: str) -> Optional[bool]:
+    value = raw.strip().lower()
+    if value in ("yes", "1", "true"):
+        return True
+    if value in ("no", "0", "false"):
+        return False
+    # "[N/A]", "[Not Supported]", "[Unknown Error]": no answer, never read as healthy.
+    return None
+
+
+def _remap_count(raw: str) -> Optional[int]:
+    value = raw.strip()
+    return int(value) if value.isdigit() else None
+
+
+def parse_row_remap_rows(stdout: str) -> list[dict[str, Any]]:
+    """``nvidia-smi --query-remapped-rows`` CSV rows -> one dict per physical GPU UUID."""
+    devices = []
+    for line in (stdout or "").strip().splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) != len(_REMAP_FIELDS) or not parts[0].startswith("GPU-"):
+            continue
+        pending, failure = _remap_flag(parts[4]), _remap_flag(parts[5])
+        warnings = []
+        if pending:
+            warnings.append(REMAP_PENDING_WARNING)
+        if failure:
+            warnings.append(REMAP_FAILURE_WARNING)
+        if warnings:
+            status = "warning"
+        elif pending is False and failure is False:
+            status = "ok"
+        else:
+            status = "unknown"
+        devices.append(
+            {
+                "uuid": parts[0],
+                "pci_bus_id": parts[1],
+                "remapped_rows_correctable": _remap_count(parts[2]),
+                "remapped_rows_uncorrectable": _remap_count(parts[3]),
+                "remap_pending": pending,
+                "remap_failure": failure,
+                "status": status,
+                "warnings": warnings,
+            }
+        )
+    return devices
+
+
+def get_row_remap_health() -> dict[str, Any]:
+    """On-demand NVIDIA row-remapping health per GPU UUID; never raises. Unsupported cards (no row
+    remapping before Ampere datacenter parts) and a CLI that does not answer stay ``unknown``."""
+    checked_at = time.time()
+    try:
+        result = gpu_query.run_nvidia_smi(
+            [
+                _nvidia_smi_executable(),
+                "--query-remapped-rows=" + ",".join(_REMAP_FIELDS),
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 5,
+            env = child_env_without_native_path_secret(),
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {
+            "status": "unknown",
+            "devices": [],
+            "warnings": [],
+            "checked_at": checked_at,
+            "error": type(e).__name__,
+        }
+    if result.returncode != 0:
+        # Older drivers and GPUs without row remapping refuse the query: unknown, not healthy.
+        return {
+            "status": "unknown",
+            "devices": [],
+            "warnings": [],
+            "checked_at": checked_at,
+            "error": "unsupported",
+        }
+    devices = parse_row_remap_rows(result.stdout)
+    warnings = [
+        f"{device['uuid']}: {warning}" for device in devices for warning in device["warnings"]
+    ]
+    if warnings:
+        status = "warning"
+    elif devices and all(device["status"] == "ok" for device in devices):
+        status = "ok"
+    else:
+        status = "unknown"
+    return {
+        "status": status,
+        "devices": devices,
+        "warnings": warnings,
+        "checked_at": checked_at,
+        "error": None,
+    }
+
+
 def get_physical_gpu_inventory() -> dict[str, Any]:
     """Every NVIDIA GPU the driver enumerates, with no visibility mask and no torch. Display-only inventory: ``index`` is nvidia-smi's own row number, a physical id and NOT something a caller may pin, because the whole point of this probe is that PyTorch cannot open these devices. A failed probe comes back as a structured unavailable result, so this never raises out of an endpoint."""
     rows = _query_gpu_inventory("get_physical_gpu_inventory")
