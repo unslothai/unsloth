@@ -501,7 +501,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const before = previous.replace(/\r\n?/g, "\n");
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
     const { start, end } = changedRange(before, next);
-    const replaces = before.length - start - end > before.length / 2;
+    const replaces =
+      !inputType?.startsWith("delete") &&
+      before.length - start - end > before.length / 2;
     let cut =
       next.trim() !== "" &&
       (overflow || next !== source || (clipped && !opened && !replaces));

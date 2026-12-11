@@ -537,6 +537,12 @@ test("native undo and redo restore clipping across a paste or replacement", () =
   assert.equal(state().clipped, true);
 });
 
+test("deleting most of a cut draft keeps it marked as cut", () => {
+  state().setSource("x".repeat(60_000), true);
+  state().setSource(state().source.slice(30_000), false, "deleteContentBackward");
+  assert.equal(state().clipped, true);
+});
+
 test("a one-character textarea edit of an opened CRLF file preserves clipping in History", async () => {
   const file = "1\r\n00:00:00,000 --> 00:00:01,000\r\nHello\r\n\r\n".repeat(1_300);
   state().setSource(file, true);
