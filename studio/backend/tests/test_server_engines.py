@@ -252,6 +252,65 @@ def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
         validate_model(config, engine = "tabbyapi")
 
 
+def _tabbyapi_env_with_exllamav3(tmp_path, version):
+    site = tmp_path / "env" / "venv" / "lib" / "python3.12" / "site-packages"
+    dist = site / f"exllamav3-{version}.dist-info"
+    dist.mkdir(parents = True)
+    (dist / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: exllamav3\nVersion: {version}\n", encoding = "utf-8"
+    )
+    return {"directory": "env-x", "version": "old", "path": str(tmp_path / "env")}
+
+
+@pytest.mark.parametrize(
+    "installed, made_with, refused",
+    [
+        ("1.6.7+cu128.torch2.9.0", "1.7.1", True),
+        ("1.6.7+cu128.torch2.9.0", "1.6.5", False),
+        ("1.7.2+cu128.torch2.9.0", "1.7.1", False),
+        ("1.7.2+cu128.torch2.9.0", "1.7.2", False),
+        (None, "1.7.1", False),
+        ("1.6.7", None, False),
+    ],
+)
+def test_tabbyapi_refuses_an_exl3_quant_newer_than_its_installed_exllamav3(
+    monkeypatch, tmp_path, installed, made_with, refused
+):
+    from core.inference.managed_engine import validate_model
+
+    info = _tabbyapi_env_with_exllamav3(tmp_path, installed) if installed else None
+    monkeypatch.setattr(engine_install, "installed", lambda engine: info)
+    quant = {"quant_method": "exl3", "bits": 4.0}
+    if made_with:
+        quant["version"] = made_with
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text(
+        json.dumps(
+            {"architectures": ["Qwen4MoeForConditionalGeneration"], "quantization_config": quant}
+        ),
+        encoding = "utf-8",
+    )
+    config = SimpleNamespace(is_local = True, path = str(model), identifier = "org/model")
+
+    if refused:
+        with pytest.raises(ValueError) as caught:
+            validate_model(config, engine = "tabbyapi")
+        message = str(caught.value)
+        assert "exllamav3 1.7.1" in message and "exllamav3 1.6.7." in message
+        assert "Update ExLlamaV3 in Settings" in message and "+cu128" not in message
+    else:
+        assert validate_model(config, engine = "tabbyapi")["model_format"] == "exl3"
+
+
+def test_tabbyapi_pin_installs_an_exllamav3_that_knows_qwen4_moe():
+    from packaging.version import Version
+
+    tabby = engine_specs.SERVER_ENGINES["tabbyapi"]
+    assert tabby.commit.startswith(tabby.version)
+    assert Version(tabby.exllamav3) >= Version("1.7.1")
+
+
 def test_an_engine_only_model_is_offered_its_engine(fake):
     from routes.inference import _managed_engine_offer
     offer = _managed_engine_offer(

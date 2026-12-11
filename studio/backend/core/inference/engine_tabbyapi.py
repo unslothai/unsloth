@@ -10,6 +10,7 @@ import platform
 import shutil
 import sys
 from pathlib import Path
+from typing import Optional
 
 from .engine_specs import Command, Launch, ServerEngine, register
 
@@ -108,6 +109,45 @@ class TabbyAPI(ServerEngine):
                 "print(torch.__version__)",
             ]
         )
+
+    def _installed_exllamav3(self) -> Optional[str]:
+        """The exllamav3 version in the installed engine environment, or None."""
+        from importlib import metadata
+        from .engine_install import installed
+
+        info = installed(self.id)
+        if not info or info.get("host") == "wsl":
+            return None
+        venv = Path(info["path"]) / "venv"
+        for site in (*venv.glob("Lib/site-packages"), *venv.glob("lib/python*/site-packages")):
+            for dist in metadata.distributions(name = "exllamav3", path = [str(site)]):
+                return dist.version
+        return None
+
+    def check_quantization(self, quant: Optional[dict]) -> None:
+        # exllamav3 stamps the version that quantized an EXL3 checkpoint; an older one can
+        # lack its architecture and fail with a bare "Unknown architecture" assertion.
+        if not isinstance(quant, dict) or quant.get("quant_method") != "exl3":
+            return
+        from packaging.version import InvalidVersion, Version
+
+        made_with = quant.get("version")
+        installed = self._installed_exllamav3()
+        if not isinstance(made_with, str) or installed is None:
+            return
+        try:
+            have = Version(installed).release
+            needed = Version(made_with).release
+            pinned = Version(self.exllamav3).release
+        except InvalidVersion:
+            return
+        if have < needed and have < pinned:
+            raise ValueError(
+                f"This model was quantized with exllamav3 {made_with}, and the installed "
+                f"ExLlamaV3 engine has exllamav3 {Version(installed).public}. "
+                f"Update ExLlamaV3 in Settings (it brings exllamav3 {self.exllamav3}), "
+                "then load the model again."
+            )
 
     def command(self, launch: Launch) -> Command:
         source = launch.env_path / "src"
