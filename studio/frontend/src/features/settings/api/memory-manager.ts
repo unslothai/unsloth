@@ -189,6 +189,21 @@ export async function clearMemoryScope(
   return Number.isFinite(deleted) ? deleted : 0;
 }
 
+export async function saveMemoryProfile(
+  id: string,
+  name: string,
+  fallback = "Could not save profile.",
+): Promise<{ id: string; name: string; shared: boolean }> {
+  const query = new URLSearchParams({ name });
+  const response = await authFetch(
+    `/api/settings/memory/profiles/${encodeURIComponent(id)}?${query}`,
+    { method: "PUT" },
+  );
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw fail(body, fallback);
+  return body as { id: string; name: string; shared: boolean };
+}
+
 export async function saveMemorySummary(
   payload: {
     text: string;

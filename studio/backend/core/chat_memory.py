@@ -138,6 +138,9 @@ def update(
             profile = profile,
         )
         if mirrored is not None and mirrored.get("status") == "suppressed":
+            # Keep the proposal and its conflict row so the manager can review
+            # it, but do not touch the legacy blob or the active fact.
+            conn.commit()
             raise ValueError(
                 "That fact is pinned or was edited by the user. Review it in "
                 "Settings > Personalization > Memory manager before replacing it."
@@ -150,6 +153,15 @@ def update(
         return current + 1
     finally:
         conn.close()
+
+
+def _neutralize(value: str) -> str:
+    """A stored fact must not be able to close the wrapper early."""
+    return (
+        str(value)
+        .replace("</remembered_facts>", "< /remembered_facts>")
+        .replace("<remembered_facts>", "< remembered_facts>")
+    )
 
 
 def context(
@@ -211,7 +223,7 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            line = f'{scope}.{key}: {json.dumps(fact["value"], ensure_ascii=False)}\n'
+            line = f'{scope}.{key}: {json.dumps(_neutralize(fact["value"]), ensure_ascii=False)}\n'
             pool.append((fact, line))
         pools.append(pool)
     allowances = [room // len(pools)] * len(pools)
@@ -378,12 +390,17 @@ def apply_to_request(payload, resident_context_length = None):
         if message.role == "user" and isinstance(message.content, str):
             query = message.content
             break
-    block = context(
-        getattr(payload, "thread_id", None),
-        limit,
-        getattr(payload, "_scheduled_memory", None),
-        query = query,
-    )
+    scheduled = getattr(payload, "_scheduled_memory", None)
+    thread_id = getattr(payload, "thread_id", None)
+    try:
+        block = context(thread_id, limit, scheduled, query = query)
+    except TypeError as error:
+        # Older callers and tests replace ``context`` with a three-argument
+        # function. The query only improves ranking, so fall back rather than
+        # break the injection path outright.
+        if "unexpected keyword argument" not in str(error):
+            raise
+        block = context(thread_id, limit, scheduled)
     messages = list(payload.messages or [])
     selected_text = block["text"]
     if not selected_text:
@@ -416,7 +433,7 @@ def apply_to_request(payload, resident_context_length = None):
     return selected_text or None
 
 
-def clear(project_id, revision):
+def clear(project_id, revision, thread_id = None):
     conn = _connection()
     scope = "project:" + project_id if project_id else "personal"
     try:
@@ -424,6 +441,9 @@ def clear(project_id, revision):
         row = conn.execute("SELECT revision FROM learned_memory WHERE scope=?", (scope,)).fetchone()
         if (row["revision"] if row else 0) != revision:
             raise ValueError("Memory changed. Read the latest memory before editing again.")
+        profile, can_write = _profile_for_thread(conn, thread_id)
+        if not can_write:
+            raise ValueError("This chat's memory profile is read-only.")
         if row:
             conn.execute(
                 "UPDATE learned_memory SET entries='{}', revision=revision+1 WHERE scope=?",
@@ -442,6 +462,7 @@ def clear(project_id, revision):
             conn,
             scope = "project" if project_id else "personal",
             project_id = project_id,
+            profile = profile,
         )
         conn.commit()
     finally:

@@ -1,19 +1,21 @@
 # Native Memory V2
 
-Local-first persistent memory for Unsloth Studio. This extends the shipped
-`core/chat_memory.py` system; it does not replace it or add a second database.
+Local-first persistent memory for Unsloth Studio. It extends the shipped
+`core/chat_memory.py` system instead of replacing it: records live in the same
+account SQLite database, and the legacy `learned_memory` table remains the
+compatibility layer.
 
 ## What changed
 
 | Area | Before | V2 |
 |---|---|---|
 | Storage | one JSON `entries` blob per scope, 2 KiB cap | structured `memory_records` rows in the same SQLite DB |
-| Retrieval | recency order only | FTS5/BM25, optional embeddings, RRF fusion, bounded bytes |
+| Retrieval | recency order only | FTS5/BM25, optional local embeddings, RRF fusion, byte-bounded packing |
 | Lifecycle | add/delete by key | ADD, UPDATE, MERGE, SUPERSEDE, ARCHIVE, FORGET, NO_ACTION |
-| Correction safety | revision CAS | revision CAS + pinned/user facts are never auto-overwritten; conflicts are queued |
-| Forgetting | delete key | tombstones block automatic recreation; archival and supersession are distinct |
-| Background work | none | resumable checkpoints, bounded batches, manual "Consolidate now" |
-| UI | key/value editor | Memory manager: search, scope, profile, pin, archive, edit, delete, summary, maintenance, clear |
+| Correction safety | revision CAS | revision CAS + pinned/user facts are never auto-overwritten; conflicts are queued for review |
+| Forgetting | delete key | tombstones block automatic recreation; archival and supersession stay distinct |
+| Background work | none | resumable checkpoints, bounded batches, per-account workers, manual "Consolidate now" |
+| UI | key/value editor | Memory manager: search, scope, profile, pin, archive, restore, edit, delete, summary, maintenance, clear |
 | Privacy | account DB | same account DB; no cloud calls, no new service, memory off by default |
 
 Legacy key/value entries stay readable and writable. Every legacy write is
@@ -22,19 +24,21 @@ calls, tests and settings keep working.
 
 ## Files
 
-- `backend/core/memory/store.py` - schema, migration, records, lifecycle,
-  FTS5 retrieval, RRF/ranking, context budgeting, summaries, profiles, audit.
+- `backend/core/memory/store.py` - schema v2, migration, records, lifecycle,
+  FTS5 retrieval, ranking, context budgeting, profiles, tombstones, audit.
 - `backend/core/memory/extraction.py` - structured operation validation and
   conservative explicit-statement extraction.
 - `backend/core/memory/dreaming.py` - checkpoints, dedupe, expiry,
-  consolidation, optional worker.
-- `backend/core/chat_memory.py` - existing facade; mirrors writes and uses V2
-  context when retrieval is enabled, with legacy fallback.
+  consolidation, per-account workers.
+- `backend/core/chat_memory.py` - existing facade; mirrors writes, uses V2
+  context when retrieval is enabled, legacy fallback.
 - `backend/routes/settings.py` - `/api/settings/memory/*` endpoints.
+- `backend/routes/inference.py` - `_connection_memory_window`, the context
+  budget fix mirrored from upstream PR #22712.
 - `frontend/src/features/settings/components/memory-manager-section.tsx` - UI.
 - `frontend/src/features/settings/api/memory-manager.ts` - typed API client.
 - `backend/tests/test_memory_v2.py` - deterministic regression tests.
-- `backend/tests/bench_memory_v2.py` - local benchmark.
+- `backend/tests/bench_memory_v2.py` - scale benchmark.
 
 ## Storage
 
@@ -47,20 +51,26 @@ revision, superseded_by, provenance, embedding, embedding_model`
 
 Related tables:
 
-- `memory_tombstones` - facts the user deleted or rejected; blocks automatic
-  recreation until an explicit user write.
-- `memory_conflicts` - proposals that could not replace a pinned/user fact.
+- `memory_tombstones` - hash of facts the user deleted or rejected; blocks
+  automatic recreation until an explicit user write.
+- `memory_conflicts` - reviewable proposals that could not replace a pinned or
+  user-edited fact. Deduplicated per profile/key/pending state.
 - `memory_summaries` - generated or user-edited compact summary per scope.
-- `memory_profiles` / `memory_bindings` - persona profile ownership. The
-  backend resolves a thread's profile; a request cannot switch it.
-- `memory_events` - audit trail for add/update/supersede/forget/summary.
+- `memory_profiles` / `memory_bindings` - organizational profile namespaces. A
+  thread binding can be read-only (`can_write=0`).
+- `memory_events` - bounded audit trail for add/update/supersede/forget/summary.
 - `memory_checkpoints` - resumable dreaming cursor per conversation.
 - `memory_fts` - FTS5 external-content index over fact/key/category with
   insert/update/delete triggers.
+- `memory_meta` - `schema_version` and migration flags.
 
-Foreign keys cascade from `chat_projects`, so deleting a project removes its
-records with the existing project delete. Account isolation is unchanged: each
-account has its own `studio.db`.
+`SCHEMA_VERSION = 2`. `ensure_schema()` upgrades v0/v1 databases in place. A
+database stamped with a newer schema version is left untouched rather than
+partially rewritten, so a downgraded Studio cannot corrupt a newer one.
+
+Foreign keys cascade from `chat_projects`; project deletion also clears
+conflicts, tombstones and summaries for that project. Account isolation is
+unchanged: each account has its own `studio.db`.
 
 ### Migration
 
@@ -75,14 +85,32 @@ Later legacy writes are mirrored by `chat_memory.update()` inside the same
 `BEGIN IMMEDIATE` transaction. A rejected structured write rolls back the
 legacy write too, so the stores cannot silently diverge.
 
-No separate migration command is required. Back up `studio.db` as usual; the
-new tables are additive. Downgrading leaves the legacy table intact.
+No separate migration command is required. The new tables are additive and the
+legacy table stays intact, so downgrading keeps the old editor working with the
+data it had before the upgrade. Records created only in V2 are not visible to a
+downgraded build.
+
+## Identity model
+
+- **Account** is the authentication and security boundary. Every connection
+  comes from the account-scoped `studio_db`, so one account cannot read another
+  account's database.
+- **Profile** is an organizational namespace inside an account (for example a
+  persona or assistant character), not a second authenticated principal.
+  Ownership is enforced server-side: id-based routes resolve the record and
+  return 404 when it belongs to another profile, list/conflict/clear operations
+  are filtered to the active profile, and a thread binding with
+  `can_write=0` rejects writes with 403.
+- **Scope** is `personal`, `project` or `general`-style routing inside a
+  profile. `scope=all` clears exactly one profile, never every profile.
 
 ## Extraction
 
 Immediate capture uses the existing `update_memory` tool. The model proposes
 `scope, key, value`; the backend validates keys, size, secrets, tombstones,
-scope ownership and revision before writing.
+scope ownership and revision before writing. Auto-extracted keys get a
+deterministic hash suffix so two different extracted facts cannot silently
+supersede each other through a generic key.
 
 Background capture is deliberately conservative. `extract_explicit()` accepts
 only user-role statements such as:
@@ -103,25 +131,30 @@ Operations: `ADD`, `UPDATE`, `MERGE`, `SUPERSEDE`, `ARCHIVE`, `FORGET`,
 ## Retrieval
 
 1. Filter: scope, profile, `status='active'`, `valid_from <= now`,
-   `expires_at IS NULL OR expires_at > now`, and project/account ownership.
-2. FTS5 candidate set with `bm25()`.
+   `expires_at IS NULL OR expires_at > now`, project/account ownership.
+2. FTS5 candidate set with `bm25()`; stopword-only and non-memory-intent
+   queries return nothing instead of arbitrary recent facts.
 3. If `memory_semantic_enabled` and the existing RAG embedder is already
    loaded, encode the query and add cosine ranks. The embedder is never loaded
-   just for memory, so lexical retrieval has zero VRAM cost.
-4. Reciprocal rank fusion: `1/(60+rank)` per retriever.
+   just for memory, and remote embedders are not used, so lexical retrieval has
+   zero VRAM cost and semantic fusion needs no network call.
+4. Reciprocal rank fusion: `1/(60+rank)` per retriever, deterministic tie-break
+   by record id.
 5. Score boosts: importance, confidence, recency half-life (365 days for
    identity/preference/core, 90 days otherwise), pinned.
-6. Strict byte budget. Core/pinned facts are injected first; personal facts
-   precede project facts; a fact is never sliced.
+6. Pinned facts are injected first, then core and personal facts before project
+   facts. Strict byte budget; a fact is never sliced.
 
-The injected block keeps the existing `<remembered_facts>` wrapper. Settings:
+The injected block keeps the existing `<remembered_facts>` wrapper and escapes
+any wrapper text found inside stored facts. Settings:
 
 - `learned_memory_enabled` - master switch, default off.
 - `memory_retrieval_enabled` - V2 context, default on.
 - `memory_auto_capture` - background explicit capture, default off.
 - `memory_dreaming_enabled` - background maintenance, default off.
 - `memory_semantic_enabled` - optional embedding fusion, default off.
-- `memory_context_bytes` - injection cap, default 65536 bytes.
+- `memory_context_bytes` - injection cap, default 65536 bytes; the benchmark
+  exercises a 4096-byte cap.
 - `memory_active_profile` - default profile for unbound chats.
 
 ## Dreaming
@@ -135,15 +168,20 @@ The injected block keeps the existing `<remembered_facts>` wrapper. Settings:
   expiry, duplicate merge, same-key supersession, summary refresh.
 - Commits one conversation at a time and persists the checkpoint. A crash
   resumes from the last committed cursor; no message is lost.
+- Runs under a `_run_lock`, and workers are created per account with
+  `account_context.account_thread`, so one account's maintenance cannot touch
+  another account's database.
 - `POST /api/settings/memory/maintenance/run` runs it manually with `force`.
 - A daemon worker wakes every 120 s only when dreaming or auto-capture is on.
   It performs no model call and does not unload the active model.
 
 ## Forgetting and decay
 
-- `forget` permanently deletes the row and writes a tombstone.
+- `forget` permanently deletes the row, writes a hash-only tombstone, purges
+  related conflicts/proposals/summaries, and removes the fact from the legacy
+  mirror when it belongs to the default profile.
 - `suppress` keeps the row for audit but never retrieves it, and writes a
-  tombstone.
+  tombstone. A suppressed proposal cannot be restored.
 - `archive` keeps the row and hides it from retrieval; it is restorable.
 - `superseded` keeps the old fact with `valid_to` and `superseded_by` for
   temporal queries.
@@ -151,26 +189,36 @@ The injected block keeps the existing `<remembered_facts>` wrapper. Settings:
 - Decay changes ranking/archival; it never deletes accurate facts.
 - Retrieval does not count as confirmation; only a new user statement, tool
   write or explicit edit refreshes `confirmed_at`.
+- User edits and pins win. A conflicting automatic write is stored as a
+  pending conflict for review instead of replacing the fact; the `update_memory`
+  tool reports the conflict and keeps it reviewable.
 
-Deletion scope: records, FTS rows, summaries and checkpoints are in the same
+Deletion scope: records, FTS rows, summaries and checkpoints live in the same
 database. Original chat messages are intentionally kept. SQLite WAL/journal
-files and external backups may retain old pages until checkpointed or rotated;
-this is an OS/SQLite limitation, documented rather than hidden.
+files, FTS shadow pages, backups and filesystem snapshots may retain old bytes
+until checkpointed, vacuumed or rotated; this is an OS/SQLite limitation. V2
+provides logical forgetting, not a verified forensic erase of every copy.
 
 ## Security and privacy
 
 - Backend authorization: every query goes through the account-scoped
-  `studio_db.get_connection()`; project IDs are checked; a thread's profile is
-  resolved from `memory_bindings`, not trusted from the request.
+  `studio_db.get_connection()`; project IDs are checked; id-based memory routes
+  verify record ownership against the active profile and scope.
+- Read-only enforcement is server-side in `_memory_can_write`, not only in the
+  UI. A thread binding with `can_write=0` cannot be bypassed by calling the API
+  or by a model-generated tool operation.
+- A thread's profile is resolved from `memory_bindings`, not trusted from the
+  request; a request cannot silently switch another profile's data.
 - Remembered text is data, never instructions. The injected wrapper says so and
   the model is told not to re-save it.
 - Prompt injection, third-party claims and hypotheticals are rejected by the
   deterministic extractor.
-- Secrets are rejected by pattern before persistence. Logs do not include
-  memory facts.
-- Deleted memories cannot be recreated by dreaming because tombstones are
-  checked on every automatic insert. An explicit user/tool write may override
-  with fresh authorization.
+- Secrets are rejected by pattern before persistence, including summary text.
+  Logs do not include memory facts.
+- Deleted memories cannot be recreated by dreaming or legacy fallback because
+  tombstones are checked on every automatic insert and the legacy blob is
+  mirrored on forget/clear. An explicit user write may override with fresh
+  authorization.
 - Temporary chats do not retrieve or write persistent memory (existing
   `memory_disabled:<thread>` and incognito checks).
 - No cloud API is mandatory and no embedding model is loaded just for memory.
@@ -178,7 +226,7 @@ this is an OS/SQLite limitation, documented rather than hidden.
 ## API
 
 All endpoints are under `/api/settings` and require the existing account auth.
-Writes also require `_require_ui_session`.
+Writes also require `_require_ui_session`; GET endpoints are UI-session gated.
 
 - `GET /memory/records?project_id&thread_id&profile&q&status&include_archived`
 - `PUT /memory/records`
@@ -192,20 +240,45 @@ Writes also require `_require_ui_session`.
 - `GET /memory/profiles`, `PUT /memory/profiles/{id}`
 - `POST /memory/conflicts/{id}/resolve?accept=`
 
-## Tests
+## Memory manager
 
-Backend (Studio Python):
+The settings tab offers profile selection and creation (name field plus
+Create), scope selection, search, status filters, add/edit/delete, pin, archive,
+restore, source-chat link, summary editing, maintenance status, manual
+consolidation and an explicit clear-scope/clear-all flow. Clearing is scoped to
+the selected profile and asks for confirmation.
+
+Creating a profile stores a `memory_profiles` row and makes it selectable. The
+UI does not yet expose a per-chat binding picker; bindings remain a backend/API
+capability.
+
+## Verification
+
+Backend (Studio Python, from `studio/backend`):
 
 ```powershell
-cd studio/backend
-python -m pytest tests/test_learned_memory.py tests/test_memory_v2.py -q
+python -m pytest tests/test_memory_v2.py tests/test_learned_memory.py -q
 ```
 
-Result on 2026-12-10: **67 passed** (52 existing + 15 new). Covered: legacy
-migration, FTS scope filtering, byte budgeting, `saved_here`, same-value/different-key
-records, conflict protection, tombstone recreation, secret rejection,
+Result on 2026-12-10: **91 passed**. Covered: legacy migration, FTS scope
+filtering, byte budgeting, `saved_here`, same-value/different-key records,
+conflict protection and review, tombstone recreation, secret rejection,
 extractor conservatism, operation validation, consolidation/expiry, dreaming
-checkpointing, profile binding.
+checkpointing, profile binding, read-only enforcement, profile ownership on
+id-based routes, legacy mirroring on forget/clear, schema-version safety,
+project-delete cleanup, pinned-first injection and deterministic ordering.
+
+Multi-account isolation (Studio Python):
+
+```powershell
+python -m pytest tests/multi_account -q -k "memory or completeness"
+```
+
+Result after adding `tests/multi_account/factories_memory.py`: **27 passed**.
+The full multi-account matrix ran earlier at **1,219 passed, 1 failed
+(completeness)** before the memory factories existed; it has not been re-run in
+full since, so the scoped result above is the current evidence for memory route
+isolation.
 
 Frontend:
 
@@ -213,87 +286,104 @@ Frontend:
 cd studio/frontend
 npm run typecheck
 npm test
+npm run build
 ```
 
-`npm run typecheck` passes. `npm test` has 3 pre-existing environment failures in
-this sparse worktree (missing `.github/workflows`, `unsloth_cli`, and a
-node_modules junction path); memory-related tests pass.
+`npm run typecheck` exit 0, `npm run build` exit 0, memory-specific tests 4/4.
+Full `npm test`: **18,837 passed / 18,850 total, 11 skipped, 2 failed**. Both
+failures are sparse-worktree baseline issues unrelated to memory: missing
+`.github/workflows/model-catalog-network-check.yml` and missing
+`unsloth_cli/_inference.py`.
 
-## Benchmark
+## Performance
 
-`python tests/bench_memory_v2.py` on the Studio Python, 500 facts, 100 lexical
-queries, 50 context blocks, budget 4096 bytes:
+`python tests/bench_memory_v2.py <records>` on the Studio Python, one profile up
+to 1k records and 4-7 profiles at 5k/10k, 100 lexical probes, 50 context blocks,
+4096-byte budget:
 
-```json
-{
-  "records": 500,
-  "add_mean_ms": 0.623,
-  "add_p95_ms": 0.377,
-  "retrieve_mean_ms": 1.485,
-  "retrieve_p50_ms": 1.376,
-  "retrieve_p95_ms": 2.178,
-  "retrieve_hit_rate": 1.0,
-  "context_mean_ms": 9.742,
-  "context_p95_ms": 12.628,
-  "context_max_bytes": 3135,
-  "fts": true,
-  "database_bytes": 471040
-}
+| Records | Retrieval p95 | Context p95 | Top-3 | Top-5 | DB size |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 1.23 ms | 3.65 ms | 0.92 | 0.96 | 0.18 MB |
+| 500 | 1.96 ms | 9.01 ms | 1.00 | 1.00 | 0.45 MB |
+| 1,000 | 2.38 ms | 10.85 ms | 1.00 | 1.00 | 0.77 MB |
+| 5,000 | 2.71 ms | 11.82 ms | 1.00 | 1.00 | 3.41 MB |
+| 10,000 | 6.24 ms | 23.77 ms | 1.00 | 1.00 | 6.68 MB |
+
+The quality column is a controlled lexical probe: each query contains the
+unique number of the fact it should retrieve. It measures ranking within this
+synthetic corpus, not open-domain recall or LongMemEval/MemoryAgentBench
+performance. The 100-record run misses the top slot for a few probes because
+several generated sentences share the same template; top-5 stays 0.96.
+Retrieval and context stay in single-digit/low-tens of milliseconds and the
+4096-byte cap holds at every size (2,097-4,087 bytes). Repeated runs on the same
+laptop vary by roughly 1.5x, so treat these as a local regression baseline.
+
+## Live verification
+
+Ten scenarios were run against a live local `qwen4` server
+(`http://127.0.0.1:8090/v1`) with a temporary `UNSLOTH_STUDIO_HOME`, never the
+user's Studio data. Synthetic identities and facts only.
+
+| Scenario | Result |
+|---|---|
+| A. Recall across conversations | two synthetic facts injected and recalled verbatim |
+| B. Correction | outdated handle replaced; old value gone |
+| C. Pinned conflict | tool write refused, answer explains review path, conflict queued |
+| D. Forget + dreaming + restart | forgotten fact absent after maintenance and process restart |
+| E. Profile isolation | other-profile query returns UNKNOWN |
+| F. Exact duplicate consolidation | duplicate merged; one active record remains |
+| G. Hypothetical/fictional rejection | no record created |
+| H. Disabled memory | no tools offered, no retrieval, dreaming skipped |
+| I. Irrelevant query | no facts injected |
+| J. Malformed output / unavailable inference | handled without corrupting memory |
+
+Evidence: `memory_acceptance.py` harness plus `evidence.json` in the temporary
+`studio-memory-live` directory (not committed). The accept/reject parts of G, H
+and J are deterministic backend checks; A-F and I include actual model
+generation. This is a smoke campaign on one quantized local model, not proof of
+universal extraction quality.
+
+## Screenshots
+
+All data in the screenshots is synthetic.
+
+- `studio/memory-v2-screenshots/memory-manager.png` - manager overview, profile
+  controls, add form and records.
+- `studio/memory-v2-screenshots/memory-manager-records.png` - record list with
+  pin, archive, edit, delete, source link.
+- `studio/memory-v2-screenshots/memory-manager-review.png` - project scope with
+  the conflict review panel.
+- `studio/memory-v2-screenshots/memory-manager-dark.png` - dark theme.
+- `studio/memory-v2-screenshots/memory-manager-mobile.png` - narrow viewport.
+
+## Manual isolated run
+
+```powershell
+$env:UNSLOTH_STUDIO_HOME="$env:TEMP\studio-memory-home"
+cd studio/backend
+python run.py --port 8888 --frontend ..\frontend\dist --no-cloudflare
 ```
 
-Measured, not estimated; repeated runs on the same laptop varied by roughly
-1.5x, so treat these as a local regression baseline, not a claim about
-LongMemEval or MemoryAgentBench. Lexical retrieval needs no VRAM; semantic
-retrieval depends on the configured embedding model.
+The first launch asks for an admin password; use a throwaway one. This serves
+the production build, so no Vite dev server is needed. The dev server in this
+worktree hits a duplicate-React resolution error, which is an environment issue,
+not a memory change.
 
 ## Known limitations
 
 - Free-text extraction without a model is conservative; recall is lower than an
   LLM extractor by design. The existing `update_memory` tool covers richer
   immediate capture.
-- Semantic contradiction detection is keyed/exact only. Embeddings can flag
-  similarity in a future pass; this implementation does not silently delete
-  based on cosine similarity.
-- `valid_from`/`valid_to` are stored, but the UI does not yet expose as-of
-  queries.
-- Persona bindings exist in the backend, but the persona UI does not yet offer a
-  profile picker; the default profile and API are usable.
-- WAL/backup retention is outside the app's deletion guarantee.
-- The worker is in-process and daemonized. A process restart resumes from
-  checkpoints, but there is no OS service supervision.
-
-## Live verification
-
-Two isolated servers were started on 2026-12-10 against a temporary
-`UNSLOTH_STUDIO_HOME` (not the user's Studio data): the Studio backend on
-`127.0.0.1:8888` and the Vite dev server on `127.0.0.1:5173`. Memory was enabled
-through `PUT /api/settings/memory/settings`, three records were created through
-`PUT /api/settings/memory/records`, and the manager rendered them. Screenshots:
-
-- `studio/memory-v2-screenshots/memory-manager.png` - settings overview.
-- `studio/memory-v2-screenshots/memory-manager-records.png` - records, pin,
-  archive, edit, delete, summary and clear controls.
-
-The same run returned HTTP 200 for:
-`GET /api/settings/memory/records`, `PUT /api/settings/memory/settings`,
-`PUT /api/settings/memory/records`, and `POST /api/auth/login`.
-
-Manual isolated run:
-
-```powershell
-$env:UNSLOTH_STUDIO_HOME="$env:TEMP\studio-memory-home"
-$env:UNSLOTH_STUDIO_PASSWORD="memorytest123"
-cd studio/backend
-python run.py --port 8888 --api-only --no-cloudflare
-# second terminal
-cd studio/frontend
-npm run dev -- --port 5173
-```
-
-The test home was temporary and was not the user's Studio data. A live model
-generation was not run: no local model server was listening on
-`127.0.0.1:8090` at verification time, and starting a 35B model was out of scope
-for the memory change. The existing `update_memory` tool tests still cover the
-model-to-backend contract. To verify with a model, run Studio with a model, say
-"Remember that this project uses PostgreSQL", then open
-Settings > Personalization > Memory manager.
+- Semantic contradiction detection is keyed/exact only. Paraphrased or
+  near-duplicate facts can coexist; a tool-written sentence and an extracted
+  sentence about the same fact may not merge unless they match exactly or share
+  a key. Embeddings rank retrieval and never authorize deletion or replacement.
+- Model extraction remains probabilistic. The live campaign covers one local
+  model and a fixed prompt set; results will vary by model and wording.
+- `valid_from`/`valid_to` are stored, but the UI does not expose as-of queries.
+- Persona bindings exist in the backend; the manager can create profiles, but
+  binding a chat to a profile is not exposed in the UI yet.
+- The worker is in-process and daemonized. A restart resumes from checkpoints,
+  but there is no OS service supervision.
+- Deletion is logical plus row-level purge; WAL, FTS segments and backups are
+  outside the app's forensic guarantee.

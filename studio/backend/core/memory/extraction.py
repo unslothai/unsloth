@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
+import sqlite3
 import time
 
 from core.memory import store
@@ -194,7 +195,19 @@ def _target(
 ):
     store.ensure_schema(conn)
     if operation.record_id:
-        return store.get(conn, operation.record_id)
+        row = conn.execute(
+            "SELECT * FROM memory_records WHERE id=?", (operation.record_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        if row["profile"] != operation.profile:
+            raise ValueError("Memory belongs to a different profile.")
+        if row["scope"] == "project" and row["project_id"] not in (
+            operation.project_id,
+            default_project_id,
+        ):
+            raise ValueError("Memory belongs to a different project.")
+        return dict(row)
     if not operation.key:
         return None
     project_id = operation.project_id or default_project_id
@@ -205,6 +218,17 @@ def _target(
         (scope, project_id, operation.profile, operation.key),
     ).fetchone()
     return dict(row) if row else None
+
+
+def _require_project(conn, project_id: str) -> None:
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM chat_projects WHERE id=? AND archived=0", (project_id,)
+        ).fetchone()
+    except Exception:
+        return
+    if row is None:
+        raise ValueError("Project is unavailable.")
 
 
 def apply_operations(
@@ -238,6 +262,8 @@ def apply_operations(
                 results.append(dict(ok = True, op = operation.op, record_id = target["id"]))
                 continue
             project_id = operation.project_id or default_project_id
+            if operation.scope == "project" and project_id:
+                _require_project(conn, project_id)
             if operation.op == "UPDATE" and target is not None:
                 updated = store.update_record(
                     conn,
@@ -278,7 +304,7 @@ def apply_operations(
             results.append(
                 dict(ok = True, op = operation.op, record_id = record["id"], created = created)
             )
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, sqlite3.Error) as exc:
             results.append(dict(ok = False, op = operation.op, error = str(exc)))
     return results
 
@@ -359,6 +385,7 @@ def extract_explicit(
     project_id: str | None = None,
     thread_id: str | None = None,
     message_id: str | None = None,
+    profile: str = store.DEFAULT_PROFILE,
 ) -> list[Operation]:
     """Conservative extraction of explicit user statements only."""
     if not isinstance(text, str) or len(text) > 4000:
@@ -398,10 +425,11 @@ def extract_explicit(
             Operation(
                 op = "ADD",
                 fact = fact,
-                key = store.derive_key(fact, category),
+                key = store.derive_key(fact, category, unique = True),
                 category = category,
                 scope = scope,
                 project_id = project_id if scope == "project" else None,
+                profile = profile,
                 confidence = 0.8,
                 importance = 0.7 if category in ("identity", "project", "decision") else 0.6,
                 source_message_ids = [message_id] if message_id else [],

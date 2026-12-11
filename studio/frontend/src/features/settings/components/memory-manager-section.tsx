@@ -36,6 +36,7 @@ import {
   resolveMemoryConflict,
   runMemoryMaintenance,
   saveMemoryRecord,
+  saveMemoryProfile,
   saveMemorySettings,
   saveMemorySummary,
 } from "../api/memory-manager";
@@ -81,6 +82,7 @@ export function MemoryManagerSection() {
   const [contextBytes, setContextBytes] = useState("4096");
   const [confirmDelete, setConfirmDelete] = useState<MemoryRecord | null>(null);
   const [confirmClear, setConfirmClear] = useState<"scope" | "all" | null>(null);
+  const [newProfileName, setNewProfileName] = useState("");
 
   const params = useMemo(() => {
     const next = new URLSearchParams();
@@ -169,6 +171,15 @@ export function MemoryManagerSection() {
     }
   }
 
+  async function resolveConflict(id: number, accept: boolean) {
+    try {
+      await resolveMemoryConflict(id, accept);
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
   async function remove(record: MemoryRecord) {
     try {
       await deleteMemoryRecord(record.id);
@@ -204,6 +215,28 @@ export function MemoryManagerSection() {
       toast.success(`Deleted ${removed} memor${removed === 1 ? "y" : "ies"}.`);
       setConfirmClear(null);
       await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function createProfile() {
+    const name = newProfileName.trim();
+    if (!name) return;
+    const id = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64);
+    if (!id) {
+      setError("Use a profile name with letters or numbers.");
+      return;
+    }
+    try {
+      await saveMemoryProfile(id, name);
+      setNewProfileName("");
+      await saveSettings({ profile: id });
+      toast.success("Memory profile created.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -271,7 +304,7 @@ export function MemoryManagerSection() {
       </SettingsRow>
       <SettingsRow
         label="Semantic retrieval"
-        description="Fuse the configured embedding model with FTS when it is already loaded. Lexical retrieval always works."
+        description="Fuse an already-loaded local embedding model with FTS. Remote embedding providers are never used for memories."
       >
         <Switch
           aria-label="Semantic retrieval"
@@ -294,30 +327,50 @@ export function MemoryManagerSection() {
       </SettingsRow>
       <SettingsRow
         label="Memory profile"
-        description="Persona and thread bindings choose a profile in the backend; this is the default for unbound chats."
+        description="A separate memory namespace for unbound chats. Thread bindings override this value in the backend."
       >
-        <Select
-          value={data?.settings.profile ?? "default"}
-          onValueChange={(profile) => void saveSettings({ profile })}
-        >
-          <SelectTrigger aria-label="Memory profile" className="h-8 w-48">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            {(data?.profiles ?? [{ id: "default", name: "Default", shared: false }]).map(
-              (profile) => (
-                <SelectItem key={profile.id} value={profile.id}>
-                  {profile.name}
-                  {profile.shared ? " · shared" : ""}
-                </SelectItem>
-              ),
-            )}
-          </SelectContent>
-        </Select>
+        <div className="flex flex-col items-end gap-2">
+          <Select
+            value={data?.settings.profile ?? "default"}
+            onValueChange={(profile) => void saveSettings({ profile })}
+          >
+            <SelectTrigger aria-label="Memory profile" className="h-8 w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {(data?.profiles ?? [{ id: "default", name: "Default", shared: false }]).map(
+                (profile) => (
+                  <SelectItem key={profile.id} value={profile.id}>
+                    {profile.name}
+                    {profile.shared ? " · shared" : ""}
+                  </SelectItem>
+                ),
+              )}
+            </SelectContent>
+          </Select>
+          <div className="flex w-full max-w-xs items-center gap-2">
+            <Input
+              aria-label="New profile name"
+              placeholder="New profile name"
+              value={newProfileName}
+              onChange={(event) => setNewProfileName(event.target.value)}
+              className="h-8 min-w-0 flex-1"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              disabled={!data || busy || !newProfileName.trim()}
+              onClick={() => void createProfile()}
+            >
+              Create
+            </Button>
+          </div>
+        </div>
       </SettingsRow>
       <SettingsRow
         label="Context budget"
-        description="Maximum bytes of remembered facts injected into one request. Core and pinned facts are kept first."
+        description="Bytes of remembered facts injected per request, capped by the model window. Core and pinned facts are kept first."
       >
         <div className="flex items-center gap-2">
           <Input
@@ -564,14 +617,14 @@ export function MemoryManagerSection() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => void resolveMemoryConflict(conflict.id, true).then(refresh)}
+                onClick={() => void resolveConflict(conflict.id, true)}
               >
                 Use this
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => void resolveMemoryConflict(conflict.id, false).then(refresh)}
+                onClick={() => void resolveConflict(conflict.id, false)}
               >
                 Keep current
               </Button>
@@ -595,7 +648,7 @@ export function MemoryManagerSection() {
           disabled={!data || busy}
           onClick={() => setConfirmClear("all")}
         >
-          Delete all memories
+          Delete all for this profile
         </Button>
         <span className="text-xs text-muted-foreground">
           {data
@@ -639,12 +692,13 @@ export function MemoryManagerSection() {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirmClear === "all"
-                ? "Delete all memories?"
+                ? "Delete every memory for this profile?"
                 : "Delete memories in this scope?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Records, summaries and search entries are removed. Chats stay. This
-              cannot be undone from the app.
+              {confirmClear === "all"
+                ? "Personal and project memories for the selected profile are removed. Other profiles, records, summaries and search entries are untouched. Chats stay. This cannot be undone from the app."
+                : "Records, summaries and search entries in this scope are removed. Chats stay. This cannot be undone from the app."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

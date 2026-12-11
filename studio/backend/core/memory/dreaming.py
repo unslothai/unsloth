@@ -21,10 +21,18 @@ BATCH_THREADS = 8
 BATCH_MESSAGES = 80
 WORKER_INTERVAL_SECONDS = 120.0
 
-_worker: threading.Thread | None = None
-_wake = threading.Event()
-_stop = threading.Event()
 _lock = threading.Lock()
+_run_lock = threading.Lock()
+
+
+class _Worker:
+    def __init__(self) -> None:
+        self.wake = threading.Event()
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+
+_workers: dict[str, _Worker] = {}
 
 
 def _message_text(content_json) -> str:
@@ -54,7 +62,11 @@ def _message_text(content_json) -> str:
 def _thread_project(conn, thread_id: str) -> str | None:
     try:
         row = conn.execute(
-            "SELECT project_id FROM chat_threads WHERE id=? AND archived=0", (thread_id,)
+            "SELECT t.project_id FROM chat_threads t "
+            "LEFT JOIN chat_projects p ON p.id = t.project_id "
+            "WHERE t.id=? AND t.archived=0 "
+            "AND (t.project_id IS NULL OR (p.id IS NOT NULL AND p.archived=0))",
+            (thread_id,),
         ).fetchone()
         return row[0] if row else None
     except Exception:
@@ -166,6 +178,7 @@ def process_thread(conn, thread_id: str, *, profile: str = store.DEFAULT_PROFILE
             project_id = project_id,
             thread_id = thread_id,
             message_id = message["id"],
+            profile = profile,
         )
         if operations:
             results = extraction.apply_operations(
@@ -233,7 +246,6 @@ def consolidate_scope(
         return 0
     stamp = store.now_ns()
     changed = 0
-    by_key: dict[str, dict] = {}
     by_hash: dict[str, dict] = {}
     for row in rows:
         expires = row.get("expires_at")
@@ -247,8 +259,6 @@ def consolidate_scope(
             continue
         digest = row["fact_hash"]
         duplicate = by_hash.get(digest)
-        if duplicate is None and row.get("key"):
-            duplicate = by_key.get(row["key"])
         if duplicate is not None:
             _merge_evidence(conn, duplicate, row)
             conn.execute(
@@ -261,8 +271,6 @@ def consolidate_scope(
             changed += 1
             continue
         by_hash[digest] = row
-        if row.get("key"):
-            by_key[row["key"]] = row
     if changed:
         _refresh_summary(conn, scope, project_id, profile)
     return changed
@@ -310,9 +318,26 @@ def run_once(
     cancel: threading.Event | None = None,
     profile: str | None = None,
 ) -> dict:
-    settings = store.settings()
-    if not force and not settings.get("enabled"):
+    # ``force`` skips the dreaming/auto-capture schedule, never the master
+    # switch: with memory off, nothing may be extracted or consolidated.
+    if not store.settings().get("enabled"):
         return dict(skipped = "memory_disabled", threads = 0)
+    if not _run_lock.acquire(blocking = False):
+        return dict(skipped = "already_running", threads = 0)
+    try:
+        return _run_once_locked(limit = limit, force = force, cancel = cancel, profile = profile)
+    finally:
+        _run_lock.release()
+
+
+def _run_once_locked(
+    *,
+    limit: int,
+    force: bool,
+    cancel: threading.Event | None,
+    profile: str | None,
+) -> dict:
+    settings = store.settings()
     profile = profile or settings.get("profile") or store.DEFAULT_PROFILE
     started = time.time()
     counts = dict(threads = 0, messages = 0, added = 0, confirmed = 0, errors = 0, consolidated = 0)
@@ -338,23 +363,32 @@ def run_once(
                 )
                 conn.commit()
                 continue
-            conn.execute("BEGIN IMMEDIATE")
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 result = process_thread(conn, item["id"], profile = profile)
                 conn.commit()
             except Exception as exc:
-                conn.rollback()
-                conn.execute("BEGIN IMMEDIATE")
-                _save_checkpoint(
-                    conn,
-                    item["id"],
-                    last_at = int(item["last_at"] or 0),
-                    last_id = None,
-                    status = "error",
-                    error = str(exc)[:240],
-                    attempts = int(_checkpoint(conn, item["id"]).get("attempts") or 0) + 1,
-                )
-                conn.commit()
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    _save_checkpoint(
+                        conn,
+                        item["id"],
+                        last_at = int(item["last_at"] or 0),
+                        last_id = None,
+                        status = "error",
+                        error = str(exc)[:240],
+                        attempts = int(_checkpoint(conn, item["id"]).get("attempts") or 0) + 1,
+                    )
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
                 counts["errors"] += 1
                 continue
             counts["threads"] += 1
@@ -394,44 +428,76 @@ def maintenance_status() -> dict:
             "SELECT value FROM memory_meta WHERE key='last_dream_at'"
         ).fetchone()
         data["last_dream_at"] = int(row[0]) if row else None
-        data["worker_running"] = bool(_worker and _worker.is_alive())
+        data["worker_running"] = worker_running()
         data["settings"] = store.settings()
         return data
     finally:
         conn.close()
 
 
-def wake() -> None:
-    _wake.set()
+def worker_running() -> bool:
+    from utils import account_context
+
+    state = _workers.get(account_context.current_account_id())
+    return bool(state and state.thread and state.thread.is_alive())
 
 
 def ensure_worker() -> bool:
-    global _worker
+    """Start one dreaming worker per account, bound to that account's DB."""
+    from utils import account_context
+
+    account = account_context.current_account()
+    key = account.account_id
     with _lock:
-        if _worker is not None and _worker.is_alive():
-            _wake.set()
+        state = _workers.get(key)
+        if state is not None and state.thread is not None and state.thread.is_alive():
+            state.wake.set()
             return False
-        _stop.clear()
-        _worker = threading.Thread(target = _loop, name = "memory-dreaming", daemon = True)
-        _worker.start()
+        state = _Worker()
+        # A new thread does not inherit the caller's ContextVar; account_thread
+        # rebinds it so every studio_db path resolves to this account.
+        state.thread = account_context.account_thread(
+            target = _loop,
+            account = account,
+            args = (key,),
+            name = "memory-dreaming-" + key,
+            daemon = True,
+        )
+        _workers[key] = state
+        state.thread.start()
         return True
 
 
-def stop_worker() -> None:
-    global _worker
-    _stop.set()
-    _wake.set()
-    worker = _worker
-    if worker is not None and worker.is_alive():
-        worker.join(timeout = 2.0)
-    _worker = None
+def stop_worker(account_id: str | None = None) -> None:
+    from utils import account_context
+
+    key = account_id or account_context.current_account_id()
+    with _lock:
+        state = _workers.pop(key, None)
+    if state is None:
+        return
+    state.stop.set()
+    state.wake.set()
+    if state.thread is not None and state.thread.is_alive():
+        state.thread.join(timeout = 2.0)
 
 
-def _loop() -> None:
-    while not _stop.is_set():
-        _wake.wait(WORKER_INTERVAL_SECONDS)
-        _wake.clear()
-        if _stop.is_set():
+def wake() -> None:
+    from utils import account_context
+
+    state = _workers.get(account_context.current_account_id())
+    if state is not None:
+        state.wake.set()
+
+
+def _loop(key: str) -> None:
+    state = _workers.get(key)
+    if state is None:
+        return
+    while not state.stop.is_set():
+        state.wake.wait(WORKER_INTERVAL_SECONDS)
+        state.wake.clear()
+        if state.stop.is_set():
             break
         try:
             settings = store.settings()

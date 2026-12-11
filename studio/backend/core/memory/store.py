@@ -25,7 +25,7 @@ import uuid
 
 from storage import studio_db
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_FACT_CHARS = 1200
 MAX_KEY_CHARS = 64
 MAX_RECORDS_PER_SCOPE = 2000
@@ -163,6 +163,15 @@ CREATE TABLE IF NOT EXISTS memory_checkpoints (
     status TEXT NOT NULL DEFAULT 'pending',
     error TEXT
 );
+
+-- The extra memory tables have no foreign key to chat_projects, so a project
+-- delete must not leave its proposals, tombstones or summary text behind.
+CREATE TRIGGER IF NOT EXISTS memory_project_cleanup
+AFTER DELETE ON chat_projects BEGIN
+    DELETE FROM memory_conflicts WHERE scope='project' AND project_id = old.id;
+    DELETE FROM memory_tombstones WHERE scope='project' AND project_id = old.id;
+    DELETE FROM memory_summaries WHERE scope_key = 'project:' || old.id;
+END;
 """
 
 _FTS = """
@@ -225,8 +234,20 @@ def fts_available(conn: sqlite3.Connection) -> bool:
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Create tables, indexes, FTS triggers and import legacy entries once."""
     try:
+        stored = _meta_get(conn, "schema_version")
+    except sqlite3.OperationalError:
+        stored = None
+    if stored is not None:
+        try:
+            if int(stored) > SCHEMA_VERSION:
+                # A newer build wrote this database. Do not rewrite its schema
+                # or migrate on top of data this code does not understand.
+                return
+        except ValueError:
+            pass
+    try:
         if (
-            _meta_get(conn, "schema_version") == str(SCHEMA_VERSION)
+            stored == str(SCHEMA_VERSION)
             and _meta_get(conn, "legacy_migrated") == "1"
             and _meta_get(conn, "fts_checked") == "1"
         ):
@@ -266,6 +287,8 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
         except (TypeError, ValueError):
             continue
         for key, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
             try:
                 fact = str(entry.get("value", "")).strip()
                 if not fact:
@@ -288,6 +311,9 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
                     allow_forgotten = True,
                     supersede = False,
                     event_actor = "migration",
+                    # Legacy facts were already accepted by the old store; a
+                    # length or pattern check here would silently drop them.
+                    validate = False,
                 )
             except (ValueError, sqlite3.Error):
                 continue
@@ -295,6 +321,123 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
 
 def _norm_fact(fact: str) -> str:
     return " ".join(str(fact).casefold().split())
+
+
+def _legacy_scope(scope: str, project_id: str | None) -> str:
+    return "project:" + project_id if scope == "project" and project_id else "personal"
+
+
+def _legacy_load(conn: sqlite3.Connection, scope_key: str):
+    if not _table_exists(conn, "learned_memory"):
+        return None
+    row = conn.execute(
+        "SELECT revision, entries FROM learned_memory WHERE scope=?", (scope_key,)
+    ).fetchone()
+    if row is None:
+        return 0, {}
+    try:
+        entries = json.loads(row["entries"] or "{}")
+    except (TypeError, ValueError):
+        entries = {}
+    return int(row["revision"] or 0), entries
+
+
+def _legacy_save(conn: sqlite3.Connection, scope_key: str, project_id: str | None, revision: int, entries: dict) -> None:
+    conn.execute(
+        "INSERT INTO learned_memory(scope, project_id, revision, entries) VALUES(?,?,?,?) "
+        "ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision, entries=excluded.entries",
+        (scope_key, project_id, revision, json.dumps(entries, ensure_ascii = False)),
+    )
+
+
+def _legacy_size(entries: dict) -> int:
+    return sum(
+        len((key + ": " + str(entry.get("value", "")) + "\n").encode("utf-8"))
+        for key, entry in entries.items()
+        if isinstance(entry, dict)
+    )
+
+
+def mirror_legacy_forget(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """Remove a forgotten fact from the legacy blob.
+
+    The old ``learned_memory`` blob is still the fallback when structured
+    retrieval is switched off, and the legacy settings endpoint reads it
+    directly. Leaving the text there would resurrect a deleted fact. The blob
+    has no profile dimension, so only the default profile may touch it.
+    """
+    profile = row["profile"] if "profile" in row.keys() else DEFAULT_PROFILE
+    if profile != DEFAULT_PROFILE:
+        return
+    scope_key = _legacy_scope(row["scope"], row["project_id"])
+    loaded = _legacy_load(conn, scope_key)
+    if loaded is None:
+        return
+    revision, entries = loaded
+    fact = _norm_fact(row["fact"]) if row["fact"] else ""
+    changed = False
+    for key in list(entries):
+        entry = entries.get(key) or {}
+        value = _norm_fact(entry.get("value", "")) if isinstance(entry, dict) else ""
+        if (row["key"] and key == row["key"]) or (fact and value == fact):
+            entries.pop(key, None)
+            changed = True
+    if changed:
+        _legacy_save(conn, scope_key, row["project_id"], revision + 1, entries)
+
+
+def mirror_legacy_clear(
+    conn: sqlite3.Connection,
+    scope: str,
+    project_id: str | None,
+    profile: str = DEFAULT_PROFILE,
+) -> None:
+    if profile != DEFAULT_PROFILE:
+        return
+    scope_key = _legacy_scope(scope, project_id)
+    loaded = _legacy_load(conn, scope_key)
+    if loaded is None:
+        return
+    revision, entries = loaded
+    if entries:
+        _legacy_save(conn, scope_key, project_id, revision + 1, {})
+
+
+def mirror_legacy_record(conn: sqlite3.Connection, record: dict) -> None:
+    """Mirror one user-managed record into the legacy blob (default profile).
+
+    Persona profiles have no legacy representation. The 2 KiB legacy cap is
+    kept: a fact that does not fit is simply absent from the fallback path.
+    """
+    if record.get("profile") != DEFAULT_PROFILE or not record.get("key"):
+        return
+    if record.get("status") != "active":
+        mirror_legacy_forget(
+            conn,
+            {
+                "scope": record["scope"],
+                "project_id": record.get("project_id"),
+                "key": record.get("key"),
+                "fact": record.get("fact"),
+            },
+        )
+        return
+    scope_key = _legacy_scope(record["scope"], record.get("project_id"))
+    loaded = _legacy_load(conn, scope_key)
+    if loaded is None:
+        return
+    revision, entries = loaded
+    if entries.get(record["key"], {}).get("value") == record["fact"]:
+        return
+    updated = dict(entries)
+    updated[record["key"]] = dict(
+        value = record["fact"],
+        updated_at = now_ns(),
+        source_thread_id = record.get("source_thread_id"),
+    )
+    if _legacy_size(updated) > 2048:
+        return
+    _legacy_save(conn, scope_key, record.get("project_id"), revision + 1, updated)
 
 
 def fact_hash(fact: str) -> str:
@@ -311,6 +454,8 @@ def validate_fact(fact: str) -> str:
         raise ValueError(f"A memory must be at most {MAX_FACT_CHARS} characters.")
     if any(ord(ch) < 32 and ch not in "\n\t" for ch in text):
         raise ValueError("A memory contains unsupported control characters.")
+    if "<remembered_facts>" in text or "</remembered_facts>" in text:
+        raise ValueError("A memory cannot contain the memory wrapper tags.")
     for pattern in _SECRET_PATTERNS:
         if pattern.search(text):
             raise ValueError("Refusing to store a credential or secret.")
@@ -328,11 +473,19 @@ def validate_key(key: str | None) -> str | None:
     return key
 
 
-def derive_key(fact: str, category: str = "fact") -> str:
+def derive_key(fact: str, category: str = "fact", *, unique: bool = False) -> str:
+    """Derive a readable key. ``unique`` disambiguates automatic capture.
+
+    Automatic capture must not supersede a different fact just because both
+    sentences start with the same six words ("User prefers dark mode in the
+    editor" / "... the terminal"). Explicit keys keep their slot semantics.
+    """
     words = re.findall(r"[a-z0-9]+", _norm_fact(fact))
-    slug = "_".join(words[:6])[:MAX_KEY_CHARS].strip("_")
+    slug = "_".join(words[:6])[: MAX_KEY_CHARS - 9].strip("_")
     if not slug or not slug[0].isalpha():
         slug = f"{category}_{hashlib.sha1(fact.encode('utf-8')).hexdigest()[:8]}"
+    if unique:
+        slug = f"{slug}_{hashlib.sha1(_norm_fact(fact).encode('utf-8')).hexdigest()[:8]}"
     return slug
 
 
@@ -443,6 +596,11 @@ def _record_conflict(
     key: str | None,
     thread_id: str | None,
 ) -> None:
+    if conn.execute(
+        "SELECT 1 FROM memory_conflicts WHERE record_id=? AND resolved=0 AND fact=?",
+        (row["id"], fact),
+    ).fetchone():
+        return
     conn.execute(
         "INSERT INTO memory_conflicts(record_id, fact, key, scope, project_id, profile, "
         "source_thread_id, created_at, resolved) VALUES(?,?,?,?,?,?,?,?,0)",
@@ -457,7 +615,7 @@ def _record_conflict(
             now_ns(),
         ),
     )
-    _event(conn, row["id"], "conflict", "dreaming", {"proposed": fact})
+    _event(conn, row["id"], "conflict", "dreaming", {"proposed_hash": fact_hash(fact)})
 
 
 def _insert_record(
@@ -480,9 +638,12 @@ def _insert_record(
     supersede: bool,
     event_actor: str,
     record_id: str | None = None,
+    validate: bool = True,
 ) -> tuple[dict, bool]:
     scope, project_id = normalize_scope(scope, project_id)
-    fact = validate_fact(fact)
+    fact = validate_fact(fact) if validate else str(fact).strip()
+    if not fact:
+        raise ValueError("A memory cannot be empty.")
     key = validate_key(key)
     category = category if category in CATEGORIES else "fact"
     digest = fact_hash(fact)
@@ -508,7 +669,7 @@ def _insert_record(
         if normalize_fact(previous["fact"]) == normalize_fact(fact):
             return _row_to_record(previous), False
         if not supersede:
-            key = derive_key(fact, category)
+            key = derive_key(fact, category, unique = True)
             previous = None
         elif previous["pinned"] or previous["provenance"] == "user":
             # A user-corrected or pinned fact is never overwritten silently.
@@ -591,6 +752,12 @@ def add(
     actor: str = "user",
 ) -> tuple[dict, bool]:
     ensure_schema(conn)
+    if scope == "project" and project_id:
+        active = conn.execute(
+            "SELECT 1 FROM chat_projects WHERE id=? AND archived=0", (project_id,)
+        ).fetchone()
+        if active is None:
+            raise ValueError("Project is unavailable.")
     return _insert_record(
         conn,
         scope = scope,
@@ -637,6 +804,10 @@ def update_record(
         fact = validate_fact(patch["fact"])
         fields["fact"] = fact
         fields["fact_hash"] = fact_hash(fact)
+        # The dense vector described the old text; keep semantically stale
+        # vectors out of ranking until the record is re-embedded.
+        fields["embedding"] = None
+        fields["embedding_model"] = None
         if actor == "user":
             # A human correction outranks any later automatic extraction.
             fields["provenance"] = "user"
@@ -701,7 +872,9 @@ def upsert_legacy(
         confidence = 0.95,
         importance = 0.75 if scope == "project" else 0.65,
         provenance = "update_memory",
-        allow_forgotten = True,
+        # A tool write is model-driven, so it must not resurrect a fact the
+        # user forgot. The user can still re-add it in the memory manager.
+        allow_forgotten = False,
         actor = "tool",
     )
     return record
@@ -744,6 +917,19 @@ def forget_record(
     return True
 
 
+def _invalidate_summary(
+    conn: sqlite3.Connection, scope: str, project_id: str | None, profile: str
+) -> None:
+    """Drop a generated summary so it cannot keep showing a removed fact.
+
+    A user-edited summary is left alone: it is user text, not derived data.
+    """
+    conn.execute(
+        "DELETE FROM memory_summaries WHERE scope_key=? AND profile=? AND edited=0",
+        (_scope_key(scope, project_id), profile),
+    )
+
+
 def _forget_row(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -759,11 +945,25 @@ def _forget_row(
             row["scope"],
             row["project_id"],
             row["profile"],
-            row["fact"],
+            None,
             "forget" if permanent else "suppress",
             now_ns(),
         ),
     )
+    _invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
+    mirror_legacy_forget(conn, row)
+    if row["key"]:
+        # Pending proposals under the same key are the same subject. Keeping
+        # their text after a forget request would defeat the deletion.
+        proposals = conn.execute(
+            "SELECT id FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
+            "AND profile=? AND key=? AND status='suppressed'",
+            (row["scope"], row["project_id"], row["profile"], row["key"]),
+        ).fetchall()
+        for proposal in proposals:
+            conn.execute("DELETE FROM memory_conflicts WHERE record_id=?", (proposal["id"],))
+            conn.execute("DELETE FROM memory_records WHERE id=?", (proposal["id"],))
+    conn.execute("DELETE FROM memory_conflicts WHERE record_id=?", (row["id"],))
     if permanent:
         conn.execute("DELETE FROM memory_records WHERE id=?", (row["id"],))
         _event(conn, row["id"], "forget", actor, {"permanent": True})
@@ -780,6 +980,11 @@ def archive_record(conn: sqlite3.Connection, record_id: str, *, actor: str = "us
 
 
 def restore_record(conn: sqlite3.Connection, record_id: str, *, actor: str = "user") -> dict:
+    row = conn.execute("SELECT status FROM memory_records WHERE id=?", (record_id,)).fetchone()
+    if row is not None and row["status"] == "suppressed":
+        # A suppressed row is an unresolved conflict proposal; restoring it
+        # directly would leave two active facts for one key.
+        raise ValueError("Resolve the memory conflict instead of restoring it.")
     return update_record(conn, record_id, {"status": "active"}, actor = actor)
 
 
@@ -805,6 +1010,22 @@ def clear_scope(
     rows = conn.execute(f"SELECT * FROM memory_records WHERE {clause}", params).fetchall()
     for row in rows:
         _forget_row(conn, row, permanent = True, actor = actor)
+    # Upsert pending proposals (suppressed rows) may reference a different row
+    # than the one the user deleted; clear them for the same scope as well.
+    conflict_clause = "scope=? AND IFNULL(project_id, '')=IFNULL(?, '')"
+    conflict_params: list[object] = [scope, project_id]
+    if profile:
+        conflict_clause += " AND profile=?"
+        conflict_params.append(profile)
+    conn.execute(f"DELETE FROM memory_conflicts WHERE {conflict_clause}", conflict_params)
+    mirror_legacy_clear(conn, scope, project_id, profile or DEFAULT_PROFILE)
+    summary_key = _scope_key(scope, project_id)
+    conn.execute(
+        "DELETE FROM memory_summaries WHERE scope_key=?"
+        + (" AND profile=?" if profile else "")
+        + " AND edited=0",
+        [summary_key] + ([profile] if profile else []),
+    )
     return len(rows)
 
 
@@ -873,22 +1094,67 @@ def list_records(
     return [_row_to_record(row) for row in conn.execute(sql, params).fetchall()]
 
 
+_STOPWORDS = frozenset(
+    "a an and anything are about as at be been can could did do does for from has have "
+    "hi hello hey thanks thank ok okay yes no sure bye morning evening how i if in into is "
+    "it its me my of on or our please tell than that the their them then there these they "
+    "this to us was we were what when where which who why will with you your remember recall "
+    "know".split()
+)
+
+
+_MEMORY_INTENT = re.compile(
+    r"\b(?:what do you (?:remember|know)|do you remember|recall|my (?:profile|preferences)|"
+    r"remember about me)\b",
+    re.IGNORECASE,
+)
+
+
+def _memory_intent(query: str) -> bool:
+    """A question about memory wants the stored set, not lexical search hits."""
+    return bool(_MEMORY_INTENT.search(query or ""))
+
+
 def _fts_terms(query: str) -> str:
     terms = re.findall(r"[\w\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff]+", query, re.UNICODE)
-    terms = [term for term in terms if len(term) > 1][:12]
+    terms = [
+        term
+        for term in terms
+        if len(term) > 1 and term.casefold() not in _STOPWORDS
+    ][:12]
     if not terms:
         return ""
     return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 
-def _query_vector(query: str):
+def _local_embeddings() -> bool:
+    """Semantic memory is opt-in and local-only.
+
+    A connection embedding backend sends fact text to a remote endpoint. Memory
+    must never do that implicitly, so an unknown or remote backend disables it.
+    """
+    if not studio_db.get_app_setting("memory_semantic_enabled", False):
+        return False
     try:
-        if not studio_db.get_app_setting("memory_semantic_enabled", False):
-            return None
         from core.rag import embeddings
 
         if not embeddings.backend_is_loaded():
+            return False
+        backend = getattr(embeddings, "_backend", None)
+        check = getattr(embeddings, "_is_connection_backend", None)
+        if backend is None or (check is not None and check(backend)):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _query_vector(query: str):
+    try:
+        if not _local_embeddings():
             return None
+        from core.rag import embeddings
+
         vectors = embeddings.encode([query])
         if not vectors:
             return None
@@ -995,7 +1261,7 @@ def retrieve(
         record["score"] = round(score, 6)
         record["relevance"] = round(lexical + dense_score, 6)
         ranked.append(record)
-    ranked.sort(key = lambda item: (item["pinned"], item["score"]), reverse = True)
+    ranked.sort(key = lambda item: (item["pinned"], item["score"], item["id"]), reverse = True)
     return ranked[:limit]
 
 
@@ -1052,7 +1318,7 @@ def context_block(
             facts = [],
             saved_here = saved_here,
         )
-    if query.strip():
+    if query.strip() and _fts_terms(query) and not _memory_intent(query):
         selected_pool = retrieve(
             conn, query = query, scopes = scopes, profile = profile, limit = 24
         )
@@ -1060,11 +1326,11 @@ def context_block(
             conn, scopes = scopes, profile = profile, status = "active", limit = 500
         )
         pinned = [record for record in recent if record["pinned"] or record["category"] == "core"]
+        # A specific question with no lexical hit must not pull in unrelated
+        # memories. Only the stable core is unconditional.
         selected_pool = list(
             {record["id"]: record for record in [*pinned, *selected_pool]}.values()
         )
-        if not selected_pool:
-            selected_pool = recent[:24]
     else:
         selected_pool = list_records(
             conn, scopes = scopes, profile = profile, status = "active", limit = 500
@@ -1092,17 +1358,36 @@ def context_block(
             )
             if record.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-    allowances = [room // len(groups)] * len(groups) if groups else []
-    leftovers: list[tuple[dict, str]] = []
-    for group, allowance in zip(groups, allowances):
-        used = 0
+
+    def render(record: dict) -> str:
+        key = record["key"] or derive_key(record["fact"], record["category"])
+        # A remembered fact must not be able to close the wrapper early.
+        rendered = record["fact"].replace(
+            "</remembered_facts>", "< /remembered_facts>"
+        ).replace("<remembered_facts>", "< remembered_facts>")
+        return f'{record["scope"]}.{key}: {json.dumps(rendered, ensure_ascii = False)}\n'
+
+    # Pinned and core facts are the stable core of memory: they are placed
+    # before relevance-ranked facts and never dropped just because one scope
+    # has more matching text than the other.
+    rest: list[list[tuple[dict, str]]] = [[] for _ in groups]
+    for index, group in enumerate(groups):
         for record in group:
-            key = record["key"] or derive_key(record["fact"], record["category"])
-            # A remembered fact must not be able to close the wrapper early.
-            rendered = record["fact"].replace(
-                "</remembered_facts>", "< /remembered_facts>"
-            ).replace("<remembered_facts>", "< remembered_facts>")
-            line = f'{record["scope"]}.{key}: {json.dumps(rendered, ensure_ascii = False)}\n'
+            line = render(record)
+            cost = len(line.encode("utf-8"))
+            if record["pinned"] or record["category"] == "core":
+                if cost <= room:
+                    selected.append((record, line))
+                    room -= cost
+                else:
+                    omitted += 1
+            else:
+                rest[index].append((record, line))
+    allowances = [room // len(rest)] * len(rest) if rest else []
+    leftovers: list[tuple[dict, str]] = []
+    for group, allowance in zip(rest, allowances):
+        used = 0
+        for record, line in group:
             cost = len(line.encode("utf-8"))
             if used + cost <= allowance:
                 selected.append((record, line))
@@ -1204,6 +1489,9 @@ def set_summary(
     scope_key = _scope_key(scope, project_id)
     if len(text.encode("utf-8")) > 4000:
         raise ValueError("Summary is too long.")
+    for pattern in _SECRET_PATTERNS:
+        if pattern.search(text):
+            raise ValueError("Refusing to store a credential in the summary.")
     stamp = now_ns()
     conn.execute(
         "INSERT INTO memory_summaries(scope_key, profile, text, edited, updated_at) "
@@ -1284,6 +1572,19 @@ def save_settings(patch: dict) -> dict:
                 value = max(512, min(65536, int(value)))
             elif name == "profile":
                 value = str(value).strip()[:64] or DEFAULT_PROFILE
+                try:
+                    conn = studio_db.get_connection()
+                    try:
+                        ensure_schema(conn)
+                        known = conn.execute(
+                            "SELECT 1 FROM memory_profiles WHERE id=?", (value,)
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    if known is None:
+                        value = DEFAULT_PROFILE
+                except Exception:
+                    value = DEFAULT_PROFILE
             else:
                 value = bool(value)
             values[key] = value
@@ -1293,14 +1594,12 @@ def save_settings(patch: dict) -> dict:
 
 
 def semantic_store(conn: sqlite3.Connection, record_id: str, fact: str) -> None:
-    """Best-effort embedding, only when the RAG embedder is already loaded."""
+    """Best-effort embedding, only when a local RAG embedder is already loaded."""
     try:
-        if not studio_db.get_app_setting("memory_semantic_enabled", False):
+        if not _local_embeddings():
             return
         from core.rag import embeddings
 
-        if not embeddings.backend_is_loaded():
-            return
         vectors = embeddings.encode([fact])
         if not vectors:
             return
@@ -1314,7 +1613,7 @@ def semantic_store(conn: sqlite3.Connection, record_id: str, fact: str) -> None:
 
 
 def embed_pending(conn: sqlite3.Connection, limit: int = 32) -> int:
-    if not studio_db.get_app_setting("memory_semantic_enabled", False):
+    if not _local_embeddings():
         return 0
     rows = conn.execute(
         "SELECT id, fact FROM memory_records WHERE status='active' AND embedding IS NULL LIMIT ?",
@@ -1327,13 +1626,30 @@ def embed_pending(conn: sqlite3.Connection, limit: int = 32) -> int:
     return done
 
 
-def list_conflicts(conn: sqlite3.Connection, *, resolved: bool = False) -> list[dict]:
+def list_conflicts(
+    conn: sqlite3.Connection,
+    *,
+    resolved: bool = False,
+    profile: str | None = None,
+    scopes: list[tuple[str, str | None]] | None = None,
+) -> list[dict]:
     ensure_schema(conn)
+    clauses = ["resolved=?"]
+    params: list[object] = [1 if resolved else 0]
+    if profile:
+        clauses.append("profile=?")
+        params.append(profile)
+    if scopes is not None:
+        scope_sql, scope_params = _scope_filter(scopes, alias = "memory_conflicts")
+        clauses.append(scope_sql)
+        params.extend(scope_params)
     return [
         dict(row)
         for row in conn.execute(
-            "SELECT * FROM memory_conflicts WHERE resolved=? ORDER BY created_at DESC",
-            (1 if resolved else 0,),
+            "SELECT * FROM memory_conflicts WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY created_at DESC",
+            params,
         ).fetchall()
     ]
 
@@ -1344,10 +1660,21 @@ def resolve_conflict(
     *,
     accept: bool,
     actor: str = "user",
+    profile: str | None = None,
+    scopes: list[tuple[str, str | None]] | None = None,
 ) -> bool:
     ensure_schema(conn)
+    clauses = ["id=?", "resolved=0"]
+    params: list[object] = [conflict_id]
+    if profile:
+        clauses.append("profile=?")
+        params.append(profile)
+    if scopes is not None:
+        scope_sql, scope_params = _scope_filter(scopes, alias = "memory_conflicts")
+        clauses.append(scope_sql)
+        params.extend(scope_params)
     row = conn.execute(
-        "SELECT * FROM memory_conflicts WHERE id=? AND resolved=0", (conflict_id,)
+        f"SELECT * FROM memory_conflicts WHERE {' AND '.join(clauses)}", params
     ).fetchone()
     if row is None:
         return False
@@ -1362,12 +1689,29 @@ def resolve_conflict(
         ).fetchone()
         if proposal is None:
             return False
+        if _tombstoned(
+            conn, fact_hash(row["fact"]), row["scope"], row["project_id"], row["profile"]
+        ):
+            raise ValueError("This fact was forgotten; saving it again needs a new user request.")
         if record is not None:
             _supersede(conn, record, proposal["id"], actor)
         conn.execute(
             "UPDATE memory_records SET status='active', superseded_by=NULL, "
             "confirmed_at=?, updated_at=?, revision=revision+1 WHERE id=?",
             (now_ns(), now_ns(), proposal["id"]),
+        )
+        _invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
+        mirror_legacy_record(
+            conn,
+            {
+                "profile": row["profile"],
+                "scope": row["scope"],
+                "project_id": row["project_id"],
+                "key": row["key"],
+                "fact": proposal["fact"],
+                "status": "active",
+                "source_thread_id": row["source_thread_id"],
+            },
         )
     else:
         conn.execute(
@@ -1378,7 +1722,7 @@ def resolve_conflict(
                 row["scope"],
                 row["project_id"],
                 row["profile"],
-                row["fact"],
+                None,
                 "conflict_reject",
                 now_ns(),
             ),
@@ -1388,7 +1732,9 @@ def resolve_conflict(
             "AND IFNULL(project_id, '')=IFNULL(?, '') AND profile=?",
             (fact_hash(row["fact"]), row["scope"], row["project_id"], row["profile"]),
         )
-    conn.execute("UPDATE memory_conflicts SET resolved=1 WHERE id=?", (conflict_id,))
+    conn.execute(
+        "UPDATE memory_conflicts SET resolved=1, fact='' WHERE id=?", (conflict_id,)
+    )
     _event(conn, None, "resolve_conflict", actor, {"id": conflict_id, "accept": accept})
     return True
 

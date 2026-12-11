@@ -307,31 +307,32 @@ function searchTab(tab: "personalization" | "resources", query: string): string[
     .map((row) => row.label);
 }
 
-test("searching memory finds the learned memory rows, in render order", () => {
+test("searching memory finds the memory manager rows, in render order", () => {
   const hits = searchTab("personalization", "Memory");
   for (const label of [
-    "Memory",
-    "Use memory",
-    "Memories for",
+    "Memory manager",
+    "Automatic capture",
+    "Semantic retrieval",
+    "Query-aware retrieval",
     "Custom instructions",
   ]) {
     assert.ok(hits.includes(label), `"Memory" finds ${label}`);
   }
-  assert.ok(hits.indexOf("Memory") < hits.indexOf("Custom instructions"));
-  assert.ok(searchTab("personalization", "remember facts").includes("Use memory"));
-  assert.ok(searchTab("personalization", "memories").includes("Use memory"));
+  assert.ok(hits.indexOf("Memory manager") < hits.indexOf("Custom instructions"));
+  assert.ok(searchTab("personalization", "remember facts").includes("Memory manager"));
+  assert.ok(searchTab("personalization", "memories").includes("Memory manager"));
 });
 
-test("every learned memory label is a rendered scroll target", async () => {
+test("every memory manager label is a rendered scroll target", async () => {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(
     new URL(
-      "../src/features/settings/components/learned-memory-section.tsx",
+      "../src/features/settings/components/memory-manager-section.tsx",
       import.meta.url,
     ),
     "utf8",
   );
-  for (const label of ["Memory", "Use memory", "Memories for"]) {
+  for (const label of ["Memory manager", "Use memory", "Automatic capture"]) {
     assert.match(source, new RegExp(`(title|label)="${label}"`));
   }
 });
@@ -342,7 +343,9 @@ test("words match in any order and may name the tab", () => {
       en.settings.resources.modelMemory.keepResident,
     ),
   );
-  assert.ok(searchTab("personalization", "personalization memory").includes("Use memory"));
+  assert.ok(
+    searchTab("personalization", "personalization memory").includes("Memory manager"),
+  );
   assert.equal(searchTab("personalization", "personalization").length < 15, true);
   assert.deepEqual(searchTab("personalization", "memory zzzz"), []);
 });
