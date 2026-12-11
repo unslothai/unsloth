@@ -3425,6 +3425,10 @@ def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad)
     for i, ids in enumerate(completion_ids):
         if tail_cut is not None and tail_cut[i]:
             is_truncated.append(True)
+        elif len(ids) == 0:
+            # A custom rollout may return no tokens: nothing was cut. Decided per row with no
+            # collective, so every rank proceeds instead of one raising IndexError mid step.
+            is_truncated.append(False)
         elif ids[-1] in eos_and_pad:
             is_truncated.append(False)
         elif limit is None or len(ids) >= limit:
@@ -8397,7 +8401,11 @@ def _unsloth_grpo_sample_weight(
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
     if prompt_level:
         group_tokens = (lengths * keep).view(-1, num_generations).sum(dim = 1)
-        groups = group_keep.sum().to(torch.float32).clamp(min = 1.0)
+        # Prompt mean over groups with loss tokens: a kept group whose completions are all masked
+        # (clipped / tool only) adds nothing to the sum, so it must not count in the denominator.
+        active = group_tokens > 0
+        groups = active.sum().to(torch.float32).clamp(min = 1.0)
+        keep = keep * active.repeat_interleave(num_generations).to(keep.dtype)
         weight = keep / (group_tokens.clamp(min = 1.0).repeat_interleave(num_generations) * groups)
     else:
         weight = keep / (lengths * keep).sum().clamp(min = 1.0)
