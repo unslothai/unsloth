@@ -127,3 +127,59 @@ def test_the_video_denoiser_blocks_are_the_stock_body_the_kernel_replaces(monkey
     assert R.install(model) == len(blocks)
     assert all(b.__dict__.get(R._FORWARD_MARK) for b in blocks)
     assert R.uninstall(model) == len(blocks)
+
+
+class _Store:
+    def __init__(self):
+        self.put_calls = []
+
+    def get(self, index, slot):
+        return None
+
+    def put(self, index, slot, value):
+        self.put_calls.append((index, slot, value))
+
+
+def _exact_launchers(monkeypatch, R):
+    monkeypatch.setattr(R, "_launch_modulate", R.reference_modulate)
+    monkeypatch.setattr(R, "_launch_gated", R.reference_gated_residual)
+
+
+@pytest.mark.parametrize("where", ["exact", "timing"])
+@pytest.mark.parametrize("oom", [True, False])
+def test_a_failing_cold_probe_keeps_stock_math_and_is_not_stored(monkeypatch, where, oom):
+    """The optional cold check never fails a render: an OOM from its own tensors or a launch / timing error in
+    either phase gives a stock verdict that is not persisted."""
+    torch = pytest.importorskip("torch")
+    from core.inference import video_minimax_h3_rowmod as R
+
+    _exact_launchers(monkeypatch, R)
+    err = torch.OutOfMemoryError("probe") if oom else RuntimeError("probe")
+
+    def boom(*a, **k):
+        raise err
+
+    if where == "exact":
+        monkeypatch.setattr(R, "_launch_gated", boom)
+    else:
+        monkeypatch.setattr(R, "_race_ms", boom)
+    store = _Store()
+    monkeypatch.setattr(R, "_STORE", store)
+    got = R._persisted_check(0, "cpu", torch.float32, 16)
+    assert got == {"exact": False, "use": False, "ms": {}}
+    assert store.put_calls == []
+
+
+def test_a_clean_cold_probe_is_still_raced_and_stored(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.inference import video_minimax_h3_rowmod as R
+
+    _exact_launchers(monkeypatch, R)
+    times = iter([1.0, 0.5])
+    monkeypatch.setattr(R, "_race_ms", lambda fn, reps = 7: next(times))
+    monkeypatch.setattr(R, "race_clear", lambda a, b: True)
+    store = _Store()
+    monkeypatch.setattr(R, "_STORE", store)
+    got = R._persisted_check(0, "cpu", torch.float32, 16)
+    assert got == {"exact": True, "use": True, "ms": {"stock": 1.0, "fused": 0.5}}
+    assert len(store.put_calls) == 1

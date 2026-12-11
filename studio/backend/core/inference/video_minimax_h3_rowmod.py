@@ -291,9 +291,12 @@ def _race_ms(fn: Any, reps: int = 7) -> float:
 
 
 def _check(device: Any, dtype: Any, dim: int) -> dict:
+    """Bit-exact check, then the timed race. Optional: any failure in either (an OOM from the probe's own tensors
+    on a tightly placed card, a JIT / launch / timing error) keeps the stock math and is never stored."""
     import torch
 
     exact = True
+    ms: dict = {}
     try:
         for seed in (21, 22, 23):
             x, (s0, s1, s2, s3, s4, s5), idx, out = _probe(device, dtype, dim, seed)
@@ -307,20 +310,23 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
                 exact = False
             if not exact:
                 break
-    except torch.OutOfMemoryError:
-        raise
-    except Exception:  # noqa: BLE001 - a JIT / launch failure keeps the stock math
+        if exact:
+            x, (s0, s1, s2, *_rest), idx, out = _probe(
+                device, dtype, dim, 29, rows = 4096, table_rows = 3
+            )
+            ms["stock"] = _race_ms(
+                lambda: (
+                    reference_modulate(x, s1, s0, idx),
+                    reference_gated_residual(x, s2, out, idx),
+                )
+            )
+            ms["fused"] = _race_ms(
+                lambda: (_launch_modulate(x, s1, s0, idx), _launch_gated(x, s2, out, idx))
+            )
+    except Exception:  # noqa: BLE001 - incl. OutOfMemoryError: the render keeps the stock math, as without the probe
         exact = False
+        ms = {}
         _CHECK_ERRORS[0] += 1
-    ms: dict = {}
-    if exact:
-        x, (s0, s1, s2, *_rest), idx, out = _probe(device, dtype, dim, 29, rows = 4096, table_rows = 3)
-        ms["stock"] = _race_ms(
-            lambda: (reference_modulate(x, s1, s0, idx), reference_gated_residual(x, s2, out, idx))
-        )
-        ms["fused"] = _race_ms(
-            lambda: (_launch_modulate(x, s1, s0, idx), _launch_gated(x, s2, out, idx))
-        )
     use = bool(exact and ms.get("fused", float("inf")) < 0.98 * ms.get("stock", 0.0))
     return {"exact": exact, "use": use, "ms": {k: round(v, 5) for k, v in ms.items()}}
 
