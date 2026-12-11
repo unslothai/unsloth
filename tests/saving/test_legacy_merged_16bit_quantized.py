@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 """`unsloth_save_model(save_method="merged_16bit")` on a bitsandbytes 4-bit LoRA model must write the
 16-bit merged weights it builds, not the live 4-bit `state_dict()`: `save_pretrained` replaces a
 caller-supplied `state_dict` whenever the model carries an `hf_quantizer`. Runs on CPU."""
