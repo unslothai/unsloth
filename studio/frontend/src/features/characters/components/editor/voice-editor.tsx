@@ -12,12 +12,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { fetchAudioCatalog, transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
+import { transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
 import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { curateSystemVoices, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
-import { useSpeechModelLoadsStore } from "@/features/chat/voice/speech-model-loader";
+import { loadedSpeechModels, unloadSpeechModel } from "@/features/chat/voice/speech-model-loader";
 import { registerSpeechRouter } from "@/features/chat/voice/speech-routing";
 import { sttContextBody } from "@/features/settings/stores/stt-context";
 import { withSttVariant } from "@/features/settings/stores/stt-model-catalog";
@@ -27,16 +27,17 @@ import { errorMessage } from "@/lib/error-message";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { PlayIcon } from "@/lib/play-icon";
 import { toast } from "@/lib/toast";
-import { StopIcon, VoiceIcon } from "@hugeicons/core-free-icons";
+import { AiSpeechIcon, StopIcon, VoiceIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 import { useEffect, useRef, useState } from "react";
 import type { CharacterVoice } from "../../types";
 import { narrationText } from "../../voice";
 import { EditorField } from "./editor-section";
+import { SpeechModelPicker } from "./speech-model-picker";
 
 const SAME = "settings";
-const ANY_MODEL = "any";
 const ENGINES: TtsEngine[] = ["studio", "system", "custom"];
 const ENGINE_LABEL: Record<TtsEngine, TranslationKey> = {
   studio: "settings.voice.readAloud.engineStudio",
@@ -94,33 +95,25 @@ function useSystemVoices(): SpeechSynthesisVoice[] {
   return voices;
 }
 
-/** Downloaded speech models plus any the Audio page has loaded, so a pick can load without it. */
-function useSpeechModels(enabled: boolean, current: string | undefined): { models: string[]; loading: boolean } {
-  const recipes = useSpeechModelLoadsStore((s) => s.recipes);
-  const [downloaded, setDownloaded] = useState<string[] | null>(null);
+/** Speech models loaded right now; polled because loads and idle unloads happen elsewhere. */
+function useResidentSpeechModels(enabled: boolean): [string[], () => void] {
+  const [ids, setIds] = useState<string[]>([]);
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    fetchAudioCatalog()
-      .then((catalog) => {
-        if (!live) return;
-        setDownloaded(
-          catalog.models
-            .filter((m) => m.task === "tts" && m.downloaded && !m.unsupported_reason && m.workflows.some((w) => w === "speak" || w === "clone"))
-            .map((m) => m.id),
-        );
-      })
-      .catch(() => live && setDownloaded([]));
+    const read = () =>
+      void loadedSpeechModels()
+        .then((loaded) => live && setIds(loaded))
+        .catch(() => {});
+    read();
+    const timer = setInterval(read, 10_000);
     return () => {
       live = false;
+      clearInterval(timer);
     };
-  }, [enabled]);
-  const byKey = new Map<string, string>();
-  for (const id of [...(downloaded ?? []), ...Object.values(recipes).map((r) => r.model_path), ...(current ? [current] : [])]) {
-    if (!byKey.has(id.toLowerCase())) byKey.set(id.toLowerCase(), id);
-  }
-  const models = [...byKey.values()].sort((a, b) => audioModelLabel(a).localeCompare(audioModelLabel(b)));
-  return { models, loading: enabled && downloaded === null };
+  }, [enabled, tick]);
+  return [ids, () => setTick((n) => n + 1)];
 }
 
 /** One character's read-aloud engine, speech model and voice; unset parts follow Settings → Voice. */
@@ -138,8 +131,12 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   const latestVoice = useRef(current);
   latestVoice.current = current;
   const engine = current.engine ?? settingsEngine;
-  const recipes = useSpeechModelLoadsStore((s) => s.recipes);
-  const speechModels = useSpeechModels(engine === "studio", current.studioModel);
+  const [resident, refreshResident] = useResidentSpeechModels(engine === "studio");
+  const [unloading, setUnloading] = useState(false);
+  const navigate = useNavigate();
+  const residentModel = current.studioModel
+    ? resident.find((id) => id.toLowerCase() === current.studioModel?.toLowerCase())
+    : resident[0];
 
   useEffect(() => {
     void useAudioVoicesStore.getState().refresh();
@@ -196,6 +193,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
       unroute();
       if (preview.current === utterance) preview.current = null;
       setPreviewing(false);
+      refreshResident();
     };
     utterance.subscribe(settle);
     settle();
@@ -203,12 +201,21 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
 
   const studioVoiceKnown = !current.studioVoiceId || savedVoices.some((v) => v.id === current.studioVoiceId);
   const curatedSystem = curateSystemVoices(systemVoices, current.systemVoiceURI);
-  const pickModel = (value: string) =>
-    update(
-      value === ANY_MODEL
-        ? { studioModel: undefined, studioModelVariant: undefined }
-        : { studioModel: value, studioModelVariant: recipes[value.toLowerCase()]?.gguf_variant ?? undefined },
-    );
+  const unloadResident = () => {
+    if (!residentModel) return;
+    setUnloading(true);
+    unloadSpeechModel(residentModel)
+      .then(() => toast.success(t("characters.voice.unloaded", { name: audioModelLabel(residentModel) })))
+      .catch((error) => toast.error(t("characters.voice.unloadFailed"), { description: errorMessage(error) }))
+      .finally(() => {
+        setUnloading(false);
+        refreshResident();
+      });
+  };
+
+  // Audio keeps the mode it was left in, so name the speech task.
+  const openAudio = () => void navigate({ to: "/audio", search: { task: "text-to-speech" } });
+
 
   return (
     <div className="flex flex-col gap-5">
@@ -230,25 +237,33 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
       </EditorField>
       {engine === "studio" ? (
         <EditorField label={t("characters.voice.model")} hint={t("characters.voice.modelHint")}>
-          <Select value={current.studioModel ?? ANY_MODEL} onValueChange={pickModel}>
-            <SelectTrigger size="sm" className="w-64" aria-label={t("characters.voice.model")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="max-h-[min(--spacing(72),var(--radix-select-content-available-height))]">
-              <SelectItem value={ANY_MODEL}>{t("characters.voice.modelAny")}</SelectItem>
-              {speechModels.models.length || speechModels.loading ? <SelectSeparator /> : null}
-              {speechModels.models.map((id) => (
-                <SelectItem key={id} value={id}>
-                  {audioModelLabel(id)}
-                </SelectItem>
-              ))}
-              {speechModels.loading ? (
-                <SelectItem value="__loading" disabled={true}>
-                  {t("characters.voice.modelsLoading")}
-                </SelectItem>
-              ) : null}
-            </SelectContent>
-          </Select>
+          <div className="flex flex-wrap items-center gap-2">
+            <SpeechModelPicker
+              value={current.studioModel}
+              residentId={residentModel}
+              placeholder={t("characters.voice.modelPlaceholder")}
+              onPick={(studioModel, studioModelVariant) => update({ studioModel, studioModelVariant })}
+            />
+            {current.studioModel ? (
+              <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => update({ studioModel: undefined, studioModelVariant: undefined })}>
+                {t("characters.voice.modelClear")}
+              </Button>
+            ) : null}
+            {residentModel ? (
+              <>
+                <span className="text-ui-12 text-muted-foreground">{t("characters.voice.modelLoaded")}</span>
+                <Button type="button" variant="ghost" size="sm" className="rounded-full" disabled={unloading} onClick={unloadResident}>
+                  {t("characters.voice.unload")}
+                </Button>
+              </>
+            ) : (
+              <span className="text-ui-12 text-muted-foreground">{t("characters.voice.modelNotLoaded")}</span>
+            )}
+            <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={openAudio}>
+              <HugeiconsIcon icon={AiSpeechIcon} strokeWidth={1.75} className="size-icon" />
+              {t("characters.voice.openAudio")}
+            </Button>
+          </div>
         </EditorField>
       ) : null}
       <EditorField label={t("characters.voice.voice")} hint={t(ENGINE_HINT[engine] ?? ENGINE_HINT.system)}>

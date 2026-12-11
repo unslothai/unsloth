@@ -13,7 +13,7 @@ import { toast } from "@/lib/toast";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { audioModelsFromCatalog } from "../../settings/api/openai-model-catalog";
-import { loadModel } from "../api/chat-api";
+import { loadModel, unloadModel } from "../api/chat-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { LoadModelRequest } from "../types/api";
 
@@ -56,7 +56,7 @@ export class SpeechModelNotLoadedError extends Error {
   }
 }
 
-async function loadedSpeechModels(signal?: AbortSignal): Promise<string[]> {
+export async function loadedSpeechModels(signal?: AbortSignal): Promise<string[]> {
   const res = await authFetch("/api/inference/loaded-models", { signal });
   if (!res.ok) return [];
   return audioModelsFromCatalog(await res.json())
@@ -101,8 +101,8 @@ async function loadSpeechModel(
   const replacesChat = !useChatRuntimeStore.getState().keepModelsLoaded;
   const toastId = toast.loading(`Loading voice model ${label}…`, {
     description: replacesChat
-      ? "Read aloud starts once it is ready. Keep multiple models loaded is Off, so this unloads the chat model."
-      : "Read aloud starts once it is ready, and it stays loaded for the next lines.",
+      ? "Read aloud starts once it is ready; a model not on this device downloads first. Keep multiple models loaded is Off, so this unloads the chat model."
+      : "Read aloud starts once it is ready; a model not on this device downloads first. It then stays loaded.",
   });
   try {
     const res = await loadModel(
@@ -147,4 +147,8 @@ export async function ensureSpeechModel(
   );
   inFlight.set(key, load);
   return load;
+}
+
+export async function unloadSpeechModel(modelId: string): Promise<void> {
+  await unloadModel({ model_path: modelId });
 }

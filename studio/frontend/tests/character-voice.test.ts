@@ -230,6 +230,14 @@ test("a GGUF speech model on CPU loads with no GPU layers", async () => {
   }
 });
 
+test("the speech model row shows whether it is loaded, can unload it, and opens Audio's speech task", () => {
+  const editor = read("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /unloadSpeechModel\(residentModel\)/);
+  assert.match(editor, /navigate\(\{ to: "\/audio", search: \{ task: "text-to-speech" \} \}\)/);
+  // Showing the state never loads: only loadedSpeechModels is read.
+  assert.doesNotMatch(editor, /ensureSpeechModel/);
+});
+
 test("a voice sample saved after other edits keeps those edits", () => {
   const editor = read("features/characters/components/editor/voice-editor.tsx");
   assert.match(editor, /const next: CharacterVoice = \{ \.\.\.latestVoice\.current, \.\.\.patch \};/);
