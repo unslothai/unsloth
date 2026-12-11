@@ -650,7 +650,7 @@ export async function checkCheckpointUpdate(
 ): Promise<boolean> {
   const params = new URLSearchParams({ repo_id: repoId });
   // A row loads a pinned snapshot when its load id is a path, not the repo id.
-  if (loadId && loadId !== repoId) {
+  if (loadId && loadId.toLowerCase() !== repoId.toLowerCase()) {
     params.set("load_path", loadId);
   }
   const result = await withHubTimeout(
