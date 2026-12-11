@@ -16,6 +16,7 @@ import torch
 __all__ = ["REQUANT_TYPES", "quantize_rows"]
 
 GGML_F32, GGML_F16, GGML_Q8_0, GGML_Q4_K, GGML_Q5_K, GGML_Q6_K, GGML_BF16 = 0, 1, 8, 12, 13, 14, 30
+GGML_Q4_0, GGML_Q4_1 = 2, 3
 QK_K = 256
 _GROUP_MAX_EPS = 1e-15
 
@@ -234,10 +235,47 @@ def _quantize_q8_0(x):
     return torch.cat([_fp16_bytes(d), q.to(torch.int8).view(torch.uint8).reshape(nb, 32)], dim = -1)
 
 
+def _pack_q4_legacy(
+    x,
+    d,
+    bias,
+    minimum = None,
+):
+    """ggml's legacy 4-bit block: fp16 d [, fp16 m], then x[j] | x[j + 16] << 4 from (int8_t)(x * id + bias)."""
+    inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
+    shifted = x if minimum is None else x - minimum[:, None]
+    # Separate multiply and add (no fused rounding), then truncate toward zero and cap at 15, as the C casts do.
+    # A float32-subnormal d makes id infinite; x86's float to int conversion then yields 0, so keep 0 there.
+    scaled = shifted * inverse[:, None] + bias
+    scaled = torch.where(torch.isfinite(scaled), scaled, 0.0)
+    codes = torch.clamp(torch.trunc(scaled), 0, 15).to(torch.uint8)
+    header = [_fp16_bytes(d)] if minimum is None else [_fp16_bytes(d), _fp16_bytes(minimum)]
+    return torch.cat([*header, codes[:, :16] | (codes[:, 16:] << 4)], dim = -1)
+
+
+def _quantize_q4_0(x):
+    # ggml keeps the first value of largest magnitude (strict >, from +0): argmax returns the first tie.
+    index = x.abs().argmax(dim = -1, keepdim = True)
+    extremum = torch.gather(x, -1, index).squeeze(-1)
+    # An all-zero block keeps max = +0, so d = +0 / -8 = -0 whatever the zeros' signs.
+    extremum = torch.where(extremum != 0, extremum, 0.0)
+    return _pack_q4_legacy(x, extremum / -8, 8.5)
+
+
+def _quantize_q4_1(x):
+    # ggml keeps the first minimum and maximum (strict < / >): argmin / argmax return the first tie, so signed
+    # zeros keep the sign of the first zero in the block.
+    minimum = torch.gather(x, -1, x.argmin(dim = -1, keepdim = True)).squeeze(-1)
+    maximum = torch.gather(x, -1, x.argmax(dim = -1, keepdim = True)).squeeze(-1)
+    return _pack_q4_legacy(x, (maximum - minimum) / 15, 0.5, minimum)
+
+
 REQUANT_TYPES = {
     GGML_F32: (1, 4, None),
     GGML_F16: (1, 2, None),
     GGML_BF16: (1, 2, None),
+    GGML_Q4_0: (32, 18, _quantize_q4_0),
+    GGML_Q4_1: (32, 20, _quantize_q4_1),
     GGML_Q8_0: (32, 34, _quantize_q8_0),
     GGML_Q4_K: (QK_K, 144, _quantize_q4_k),
     GGML_Q5_K: (QK_K, 176, _quantize_q5_k),
