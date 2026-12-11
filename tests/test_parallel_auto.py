@@ -17,6 +17,7 @@ if multiprocessing.parent_process() is not None or getattr(
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
+import functools  # noqa: E402
 import importlib  # noqa: E402
 import sys  # noqa: E402
 import types  # noqa: E402
@@ -1717,6 +1718,48 @@ def test_ep_load_refusal_reasons(clean):
     assert "vLLM" in auto._ep_load_refusal({"fast_inference": True}, None)
     assert "PEFT adapter" in auto._ep_load_refusal({}, "org/base")
     assert "device_mesh" in auto._ep_load_refusal({"device_mesh": object()}, None)
+
+
+def _onthefly_fp4_load(mp, auto, repo, fmt, **kwargs):
+    """resolve_for_load under the real onthefly_lowbit_load, outside it as on FastLanguageModel.from_pretrained
+    (which rewrites load_in_4bit = "nvfp4" / "mxfp4" to False first). Returns (choice, the inner kwargs)."""
+    oq = importlib.import_module("unsloth.models.onthefly_quant")
+    mp.setattr(oq, "_install_hooks", lambda: True)  # no transformers patching in this process
+    seen = {}
+
+    @functools.wraps(_from_pretrained)
+    def tp_env_load(*args, **kw):
+        seen["fp4"], seen["kwargs"] = oq.onthefly_fp4_active(), kw
+        return auto.resolve_for_load(_from_pretrained, args, kw)
+
+    choice = oq.onthefly_lowbit_load(tp_env_load)(repo, load_in_4bit = fmt, **kwargs)
+    assert seen["fp4"] == fmt
+    return choice, seen["kwargs"]
+
+
+@pytest.mark.parametrize("cuda", [None, "not sized for block swap"])
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp4"])
+def test_onthefly_fp4_load_is_sized_in_fp4(clean, fmt, cuda):
+    """_BIG is 8 GiB in 16 bit, about 2.3 GiB as FP4 codes + scales: plain DDP on a 7.5 GiB budget, not block swap
+    (#20602's Qwen3-8B "nvfp4" on 2x T4) nor sharded FSDP2."""
+    mp, _, auto = clean
+    _offload_env(mp, auto, cuda = cuda)
+    mp.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")  # a dense model: no config probe
+    choice, kwargs = _onthefly_fp4_load(mp, auto, "org/model", fmt)
+    assert choice == "ddp" and "offload_layers" not in kwargs, auto._STATE["reason"]
+    n = 32768 * 131072
+    weights, _ = auto.checkpoint_estimate(_BIG, fp4 = fmt, skip_modules = [])
+    assert weights == int(n * (0.5 + (1 / 16 if fmt == "nvfp4" else 1 / 32)))
+
+
+def test_onthefly_fp4_moe_load_refuses_expert_parallel(clean):
+    """Sized in FP4, ep=2 fits 24 GiB where DDP does not, but experts-only loading is not checked with FP4."""
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    choice, _ = _onthefly_fp4_load(mp, auto, "Qwen/Qwen3-30B-A3B", "nvfp4")
+    reason = auto._STATE["reason"]
+    assert choice != "ep" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert "no expert parallel: load_in_4bit = 'nvfp4' is not checked" in reason, reason
 
 
 def test_tp_env_load_resolves_auto_before_reading_the_ep_size(clean, monkeypatch):
