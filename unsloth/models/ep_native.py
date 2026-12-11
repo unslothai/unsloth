@@ -793,24 +793,22 @@ def _ep_experts(shard, prior, hidden, index, weights):
     import torch.distributed as dist
 
     tpn = _tpn()
-    routing = tpn._moe_checkpoint_routing()
-    if routing is not None:
-        # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
-        index, weights = routing(shard.leaf, index, weights)
-    group, ep = shard.group, shard.ep
-    shard.calls += 1
     shape = hidden.shape
     x = hidden.reshape(-1, shape[-1])
     tokens = x.shape[0]
     index = index.reshape(tokens, _route_width(index, tokens))
-    dense = (
-        weights.dim() == 2
-        and weights.shape[-1] == shard.experts
-        and index.shape[-1] != shard.experts
-    )
-    if dense:
-        weights = weights.gather(1, index)
+    dense = tpn._dense_routing(shard, index, weights)
+    gather = dense and index.shape[-1] == shard.experts
+    if gather:
+        weights = tpn._slot_weights(shard, index, weights)
     weights = weights.reshape(tokens, _route_width(weights, tokens))
+    routing = tpn._moe_checkpoint_routing()
+    if routing is not None:
+        index, weights = routing(shard.leaf, index, weights)
+    if dense and not gather:
+        weights = tpn._slot_weights(shard, index, weights)
+    group, ep = shard.group, shard.ep
+    shard.calls += 1
     # Each token goes once to every rank owning one of its experts.
     owner = torch.div(index, shard.per_rank, rounding_mode = "floor").clamp_(0, ep - 1)
     need = _destinations(owner, ep)

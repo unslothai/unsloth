@@ -790,6 +790,7 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   display_name: string;
   path: string;

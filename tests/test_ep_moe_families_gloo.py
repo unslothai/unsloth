@@ -221,6 +221,17 @@ def _local_config(tmp, rank, config):
     return path
 
 
+def _zoo_checkpoint_routing():
+    import importlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_ep_conftest", os.path.join(os.path.dirname(os.path.abspath(__file__)), "conftest.py")
+    )
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    importlib.import_module("unsloth_zoo.gradient_checkpointing")
+
+
 def _zoo_patch(name):
     """Apply unsloth_zoo's patch for one family in this rank (as model load does), plus the save-side factor
     rewrite; return whether its experts class trains swapped LoRA factors."""
@@ -281,8 +292,7 @@ def _fused_only(tpn, model):
     return model
 
 
-def _transformers4_gpt_oss_contract():
-    """transformers 4.x gpt-oss on any version: dense [tokens, E] router scores, E read from their width."""
+def _transformers4_gpt_oss_contract(masked_slot = False):
     import torch.nn.functional as F
     from transformers.models.gpt_oss import modeling_gpt_oss as mod
 
@@ -291,7 +301,11 @@ def _transformers4_gpt_oss_contract():
         logits = F.linear(hidden_states, self.weight, self.bias)
         top_value, indices = torch.topk(logits, self.top_k, dim = -1)
         top_value = torch.nn.functional.softmax(top_value, dim = 1, dtype = top_value.dtype)
-        return torch.zeros_like(logits).scatter_(1, indices, top_value), indices
+        scores = torch.zeros_like(logits).scatter_(1, indices, top_value)
+        if masked_slot:
+            indices = indices.clone()
+            indices[::2, -1] = logits.shape[-1]
+        return scores, indices
 
     def experts_forward(
         self,
@@ -333,6 +347,8 @@ def _transformers4_gpt_oss_contract():
     mod.GptOssTopKRouter.forward = router_forward
     mod.GptOssExperts.forward = experts_forward
     mod.GptOssMLP.forward = mlp_forward
+    # Declared: on 5.x the widths alone misread this layout at top_k == E.
+    mod.GptOssExperts._unsloth_routing_weights_by_expert = True
 
 
 def _case_family(
@@ -345,16 +361,23 @@ def _case_family(
     config = None,
     experts = None,
     dense_routing = False,
+    masked_slot = False,
     model_class = None,
     zoo = None,
     exclude_modules = None,
+    expert_rows = None,
+    checkpoint = False,
 ):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
 
     if dense_routing:
-        _transformers4_gpt_oss_contract()
+        _transformers4_gpt_oss_contract(masked_slot)
+    if expert_rows is not None:
+        os.environ["UNSLOTH_EP_EXPERT_ROWS"] = str(expert_rows)
+    if checkpoint:
+        _zoo_checkpoint_routing()
     swapped = _zoo_patch(zoo)
     build, tpn, epn = _modules()
     if config is not None:
@@ -378,7 +401,18 @@ def _case_family(
     )
 
     model = _build(build, repo, overrides, experts, model_class, exclude_modules)
+    if checkpoint:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+        model.train()
     epn.apply_expert_parallel(model, mesh)
+    epn.EP_REPLAY_STATS.update(counts_stored = 0, counts_reused = 0)
+    unsorted = []
+    for block in tpn.moe_blocks_with_experts(model):
+        router = block._modules.get("router") or block._modules.get("gate")
+        if router is not None:
+            router.register_forward_hook(
+                lambda m, a, out: unsorted.append(int((out[-1].diff(dim = -1) < 0).any(-1).sum()))
+            )
     group = epn._mesh(model).get_group()
     ddp = DistributedDataParallel(model)
     loss = _sum_loss(ddp, *rows[rank]) * world / n
@@ -399,7 +433,12 @@ def _case_family(
         )
     )
     shard = tpn.moe_blocks_with_experts(model)[0].__dict__["_unsloth_tp_expert_shard"]
+    shards = [b.__dict__["_unsloth_tp_expert_shard"] for b in tpn.moe_blocks_with_experts(model)]
     return {
+        "by_expert": getattr(shard, "by_expert", None),
+        "unsorted": sum(unsorted),
+        "chunked_calls": sum(getattr(s, "chunked_calls", 0) for s in shards),
+        "replay": dict(epn.EP_REPLAY_STATS),
         "loss": (float(value), want_loss),
         "norm": (norm, want_norm),
         "grads": (got, want),
@@ -808,6 +847,42 @@ def test_ep_gpt_oss_dense_routing_weights_match_one_process():
     _check_family(_spawn("_case_family", repo = FAMILIES["gpt_oss"], dense_routing = True), 2)
 
 
+@pytest.mark.parametrize("checkpoint", (False, True))
+def test_ep_gpt_oss_masked_expert_id_matches_one_process(checkpoint):
+    results = _spawn(
+        "_case_family",
+        repo = FAMILIES["gpt_oss"],
+        dense_routing = True,
+        masked_slot = True,
+        checkpoint = checkpoint,
+    )
+    _check_family(results, 2)
+
+
+@pytest.mark.parametrize("arm", ("default", "chunked", "checkpoint", "idle_rank"))
+def test_ep_gpt_oss_dense_routing_weights_with_every_expert_selected(arm):
+    kwargs = dict(
+        repo = FAMILIES["gpt_oss"], dense_routing = True, overrides = dict(num_experts_per_tok = 4)
+    )
+    world = (
+        3 if arm == "idle_rank" else 2
+    )  # 4 experts over 3 ranks: rank 2 owns only padding experts
+    if arm == "chunked":
+        kwargs["expert_rows"] = 3
+    if arm == "checkpoint":
+        kwargs["checkpoint"] = True
+    results = _spawn("_case_family", world = world, **kwargs)
+    _check_family(results, world)
+    for r in results:
+        assert r["experts"] == 4 and r["unsorted"] > 0, r
+        if arm == "chunked":
+            assert r["chunked_calls"] > 0, r
+        if arm == "checkpoint":
+            assert r["replay"]["counts_stored"] > 0 and r["replay"]["counts_reused"] > 0, r[
+                "replay"
+            ]
+
+
 def test_ep_three_ranks_pad_experts_and_leave_one_rank_only_padding():
     # 4 experts over 3 ranks: 2 per rank, padded to 6, so rank 2 owns only zero experts the router never picks
     # (every call it receives no token: the empty-receiver path) and the splits are uneven three ways.
@@ -967,3 +1042,30 @@ def test_ep_resume_refuses_another_lora_b_layout():
             assert r[key] is not None and "UNSLOTH_MOE_LORA_B_LAYOUT" in r[key], r
         assert r["same"] is None and r["legacy_default"] is None, r
         assert r["recorded"] == ["rank_major"], r
+
+
+@pytest.mark.parametrize("layout", ["slot_weights", "dense_weights", "dense_every_expert"])
+def test_ep_checkpoint_replay_routing_shapes(layout, monkeypatch):
+    import types
+
+    _, tpn, epn = _modules()
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def routing(leaf, index, weights):
+        seen.append((tuple(index.shape), tuple(weights.shape)))
+        raise Stop
+
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: routing)
+    E, H, T = 4, 3, 5
+    K = E if layout == "dense_every_expert" else 2
+    dense = layout != "slot_weights"
+    probs = torch.randn(T, E).softmax(-1)
+    index = probs.topk(K, dim = -1).indices
+    weights = probs if dense else probs.gather(1, index).unsqueeze(0)
+    shard = types.SimpleNamespace(leaf = None, experts = E, by_expert = True if dense else None)
+    with pytest.raises(Stop):
+        epn._ep_experts(shard, None, torch.randn(1, T, H), index.unsqueeze(0), weights)
+    assert seen == [((T, K), (T, E if layout == "dense_weights" else K))]

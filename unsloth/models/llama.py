@@ -5086,6 +5086,9 @@ class FastLlamaModel:
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
+        remember_offload_max_memory(
+            model, planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs)
+        )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
         attach_offload_layers(

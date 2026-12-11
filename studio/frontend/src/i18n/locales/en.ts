@@ -6198,6 +6198,8 @@ export const en = {
       deleteAttachment: "It is also removed from the chat it was attached to.",
       deleteImage: "It is also removed from your Images gallery.",
       deleteVideo: "It is also removed from your Video gallery.",
+      deleteChatImage: "It is also removed from your Images gallery and the chat that created it.",
+      deleteChatVideo: "It is also removed from your Video gallery and the chat that created it.",
       deleteAudio: "It is also removed from your Audio gallery.",
       deleteSandbox: "It is also removed from the chat that created it.",
       deleteModel: "This permanently deletes the model from disk.",

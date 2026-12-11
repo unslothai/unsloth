@@ -6118,24 +6118,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	}
 }
 
-/* An unregistered custom property always inherits, so writing
-   --aui-scroll-stabilizer on the scroll container dirties inherited style for
-   every descendant and the next scrollHeight read restyles the whole thread.
-   inherits:false confines that to the viewport element: over a 51,608-element
-   thread, 20 writes restyle 51,601 elements each (3,466 ms) without this rule
-   and 1 element each (2.1 ms) with it.
-
-   Safe because the only consumer is the padding-bottom declaration below, on
-   the same element, and initial-value 0px reproduces the `var(..., 0px)`
-   fallback, so an unset property still computes to 0px and removeProperty()
-   still releases the padding.
-
-   The stabilizer writes rarely (content shrinking inside the follow window,
-   mostly at stream finalisation), but those writes are most of the cost of
-   ending a stream in a long thread.
-
-   Engines without @property (Firefox below 128) ignore this block and keep the
-   inherited behaviour: slower, still correct. */
+/* Written on a leaf spacer, so a write restyles one element; on the scroll container an inherited
+   value restyled the whole thread. initial-value 0px matches the var() fallback. */
 @property --aui-scroll-stabilizer {
 	syntax: "<length>";
 	inherits: false;
@@ -6166,10 +6150,11 @@ html.dark .translate-page .hub-tab-toggle-pill {
    reused elsewhere for shared scrollbar styling on non-streaming scroll
    areas; the stabilizer must only attach to viewports the
    useIntentAwareAutoScroll hook actually drives. */
-.aui-stream-viewport {
-	/* Padding equal to any content shrink while following keeps scrollHeight monotonic, so scrollTop
-	   never clamps (e.g. shiki re-highlighting at stream end). Released on real growth or detach. */
-	padding-bottom: var(--aui-scroll-stabilizer, 0px);
+.aui-stream-viewport > .aui-scroll-stabilizer {
+	/* Any content shrink while following, so scrollHeight stays monotonic and scrollTop never clamps.
+	   Not inherited from the viewport: WebKitGTK resolves a stylesheet `inherit` of it to 0px. */
+	flex: none;
+	height: var(--aui-scroll-stabilizer, 0px);
 }
 
 

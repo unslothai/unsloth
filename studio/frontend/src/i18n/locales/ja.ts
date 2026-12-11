@@ -6030,6 +6030,8 @@ export const ja = {
       deleteAttachment: "添付されていたチャットからも削除されます。",
       deleteImage: "画像ギャラリーからも削除されます。",
       deleteVideo: "動画ギャラリーからも削除されます。",
+      deleteChatImage: "画像ギャラリーと、この画像を作成したチャットからも削除されます。",
+      deleteChatVideo: "動画ギャラリーと、この動画を作成したチャットからも削除されます。",
       deleteAudio: "音声ギャラリーからも削除されます。",
       deleteSandbox: "このファイルを作成したチャットからも削除されます。",
       deleteModel: "モデルはディスクから完全に削除されます。",

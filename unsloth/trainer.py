@@ -2172,6 +2172,12 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 install_sync_report(self)
             except Exception as exc:
                 logger.warning(f"Unsloth: could not enable the sync report ({exc}).")
+        if os.environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
+            try:
+                from .utils.nonfinite_debug import install_nonfinite_debug
+                install_nonfinite_debug(self)
+            except Exception as exc:
+                logger.warning(f"Unsloth: could not enable the non-finite module check ({exc}).")
         if _NVTX_ENABLED:
             _maybe_install_nvtx_ranges(self)
 
