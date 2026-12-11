@@ -730,6 +730,7 @@ def _verify_completed_download(
 
 def _preflight_disk_space(repo_type: str, repo_id: str, expected_files: list) -> None:
     """Fail fast when the active HF cache filesystem cannot hold what is left to download. Fail-open: any inability to size the work or read free space skips the check, so a real download is never blocked by an estimation gap."""
+    from hub.utils import download_reservations
     from hub.utils.download_registry import existing_blob_bytes
     from hub.utils.hf_cache_state import hf_cache_root
     from utils.download_capacity import download_free_bytes
@@ -764,12 +765,23 @@ def _preflight_disk_space(repo_type: str, repo_id: str, expected_files: list) ->
         free = download_free_bytes(root)
     except Exception:
         return
+    try:
+        reserved = download_reservations.claim(
+            repo_type, repo_id, root, size_by_hash, unhashed_bytes, remaining, free
+        )
+    except Exception:
+        reserved = 0
 
-    if free < remaining:
+    if free - reserved < remaining:
+        others = (
+            f" after the {reserved / 1e9:.1f} GB that downloads already in progress still need"
+            if reserved
+            else ""
+        )
         print(
             f"Not enough disk space to download {repo_id}: need about "
             f"{remaining / 1e9:.1f} GB free in {root}, but only "
-            f"{free / 1e9:.1f} GB is available. Free up space and "
+            f"{max(0, free - reserved) / 1e9:.1f} GB is available{others}. Free up space and "
             "try again.",
             file = sys.stderr,
         )
