@@ -272,7 +272,13 @@ export interface ContextFill {
 export function contextFill(
   response: ApiMonitorResponse | null,
 ): ContextFill | null {
-  for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {
+  const requests = recentRequests(response, Number.POSITIVE_INFINITY);
+  // A running stream outranks a newer request that already finished beside it.
+  const ordered = [
+    ...requests.filter((entry) => entry.status === "running"),
+    ...requests.filter((entry) => entry.status !== "running"),
+  ];
+  for (const entry of ordered) {
     // The response's context is the primary model's; a kept model's request reports its own.
     const primary = !entry.model || entry.model === response?.active_model;
     const contextLength =

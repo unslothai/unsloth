@@ -262,6 +262,9 @@ test("context fill reads the live request first, then the latest finished one", 
   );
   assert.equal(streaming?.output, 420);
   assert.equal(contextFill(response([entry({ prompt_tokens: null })])), null);
+  // A short request that started later and already finished does not take over the ring.
+  const quick = entry({ id: "quick", started_at: 200, prompt_tokens: 50 });
+  assert.equal(contextFill(response([live, quick]))?.entry.id, "live");
 });
 
 test("a kept model's request never borrows the primary model's context size", () => {
