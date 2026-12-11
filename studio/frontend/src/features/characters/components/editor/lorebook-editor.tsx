@@ -151,14 +151,17 @@ function LorebookEntryRow({
           aria-expanded={expanded}
           onClick={onToggle}
         >
-          <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            strokeWidth={1.75}
-            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !expanded && "-rotate-90")}
-          />
           <span className={cn("truncate text-ui-14 font-medium", !entry.enabled && "text-muted-foreground line-through")}>
             {label}
           </span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={1.75}
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform",
+              !expanded && "-rotate-90 rtl:rotate-90",
+            )}
+          />
           {entry.constant ? (
             <span className="shrink-0 rounded-full bg-primary/12 px-2 py-0.5 text-ui-11 font-semibold text-primary">
               {t("characters.lorebook.alwaysOn")}

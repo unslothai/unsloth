@@ -13,6 +13,14 @@ import { useLoadedContextLength } from "@/hooks/use-loaded-context-length";
 import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
+import {
+  BookOpen01Icon,
+  BubbleChatIcon,
+  Brain02Icon,
+  QuillWrite02Icon,
+  SourceCodeIcon,
+  UserGroupIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { ClampedNumberInput } from "../components/clamped-number-input";
@@ -125,7 +133,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             {t("characters.editor.advanced")}
           </h2>
 
-          <EditorSection title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
+          <EditorSection icon={Brain02Icon} title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
             <EditorField label={t("characters.editor.personality")} htmlFor="character-personality" hint={t("characters.editor.personalityHint")}>
               <Textarea id="character-personality" value={draft.personality} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("personality", event.target.value)} />
             </EditorField>
@@ -134,7 +142,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             </EditorField>
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
+          <EditorSection icon={BubbleChatIcon} title={t("characters.editor.examplesSection")} defaultOpen={Boolean(draft.mesExample.trim())}>
             <EditorField label={t("characters.editor.examplesSection")} htmlFor="character-examples" hint={t("characters.editor.examplesHint")} hideLabel={true}>
               <Textarea
                 id="character-examples"
@@ -147,7 +155,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
           </EditorSection>
 
           <EditorSection
-            title={t("characters.editor.promptSection")}
+            icon={SourceCodeIcon} title={t("characters.editor.promptSection")}
             defaultOpen={Boolean(draft.systemPrompt || draft.postHistoryInstructions || draft.depthPrompt?.prompt)}
           >
             <EditorField label={t("characters.editor.systemPrompt")} htmlFor="character-system-prompt" hint={t("characters.editor.systemPromptHint")}>
@@ -187,7 +195,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             </EditorField>
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.lorebookSection")} defaultOpen={Boolean(draft.characterBook?.entries.length)}
+          <EditorSection icon={BookOpen01Icon} title={t("characters.editor.lorebookSection")} defaultOpen={Boolean(draft.characterBook?.entries.length)}
             badge={draft.characterBook?.entries.length
               ? draft.characterBook.entries.length === 1
                 ? t("characters.lorebook.entriesOne")
@@ -197,7 +205,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.groupSection")}>
+          <EditorSection icon={UserGroupIcon} title={t("characters.editor.groupSection")}>
             <EditorField label={t("characters.editor.talkativeness")} hint={t("characters.editor.talkativenessHint")}>
               <div className="flex items-center gap-3">
                 <span className="text-ui-12 text-muted-foreground">{t("characters.editor.quiet")}</span>
@@ -215,7 +223,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             </EditorField>
           </EditorSection>
 
-          <EditorSection title={t("characters.editor.creatorSection")} defaultOpen={Boolean(draft.creatorNotes || draft.creator)}>
+          <EditorSection icon={QuillWrite02Icon} title={t("characters.editor.creatorSection")} defaultOpen={Boolean(draft.creatorNotes || draft.creator)}>
             <EditorField label={t("characters.editor.creator")} htmlFor="character-creator">
               <Input id="character-creator" value={draft.creator} maxLength={200} onChange={(event) => set("creator", event.target.value)} />
             </EditorField>
