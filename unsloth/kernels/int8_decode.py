@@ -93,12 +93,12 @@ if triton is not None:
         k_per_split,
         scale,
         inv_norm,
-        HAS_LORA: tl.constexpr,
-        SPLIT_K: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_R: tl.constexpr,
-        GROUP_K: tl.constexpr,
+        HAS_LORA: tl.constexpr,  # adds the rank-R LoRA term x @ A^T @ B^T
+        SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
+        BLOCK_M: tl.constexpr,  # decode rows per program (the whole batch, padded to a power of two)
+        BLOCK_N: tl.constexpr,  # output columns per program
+        BLOCK_R: tl.constexpr,  # LoRA rank, padded to a power of two
+        GROUP_K: tl.constexpr,  # K elements per int8 scale group (GROUP, 128)
     ):
         pid_n = tl.program_id(0)
         pid_k = tl.program_id(1)
@@ -172,11 +172,11 @@ if triton is not None:
         stride_yn,
         scale,
         inv_norm,
-        HAS_LORA: tl.constexpr,
-        SPLIT_K: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_R: tl.constexpr,
+        HAS_LORA: tl.constexpr,  # adds the rank-R LoRA term x @ A^T @ B^T
+        SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
+        BLOCK_M: tl.constexpr,  # decode rows per program (the whole batch, padded to a power of two)
+        BLOCK_N: tl.constexpr,  # output columns per program
+        BLOCK_R: tl.constexpr,  # LoRA rank, padded to a power of two
     ):
         pid_n = tl.program_id(0)
         rm = tl.arange(0, BLOCK_M)
@@ -341,6 +341,8 @@ def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv
         GROUP_K = GROUP,
         num_warps = warps,
         num_stages = stages,
+        # The Triton default, written out: a plain fp32 dot product, no rounding step for fusion to move.
+        enable_fp_fusion = True,
     )
     if sk > 1:
         _int8_decode_reduce_kernel[(triton.cdiv(N, bn),)](
@@ -362,6 +364,7 @@ def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv
             BLOCK_N = bn,
             BLOCK_R = block_r,
             num_warps = 4,
+            enable_fp_fusion = True,
         )
 
 
