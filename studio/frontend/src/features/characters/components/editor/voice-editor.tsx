@@ -17,7 +17,7 @@ import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
 import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { curateSystemVoices, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
-import { loadedSpeechModels, unloadSpeechModel } from "@/features/chat/voice/speech-model-loader";
+import { ensureSpeechModel, loadedSpeechModels, unloadSpeechModel } from "@/features/chat/voice/speech-model-loader";
 import { registerSpeechRouter } from "@/features/chat/voice/speech-routing";
 import { sttContextBody } from "@/features/settings/stores/stt-context";
 import { withSttVariant } from "@/features/settings/stores/stt-model-catalog";
@@ -132,7 +132,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   latestVoice.current = current;
   const engine = current.engine ?? settingsEngine;
   const [resident, refreshResident] = useResidentSpeechModels(engine === "studio");
-  const [unloading, setUnloading] = useState(false);
+  const [modelBusy, setModelBusy] = useState(false);
   const navigate = useNavigate();
   const residentModel = current.studioModel
     ? resident.find((id) => id.toLowerCase() === current.studioModel?.toLowerCase())
@@ -203,12 +203,23 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   const curatedSystem = curateSystemVoices(systemVoices, current.systemVoiceURI);
   const unloadResident = () => {
     if (!residentModel) return;
-    setUnloading(true);
+    setModelBusy(true);
     unloadSpeechModel(residentModel)
       .then(() => toast.success(t("characters.voice.unloaded", { name: audioModelLabel(residentModel) })))
       .catch((error) => toast.error(t("characters.voice.unloadFailed"), { description: errorMessage(error) }))
       .finally(() => {
-        setUnloading(false);
+        setModelBusy(false);
+        refreshResident();
+      });
+  };
+
+  const loadNow = () => {
+    if (!current.studioModel) return;
+    setModelBusy(true);
+    ensureSpeechModel(current.studioModel, current.studioModelVariant, { automatic: false })
+      .catch((error) => toast.error(t("characters.voice.loadFailed"), { description: errorMessage(error) }))
+      .finally(() => {
+        setModelBusy(false);
         refreshResident();
       });
   };
@@ -245,25 +256,35 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
               onPick={(studioModel, studioModelVariant) => update({ studioModel, studioModelVariant })}
             />
             {current.studioModel ? (
-              <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => update({ studioModel: undefined, studioModelVariant: undefined })}>
+              <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => update({ studioModel: undefined, studioModelVariant: undefined })}>
                 {t("characters.voice.modelClear")}
               </Button>
             ) : null}
             {residentModel ? (
               <>
                 <span className="text-ui-12 text-muted-foreground">{t("characters.voice.modelLoaded")}</span>
-                <Button type="button" variant="ghost" size="sm" className="rounded-full" disabled={unloading} onClick={unloadResident}>
+                <Button type="button" variant="outline" size="sm" className="rounded-full" disabled={modelBusy} onClick={unloadResident}>
                   {t("characters.voice.unload")}
                 </Button>
               </>
             ) : (
-              <span className="text-ui-12 text-muted-foreground">{t("characters.voice.modelNotLoaded")}</span>
+              <>
+                <span className="text-ui-12 text-muted-foreground">{t("characters.voice.modelNotLoaded")}</span>
+                {current.studioModel ? (
+                  <Button type="button" variant="outline" size="sm" className="rounded-full" disabled={modelBusy} onClick={loadNow}>
+                    {t("characters.voice.loadNow")}
+                  </Button>
+                ) : null}
+              </>
             )}
-            <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={openAudio}>
+            <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={openAudio}>
               <HugeiconsIcon icon={AiSpeechIcon} strokeWidth={1.75} className="size-icon" />
               {t("characters.voice.openAudio")}
             </Button>
           </div>
+          {current.studioModel && !residentModel ? (
+            <p className="text-ui-12 text-muted-foreground">{t("characters.voice.loadsOnPlay", { name: name.trim() || "…" })}</p>
+          ) : null}
         </EditorField>
       ) : null}
       <EditorField label={t("characters.voice.voice")} hint={t(ENGINE_HINT[engine] ?? ENGINE_HINT.system)}>
@@ -315,7 +336,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
               onChange={(event) => update({ providerVoice: event.target.value })}
             />
           )}
-          <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={togglePreview}>
+          <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={togglePreview}>
             {previewing ? <HugeiconsIcon icon={StopIcon} strokeWidth={1.75} className="size-icon" /> : <PlayIcon className="size-icon" />}
             {previewing ? t("characters.voice.stop") : t("characters.voice.preview")}
           </Button>
@@ -335,7 +356,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
           />
           <span className="w-12 text-ui-12 tabular-nums text-muted-foreground">{(current.rate ?? settingsRate).toFixed(2)}×</span>
           {current.rate !== undefined ? (
-            <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => update({ rate: undefined })}>
+            <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => update({ rate: undefined })}>
               {t("characters.voice.useSettings")}
             </Button>
           ) : null}
@@ -355,7 +376,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
             />
             <span className="w-12 text-ui-12 tabular-nums text-muted-foreground">{(current.pitch ?? settingsPitch).toFixed(2)}</span>
             {current.pitch !== undefined ? (
-              <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => update({ pitch: undefined })}>
+              <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => update({ pitch: undefined })}>
                 {t("characters.voice.useSettings")}
               </Button>
             ) : null}

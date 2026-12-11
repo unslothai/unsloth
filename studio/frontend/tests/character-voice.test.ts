@@ -234,8 +234,10 @@ test("the speech model row shows whether it is loaded, can unload it, and opens 
   const editor = read("features/characters/components/editor/voice-editor.tsx");
   assert.match(editor, /unloadSpeechModel\(residentModel\)/);
   assert.match(editor, /navigate\(\{ to: "\/audio", search: \{ task: "text-to-speech" \} \}\)/);
-  // Showing the state never loads: only loadedSpeechModels is read.
-  assert.doesNotMatch(editor, /ensureSpeechModel/);
+  // Only the Load now button loads; picking and showing the state never do.
+  assert.equal(editor.match(/ensureSpeechModel\(/g)?.length, 1);
+  assert.match(editor, /const loadNow = \(\) => \{[\s\S]*?ensureSpeechModel\(current\.studioModel, current\.studioModelVariant, \{ automatic: false \}\)/);
+  assert.match(editor, /t\("characters\.voice\.loadsOnPlay"/);
 });
 
 test("a voice sample saved after other edits keeps those edits", () => {
