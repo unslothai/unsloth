@@ -1066,6 +1066,33 @@ def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path
     assert cached_precision_folder(_REPO, "6-bit") is None
 
 
+def _publish(repo, commit, files, on_publish):
+    """A verified one-job publication of ``files`` (name -> bytes) at ``commit``."""
+    import hashlib
+
+    from hub.utils import download_manifest as dm
+    from hub.workers import hf_download as w
+
+    def transfer(**kwargs):
+        for name, data in files.items():
+            blob = repo / "blobs" / hashlib.sha256(data).hexdigest()
+            blob.parent.mkdir(exist_ok = True)
+            blob.write_bytes(data)
+            (repo / "snapshots" / commit / name).parent.mkdir(parents = True, exist_ok = True)
+            (repo / "snapshots" / commit / name).symlink_to(blob)
+        return str(repo / "snapshots" / commit)
+
+    expected = [dm.ExpectedFile(n, len(d), hashlib.sha256(d).hexdigest()) for n, d in files.items()]
+    w._pinned_snapshot_download(
+        transfer,
+        commit,
+        repo_id = _REPO,
+        expected_files = expected,
+        records_folders = True,
+        on_publish = on_publish,
+    )
+
+
 def test_an_update_reclaims_only_the_copies_it_superseded(monkeypatch, tmp_path):
     import hashlib
 
@@ -1078,26 +1105,7 @@ def test_an_update_reclaims_only_the_copies_it_superseded(monkeypatch, tmp_path)
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(repo.parent))
 
     def publish(commit, files, on_publish):
-        def transfer(**kwargs):
-            for name, data in files.items():
-                blob = repo / "blobs" / hashlib.sha256(data).hexdigest()
-                blob.parent.mkdir(exist_ok = True)
-                blob.write_bytes(data)
-                (repo / "snapshots" / commit / name).parent.mkdir(parents = True, exist_ok = True)
-                (repo / "snapshots" / commit / name).symlink_to(blob)
-            return str(repo / "snapshots" / commit)
-
-        expected = [
-            dm.ExpectedFile(n, len(d), hashlib.sha256(d).hexdigest()) for n, d in files.items()
-        ]
-        w._pinned_snapshot_download(
-            transfer,
-            commit,
-            repo_id = _REPO,
-            expected_files = expected,
-            records_folders = True,
-            on_publish = on_publish,
-        )
+        _publish(repo, commit, files, on_publish)
 
     root = {"config.json": b"{}", "model.safetensors": b"r1"}
     folder = lambda data: {
@@ -1139,6 +1147,23 @@ def test_an_update_reclaims_only_the_copies_it_superseded(monkeypatch, tmp_path)
         "model", _REPO, "8-bit", [dm.ExpectedFile("8-bit/x", 1, sha)], hub_cache = repo.parent
     )
     assert sha in w._variant_blob_hashes(_REPO)  # a whole-repo job leaves this paused partial
+
+
+def test_an_update_requested_in_lowercase_reclaims_the_folder_it_replaced(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+
+    from hub.workers import hf_download as w
+
+    repo = _cached_repo(monkeypatch, tmp_path, _REPO, "").parents[1]
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(repo.parent))
+    folder = lambda data: {"BF16/config.json": b"{}", "BF16/model.safetensors": data}
+    _publish(repo, "a" * 40, folder(b"old"), None)
+    os.utime(repo / "snapshots" / ("a" * 40), (1, 1))
+    # The picker's stored answer names the folder in lowercase; the plan keeps the Hub's spelling.
+    plan = SimpleNamespace(target_filenames = tuple(folder(b"")), main_hashes = frozenset())
+    _publish(repo, "b" * 40, folder(b"new"), w._variant_reclaimer(_REPO, "bf16", plan, None))
+    assert not (repo / "snapshots" / ("a" * 40) / "BF16" / "model.safetensors").exists()
+    assert b"old" not in {b.read_bytes() for b in (repo / "blobs").iterdir()}
 
 
 @pytest.mark.parametrize("target", ["BF16/m-BF16.gguf", "BF16/model.safetensors"])

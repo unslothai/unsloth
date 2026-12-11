@@ -1149,7 +1149,9 @@ def _variant_reclaimer(repo_id: str, variant: str, plan, hf_token: str | None):
             from hub.utils.snapshot_reuse import repo_cache_dir
 
             if mlx_folder:
-                _reclaim_mlx_copies(repo_id, variant, state)
+                # The ledger and the snapshots keep the Hub's spelling; the request may be lowercased.
+                folder = plan.target_filenames[0].split("/", 1)[0]
+                _reclaim_mlx_copies(repo_id, folder, state)
                 return
             reclaim_replaced_gguf_variant(
                 repo_id,
