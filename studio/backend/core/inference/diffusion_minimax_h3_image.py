@@ -2285,7 +2285,7 @@ class ModuleListStreamer:
                         # a tied tensor (two owners, or two streamed blocks) would be pointed back by whichever
                         # post-hook runs first: it keeps the per-call swap
                         host = _host_snapshot(tensor) if seen.get(id(tensor), 0) == 1 else None
-                        entries.append((owner, kind, name, tensor, host))
+                        entries.append([owner, kind, name, tensor, host])
             # only parameters key the int8 routes; a buffer on the per-call swap leaves them on
             if any(host is None and kind == "p" for _o, kind, _n, _t, host in entries):
                 self.keeps_parameters = False
@@ -2308,14 +2308,33 @@ class ModuleListStreamer:
                     owner._buffers[name] = moved
                 continue
             # copied on the current stream, which the block's compute follows: no event to wait on
-            _point(tensor, _to_device(host, self.device))
+            moved = _to_device(host, self.device)
+            if not _point(tensor, moved):
+                self._to_legacy(owner, kind, name, moved)
+
+    def _to_legacy(self, owner: Any, kind: str, name: str, moved: Any) -> None:
+        """A wrapper whose swap was refused (a weakref took hold): from now on it gets the per-call swap, this call
+        included, so it never reports one device over payloads on another."""
+        import torch
+
+        for entries in self._host.values():
+            for entry in entries:
+                if entry[0] is owner and entry[2] == name:
+                    entry[4] = None
+        if kind == "p":
+            self.keeps_parameters = False
+            owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
+        else:
+            owner._buffers[name] = moved
 
     def _offload(self, module: Any, args: Any, output: Any) -> None:
         for owner, kind, name, tensor, host in self._host[id(module)]:
             if host is None:
                 (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
-            else:
-                _point_back(tensor, host)
+            elif not _point_back(tensor, host, check = False):
+                # refused on the way back: its payloads are the host's again; it streams per call from now
+                self._to_legacy(owner, kind, name, host)
+                (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
 
     def remove(self) -> None:
         for handle in self.handles:
@@ -2348,12 +2367,11 @@ def _host_snapshot(tensor: Any) -> Any:
         return None
 
 
-def _swap_into(tensor: Any, source: Any) -> None:
+def _swap_into(tensor: Any, source: Any) -> bool:
     """Swap wrapper ``source``'s contents into ``tensor`` (same object, now reporting ``source``'s device), keeping
-    its parameter marker; a tensor that cannot be swapped (a weakref holds it) takes the inner tensors instead."""
+    its parameter marker. False when torch refuses (a weakref holds either): the caller falls back, since copying
+    only the inner tensors would leave the wrapper reporting the other device."""
     import torch
-
-    from .diffusion_offload_prefetch import _inner
 
     marker = tensor.__dict__.get("_is_param")
     if marker is not None:
@@ -2361,30 +2379,44 @@ def _swap_into(tensor: Any, source: Any) -> None:
     try:
         torch.utils.swap_tensors(tensor, source)
     except RuntimeError:
-        for name, x in _inner(source):
-            setattr(tensor, name, x)
+        return False
+    return True
 
 
-def _point(tensor: Any, moved: Any) -> None:
+def _point(tensor: Any, moved: Any) -> bool:
     from .diffusion_offload_prefetch import _inner
+
     if _inner(tensor):
-        _swap_into(tensor, moved)
-    else:
-        tensor.data = moved
+        return _swap_into(tensor, moved)
+    tensor.data = moved
+    return True
 
 
-def _point_back(tensor: Any, host: Any) -> None:
-    """``tensor`` reads ``host``'s data again (a no-op when it already does); ``host`` is left untouched."""
+def _point_back(
+    tensor: Any,
+    host: Any,
+    check: bool = True,
+) -> bool:
+    """``tensor`` reads ``host``'s data again; ``host`` is left untouched. ``check``: a no-op when it already does
+    (``remove``; the post-hook skips the pointer comparison). False when a wrapper swap was refused: the inner
+    tensors are restored, the wrapper still reports the device."""
     from .diffusion_offload_prefetch import _inner, _rewrap
 
-    if not _leaves_off(tensor, host) and getattr(tensor, "device", None) == getattr(
-        host, "device", None
+    if (
+        check
+        and not _leaves_off(tensor, host)
+        and getattr(tensor, "device", None) == getattr(host, "device", None)
     ):
-        return
-    if _inner(host):
-        _swap_into(tensor, _rewrap(host))
-    else:
-        tensor.data = host
+        return True
+    inner = _inner(host)
+    if inner:
+        if _swap_into(tensor, _rewrap(host)):
+            return True
+        for name, x in inner:
+            setattr(tensor, name, x)
+        return False
+    tensor.data = host
+    return True
 
 
 def _leaves_off(tensor: Any, host: Any) -> bool:
@@ -6301,6 +6333,9 @@ def demote_dit_blocks(
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:
         old.remove()
         new = ModuleListStreamer(blocks, device, keep)
+        # a rebuilt streamer that swaps a parameter per call leaves the GEMM: torchao's stock path needs the pads
+        if gemm and getattr(old, "keeps_parameters", False) and not new.keeps_parameters:
+            restore_row_pads(transformer)
     else:
         others = [s for s in streamers if s is not old]
         reuse = old.detach() if isinstance(old, PrefetchedListStreamer) else None

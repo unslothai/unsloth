@@ -255,3 +255,57 @@ def test_the_batch_verdict_key_names_the_streamed_int8_gemm(h3i, speed, monkeypa
     setattr(pipe, speed.LEVERS_ATTR, ("h3_strided_attn", "h3_int8_gemm_streamed"))
     on = br.verdict_key(state, 1024, 1024, 6, 2)
     assert on != off and on.endswith("#i8s")
+
+
+def test_a_refused_wrapper_swap_takes_the_per_call_swap_with_consistent_devices(h3i, monkeypatch):
+    """A weakref on a wrapper weight makes torch refuse the swap: the weight then streams per call (a device copy
+    in its slot for the call, the original back after), never one device reported over payloads on another."""
+    import copy
+    import weakref
+
+    import torch
+
+    from core.inference import diffusion_offload_prefetch as op
+    from core.inference.diffusion_offload_prefetch import _plain_leaves
+
+    blocks = _blocks(quant = True)
+    w = blocks[0].proj.weight
+    if h3i._host_snapshot(w) is None or type(w) in (torch.Tensor, torch.nn.Parameter):
+        pytest.skip("this torchao gives no wrapper weight")
+    real = op._to_device
+    monkeypatch.setattr(
+        op,
+        "_to_device",
+        lambda src, device: real(src, device) if op._inner(src) else copy.deepcopy(src),
+    )
+    streamer = h3i.ModuleListStreamer(blocks, "meta", 0)
+    assert streamer.keeps_parameters
+    ref = weakref.ref(w)
+    streamer._onload(blocks[0], ())
+    live = blocks[0].proj.weight
+    assert live is not w and live.device.type == "meta"
+    assert all(x.device.type == "meta" for x in _plain_leaves(live))
+    assert not streamer.keeps_parameters
+    streamer._offload(blocks[0], (), None)
+    assert blocks[0].proj.weight is w and w.device.type == "cpu"
+    assert all(x.device.type == "cpu" for x in _plain_leaves(w))
+    assert ref() is w
+    streamer.remove()
+
+
+def test_the_batch_verdict_key_names_the_pageable_stream(h3i, speed, monkeypatch):
+    from core.inference import diffusion_batch_race as race
+    from core.inference import diffusion_minimax_h3_image_batch_race as br
+
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    blocks = _blocks()
+    pageable = h3i.ModuleListStreamer(blocks, "cpu", 1)
+    pageable._unsloth_role = "transformer"
+    pipe = types.SimpleNamespace(_unsloth_h3_streamers = [])
+    setattr(pipe, speed.LEVERS_ATTR, ("h3_int8_gemm_streamed",))
+    state = types.SimpleNamespace(pipe = pipe)
+    pinned = br.verdict_key(state, 1024, 1024, 6, 2)
+    pipe._unsloth_h3_streamers = [pageable]
+    paged = br.verdict_key(state, 1024, 1024, 6, 2)
+    assert pinned.endswith("#i8s") and paged.endswith("#i8s#pg")
+    pageable.remove()
