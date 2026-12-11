@@ -76,16 +76,12 @@ def _vllm_request_loader(model_ref, load_lora):
     return load
 
 
-# Device bytes packed per device-to-host transfer of a snapshot: bounds the staging peak at sync time to this (or
-# the largest single tensor) instead of the whole adapter, which reaches GBs for expert LoRA.
+# Caps the device staging per host transfer: an adapter can reach GBs (expert LoRA).
 _SNAPSHOT_PACK_BYTES = 64 << 20
 
 
 def _host_snapshot(tensors, dtype = None):
-    """Copies `tensors` to host memory, packed into one flat host buffer per dtype, so the version keeps its values
-    after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. An accelerator
-    group goes over through one device buffer of `_SNAPSHOT_PACK_BYTES` (or its largest tensor), one transfer per
-    pack. Built outside inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
+    """Snapshot built outside inference mode: vLLM scales LoRA B in place, which inference tensors refuse."""
     import torch
     with torch.inference_mode(False), torch.no_grad():
         groups = {}
@@ -96,7 +92,7 @@ def _host_snapshot(tensors, dtype = None):
         out = {}
         for (device, target), items in groups.items():
             if device.type == "cpu":
-                # torch.cat already allocates a fresh buffer, so a CPU group needs no second copy.
+                # torch.cat returns a fresh buffer, so the snapshot never aliases the live weights.
                 flat = torch.cat([tensor.reshape(-1).to(target) for _, tensor in items])
             else:
                 total = sum(tensor.numel() for _, tensor in items)
@@ -105,7 +101,6 @@ def _host_snapshot(tensors, dtype = None):
                     max(tensor.numel() for _, tensor in items),
                 )
                 flat = torch.empty(total, dtype = target, device = "cpu")
-                # One device buffer reused per pack; copy_ casts and gathers strided tensors into it.
                 staging = torch.empty(min(limit, total), dtype = target, device = device)
                 start = size = 0
                 for _, tensor in items:

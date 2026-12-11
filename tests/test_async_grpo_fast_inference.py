@@ -1743,7 +1743,6 @@ def test_host_snapshot_is_one_copy_per_dtype_and_keeps_order():
 
 
 def _snapshot_reference(tensors, dtype = None):
-    # The whole-group pack: every tensor converted, concatenated on its device, then one copy to host.
     import torch
 
     out = {}
@@ -1763,9 +1762,9 @@ def _snapshot_inputs(torch, device):
 
     return {
         "q.lora_A": rand(8, 64),
-        "q.lora_B": rand(64, 8).t(),  # strided
+        "q.lora_B": rand(64, 8).t(),
         "empty": rand(0, 4),
-        "big.lora_A": rand(16, 300),  # larger than one pack on its own
+        "big.lora_A": rand(16, 300),
         "half.lora_A": rand(8, 32, dtype = torch.bfloat16),
         "ids": torch.arange(50, device = device),
         "k.lora_A": rand(8, 64),
@@ -1781,7 +1780,6 @@ def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
     dtype = getattr(torch, dtype) if dtype else None
     tensors = _snapshot_inputs(torch, device)
     expected = _snapshot_reference(tensors, dtype)
-    # 1 KiB packs: several transfers per group, and "big" (4800 floats) in a pack of its own.
     monkeypatch.setattr(server_module, "_SNAPSHOT_PACK_BYTES", 1024, raising = False)
     out = server_module._host_snapshot(tensors, dtype)
     assert list(out) == list(tensors)
@@ -1806,7 +1804,6 @@ def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype)
     if not torch.cuda.is_available():
         pytest.fail("needs a CUDA device")
     dtype = getattr(torch, dtype) if dtype else None
-    # A 256 MiB fp32 adapter of 4 MiB tensors, packed 16 MiB at a time.
     tensors = {f"layer{i}.lora_A": torch.randn(1024, 1024, device = "cuda") for i in range(64)}
     expected = _snapshot_reference(tensors, dtype)
     pack = 16 << 20
@@ -1819,7 +1816,6 @@ def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype)
     staging = torch.cuda.max_memory_allocated() - before
     for name, value in out.items():
         assert torch.equal(value, expected[name])
-    # One pack-sized staging buffer; the whole group would be 128 to 512 MiB.
     assert staging <= pack, f"device staging peak {staging / 2**20:.1f} MiB"
 
 
