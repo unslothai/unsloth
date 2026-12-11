@@ -33,7 +33,7 @@ def _code(x, tab_ptr):
 
 
 @triton.jit
-def _lerp(a, b, w, W_HIGH: tl.constexpr):
+def _lerp(a, b, w, W_HIGH: tl.constexpr):  # w >= 0.5: lerp from b's side, as torch.lerp does
     if W_HIGH:
         return b - (b - a) * (1.0 - w)
     else:
@@ -51,11 +51,12 @@ def _torchao_adamw4bit_kernel(
     w1, w2,    eps, bc1, sqrt_bc2,
     LR0, LR1, LR2, LR3,
     LW0, LW1, LW2, LW3,    seed,
-    DTYPE: tl.constexpr,
-    NB: tl.constexpr,
-    W1_HIGH: tl.constexpr,
-    W2_HIGH: tl.constexpr,
-    SR: tl.constexpr,):  # fmt: skip
+    DTYPE: tl.constexpr,  # param and grad dtype, tl.float32 or tl.bfloat16
+    NB: tl.constexpr,  # 128-element quantization blocks per program
+    W1_HIGH: tl.constexpr,  # 1 - beta1 >= 0.5: _lerp branch for m
+    W2_HIGH: tl.constexpr,  # 1 - beta2 >= 0.5: _lerp branch for v
+    SR: tl.constexpr,  # stochastic rounding of the bf16 param store
+):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
     grp = tl.load(GROUP_OF + t)
@@ -121,11 +122,11 @@ def _torchao_adam_dense_kernel(
     LR0, LR1, LR2, LR3,
     LW0, LW1, LW2, LW3,
     seed,
-    DTYPE: tl.constexpr,
-    E: tl.constexpr,
-    W1_HIGH: tl.constexpr,
-    W2_HIGH: tl.constexpr,
-    SR: tl.constexpr,
+    DTYPE: tl.constexpr,  # param, grad and m / v dtype, tl.float32 or tl.bfloat16
+    E: tl.constexpr,  # elements per program
+    W1_HIGH: tl.constexpr,  # 1 - beta1 >= 0.5: _lerp branch for m
+    W2_HIGH: tl.constexpr,  # 1 - beta2 >= 0.5: _lerp branch for v
+    SR: tl.constexpr,  # stochastic rounding of the bf16 param store
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
