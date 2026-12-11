@@ -166,7 +166,9 @@ def test_tp_torchao_low_bit_steps_bf16_dtensors(tmp_path):
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("needs gloo")
+        pytest.skip(
+            reason = "torch.distributed without the gloo backend: the two CPU ranks cannot rendezvous"
+        )
     results = _run(tmp_path)
     assert set(results) == {0, 1}, results
     for rank, r in results.items():
