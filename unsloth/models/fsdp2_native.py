@@ -5459,8 +5459,6 @@ def _all_ranks_agree(flags, group):
 
 
 def _raise_agreed_failure(error, group, what):
-    """Collective, after _all_ranks_agree failed: the failing rank raises its own error, every other
-    rank of `group` a RuntimeError naming the first failing rank and its message."""
     import torch.distributed as dist
 
     summary = None if error is None else f"{type(error).__name__}: {error}"[:1000]
@@ -5805,7 +5803,6 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     options = StateDictOptions(full_state_dict = False)
     error = None
     try:
-        # The target layout: this rank's shards (empty optimizer state is initialised first).
         state = get_optimizer_state_dict(root, optimizer, options = options)
         unstepped = _match_saved_optimizer_keys(state, directory, root)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
@@ -5813,9 +5810,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)
     except Exception as exc:
         error = exc
-    # The targets are prepared per rank (each reads .metadata): voted on before dcp.load, whose
-    # planning is collective, so a rank that failed (an unreadable file) fails every rank now
-    # instead of leaving its peers waiting there until the process group timeout.
+    # Vote before dcp.load (its planning is collective): a rank that failed would otherwise stall its peers.
     if not _all_ranks_agree(error is None, group):
         _raise_agreed_failure(
             error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"

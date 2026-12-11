@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded optimizer resume on a gloo CPU world of 2 (fsdp2_native.py loaded on its own,
-no GPU): the load targets are prepared per rank (each reads the checkpoint's .metadata) and voted on
-before dcp.load, whose planning is collective.
-
-* a metadata read that fails on one rank only: every rank raises promptly (the failing rank its own
-  error, its peer one naming it) and no rank enters dcp.load, instead of the peer waiting in DCP's
-  planning collective until the process group timeout;
-* control: a healthy resume enters dcp.load once per rank and restores step and moments bitwise."""
-
 import os
 import sys
 import time
@@ -36,7 +27,6 @@ from test_fsdp2_native_dcp_resume_gloo import (  # noqa: E402
     _step,
 )
 
-# Short enough that a peer stuck in dcp.load fails the case quickly, long enough for a CPU resume.
 _PG_TIMEOUT = 20
 
 
@@ -66,7 +56,7 @@ def _case(native, dist, rank, tmp, fail_rank):
 
     dcp.load = _counting_load
     if rank == fail_rank:
-        # A rank-local read failure of an otherwise complete, shared checkpoint.
+
         def _broken(self, *args, **kwargs):
             raise OSError(f"injected metadata read failure on rank {rank}")
 
@@ -105,9 +95,7 @@ def _worker(rank, world, port, out, fail_rank, tmp):
         import traceback
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
     finally:
-        # The process group stays up until every rank reported (a file rendezvous, no collective):
-        # a failing rank that exited at once would close its connections and so release a peer
-        # stuck in dcp.load early, which a rank still alive (handling the error) never does.
+        # Wait for all ranks via files, not a collective: an early exit would release a peer stuck in dcp.load.
         open(os.path.join(tmp, f"done_{rank}"), "w").close()
         deadline = time.monotonic() + 3 * _PG_TIMEOUT
         while time.monotonic() < deadline and not all(
@@ -166,7 +154,6 @@ def _run(
 def test_one_rank_metadata_failure_fails_every_rank_before_dcp_load(tmp_path):
     pytest.importorskip("transformers")
     results = _run(fail_rank = 1, tmp = str(tmp_path))
-    # The failing rank raises its own error; its peer names it, with no dcp.load entered anywhere.
     assert results[1]["error"].startswith(
         "OSError: injected metadata read failure on rank 1"
     ), results
@@ -175,7 +162,6 @@ def test_one_rank_metadata_failure_fails_every_rank_before_dcp_load(tmp_path):
     assert "injected metadata read failure on rank 1" in results[0]["error"], results
     for rank, r in results.items():
         assert r["dcp_load_calls"] == 0, (rank, r)
-        # Promptly: well inside the process group timeout a peer stuck in dcp.load would wait for.
         assert r["seconds"] < _PG_TIMEOUT / 2, (rank, r)
 
 
