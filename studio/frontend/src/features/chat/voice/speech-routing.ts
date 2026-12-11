@@ -3,6 +3,9 @@
 
 /** Per-message voice for read aloud; unset fields fall back to Settings → Voice. */
 export interface SpeechVoiceOverride {
+  engine?: "system" | "studio" | "custom";
+  studioModel?: string;
+  studioModelVariant?: string;
   studioVoiceId?: string;
   systemVoiceURI?: string;
   providerVoice?: string;
@@ -37,6 +40,23 @@ export function routeSpeech(text: string): RoutedSpeech | null {
     if (routed) return routed;
   }
   return null;
+}
+
+let automatic = false;
+
+/** Speech started by auto read rather than a play click: it may not load a model. assistant-ui
+ *  hands speak() to the adapter synchronously, so the flag covers exactly that call. */
+export function speakAutomatically(speak: () => void): void {
+  automatic = true;
+  try {
+    speak();
+  } finally {
+    automatic = false;
+  }
+}
+
+export function speechIsAutomatic(): boolean {
+  return automatic;
 }
 
 // Chats that read each finished reply aloud even with the global Read replies aloud off.

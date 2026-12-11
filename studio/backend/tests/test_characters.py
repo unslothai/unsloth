@@ -383,15 +383,22 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     character_id = character["id"]
     assert character["voice"] is None
 
-    voice = {"studioVoiceId": "v123", "systemVoiceURI": "com.apple.voice.Ava", "rate": 1.25}
+    voice = {
+        "engine": "studio",
+        "studioModel": "audio-cpp/audio.cpp-gguf/Piper-TTS-GGUF",
+        "studioVoiceId": "v123",
+        "systemVoiceURI": "com.apple.voice.Ava",
+        "rate": 1.25,
+    }
     patched = client.patch(f"/api/characters/{character_id}", json = {"voice": voice}).json()
     assert patched["voice"] == voice
     # Other extensions are untouched by a voice change.
     assert patched["extensions"]["custom_tool"] == {"keep": 1}
-    assert (
-        client.patch(f"/api/characters/{character_id}", json = {"voice": {"rate": 9}}).status_code
-        == 422
-    )
+    for bad in ({"rate": 9}, {"engine": "cloud"}):
+        assert (
+            client.patch(f"/api/characters/{character_id}", json = {"voice": bad}).status_code
+            == 422
+        )
 
     newer = json.loads(json.dumps(V2))
     newer["data"]["extensions"]["unsloth_voice"] = {"studioVoiceId": "from-card"}

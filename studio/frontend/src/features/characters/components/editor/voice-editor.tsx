@@ -12,14 +12,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
+import { fetchAudioCatalog, transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
+import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
 import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { curateSystemVoices, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
+import { useSpeechModelLoadsStore } from "@/features/chat/voice/speech-model-loader";
 import { registerSpeechRouter } from "@/features/chat/voice/speech-routing";
 import { sttContextBody } from "@/features/settings/stores/stt-context";
 import { withSttVariant } from "@/features/settings/stores/stt-model-catalog";
-import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
+import { type TtsEngine, useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { type TranslationKey, useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
 import { openFilePicker } from "@/lib/open-file-picker";
@@ -34,6 +36,13 @@ import { narrationText } from "../../voice";
 import { EditorField } from "./editor-section";
 
 const SAME = "settings";
+const ANY_MODEL = "any";
+const ENGINES: TtsEngine[] = ["studio", "system", "custom"];
+const ENGINE_LABEL: Record<TtsEngine, TranslationKey> = {
+  studio: "settings.voice.readAloud.engineStudio",
+  system: "settings.voice.readAloud.engineSystem",
+  custom: "settings.voice.readAloud.engineCustom",
+};
 const ENGINE_HINT: Record<string, TranslationKey> = {
   studio: "characters.voice.studioHint",
   system: "characters.voice.systemHint",
@@ -87,10 +96,39 @@ function useSystemVoices(): SpeechSynthesisVoice[] {
   return voices;
 }
 
-/** One character's read-aloud voice, for whichever engine Settings → Voice uses. */
+/** Downloaded speech models plus any the Audio page has loaded, so a pick can load without it. */
+function useSpeechModels(enabled: boolean, current: string | undefined): { models: string[]; loading: boolean } {
+  const recipes = useSpeechModelLoadsStore((s) => s.recipes);
+  const [downloaded, setDownloaded] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    fetchAudioCatalog()
+      .then((catalog) => {
+        if (!live) return;
+        setDownloaded(
+          catalog.models
+            .filter((m) => m.task === "tts" && m.downloaded && !m.unsupported_reason && m.workflows.some((w) => w === "speak" || w === "clone"))
+            .map((m) => m.id),
+        );
+      })
+      .catch(() => live && setDownloaded([]));
+    return () => {
+      live = false;
+    };
+  }, [enabled]);
+  const byKey = new Map<string, string>();
+  for (const id of [...(downloaded ?? []), ...Object.values(recipes).map((r) => r.model_path), ...(current ? [current] : [])]) {
+    if (!byKey.has(id.toLowerCase())) byKey.set(id.toLowerCase(), id);
+  }
+  const models = [...byKey.values()].sort((a, b) => audioModelLabel(a).localeCompare(audioModelLabel(b)));
+  return { models, loading: enabled && downloaded === null };
+}
+
+/** One character's read-aloud engine, speech model and voice; unset parts follow Settings → Voice. */
 export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProps) {
   const t = useT();
-  const engine = useVoiceSettingsStore((s) => s.ttsEngine);
+  const settingsEngine = useVoiceSettingsStore((s) => s.ttsEngine);
   const settingsRate = useVoiceSettingsStore((s) => s.ttsRate);
   const settingsPitch = useVoiceSettingsStore((s) => s.ttsPitch);
   const savedVoices = useAudioVoicesStore((s) => s.voices);
@@ -99,6 +137,9 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   const [previewing, setPreviewing] = useState(false);
   const preview = useRef<SpeechSynthesisAdapter.Utterance | null>(null);
   const current = voice ?? {};
+  const engine = current.engine ?? settingsEngine;
+  const recipes = useSpeechModelLoadsStore((s) => s.recipes);
+  const speechModels = useSpeechModels(engine === "studio", current.studioModel);
 
   useEffect(() => {
     void useAudioVoicesStore.getState().refresh();
@@ -161,17 +202,54 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
 
   const studioVoiceKnown = !current.studioVoiceId || savedVoices.some((v) => v.id === current.studioVoiceId);
   const curatedSystem = curateSystemVoices(systemVoices, current.systemVoiceURI);
-  const engineLabel = t(
-    engine === "studio"
-      ? "settings.voice.readAloud.engineStudio"
-      : engine === "custom"
-        ? "settings.voice.readAloud.engineCustom"
-        : "settings.voice.readAloud.engineSystem",
-  );
+  const pickModel = (value: string) =>
+    update(
+      value === ANY_MODEL
+        ? { studioModel: undefined, studioModelVariant: undefined }
+        : { studioModel: value, studioModelVariant: recipes[value.toLowerCase()]?.gguf_variant ?? undefined },
+    );
 
   return (
     <div className="flex flex-col gap-5">
-      <p className="text-ui-13 text-muted-foreground">{t("characters.voice.engineNote", { engine: engineLabel })}</p>
+      <EditorField label={t("characters.voice.engine")} hint={t("characters.voice.engineHint")}>
+        <Select value={current.engine ?? SAME} onValueChange={(value) => update({ engine: value === SAME ? undefined : (value as TtsEngine) })}>
+          <SelectTrigger size="sm" className="w-64" aria-label={t("characters.voice.engine")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={SAME}>{t("characters.voice.engineSame", { engine: t(ENGINE_LABEL[settingsEngine]) })}</SelectItem>
+            <SelectSeparator />
+            {ENGINES.map((option) => (
+              <SelectItem key={option} value={option}>
+                {t(ENGINE_LABEL[option])}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </EditorField>
+      {engine === "studio" ? (
+        <EditorField label={t("characters.voice.model")} hint={t("characters.voice.modelHint")}>
+          <Select value={current.studioModel ?? ANY_MODEL} onValueChange={pickModel}>
+            <SelectTrigger size="sm" className="w-64" aria-label={t("characters.voice.model")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="max-h-[min(--spacing(72),var(--radix-select-content-available-height))]">
+              <SelectItem value={ANY_MODEL}>{t("characters.voice.modelAny")}</SelectItem>
+              {speechModels.models.length || speechModels.loading ? <SelectSeparator /> : null}
+              {speechModels.models.map((id) => (
+                <SelectItem key={id} value={id}>
+                  {audioModelLabel(id)}
+                </SelectItem>
+              ))}
+              {speechModels.loading ? (
+                <SelectItem value="__loading" disabled={true}>
+                  {t("characters.voice.modelsLoading")}
+                </SelectItem>
+              ) : null}
+            </SelectContent>
+          </Select>
+        </EditorField>
+      ) : null}
       <EditorField label={t("characters.voice.voice")} hint={t(ENGINE_HINT[engine] ?? ENGINE_HINT.system)}>
         <div className="flex flex-wrap items-center gap-2">
           {engine === "studio" ? (

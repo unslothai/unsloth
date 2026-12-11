@@ -6,7 +6,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { blankDraft, hasVoice, toSavePayload } from "../src/features/characters/draft.ts";
 import { narrationText, speakerOfSpokenText, spokenReply } from "../src/features/characters/voice.ts";
-import { registerSpeechRouter, routeSpeech, setThreadAutoRead, threadAutoReads } from "../src/features/chat/voice/speech-routing.ts";
+import {
+  registerSpeechRouter,
+  routeSpeech,
+  setThreadAutoRead,
+  speakAutomatically,
+  speechIsAutomatic,
+  threadAutoReads,
+} from "../src/features/chat/voice/speech-routing.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 import type { Character } from "../src/features/characters/types.ts";
 
 const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
@@ -62,6 +70,8 @@ test("an all-default voice is cleared on save instead of stored", () => {
   assert.equal(hasVoice(null), false);
   assert.equal(hasVoice({ providerVoice: "  " }), false);
   assert.equal(hasVoice({ rate: 0.9 }), true);
+  assert.equal(hasVoice({ engine: "studio" }), true);
+  assert.equal(hasVoice({ studioModel: "org/Some-TTS" }), true);
   const empty = toSavePayload({ ...blankDraft(), name: "A" });
   assert.ok(empty.clear.includes("voice") && !("voice" in empty.fields));
   const voiced = toSavePayload({ ...blankDraft(), name: "A", voice: { systemVoiceURI: "x" } });
@@ -72,7 +82,11 @@ test("an all-default voice is cleared on save instead of stored", () => {
 test("read aloud honours a per-message voice, and character chats register one", () => {
   const adapter = read("features/chat/adapters/studio-speech-synthesis-adapter.ts");
   assert.match(adapter, /const routed = routeSpeech\(spokenText\);/);
-  assert.match(adapter, /generateStudioTtsAudio\(chunk, signal, voice\?\.studioVoiceId\)/);
+  assert.match(adapter, /const ttsEngine = voice\?\.engine \?\? useVoiceSettingsStore\.getState\(\)\.ttsEngine;/);
+  assert.match(
+    adapter,
+    /generateStudioTtsAudio\(chunk, signal, voice\?\.studioVoiceId, voice\?\.studioModel \? \{ path: voice\.studioModel, variant: voice\.studioModelVariant, automatic \} : undefined\)/,
+  );
   assert.match(adapter, /generateCustomTtsAudio\(chunk, signal, voice\?\.providerVoice\)/);
   assert.match(adapter, /createConfiguredUtterance\(spoken, lang, voice\)/);
   // A character's missing voice must not wipe the Settings voice.
@@ -101,4 +115,104 @@ test("a group round waits for the reply being read aloud before the next charact
   const round = read("features/characters/chat/group-round-controller.tsx");
   assert.match(round, /const narrated = useVoiceSettingsStore\.getState\(\)\.autoReadAloud \|\| threadAutoReads\(threadId\);/);
   assert.match(round, /if \(speaking \|\| \(!heard && Date\.now\(\) - startedAt < NARRATION_START_MS\)\)/);
+});
+
+type Loader = typeof import("../src/features/chat/voice/speech-model-loader.ts");
+
+function loadLoader(loaded: string[]) {
+  const loads: Record<string, unknown>[] = [];
+  const toasts: string[] = [];
+  const toast = {
+    loading: (title: string) => (toasts.push(`loading:${title}`), "t1"),
+    success: (title: string) => toasts.push(`success:${title}`),
+    dismiss: () => {},
+  };
+  const persist = (init: unknown) => init;
+  const create = () => (init: (set: (patch: unknown) => void) => Record<string, unknown>) => {
+    let state: Record<string, unknown> = {};
+    const set = (patch: unknown) => {
+      state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+    };
+    state = init(set);
+    return { getState: () => state };
+  };
+  const loader = loadWithStubs<Loader>(new URL("../src/features/chat/voice/speech-model-loader.ts", import.meta.url), {
+    "@/features/audio/audio-workspace-constants": { AUDIO_DEVICE_KEY: "k", TTS_MAX_TOKENS: 8192, TTS_PROMPT_CONTEXT_RESERVE: 2048 },
+    "@/features/audio/audio-workspace-utils": { audioModelLabel: (id: string) => id.split("/").pop() },
+    "@/features/auth": {
+      authFetch: async () => ({ ok: true, json: async () => ({ data: loaded.map((id) => ({ id, task: "text-to-speech", loaded: true })) }) }),
+    },
+    "@/features/hub/stores/hf-token-store": { getHfToken: () => "", hfApiToken: () => null },
+    "@/lib/toast": { toast },
+    zustand: { create },
+    "zustand/middleware": { persist },
+    "../../settings/api/openai-model-catalog": {
+      audioModelsFromCatalog: (body: { data: { id: string; task: string; loaded: boolean }[] }) => body.data,
+    },
+    "../api/chat-api": {
+      loadModel: async (request: Record<string, unknown>) => {
+        loads.push(request);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        loaded.push(request.model_path as string);
+        return { is_audio: true, model: request.model_path };
+      },
+    },
+    "../stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ keepModelsLoaded: true }) } },
+  });
+  return { loader, loads, toasts };
+}
+
+test("a character's speech model loads on a play click, once, with a notice, and never on auto read", async () => {
+  const path = "audio-cpp/audio.cpp-gguf/Piper-TTS-GGUF";
+  const { loader, loads, toasts } = loadLoader([]);
+  await assert.rejects(loader.ensureSpeechModel(path, undefined, { automatic: true }), loader.SpeechModelNotLoadedError);
+  assert.equal(loads.length, 0);
+
+  // Two chunks of one read share a single load.
+  const [a, b] = await Promise.all([
+    loader.ensureSpeechModel(path, undefined, { automatic: false }),
+    loader.ensureSpeechModel(path, undefined, { automatic: false }),
+  ]);
+  assert.equal(a, path);
+  assert.equal(b, path);
+  assert.equal(loads.length, 1);
+  assert.deepEqual(toasts, ["loading:Loading voice model Piper-TTS-GGUF…", "success:Piper-TTS-GGUF is ready"]);
+  assert.equal(loads[0].alongside, true);
+
+  // Once loaded, auto read uses it.
+  assert.equal(await loader.ensureSpeechModel(path, undefined, { automatic: true }), path);
+  assert.equal(loads.length, 1);
+});
+
+test("a speech model load replays the Audio page's last load of it, minus its one-time fields", async () => {
+  const path = "org/Some-TTS-GGUF";
+  const { loader, loads } = loadLoader([]);
+  loader.useSpeechModelLoadsStore.getState().record({
+    model_path: path,
+    load_request_id: "old",
+    force_cancel_active: true,
+    hf_token: "secret",
+    gguf_variant: "Q8_0",
+    trust_remote_code: false,
+    max_seq_length: 10240,
+    load_in_4bit: false,
+    is_lora: false,
+  });
+  await loader.ensureSpeechModel(path, "Q8_0", { automatic: false });
+  assert.equal(loads[0].gguf_variant, "Q8_0");
+  assert.equal(loads[0].max_seq_length, 10240);
+  assert.equal(loads[0].hf_token, null);
+  assert.notEqual(loads[0].load_request_id, "old");
+  assert.equal(loads[0].force_cancel_active, undefined);
+});
+
+test("auto read marks only its own speak call as automatic", () => {
+  const seen: boolean[] = [];
+  speakAutomatically(() => seen.push(speechIsAutomatic()));
+  seen.push(speechIsAutomatic());
+  assert.deepEqual(seen, [true, false]);
+  assert.match(
+    read("components/assistant-ui/auto-read-aloud.tsx"),
+    /speakAutomatically\(\(\) => thread\.message\(\{ id: decision\.messageId \}\)\.speak\(\)\);/,
+  );
 });

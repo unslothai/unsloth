@@ -18,7 +18,8 @@ import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { markdownToSpeechText } from "../utils/speech-text";
 import { splitIntoSentences } from "../voice/speech-text";
 import { canProbeLinuxVoice, linuxVoiceAvailable, speakLinuxVoice } from "../voice/linux-system-voice";
-import { type SpeechVoiceOverride, routeSpeech } from "../voice/speech-routing";
+import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-model-loader";
+import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
 import { planTtsChunk } from "../voice/tts-chunk-plan";
 
 /** "default" resolves to the platform's default voice; undefined lets the browser pick. */
@@ -329,9 +330,12 @@ export async function generateStudioTtsAudio(
   text: string,
   signal?: AbortSignal,
   voiceId?: string,
+  speechModel?: { path: string; variant?: string; automatic: boolean },
 ): Promise<string> {
   const ttsStudioVoiceId = voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
-  const model = await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
+  const model = speechModel
+    ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
+    : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -633,16 +637,19 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         error !== "interrupted" &&
         error !== "canceled"
       ) {
-        toast.error(
-          error instanceof Error ? error.message : "Read aloud failed.",
-        );
+        if (error instanceof SpeechModelNotLoadedError) toast.info(error.message);
+        else
+          toast.error(
+            error instanceof Error ? error.message : "Read aloud failed.",
+          );
       }
       res.status = { type: "ended", reason, error };
       for (const handler of subscribers) handler();
     };
 
     let cancelImpl: () => void;
-    const { ttsEngine } = useVoiceSettingsStore.getState();
+    const ttsEngine = voice?.engine ?? useVoiceSettingsStore.getState().ttsEngine;
+    const automatic = speechIsAutomatic();
 
     const res: SpeechSynthesisAdapter.Utterance = {
       status: { type: "starting" },
@@ -718,7 +725,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
       const generate = (chunk: string, signal?: AbortSignal) =>
         ttsEngine === "custom"
           ? generateCustomTtsAudio(chunk, signal, voice?.providerVoice)
-          : generateStudioTtsAudio(chunk, signal, voice?.studioVoiceId);
+          : generateStudioTtsAudio(chunk, signal, voice?.studioVoiceId, voice?.studioModel ? { path: voice.studioModel, variant: voice.studioModelVariant, automatic } : undefined);
       const onEnd = (
         reason: "finished" | "error" | "cancelled",
         error?: unknown,

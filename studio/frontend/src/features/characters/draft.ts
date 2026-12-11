@@ -115,7 +115,7 @@ export function toSavePayload(draft: CharacterDraft): {
 export function hasVoice(voice: CharacterVoice | null | undefined): voice is CharacterVoice {
   return Boolean(
     voice &&
-      (voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
+      (voice.engine || voice.studioModel || voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
   );
 }
 

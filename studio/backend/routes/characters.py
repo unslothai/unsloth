@@ -50,6 +50,9 @@ class CharacterVoice(BaseModel):
 
     model_config = ConfigDict(extra = "forbid")
 
+    engine: Optional[Literal["system", "studio", "custom"]] = None
+    studioModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    studioModelVariant: Optional[ShortText] = None
     studioVoiceId: Optional[ShortText] = None
     systemVoiceURI: Optional[Annotated[str, Field(max_length = 1000)]] = None
     providerVoice: Optional[ShortText] = None

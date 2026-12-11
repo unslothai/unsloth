@@ -4,7 +4,7 @@
 import { decideAutoRead, useChatActive } from "@/features/chat";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
-import { threadAutoReads } from "@/features/chat/voice/speech-routing";
+import { speakAutomatically, threadAutoReads } from "@/features/chat/voice/speech-routing";
 import {
   type AssistantRuntime,
   useAui,
@@ -47,7 +47,7 @@ export const AutoReadAloud: FC = () => {
     if (lastSpokenRef.current === decision.messageId) return;
     lastSpokenRef.current = decision.messageId;
     try {
-      thread.message({ id: decision.messageId }).speak();
+      speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
       // No speech adapter, or the message is gone.
     }
@@ -100,7 +100,7 @@ export const AutoReadAloud: FC = () => {
     }
     lastSpokenRef.current = decision.messageId;
     try {
-      thread.message({ id: decision.messageId }).speak();
+      speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
       // Keep the manual Read aloud action available when speech cannot start.
     }

@@ -131,6 +131,15 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             onAlternates={(alternates) => set("alternateGreetings", alternates)}
           />
 
+          <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
+            <VoiceEditor
+              voice={draft.voice}
+              name={draft.name}
+              greeting={draft.firstMes}
+              onChange={(voice) => set("voice", voice)}
+            />
+          </EditorSection>
+
           <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             {t("characters.editor.advanced")}
           </h2>
@@ -205,15 +214,6 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               : undefined}
           >
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
-          </EditorSection>
-
-          <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
-            <VoiceEditor
-              voice={draft.voice}
-              name={draft.name}
-              greeting={draft.firstMes}
-              onChange={(voice) => set("voice", voice)}
-            />
           </EditorSection>
 
           <EditorSection icon={UserGroupIcon} title={t("characters.editor.groupSection")}>
