@@ -108,7 +108,6 @@ export function resolveRunConfigTarget(
   const isGguf =
     singleFile ||
     (!mlxLink && !ollamaMlx && (Boolean(value.model) || knownFormat !== false));
-  // An MLX variant is a precision folder of the repo.
   const ggufVariant =
     (isGguf || mlxLink) && !singleFile
       ? (value.ggufVariant ??
@@ -143,7 +142,6 @@ export function resolveRunConfigTarget(
 export const MLX_MACHINE_ERROR =
   "These run settings are for an MLX model, which needs a Mac that runs MLX.";
 
-/** Why this machine or the chosen model cannot take the link's settings, else null. */
 export function runConfigFormatError(
   value: SharedRunConfig,
   target: Pick<ModelConfigHandoffRequest, "id" | "meta">,

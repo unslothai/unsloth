@@ -616,7 +616,6 @@ test("a shared context keeps the pinned sequence length, which an MLX link clear
     assert.equal(config?.maxSeqLength, format ? null : 4096);
     assert.deepEqual(app.imports[0][0], { customContextLength });
   }
-  // A legacy-only pin that becomes Default is listed; the same pin, re-sent, is no change.
   for (const [patch, listed, format] of [[{ customContextLength: null }, true, "mlx"], [{ customContextLength: 8192 }, false, "mlx"], [n3, false, "mlx"], [{ customContextLength: null }, false, undefined]] as const) {
     const app = importHarness(t, patch, "Q4_K_M", { format }, { maxSeqLength: 8192, customContextLength: null });
     await app.run();

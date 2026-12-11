@@ -134,7 +134,6 @@ function parseParameters(query: string): SharedRunConfig {
   const seen = new Set<string>();
   const result: SharedRunConfig = { config: {} };
   const params = new URLSearchParams(query);
-  // Parameters come in any order; the format decides how a bad folder name is reported.
   const mlx = params.get("format") === "mlx";
   for (const [key, value] of params) {
     if (seen.has(key)) {

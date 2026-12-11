@@ -208,7 +208,6 @@ async function resolveMlxRunConfigTarget(
 ): Promise<RunConfigTarget> {
   const hub = target.meta.source === "hub";
   if (!hub || options.checkLocalPath) {
-    // A refused probe is not fatal: Hub IDs still get the listing below.
     const local = await listCachedVariants(target.id, target.id, options).catch(
       () => null,
     );
@@ -224,7 +223,6 @@ async function resolveMlxRunConfigTarget(
     }
   }
   if (target.meta.source !== "hub") {
-    // Precision folders are chosen only for Hub IDs; a local folder loads as given.
     return { ...target, meta: { ...target.meta, ggufVariant: undefined } };
   }
   let listing: CachedVariantsResponse | null = null;

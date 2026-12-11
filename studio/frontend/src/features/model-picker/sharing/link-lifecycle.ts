@@ -135,7 +135,6 @@ export function openRunConfigTarget(
     routeReady: boolean;
     hfToken?: string;
     inventoryVersion: number;
-    /** The link is MLX and this machine is known not to run MLX. */
     mlxRefused?: boolean;
   },
 ): (() => void) | undefined {

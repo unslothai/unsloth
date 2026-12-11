@@ -50,7 +50,6 @@ export function SharedRunConfigLinkEditor({
   const hfToken = useHfTokenStore((state) => state.token) || undefined;
   const inventoryVersion = useInventoryVersion();
   const mlx = pending.value.format === "mlx";
-  // Only a settled verdict refuses; while it is unknown the link waits for a model as before.
   const mlxRefused = usePlatformStore(
     (s) =>
       mlx &&

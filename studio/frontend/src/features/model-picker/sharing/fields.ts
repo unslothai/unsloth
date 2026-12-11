@@ -58,7 +58,6 @@ export type SharedConfigKey = Exclude<
   | "chatTemplateOverride"
   | "tensorSplit"
   | "maxSeqLength"
-  // Each asks for consent or depends on the machine; Preserve dtype is for local checkpoints.
   | "mlxInt8Prefill"
   | "mlxAnePrefill"
   | "mlxFastVerify"
@@ -195,7 +194,6 @@ export const SHARED_CONFIG_KEYS = Object.keys(
 
 export type SharedRunFormat = "gguf" | "mlx";
 
-// What each runtime's load reads; a link for one never carries the other's settings.
 const MLX_ONLY_KEYS: readonly SharedConfigKey[] = [
   "mlxKvQuant",
   "mlxPleOffload",
@@ -224,7 +222,6 @@ export function sharedConfigKeys(
   return FORMAT_KEYS[format];
 }
 
-/** Whether `value` is shareable for `key` in a link of `format`; GGUF run settings never offer MLX-only speculative modes. */
 export function validSharedField(
   format: SharedRunFormat,
   key: SharedConfigKey,
@@ -259,7 +256,6 @@ export function formatSharedConfigValue(
       : JSON.stringify(value);
 }
 
-/** The settings an import is compared against: an MLX link carrying a context clears the legacy pin it replaces. */
 export function sharedRunConfigBaseline(
   config: PerModelConfig,
   patch: Partial<PerModelConfig>,

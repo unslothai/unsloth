@@ -398,7 +398,6 @@ test("a known safetensors model is refused for GGUF links and needs an MLX machi
   }
   assert.match(app.errors[1], /needs a Mac that runs MLX/);
   assert.equal(app.lookups.length, 1);
-  // A model-less MLX link is refused once the machine is known not to run MLX, not asked for a model.
   for (const mlxRefused of [false, true]) {
     app.inbox.submit({ id: `bare-${mlxRefused}`, value: { format: "mlx", config: { nParallel: 3 } } });
     app.lookupFromHub({ pending: app.inbox.getSnapshot(), mlxRefused });
