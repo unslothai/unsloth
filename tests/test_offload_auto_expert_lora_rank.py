@@ -79,7 +79,7 @@ def test_a_full_rank_plan_and_an_older_zoo_carry_no_cap(one_card, monkeypatch, c
 
 def _capped(rank):
     m = nn.Linear(2, 2)
-    if rank:
+    if rank is not None:
         setattr(m, utils_mod.EXPERT_LORA_RANK_ATTR, rank)
     return m
 
@@ -226,3 +226,105 @@ def test_from_pretrained_carries_the_cap_and_get_peft_model_applies_it(path):
     assert "cap_expert_lora_rank(" in peft_src
     # Applied before PEFT builds the adapters.
     assert peft_src.index("cap_expert_lora_rank(") < peft_src.index("_get_peft_model(")
+
+
+def test_only_expert_stacks_are_capped(capsys):
+    # A caller's non-expert parameter target keeps the requested rank.
+    rank, alpha = utils_mod.cap_expert_lora_rank(
+        _capped(8), 16, 16, _TARGETS + ["self_attn.q_proj.weight"]
+    )
+    assert len(rank) == 2 and all("experts" in k for k in rank) and set(rank.values()) == {8}
+    assert len(alpha) == 2 and all("experts" in k for k in alpha)
+    assert utils_mod.cap_expert_lora_rank(_capped(8), 16, 16, ["self_attn.q_proj.weight"]) == (
+        None,
+        None,
+    )
+
+
+def test_an_uncapped_auto_plan_marker_changes_nothing(capsys):
+    assert utils_mod.cap_expert_lora_rank(_capped(0), 16, 16, _TARGETS) == (None, None)
+    assert capsys.readouterr().out == ""
+
+
+def test_no_collective_without_the_opt_in(monkeypatch):
+    import torch.distributed as dist
+
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", raising = False)
+    monkeypatch.setattr(lu, "is_distributed", lambda: True)
+
+    def _boom(*a, **k):
+        raise AssertionError("no collective expected")
+
+    monkeypatch.setattr(dist, "all_reduce", _boom)
+    monkeypatch.setattr(dist, "init_process_group", _boom)
+    rank, _ = utils_mod.cap_expert_lora_rank(_capped(8), 16, 16, _TARGETS)
+    assert set(rank.values()) == {8}
+
+
+# The child runs only the agreement function (from source: a fresh `import unsloth` needs a usable GPU) over a
+# real two-process gloo group.
+_DDP_RANK = """
+import ast, sys
+import torch
+import torch.distributed as dist
+from torch import nn
+
+src = open(sys.argv[2], encoding = "utf-8").read()
+fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "_agree_on_expert_lora_rank")
+ns = {"torch": torch}
+exec(compile(ast.Module(body = [fn], type_ignores = []), "agree", "exec"), ns)
+dist.init_process_group("gloo")
+cap = int(sys.argv[1]) or None
+print("AGREED", ns["_agree_on_expert_lora_rank"](nn.Linear(2, 2), cap, 16))
+dist.destroy_process_group()
+"""
+
+
+@pytest.mark.parametrize("caps, expect", [((8, 4), "4"), ((0, 8), "8"), ((0, 0), "None")])
+def test_ddp_ranks_agree_on_the_lowest_expert_rank(caps, expect):
+    # Each rank plans its own card; adapter shapes must still match across ranks or DDP refuses the model.
+    import socket
+    import subprocess
+    import sys
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    source = os.path.join(HERE, "unsloth", "models", "_utils.py")
+    procs = []
+    for rank, cap in enumerate(caps):
+        env = dict(
+            os.environ,
+            RANK = str(rank),
+            WORLD_SIZE = "2",
+            MASTER_ADDR = "127.0.0.1",
+            MASTER_PORT = str(port),
+        )
+        procs.append(
+            subprocess.Popen(
+                [sys.executable, "-c", _DDP_RANK, str(cap), source],
+                env = env,
+                stdout = subprocess.PIPE,
+                stderr = subprocess.STDOUT,
+                text = True,
+            )
+        )
+    outs = [p.communicate(timeout = 300)[0] for p in procs]
+    for p, out in zip(procs, outs):
+        assert p.returncode == 0, out[-3000:]
+        assert f"AGREED {expect}" in out, out[-3000:]
+
+
+def test_get_peft_model_applies_the_agreed_rank_under_ddp(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", "1")
+    monkeypatch.setattr(lu, "is_distributed", lambda: True)
+    seen = []
+
+    def _agree(model, cap, r):
+        seen.append(cap)
+        return 4
+
+    monkeypatch.setattr(utils_mod, "_agree_on_expert_lora_rank", _agree)
+    # A rank with room for rank 16 still joins the agreement and builds the peers' rank.
+    rank, _ = utils_mod.cap_expert_lora_rank(_capped(0), 16, 16, _TARGETS)
+    assert seen == [None] and set(rank.values()) == {4}

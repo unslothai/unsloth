@@ -14575,6 +14575,42 @@ def _pattern_names(patterns, name):
     return any(re.match(rf"(.*\.)?({key})$", path) for key in (patterns or {}) for path in paths)
 
 
+def _names_an_expert_stack(name):
+    """The planner's lower rank covers the expert stacks only: a target_parameters entry under an `experts` module."""
+    return any("expert" in part.lower() for part in str(name).split(".")[:-1])
+
+
+def _expert_lora_lower_rank_opted_in():
+    return os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _agree_on_expert_lora_rank(model, cap, r):
+    """DDP needs the same adapter shapes on every rank, but each rank planned its own card: train the expert stacks
+    at the lowest rank any rank found room for (None when every rank fits `r`)."""
+    import torch.distributed as dist
+
+    if not dist.is_available():
+        return cap
+    device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    if not dist.is_initialized():
+        # What the Trainer's accelerate state would create; it reuses an existing group.
+        from ..nccl_env import init_default_process_group
+        init_default_process_group("nccl" if device is not None else "gloo", device = device)
+    if "nccl" not in str(dist.get_backend()).lower():
+        device = torch.device("cpu")
+    elif device is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    agreed = torch.tensor([cap or r], dtype = torch.int64, device = device)
+    dist.all_reduce(agreed, op = dist.ReduceOp.MIN)
+    agreed = int(agreed.item())
+    return agreed if agreed < r else None
+
+
 def cap_expert_lora_rank(
     model,
     r,
@@ -14589,24 +14625,33 @@ def cap_expert_lora_rank(
     alpha_pattern entries at that rank, with alpha scaled so their update scale (alpha / r, or alpha / sqrt(r) under
     rsLoRA) stays what `r` and `lora_alpha` give. Entries the caller already set for the expert stacks are kept.
     Returns (rank_pattern, alpha_pattern), unchanged when nothing is capped."""
-    cap = next(
-        (
-            getattr(m, EXPERT_LORA_RANK_ATTR)
-            for m in _wrapper_chain(model)
-            if getattr(m, EXPERT_LORA_RANK_ATTR, None)
-        ),
-        None,
-    )
+    # 0 = the 'auto' plan ran and capped nothing; absent = no 'auto' plan.
+    planned = [
+        getattr(m, EXPERT_LORA_RANK_ATTR)
+        for m in _wrapper_chain(model)
+        if getattr(m, EXPERT_LORA_RANK_ATTR, None) is not None
+    ]
     if (
-        not cap
+        not planned
         or not target_parameters
         or isinstance(target_parameters, str)
         or not isinstance(r, int)
         or isinstance(r, bool)
-        or r <= cap
     ):
         return rank_pattern, alpha_pattern
-    names = [t for t in target_parameters if not _pattern_names(rank_pattern, t)]
+    cap = next((c for c in planned if c), None)
+    # Every condition above and here is the same on every rank, so either all ranks reach the collective or none.
+    if _expert_lora_lower_rank_opted_in():
+        from .loader_utils import is_distributed
+        if is_distributed():
+            cap = _agree_on_expert_lora_rank(model, cap, r)
+    if not cap or r <= cap:
+        return rank_pattern, alpha_pattern
+    names = [
+        t
+        for t in target_parameters
+        if _names_an_expert_stack(t) and not _pattern_names(rank_pattern, t)
+    ]
     if not names:
         return rank_pattern, alpha_pattern
     callers_alpha = dict(alpha_pattern or {})

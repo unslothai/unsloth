@@ -5609,7 +5609,7 @@ class FastBaseModel:
                 device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
-            _expert_lora_rank = auto_plan_expert_lora_rank()
+            _expert_lora_rank = auto_plan_expert_lora_rank() or 0
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6737,7 +6737,7 @@ class FastBaseModel:
         )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
-        if _expert_lora_rank:
+        if _expert_lora_rank is not None:
             setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)
         if (
             _offload_layers_auto
