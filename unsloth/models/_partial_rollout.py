@@ -848,7 +848,8 @@ def load_partial_rollout_carry(trainer, checkpoint):
         )
     binding = _carry_binding(trainer, settings)
     if data.get("binding") != binding:
-        saved = data.get("binding") or {}
+        saved = data.get("binding")
+        saved = saved if isinstance(saved, dict) else {}
         changed = sorted(k for k in set(saved) | set(binding) if saved.get(k) != binding.get(k))
         return _restore_refused(f"settings changed ({', '.join(changed)}).")
     if (

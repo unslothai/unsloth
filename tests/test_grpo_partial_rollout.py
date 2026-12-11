@@ -836,3 +836,15 @@ def test_restored_carry_of_another_run_is_dropped(on, tmp_path):
     second._load_rng_state(str(tmp_path))
     second.state = types.SimpleNamespace(global_step = 3)  # another train() replaced TrainerState
     _fresh_first_step(second, 3)
+
+
+@pytest.mark.parametrize("binding", [["fraction"], 5, "x", None])
+def test_malformed_binding_is_refused_not_raised(on, tmp_path, binding):
+    first = _saved(tmp_path)
+    path = tmp_path / pr.CARRY_FILE
+    data = __import__("json").loads(path.read_text(encoding = "utf-8"))
+    data["binding"] = binding
+    path.write_text(__import__("json").dumps(data), encoding = "utf-8")
+    second = resumed_trainer(first, 3)
+    assert pr.load_partial_rollout_carry(second, str(tmp_path)) is False
+    _fresh_first_step(second, 3)
