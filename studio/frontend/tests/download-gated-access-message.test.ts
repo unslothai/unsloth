@@ -137,6 +137,24 @@ test("a failed poll and a failed start give the same gated advice as a failed jo
   assert.equal(normalizeDownloadError(NOT_LISTED), expected);
 });
 
+test("a gated error normalized by a failed start or poll keeps its advice in the job", () => {
+  for (const raw of [NO_TOKEN, NOT_LISTED, PENDING, DATASET_NO_TOKEN]) {
+    const expected = failedJobError("model", "Org/Repo", raw);
+    assert.equal(
+      failedJobError(
+        "model",
+        "Org/Repo",
+        normalizeDownloadError(new Error(raw)),
+      ),
+      expected,
+    );
+    assert.equal(
+      failedJobError("model", "Org/Repo", pollAccessErrorMessage(raw) ?? ""),
+      expected,
+    );
+  }
+});
+
 test("a token that cannot read gated repos keeps the token advice", () => {
   assert.equal(
     failedJobError("model", "meta-llama/Llama-3.2-1B", FINE_GRAINED_TOKEN),

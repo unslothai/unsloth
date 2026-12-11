@@ -244,6 +244,8 @@ export function describeUnacceptedStart(state: DownloadStartState): string {
 
 const GATED_REPO =
   /access (?:to )?(model|dataset) (\S+) is (?:restricted|awaiting a review)/i;
+const GATED_ADVICE =
+  /^(?:\S+ is gated(?: and this Hugging Face account is not on its access list)?\. Request access at |The access request for \S+ is still awaiting review)/;
 
 function gatedAccessMessage(raw: string): string | null {
   const match = GATED_REPO.exec(raw);
@@ -265,6 +267,7 @@ function gatedAccessMessage(raw: string): string | null {
 }
 
 export function accessErrorMessage(raw: string): string | null {
+  if (GATED_ADVICE.test(raw)) return raw;
   const gated = gatedAccessMessage(raw);
   if (gated) return gated;
   const lower = raw.toLowerCase();
