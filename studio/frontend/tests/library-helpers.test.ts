@@ -19,13 +19,15 @@ import {
   acquireObjectUrl,
   cachedObjectUrlCount,
   clearCachedObjectUrls,
-} from "../src/features/library/object-url-cache.ts";
+  peekObjectUrl,
+} from "../src/lib/object-url-cache.ts";
 import { parentFolder } from "../src/features/library/paths.ts";
 import { isLoopbackHost, revealLabelFor } from "../src/features/library/reveal-label.ts";
 import {
   DEFAULT_LIBRARY_SETTINGS,
   type LibrarySortKey,
   SORT_STATES,
+  activityBeforeVisit,
   compareBySort,
   includedBySettings,
   lastActivity,
@@ -284,6 +286,14 @@ table("last activity is the later of modified and opened", lastActivity, [
   [[{ updatedAt: 9, openedAt: 5 }], 9],
 ]);
 
+test("an item opened during the visit keeps its earlier activity", () => {
+  const openedBefore = new Map<string, number | null>([["a", 3], ["b", null]]);
+  assert.equal(activityBeforeVisit({ id: "a", updatedAt: 1, openedAt: 50 }, openedBefore), 3);
+  assert.equal(activityBeforeVisit({ id: "b", updatedAt: 2, openedAt: 50 }, openedBefore), 2);
+  assert.equal(activityBeforeVisit({ id: "a", updatedAt: 40, openedAt: 50 }, openedBefore), 40);
+  assert.equal(activityBeforeVisit({ id: "c", updatedAt: 1, openedAt: 50 }, openedBefore), 50);
+});
+
 test("every column order has a ?sort value that reads back the same", () => {
   for (const key of ["name", "modified", "size"] as const) {
     for (const desc of [true, false]) assert.deepEqual(SORT_STATES[sortParam({ key, desc })], { key, desc });
@@ -340,4 +350,15 @@ test("a moved folder's files are read again by the galleries and the Library", (
   const move = /async function move\([\s\S]*?\n {2}\}\n/.exec(readSrc("features/settings/tabs/library-tab.tsx"))?.[0] ?? "";
   assert.match(move, /notifyGalleryChanged\(location\.key\)/);
   assert.match(move, /useLibraryStore\.getState\(\)[\s\S]*\.refresh\(\)/);
+});
+
+test("a loaded object URL can be read back at once for a reader that is remounting", async () => {
+  clearCachedObjectUrls();
+  assert.equal(peekObjectUrl("peek-key"), undefined);
+  const held = acquireObjectUrl("peek-key", async () => new Blob(["x"]));
+  const url = await held.url;
+  assert.equal(peekObjectUrl("peek-key"), url);
+  held.release();
+  clearCachedObjectUrls();
+  assert.equal(peekObjectUrl("peek-key"), undefined);
 });

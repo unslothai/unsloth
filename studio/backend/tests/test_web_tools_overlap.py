@@ -421,7 +421,11 @@ def local_sites(monkeypatch):
 
 
 class _SlowPages:
-    def __init__(self, monkeypatch):
+    def __init__(
+        self,
+        monkeypatch,
+        seconds = 0.4,
+    ):
         self.lock = threading.Lock()
         self.running = 0
         self.peak = 0
@@ -434,7 +438,7 @@ class _SlowPages:
                 self.peak = max(self.peak, self.running)
                 self.fetched.append(url)
             cancel = kwargs.get("cancel_event")
-            deadline = time.monotonic() + 0.4
+            deadline = time.monotonic() + seconds
             while time.monotonic() < deadline and not (cancel and cancel.is_set()):
                 time.sleep(0.01)
             with self.lock:
@@ -874,3 +878,140 @@ def test_failing_text_engines_hold_back_the_early_image_lookup(monkeypatch, fake
     tools._web_search("paris", timeout = 20, include_images = True)
     time.sleep(0.5)
     assert len(_FakeDDGS.image_queries) == before + 1
+
+
+def _in_process_turn(
+    monkeypatch,
+    calls,
+    cancel_event = None,
+    execute_tool = None,
+    **loop_kwargs,
+):
+    """One round of `calls` through the loop MLX and transformers chats use, with real page reads."""
+    from core.inference import safetensors_agentic
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", lambda *a, **k: None)
+    text = "".join(
+        "<tool_call>"
+        + json.dumps(
+            {
+                "name": call["function"]["name"],
+                "arguments": json.loads(call["function"]["arguments"]),
+            }
+        )
+        + "</tool_call>"
+        for call in calls
+    )
+    turns = iter([text, "done"])
+    replayed = []
+
+    def single_turn(messages, **_kwargs):
+        replayed.append([m for m in messages if m.get("role") == "tool"])
+        yield next(turns, "")
+
+    events = []
+    for event in safetensors_agentic.run_safetensors_tool_loop(
+        single_turn = single_turn,
+        messages = [{"role": "user", "content": "go"}],
+        tools = [WEB, PY],
+        execute_tool = execute_tool or tools.execute_tool,
+        max_tool_iterations = 2,
+        tool_call_timeout = 30,
+        cancel_event = cancel_event or threading.Event(),
+        **{"permission_mode": "off", **loop_kwargs},
+    ):
+        if event.get("type") in ("tool_start", "tool_end"):
+            events.append({key: event.get(key) for key in ("type", "tool_call_id", "result")})
+    return events, replayed
+
+
+def test_in_process_loop_reads_run_together_and_match_serial(monkeypatch, local_sites):
+    calls = [_local_url(index, host, local_sites) for index, host in enumerate(["a", "b", "links"])]
+    slow = _SlowPages(monkeypatch)
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1)
+    serial, _ = _in_process_turn(monkeypatch, calls, context_length = 8192)
+    assert slow.peak == 1
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 4)
+    overlapped, replayed = _in_process_turn(monkeypatch, calls, context_length = 8192)
+
+    assert slow.peak == 3
+    assert len(slow.fetched) == 6
+    assert overlapped == serial
+    assert [e["type"] for e in overlapped] == ["tool_start", "tool_end"] * 3
+    ends = [e["result"] for e in overlapped if e["type"] == "tool_end"]
+    assert "word word" in ends[0] and "word word" in ends[1]
+    assert "LAST_FACT_MARKER" in ends[2]
+    assert [m["content"] for m in replayed[1]] == ends
+
+
+def test_in_process_loop_reads_of_one_host_stay_serial(monkeypatch, local_sites):
+    calls = [_local_url(0, "a", local_sites), _local_url(1, "a", local_sites)]
+    calls[1]["function"]["arguments"] = json.dumps(
+        {"url": f"http://a.sites.example:{local_sites}/q"}
+    )
+    slow = _SlowPages(monkeypatch)
+
+    _in_process_turn(monkeypatch, calls)
+
+    assert slow.peak == 1
+    assert len(slow.fetched) == 2
+
+
+def test_in_process_loop_read_that_asks_first_is_not_started(monkeypatch, local_sites):
+    from core.inference import safetensors_agentic
+
+    monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", lambda *a, **k: "allow")
+    calls = [_local_url(index, host, local_sites) for index, host in enumerate("ab")]
+    slow = _SlowPages(monkeypatch)
+
+    events, _ = _in_process_turn(monkeypatch, calls, permission_mode = "ask", confirm_tool_calls = True)
+
+    assert slow.peak == 1
+    assert len(slow.fetched) == 2
+    assert all("word word" in e["result"] for e in events if e["type"] == "tool_end")
+
+
+def test_in_process_loop_never_starts_a_read_after_another_tool(monkeypatch, local_sites):
+    calls = [
+        _local_url(0, "a", local_sites),
+        {"id": "c1", "function": {"name": "python", "arguments": json.dumps({"code": "1"})}},
+        _local_url(2, "b", local_sites),
+    ]
+
+    def execute(name, arguments, **kwargs):
+        return tools.execute_tool(name, arguments, **kwargs) if name == "web_search" else "1"
+
+    slow = _SlowPages(monkeypatch)
+
+    _in_process_turn(monkeypatch, calls, execute_tool = execute)
+
+    assert slow.peak == 1
+    assert len(slow.fetched) == 2
+
+
+def test_in_process_loop_forced_tool_choice_starts_no_read_early(monkeypatch, local_sites):
+    calls = [_local_url(index, host, local_sites) for index, host in enumerate("abc")]
+    slow = _SlowPages(monkeypatch)
+
+    _in_process_turn(
+        monkeypatch, calls, tool_choice = {"type": "function", "function": {"name": "web_search"}}
+    )
+
+    assert slow.peak == 1
+    assert len(slow.fetched) == 3
+
+
+def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
+    calls = [_local_url(index, host, local_sites) for index, host in enumerate("abc")]
+    slow = _SlowPages(monkeypatch, seconds = 30)
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    started = time.monotonic()
+
+    _in_process_turn(monkeypatch, calls, cancel_event = cancel)
+
+    while slow.running and time.monotonic() < started + 5:
+        time.sleep(0.01)
+    assert slow.peak == 3
+    assert slow.running == 0
+    assert time.monotonic() - started < 5

@@ -10,12 +10,12 @@ import { fileURLToPath } from "node:url";
 import ts from "@typescript/typescript6";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
-const DATA_TAB = path.join(SRC, "features/settings/tabs/data-tab.tsx");
+const DATA_TAB = path.join(SRC, "features/settings/tabs/import-export-tab.tsx");
 const RECIPE_MODULE = /finetune-recipe/;
 const ACTION_FINE_TUNE_IMPORT =
   /await import\(\s*"\.\.\/components\/finetune-recipe"\s*\)/g;
 
-test("both Data tab fine-tuning actions defer their workflow import", async () => {
+test("both Import & export tab fine-tuning actions defer their workflow import", async () => {
   const source = await readFile(DATA_TAB, "utf8");
   assert.equal(source.match(ACTION_FINE_TUNE_IMPORT)?.length, 2);
 });

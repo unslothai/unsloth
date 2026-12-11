@@ -46,7 +46,7 @@ test("Speak eject asks about running chats before tearing anything down", () => 
   );
   assert.match(
     source,
-    /if \(!slotEject\) \{\s*cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}\s*await unloadModel/,
+    /if \(slotEject\) \{\s*requestScopedLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\} else \{\s*cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}\s*await unloadModel/,
   );
 });
 
@@ -195,7 +195,7 @@ test("selected and fallback clip actions remain named and downloadable", () => {
     source,
     /onDelete=\{\(\) => void handleDeleteClip\(clip\.id\)\}/,
   );
-  assert.match(source, /menu=\{clipMenu\(selectedClip, "row"\)\}/);
+  assert.match(source, /menu=\{clipMenu\(selectedClip, "toolbar"\)\}/);
   assert.match(
     source,
     /const handleDownloadFallbackClip[\s\S]*saveAudio\(\s*clipFileName\(fallbackClip\),\s*fallbackClip\.url,/,

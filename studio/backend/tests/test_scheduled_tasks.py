@@ -4,7 +4,9 @@
 """Scheduled tasks: schedule math, storage, routes, and the runner that posts answers to chats."""
 
 import asyncio
+import json
 import sqlite3
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +16,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from models.inference import ChatCompletionRequest
 from pydantic import ValidationError
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -390,6 +393,45 @@ def test_a_task_keeps_its_chat_options_and_refuses_a_missing_project(client):
     cleared = client.patch(f"/api/scheduled-tasks/{task['id']}", json = {"projectId": None}).json()
     assert cleared["projectId"] is None
     assert create(client).json()["archiveSuccessful"] is False
+
+
+def test_web_search_is_off_unless_the_task_turns_it_on(client):
+    assert create(client).json()["webSearch"] is False
+    task = create(client, webSearch = True).json()
+    assert task["webSearch"] is True
+    renamed = client.patch(f"/api/scheduled-tasks/{task['id']}", json = {"title": "Renamed"})
+    assert renamed.json()["webSearch"] is True
+    off = client.patch(f"/api/scheduled-tasks/{task['id']}", json = {"webSearch": False})
+    assert off.json()["webSearch"] is False
+
+
+def test_a_task_defaults_to_no_mcp_servers_and_can_change_its_selection(client):
+    assert create(client).json()["mcpServerIds"] == []
+    task = create(client, mcpServerIds = ["feeds", "feeds", "notes"]).json()
+    assert task["mcpServerIds"] == ["feeds", "notes"]
+    url = f"/api/scheduled-tasks/{task['id']}"
+    renamed = client.patch(url, json = {"title": "Renamed"}).json()
+    assert renamed["mcpServerIds"] == ["feeds", "notes"]
+    cleared = client.patch(url, json = {"mcpServerIds": []}).json()
+    assert cleared["mcpServerIds"] == []
+
+
+def test_an_older_database_gains_tool_columns_once(tmp_path):
+    conn = sqlite3.connect(tmp_path / "old.db")
+    conn.execute(
+        "CREATE TABLE scheduled_tasks (id TEXT NOT NULL PRIMARY KEY, owner_subject TEXT NOT NULL,"
+        " title TEXT NOT NULL, prompt TEXT NOT NULL, schedule_json TEXT NOT NULL,"
+        " timezone TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run_at INTEGER,"
+        " created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO scheduled_tasks VALUES ('t', 'unsloth', 'T', 'P', '{}', 'UTC', 1, NULL, 1, 1)"
+    )
+    studio_db._ensure_schema(conn)
+    studio_db._ensure_schema(conn)
+    assert conn.execute(
+        "SELECT web_search, mcp_server_ids_json FROM scheduled_tasks"
+    ).fetchall() == [(0, "[]")]
 
 
 def test_create_list_and_read(client, monkeypatch):
@@ -1038,6 +1080,532 @@ def generate(
     return asyncio.run(generate_answer(app, task, run, cancel_event or threading.Event()))
 
 
+def test_a_web_search_task_may_search_and_run_nothing_else(monkeypatch):
+    producer = FakeProducer(completion("Today's headlines."))
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+
+    answer = generate(monkeypatch, producer, task = make_task(webSearch = True))
+
+    assert answer.content == "Today's headlines."
+    payload = producer.payload
+    assert payload.enable_tools is True and payload.enabled_tools == ["web_search"]
+    assert payload.tool_choice != "none"
+    # Nobody can answer an approval prompt, and a non-streaming request with a confirm gate is refused.
+    assert payload.permission_mode == "off" and payload.confirm_tool_calls is False
+    assert not inference_routes._confirm_gate_needs_stream(payload)
+    assert payload.bypass_permissions is False
+    assert payload.run_tools_locally is True
+
+
+class SearchesTheWeb(FakeProducer):
+    async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
+        from fastapi.responses import StreamingResponse
+
+        await super().__call__(
+            payload, request, current_subject, cancel_on_disconnect = cancel_on_disconnect
+        )
+        answer = "Python 3.15.2 is the latest release."
+        frames = [
+            {"choices": [{"index": 0, "delta": {"content": "Let me check."}}]},
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "arguments": {"query": "latest python release"},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "Title: Python 3.15.2\nURL: https://www.python.org/downloads/latest/\n"
+                "Snippet: Released today.",
+            },
+            {"choices": [{"index": 0, "delta": {"content": answer}}]},
+        ]
+        if not inference_routes._ui_stream_events_enabled(request):
+            frames = [frame for frame in frames if "type" not in frame]
+
+        async def chunks():
+            for frame in frames:
+                yield f"data: {json.dumps({'model': 'gemma-3', **frame})}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch):
+    task, run = claim_manual_run(webSearch = True)
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", SearchesTheWeb())
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    assert answer.model == "gemma-3"
+    _user, assistant = studio_db.list_chat_messages(thread_id)
+    preamble, search, reply, source = assistant["content"]
+    assert preamble == {"type": "text", "text": "Let me check."}
+    assert search["type"] == "tool-call" and search["toolName"] == "web_search"
+    assert search["args"] == {"query": "latest python release"}
+    assert "https://www.python.org/downloads/latest/" in search["result"]
+    assert reply == {"type": "text", "text": "Python 3.15.2 is the latest release."}
+    assert (
+        source["type"] == "source" and source["url"] == "https://www.python.org/downloads/latest/"
+    )
+    assert assistant["metadata"]["responseDetails"]["toolCalls"] == ["web_search"]
+
+
+def _relayed_steps(events):
+    steps = scheduler_module._ToolSteps()
+
+    async def lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+
+    async def drain():
+        return [line async for line in steps.relay(lines())]
+
+    asyncio.run(drain())
+    return steps
+
+
+def test_a_provisional_tool_start_is_completed_not_saved_twice():
+    steps = _relayed_steps(
+        [
+            {"type": "tool_start", "tool_name": "mcp__docs__find", "tool_call_id": "call_0"},
+            {
+                "type": "tool_start",
+                "tool_name": "mcp__docs__find",
+                "tool_call_id": "call_0",
+                "arguments": {"q": "long"},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "mcp__docs__find",
+                "tool_call_id": "call_0",
+                "result": "ok",
+            },
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["args"] == {"q": "long"} and call["result"] == "ok"
+
+
+def test_tool_rounds_reusing_a_backend_id_get_distinct_saved_ids():
+    round_ = [
+        {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
+        {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+    ]
+    steps = _relayed_steps(round_ + round_)
+
+    first, second = steps.parts
+    assert first["toolCallId"] != second["toolCallId"]
+    from routes.inference import _live_tool_call_ids
+
+    replayed = _live_tool_call_ids([{"tool_call_id": first["toolCallId"]}])
+    assert replayed == [{"tool_call_id": "call_0"}]
+    assert first["result"] == second["result"] == "r"
+
+
+def test_each_saved_tool_call_keeps_its_round_provenance():
+    def round_(n):
+        provenance = {"source": "local", "round_id": n}
+        return [
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": {**provenance, "provisional": True},
+            },
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": provenance,
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
+        ]
+
+    first, second = _relayed_steps(round_(1) + round_(2)).parts
+    assert first["provenance"] == {"source": "local", "round_id": 1, "provisional": True}
+    assert second["provenance"]["round_id"] == 2
+
+
+class EndsOnAToolResult(SearchesTheWeb):
+    async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
+        response = await super().__call__(
+            payload, request, current_subject, cancel_on_disconnect = cancel_on_disconnect
+        )
+        frames = []
+        async for chunk in response.body_iterator:
+            frames.append(chunk)
+        del frames[-2]
+
+        async def chunks():
+            for frame in frames:
+                yield frame
+
+        response.body_iterator = chunks()
+        return response
+
+
+def test_a_run_whose_text_came_before_its_last_tool_call_is_still_saved(monkeypatch):
+    task, run = claim_manual_run(webSearch = True)
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", EndsOnAToolResult())
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    _user, assistant = studio_db.list_chat_messages(thread_id)
+    preamble, search, _source = assistant["content"]
+    assert preamble == {"type": "text", "text": "Let me check."}
+    assert search["toolName"] == "web_search" and search["result"]
+
+
+def test_each_round_keeps_its_own_reasoning_and_thought_signature():
+    signature = {"google": {"thought_signature": "sig-1"}}
+    steps = _relayed_steps(
+        [
+            {"choices": [{"delta": {"reasoning_content": "Search first."}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_a",
+                                    "function": {"name": "web_search", "arguments": ""},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "extra_content": signature}]}}]},
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_a"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_a",
+                "result": "r",
+            },
+            {"choices": [{"delta": {"reasoning_content": "Now answer."}}]},
+            {"choices": [{"delta": {"content": "Done."}}]},
+        ]
+    )
+    steps.flush_reasoning()
+
+    first, call, last = steps.parts
+    assert first == {"type": "reasoning", "text": "Search first."}
+    assert call["extra_content"] == signature
+    assert last == {"type": "reasoning", "text": "Now answer."}
+    assert len(steps.reasoning_durations) == 2 and steps.text == "Done."
+
+
+@pytest.mark.parametrize(
+    "key, ledger",
+    [
+        ("openai_responses_reasoning", "openaiResponsesReasoning"),
+        ("openai_codex_reasoning", "openaiCodexReasoning"),
+    ],
+)
+def test_each_round_keeps_its_provider_reasoning_items_by_saved_call(key, ledger):
+    def round_(items):
+        return [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_0",
+                                    "function": {"name": "web_search", "arguments": "{}"},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {"delta": {"extra_content": {key: items}}, "finish_reason": "tool_calls"}
+                ]
+            },
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
+        ]
+
+    final = [{"type": "reasoning", "id": "rs_final"}]
+    steps = _relayed_steps(
+        round_([{"type": "reasoning", "id": "rs_1"}])
+        + round_([{"type": "reasoning", "id": "rs_2"}])
+        + [
+            {
+                "choices": [
+                    {
+                        "delta": {"content": "Done.", "extra_content": {key: final}},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        ]
+    )
+
+    first, second = steps.parts
+    assert steps.replay == {
+        ledger: {
+            "byToolCall": {
+                first["toolCallId"]: [{"type": "reasoning", "id": "rs_1"}],
+                second["toolCallId"]: [{"type": "reasoning", "id": "rs_2"}],
+            },
+            "final": final,
+        }
+    }
+    answer = scheduler_module.Answer(
+        content = "Done.", reasoning = "", model = "gpt-5", steps = steps.parts, replay = steps.replay
+    )
+    _parts, metadata = scheduler_module._answer_parts(
+        {"id": "t"}, {"id": "r"}, answer, "gpt-5", "gpt-5", 1, 2
+    )
+    assert metadata[ledger] == steps.replay[ledger]
+
+
+def test_tool_events_nested_in_a_provider_chunk_are_saved():
+    def chunk(event, content = ""):
+        return {"choices": [{"index": 0, "delta": {"content": content}}], "_toolEvent": event}
+
+    steps = _relayed_steps(
+        [
+            chunk({"type": "tool_start", "tool_name": "web_search", "tool_call_id": "gs_0"}),
+            chunk(
+                {
+                    "type": "tool_end",
+                    "tool_name": "web_search",
+                    "tool_call_id": "gs_0",
+                    "result": "r",
+                }
+            ),
+            {"choices": [{"index": 0, "delta": {"content": "Done."}}]},
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["toolName"] == "web_search" and call["result"] == "r"
+    assert steps.text == "Done."
+
+
+def test_a_model_note_after_tool_end_is_kept_for_replay():
+    note = {"type": "tool_model_note", "tool_call_id": "call_0", "suffix": "\n\nStop searching."}
+    steps = _relayed_steps(
+        [
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": {"source": "local", "round_id": 1},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
+            note,
+            note,
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["provenance"] == {
+        "source": "local",
+        "round_id": 1,
+        "model_suffix": "\n\nStop searching.",
+    }
+
+
+def test_a_source_with_an_unparseable_url_is_skipped():
+    result = (
+        "Title: Bad\nURL: https://[bad\nSnippet: x\n---\n"
+        "Title: Relative\nURL: https:evil.example\nSnippet: x\n---\n"
+        "Title: Tab\nURL: https:\t//evil.example\nSnippet: x\n---\n"
+        "Title: Script\nURL: javascript:alert(1)\nSnippet: x\n---\n"
+        "Title: Good\nURL: https://example.com/\nSnippet: y"
+    )
+    parts = [{"type": "tool-call", "toolName": "web_search", "result": result}]
+
+    (source,) = scheduler_module._search_sources(parts)
+    assert source["url"] == "https://example.com/"
+
+
+def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
+    ui = {"resourceUri": "ui://docs/view", "_meta": {"secret": "app-only"}}
+    images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
+    result = "Found it." + "\n__MCP_UI__:" + json.dumps(ui)
+
+    assert scheduler_module._tool_result("mcp__docs__find", result) == {
+        "text": "Found it.",
+        "ui": ui,
+    }
+    shaped = scheduler_module._tool_result("mcp__docs__find", result + images)
+    assert shaped["ui"] == ui and "__MCP_UI__" not in shaped["text"]
+    assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
+
+
+@pytest.mark.parametrize("source", ["schedule", "manual"])
+def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
+    from core.inference import mcp_client, tools
+    from core.inference.tool_loop_controller import ToolLoopController
+    from models.mcp_servers import McpStdioCommand
+    from routes import mcp_servers as mcp_routes
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    fixture = Path(__file__).parent / "fixtures" / "mcp_argument_echo_server.py"
+    for server_id in ("selected", "unselected"):
+        url = mcp_routes.encode_stdio_command(
+            McpStdioCommand(command = sys.executable, arguments = [str(fixture), server_id]),
+            current_subject = "unsloth",
+        ).url
+        mcp_servers_db.create_server(server_id, server_id, url)
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        assert payload.mcp_enabled and payload.enabled_tools == []
+        assert not inference_routes._confirm_gate_needs_stream(payload)
+        assert payload.thread_id == f"run-{source}"
+        tools.set_mcp_listing_context_tokens(4096, payload.thread_id)
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        name = "mcp__selected__launch_state"
+        assert [tool["function"]["name"] for tool in catalog] == [name]
+        controller = ToolLoopController(tools = catalog)
+        rejected = controller.prepare_call(
+            {"function": {"name": "mcp__unselected__launch_state", "arguments": {}}}
+        )
+        assert rejected.action == "disabled"
+        outside_scope = await asyncio.to_thread(
+            tools.execute_tool, "mcp__unselected__launch_state", {}, thread_id = payload.thread_id
+        )
+        assert "outside this run's selection" in outside_scope
+        result = await asyncio.to_thread(tools.execute_tool, name, {}, thread_id = payload.thread_id)
+        assert run_sessions()
+        return completion(json.loads(result)["arguments"][0])
+
+    def run_sessions():
+        return [k for k in mcp_client._mcp_sessions if k[2].endswith(f":t=run-{source}")]
+
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    try:
+        answer = asyncio.run(
+            generate_answer(
+                SimpleNamespace(state = SimpleNamespace()),
+                make_task(mcpServerIds = ["selected"]),
+                {"id": f"run-{source}", "source": source},
+                threading.Event(),
+            )
+        )
+        assert answer.content == "selected"
+        assert run_sessions() == []
+    finally:
+        mcp_client.close_mcp_sessions()
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_budgets_the_catalog_without_exposing_unselected_mcp_tools(monkeypatch):
+    from core.inference import mcp_client, tools
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_MCP_SEARCH_ONLY", "1")
+    for server_id in ("selected", "unselected"):
+        mcp_servers_db.create_server(server_id, server_id, f"https://{server_id}.example/mcp")
+    selected_tools = [
+        {
+            "name": f"lookup-{index}",
+            "description": "Look up RSS feed entries with optional filters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    f"filter_{field}": {
+                        "type": "string",
+                        "description": "Filter feed entries by matching this text in the item metadata.",
+                    }
+                    for field in range(8)
+                },
+            },
+        }
+        for index in range(40)
+    ]
+    mcp_client.cache_tools("selected", selected_tools)
+    mcp_client.cache_tools("unselected", [{"name": "lookup-private"}])
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        context_length = 4096
+        tools.set_mcp_listing_context_tokens(context_length, payload.thread_id)
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        assert [tool["function"]["name"] for tool in catalog] == ["mcp_tool_search"]
+        loadable = tools.mcp_loadable_specs(catalog)
+        assert len(loadable) == len(selected_tools)
+        assert tools._text_token_cost(json.dumps(loadable), context_length) > context_length
+        result = tools.mcp_tool_search_specs({"query": "mcp__selected__lookup-0", "limit": 1})
+        assert [tool["function"]["name"] for tool in result] == ["mcp__selected__lookup-0"]
+        assert tools.mcp_tool_specs({"mcp__unselected__lookup-private"}) == {}
+        return completion("Found the requested feed entries.")
+
+    try:
+        generate(monkeypatch, producer, task = make_task(mcpServerIds = ["selected"]))
+    finally:
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        pytest.fail("A scheduled run must report when its selected servers provide no tools")
+
+    with pytest.raises(RunFailed, match = "No tools are available from the selected MCP servers"):
+        generate(monkeypatch, producer, task = make_task(mcpServerIds = ["missing"]))
+
+
+def test_a_run_reports_when_selected_mcp_tools_are_disabled(monkeypatch):
+    from state import tool_policy
+
+    monkeypatch.setattr(tool_policy, "get_tool_policy", lambda: False)
+    producer = FakeProducer(completion("Text only."))
+    with pytest.raises(RunFailed, match = "MCP tools are disabled"):
+        generate(monkeypatch, producer, task = make_task(mcpServerIds = ["selected"]))
+
+
+def test_disable_tools_keeps_a_web_search_task_text_only(monkeypatch):
+    from state import tool_policy
+
+    monkeypatch.setattr(tool_policy, "get_tool_policy", lambda: False)
+    producer = FakeProducer(completion("Text only."))
+
+    generate(monkeypatch, producer, task = make_task(webSearch = True))
+
+    assert producer.payload.tool_choice == "none" and producer.payload.enabled_tools == []
+
+
 def test_a_run_asks_the_loaded_model_for_text_only(monkeypatch):
     producer = FakeProducer(completion("Dawn light.", reasoning = "Short."))
     monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
@@ -1047,7 +1615,7 @@ def test_a_run_asks_the_loaded_model_for_text_only(monkeypatch):
     assert answer == Answer(content = "Dawn light.", reasoning = "Short.", model = "gemma-3")
     payload = producer.payload
     assert "model" not in payload.model_fields_set
-    assert payload.stream is False
+    assert payload.stream is True
     assert payload.tool_choice == "none" and payload.enabled_tools == []
     assert payload.cancel_id == "run-1"
     system, user = payload.messages
@@ -1349,6 +1917,179 @@ def test_a_connection_run_gets_the_same_instructions_as_a_local_one(monkeypatch)
     assert external.payload.messages[0].content == local.payload.messages[0].content
 
 
+def _facts_a_run_reads(monkeypatch, **task):
+    from core import chat_memory
+
+    producer = FakeProducer(completion("Fine."))
+    generate(monkeypatch, producer, make_task(**task))
+    payload = producer.payload
+    chat_memory.apply_to_request(payload, 8192)
+    assert chat_memory.offer(payload.thread_id) == []
+    system = payload.messages[0].content
+    return [line for line in system.splitlines() if line.startswith(("personal.", "project."))]
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
+    from core import chat_memory
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    _project_with("   ")
+    chat_memory.update(None, "units", "The user prefers metric units.", 0)
+    chat_memory.update("proj-1", "stack", "This project uses PostgreSQL.", 0)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-2",
+            "title": "Chat",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "projectId": "proj-1",
+        }
+    )
+    personal = 'personal.units: "The user prefers metric units."'
+    project = 'project.stack: "This project uses PostgreSQL."'
+
+    assert _facts_a_run_reads(monkeypatch) == [personal]
+    assert _facts_a_run_reads(monkeypatch, id = "t2", threadId = "chat-1") == [personal]
+    assert _facts_a_run_reads(monkeypatch, id = "t3", threadId = "chat-2") == [personal, project]
+    assert _facts_a_run_reads(monkeypatch, id = "t4", projectId = "proj-1") == [personal, project]
+    assert _facts_a_run_reads(monkeypatch, id = "t5", threadId = "chat-1", mcpServerIds = ["srv"]) == [
+        personal
+    ]
+
+    studio_db.upsert_app_settings({"memory_disabled:chat-1": True}, read_back = False)
+    assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
+    assert _facts_a_run_reads(monkeypatch, id = "t8") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t9", threadId = "chat-2") == []
+
+
+def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypatch):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    for index in range(30):
+        chat_memory.update(None, f"fact_{index}", f"The user likes thing number {index}.", index)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    config = {"id": "conn-1", "is_enabled": 1, "display_name": "DS", "provider_type": "deepseek"}
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    monkeypatch.setattr(
+        provider_routes,
+        "_model_catalog_cache",
+        {"fetched_at": 1, "providers": {"deepseek": {"deepseek-chat": {"context": 128000}}}},
+    )
+
+    def facts(payload):
+        chat_memory.apply_to_request(payload, payload.context_window)
+        system = payload.messages[0].content
+        return system[system.index("<remembered_facts>") :]
+
+    chat = ChatCompletionRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thread_id": "chat-1",
+            "context_overflow": "truncate_oldest",
+            "compaction_threshold": 96000,
+            "context_window": 128000,
+        }
+    )
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch,
+        producer,
+        make_task(threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
+    )
+
+    assert facts(producer.payload) == facts(chat)
+    assert "fact_0:" in facts(chat) and "fact_29:" in facts(chat)
+
+    studio_db.upsert_chat_settings({"autoCompactEnabled": False})
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch,
+        producer,
+        make_task(id = "task-2", threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
+    )
+    plain = ChatCompletionRequest.model_validate(
+        {"messages": [{"role": "user", "content": "Hi"}], "thread_id": "chat-1"}
+    )
+    assert facts(producer.payload) == facts(plain) != facts(chat)
+
+
+@pytest.mark.parametrize(
+    "provider_type, model, window",
+    [
+        ("deepseek", "deepseek-v4-flash", 1_000_000),
+        ("ollama", "qwen3.5:4b", 262_144),
+        ("ollama", "deepseek-r1:8b", 64_000),
+    ],
+)
+def test_a_connection_run_without_a_fetched_catalog_sizes_facts_like_chat(
+    monkeypatch, provider_type, model, window
+):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    for index in range(30):
+        chat_memory.update(None, f"fact_{index}", f"The user likes thing number {index}.", index)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    config = {"id": "conn-1", "is_enabled": 1, "display_name": "C", "provider_type": provider_type}
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    monkeypatch.setattr(provider_routes, "_model_catalog_cache", None)
+    monkeypatch.setattr(provider_routes, "_read_model_catalog_file", lambda: None)
+
+    def facts(payload):
+        chat_memory.apply_to_request(payload, payload.context_window)
+        system = payload.messages[0].content
+        return system[system.index("<remembered_facts>") :]
+
+    chat = ChatCompletionRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thread_id": "chat-1",
+            "context_overflow": "truncate_oldest",
+            "compaction_threshold": min(2_000_000, int(window * 0.75)),
+            "context_window": window,
+        }
+    )
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch, producer, make_task(threadId = "chat-1", model = f"external::conn-1::{model}")
+    )
+
+    assert producer.payload._scheduled_memory_limit == chat.compaction_threshold
+    assert facts(producer.payload) == facts(chat)
+    assert "fact_0:" in facts(chat) and "fact_29:" in facts(chat)
+
+
+def test_the_backend_catalog_snapshot_matches_the_one_chat_bundles():
+    from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
+
+    path = (
+        Path(__file__).resolve().parents[2] / "frontend/src/features/chat/model-catalog-snapshot.ts"
+    )
+    bundled: dict = {}
+    for line in path.read_text(encoding = "utf-8").splitlines():
+        if line.startswith('  "') and line.endswith(": {"):
+            namespace = bundled.setdefault(json.loads(line.strip()[:-3]), {})
+        elif line.startswith('    "'):
+            model_id, entry = line.strip().rstrip(",").split(": ", 1)
+            namespace[json.loads(model_id)] = json.loads(entry).get("context")
+    assert bundled and {k: list(v.items()) for k, v in MODEL_CATALOG_CONTEXTS.items()} == {
+        k: list(v.items()) for k, v in bundled.items()
+    }
+
+
 @pytest.mark.usefixtures("projects_home")
 def test_a_run_reads_the_memory_and_project_of_the_account_it_runs_for(monkeypatch):
     from core import agents_md
@@ -1512,7 +2253,6 @@ def test_a_run_skips_a_speech_primary_for_the_text_model_kept_alongside(monkeypa
 def test_a_run_never_loads_a_model_and_a_vanished_kept_model_means_no_model(monkeypatch):
     request = scheduler_module._producer_request(None, "run-1", threading.Event(), "UTC")
     assert request.scope[inference_routes.LOADED_MODELS_ONLY_SCOPE_KEY] is True
-    assert not inference_routes._load_alongside_for_request(request)
 
     # Named the kept model, which was unloaded before the request reached it.
     names = iter(["kept/model", None])
@@ -1556,6 +2296,45 @@ def test_a_run_with_no_model_loaded_says_so(monkeypatch):
     assert failure.value.code == "no_model"
 
 
+def test_a_run_on_the_loaded_model_never_answers_with_translates_model(monkeypatch):
+    producer = FakeProducer(completion("Bonjour."))
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "unsloth/Hy-MT2-1.8B-GGUF")
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer)
+    assert failure.value.code == "no_model"
+    assert producer.payload is None
+
+
+def test_translation_only_repos_match_the_frontend():
+    import re
+
+    source = (
+        Path(__file__).resolve().parents[2] / "frontend/src/lib/translation-models.ts"
+    ).read_text(encoding = "utf-8")
+    block = re.search(r"TRANSLATION_ONLY_REPOS = \[(.*?)\]", source, re.S).group(1)
+    assert {repo.lower() for repo in re.findall(r'"([^"]+)"', block)} == (
+        scheduler_module._TRANSLATION_ONLY_REPOS
+    )
+
+
+def test_a_run_skips_translates_model_for_the_text_model_kept_alongside(monkeypatch):
+    from core.inference import model_slots
+
+    def slot(name):
+        return SimpleNamespace(
+            llama = SimpleNamespace(is_loaded = True, model_identifier = name),
+            orchestrator = SimpleNamespace(active_model_name = None),
+        )
+
+    monkeypatch.setattr(
+        model_slots, "visible", lambda: [slot("unsloth/Hy-MT2-7B-GGUF"), slot("text/model")]
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "unsloth/Hy-MT2-1.8B-GGUF")
+    producer = FakeProducer(completion("Dawn light."))
+    generate(monkeypatch, producer)
+    assert producer.payload.model == "text/model"
+
+
 def test_a_refusal_from_a_loaded_model_keeps_its_reason(monkeypatch):
     producer = FakeProducer(
         error = HTTPException(status_code = 400, detail = {"error": {"message": "Too long."}})
@@ -1566,36 +2345,196 @@ def test_a_refusal_from_a_loaded_model_keeps_its_reason(monkeypatch):
     assert (failure.value.code, failure.value.message) == (None, "Too long.")
 
 
-def test_a_task_can_pin_the_loaded_model_and_its_reasoning(monkeypatch):
-    monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: True)
-    producer = FakeProducer(completion("Dawn light."))
-    generate(
-        monkeypatch, producer, make_task(model = "unsloth/Qwen3-1.7B-GGUF", reasoningEffort = "lowest")
+def reasoning_flags(**reasoning):
+    return {
+        "supports_reasoning": True,
+        "reasoning_style": "enable_thinking",
+        "reasoning_effort_levels": [],
+        "reasoning_always_on": False,
+        **reasoning,
+    }
+
+
+def gguf(
+    is_loaded = True,
+    model_identifier = None,
+    **reasoning,
+):
+    return SimpleNamespace(
+        is_loaded = is_loaded, model_identifier = model_identifier, **reasoning_flags(**reasoning)
     )
-    payload = producer.payload
-    assert payload.model == "unsloth/Qwen3-1.7B-GGUF"
-    assert (payload.enable_thinking, payload.reasoning_effort) == (True, "low")
-    assert payload.provider_id is None
+
+
+class ReachedGeneration(Exception):
+    pass
+
+
+def reasoning_at_generation(
+    monkeypatch,
+    task,
+    serving,
+    state,
+    primary = None,
+    orchestrator = None,
+):
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+
+    slot = SimpleNamespace(llama = serving, orchestrator = orchestrator, last_used = 0.0)
+    primary = (
+        primary
+        or {
+            "primary": serving,
+            "cold": gguf(is_loaded = False),
+            "kept": gguf(reasoning_style = "enable_thinking_effort", reasoning_effort_levels = ["low"]),
+        }[state]
+    )
+    monkeypatch.setattr(inference_routes, "_llama_cpp_backend", primary)
+    monkeypatch.setattr(
+        inference_routes,
+        "_loaded_satisfies",
+        lambda model: state == "primary" or routed_slot.get() is slot,
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_identity_satisfies", lambda model: False)
+    monkeypatch.setattr(model_slots, "visible", lambda: [slot] if state == "kept" else [])
+
+    async def switch(*args, **kwargs):
+        if state == "cold":
+            monkeypatch.setattr(inference_routes, "_llama_cpp_backend", serving)
+        elif state == "kept":
+            routed_slot.set(slot)
+
+    seen = {}
+    normalize = inference_routes._normalize_chat_reasoning_controls
+
+    def reached(payload):
+        normalize(payload)
+        seen["fields"] = (payload.enable_thinking, payload.reasoning_effort)
+        seen["model"] = payload.model if "model" in payload.model_fields_set else None
+        seen["provider_id"] = payload.provider_id
+        raise ReachedGeneration
+
+    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", switch)
+    monkeypatch.setattr(inference_routes, "_normalize_chat_reasoning_controls", reached)
+    monkeypatch.setattr(inference_routes, "_monitor_context_length", lambda: None)
+    app = SimpleNamespace(state = SimpleNamespace())
+    run = {"id": "run-1", "allowModelLoad": state == "cold"}
+    with pytest.raises(ReachedGeneration):
+        asyncio.run(generate_answer(app, task, run, threading.Event()))
+    assert (seen["model"], seen["provider_id"]) == (task.get("model"), None)
+    return seen["fields"]
+
+
+@pytest.mark.parametrize("state", ["primary", "cold", "kept"])
+@pytest.mark.parametrize(
+    "levels, effort, expected",
+    [
+        (["high", "max"], "highest", (True, "max")),
+        (["low", "medium", "high", "xhigh"], "highest", (True, "xhigh")),
+        (["low", "medium", "high", "xhigh"], "lowest", (True, "low")),
+        (["high", "max"], "off", (False, None)),
+    ],
+)
+def test_thinking_effort_matches_the_model_serving_the_run(
+    monkeypatch, state, levels, effort, expected
+):
+    serving = gguf(reasoning_style = "enable_thinking_effort", reasoning_effort_levels = levels)
+    task = make_task(model = "unsloth/GLM-5.2-GGUF", reasoningEffort = effort)
+    assert reasoning_at_generation(monkeypatch, task, serving, state) == expected
+
+
+def safetensors_model(name, levels):
+    template = (
+        "{% if enable_thinking %}{% if reasoning_effort in " + repr(levels) + " %}deep{% endif %}"
+        "{% endif %}{{ messages[0]['content'] }}"
+    )
+    return SimpleNamespace(
+        active_model_name = name, models = {name: {"chat_template_info": {"template": template}}}
+    )
+
+
+@pytest.mark.parametrize("state", ["primary", "kept"])
+@pytest.mark.parametrize(
+    "effort, expected",
+    [("highest", (True, "max")), ("lowest", (True, "low")), ("off", (False, None))],
+)
+def test_thinking_effort_matches_a_safetensors_model_serving_the_run(
+    monkeypatch, state, effort, expected
+):
+    from core.inference import orchestrator as orchestrator_module
+
+    serving = safetensors_model("unsloth/GLM-5.2", ["low", "high", "max"])
+    beside = safetensors_model("unsloth/Other", ["medium", "high"])
+    monkeypatch.setattr(
+        orchestrator_module, "_inference_backend", serving if state == "primary" else beside
+    )
+    task = make_task(model = "unsloth/GLM-5.2", reasoningEffort = effort)
+    # Kept beside a safetensors primary: no llama.cpp model is loaded.
+    primary = gguf(is_loaded = False) if state == "kept" else None
+    assert (
+        reasoning_at_generation(
+            monkeypatch, task, gguf(is_loaded = False), state, primary, orchestrator = serving
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize("state", ["primary", "cold", "kept"])
+@pytest.mark.parametrize(
+    "levels, expected",
+    [(["none", "low", "high"], (False, "none")), (["low", "high"], (True, "low"))],
+)
+def test_reasoning_off_reaches_a_reasoning_effort_model(monkeypatch, state, levels, expected):
+    serving = gguf(reasoning_style = "reasoning_effort", reasoning_effort_levels = levels)
+    task = make_task(model = "unsloth/Inkling-2-Mini-GGUF", reasoningEffort = "off")
+    assert reasoning_at_generation(monkeypatch, task, serving, state) == expected
+
+
+LEVELS_OVERRIDE = (
+    "{% if enable_thinking %}{% if reasoning_effort in ['low', 'high', 'max'] %}deep{% endif %}"
+    "{% endif %}{{ messages[0]['content'] }}"
+)
+
+
+@pytest.mark.parametrize(
+    "override, web_search, expected",
+    [
+        ("{{ messages[0]['content'] }}", True, (True, None)),
+        ("{{ messages[0]['content'] }}", False, (None, None)),
+        (LEVELS_OVERRIDE, True, (True, None)),
+        (LEVELS_OVERRIDE, False, (True, "max")),
+    ],
+)
+def test_a_tool_run_resolves_for_the_template_its_turns_render(
+    monkeypatch, override, web_search, expected
+):
+    from core.inference import orchestrator as orchestrator_module
+
+    shipped = (
+        "{%- if tools %}<tools>{{ tools | tojson }}</tools> Reply as <tool_call>"
+        "<function=name><parameter=key>value</parameter></function></tool_call>{%- endif %}"
+        "{%- if enable_thinking is defined and enable_thinking %}<think>{%- endif %}"
+    )
+    # An override without tool markup: tool turns render the shipped template instead.
+    serving = SimpleNamespace(
+        active_model_name = "unsloth/Qwen3.5-0.8B",
+        models = {
+            "unsloth/Qwen3.5-0.8B": {
+                "chat_template_override_requested": override,
+                "chat_template_info": {"template": shipped},
+            }
+        },
+    )
+    monkeypatch.setattr(orchestrator_module, "_inference_backend", serving)
+    task = make_task(model = "unsloth/Qwen3.5-0.8B", reasoningEffort = "highest", webSearch = web_search)
+    assert reasoning_at_generation(monkeypatch, task, gguf(is_loaded = False), "primary") == expected
 
 
 def test_reasoning_off_turns_thinking_off_on_a_local_model(monkeypatch):
-    producer = FakeProducer(completion("Dawn light."))
-    generate(monkeypatch, producer, make_task(reasoningEffort = "off"))
-    assert (producer.payload.enable_thinking, producer.payload.reasoning_effort) == (False, None)
-    assert "model" not in producer.payload.model_fields_set
-
-
-def loaded_gguf(monkeypatch, **reasoning):
-    backend = SimpleNamespace(
-        is_loaded = True,
-        supports_reasoning = True,
-        reasoning_style = "enable_thinking",
-        reasoning_effort_levels = [],
-        reasoning_always_on = False,
-    )
-    for key, value in reasoning.items():
-        setattr(backend, key, value)
-    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: backend)
+    serving = gguf()
+    assert reasoning_at_generation(
+        monkeypatch, make_task(reasoningEffort = "off"), serving, "primary"
+    ) == (False, None)
 
 
 @pytest.mark.parametrize(
@@ -1618,7 +2557,25 @@ def loaded_gguf(monkeypatch, **reasoning):
             {"reasoning_effort": "minimal"},
         ),
         ({"reasoning_style": "reasoning_effort"}, "lowest", {"reasoning_effort": "low"}),
-        ({"reasoning_style": "reasoning_effort"}, "off", {}),
+        ({"reasoning_style": "reasoning_effort"}, "off", {"reasoning_effort": "low"}),
+        (
+            {
+                "reasoning_style": "reasoning_effort",
+                "reasoning_effort_levels": ["low", "medium", "high", "xhigh"],
+            },
+            "off",
+            {"reasoning_effort": "low"},
+        ),
+        (
+            {"reasoning_style": "reasoning_effort", "reasoning_effort_levels": ["none", "high"]},
+            "off",
+            {"reasoning_effort": "none"},
+        ),
+        (
+            {"reasoning_style": "reasoning_effort", "reasoning_effort_levels": ["none", "high"]},
+            "lowest",
+            {"reasoning_effort": "high"},
+        ),
         ({}, "lowest", {"enable_thinking": True}),
         ({}, "off", {"enable_thinking": False}),
         ({"reasoning_always_on": True}, "off", {}),
@@ -1633,32 +2590,28 @@ def loaded_gguf(monkeypatch, **reasoning):
         ({"supports_reasoning": False}, "highest", {}),
     ],
 )
-def test_thinking_effort_resolves_to_the_loaded_model(monkeypatch, reasoning, effort, expected):
-    loaded_gguf(monkeypatch, **reasoning)
-    assert scheduler_module._reasoning_fields(effort, False, on_loaded_model = True) == expected
+def test_thinking_effort_resolves_to_the_loaded_model(reasoning, effort, expected):
+    assert (
+        scheduler_module._reasoning_fields(effort, False, reasoning_flags(**reasoning)) == expected
+    )
 
 
-def test_thinking_effort_for_a_model_not_yet_loaded_or_a_connection(monkeypatch):
-    loaded_gguf(monkeypatch, supports_reasoning = False, model_identifier = "/models/gemma.gguf")
-    assert scheduler_module._reasoning_fields("highest", False, on_loaded_model = False) == {
+def test_thinking_effort_for_a_model_not_yet_loaded_or_a_connection():
+    assert scheduler_module._reasoning_fields("highest", False) == {
         "enable_thinking": True,
         "reasoning_effort": "high",
     }
-    assert scheduler_module._reasoning_fields("off", True, on_loaded_model = True) == {
+    assert scheduler_module._reasoning_fields("off", True, reasoning_flags()) == {
         "reasoning_effort": "none"
     }
-    assert scheduler_module._reasoning_fields(None, False, on_loaded_model = True) == {}
+    assert scheduler_module._reasoning_fields(None, False, reasoning_flags()) == {}
 
 
-def test_a_connection_task_names_its_level_and_a_local_one_resolves_it(monkeypatch):
-    loaded_gguf(monkeypatch, reasoning_style = "reasoning_effort")
-    assert scheduler_module._reasoning_fields("xhigh", True, on_loaded_model = False) == {
-        "reasoning_effort": "xhigh"
-    }
-    assert scheduler_module._reasoning_fields("medium", False, on_loaded_model = True) == {
-        "enable_thinking": True,
-        "reasoning_effort": "medium",
-    }
+def test_a_connection_task_names_its_level_and_a_local_one_resolves_it():
+    assert scheduler_module._reasoning_fields("xhigh", True) == {"reasoning_effort": "xhigh"}
+    assert scheduler_module._reasoning_fields(
+        "medium", False, reasoning_flags(reasoning_style = "reasoning_effort")
+    ) == {"enable_thinking": True, "reasoning_effort": "medium"}
 
 
 def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypatch):
@@ -1698,8 +2651,6 @@ def test_a_task_allowed_to_load_its_model_lets_only_its_own_request_switch(monke
     )
     assert producer.payload.model == "unsloth/Qwen3-1.7B-GGUF"
     assert inference_routes._model_switch_allowed_for_request(producer.request)
-    # Keep multiple models loaded applies to the run's load as to Chat's picker.
-    assert inference_routes._load_alongside_for_request(producer.request)
 
 
 def test_a_one_time_yes_lets_that_run_alone_load_the_model(monkeypatch):
@@ -2014,8 +2965,6 @@ def test_a_header_cannot_turn_on_the_switch_opt_in():
     assert not inference_routes._model_switch_allowed_for_request(request)
     inference_routes.allow_model_switch_for_request(request.scope)
     assert inference_routes._model_switch_allowed_for_request(request)
-    spoofed = Request({"type": "http", "headers": [(b"unsloth.load_alongside", b"1")], "path": "/"})
-    assert not inference_routes._load_alongside_for_request(spoofed)
 
 
 def test_a_scheduled_run_leaves_the_model_alone_while_training(monkeypatch):
@@ -2356,6 +3305,169 @@ def test_a_run_that_never_answers_is_stopped(monkeypatch):
         generate(monkeypatch, producer, cancel_event = cancel_event)
     assert failure.value.code == "timeout"
     assert cancel_event.is_set() and producer.cancelled
+
+
+def _local_stream(*parts, pause = 0.0):
+    from fastapi.responses import StreamingResponse
+    async def chunks():
+        for part in parts:
+            await asyncio.sleep(pause)
+            yield part.encode()
+
+    return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
+    chunk = {"id": "c1", "model": model, "choices": [{"index": 0, "delta": {"content": text}}]}
+    return f"data: {json.dumps(chunk)}\n\n"
+
+
+def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(
+        ": prefill-progress\n\n",
+        ": tool-heartbeat\n\n",
+        _delta("Server "),
+        _delta("is fine."),
+        "data: [DONE]\n\n",
+        pause = 0.1,
+    )
+    producer = FakeProducer(stream)
+    monkeypatch.setattr(
+        inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen4-35B-A3B-GGUF"
+    )
+
+    answer = generate(monkeypatch, producer)
+
+    assert answer.content == "Server is fine."
+    assert answer.model == "Qwen4-35B-A3B-GGUF"
+
+
+def _serving_llama(monkeypatch, reasoning):
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = True,
+            supports_reasoning = reasoning,
+            reasoning_always_on = reasoning,
+            model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            hf_variant = None,
+        ),
+    )
+
+
+def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = True)
+    stream = _local_stream(
+        _delta("<think>Check the server.</think>"),
+        _delta("All good."),
+        "data: [DONE]\n\n",
+    )
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("All good.", "Check the server.")
+
+
+def test_a_local_model_without_reasoning_keeps_a_literal_think_block(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = False)
+    stream = _local_stream(_delta("<think>A tag.</think>"), _delta(" Done."), "data: [DONE]\n\n")
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("<think>A tag.</think> Done.", "")
+
+
+def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+    stream = _local_stream(*([": keep-alive\n\n"] * 20), _delta("Too late."), pause = 0.05)
+    cancel_event = threading.Event()
+
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, FakeProducer(stream), cancel_event = cancel_event)
+
+    assert failure.value.code == "timeout"
+    assert cancel_event.is_set()
+
+
+def test_a_local_run_that_stops_progressing_midway_is_stopped(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+
+    async def stalls():
+        yield _delta("Half ").encode()
+        await asyncio.sleep(3600)
+        yield _delta("never.").encode()
+
+    from fastapi.responses import StreamingResponse
+
+    producer = FakeProducer(StreamingResponse(stalls(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer)
+    assert failure.value.code == "timeout"
+
+
+@pytest.mark.parametrize(
+    "chunk, progress",
+    [
+        (b": keep-alive\n\n", False),
+        (b"\n\n", False),
+        (b": prefill-progress\n\n", True),
+        (b": tool-heartbeat\n\n", True),
+        (b": admission-wait\n\n", True),
+        (b": keep-alive\n\ndata: {}\n\n", True),
+        ("data: [DONE]\n\n", True),
+    ],
+)
+def test_only_data_and_progress_comments_count_as_progress(chunk, progress):
+    assert scheduler_module._shows_progress(chunk) is progress
+
+
+def test_the_progress_markers_are_the_ones_the_routes_send():
+    sent = {
+        inference_routes._OPENAI_TOOL_HEARTBEAT_SSE,
+        inference_routes._OPENAI_PREFILL_PROGRESS_SSE,
+        inference_routes._OPENAI_ADMISSION_SSE_WAIT,
+        inference_routes._OPENAI_ADMISSION_SSE_DONE,
+    }
+    assert {marker.decode() + "\n\n" for marker in scheduler_module._PROGRESS_MARKERS} == sent
+    assert not scheduler_module._shows_progress(inference_routes._OPENAI_PASSTHROUGH_SSE_KEEPALIVE)
+
+
+def test_a_local_stream_error_is_reported_not_taken_for_a_cancel(monkeypatch):
+    from fastapi.responses import StreamingResponse
+
+    cancel_event = threading.Event()
+    error = {"error": {"message": "The prompt is too long for this model.", "code": 400}}
+
+    async def fails():
+        try:
+            yield f"data: {json.dumps(error)}\n\ndata: [DONE]\n\n".encode()
+        finally:
+            # As the route does once an in-band error ends its stream.
+            cancel_event.set()
+
+    producer = FakeProducer(StreamingResponse(fails(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer, cancel_event = cancel_event)
+    assert failure.value.code is None
+    assert "too long" in str(failure.value)
+
+
+def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
+    real_start = llama_keepwarm.InferenceActivityReservation.start
+
+    async def slow_admission(self, cancel_event = None):
+        await asyncio.sleep(0.15)
+        await real_start(self, cancel_event)
+
+    monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+
+    assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
 
 
 def test_a_timed_out_run_counts_as_inference_until_its_worker_unwinds(monkeypatch):
@@ -2734,32 +3846,9 @@ def test_a_task_model_loaded_alongside_the_primary_answers_without_a_swap(monkey
 
 
 def test_thinking_off_reaches_a_model_kept_beside_a_primary_without_reasoning(monkeypatch):
-    from core.inference import model_slots
-
-    world = SwapWorld(monkeypatch)
-    loaded_gguf(monkeypatch, supports_reasoning = False, model_identifier = "/models/gemma.gguf")
-    beside = object()
-    monkeypatch.setattr(model_slots, "visible", lambda: [beside])
-    monkeypatch.setattr(
-        model_slots,
-        "serving_slot",
-        lambda requested, candidates, satisfies: beside
-        if requested == SwapWorld.TASK_MODEL
-        else None,
-    )
-    producer = FakeProducer(completion("Dawn light."))
-    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
     task = make_task(model = SwapWorld.TASK_MODEL, reasoningEffort = "off")
-    asyncio.run(
-        generate_answer(
-            SimpleNamespace(state = SimpleNamespace()),
-            task,
-            {"id": "run-1", "source": "schedule"},
-            threading.Event(),
-        )
-    )
-    assert producer.payload.enable_thinking is False
-    assert world.unloaded == [] and world.loaded == SwapWorld.EARLIER
+    primary = gguf(supports_reasoning = False, model_identifier = "/models/gemma.gguf")
+    assert reasoning_at_generation(monkeypatch, task, gguf(), "kept", primary) == (False, None)
 
 
 def test_switching_back_reloads_a_transformers_model_the_run_replaced_by_name(monkeypatch):
@@ -2827,3 +3916,866 @@ def test_switching_back_unloads_a_non_gguf_task_model_first(monkeypatch):
     )
     assert world.unloaded == [SwapWorld.TASK_MODEL]
     assert world.loaded == SwapWorld.EARLIER
+
+
+def make_chat(thread_id = "chat-1", title = "Sheet export"):
+    studio_db.upsert_chat_thread(
+        {"id": thread_id, "title": title, "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    studio_db.sync_chat_messages(
+        thread_id,
+        [
+            {
+                "id": f"{thread_id}-q",
+                "threadId": thread_id,
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "Export the sheet."}],
+                "createdAt": 10,
+            },
+            {
+                "id": f"{thread_id}-a",
+                "threadId": thread_id,
+                "parentId": f"{thread_id}-q",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Exported as CSV."}],
+                "createdAt": 20,
+            },
+        ],
+    )
+    return thread_id
+
+
+def test_a_task_can_post_into_an_existing_chat(client):
+    make_chat()
+    task = create(client, threadId = "chat-1").json()
+    assert task["threadId"] == "chat-1"
+    assert create(client, threadId = "nowhere").status_code == 400
+    cleared = client.patch(f"/api/scheduled-tasks/{task['id']}", json = {"threadId": None}).json()
+    assert cleared["threadId"] is None
+
+
+def test_a_task_whose_chat_was_deleted_no_longer_shows_one(client):
+    make_chat()
+    make_chat("chat-2")
+    gone = create(client, threadId = "chat-1").json()
+    kept = create(client, threadId = "chat-2").json()
+    studio_db.delete_chat_threads(["chat-1"])
+
+    listed = {
+        task["id"]: task["threadId"] for task in client.get("/api/scheduled-tasks").json()["tasks"]
+    }
+    assert listed == {gone["id"]: None, kept["id"]: "chat-2"}
+    assert client.get(f"/api/scheduled-tasks/{gone['id']}").json()["threadId"] is None
+    renamed = client.patch(f"/api/scheduled-tasks/{gone['id']}", json = {"title": "Renamed"}).json()
+    assert renamed["threadId"] is None
+
+
+def test_a_run_answers_in_its_chat_after_the_last_message(monkeypatch):
+    make_chat()
+    task, run = claim_manual_run(threadId = "chat-1", archiveSuccessful = True)
+    answer = Answer(content = "Still exported.", reasoning = "", model = "gemma-3")
+
+    run_scheduler(task, run, answer = answer, monkeypatch = monkeypatch)
+
+    last_run = db.get_task(task["id"])["lastRun"]
+    assert (last_run["status"], last_run["threadId"]) == ("succeeded", "chat-1")
+    assert [thread["id"] for thread in studio_db.list_chat_threads()] == ["chat-1"]
+    thread = studio_db.get_chat_thread("chat-1")
+    assert (thread["title"], thread["archived"]) == ("Sheet export", False)
+    *_, prompt, reply = studio_db.list_chat_messages("chat-1")
+    assert prompt["parentId"] == "chat-1-a" and reply["parentId"] == prompt["id"]
+    assert reply["content"] == [{"type": "text", "text": "Still exported."}]
+
+
+def test_a_run_reads_its_chat_before_the_prompt(monkeypatch):
+    make_chat()
+    producer = FakeProducer(completion("Done."))
+    task = make_task(threadId = "chat-1")
+
+    generate(monkeypatch, producer, task = task)
+
+    roles = [(m.role, m.content) for m in producer.payload.messages[1:]]
+    assert roles == [
+        ("user", "Export the sheet."),
+        ("assistant", "Exported as CSV."),
+        ("user", "Write a haiku about mornings."),
+    ]
+    assert producer.payload.context_overflow == "truncate_oldest"
+    assert producer.payload.context_policy == "rolling"
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_in_a_chat_keeps_that_chats_system_prompt(monkeypatch):
+    make_chat()
+    _project_with("Be brief.")
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": {"systemPrompt": "  Always answer in French.  "},
+        }
+    )
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-2",
+            "title": "Other",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 100,
+            "settings": {"systemPrompt": "Always answer in German."},
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    producer = FakeProducer(completion("Fait."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1", projectId = "proj-1"))
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_in_a_chat_reads_the_current_global_system_prompt_where_chat_does(monkeypatch):
+    from utils.device_sync_settings import update_client_preferences
+
+    make_chat()
+    _project_with("Be brief.")
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": {"systemPrompt": "Always answer in French."},
+        }
+    )
+    update_client_preferences(
+        {
+            "globalSystemPrompt": {
+                "systemPrompt": " Use UK English. Team {{team}}, {{ $date }}. ",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "Asia/Tokyo"}, db.now_ms())
+    producer = FakeProducer(completion("Fait."))
+    task = make_task(threadId = "chat-1", projectId = "proj-1", timezone = "Asia/Tokyo")
+
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use UK English. Team Ops, 2026-10-15.\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+    update_client_preferences(
+        {"globalSystemPrompt": {"systemPrompt": "Use metric units.", "systemVariables": ""}}
+    )
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use metric units.\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+
+def test_a_run_in_a_chat_fills_its_system_prompt_variables(monkeypatch):
+    make_chat()
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": {
+                "systemPrompt": (
+                    "Today is {{ $date }} {{$time}} ({{$now}}). "
+                    "Team {{team.name}} of {{team.size}}, {{missing}}."
+                ),
+                "systemVariables": '{"team": {"name": "Ops", "size": 3}}',
+            },
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "Asia/Tokyo"}, db.now_ms())
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1", timezone = "Asia/Tokyo"))
+
+    assert producer.payload.messages[0].content == (
+        "Today is 2026-10-15 05:00:00 (2026-10-15T05:00:00+09:00). Team Ops of 3, {{missing}}.\n\n"
+        + note
+    )
+
+
+@pytest.mark.parametrize("settings", [{"systemPrompt": ["Always answer in French."]}, ["legacy"]])
+def test_a_run_in_a_chat_ignores_a_system_prompt_chat_cannot_read(monkeypatch, settings):
+    make_chat()
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": settings,
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.messages[0].content == note
+
+
+def _chat_snapshot(settings):
+    make_chat()
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": settings,
+        }
+    )
+
+
+def test_a_run_in_a_chat_without_its_own_system_prompt_uses_the_one_chat_inherits(monkeypatch):
+    _chat_snapshot({"temperature": 0.3})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParams": {
+                "systemPrompt": "Always answer in Spanish. Team {{team}}.",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    producer = FakeProducer(completion("Hecho."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.messages[0].content == (
+        "Always answer in Spanish. Team Ops.\n\n" + note
+    )
+
+
+def test_a_run_in_a_chat_samples_with_that_chats_settings(monkeypatch):
+    _chat_snapshot(
+        {
+            "temperature": 0.1,
+            "temperatureEdited": True,
+            "topP": 0.5,
+            "topK": 7,
+            "minP": 0.2,
+            "repetitionPenalty": 1.3,
+            "presencePenalty": 0.4,
+            "seed": 7,
+        }
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    payload = producer.payload
+    assert (payload.temperature, payload.top_p, payload.top_k, payload.min_p) == (0.1, 0.5, 7, 0.2)
+    assert (payload.repetition_penalty, payload.presence_penalty) == (1.3, 0.4)
+    assert payload.seed is None and payload._scheduled_seed == 7
+
+
+def test_a_run_in_a_chat_samples_with_what_chat_remembers_for_the_model(monkeypatch):
+    _chat_snapshot({"topP": 0.5, "seed": None})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParams": {"temperature": 1.5, "systemPrompt": "Be brief."},
+            "inferenceParamsByModel": {
+                "unsloth/Qwen3.5-0.8B-GGUF": {"temperature": 0.1, "topP": 0.9, "seed": 3}
+            },
+        }
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen3.5-0.8B-GGUF")
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    payload = producer.payload
+    assert (payload.temperature, payload.top_p, payload._scheduled_seed) == (0.1, 0.5, None)
+    assert {"top_k", "min_p", "seed"}.isdisjoint(payload.model_fields_set)
+    assert payload.messages[0].content.startswith("Be brief.\n\n")
+
+
+@pytest.mark.parametrize(
+    ("model", "remembered"),
+    [
+        ("unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF"),
+        ("/models/qwen:Q4_K_M", "/models/qwen"),
+        ("unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"),
+    ],
+)
+def test_a_run_on_a_picked_quant_samples_with_what_chat_remembers_for_its_checkpoint(
+    monkeypatch, model, remembered
+):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParamsByModel": {
+                remembered: {"temperature": 0.1, "seed": 3, "systemPrompt": "Be brief."}
+            }
+        }
+    )
+    monkeypatch.setattr(scheduler_module, "_model_is_loaded", lambda _: True)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1", model = model))
+
+    payload = producer.payload
+    assert (payload.temperature, payload._scheduled_seed) == (0.1, 3)
+    assert payload.messages[0].content.startswith("Be brief.\n\n")
+
+
+def test_an_unpinned_run_after_idle_unload_samples_with_the_model_it_reloads(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParamsByModel": {"unsloth/Qwen3.5-0.8B-GGUF": {"temperature": 0.1}}}
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: None)
+    monkeypatch.setattr(
+        llama_keepwarm,
+        "get_last_unloaded_model",
+        lambda: ("unsloth/Qwen3.5-0.8B-GGUF", "Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF"),
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.1
+
+
+def test_an_unpinned_run_on_a_native_load_samples_with_its_chat_label(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParamsByModel": {"A-Q4_K_M.gguf": {"temperature": 0.1}}}
+    )
+    path = "/models/private/A-Q4_K_M.gguf"
+    llama = SimpleNamespace(
+        is_loaded = True,
+        model_identifier = path,
+        _native_grant_backed = True,
+        _native_display_label = "A-Q4_K_M.gguf",
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: path)
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: llama)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.1
+
+
+def test_a_run_in_a_chat_reads_its_settings_off_the_event_loop(monkeypatch):
+    _chat_snapshot({"temperature": 0.3})
+    loop_threads = []
+    read = studio_db.list_chat_settings
+
+    def recording():
+        loop_threads.append(threading.current_thread() is threading.main_thread())
+        return read()
+
+    monkeypatch.setattr(studio_db, "list_chat_settings", recording)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.3
+    assert loop_threads and not any(loop_threads)
+
+
+@pytest.mark.parametrize("on_npu", [False, True])
+def test_a_scheduled_seed_reaches_only_a_model_that_takes_one(monkeypatch, on_npu):
+    from core.inference import npu_backend
+
+    npu = SimpleNamespace(is_loaded = on_npu, loaded_context_length = 4096)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
+    monkeypatch.setattr(inference_routes, "_monitor_context_length", lambda: 4096)
+    monkeypatch.setattr(inference_routes, "_should_validate_before_switch", lambda: False)
+
+    async def no_switch(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", no_switch)
+    seen = []
+
+    class Captured(Exception):
+        pass
+
+    async def npu_chat(payload, *args):
+        seen.append(payload.seed)
+        raise Captured()
+
+    def local_chat(payload):
+        seen.append(payload.seed)
+        raise Captured()
+
+    monkeypatch.setattr(inference_routes, "_npu_chat_completions", npu_chat)
+    monkeypatch.setattr(inference_routes, "_normalize_chat_reasoning_controls", local_chat)
+    payload = ChatCompletionRequest(stream = True, messages = [{"role": "user", "content": "Hi"}])
+    payload._scheduled_seed = 7
+    request = SimpleNamespace(headers = {}, scope = {}, state = SimpleNamespace())
+    with pytest.raises(Captured):
+        asyncio.run(
+            inference_routes.produce_openai_chat_completions(
+                payload, request, "t", cancel_on_disconnect = False
+            )
+        )
+    assert seen == [None if on_npu else 7]
+
+
+def test_a_run_in_a_chat_samples_with_the_shared_settings_when_not_remembered_per_model(
+    monkeypatch,
+):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"rememberParamsPerModel": False, "inferenceParams": {"temperature": 0.2, "topK": 5.0}}
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert (producer.payload.temperature, producer.payload.top_k) == (0.2, 5)
+
+
+def test_runs_with_no_saved_sampling_leave_it_to_the_model(monkeypatch):
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParams": {"temperature": 0.1, "systemPrompt": "Always answer in Spanish."}}
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    for task in (make_task(), make_task(id = "task-2", threadId = make_chat())):
+        producer = FakeProducer(completion("Done."))
+
+        generate(monkeypatch, producer, task = task)
+
+        sampling = {"temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed"}
+        assert sampling.isdisjoint(producer.payload.model_fields_set)
+    assert producer.payload.messages[0].content.startswith("Always answer in Spanish.")
+    generate(monkeypatch, producer, task = make_task(id = "task-3"))
+    assert producer.payload.messages[0].content == note
+
+
+def test_system_prompt_variables_with_nan_are_unreadable_as_in_chat():
+    resolve = scheduler_module._resolve_prompt_variables
+    assert resolve("{{a}}", '{"a": "x", "b": NaN}', {"timezone": "UTC"}, 0) == "{{a}}"
+
+
+def test_a_run_without_a_chat_keeps_the_default_overflow(monkeypatch):
+    producer = FakeProducer(completion("Done."))
+    generate(monkeypatch, producer)
+    assert producer.payload.context_overflow is None
+
+
+def test_a_failed_run_takes_back_only_its_own_messages(monkeypatch):
+    make_chat()
+    task, run = claim_manual_run(threadId = "chat-1")
+    answer = Answer(content = "Written, then failed.", reasoning = "", model = "gemma-3")
+    scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    assert len(studio_db.list_chat_messages("chat-1")) == 4
+
+    assert db.finish_run(run["id"], "worker-under-test", status = "failed", discard_chat = True)
+
+    assert [m["id"] for m in studio_db.list_chat_messages("chat-1")] == ["chat-1-q", "chat-1-a"]
+
+
+def test_the_sweep_and_task_delete_leave_the_chat_itself(monkeypatch):
+    make_chat()
+    task, run = claim_manual_run(threadId = "chat-1")
+    answer = Answer(content = "Written, never settled.", reasoning = "", model = "gemma-3")
+    scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    sweep(db.now_ms() + scheduler_module._STALE_RUN_MS + 1)
+
+    assert [m["id"] for m in studio_db.list_chat_messages("chat-1")] == ["chat-1-q", "chat-1-a"]
+    assert db.delete_task(task["id"])
+    assert studio_db.get_chat_thread("chat-1") is not None
+
+
+@pytest.mark.parametrize("empty_reply", [False, True])
+def test_a_run_keeps_the_trailing_user_text_as_history(monkeypatch, empty_reply):
+    messages = [
+        ("q1", None, "user", "Draft the schedule.", 10),
+        ("a1", "q1", "assistant", "Early draft.", 20),
+        ("q2", "a1", "user", "Use Wednesday instead.", 30),
+    ]
+    if empty_reply:
+        messages.append(("a2", "q2", "assistant", "", 40))
+    _chat_with("unanswered", messages)
+    task, run = claim_manual_run(threadId = "unanswered")
+    producer = FakeProducer(completion("Done."))
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    execute(task, run)
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:]] == [
+        ("user", "Draft the schedule."),
+        ("assistant", "Early draft."),
+        ("user", "Use Wednesday instead."),
+        ("assistant", "[No assistant reply was recorded for the preceding message.]"),
+        ("user", task["prompt"]),
+    ]
+    prompt_id, reply_id = db.message_ids_for_run(run["id"])
+    prompt = studio_db.get_chat_message("unanswered", prompt_id)
+    assert prompt["parentId"] == ("a2" if empty_reply else "q2")
+    assert prompt["content"] == [{"type": "text", "text": task["prompt"]}]
+    assert studio_db.get_chat_message("unanswered", reply_id)["parentId"] == prompt_id
+
+
+def test_oversized_unanswered_history_can_be_evicted_without_losing_the_task(monkeypatch):
+    from core.inference.context_window import truncate_oldest_messages
+
+    unanswered = "A pasted transcript. " * 4000
+    _chat_with("long-unanswered", [("q1", None, "user", unanswered, 10)])
+    task = make_task(threadId = "long-unanswered")
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = task)
+
+    request = producer.payload
+    assert request.context_overflow == "truncate_oldest"
+    messages = [message.model_dump() for message in request.messages]
+    fitted, dropped = truncate_oldest_messages(messages, 0.1)
+    assert dropped == 2
+    assert [(message["role"], message["content"]) for message in fitted] == [
+        ("system", messages[0]["content"]),
+        ("user", task["prompt"]),
+    ]
+
+
+def test_a_run_whose_chat_was_deleted_gets_a_chat_of_its_own(monkeypatch):
+    make_chat()
+    task, run = claim_manual_run(threadId = "chat-1")
+    studio_db.delete_chat_threads(["chat-1"])
+
+    run_scheduler(
+        task, run, answer = Answer(content = "Hi.", reasoning = "", model = "m"), monkeypatch = monkeypatch
+    )
+
+    thread_id = db.get_task(task["id"])["lastRun"]["threadId"]
+    assert thread_id not in (None, "chat-1")
+    assert studio_db.get_chat_thread(thread_id)["title"] == "Morning brief"
+
+
+def _chat_with(thread_id, messages):
+    studio_db.upsert_chat_thread(
+        {"id": thread_id, "title": "Chat", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    studio_db.sync_chat_messages(
+        thread_id,
+        [
+            {
+                "id": message_id,
+                "threadId": thread_id,
+                "parentId": parent,
+                "role": role,
+                "content": [{"type": "text", "text": text}],
+                "createdAt": created,
+            }
+            for message_id, parent, role, text, created in messages
+        ],
+    )
+
+
+def test_a_legacy_chat_without_parents_is_read_in_order(monkeypatch):
+    _chat_with(
+        "legacy",
+        [
+            ("l1", None, "user", "First question.", 10),
+            ("l2", None, "assistant", "First answer.", 20),
+            ("l3", None, "user", "Second question.", 30),
+            ("l4", None, "assistant", "Second answer.", 40),
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "legacy"))
+
+    assert [m.content for m in producer.payload.messages[1:-1]] == [
+        "First question.",
+        "First answer.",
+        "Second question.",
+        "Second answer.",
+    ]
+
+
+@pytest.mark.parametrize("typed", ["Read the attached invoice.", ""])
+def test_a_run_reads_the_documents_attached_in_its_chat(monkeypatch, typed):
+    invoice = "[PDF: Invoice.pdf]\nInvoice INV-77. Recorded total is 812.37 EUR."
+    _chat_with("invoice", [("i2", "i1", "assistant", "I have read the invoice.", 20)])
+    studio_db.sync_chat_messages(
+        "invoice",
+        [
+            {
+                "id": "i1",
+                "threadId": "invoice",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": typed}] if typed else [],
+                "attachments": [
+                    {
+                        "id": "pdf-1",
+                        "type": "document",
+                        "name": "Invoice.pdf",
+                        "contentType": "application/pdf",
+                        "status": {"type": "complete"},
+                        "content": [{"type": "text", "text": invoice}],
+                    }
+                ],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "invoice"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:]] == [
+        ("user", f"{typed}\n{invoice}".strip()),
+        ("assistant", "I have read the invoice."),
+        ("user", "Write a haiku about mornings."),
+    ]
+
+
+def test_an_oversized_typed_turn_is_still_dropped_whole(monkeypatch):
+    long_text = "Ledger line. " * 4000
+    _chat_with(
+        "typed",
+        [
+            ("t1", None, "user", long_text, 10),
+            ("t2", "t1", "assistant", "Noted.", 20),
+            ("t3", "t2", "user", "Second question.", 30),
+            ("t4", "t3", "assistant", "Second answer.", 40),
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "typed"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:]] == [
+        ("user", "Second question."),
+        ("assistant", "Second answer."),
+        ("user", "Write a haiku about mornings."),
+    ]
+
+
+def test_an_oversized_attachment_keeps_the_typed_turn_and_its_reply(monkeypatch):
+    document = "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000
+    _chat_with("big", [("b2", "b1", "assistant", "I have read the notes.", 20)])
+    studio_db.sync_chat_messages(
+        "big",
+        [
+            {
+                "id": "b1",
+                "threadId": "big",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "Sum the ledger."}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "big"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    assert history[0][1].startswith("Sum the ledger.\n[TXT: notes.txt]\nLedger line.")
+    assert history[0][1].endswith("Ledger line." + scheduler_module._ATTACHMENT_CUT_NOTE)
+    assert len(history[0][1]) + len(history[1][1]) <= scheduler_module._HISTORY_CHARS
+    assert history[1][1] == "I have read the notes."
+
+
+def test_an_oversized_attachment_keeps_a_correction_typed_after_a_stopped_reply(monkeypatch):
+    document = "[TXT: ledger.txt]\n" + "Ledger line.\n" * 4000
+    _chat_with(
+        "stopped",
+        [
+            ("s2", "s1", "assistant", "", 20),
+            ("s3", "s2", "user", "Only include December rows.", 30),
+            ("s4", "s3", "assistant", "Understood.", 40),
+        ],
+    )
+    studio_db.sync_chat_messages(
+        "stopped",
+        [
+            {
+                "id": "s1",
+                "threadId": "stopped",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "Sum the ledger."}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "stopped"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    assert history[0][1].startswith(
+        "Sum the ledger.\n\nOnly include December rows.\n[TXT: ledger.txt]\nLedger line."
+    )
+    assert len(history[0][1]) + len(history[1][1]) <= scheduler_module._HISTORY_CHARS
+    assert history[1][1] == "Understood."
+
+
+@pytest.mark.parametrize(
+    "typed, document",
+    [
+        ("Sum the ledger.", "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000),
+        ("Ledger line. " * 4000, "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000),
+        ("Sum the ledger.", "Ledger line. " * 4000),
+    ],
+)
+def test_an_oversized_attachment_on_an_unanswered_turn_is_cut_to_the_budget(
+    monkeypatch, typed, document
+):
+    _chat_with("open", [])
+    studio_db.sync_chat_messages(
+        "open",
+        [
+            {
+                "id": "o1",
+                "threadId": "open",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": typed}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "open"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    if "\n" in document and len(typed) < scheduler_module._HISTORY_CHARS:
+        assert history[0][1].startswith(f"{typed}\n[TXT: notes.txt]\nLedger line.")
+        assert history[0][1].endswith("Ledger line." + scheduler_module._ATTACHMENT_CUT_NOTE)
+        assert 0 <= scheduler_module._HISTORY_CHARS - len(history[0][1]) < len("Ledger line.\n")
+    else:
+        assert history[0][1] == typed.strip() + scheduler_module._ATTACHMENT_CUT_NOTE
+
+
+def test_a_short_cut_attachment_leaves_room_for_older_turns(monkeypatch):
+    _chat_with(
+        "catalog",
+        [("c1", None, "user", "Use SKU 42.", 10), ("c2", "c1", "assistant", "Noted.", 20)],
+    )
+    studio_db.sync_chat_messages(
+        "catalog",
+        [
+            {
+                "id": "c3",
+                "threadId": "catalog",
+                "parentId": "c2",
+                "role": "user",
+                "content": [{"type": "text", "text": "Price it."}],
+                "attachments": [
+                    {"id": "json-1", "content": [{"type": "text", "text": "x" * 60000}]}
+                ],
+                "createdAt": 30,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "catalog"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:4]] == [
+        ("user", "Use SKU 42."),
+        ("assistant", "Noted."),
+        ("user", "Price it." + scheduler_module._ATTACHMENT_CUT_NOTE),
+    ]
+
+
+def test_an_edited_turn_newer_than_its_reply_still_ends_on_the_reply(monkeypatch):
+    _chat_with(
+        "edited",
+        [
+            ("e1", None, "user", "Edited question.", 50),
+            ("e2", "e1", "assistant", "Answer to the edit.", 40),
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+    task = make_task(threadId = "edited")
+
+    generate(monkeypatch, producer, task = task)
+
+    assert [m.content for m in producer.payload.messages[1:-1]] == [
+        "Edited question.",
+        "Answer to the edit.",
+    ]
+    db.request_run(task["id"])
+    _task, run = claim()
+    answer = Answer(content = "Later.", reasoning = "", model = "m")
+    scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    prompt_id, _ = db.message_ids_for_run(run["id"])
+    assert studio_db.get_chat_message("edited", prompt_id)["parentId"] == "e2"
+
+
+def test_an_answer_stays_under_the_turns_it_read_when_the_chat_moves_on(monkeypatch):
+    make_chat()
+    task = make_task(threadId = "chat-1")
+    answer = generate(monkeypatch, FakeProducer(completion("Summary.")), task = task)
+    assert answer.chat_parent_id == "chat-1-a"
+    _chat_with("chat-1", [("chat-1-q2", "chat-1-a", "user", "Sent while it answered.", 30)])
+    db.request_run(task["id"])
+    _task, run = claim()
+
+    scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    prompt_id, _ = db.message_ids_for_run(run["id"])
+    assert studio_db.get_chat_message("chat-1", prompt_id)["parentId"] == "chat-1-a"
+
+
+def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
+    from routes.inference import _collect_chat_completion
+
+    call = {
+        "index": 0,
+        "id": "call_0",
+        "function": {"name": "web_search", "arguments": {"query": "x"}},
+    }
+    events = [
+        {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
+        {"choices": [{"index": 0, "delta": {"content": "Done."}, "finish_reason": "stop"}]},
+    ]
+    steps = scheduler_module._ToolSteps()
+
+    async def lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+
+    reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
+    assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."

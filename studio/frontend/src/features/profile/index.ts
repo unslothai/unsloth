@@ -24,3 +24,4 @@ export {
   overrideTokenLimit,
   updateTokenLimit,
 } from "./api/token-limit";
+export { addressName } from "./utils/address-name";

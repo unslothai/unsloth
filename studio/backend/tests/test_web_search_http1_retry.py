@@ -41,6 +41,11 @@ RESET = FakeDDGSException(
     "RequestError: RequestError('error sending request for url (https://x/) > connection reset')"
 )
 
+DNS_FAILURE = FakeDDGSException(
+    "DNSError: DNSError('error sending request for url (https://x/) > error resolving DNS "
+    "> DNS error: error response: Server Failure')"
+)
+
 
 def _install_fake_ddgs(monkeypatch, primp_response):
     """Fake ddgs modules whose client ``request`` raises ``state["error"]`` when set."""
@@ -143,9 +148,10 @@ def fake_ddgs(monkeypatch, request):
     return fake
 
 
-def test_web_search_returns_results_after_a_connection_reset(monkeypatch):
+@pytest.mark.parametrize("error", [RESET, DNS_FAILURE], ids = ["connection-reset", "dns"])
+def test_web_search_returns_results_after_a_transport_error(monkeypatch, error):
     fake = _install_fake_ddgs(monkeypatch, WrappingResponse)
-    fake.state["error"] = RESET
+    fake.state["error"] = error
 
     def no_wikipedia(*args, **kwargs):
         raise RuntimeError("offline")
@@ -229,6 +235,44 @@ def test_primp_reset_replays_once_with_constructor_settings(fake_ddgs):
     }
 
 
+@pytest.mark.parametrize(
+    "reason",
+    ["no records found for Query", "error response: Query Refused"],
+    ids = ["nxdomain", "refused"],
+)
+def test_definitive_dns_answers_keep_the_original_error(fake_ddgs, reason):
+    error = FakeDDGSException(f"DNSError: DNSError('error resolving DNS > DNS error: {reason}')")
+    fake_ddgs.state["error"] = error
+    with pytest.raises(FakeDDGSException) as caught:
+        fake_ddgs.HttpClient().request("GET", "https://x/")
+    assert caught.value is error
+    assert fake_ddgs.replays == []
+    assert tools._search_failure_message(error, 300) == f"Search failed: {error}"
+
+
+@pytest.mark.parametrize(("budget", "connect"), [(300, 10), (5, 3)])
+def test_dns_replay_keeps_the_connect_cap_and_remaining_budget(
+    fake_ddgs, monkeypatch, budget, connect
+):
+    fake_ddgs.state["error"] = DNS_FAILURE
+    client = fake_ddgs.HttpClient(timeout = budget)
+    clock = iter([100.0, 102.0])
+    monkeypatch.setattr(tools.time, "monotonic", lambda: next(clock))
+    client.request("GET", "https://x/")
+    [(_, _, config)] = fake_ddgs.replays
+    assert config["timeout"].connect == connect
+    assert config["timeout"].read == budget - 2
+
+
+def test_dns_replay_keeps_the_primp_session_proxy(fake_ddgs):
+    fake_ddgs.state["error"] = DNS_FAILURE
+    client = fake_ddgs.HttpClient()
+    client.client.proxy = "http://vpn-proxy:8080"
+    client.request("GET", "https://x/")
+    [(_, _, config)] = fake_ddgs.replays
+    assert config["proxy"] == "http://vpn-proxy:8080"
+
+
 def test_duckduckgo_reset_replays_without_following_redirects(fake_ddgs):
     fake_ddgs.state["error"] = FakeDDGSException("WriteError: [Errno 104] Connection reset by peer")
     client = fake_ddgs.HttpClient2(headers = {"User-Agent": "DDG"}, timeout = 6)
@@ -240,12 +284,14 @@ def test_duckduckgo_reset_replays_without_following_redirects(fake_ddgs):
     assert config["cookies"] == {"kl": "us-en"}
 
 
-def test_reset_after_the_timeout_is_spent_is_not_replayed(fake_ddgs, monkeypatch):
-    fake_ddgs.state["error"] = RESET
+@pytest.mark.parametrize("error", [RESET, DNS_FAILURE], ids = ["connection-reset", "dns"])
+def test_error_after_the_timeout_is_spent_is_not_replayed(fake_ddgs, monkeypatch, error):
+    fake_ddgs.state["error"] = error
     clock = iter([100.0, 104.5])
     monkeypatch.setattr(tools.time, "monotonic", lambda: next(clock))
-    with pytest.raises(FakeDDGSException, match = "connection reset"):
+    with pytest.raises(FakeDDGSException) as caught:
         fake_ddgs.HttpClient(timeout = 4).request("GET", "https://x/")
+    assert caught.value is error
     assert fake_ddgs.replays == []
 
 

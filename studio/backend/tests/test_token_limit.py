@@ -362,7 +362,7 @@ def test_a_queued_cancel_and_its_waiting_worker_refund_the_override_once():
             assert not _refused()
             cancel_event.set()
 
-        def finish(self):
+        def finish(self, _scope = None):
             pass
 
     app = SimpleNamespace(state = SimpleNamespace(bind_host = "127.0.0.1"))

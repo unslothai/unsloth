@@ -5,39 +5,39 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CSSProperties, type FC, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FC,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type ContextUsageBarInput,
   deriveContextUsageBar,
   formatTokenCountFull,
+  getSeverityColor,
 } from "../lib/context-usage-bar-state";
-
-function getSeverityColor(percent: number): {
-  bar: string;
-  stroke: string;
-  text: string;
-} {
-  if (percent > 85) {
-    return { bar: "bg-red-500", stroke: "stroke-red-500", text: "text-red-500" };
-  }
-  if (percent > 65) {
-    return { bar: "bg-amber-500", stroke: "stroke-amber-500", text: "text-amber-500" };
-  }
-  return {
-    bar: "bg-control-accent",
-    stroke: "stroke-control-accent",
-    text: "text-control-accent",
-  };
-}
+import type { ContextView } from "../utils/context-command";
 
 const RING_RADIUS = 6.25;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
-export const UsageRing: FC<{ percent: number | null; stroke: string }> = ({
-  percent,
-  stroke,
-}) => (
+// Just past the 2-unit ring on both sides, and inside the 16-unit box.
+const MARK_HALF_LENGTH = 1.6;
+
+export const UsageRing: FC<{
+  percent: number | null;
+  stroke: string;
+  /** Share of the window where the chat compacts, drawn as a tick across the ring. */
+  mark?: number | null;
+}> = ({ percent, stroke, mark }) => (
   <svg viewBox="0 0 16 16" aria-hidden={true} className="size-icon shrink-0 -rotate-90">
     <circle cx={8} cy={8} r={RING_RADIUS} fill="none" strokeWidth={2} className="stroke-(--track)" />
     {percent ? (
@@ -51,6 +51,17 @@ export const UsageRing: FC<{ percent: number | null; stroke: string }> = ({
         strokeDasharray={RING_LENGTH}
         strokeDashoffset={RING_LENGTH * (1 - percent / 100)}
         className={cn("transition-[stroke-dashoffset]", stroke)}
+      />
+    ) : null}
+    {typeof mark === "number" ? (
+      <line
+        data-slot="compaction-mark"
+        x1={8 + (RING_RADIUS - MARK_HALF_LENGTH) * Math.cos((mark / 100) * 2 * Math.PI)}
+        y1={8 + (RING_RADIUS - MARK_HALF_LENGTH) * Math.sin((mark / 100) * 2 * Math.PI)}
+        x2={8 + (RING_RADIUS + MARK_HALF_LENGTH) * Math.cos((mark / 100) * 2 * Math.PI)}
+        y2={8 + (RING_RADIUS + MARK_HALF_LENGTH) * Math.sin((mark / 100) * 2 * Math.PI)}
+        strokeWidth={1.1}
+        className="stroke-foreground"
       />
     ) : null}
   </svg>
@@ -132,11 +143,40 @@ function useClickPin(enabled: boolean) {
   };
 }
 
+export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
+type RenderPanel = (renderUsage: RenderContextUsage) => ReactNode;
+
+function ContextBreakdownPreview({ breakdown }: { breakdown: ContextView }) {
+  const t = useT();
+  const totals = { system: 0, tools: 0, messages: 0 };
+  for (const { key, tokens } of breakdown.segments) {
+    const group = key === "memory" ? "system" : key === "skills" || key === "mcp" ? "tools" : key;
+    totals[group] += tokens;
+  }
+  const rows = [
+    { label: t("context.system"), tokens: totals.system },
+    { label: t("context.tools", { count: breakdown.toolNames.length }), tokens: totals.tools },
+    { label: t("context.messages"), tokens: totals.messages },
+    { label: t("context.free"), tokens: breakdown.free },
+  ];
+  return (
+    <dl className="grid gap-2 border-t border-border/40 pt-2" data-slot="context-breakdown">
+      {rows.map(({ label, tokens }) => (
+        <div key={label} className="flex items-center justify-between gap-4">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="font-mono tabular-nums">{formatTokenCountFull(tokens)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export const ContextUsageBar: FC<
   ContextUsageBarInput & {
     className?: string;
     compactUnknownAsIcon?: boolean;
     pinOnClick?: boolean;
+    renderPanel?: RenderPanel;
     /** Replaces the hover surface's shape and colour (the API page's pill). */
     hoverClassName?: string;
     /** Side padding of the face, in --spacing units; the widths below count it. */
@@ -144,9 +184,36 @@ export const ContextUsageBar: FC<
     ringFirst?: boolean;
     /** Text width, never compacting: the ch widths assume the mono face. */
     fitContent?: boolean;
+    breakdown?: ContextView | null;
+    onOpen?: () => void;
+    onClose?: () => void;
   }
-> = ({ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2.5, ringFirst = false, fitContent = false, ...input }) => {
-  const pin = useClickPin(pinOnClick);
+> = ({
+  className,
+  compactUnknownAsIcon = false,
+  pinOnClick = false,
+  renderPanel,
+  hoverClassName,
+  padX = 2.5,
+  ringFirst = false,
+  fitContent = false,
+  breakdown = null,
+  onOpen,
+  onClose,
+  ...input
+}) => {
+  const t = useT();
+  const [panelPinned, setPanelPinned] = useState(false);
+  const [panelHovered, setPanelHovered] = useState(false);
+  const panelOpen = panelPinned || panelHovered;
+  const restoreTriggerFocus = useRef(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const hoverIntent = (open: boolean) => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setPanelHovered(open), open ? 120 : 160);
+  };
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const pin = useClickPin(pinOnClick && !renderPanel);
   const state = deriveContextUsageBar(input);
   if (!state) return null;
 
@@ -169,189 +236,285 @@ export const ContextUsageBar: FC<
   const padStyle = { paddingInline: `calc(${padX} * var(--spacing))` };
   const hover = hoverClassName ?? "rounded-[10px] transition-colors group-hover:bg-chat-icon-bg-hover";
 
-  return (
-    <Tooltip {...pin?.root}>
-      {/* The header squeezes this wrapper; the button inside takes only the face it shows. */}
-      <div
-        style={
-          fitContent
-            ? undefined
-            : ({
-                "--full": fullWidth,
-                "--compact": compactWidth,
-                gridTemplateColumns: "minmax(var(--compact), var(--full))",
-              } as CSSProperties)
-        }
-        className={cn(
-          fitContent ? "flex items-center" : "grid shrink! items-center",
-          "font-mono text-ui-13",
-          className,
-        )}
-      >
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            {...pin?.trigger}
-            aria-label={state.label}
-            style={
-              fitContent
-                ? undefined
-                : {
-                    width:
-                      "calc(clamp(0px, (100% - var(--full) + 1px) * 999, var(--full)) + clamp(0px, (var(--full) - 100% - 1px) * 999, var(--compact)))",
-                  }
+  const detailValueClass = renderPanel ? "font-normal" : "font-mono tabular-nums";
+  const button = (
+    <button
+      type="button"
+      {...pin?.trigger}
+      {...(renderPanel
+        ? {
+            onClick: (event: MouseEvent<HTMLButtonElement>) => {
+              event.preventDefault();
+              clearTimeout(hoverTimer.current);
+              if (panelPinned) {
+                setPanelPinned(false);
+                setPanelHovered(false);
+              } else {
+                restoreTriggerFocus.current = true;
+                setPanelPinned(true);
+                setPanelHovered(true);
+              }
+            },
+            onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(true);
+            },
+            onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(false);
+            },
+          }
+        : {})}
+      aria-label={state.label}
+      style={
+        fitContent
+          ? undefined
+          : {
+              width:
+                "calc(clamp(0px, (100% - var(--full) + 1px) * 999, var(--full)) + clamp(0px, (var(--full) - 100% - 1px) * 999, var(--compact)))",
             }
-            className={cn(
-              "group grid h-full items-center justify-self-end overflow-hidden rounded-[10px] text-chat-icon-fg tabular-nums whitespace-nowrap hover:text-chat-icon-fg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              "[--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]",
-            )}
-          >
-            {fitContent ? null : (
-            <span
-              className="col-start-1 row-start-1 flex h-full items-center justify-center overflow-hidden"
-              style={{ width: "clamp(0px, (var(--full) - 100% - 1px) * 999, 100%)" }}
-            >
-              {compactFace === null ? (
-                <span className={cn("flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center justify-center", hover)}>
-                  <UsageRing percent={percent} stroke={severity.stroke} />
-                </span>
-              ) : (
-                <span className={cn("flex h-full shrink-0 items-center", hover)} style={padStyle}><Face face={compactFace} /></span>
-              )}
-            </span>
-            )}
-            <span
-              className="col-start-1 row-start-1 h-full overflow-hidden"
-              style={fitContent ? undefined : { width: "clamp(0px, (100% - var(--full) + 1px) * 999, var(--full))" }}
-            >
-              <span
-                className={cn("flex h-full items-center", fitContent ? "gap-1.5" : "w-(--full) gap-2", hover)}
-                style={padStyle}
-              >
-                {showRing && ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} /> : null}
-                <Face face={face} />
-                {showRing && !ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} /> : null}
-              </span>
-            </span>
-          </button>
-        </TooltipTrigger>
-      </div>
-      <TooltipContent
-        side="bottom"
-        sideOffset={8}
-        variant="none"
-        className="dropdown-surface rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
+      }
+      className={cn(
+        "group grid h-full items-center justify-self-end overflow-hidden rounded-[10px] text-chat-icon-fg tabular-nums whitespace-nowrap hover:text-chat-icon-fg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "[--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]",
+      )}
+    >
+      {fitContent ? null : (
+      <span
+        className="col-start-1 row-start-1 flex h-full items-center justify-center overflow-hidden"
+        style={{ width: "clamp(0px, (var(--full) - 100% - 1px) * 999, 100%)" }}
       >
-        <div className="grid min-w-48 gap-2 text-sm">
-          {percent !== null ? (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">
-                {input.estimated ? "Estimated context usage" : "Context usage"}
-              </span>
-              <span className={cn("font-mono tabular-nums font-medium", severity.text)}>
-                {input.estimated ? "~" : ""}
-                {percent.toFixed(1)}%
-              </span>
-            </div>
-          ) : null}
-          {promptTokens !== undefined && (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">Prompt tokens</span>
-              <span className="font-mono tabular-nums">
-                {formatTokenCountFull(promptTokens)}
-              </span>
-            </div>
-          )}
-          {completionTokens !== undefined && (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">Completion</span>
-              <span className="font-mono tabular-nums">
-                {formatTokenCountFull(completionTokens)}
-              </span>
-            </div>
-          )}
-          {(input.compactionCount ?? 0) > 0 && (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">Compactions</span>
-              <span className="font-mono tabular-nums">
-                {input.compactionCount}
-              </span>
-            </div>
-          )}
-          {cached !== undefined && cached > 0 && (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">Cache hits</span>
-              <span className="font-mono tabular-nums">
-                {formatTokenCountFull(cached)}
-              </span>
-            </div>
-          )}
-          {cacheWrites !== undefined && cacheWrites > 0 && (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">Cache writes</span>
-              <span className="font-mono tabular-nums">
-                {formatTokenCountFull(cacheWrites)}
-              </span>
-            </div>
-          )}
-          {percent !== null || state.hasUsageDetails ? (
-            <div className="my-0.5 border-t border-border/40" />
-          ) : null}
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-muted-foreground">{state.totalRowName}</span>
-            <span className="font-mono tabular-nums">{state.totalRowValue}</span>
-          </div>
-          {input.estimated ? (
-            <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
-              Estimated from the chat&apos;s text, without attachments. A
-              loaded model replaces it with an exact count.
-            </div>
-          ) : null}
-          {advice !== "none" ? (
-            <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
-              {advice === "mlx-past-limit" ? (
-                <>
-                  Past the context limit. The chat keeps going rather than
-                  stopping here, but the model can no longer hold the whole
-                  conversation: answers get slower and less accurate, and a
-                  long enough chat can still run out of memory. Increase{" "}
-                  <span className="font-medium">Context Length</span> in the
-                  chat Settings panel to fit it all.
-                </>
-              ) : advice === "mlx-near-limit" ? (
-                <>
-                  Close to the context limit. Past it the chat keeps going, but
-                  answers get slower and less accurate. Increase{" "}
-                  <span className="font-medium">Context Length</span> in the
-                  chat Settings panel to fit the whole conversation.
-                </>
-              ) : advice === "mlx-refuses-past-limit" ? (
-                <>
-                  Close to the context limit. This model quantizes its cache
-                  instead of capping it, so{" "}
-                  <span className="font-medium">Context Length</span> is applied
-                  to each request rather than to the cache: past it the request
-                  is refused instead of the chat slowing down. Increase it in
-                  the chat Settings panel, or shorten the conversation.
-                </>
-              ) : advice === "unenforced-limit" ? (
-                <>
-                  This model builds its own cache, so{" "}
-                  <span className="font-medium">Context Length</span> is the
-                  window it was sized for, not a limit on it: the cache keeps
-                  growing and lowering the setting will not save memory.
-                </>
-              ) : (
-                <>
-                  Close to the context limit. Generation will stop at 100%.
-                  Increase <span className="font-medium">Context Length</span> in
-                  the chat Settings panel to keep going.
-                </>
-              )}
-            </div>
-          ) : null}
+        {compactFace === null ? (
+          <span className={cn("flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center justify-center", hover)}>
+            <UsageRing percent={percent} stroke={severity.stroke} mark={state.compactMarkPercent} />
+          </span>
+        ) : (
+          <span className={cn("flex h-full shrink-0 items-center", hover)} style={padStyle}><Face face={compactFace} /></span>
+        )}
+      </span>
+      )}
+      <span
+        className="col-start-1 row-start-1 h-full overflow-hidden"
+        style={fitContent ? undefined : { width: "clamp(0px, (100% - var(--full) + 1px) * 999, var(--full))" }}
+      >
+        <span
+          className={cn("flex h-full items-center", fitContent ? "gap-1.5" : "w-(--full) gap-2", hover)}
+          style={padStyle}
+        >
+          {showRing && ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} mark={state.compactMarkPercent} /> : null}
+          <Face face={face} />
+          {showRing && !ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} mark={state.compactMarkPercent} /> : null}
+        </span>
+      </span>
+    </button>
+  );
+
+  const trigger = (
+    <div
+      style={
+        fitContent
+          ? undefined
+          : ({
+              "--full": fullWidth,
+              "--compact": compactWidth,
+              gridTemplateColumns: "minmax(var(--compact), var(--full))",
+            } as CSSProperties)
+      }
+      className={cn(
+        fitContent ? "flex items-center" : "grid shrink! items-center",
+        "font-mono text-ui-13",
+        className,
+      )}
+    >
+      <TooltipTrigger asChild disableClickToggle={!!renderPanel}>
+        {renderPanel ? <PopoverTrigger asChild>{button}</PopoverTrigger> : button}
+      </TooltipTrigger>
+    </div>
+  );
+
+  const renderUsage = (includeTotals = true) => (
+    <div className={cn(
+      "grid min-w-48",
+      renderPanel ? "gap-1 text-ui-13 leading-5 tabular-nums" : "gap-2 text-sm",
+    )}>
+      {percent !== null && includeTotals ? (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">
+            {input.estimated ? "Estimated context usage" : "Context usage"}
+          </span>
+          <span className={cn(detailValueClass, !renderPanel && ["font-medium", severity.text])}>
+            {input.estimated ? "~" : ""}
+            {percent.toFixed(1)}%
+          </span>
         </div>
-      </TooltipContent>
+      ) : null}
+      {promptTokens !== undefined && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Prompt tokens</span>
+          <span className={detailValueClass}>
+            {formatTokenCountFull(promptTokens)}
+          </span>
+        </div>
+      )}
+      {completionTokens !== undefined && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Completion</span>
+          <span className={detailValueClass}>
+            {formatTokenCountFull(completionTokens)}
+          </span>
+        </div>
+      )}
+      {(input.compactionCount ?? 0) > 0 && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Compactions</span>
+          <span className={detailValueClass}>
+            {input.compactionCount}
+          </span>
+        </div>
+      )}
+      {typeof input.compactAt === "number" && input.compactAt > 0 && (
+        <div
+          className="flex items-center justify-between gap-4"
+          data-slot="compaction-trigger-row"
+        >
+          <span className="text-muted-foreground">Auto-compacts at</span>
+          <span className={detailValueClass}>
+            {formatTokenCountFull(input.compactAt)}
+          </span>
+        </div>
+      )}
+      {cached !== undefined && cached > 0 && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Cache hits</span>
+          <span className={detailValueClass}>
+            {formatTokenCountFull(cached)}
+          </span>
+        </div>
+      )}
+      {cacheWrites !== undefined && cacheWrites > 0 && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Cache writes</span>
+          <span className={detailValueClass}>
+            {formatTokenCountFull(cacheWrites)}
+          </span>
+        </div>
+      )}
+      {includeTotals && (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-4",
+            (percent !== null || state.hasUsageDetails) &&
+              "mt-0.5 border-t border-border/40 pt-2.5",
+          )}
+        >
+          <span className="text-muted-foreground">{state.totalRowName}</span>
+          <span className={detailValueClass}>{state.totalRowValue}</span>
+        </div>
+      )}
+      {input.estimated ? (
+        <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
+          Estimated from the chat&apos;s text, without attachments. A
+          loaded model replaces it with an exact count.
+        </div>
+      ) : null}
+      {advice !== "none" ? (
+        <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
+          {advice === "mlx-past-limit" ? (
+            <>
+              Past the context limit. The chat keeps going rather than
+              stopping here, but the model can no longer hold the whole
+              conversation: answers get slower and less accurate, and a
+              long enough chat can still run out of memory. Increase{" "}
+              <span className="font-medium">Context</span> in the
+              chat Settings panel to fit it all.
+            </>
+          ) : advice === "mlx-near-limit" ? (
+            <>
+              Close to the context limit. Past it the chat keeps going, but
+              answers get slower and less accurate. Increase{" "}
+              <span className="font-medium">Context</span> in the
+              chat Settings panel to fit the whole conversation.
+            </>
+          ) : advice === "mlx-refuses-past-limit" ? (
+            <>
+              Close to the context limit. This model quantizes its cache
+              instead of capping it, so{" "}
+              <span className="font-medium">Context</span> is applied
+              to each request rather than to the cache: past it the request
+              is refused instead of the chat slowing down. Increase it in
+              the chat Settings panel, or shorten the conversation.
+            </>
+          ) : advice === "unenforced-limit" ? (
+            <>
+              This model builds its own cache, so{" "}
+              <span className="font-medium">Context</span> is the
+              window it was sized for, not a limit on it: the cache keeps
+              growing and lowering the setting will not save memory.
+            </>
+          ) : (
+            <>
+              Close to the context limit. Generation will stop at 100%.
+              Increase <span className="font-medium">Context</span> in
+              the chat Settings panel to keep going.
+            </>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+  const control = (
+    <Tooltip
+      {...pin?.root}
+      open={renderPanel ? false : pin?.root.open}
+      onOpenChange={(open) => {
+        pin?.root.onOpenChange(open);
+        if (open && !renderPanel) onOpen?.();
+        if (!open) onClose?.();
+      }}
+    >
+      {trigger}
+      {!renderPanel && (
+        <TooltipContent
+          side="bottom"
+          sideOffset={8}
+          variant="none"
+          className="dropdown-surface grid gap-2 rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
+        >
+          {renderUsage()}
+          {breakdown && <ContextBreakdownPreview breakdown={breakdown} />}
+        </TooltipContent>
+      )}
     </Tooltip>
+  );
+
+  if (!renderPanel) return control;
+  return (
+    <Popover
+      open={panelOpen}
+      onOpenChange={(open) => {
+        if (open) return;
+        clearTimeout(hoverTimer.current);
+        setPanelPinned(false);
+        setPanelHovered(false);
+      }}
+    >
+      {control}
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={8}
+        aria-label={t("context.title")}
+        className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
+        onPointerEnter={() => clearTimeout(hoverTimer.current)}
+        onPointerLeave={() => hoverIntent(false)}
+        onOpenAutoFocus={(event) => {
+          if (!panelPinned) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreTriggerFocus.current) event.preventDefault();
+          restoreTriggerFocus.current = false;
+        }}
+      >
+        {renderPanel(renderUsage)}
+      </PopoverContent>
+    </Popover>
   );
 };

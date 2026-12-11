@@ -16,7 +16,9 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 type Utterance = { status: { type: string }; cancel: () => void };
 type Adapter = {
   readAloudChunks: (text: string) => string[];
-  StudioSpeechSynthesisAdapter: new () => { speak: (text: string) => Utterance };
+  StudioSpeechSynthesisAdapter: new () => {
+    speak: (text: string, lang?: string, options?: { systemFallback?: boolean }) => Utterance;
+  };
 };
 
 class FakeAudio {
@@ -43,7 +45,7 @@ class FakeAudio {
   }
 }
 
-function load() {
+function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { canProbeLinuxVoice: () => false }) {
   const spoken: string[] = [];
   const answers: ((v: unknown) => void)[] = [];
   const adapter = loadWithStubs<Adapter>(
@@ -54,6 +56,9 @@ function load() {
           if (input === "/api/inference/loaded-models" || input === "/v1/models") return { ok: true, status: 200, json: async () => ({ data: [] }) };
           spoken.push(JSON.parse(init?.body ?? "{}").messages[0].content);
           await new Promise((resolve) => answers.push(resolve));
+          if (spoken.length > failFrom) {
+            return { ok: false, status: 400, json: async () => ({ detail: "No model loaded" }) };
+          }
           return { ok: true, status: 200, json: async () => ({ audio: { data: String(spoken.length) } }) };
         },
       },
@@ -61,6 +66,7 @@ function load() {
       "@/lib/format-fastapi-error": formatError,
       "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
       "../voice/speech-text": speechText,
+      "../voice/linux-system-voice": linuxVoice,
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": { markdownToSpeechText: (text: string) => text },
       "../stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({}) } },
@@ -68,10 +74,10 @@ function load() {
       "../external-providers": { getExternalProviderApiKey: () => "" },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: {
-          getState: () => ({ ttsEngine: "studio", ttsStudioVoiceId: "", ttsRate: 1, ttsVolume: 1 }),
+          getState: () => ({ ttsEngine: engine, ttsStudioVoiceId: "", ttsRate: 1, ttsPitch: 1, ttsVolume: 1 }),
         },
       },
-      "@/lib/toast": { toast: { error: () => {}, warning: () => {} } },
+      "@/lib/toast": { toast: { error: () => {}, warning: () => {}, info: () => {} } },
       "@/features/audio/audio-workspace-constants": { TTS_MAX_TOKENS: 1000 },
     },
   );
@@ -126,6 +132,40 @@ test("playback starts after the first chunk and the next one synthesizes while i
   assert.equal(FakeAudio.live.length, total);
   assert.equal(utterance.status.type, "ended");
   assert.deepEqual(spoken, adapter.readAloudChunks(REPLY));
+});
+
+for (const systemFallback of [true, false]) test(`a missing speech model mid-reply ${systemFallback ? "resumes on the device voice at the first unplayed chunk" : "ends with an error when the caller asked for no fallback"}`, async () => {
+  FakeAudio.live = [];
+  const said: string[] = [];
+  const g = globalThis as Record<string, unknown>;
+  g.Audio = FakeAudio;
+  g.window = g;
+  g.speechSynthesis = { getVoices: () => [], cancel: () => {}, speak: (u: { text: string }) => said.push(u.text) };
+  g.SpeechSynthesisUtterance = class {
+    text: string;
+    constructor(text: string) {
+      this.text = text;
+    }
+    addEventListener() {}
+  };
+  try {
+    const { adapter, answers } = load(1);
+    const u = new adapter.StudioSpeechSynthesisAdapter().speak(REPLY, "en", { systemFallback });
+    await tick();
+    answers.shift()?.(undefined);
+    await tick();
+    answers.shift()?.(undefined);
+    await tick();
+    FakeAudio.live[0]?.end();
+    await tick();
+    const chunks = adapter.readAloudChunks(REPLY);
+    assert.deepEqual(said, systemFallback ? [chunks.slice(1).join(" ")] : []);
+    assert.equal(u.status.type, systemFallback ? "running" : "ended");
+  } finally {
+    Reflect.deleteProperty(g, "window");
+    Reflect.deleteProperty(g, "speechSynthesis");
+    Reflect.deleteProperty(g, "SpeechSynthesisUtterance");
+  }
 });
 
 test("cancel stops playback and requests nothing further", async () => {
@@ -248,4 +288,80 @@ test("an initial in a name stays with the surname", () => {
   assert.deepEqual(speechText.splitIntoSentences("Ask John F. Kennedy about it."), ["Ask John F. Kennedy about it."]);
   // After a lowercase word a single letter ends the sentence.
   assert.deepEqual(speechText.splitIntoSentences("Pick option A. Then run it."), ["Pick option A.", "Then run it."]);
+});
+
+test("Linux system speech carries the translation language and settings and stops without a model request", async () => {
+  const calls: unknown[] = [];
+  const linux = {
+    canProbeLinuxVoice: () => true,
+    linuxVoiceAvailable: async () => true,
+    speakLinuxVoice: (speech: unknown, onEnd: (reason: string) => void) => {
+      calls.push(speech);
+      return () => onEnd("cancelled");
+    },
+  };
+  const { adapter, spoken } = load(Infinity, "system", linux);
+  const utterance = new adapter.StudioSpeechSynthesisAdapter().speak("Bonjour.", "fr");
+  await tick(1);
+  assert.deepEqual(calls, [{ text: "Bonjour.", lang: "fr", rate: 1, pitch: 1, volume: 1 }]);
+  assert.equal(utterance.status.type, "running");
+  utterance.cancel();
+  assert.equal(utterance.status.type, "ended");
+  assert.deepEqual(spoken, []);
+});
+
+test("a stop during Linux voice discovery prevents late speech or model generation", async () => {
+  let resolve!: (available: boolean) => void;
+  let starts = 0;
+  const { adapter, spoken } = load(Infinity, "system", {
+    canProbeLinuxVoice: () => true,
+    linuxVoiceAvailable: () => new Promise<boolean>((done) => { resolve = done; }),
+    speakLinuxVoice: () => { starts++; },
+  });
+  const utterance = new adapter.StudioSpeechSynthesisAdapter().speak("Stop me.");
+  utterance.cancel();
+  resolve(true);
+  await tick(1);
+  assert.equal(utterance.status.type, "ended");
+  assert.equal(starts, 0);
+  assert.deepEqual(spoken, []);
+});
+
+test("a desktop without Speech Dispatcher keeps the existing Unsloth model path", async () => {
+  const { adapter, spoken, answers } = load(Infinity, "system", {
+    canProbeLinuxVoice: () => true,
+    linuxVoiceAvailable: async () => false,
+  });
+  const utterance = new adapter.StudioSpeechSynthesisAdapter().speak("Hello.");
+  await tick(1);
+  assert.deepEqual(spoken, ["Hello."]);
+  utterance.cancel();
+  answers.shift()?.(undefined);
+});
+
+test("Translate falls back to Linux speech at the first unplayed sentence after a model unload", async () => {
+  FakeAudio.live = [];
+  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+  const said: string[] = [];
+  let probes = 0;
+  const { adapter, answers } = load(1, "studio", {
+    canProbeLinuxVoice: () => true,
+    linuxVoiceAvailable: async () => { probes++; return true; },
+    speakLinuxVoice: (speech: { text: string; lang: string }) => {
+      assert.equal(speech.lang, "en");
+      said.push(speech.text);
+      return () => {};
+    },
+  });
+  const u = new adapter.StudioSpeechSynthesisAdapter().speak(REPLY, "en", { systemFallback: true });
+  await tick(1);
+  answers.shift()?.(undefined);
+  await tick();
+  assert.equal(probes, 0, "a loaded model does not need to discover native voices");
+  answers.shift()?.(undefined);
+  await tick(1);
+  FakeAudio.live[0].end();
+  await tick(1);
+  assert.deepEqual(said, [adapter.readAloudChunks(REPLY).slice(1).join(" ")]);
+  assert.equal(u.status.type, "running");
 });

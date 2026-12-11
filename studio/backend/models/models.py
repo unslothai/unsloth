@@ -37,6 +37,14 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "LoRA rank (r) if applicable",
     )
+    adapter_params: Optional[int] = Field(
+        None,
+        description = "Parameter count of the adapter weights (safetensors header); None if unknown",
+    )
+    adapter_bytes: Optional[int] = Field(
+        None,
+        description = "On-disk size of the adapter weights file; None if unknown",
+    )
     is_quantized: bool = Field(
         False,
         description = "Whether the model uses BNB quantization (e.g. bnb-4bit)",
@@ -47,6 +55,11 @@ class ModelCheckpoints(BaseModel):
         "config (dora / full_state / moe_target_parameters / non_uniform); "
         "None for non-adapter runs. A None VALUE means unverified (e.g. "
         "full_state without a weight-header probe).",
+    )
+    gguf_base: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "For a run trained on a GGUF: the GGUF's repo (None outside the HF cache), file name "
+        "and quant; None otherwise.",
     )
 
 
@@ -126,6 +139,14 @@ class ModelDetails(BaseModel):
     model_size_bytes: Optional[int] = Field(
         None, description = "Total size of model weight files in bytes"
     )
+    bnb_4bit: bool = Field(
+        False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
+    )
+    training_gguf_file: Optional[str] = Field(
+        None,
+        description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",
+    )
+    training_gguf_quant: Optional[str] = Field(None, description = "That GGUF's quant, e.g. Q4_K_M")
 
 
 class LoRAInfo(BaseModel):
@@ -154,6 +175,22 @@ class LoRAInfo(BaseModel):
         "config (dora / full_state / moe_target_parameters / non_uniform); "
         "None when no adapter config was found. A None VALUE means "
         "unverified.",
+    )
+    is_decision: bool = Field(
+        False,
+        description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
+    )
+    gguf_base: Optional[str] = Field(
+        None,
+        description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "
+        "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
+        "to this base.",
+    )
+    gguf_adapter: Optional[str] = Field(
+        None,
+        description = "Absolute path of the LoRA adapter GGUF this row holds (a GGUF training "
+        "run or a LoRA Only > GGUF export), whether or not its base was found. Chat can attach "
+        "it to a matching base GGUF with llama-server --lora.",
     )
 
 
@@ -408,6 +445,14 @@ class BrowseEntry(BaseModel):
     )
 
 
+class BrowsePlace(BaseModel):
+    path: str
+    label: str
+    kind: str = Field(
+        ..., description = "`home`, `user`, `drive` or `models`: picks the icon and group"
+    )
+
+
 class BrowseFoldersResponse(BaseModel):
     """Response schema for the folder browser endpoint."""
 
@@ -433,6 +478,10 @@ class BrowseFoldersResponse(BaseModel):
             "Handy starting points (home, HF cache, already-registered "
             "scan folders). Rendered as quick-pick chips above the list."
         ),
+    )
+    places: List[BrowsePlace] = Field(
+        default_factory = list,
+        description = "The suggestions again, each with a short label and a kind.",
     )
     truncated: bool = Field(
         False,

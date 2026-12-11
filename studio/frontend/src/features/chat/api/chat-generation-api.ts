@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { CharacterReplyMeta } from "@/features/characters";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
   OpenAIChatChunk,
@@ -10,6 +12,7 @@ import type {
 } from "../types/api";
 
 import { skillLoadCardEvent } from "./skill-load-event";
+import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 export type ChatGenerationStatus =
   | "queued"
   | "running"
@@ -45,6 +48,8 @@ export interface CreateChatGenerationRunInput {
   requestPayload: OpenAIChatCompletionsRequest;
   /** Stop the run once no tab follows it, instead of finishing in the background. Sent only when set. */
   stopWhenUnattended?: boolean;
+  /** A character chat's speaker for this reply, stored on the reply when the run is made. */
+  assistantRoleplay?: CharacterReplyMeta;
 }
 
 export interface ChatGenerationEvent {
@@ -150,6 +155,9 @@ export function isLegacyFallbackChatGenerationAdmissionError(
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "Credentials cannot be persisted") ||
+    (error instanceof ChatGenerationApiError &&
+      error.status === 400 &&
+      error.message === "This connection's chat runs use the legacy streaming path") ||
     // A media payload rejection is a policy signal to use the legacy stream, not an error.
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
@@ -171,15 +179,9 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = (body as { detail?: unknown; message?: unknown } | null)
-      ?.detail;
-    const message = (body as { message?: unknown } | null)?.message;
     throw new ChatGenerationApiError(
-      typeof detail === "string"
-        ? detail
-        : typeof message === "string"
-          ? message
-          : `Chat generation request failed (${response.status})`,
+      formatApiErrorBody(body) ??
+        `Chat generation request failed (${response.status})`,
       response.status,
       response.headers.has("X-Unsloth-Token-Limit"),
     );
@@ -250,18 +252,50 @@ export function explicitStopSignal(signal: AbortSignal): {
   };
 }
 
+// Failures while hidden (a locked phone) do not count.
+const ADMISSION_VISIBLE_ATTEMPTS = 4;
+
+function pageIsHidden(): boolean {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  );
+}
+
 export async function supportsChatGenerationRuns(
   threadId: string,
   signal?: AbortSignal,
+  options: {
+    isHidden?: () => boolean;
+    delay?: (failures: number) => number;
+  } = {},
 ): Promise<boolean> {
   const query = new URLSearchParams({ threadId });
-  const response = await authFetch(
-    `/api/inference/chat-runs/active?${query.toString()}`,
-    { signal },
-  );
-  if (response.status === 404 || response.status === 405) return false;
-  await json<{ runs: ChatGenerationRun[] }>(response);
-  return true;
+  const isHidden = options.isHidden ?? pageIsHidden;
+  let failures = 0;
+  let visibleFailures = 0;
+  while (true) {
+    try {
+      const response = await authFetch(
+        `/api/inference/chat-runs/active?${query.toString()}`,
+        { signal },
+      );
+      if (response.status === 404 || response.status === 405) return false;
+      await json<{ runs: ChatGenerationRun[] }>(response);
+      return true;
+    } catch (error) {
+      if (signal?.aborted || isPermanent(error)) throw error;
+      failures += 1;
+      if (!isHidden()) visibleFailures += 1;
+      if (visibleFailures >= ADMISSION_VISIBLE_ATTEMPTS) throw error;
+      await waitForReconnect(
+        (options.delay ?? reconnectDelay)(failures),
+        signal,
+      );
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+    }
+  }
 }
 
 export async function getActiveChatGenerationRuns(
@@ -418,6 +452,7 @@ async function* streamChatGenerationEvents(
         if (data.length > 0) {
           const event = JSON.parse(data.join("\n")) as ChatGenerationEvent;
           if (event.type === "chunk") {
+            notifyChatImageToolSettled(event.payload);
             event.payload = normalizeChatGenerationChunkPayload(event.payload);
           }
           onActivity?.();

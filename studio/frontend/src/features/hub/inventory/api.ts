@@ -36,6 +36,7 @@ export type BaseModelSource = "huggingface" | "local" | "unknown";
 
 export interface BackendModelCapabilities {
   can_train?: boolean;
+  train_block_reason?: string | null;
   can_chat?: boolean;
   can_delete?: boolean;
   can_download?: boolean;
@@ -211,6 +212,8 @@ export interface GgufVariantDetail {
   partial?: boolean;
   partial_transport?: string | null;
   partial_resumable?: boolean;
+  /** An empty leftover quant folder, listed only so it can be deleted; no such file exists. */
+  cleanable?: boolean;
   /** Variants sharing this key share one companion download footprint. */
   dependency_key?: string | null;
   /** Precision of the Engram table this quant ships with, when the repo publishes others. */
@@ -468,6 +471,16 @@ export async function revealLocalModel(path: string, id?: string): Promise<void>
     body: JSON.stringify({ path, id }),
   });
   await throwIfNotOk(response);
+}
+
+export async function deleteUploadedDataset(id: string): Promise<void> {
+  const response = await authFetch("/api/hub/datasets/local/upload", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  await throwIfNotOk(response);
+  bumpInventoryVersion();
 }
 
 export async function deleteLocalModel(path: string, id?: string): Promise<void> {

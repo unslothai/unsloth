@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
+import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
+import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
@@ -21,9 +25,12 @@ import {
 import { llamaServerLoadFields } from "../lib/load-request";
 import {
   clearedServerTuningState,
+  committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { applyRememberedToolApproval } from "../tool-approval";
+import { isNpuModelId } from "@/features/npu";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
@@ -39,6 +46,13 @@ import {
   listLocalModels,
 } from "@/features/hub/inventory/api";
 import { isHiddenModelId } from "@/features/hub/lib/hidden-models";
+// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+import {
+  pinnedCheckpoint,
+  servedCheckpoint,
+} from "@/features/hub/lib/model-identity";
+import { isTranslationHeldSlot, isTranslationOnlyRepo } from "@/lib/translation-models";
+import { isOtherCacheSnapshot } from "@/features/model-picker/inventory/local-cache-snapshot";
 import {
   isServedByLlamaCpp,
   resumesThought,
@@ -46,7 +60,6 @@ import {
   loadedContextFields,
   resolveInitialConfig,
 } from "@/features/model-picker/model-config/per-model-config";
-import { isMlxId } from "@/features/model-picker/components/model-selector/recommended-fit";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
@@ -79,12 +92,16 @@ function userTexts(
 }
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
+import { computerUseAsk } from "@/features/computer-use/summary";
+import { sandboxPathsFrom } from "../utils/sandbox-paths";
+import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedSandboxReceiptPath,
   extractCreatedFiles,
   isSandboxFileList,
   isSandboxToolResult,
@@ -122,6 +139,7 @@ import {
 import { parseParamCountB } from "@/lib/model-size";
 import { createLoadingToastIcon, toast } from "@/lib/toast";
 import { notifyPromptQueueRunFailed } from "../utils/prompt-queue-boundary";
+import { systemPromptClock } from "../utils/system-prompt-clock";
 import {
   providerCompactionConnectionKey,
   providerCompactionForTarget,
@@ -140,9 +158,11 @@ import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
   apiCompactionRequestFields,
+  autoCompactPercentForModel,
   ggufCompactionRequestFields,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
+import { localCompactionFields, localSamplingFields } from "../utils/local-request-fields";
 import { resolveModelCatalogEntry } from "../model-catalog";
 import { prepareComparePaneRun } from "../compare-run-ownership";
 import {
@@ -160,9 +180,9 @@ import {
 } from "../utils/deep-research-handoff";
 import {
   consumeQueuedChatRunSettings,
-  shouldPersistRunModel,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -188,6 +208,8 @@ import {
   supportsProviderPromptCacheTtl,
   supportsProviderPromptCaching,
   toExternalBackendProviderType,
+  isGeminiApiProviderType,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 } from "../external-providers";
 
 import {
@@ -267,10 +289,9 @@ import {
   clampReasoningEffortToLevels,
   externalMaxOutputTokensNeedsConnectionCap,
   externalStopWindow,
-  getExternalMaxOutputTokens,
+  externalRequestMaxTokens,
   getPublishedExternalMaxOutputTokens,
   getGroundedExternalMaxOutputTokens,
-  getExternalMinOutputTokens,
   getExternalReasoningCapabilities,
   providerModelReplaysReasoning,
   providerSupportsPreserveThinking,
@@ -285,6 +306,7 @@ import {
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
+import { useGlobalSystemPromptStore } from "../stores/global-system-prompt-store";
 import { ragScopeContextLength } from "./rag-context-length";
 import {
   type PendingImageEditReference,
@@ -305,21 +327,29 @@ import {
   withChatOwnedSettings,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
+  chatOwnedSamplingKeys,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
+  RECOMMENDED_SAMPLING_KEYS,
+  type RecommendedSamplingKey,
   loadedContextForParams,
   localMaxTokensCeiling,
+  mergeBackendRecommendedInference,
+  recommendedValuesForPick,
   unreportedWindowMaxTokens,
   resolveFitMaxSeqLength,
   resolveExplicitCtxPin,
   retainedContextPin,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
+import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { takeThreadCompactionRequest } from "../stores/compact-request-store";
+import { withComparePaneReasoning } from "../stores/compare-reasoning-store";
+import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
@@ -334,6 +364,7 @@ import type {
   GgufVariantDetail,
   InferenceStatusResponse,
   LoadModelRequest,
+  LoadModelResponse,
   OpenAIChatChunk,
   OpenAIChatCompletionsRequest,
   OpenAIChatMessage,
@@ -341,7 +372,7 @@ import type {
   OpenAIReasoningContentPart,
   ProviderCompactionContentPart,
 } from "../types/api";
-import { modelReadsSamplingSeed, type ChatModelRow } from "../types/runtime";
+import { type InferenceParams, modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
   getStoredChatThread,
@@ -358,6 +389,12 @@ import {
   recordLastLocalModelLoad,
   type LastLocalModelKind,
 } from "../utils/last-local-model-load";
+import {
+  failureLabelFor,
+  rememberedMissNote,
+  sameVariant,
+  withRememberedMiss,
+} from "../utils/auto-load-remembered";
 import { createRetryableSharedRead } from "../utils/retryable-shared-read";
 import {
   createImageGateRunOwner,
@@ -365,8 +402,13 @@ import {
 } from "../utils/image-input-support";
 import {
   appendCompactionMarker,
+  COMPACTION_FAILURE_TEXT,
+  COMPACTION_NOTICE_LABEL,
+  COMPACTION_NOTICE_TEXT,
+  type CompactionFailureReason,
   type CompactionMarker,
   compactionAnchorToolCallId,
+  compactionNoticeKind,
   historyCannotHelp,
   latestTurnIsTheProblem,
   latestTurnOwnTokens,
@@ -375,7 +417,9 @@ import {
 } from "../utils/context-truncation";
 import {
   createThinkTagTracker,
+  deltaReasoningText,
   extractDeltaText,
+  markLiteralThinkTags,
   parseAssistantContent,
 } from "../utils/parse-assistant-content";
 import { createSegmentedAssistantText } from "../utils/incremental-assistant-content";
@@ -384,6 +428,7 @@ import {
   stripTrailingTemplatePlaceholder,
 } from "../utils/trailing-template-placeholder";
 import {
+  MAX_HELD_CHARS,
   TRAILING_PUBLISH,
   createStreamPublishGate,
   withTrailingPublish,
@@ -426,12 +471,15 @@ import {
 import {
   generateAudio,
   GenerationLengthError,
+  createReasoningOnlyLengthCheck,
+  offersKvCacheHint,
   fetchGgufStagedMetadata,
   getChatAgentsMd,
   getInferenceStatus,
   listCachedGguf,
   listCachedModels,
   listGgufVariants,
+  LoadModelError,
   loadModel,
   streamChatCompletions,
   StreamInterruptedError,
@@ -775,14 +823,20 @@ function stringifyTemplateValue(value: unknown): string {
   }
 }
 
+/** Read at send time, so a Settings edit applies to the next request of every chat and model. */
+function resolveGlobalSystemPrompt(now: Date): string {
+  const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
+  return resolveSystemPromptVariables(systemPrompt, systemVariables, now);
+}
+
 function resolveSystemPromptVariables(
   prompt: string,
   customVariablesRaw: string,
+  now: Date,
 ): string {
   if (!prompt) {
     return prompt;
   }
-  const now = new Date();
   const localDate = formatLocalDate(now);
   const localTime = formatLocalTime(now);
   const systemVariables: Record<string, string> = {
@@ -861,14 +915,6 @@ async function updateStoredChatThreadEventually(
     if (updated) return;
     await wait(50);
   }
-}
-
-function estimateTokenCount(text: string): number | undefined {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return Math.max(1, Math.round(trimmed.length / 4));
 }
 
 function buildTiming(
@@ -1012,6 +1058,11 @@ function toOpenAIImageEditReferenceMessage(
       : {}),
   });
   return { role: "assistant", content };
+}
+
+function messageImportedFrom(message: RunMessage): unknown {
+  return (message as { metadata?: { custom?: Record<string, unknown> } }).metadata?.custom
+    ?.importedFrom;
 }
 
 // Use metadata, not spoofable text: Anthropic keeps refusing while refusals stay in context.
@@ -1220,6 +1271,7 @@ export function isMcpImageToolResult(val: unknown): val is McpImageToolResult {
 
 function serializeToolResultPart(
   part: ToolCallMessagePart,
+  importedFrom?: unknown,
 ): SerializedToolResult | null {
   const tc = part as ToolCallMessagePart;
   const result = (tc as { result?: unknown }).result;
@@ -1250,7 +1302,7 @@ function serializeToolResultPart(
     content = replayText.length > 0 ? replayText : JSON.stringify({ result: "" });
     // Gated on the image tool name, not shape: a client tool may return {text, images}, and
     // appending the envelope would hand its bytes to the model as image input.
-    if (isMcpImageToolResult(result) && isImageToolName(tc.toolName)) {
+    if (isMcpImageToolResult(result) && isImageToolName(tc.toolName, importedFrom)) {
       content += mcpImagesEnvelope(result.images);
     } else if (isMcpToolName(tc.toolName)) {
       const uiImages = mcpUiReplayImages(result, tc.toolName ?? "");
@@ -1677,7 +1729,7 @@ function serializeAssistantReplayMessages(
       const toolCall = serializeAssistantToolCallPart(toolPart);
       if (!toolCall) continue;
 
-      const toolResult = serializeToolResultPart(toolPart);
+      const toolResult = serializeToolResultPart(toolPart, messageImportedFrom(message));
       if (!toolResult && !canReplayToolCallWithoutRoleTool(toolPart)) {
         continue;
       }
@@ -2010,33 +2062,46 @@ export function messagesUsePrivateContent(messages: RunMessages): boolean {
   });
 }
 
-/** Every clip on the newest user message, in the order it was attached. */
-function latestUserAudioClips(messages: RunMessages): string[] {
-  messages = messages.map(modelVisibleMessage);
+function userAudioClips(message: RunMessage): string[] {
+  message = modelVisibleMessage(message);
   const clips: string[] = [];
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (!message || message.role !== "user") continue;
-
-    for (const part of message.content ?? []) {
-      const base64 = extractAudioPartBase64(part);
-      if (base64) clips.push(base64);
-    }
-
-    if ("attachments" in message) {
-      for (const attachment of message.attachments ?? []) {
-        for (const part of attachment.content ?? []) {
-          const base64 = extractAudioPartBase64(part);
-          if (base64) clips.push(base64);
-        }
+  for (const part of message.content ?? []) {
+    const base64 = extractAudioPartBase64(part);
+    if (base64) clips.push(base64);
+  }
+  if ("attachments" in message) {
+    for (const attachment of message.attachments ?? []) {
+      for (const part of attachment.content ?? []) {
+        const base64 = extractAudioPartBase64(part);
+        if (base64) clips.push(base64);
       }
     }
-
-    // Only the newest user message: audio_base64 switches the backend onto the audio path, so a
-    // stale clip would hijack text follow-ups.
-    break;
   }
   return clips;
+}
+
+function latestUserAudioClips(messages: RunMessages): string[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role === "user") return userAudioClips(message);
+  }
+  return [];
+}
+
+function previousAudioTurn(messages: RunMessages, includePendingAudio: boolean) {
+  if (findLatestUserAudioBase64(messages, includePendingAudio)) return undefined;
+  let skippedCurrent = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== "user") continue;
+    if (!skippedCurrent) {
+      skippedCurrent = true;
+      continue;
+    }
+    const clips = userAudioClips(message);
+    if (clips.length) return { id: message.id, clips };
+  }
+  return undefined;
 }
 
 export function findLatestUserAudioBase64(
@@ -2050,6 +2115,26 @@ export function findLatestUserAudioBase64(
     ? useChatRuntimeStore.getState().pendingAudioBase64
     : null;
   return pendingAudio ?? undefined;
+}
+
+/** Counting cannot price current audio or the earlier recording replayed by an audio GGUF. */
+export function hasUncountableChatAudio(
+  messages: RunMessages,
+  includePendingAudio = true,
+): boolean {
+  if (findLatestUserAudioBase64(messages, includePendingAudio)) return true;
+  const state = useChatRuntimeStore.getState();
+  const checkpoint = state.params.checkpoint;
+  if (
+    !isServedByLlamaCpp({
+      loadedIsGguf: state.loadedIsGguf,
+      activeGgufVariant: state.activeGgufVariant,
+      activeNativePathToken: state.activeNativePathToken,
+      checkpoint,
+    }) ||
+    !state.models?.find((model) => model.id === checkpoint)?.hasAudioInput
+  ) return false;
+  return previousAudioTurn(pruneOutboundHistory(messages, true), false) !== undefined;
 }
 
 /** Clips after the first, for extra_audio_base64. Undefined when empty so text turns stay durable. */
@@ -2072,7 +2157,6 @@ function extractVideoPartBase64(
     : filePart.data;
 }
 
-/** Base64 of the clip on the newest user turn only; replaying an older one would re-sample it into frames. */
 export function findLatestUserVideoBase64(
   messages: RunMessages,
 ): string | undefined {
@@ -2097,6 +2181,44 @@ export function findLatestUserVideoBase64(
   return undefined;
 }
 
+function previousVideoTurn(messages: RunMessages) {
+  if (findLatestUserVideoBase64(messages)) return undefined;
+  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
+  for (const message of earlier.reverse()) {
+    const visible = modelVisibleMessage(message);
+    const parts = [
+      ...(visible.content ?? []),
+      ...("attachments" in visible
+        ? (visible.attachments ?? []).flatMap((attachment) => attachment.content ?? [])
+        : []),
+    ];
+    for (const part of parts) {
+      const base64 = extractVideoPartBase64(part);
+      if (base64) {
+        const { mimeType } = part as unknown as { mimeType: string };
+        return { id: message.id, url: `data:${mimeType};base64,${base64}` };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function hasUncountableChatVideo(messages: RunMessages): boolean {
+  if (findLatestUserVideoBase64(messages)) return true;
+  const state = useChatRuntimeStore.getState();
+  const checkpoint = state.params.checkpoint;
+  if (
+    !isServedByLlamaCpp({
+      loadedIsGguf: state.loadedIsGguf,
+      activeGgufVariant: state.activeGgufVariant,
+      activeNativePathToken: state.activeNativePathToken,
+      checkpoint,
+    }) ||
+    !state.models?.find((model) => model.id === checkpoint)?.hasVideoInput
+  ) return false;
+  return previousVideoTurn(pruneOutboundHistory(messages, true)) !== undefined;
+}
+
 /**
  * MCP image bound applied to the run's tool results before serialization; bounding afterwards
  * stringified and re-parsed every image array on each send, for pictures the request would not
@@ -2104,7 +2226,11 @@ export function findLatestUserVideoBase64(
  */
 function boundMcpImageResults(
   messages: RunMessages,
-  { readsImages, localMarkers }: { readsImages: boolean; localMarkers: boolean },
+  {
+    readsImages,
+    localMarkers,
+    uncapped = false,
+  }: { readsImages: boolean; localMarkers: boolean; uncapped?: boolean },
 ): RunMessages {
   type Carrier = { message: number; part: number; images: McpImage[] };
   // One entry per replay exchange, partitioned by the serializer's own rule so they cannot drift.
@@ -2126,7 +2252,7 @@ function boundMcpImageResults(
     const byExchange = new Map<number, Carrier[]>();
     toolParts.forEach(({ index, part }, k) => {
       const tc = part as { toolName?: string; result?: unknown };
-      if (!isMcpImageToolResult(tc.result) || !isImageToolName(tc.toolName)) return;
+      if (!isMcpImageToolResult(tc.result) || !isImageToolName(tc.toolName, messageImportedFrom(message))) return;
       const carrier = { message: m, part: index, images: tc.result.images };
       const batch = byExchange.get(exchanges[k]) ?? [];
       batch.push(carrier);
@@ -2143,7 +2269,11 @@ function boundMcpImageResults(
   const plan = readsImages
     ? planMcpImageBound(
         batches.map((batch) => batch.map((carrier) => carrier.images)),
-        { localMarkers },
+        {
+          localMarkers,
+          exchanges: perExchange.map((batch) => batch.map((carrier) => carrier.images)),
+          uncapped,
+        },
       )
     : batches.map((batch) => batch.map((): McpImage[] => []));
   const edits = new Map<number, Map<number, McpImage[]>>();
@@ -2173,6 +2303,28 @@ function boundMcpImageResults(
   }) as RunMessages;
 }
 
+/** llama.cpp with auto-compaction keeps every tool picture, as the backend's loop does (#18231). */
+function compactingLlamaCppChat(
+  state: Pick<
+    ChatRuntimeState,
+    | "loadedIsGguf"
+    | "activeGgufVariant"
+    | "activeNativePathToken"
+    | "params"
+    | "autoCompactEnabled"
+  >,
+): boolean {
+  return (
+    state.autoCompactEnabled &&
+    isServedByLlamaCpp({
+      loadedIsGguf: state.loadedIsGguf,
+      activeGgufVariant: state.activeGgufVariant,
+      activeNativePathToken: state.activeNativePathToken,
+      checkpoint: state.params.checkpoint,
+    })
+  );
+}
+
 /** The SELECTED model's vision flag wins (a queued send may target another model); loaded state
  *  only when unknown. Not loadedIsMultimodal alone: audio-only models set it. */
 function localTargetReadsImages(
@@ -2192,6 +2344,8 @@ export async function buildLocalTokenCountHistory(
 ): Promise<{
   messages: OpenAIChatMessage[];
   studio_tool_history?: true;
+  /** A character chat: its extras must ask for rolling compaction, as the reply does. */
+  rolling: boolean;
 }> {
   const runtimeState = useChatRuntimeStore.getState();
   const { params } = runtimeState;
@@ -2202,32 +2356,19 @@ export async function buildLocalTokenCountHistory(
   const messages = boundMcpImageResults(rawMessages, {
     readsImages: localTargetReadsImages(runtimeState),
     localMarkers: activeModel?.isGguf === false,
+    uncapped: compactingLlamaCppChat(runtimeState),
   });
   const survivingMessages = pruneOutboundHistory(messages, true);
-  const outboundMessages = survivingMessages
+  // Counted as it would be sent, so a character chat's meter includes the cards.
+  const characterRun = await prepareCharacterCountRun(rawMessages, threadId, survivingMessages);
+  const outboundMessages = characterOutbound(characterRun, survivingMessages)
     .flatMap((message) => toOpenAIMessages(message, true))
     .filter((message): message is NonNullable<typeof message> =>
       Boolean(message),
     );
-  const safeSystemPrompt =
-    typeof params.systemPrompt === "string"
-      ? resolveSystemPromptVariables(
-          params.systemPrompt,
-          typeof params.systemVariables === "string"
-            ? params.systemVariables
-            : "",
-        )
-      : "";
-  const projectId = await resolveProjectId(threadId);
-  const [projectInstructions, agentsMd] = await Promise.all([
-    resolveProjectInstructions(projectId),
-    resolveAgentsMd(projectId),
-  ]);
-  const combinedSystemPrompt = composeChatInstructions({
-    agentsMd,
-    projectInstructions,
-    systemPrompt: safeSystemPrompt,
-  });
+  const combinedSystemPrompt = characterRun
+    ? await withProjectInstructions(threadId, characterRun.system, undefined, { agentsMd: true })
+    : await localCountChatInstructions(threadId, params);
   if (combinedSystemPrompt) {
     prependSystemPrompt(outboundMessages, combinedSystemPrompt);
   }
@@ -2237,7 +2378,26 @@ export async function buildLocalTokenCountHistory(
     ...studioToolHistoryRequestFieldsAfterReplay(
       survivingMessages as unknown as ToolHistoryMessage[],
     ),
+    rolling: characterRun != null,
   };
+}
+
+async function localCountChatInstructions(
+  threadId: string | undefined,
+  params: { systemPrompt?: unknown; systemVariables?: unknown },
+): Promise<string> {
+  const clock = systemPromptClock(threadId);
+  const safeSystemPrompt =
+    typeof params.systemPrompt === "string"
+      ? resolveSystemPromptVariables(
+          params.systemPrompt,
+          typeof params.systemVariables === "string"
+            ? params.systemVariables
+            : "",
+          clock,
+        )
+      : "";
+  return withProjectInstructions(threadId, safeSystemPrompt, undefined, { agentsMd: true, clock });
 }
 
 /** The reasoning fields a completion would send: llama-server falls back to load-time
@@ -2251,6 +2411,7 @@ export function buildLocalTokenCountReasoning(
     reasoningEnabled,
     reasoningEffort,
     reasoningEffortLevels,
+    reasoningEffortDefault,
     supportsPreserveThinking,
     preserveThinking,
   } = state;
@@ -2258,6 +2419,7 @@ export function buildLocalTokenCountReasoning(
   const localReasoningEffort = clampReasoningEffortToLevels(
     reasoningEffort,
     reasoningEffortLevels,
+    reasoningEffortDefault,
   );
   return {
     ...(supportsReasoning
@@ -2277,10 +2439,16 @@ export function buildLocalTokenCountReasoning(
   };
 }
 
+// Never for a temporary chat: discarding it deletes nothing, so its tasks would outlive their card.
+function offersBackgroundTasks(threadId: string | null | undefined): boolean {
+  return !!threadId && !isThreadIncognito(threadId);
+}
+
 /** The tool flags a completion would send, so the count includes the schemas and the action nudge. */
 export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
+  rolling = false,
 ): Promise<Record<string, unknown>> {
   const state = useChatRuntimeStore.getState();
   const {
@@ -2307,17 +2475,7 @@ export async function buildLocalTokenCountExtras(
   const threadField = {
     ...(threadId ? { thread_id: threadId } : {}),
     max_tokens: state.params.maxTokens,
-    ...ggufCompactionRequestFields({
-      isGguf: isServedByLlamaCpp({
-        loadedIsGguf: state.loadedIsGguf,
-        activeGgufVariant: state.activeGgufVariant,
-        activeNativePathToken: state.activeNativePathToken,
-        checkpoint: state.params.checkpoint,
-      }),
-      isMlx: state.loadedIsMlx === true,
-      isManagedEngine: state.loadedEngine !== "auto",
-      autoCompactEnabled: state.autoCompactEnabled,
-    }),
+    ...localCompactionFields(state, rolling),
   };
   if (!supportsTools) {
     return {
@@ -2344,6 +2502,7 @@ export async function buildLocalTokenCountExtras(
     userTexts(messages),
   );
   const browserTools = browserAgentToolsForTurn();
+  const computerTools = computerUseToolsForTurn();
   const localMediaTools = localMediaToolsForTurn(state);
   if (
     !toolsEnabled &&
@@ -2352,6 +2511,7 @@ export async function buildLocalTokenCountExtras(
     !ragOn &&
     !deepResearchEnabled &&
     browserTools.length === 0 &&
+    computerTools.length === 0 &&
     localMediaTools.length === 0 &&
     skillTools.length === 0
   ) {
@@ -2373,6 +2533,7 @@ export async function buildLocalTokenCountExtras(
     sandbox_level: sandboxLevel,
     // Off suppresses the loop, and the relay renders no schemas or nudge: same zero.
     max_tool_calls_per_message: maxToolCallsPerMessage,
+    background_tool_calls: offersBackgroundTasks(threadId),
     // Full access changes tool descriptions and adds a nudge, so the count needs the flag.
     bypass_permissions: bypassPermissions,
     enabled_tools: [
@@ -2382,6 +2543,7 @@ export async function buildLocalTokenCountExtras(
       // match the request gate so token pricing includes only sent skill tools.
       ...skillTools,
       ...browserTools,
+      ...computerTools,
       ...localMediaTools,
     ],
     mcp_enabled: mcpEnabledForChat,
@@ -2449,12 +2611,21 @@ async function resolveUseAdapter(
   }
 }
 
-async function resolveProjectInstructions(projectId: string | null): Promise<string> {
+async function resolveProjectInstructions(
+  projectId: string | null,
+  requireWorkspace = true,
+): Promise<string> {
   if (!projectId) {
     return "";
   }
 
-  const project = await getStoredChatProject(projectId).catch(() => null);
+  const project = await getStoredChatProject(projectId, {
+    requireWorkspace,
+  }).catch((error) => {
+    // An unavailable project workspace must stop the send, not drop its instructions.
+    if (error instanceof LoadModelError && error.status === 503) throw error;
+    return null;
+  });
   if (!project || project.archived) {
     return "";
   }
@@ -2487,26 +2658,65 @@ export async function resolveChatInstructions(
   systemPrompt: unknown,
   systemVariables: unknown,
   readThreadRecord?: ThreadRecordReader,
-  // Only what goes to the model carries AGENTS.md; copies and exports of a chat keep its own instructions.
+  // AGENTS.md and the global prompt go only to the model, never into copies or exports.
   opts?: { agentsMd?: boolean },
 ): Promise<string> {
+  const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
     typeof systemPrompt === "string"
       ? resolveSystemPromptVariables(
           systemPrompt,
           typeof systemVariables === "string" ? systemVariables : "",
+          clock,
         )
       : "";
+  return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
+}
+
+/** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
+export function projectInstructionsFor(threadId: string, systemPrompt = ""): Promise<string> {
+  return withProjectInstructions(threadId, systemPrompt, undefined, { agentsMd: true });
+}
+
+type InstructionParts = Omit<Parameters<typeof composeChatInstructions>[0], "systemPrompt">;
+
+/** What a character chat's send puts ahead of its prompt, part by part (for View prompt). */
+export function characterInstructionParts(threadId: string): Promise<InstructionParts> {
+  return instructionParts(threadId, undefined, { agentsMd: true });
+}
+
+/** The thread's project instructions (and AGENTS.md when asked) ahead of a system prompt already resolved. */
+async function withProjectInstructions(
+  threadId: string | undefined,
+  systemPrompt: string,
+  readThreadRecord?: ThreadRecordReader,
+  // clock: the instant the system prompt was resolved with, so the global prompt matches it.
+  opts?: { agentsMd?: boolean; clock?: Date },
+): Promise<string> {
+  return composeChatInstructions({
+    ...(await instructionParts(threadId, readThreadRecord, opts)),
+    systemPrompt,
+  });
+}
+
+async function instructionParts(
+  threadId: string | undefined,
+  readThreadRecord?: ThreadRecordReader,
+  opts?: { agentsMd?: boolean; clock?: Date },
+): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
   const [projectInstructions, agentsMd] = await Promise.all([
-    resolveProjectInstructions(projectId),
+    // Copies and exports need the saved instructions even when the folder is offline.
+    resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
-  return composeChatInstructions({
+  return {
     agentsMd,
     projectInstructions,
-    systemPrompt: safeSystemPrompt,
-  });
+    globalSystemPrompt: opts?.agentsMd
+      ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
+      : "",
+  };
 }
 
 // Answered once per thread and reused, so sandbox, RAG scope and instructions never mix two projects.
@@ -2604,6 +2814,8 @@ type AutoLoadCandidate = {
   ggufVariant: string | null;
   maxSeqLength: number;
   successLabel: string;
+  /** Shown instead of id when they differ, e.g. a repo id for a snapshot path. */
+  label?: string;
 };
 
 // Same case rules as autoLoadSourceKey: folding a POSIX target would conflate /models/Foo and /models/foo.
@@ -2668,6 +2880,9 @@ type QueuedResolvedModelRuntime = {
   reasoningEffortLevels: ReturnType<
     typeof reasoningCapsFromLoad
   >["reasoningEffortLevels"];
+  reasoningEffortDefault: ReturnType<
+    typeof reasoningCapsFromLoad
+  >["reasoningEffortDefault"];
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   loadedContextLength: number | null;
@@ -2675,6 +2890,9 @@ type QueuedResolvedModelRuntime = {
   loadedIsMlx: boolean | null;
   loadedIsMultimodal: boolean;
   modelCapabilities: QueuedModelCapabilities | null;
+  sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
+  samplingThreadId?: string | null;
+  samplingReasoningEnabled?: boolean;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -2689,6 +2907,8 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
   "loadedParallelSlots",
+  "loadedEffectiveNBatch",
+  "loadedEffectiveNUbatch",
   "maxContextLength",
   "nativeContextLength",
   "loadedIsGguf",
@@ -2700,6 +2920,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
   "preserveThinking",
   "supportsTools",
@@ -2707,6 +2928,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "codeToolsEnabled",
   "kvCacheDtype",
   "loadedKvCacheDtype",
+  "loadedEffectiveKvCacheDtype",
   "nParallel",
   "loadedNParallel",
   "nBatch",
@@ -2759,7 +2981,12 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "mlxAnePrefill",
   "loadedMlxAnePrefillRequested",
   "mlxFastVerify",
+  "mlxPreserveDtype",
+  "loadedMlxPreserveDtype",
   "loadedMlxFastVerifyRequested",
+  "npuPowerMode",
+  "npuPrefillChunkLen",
+  "npuImgPreResize",
   "mlxPleOffload",
   "mlxExpertOffload",
   "loadedMlxPleOffloadRequested",
@@ -2769,6 +2996,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "mlxPleOffloadReason",
   "mlxExpertOffloadReason",
   "loadedMlxOffloadDiskBytes",
+  "loadedNpuContextFit",
   "loadedContextBudget",
   "loadedIsMultimodal",
   "loadedIsDiffusion",
@@ -2828,6 +3056,7 @@ function queuedResolvedModelFromStore(
   const activeModel = state.models.find(
     (model) => model.id === state.params.checkpoint,
   );
+  const chatOwned = new Set<string>(chatOwnedSamplingKeys());
   return {
     checkpoint: state.params.checkpoint,
     activeGgufVariant: state.activeGgufVariant,
@@ -2837,12 +3066,27 @@ function queuedResolvedModelFromStore(
     reasoningStyle: state.reasoningStyle,
     supportsReasoningOff: state.supportsReasoningOff,
     reasoningEffortLevels: state.reasoningEffortLevels,
+    reasoningEffortDefault: state.reasoningEffortDefault,
     supportsPreserveThinking: state.supportsPreserveThinking,
     preserveThinking: state.preserveThinking,
     loadedContextLength: state.loadedContextLength,
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
     loadedIsMultimodal: state.loadedIsMultimodal,
+    // Only model-owned keys: the user's and the chat's own values stay as the queued snapshot took them.
+    sampling:
+      recommendedValuesForPick(
+        Object.fromEntries(
+          RECOMMENDED_SAMPLING_KEYS.filter((key) => !chatOwned.has(key)).map((key) => [
+            key,
+            state.params[key],
+          ]),
+        ) as Pick<InferenceParams, RecommendedSamplingKey>,
+        state.activePresetSource,
+        state.presetEditedKeys,
+      ) ?? undefined,
+    samplingThreadId: state.activeThreadId,
+    samplingReasoningEnabled: state.reasoningAlwaysOn || state.reasoningEnabled,
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -2866,6 +3110,31 @@ type AutoLoadOptions = {
   abortSignal?: AbortSignal;
 };
 
+function withLoadRecommendedSampling(
+  current: InferenceParams,
+  loadResp: LoadModelResponse,
+  modelId: string,
+): InferenceParams {
+  const { activePresetSource, presetEditedKeys, activeGgufVariant } = useChatRuntimeStore.getState();
+  return {
+    ...mergeBackendRecommendedInference({
+      current,
+      response: loadResp,
+      modelId,
+      presetSource: activePresetSource,
+      presetEditedKeys,
+      loadedContextLength: loadedContextFields(loadResp).loadedContextLength,
+    }),
+    ...(loadResp.supports_reasoning
+      ? recommendedValuesForPick(
+          resolveQwenThinkingParams(modelId, true, loadResp.gguf_variant ?? activeGgufVariant),
+          activePresetSource,
+          presetEditedKeys,
+        )
+      : null),
+  };
+}
+
 function applyAutoLoadRuntimeState(
   options: AutoLoadOptions | undefined,
   apply: () => void,
@@ -2887,6 +3156,7 @@ function applyAutoLoadRuntimeState(
 
 /** Whether a cache row is chattable. Every field is optional so an older backend keeps trying. */
 function isChattableCachedRepo(repo: {
+  repo_id?: string;
   partial?: boolean;
   task?: string | null;
   model_format?: string | null;
@@ -2898,7 +3168,9 @@ function isChattableCachedRepo(repo: {
     // Adapters fetch base weights from the Hub, and can_chat is true on file layout alone.
     repo.model_format !== "adapter" &&
     // Cached diffusion and speech repos report can_chat true on file format alone.
-    !NON_CHAT_TASKS.has(repo.task ?? "")
+    !NON_CHAT_TASKS.has(repo.task ?? "") &&
+    // Translate's models are tagged text-generation, but would translate the user's prompt.
+    !isTranslationOnlyRepo(repo.repo_id)
   );
 }
 
@@ -2931,13 +3203,14 @@ function isAutoLoadableLocalRow(
 ): boolean {
   return (
     (AUTO_LOAD_LOCAL_SOURCES.has(row.source) ||
-      (admitHfCache && row.source === "hf_cache")) &&
+      (row.source === "hf_cache" && (admitHfCache || isOtherCacheSnapshot(row)))) &&
     // Absent capabilities means unclassified, not "not chat": requiring true fell through to downloading the default.
     row.capabilities?.can_chat !== false &&
     row.partial !== true &&
     // Allowlist: backends send "unknown" or omit the field, so a denylist admitted pickles.
     (isGgufLocalRow(row) || row.model_format === "safetensors") &&
     !NON_CHAT_TASKS.has(row.task ?? "") &&
+    !isTranslationOnlyRepo(row.model_id) &&
     runsOnThisPlatform(row) &&
     !isHiddenModelId(row.model_id, row.id, row.path)
   );
@@ -2958,18 +3231,26 @@ function runsOnThisPlatform(row: LocalModelInfo): boolean {
   if (isGgufLocalRow(row)) {
     return true;
   }
-  return (
-    platform.deviceType === "mac" &&
-    (isMlxId(row.id) ||
-      isMlxId(row.display_name ?? "") ||
-      isMlxId(row.model_id ?? ""))
-  );
+  // MLX loads plain checkpoints too, as on a full install.
+  return platformServesMlx(platform);
 }
 
-/** The picker hides cached non-GGUF rows outright on a chat-only install; same wait-for-the-server rule as above. */
-function cachedModelsRunOnThisPlatform(): boolean {
+/** Chat-only lists no cached non-GGUF repo unless the Mac serves MLX; same wait-for-the-server rule as above. */
+function cachedModelRunsOnThisPlatform(): boolean {
   const platform = usePlatformStore.getState();
-  return platform.capabilitiesUnknown() || !platform.isChatOnly();
+  if (platform.capabilitiesUnknown() || !platform.isChatOnly()) return true;
+  return platformServesMlx(platform);
+}
+
+function platformServesMlx(
+  platform: ReturnType<typeof usePlatformStore.getState>,
+): boolean {
+  return isServedByMlx(
+    false,
+    platform.deviceType,
+    platform.chatOnlyReason,
+    platform.mlxInference,
+  );
 }
 
 /** One loadable thing on this device; `listVariants` is lazy, so only the repos the cascade reaches are scanned. */
@@ -2978,6 +3259,8 @@ type AutoLoadSource = {
   id: string;
   /** Sent to /api/inference/load as model_path. */
   loadId: string;
+  /** Hub repo id of an hf_cache row: in another cache its id and loadId are the snapshot path. */
+  repoId?: string;
   sizeBytes: number;
   maxSeqLength: number;
   /** null when the target is one file already (a local .gguf) or safetensors. */
@@ -3042,6 +3325,8 @@ function buildAutoLoadSources(
       kind: isGguf ? "gguf" : "model",
       id: row.id,
       loadId: row.load_id || row.id,
+      repoId:
+        row.source === "hf_cache" && row.model_id ? row.model_id : undefined,
       sizeBytes: row.size_bytes ?? 0,
       maxSeqLength: isGguf ? 0 : safetensorsMaxSeqLength,
       listVariants: needsVariant
@@ -3057,16 +3342,40 @@ function buildAutoLoadSources(
   return sources;
 }
 
-function isRememberedSource(
+function rememberedMatch(
   source: AutoLoadSource,
   remembered: { id: string; kind: LastLocalModelKind },
-): boolean {
-  if (source.kind !== remembered.kind) return false;
+): "exact" | "repo" | null {
+  if (source.kind !== remembered.kind) return null;
   // Same case rules as the dedupe key.
   const target = normalizeTarget(remembered.id);
-  return (
+  if (
     normalizeTarget(source.id) === target ||
     normalizeTarget(source.loadId) === target
+  ) {
+    return "exact";
+  }
+  return source.repoId !== undefined &&
+    normalizeTarget(source.repoId) === target
+    ? "repo"
+    : null;
+}
+
+/** A snapshot matched only by repo id stands in for a missing exact row, never retries a failed one. */
+function rememberedSources(
+  sources: AutoLoadSource[],
+  remembered: { id: string; kind: LastLocalModelKind } | null,
+): Set<AutoLoadSource> {
+  if (!remembered) return new Set();
+  const exact = sources.filter(
+    (source) => rememberedMatch(source, remembered) === "exact",
+  );
+  return new Set(
+    exact.length > 0
+      ? exact
+      : sources.filter(
+          (source) => rememberedMatch(source, remembered) === "repo",
+        ),
   );
 }
 
@@ -3075,8 +3384,9 @@ function orderAutoLoadSources(
   sources: AutoLoadSource[],
   remembered: { id: string; kind: LastLocalModelKind } | null,
 ): AutoLoadSource[] {
+  const preferred = rememberedSources(sources, remembered);
   const rank = (source: AutoLoadSource): number => {
-    if (remembered && isRememberedSource(source, remembered)) return 0;
+    if (preferred.has(source)) return 0;
     return source.kind === "gguf" ? 1 : 2;
   };
   // Unknown sizes sort last so a sizeless row cannot shadow a real one.
@@ -3091,16 +3401,20 @@ async function resolveAutoLoadCandidate(
   source: AutoLoadSource,
   rememberedVariant: string | null,
   isSkipped: (candidate: AutoLoadCandidate) => boolean,
+  // Keys saved settings and the record: the repo id when only that matched the last used model.
+  id: string = source.id,
 ): Promise<AutoLoadCandidate | null> {
+  const label = source.repoId ?? id;
   const build = (ggufVariant: string | null): AutoLoadCandidate => ({
-    id: source.id,
+    id,
     loadId: source.loadId,
     kind: source.kind,
     ggufVariant,
     maxSeqLength: source.maxSeqLength,
     successLabel: ggufVariant
-      ? `Loaded ${source.id} (${ggufVariant})`
-      : `Loaded ${source.id}`,
+      ? `Loaded ${label} (${ggufVariant})`
+      : `Loaded ${label}`,
+    label,
   });
   if (!source.listVariants) {
     const variants =
@@ -3491,14 +3805,18 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     cpuFallbackReason?: CpuFallbackReason | null,
     mmprojFallbackReason?: MmprojFallbackReason | null,
     offloadCounts?: OffloadCounts,
+    missedNote?: string | null,
   ): void => {
     // Both reasons composed (mmproj and CPU); see loadFallbackNotice.
-    const notice = loadFallbackNotice(
-      message,
-      cpuFallbackReason,
-      mmprojFallbackReason,
-      offloadWarning(offloadCounts ?? {}),
-      expertSpillNote(offloadCounts ?? {}),
+    const notice = withRememberedMiss(
+      loadFallbackNotice(
+        message,
+        cpuFallbackReason,
+        mmprojFallbackReason,
+        offloadWarning(offloadCounts ?? {}),
+        expertSpillNote(offloadCounts ?? {}),
+      ),
+      missedNote ?? null,
     );
     const options = {
       description: notice.description,
@@ -3523,6 +3841,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   const loadFailure: {
     current: { label: string; detail: string; blamesModel: boolean } | null;
   } = { current: null };
+  // Set when the last used model was tried and did not load: a fallback must say so and must not replace it (#18002).
+  const rememberedMiss: { current: string | null } = { current: null };
 
   // Set once the user declines the HF token dialog, so nothing asks again.
   let autoLoadCancelled = false;
@@ -3608,6 +3928,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
 
   async function loadAutoLoadCandidate(
     candidate: AutoLoadCandidate,
+    // Set when this load stands in for a last used model that failed.
+    missedNote: string | null = null,
   ): Promise<boolean> {
     if (
       autoLoadCancelled ||
@@ -3618,9 +3940,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     }
     const currentStore = useChatRuntimeStore.getState();
     const modelPath = candidate.loadId ?? candidate.id;
-    const failureLabel = candidate.ggufVariant
-      ? `${candidate.id} (${candidate.ggufVariant})`
-      : candidate.id;
+    const failureLabel = failureLabelFor(candidate);
     const { config } = resolveInitialConfig(
       candidate.id,
       candidate.ggufVariant,
@@ -3631,17 +3951,14 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ggufVariant: candidate.ggufVariant,
       isGguf: candidate.kind === "gguf",
       customContextLength: config.customContextLength,
-      loadedContextLength: null,
-      currentCheckpoint: currentStore.params.checkpoint,
-      activeGgufVariant: currentStore.activeGgufVariant,
       isMlx: isServedByMlx(
         candidate.kind === "gguf",
         platform.deviceType,
         platform.chatOnlyReason,
+        platform.mlxInference,
       ),
       pinnedMaxSeqLength: config.maxSeqLength,
       defaultMaxSeqLength: candidate.maxSeqLength,
-      presetSource: currentStore.activePresetSource,
     });
     // GPU knobs are per-model; the live store holds session defaults during background loads.
     const effectiveGpuMemoryMode =
@@ -3653,6 +3970,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       await ensureGpuDeviceCache();
     }
     let isDiffusion = false;
+    // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+    let diffusionUnknown = false;
     if (
       candidate.kind === "gguf" &&
       (config.selectedGpuIds != null || config.tensorParallel === true)
@@ -3667,17 +3986,17 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         recordCandidateFailure(failureLabel, cancelled);
         throw cancelled;
       }
-      isDiffusion = (
-        await fetchGgufStagedMetadata({
-          model_path: modelPath,
-          gguf_variant: candidate.ggufVariant,
-          hf_token: preparedToken.token,
-        }).catch((error: unknown) => {
-          // Same authFetch as validate and load, so a dead backend throws here first.
-          recordCandidateFailure(failureLabel, error);
-          throw error;
-        })
-      ).isDiffusion;
+      const staged = await fetchGgufStagedMetadata({
+        model_path: modelPath,
+        gguf_variant: candidate.ggufVariant,
+        hf_token: preparedToken.token,
+      }).catch((error: unknown) => {
+        // Same authFetch as validate and load, so a dead backend throws here first.
+        recordCandidateFailure(failureLabel, error);
+        throw error;
+      });
+      isDiffusion = staged.isDiffusion;
+      diffusionUnknown = staged.diffusionUnknown;
     }
     // The override may live only on the server, and nothing is resident at startup to inherit;
     // sanitized into an explicit list /load validates strictly.
@@ -3726,6 +4045,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIds,
             config.selectedGpuIndexKind,
             isDiffusion,
+            candidate.kind === "gguf" && !diffusionUnknown,
           )
         : null;
     // Reconciled against the raw pick: a ratio only applies to the GPU set it was saved with.
@@ -3746,6 +4066,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       candidate.kind === "gguf",
       platform.deviceType,
       platform.chatOnlyReason,
+      platform.mlxInference,
     );
     // MLX falls back to the standing preference: the live store may hold another model's settings.
     const standingSpec = candidateIsMlx
@@ -3778,6 +4099,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       mlx_int8_prefill: config.mlxInt8Prefill ?? false,
       mlx_ane_prefill: config.mlxAnePrefill ?? false,
       mlx_fast_verify: config.mlxFastVerify ?? false,
+      mlx_preserve_dtype: config.mlxPreserveDtype ?? false,
       mlx_ple_offload: config.mlxPleOffload ?? null,
       mlx_expert_offload: config.mlxExpertOffload ?? null,
       speculative_type: effectiveSpeculativeType,
@@ -3789,7 +4111,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       // Remembered pass-through args: nothing is resident at startup to inherit them from.
       ...llamaServerLoadFields(
         { ...config, llamaExtraArgs: resolvedExtraArgs },
-        { isGguf: candidate.kind === "gguf", isDiffusion },
+        { isGguf: candidate.kind === "gguf", isDiffusion, isMlx: candidateIsMlx },
       ),
       // GGUF-only. A remembered manual DiffusionGemma split (0 especially) must not be refused as a
       // full-GGUF occupant.
@@ -3819,6 +4141,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         candidate.kind === "gguf",
         platform.deviceType,
         platform.chatOnlyReason,
+        platform.mlxInference,
       ),
       // What the load asked for, so a pin carried in either field is kept.
       requestedContextLength: fitMaxSeqLength,
@@ -3865,7 +4188,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       );
       store.setParams(
         {
-          ...store.params,
+          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -3914,6 +4237,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           kvCacheDtype: loadResp.cache_type_kv ?? null,
           loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(loadResp),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
@@ -3972,6 +4296,14 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveLoadedSpeculativeSettings(loadResp),
         });
       } else {
+        // An MLX load applied the remembered settings, so mirror them; other loads reset.
+        const mlx = candidateIsMlx && !(loadResp.is_diffusion ?? false);
+        const budget = mlx ? (loadResp.reasoning_budget ?? config.reasoningBudget ?? -1) : -1;
+        const budgetMessage = mlx
+          ? (loadResp.reasoning_budget_message ?? config.reasoningBudgetMessage ?? "")
+          : "";
+        const nBatch = mlx ? (config.nBatch ?? null) : null;
+        const nUbatch = mlx ? (config.nUbatch ?? null) : null;
         useChatRuntimeStore.setState({
           supportsReasoning: loadResp.supports_reasoning ?? false,
           reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
@@ -3984,27 +4316,28 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           kvCacheDtype: loadResp.cache_type_kv ?? null,
           loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(loadResp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget: -1,
-          loadedReasoningBudget: -1,
-          loadedReasoningBudgetRequested: -1,
-          reasoningBudgetMessage: "",
-          loadedReasoningBudgetMessage: "",
-          loadedReasoningBudgetMessageRequested: "",
-          nBatch: null,
-          loadedNBatch: null,
-          nUbatch: null,
-          loadedNUbatch: null,
-          ...clearedServerTuningState(),
+          reasoningBudget: budget,
+          loadedReasoningBudget: budget,
+          loadedReasoningBudgetRequested: budget,
+          reasoningBudgetMessage: budgetMessage,
+          loadedReasoningBudgetMessage: budgetMessage,
+          loadedReasoningBudgetMessageRequested: budgetMessage,
+          nBatch,
+          loadedNBatch: nBatch,
+          nUbatch,
+          loadedNUbatch: nUbatch,
+          ...(mlx ? committedMlxServerTuningState(config) : clearedServerTuningState()),
           // Clear the baseline so a rollback to this model does not resend a GGUF's arguments.
           loadedLlamaExtraArgs: null,
           tensorParallel: loadResp.tensor_parallel ?? false,
           loadedTensorParallel: loadResp.tensor_parallel ?? false,
           loadedDisableVision: loadResp.disable_vision ?? false,
           // Safetensors loads have no projector; a stale true would carry to the next model.
-          disableVision: false,
+          disableVision: mlx ? (loadResp.disable_vision ?? false) : false,
           loadedVisionDisabledByUser:
             loadResp.vision_disabled_by_user ?? false,
           // Non-GGUF response: clears any stale GPU baseline a prior manual-GPU GGUF load left.
@@ -4025,7 +4358,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           activeModelIsLocal: loadResp.is_local_model ?? false,
         });
       }
-      if (!(loadResp.is_lora ?? false)) {
+      if (!(loadResp.is_lora ?? false) && missedNote === null) {
         recordLastLocalModelLoad({
           id: candidate.id,
           kind: candidate.kind,
@@ -4037,6 +4370,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         loadResp.cpu_fallback_reason,
         loadResp.mmproj_fallback_reason,
         offloadCountsFrom(loadResp),
+        missedNote,
       );
     });
     return true;
@@ -4082,9 +4416,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const sources = orderAutoLoadSources(
       buildAutoLoadSources(
         allGgufRepos.filter(isChattableCachedRepo),
-        cachedModelsRunOnThisPlatform()
-          ? allModelRepos.filter(isChattableCachedRepo)
-          : [],
+        allModelRepos.filter(
+          (repo) => isChattableCachedRepo(repo) && cachedModelRunsOnThisPlatform(),
+        ),
         localRows.filter((row) =>
           isAutoLoadableLocalRow(row, cachedInventoryFailed),
         ),
@@ -4095,6 +4429,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     );
 
     // A target can be in several lists; a twin is tried only if the preferred row resolved nothing.
+    const remembered = rememberedSources(sources, lastLoaded);
     const candidateResolvedFor = new Set<string>();
     for (const source of sources) {
       if (
@@ -4106,9 +4441,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       }
       const sourceKey = autoLoadSourceKey(source);
       if (candidateResolvedFor.has(sourceKey)) continue;
-      const isRemembered = lastLoaded
-        ? isRememberedSource(source, lastLoaded)
-        : false;
+      const isRemembered = remembered.has(source);
       const isTried = (entry: AutoLoadCandidate): boolean =>
         skippedAutoLoadCandidates.has(
           autoLoadCandidateKey(
@@ -4128,22 +4461,47 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             source,
             isRemembered ? (lastLoaded?.ggufVariant ?? null) : null,
             isTried,
+            isRemembered &&
+              lastLoaded &&
+              rememberedMatch(source, lastLoaded) === "repo"
+              ? lastLoaded.id
+              : source.id,
           );
           options?.abortSignal?.throwIfAborted();
           if (!candidate) break;
           candidateResolvedFor.add(sourceKey);
           updateAutoLoadToast(
             isRemembered ? "Loading last used model…" : "Loading a model…",
-            candidate.ggufVariant
-              ? `${candidate.id} (${candidate.ggufVariant})`
-              : candidate.id,
+            failureLabelFor(candidate),
           );
+          const isRememberedCandidate =
+            isRemembered &&
+            sameVariant(candidate.ggufVariant, lastLoaded?.ggufVariant ?? null);
+          const failuresBefore = loadFailure.current;
+          const noteRememberedMiss = (): void => {
+            if (!isRememberedCandidate || rememberedMiss.current !== null) {
+              return;
+            }
+            const failure =
+              loadFailure.current !== failuresBefore ? loadFailure.current : null;
+            rememberedMiss.current = rememberedMissNote(
+              failureLabelFor(candidate),
+              failure?.detail ?? null,
+            );
+          };
           try {
-            if (await loadAutoLoadCandidate(candidate)) {
+            if (
+              await loadAutoLoadCandidate(
+                candidate,
+                isRememberedCandidate ? null : rememberedMiss.current,
+              )
+            ) {
               return { loaded: true, blockedByTrustRemoteCode: false };
             }
+            noteRememberedMiss();
           } catch {
             options?.abortSignal?.throwIfAborted();
+            noteRememberedMiss();
             hadNonTrustFailure = true;
             // loadAutoLoadCandidate does not record rejections; mark here or the same quant loops forever.
             skippedAutoLoadCandidates.add(
@@ -4202,6 +4560,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       const defaultGpuIds = reconcilePersistedGpuIds(
         rt.selectedGpuIds,
         rt.selectedGpuIndexKind,
+        false,
+        true,
       );
       const request: LoadModelRequest = {
         model_path: DEFAULT_CHAT_MODEL_REPO,
@@ -4274,7 +4634,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         );
         store.setParams(
           {
-            ...store.params,
+            ...withLoadRecommendedSampling(
+              store.params,
+              loadResp,
+              DEFAULT_CHAT_MODEL_REPO,
+            ),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
               unreportedWindowMaxTokens(loadResp.is_gguf ?? false, store.params.maxTokens),
@@ -4289,19 +4653,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             ),
           },
         );
-        const defaultModel: ChatModelRow = {
-          id: DEFAULT_CHAT_MODEL_REPO,
-          name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
-          isVision: loadResp.is_vision ?? false,
-          isLora: false,
-          isGguf: true,
-          isMlx: false,
-          isAudio: false,
-          hasAudioInput: false,
-        };
-        if (!store.models.some((m) => m.id === DEFAULT_CHAT_MODEL_REPO)) {
-          store.setModels([...store.models, defaultModel]);
-        }
+        syncModelCapabilities(DEFAULT_CHAT_MODEL_REPO, {
+          ...loadResp,
+          display_name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
+          is_gguf: loadResp.is_gguf ?? true,
+        });
         useChatRuntimeStore.setState({
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
@@ -4315,6 +4671,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           kvCacheDtype: loadResp.cache_type_kv ?? null,
           loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(loadResp),
           // n_parallel was omitted, so a staged override would look applied and be re-sent.
           nParallel: null,
@@ -4347,16 +4704,19 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           activeModelIsLocal: loadResp.is_local_model ?? false,
           ...resolveLoadedSpeculativeSettings(loadResp),
         });
-        recordLastLocalModelLoad({
-          id: DEFAULT_CHAT_MODEL_REPO,
-          kind: "gguf",
-          ggufVariant: DEFAULT_CHAT_MODEL_VARIANT,
-        });
+        if (rememberedMiss.current === null) {
+          recordLastLocalModelLoad({
+            id: DEFAULT_CHAT_MODEL_REPO,
+            kind: "gguf",
+            ggufVariant: DEFAULT_CHAT_MODEL_VARIANT,
+          });
+        }
         showAutoLoadSuccess(
           `Loaded ${DEFAULT_CHAT_MODEL_LABEL} (${DEFAULT_CHAT_MODEL_VARIANT})`,
           loadResp.cpu_fallback_reason,
           loadResp.mmproj_fallback_reason,
           offloadCountsFrom(loadResp),
+          rememberedMiss.current,
         );
       });
       return { loaded: true, blockedByTrustRemoteCode: false };
@@ -4413,8 +4773,9 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
         };
       }
       const status = settled.status;
-      // A speech model is not one chat can queue against, so read the slot as empty.
-      const checkpoint = isSpeechOnlyStatus(status)
+      // A speech or Translate-held model is not one chat can queue against, so read the slot as empty.
+      const checkpoint =
+        isSpeechOnlyStatus(status) || isTranslationHeldSlot(status.active_model, null)
         ? null
         : resolveInferenceCheckpointId(status);
       if (checkpoint) {
@@ -4514,6 +4875,9 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
+      // Before the first await: a pick made while this send is admitted is newer than its model.
+      const runModelIntentAtStart = persistChatModelSelection.intent();
+      const authEpoch = getAuthSessionEpoch();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -4569,25 +4933,63 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      const runModelIntent =
+        queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
+      let runModelPersisted = false;
+      // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
+      const queuedEmptyModelSampling = (
+        live: ChatRuntimeState,
+      ): Partial<InferenceParams> | undefined => {
+        const loaded = queuedEmptyModelRuntime;
+        if (
+          !queuedRunSettings ||
+          live.threadScopedSettingsPending ||
+          resolvedThreadId === undefined ||
+          live.activeThreadId !== resolvedThreadId ||
+          loaded?.samplingThreadId !== resolvedThreadId ||
+          !loaded.sampling
+        ) {
+          return undefined;
+        }
+        // The run thinks in the queued mode (always on for a thinking-only model); Qwen's sampling differs per mode.
+        // Only values still at the other mode's recommendation switch, so remembered ones stay.
+        const thinking = loaded.reasoningAlwaysOn || queuedRunSettings.reasoningEnabled;
+        const from: Record<string, unknown> | null =
+          loaded.supportsReasoning && thinking !== loaded.samplingReasoningEnabled
+            ? resolveQwenThinkingParams(loaded.checkpoint, !thinking, loaded.activeGgufVariant)
+            : null;
+        const to: Record<string, unknown> | null = from
+          ? resolveQwenThinkingParams(loaded.checkpoint, thinking, loaded.activeGgufVariant)
+          : null;
+        const sampling = Object.fromEntries(
+          Object.entries(loaded.sampling).map(([key, value]) => [
+            key,
+            from && to && key in to && from[key] === value ? to[key] : value,
+          ]),
+        );
+        const chatOwned = new Set<string>(queuedRunSettings.chatOwnedSamplingKeys ?? []);
+        return (
+          recommendedValuesForPick(
+            Object.fromEntries(Object.entries(sampling).filter(([key]) => !chatOwned.has(key))),
+            queuedRunSettings.activePresetSource,
+            queuedRunSettings.presetEditedKeys,
+          ) ?? undefined
+        );
+      };
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
       ) => {
-        if (!resolvedThreadId || !modelId) {
+        if (!resolvedThreadId || !modelId || runModelPersisted) {
           return;
         }
-        try {
-          const storedThread = await readThreadRecord?.();
-          if (!shouldPersistRunModel(storedThread, modelId, modelGgufVariant)) {
-            return;
-          }
-          await updateStoredChatThread(resolvedThreadId, {
-            modelId,
-            modelGgufVariant,
-          });
-        } catch {
-          // Only what the chat offers back on reopen.
-        }
+        runModelPersisted = true;
+        await persistChatModelSelection(
+          resolvedThreadId,
+          modelId,
+          modelGgufVariant,
+          runModelIntent,
+        );
       };
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
@@ -4600,7 +5002,7 @@ export function createOpenAIStreamAdapter(
         if (queuedRunSettings) {
           runtime = { ...runtime, deepResearchEnabled: false };
         } else {
-          runtime.setDeepResearchEnabled(false);
+          runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
         }
       }
@@ -4662,6 +5064,7 @@ export function createOpenAIStreamAdapter(
                 reasoningStyle: queuedEmptyModelRuntime.reasoningStyle,
                 supportsReasoningOff: queuedEmptyModelRuntime.supportsReasoningOff,
                 reasoningEffortLevels: queuedEmptyModelRuntime.reasoningEffortLevels,
+                reasoningEffortDefault: queuedEmptyModelRuntime.reasoningEffortDefault,
                 supportsPreserveThinking:
                   queuedEmptyModelRuntime.supportsPreserveThinking,
                 preserveThinking: queuedEmptyModelRuntime.preserveThinking,
@@ -4683,6 +5086,7 @@ export function createOpenAIStreamAdapter(
                 // The queued snapshot carries no model of its own.
                 params: {
                   ...queuedRunSettings.params,
+                  ...queuedEmptyModelSampling(sendTimeRuntime),
                   checkpoint: sendTimeRuntime.params.checkpoint,
                 },
               })
@@ -4726,7 +5130,14 @@ export function createOpenAIStreamAdapter(
           runtime.reasoningAlwaysOn ||
           (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
         const inferenceRequest = buildResearchInferenceRequest({
-          checkpoint: selectedCheckpoint,
+          checkpoint: pinnedCheckpoint(
+            servedCheckpoint(
+              runtime.loadedModels,
+              selectedCheckpoint,
+              runtime.activeGgufVariant,
+            ),
+            runtime.activeGgufVariant,
+          ),
           external:
             researchExternalSelection && researchExternalProvider
               ? {
@@ -4757,7 +5168,8 @@ export function createOpenAIStreamAdapter(
           reasoningStyle: runtime.reasoningStyle,
           reasoningEffort: runtime.reasoningEffort,
           reasoningEffortLevels: runtime.reasoningEffortLevels,
-          clampReasoningEffort: clampReasoningEffortToLevels,
+          clampReasoningEffort: (effort, levels) =>
+            clampReasoningEffortToLevels(effort, levels, runtime.reasoningEffortDefault),
         });
         const researchProjectId = await resolveProjectId(
           resolvedThreadId,
@@ -4934,6 +5346,8 @@ export function createOpenAIStreamAdapter(
         !options.pairId &&
         (options.modelType === undefined || options.modelType === "base");
       const browserTools = browserAgentToolsForTurn();
+      const computerTools = computerUseToolsForTurn();
+      const stepwiseTools = browserTools.length > 0 || computerTools.length > 0;
       const toolConfirmationIdsByBackendId = new Map<string, string>();
       // Local tool ids ("call_0") repeat across turns and panes, so scope by pane and thread
       // (unstable_threadId only, matching the reader's remoteId).
@@ -5028,6 +5442,7 @@ export function createOpenAIStreamAdapter(
               ...queuedRunSettings,
               params: {
                 ...queuedRunSettings.params,
+                ...queuedEmptyModelSampling(liveRuntime),
                 checkpoint:
                   queuedEmptyModelRuntime?.checkpoint ??
                   liveRuntime.params.checkpoint,
@@ -5054,6 +5469,9 @@ export function createOpenAIStreamAdapter(
               reasoningEffortLevels:
                 queuedEmptyModelRuntime?.reasoningEffortLevels ??
                 liveRuntime.reasoningEffortLevels,
+              reasoningEffortDefault:
+                queuedEmptyModelRuntime?.reasoningEffortDefault ??
+                liveRuntime.reasoningEffortDefault,
               supportsPreserveThinking:
                 queuedEmptyModelRuntime?.supportsPreserveThinking ??
                 liveRuntime.supportsPreserveThinking,
@@ -5092,7 +5510,20 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      // Single chat also runs as "base", so only a compare pair takes pane choices.
+      const comparePane = options.pairId ? options.modelType : undefined;
+      runtime = withComparePaneQwenSampling(
+        withComparePaneReasoning(runtime, comparePane),
+        comparePane,
+      );
       const { params } = runtime;
+      if (
+        options.pairId &&
+        (options.modelType === "base" || options.modelType === "lora") &&
+        params.checkpoint !== runtimeAtSend.params.checkpoint
+      ) {
+        throw new Error("The loaded LoRA changed. Reload the adapter saved with this comparison.");
+      }
       const sandboxSessionId = await resolveSandboxSessionId(
         resolvedThreadId,
         readThreadRecord,
@@ -5124,7 +5555,7 @@ export function createOpenAIStreamAdapter(
       ) {
         deepResearchArmed = false;
         if (!queuedRunSettings) {
-          runtime.setDeepResearchEnabled(false);
+          runtime.setDeepResearchEnabled(false, { remember: false });
         }
         runtime = { ...runtime, deepResearchEnabled: false };
         toast.info("Deep Research needs a model that supports tools");
@@ -5195,7 +5626,7 @@ export function createOpenAIStreamAdapter(
       });
       // Per-model Search/Code allowances live in providerSupportsBuiltin*; this flag only signals image-mode.
       const geminiImageModeForThisTurn =
-        externalProvider?.providerType === "gemini" &&
+        isGeminiApiProviderType(externalProvider?.providerType) &&
         imageGenerationEnabledForThisTurn;
       const webSearchEnabledForThisTurn = Boolean(
         externalProvider &&
@@ -5258,6 +5689,7 @@ export function createOpenAIStreamAdapter(
         ? providerModelTakesMcpImages(
             externalProvider?.providerType,
             externalSelection?.modelId,
+            externalProvider ?? undefined,
           )
         : localTargetReadsImages(runtime);
       // A non-GGUF local target renders replayed pictures as markers, so bound the upload accordingly.
@@ -5269,6 +5701,7 @@ export function createOpenAIStreamAdapter(
       const messages = boundMcpImageResults(rawMessages, {
         readsImages: targetReadsImages,
         localMarkers: mcpImagesLocalMarkers,
+        uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
       });
       const replayReasoning = !isExternalRequest || (
         providerSupportsPreserveThinking(externalProvider?.providerType) &&
@@ -5278,19 +5711,66 @@ export function createOpenAIStreamAdapter(
         externalSelection?.modelId,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
+      // A character chat sends its own prompt: the cast's cards, the persona and the scene.
+      const characterRun = await prepareCharacterRun({
+        threadId: resolvedThreadId,
+        messages: survivingMessages,
+        runConfig,
+        revalidate: true,
+      });
+      const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
+      const isGgufForCompaction = isServedByLlamaCpp({
+        loadedIsGguf: runtime.loadedIsGguf,
+        activeGgufVariant: runtime.activeGgufVariant,
+        activeNativePathToken: runtime.activeNativePathToken,
+        checkpoint: params.checkpoint,
+      });
+      const activeModel = runtime.models.find((m) => m.id === params.checkpoint);
+      const replayAudio =
+        isGgufForCompaction && activeModel?.hasAudioInput
+          ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
+          : undefined;
+      const replayVideo =
+        isGgufForCompaction && activeModel?.hasVideoInput
+          ? previousVideoTurn(survivingMessages)
+          : undefined;
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
           ? withSandboxAttachmentPaths(survivingMessages)
           : { messages: survivingMessages, sandboxAttachments: [] };
       // The backend Gemini translator rebuilds functionCall/functionResponse parts from these.
-      let outboundMessages = renderedMessages
+      // A character chat's turns carry the speaker names, notes and turn instructions.
+      let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {
           const serialized = toOpenAIMessages(
             message,
             replayReasoning,
-            externalProvider?.providerType === "gemini",
+            isGeminiApiProviderType(externalProvider?.providerType),
           );
+          const [turn] = serialized;
+          if (replayAudio && message.id === replayAudio.id && turn?.role === "user") {
+            const parts =
+              typeof turn.content === "string"
+                ? [{ type: "text" as const, text: turn.content }]
+                : turn.content ?? [];
+            turn.content = [
+              ...parts,
+              ...replayAudio.clips.map((data) => ({
+                type: "input_audio" as const,
+                input_audio: { data },
+                studio_replay: true as const,
+              })),
+            ];
+          }
+          if (replayVideo && message.id === replayVideo.id && turn?.role === "user") {
+            turn.content = [
+              ...(typeof turn.content === "string"
+                ? [{ type: "text" as const, text: turn.content }]
+                : turn.content ?? []),
+              { type: "video_url" as const, video_url: { url: replayVideo.url } },
+            ];
+          }
           return isExternalRequest
             ? withProviderCompaction(message, serialized, {
                 providerType: toExternalBackendProviderType(
@@ -5347,7 +5827,7 @@ export function createOpenAIStreamAdapter(
         : "";
       const hasGeminiReplayContinuation = Boolean(
         continuation &&
-          externalProvider?.providerType === "gemini" &&
+          isGeminiApiProviderType(externalProvider?.providerType) &&
           (continuation.geminiReplayTurns?.length ||
             continuation.thoughtParts?.length ||
             continuation.answerParts?.length ||
@@ -5375,8 +5855,11 @@ export function createOpenAIStreamAdapter(
         : null;
       // The run's messages stop at the user turn, so the partial is appended here for the backend to resume.
       if (continuation) {
+        const resumedPartial = characterRun
+          ? characterRun.prefill(continuation.partial)
+          : continuation.partial;
         const geminiReplayTurns =
-          externalProvider?.providerType === "gemini"
+          isGeminiApiProviderType(externalProvider?.providerType)
             ? continuation.geminiReplayTurns
             : undefined;
         if (geminiReplayTurns?.length) {
@@ -5389,11 +5872,11 @@ export function createOpenAIStreamAdapter(
             content: continuationCompaction
               ? [
                   continuationCompaction,
-                  ...(continuation.partial
-                    ? [{ type: "text" as const, text: continuation.partial }]
+                  ...(resumedPartial
+                    ? [{ type: "text" as const, text: resumedPartial }]
                     : []),
                 ]
-              : continuation.partial,
+              : resumedPartial,
             ...(resumedThought ? { reasoning_content: resumedThought } : {}),
             ...(continuation.thoughtParts && continuation.thoughtParts.length > 0
               ? {
@@ -5419,13 +5902,18 @@ export function createOpenAIStreamAdapter(
         }
       }
 
-      const combinedSystemPrompt = await resolveChatInstructions(
-        resolvedThreadId,
-        params.systemPrompt,
-        params.systemVariables,
-        readThreadRecord,
-        { agentsMd: true },
-      );
+      // A character chat in a project still answers to the project's instructions and AGENTS.md.
+      const combinedSystemPrompt = characterRun
+        ? await withProjectInstructions(resolvedThreadId, characterRun.system, readThreadRecord, {
+            agentsMd: true,
+          })
+        : await resolveChatInstructions(
+            resolvedThreadId,
+            params.systemPrompt,
+            params.systemVariables,
+            readThreadRecord,
+            { agentsMd: true },
+          );
       if (combinedSystemPrompt) {
         prependSystemPrompt(outboundMessages, combinedSystemPrompt);
       }
@@ -5560,14 +6048,11 @@ export function createOpenAIStreamAdapter(
         }
       }
       // Media attached before a model loaded skipped the add-time check; recorded audio is not counted.
-      const answeringModel = runtime.models.find(
-        (m) => m.id === params.checkpoint,
-      );
       const attachedMediaReason = attachedMediaUnavailableReason({
-        activeModel: answeringModel,
+        activeModel,
         checkpoint: params.checkpoint,
         modelLabel:
-          answeringModel?.name ||
+          activeModel?.name ||
           externalModelLabel(params.checkpoint) ||
           params.checkpoint,
         audio: Boolean(findLatestUserAudioBase64(survivingMessages, false)),
@@ -5626,25 +6111,18 @@ export function createOpenAIStreamAdapter(
         abortSignal.addEventListener("abort", forwardAbort, { once: true });
       }
 
-      const activeModel = runtime.models.find(
-        (m) => m.id === params.checkpoint,
-      );
-      // Same owner the settings panel asks, so body and panel agree; a catalog row can be replaced.
-      const isGgufForCompaction = isServedByLlamaCpp({
-        loadedIsGguf: runtime.loadedIsGguf,
-        activeGgufVariant: runtime.activeGgufVariant,
-        activeNativePathToken: runtime.activeNativePathToken,
-        checkpoint: params.checkpoint,
-      });
       // Use the backend's report: an external id leaves it describing the resident local model.
       const isMlxForCompaction =
         !isExternalModelId(params.checkpoint) && runtime.loadedIsMlx === true;
       const isManagedEngineForCompaction =
         !isExternalModelId(params.checkpoint) && runtime.loadedEngine !== "auto";
+      const isNpuForCompaction = isNpuModelId(params.checkpoint);
+      const isCloudForCompaction = isExternalModelId(params.checkpoint);
       // Taken once, so a retried request still carries it and the next turn does not.
       const compactNow =
         takeThreadCompactionRequest(resolvedThreadId) &&
-        (isGgufForCompaction || isMlxForCompaction);
+        (isGgufForCompaction || isMlxForCompaction || isNpuForCompaction ||
+          isCloudForCompaction);
       const generationUserMessage = [...survivingMessages]
         .reverse()
         .find((message) => message.role === "user");
@@ -5675,7 +6153,8 @@ export function createOpenAIStreamAdapter(
           findLatestUserVideoBase64(currentTurnMessages),
       );
       const generationCandidate = isDurableRunCandidate({
-        externalProvider: isExternalRequest,
+        // A saved key is resolved by the server; buildExternalRoutingFields sends headers only with a browser key.
+        externalKeyInBrowser: isExternalRequest && externalApiKey !== "",
         modelIsAudio: activeModel?.isAudio,
         loadedIsDiffusion: runtime.loadedIsDiffusion,
         // Turn-scoped, not thread-scoped: see currentTurnCarriesMedia above.
@@ -5699,8 +6178,11 @@ export function createOpenAIStreamAdapter(
       // Both this stream and recovery followers persist it, or reload blocks the composer again.
       let generationStalled = false;
       let parseThink = true;
-      const generationCustom = () =>
-        generationRunId
+      // Recovery and Continue mark tags as this stream does only if they know reasoning arrived split out.
+      let reasoningContentSeen = false;
+      const generationCustom = () => ({
+        ...(reasoningContentSeen ? { splitReasoningSeen: true } : {}),
+        ...(generationRunId
           ? {
               generationRunId,
               generationSeq,
@@ -5716,7 +6198,8 @@ export function createOpenAIStreamAdapter(
               serverManaged: true,
               parseThinkTags: parseThink,
             }
-          : {};
+          : {}),
+      });
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
@@ -5724,8 +6207,11 @@ export function createOpenAIStreamAdapter(
         void persistRunModel(params.checkpoint, runtime.activeGgufVariant);
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
+          // Group rounds read the speaker and plan off the reply, audio ones included.
+          const audioMetadata = characterRun ? { metadata: { custom: roleplayCustom } } : {};
           yield {
             content: [{ type: "text" as const, text: "Generating audio..." }],
+            ...audioMetadata,
           };
 
           const result = await generateAudio(
@@ -5745,6 +6231,8 @@ export function createOpenAIStreamAdapter(
               ...(useAdapter === undefined ? {} : { use_adapter: useAdapter }),
             },
             runSignal,
+            // A speech model would read the user's line or a turn instruction aloud as the reply.
+            { requireText: Boolean(characterRun) },
           );
 
           const audioUrl = `data:audio/wav;base64,${result.audio.data}`;
@@ -5755,6 +6243,7 @@ export function createOpenAIStreamAdapter(
                 text: `<audio-player src="${audioUrl}" />`,
               },
             ],
+            ...audioMetadata,
           };
         } catch (err) {
           if (!runSignal.aborted) {
@@ -5815,7 +6304,11 @@ export function createOpenAIStreamAdapter(
         owner: serverCancel,
       });
       const continuationPartial = continuation
-        ? continuationSeed(continuation.partial, resumedThought)
+        ? continuationSeed(
+            continuation.partial,
+            resumedThought,
+            continuation.splitReasoningSeen === true,
+          )
         : "";
       const geminiContinuationReplayTurns =
         continuation?.geminiReplayTurns?.length
@@ -5898,6 +6391,9 @@ export function createOpenAIStreamAdapter(
       let codexRoundToolCallIds: string[] = [];
       let contextTruncation: OpenAIChatChunk["context_truncated"];
       let compactionMarkers: CompactionMarker[] | undefined;
+      // A /compact whose summary failed already got the dropped warning; it stands for the no-op notice.
+      let droppedHistoryWarned = false;
+      let compactionFailure: CompactionFailureReason | null = null;
       let providerCompaction: ProviderCompactionContentPart | undefined =
         continuationCompaction ?? undefined;
       let providerCompactionAfterToolCalls: number | undefined =
@@ -5917,8 +6413,14 @@ export function createOpenAIStreamAdapter(
           ? continuation?.providerCompactionConnectionKey
           : undefined;
 
-      const liveAssistantContent = () =>
-        buildAssistantContent(mergeContinuation(cumulativeText));
+      const liveAssistantContent = () => {
+        livePreviewBuild = true;
+        try {
+          return buildAssistantContent(mergeContinuation(cumulativeText));
+        } finally {
+          livePreviewBuild = false;
+        }
+      };
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
@@ -5950,6 +6452,7 @@ export function createOpenAIStreamAdapter(
           ),
         },
         ...generationCustom(),
+        ...roleplayCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
       // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
@@ -5967,6 +6470,8 @@ export function createOpenAIStreamAdapter(
       }
       // Keep the <think> block open across reasoning deltas; answer content closes it.
       let reasoningContentOpen = resumesInsideThought;
+      reasoningContentSeen =
+        resumesInsideThought || continuation?.splitReasoningSeen === true;
       type ToolCallProvenance = {
         source?: string;
         healed?: boolean;
@@ -6096,6 +6601,7 @@ export function createOpenAIStreamAdapter(
       };
       // The backend streams partial arguments; this accumulates them for the live parse.
       const liveArgsTextById = new Map<string, string>();
+      const unparsedLiveArgs = new Set<string>();
       // A dropped card gives its id back: holding it makes the next round's mint skip a number it then reuses.
       const releaseStreamedCard = (partId: string): void => {
         reservedToolCallIds.delete(partId);
@@ -6110,6 +6616,7 @@ export function createOpenAIStreamAdapter(
         boundaryScans.delete(partId);
         openTailIds.delete(partId);
         liveArgsTextById.delete(partId);
+        unparsedLiveArgs.delete(partId);
         pendingExtraByPartId.delete(partId);
       };
       // The backend reserves provider ids before minting; renumber in its walk order or tool_start
@@ -6124,6 +6631,7 @@ export function createOpenAIStreamAdapter(
         const live = liveArgsTextById.get(from);
         if (live !== undefined) liveArgsTextById.set(to, live);
         liveArgsTextById.delete(from);
+        if (unparsedLiveArgs.delete(from)) unparsedLiveArgs.add(to);
         // The turn-end sweep looks up parked metadata by current part id, so move it with the rename.
         const pending = pendingExtraByPartId.get(from);
         if (pending) pendingExtraByPartId.set(to, pending);
@@ -6144,6 +6652,7 @@ export function createOpenAIStreamAdapter(
           from: part.toolCallId,
           scan: boundaryScans.get(part.toolCallId),
           live: liveArgsTextById.get(part.toolCallId),
+          unparsed: unparsedLiveArgs.has(part.toolCallId),
           openTail: openTailIds.has(part.toolCallId),
           pending: pendingExtraByPartId.get(part.toolCallId),
         }));
@@ -6152,6 +6661,7 @@ export function createOpenAIStreamAdapter(
           toolPartIdByBackendId.delete(held.from);
           boundaryScans.delete(held.from);
           liveArgsTextById.delete(held.from);
+          unparsedLiveArgs.delete(held.from);
           openTailIds.delete(held.from);
           pendingExtraByPartId.delete(held.from);
           // Clear before minting: the mint reads held ids, and a stale one skips a number.
@@ -6165,6 +6675,7 @@ export function createOpenAIStreamAdapter(
           paintStreamedCard(to);
           if (held.scan) boundaryScans.set(to, held.scan);
           if (held.live !== undefined) liveArgsTextById.set(to, held.live);
+          if (held.unparsed) unparsedLiveArgs.add(to);
           if (held.openTail) openTailIds.add(to);
           if (held.pending) pendingExtraByPartId.set(to, held.pending);
           const at = codexRoundToolCallIds.indexOf(held.from);
@@ -6238,7 +6749,43 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      // Previews cap parse cost at ~20% of main-thread time, lagging at most MAX_HELD_CHARS; final builds always parse.
+      let livePreviewBuild = false;
+      let nextLiveArgsParseAt = 0;
+      let unparsedLiveArgsChars = 0;
+      // A skipped parse must hold the publish gate, or a pause leaves the preview stale.
+      let deferLiveArgsParse = (): void => {};
+      const parseLiveToolArgsFor = (id: string): void => {
+        unparsedLiveArgs.delete(id);
+        const accum = liveArgsTextById.get(id);
+        const idx = toolCallParts.findIndex((p) => p.toolCallId === id);
+        const partial = accum === undefined ? null : parseLiveToolArgs(accum);
+        if (partial && idx !== -1) {
+          toolCallParts[idx] = {
+            ...toolCallParts[idx],
+            args: partial.args as ToolCallMessagePart["args"],
+            argsText: partial.argsText,
+          } as PositionedToolCallPart;
+        }
+      };
+      const flushLiveToolArgs = (): void => {
+        if (unparsedLiveArgs.size === 0) return;
+        const startedAt = performance.now();
+        if (
+          livePreviewBuild &&
+          startedAt < nextLiveArgsParseAt &&
+          unparsedLiveArgsChars < MAX_HELD_CHARS
+        ) {
+          deferLiveArgsParse();
+          return;
+        }
+        for (const id of [...unparsedLiveArgs]) parseLiveToolArgsFor(id);
+        unparsedLiveArgsChars = 0;
+        const finishedAt = performance.now();
+        nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
+      };
       const buildAssistantContent = (rawText: string) => {
+        flushLiveToolArgs();
         const positionedTools = toolCallParts
           .map((part, index) => {
             const cursor = (part as PositionedToolCallPart).textCursor;
@@ -6298,6 +6845,7 @@ export function createOpenAIStreamAdapter(
         reasoningStyle,
         reasoningEffort,
         reasoningEffortLevels,
+        reasoningEffortDefault,
       } = runtime;
       const externalReasoningCaps: ReturnType<
         typeof getExternalReasoningCapabilities
@@ -6341,6 +6889,7 @@ export function createOpenAIStreamAdapter(
       const localReasoningEffort = clampReasoningEffortToLevels(
         reasoningEffort,
         reasoningEffortLevels,
+        reasoningEffortDefault,
       );
       const externalReasoningFields: ReasoningRequestFields =
         externalProvider?.providerType === "custom" &&
@@ -6753,11 +7302,24 @@ export function createOpenAIStreamAdapter(
                 }
               }
             }
+            const externalMaxTokens = externalRequestMaxTokens(
+              externalProvider?.providerType,
+              externalSelection?.modelId,
+              externalProvider?.maxOutputTokens,
+              params.maxTokens,
+            );
             return {
               model: externalSelection.modelId,
               messages: outboundMessages,
+              // Unmarked Studio tool calls read as a client contract and hide search_conversation (#21920).
+              ...studioToolHistoryRequestFieldsAfterReplay(
+                survivingMessages as unknown as ToolHistoryMessage[],
+              ),
               ...(providerSupportsPreserveThinking(externalProvider?.providerType)
                 ? { preserve_thinking: runtime.preserveThinking }
+                : {}),
+              ...(externalProvider?.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
+                ? { cancel_id: cancelId }
                 : {}),
               stream: true,
               stream_options: { include_usage: true },
@@ -6771,18 +7333,9 @@ export function createOpenAIStreamAdapter(
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }
                 : {}),
-              // Floor at the provider's documented min (Kimi thinking needs >=16k); clamp at the per-model max.
-              max_tokens: Math.min(
-                Math.max(
-                  params.maxTokens,
-                  getExternalMinOutputTokens(externalProvider?.providerType),
-                ),
-                getExternalMaxOutputTokens(
-                  externalProvider?.providerType,
-                  externalSelection?.modelId,
-                  externalProvider?.maxOutputTokens,
-                ),
-              ),
+              ...(externalMaxTokens == null
+                ? {}
+                : { max_tokens: externalMaxTokens }),
 
               ...(externalCapabilities?.topK ? { top_k: params.topK } : {}),
               ...(externalCapabilities?.minP
@@ -6803,7 +7356,7 @@ export function createOpenAIStreamAdapter(
                 ragEnabled ||
                 projectRagEnabled ||
                 skillTools.length > 0 ||
-                browserTools.length > 0 ||
+                stepwiseTools ||
                 localMediaTools.length > 0 ||
                 // Armed research needs Studio's loop: deep_research is appended past every tool filter, but
                 // only for a request that asked for the loop at all.
@@ -6818,6 +7371,7 @@ export function createOpenAIStreamAdapter(
                       ...skillTools,
                       ...studioLocalCodeTools,
                       ...browserTools,
+                      ...computerTools,
                       ...localMediaTools,
                       // Hosted tools with no local stand-in; their pills stay lit regardless, so listing only local
                       // names dropped Images/Fetch whenever another tool selected this branch. Search is excluded
@@ -6840,12 +7394,13 @@ export function createOpenAIStreamAdapter(
                       runtime.toolCallTimeout >= 9999
                         ? 9999
                         : runtime.toolCallTimeout * 60,
+                    background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                     // Self-hosted models often emit calls as text, so heal here too instead of the process default.
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // false, not omitted: omission follows UNSLOTH_TOOL_CALL_NUDGE, which the
                     // launchers set to 1 when unset, so this loop would keep nudging (#9686, #9125).
-                    // Browser use is the exception: a step announced and not taken ends the task.
-                    nudge_tool_calls: browserTools.length > 0 ? runtime.nudgeToolCalls : false,
+                    // Browser and computer use are the exception: a step announced and not taken ends the task.
+                    nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
                     deduplicate_tool_calls: runtime.deduplicateToolCalls,
                     // This branch runs the tools here, so say so by name: enabled_tools ["web_search"] is
                     // byte-identical to an older bundle's hosted search.
@@ -6923,6 +7478,13 @@ export function createOpenAIStreamAdapter(
                   externalProvider.providerType,
                   externalModelId,
                 )?.contextLength,
+                compactionMode: externalProvider.compactionMode,
+                autoCompactTokens: externalProvider.autoCompactTokens,
+                autoCompactPercent: autoCompactPercentForModel(
+                  externalProvider,
+                  externalModelId,
+                ),
+                compactNow,
               }),
               // On every external request: OpenRouter's cache routing, and the prompt date unless Claude caches.
               ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
@@ -6968,7 +7530,11 @@ export function createOpenAIStreamAdapter(
             !queuedRunSettings && !continuation,
           );
           return {
-            model: params.checkpoint,
+            model: servedCheckpoint(
+              useChatRuntimeStore.getState().loadedModels,
+              params.checkpoint,
+              runtime.activeGgufVariant,
+            ),
             messages: outboundMessages,
             stream: true,
             ...(continuation ? { continue_final_message: true } : {}),
@@ -6981,16 +7547,13 @@ export function createOpenAIStreamAdapter(
               isGguf: isGgufForCompaction,
               isMlx: isMlxForCompaction,
               isManagedEngine: isManagedEngineForCompaction,
+              isNpu: isNpuForCompaction,
               autoCompactEnabled: runtime.autoCompactEnabled,
+              rolling: characterRun != null,
               compactNow,
             }),
-            temperature: params.temperature,
-            top_p: params.topP,
+            ...localSamplingFields(params),
             max_tokens: params.maxTokens,
-            top_k: params.topK,
-            min_p: params.minP,
-            repetition_penalty: params.repetitionPenalty,
-            presence_penalty: params.presencePenalty,
             // Omit when unset (server draws a seed) or unread, so a stale GGUF pin is never sent.
             ...(params.seed == null ||
             !modelReadsSamplingSeed(activeModel, runtime.loadedEngine)
@@ -7036,7 +7599,7 @@ export function createOpenAIStreamAdapter(
                 ragEnabled ||
                 projectRagEnabled ||
                 skillTools.length > 0 ||
-                browserTools.length > 0 ||
+                stepwiseTools ||
                 localMediaTools.length > 0 ||
                 deepResearchArmed)
               ? {
@@ -7052,6 +7615,7 @@ export function createOpenAIStreamAdapter(
                       ? ["python", "terminal", "edit_file", "view_image"]
                       : []),
                     ...browserTools,
+                    ...computerTools,
                     ...localMediaTools,
                   ],
                   mcp_enabled: mcpEnabledForChat,
@@ -7093,6 +7657,7 @@ export function createOpenAIStreamAdapter(
                     const mins = runtime.toolCallTimeout;
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
+                  background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                 }
               : // Explicit false keeps UI-off tools disabled; --enable-tools still overrides it
                 // and sees no exhaustive enabled_tools list, so it can supply the default catalog.
@@ -7109,6 +7674,11 @@ export function createOpenAIStreamAdapter(
                 retriedWithRefreshedKey,
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
+              // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
+              // --enable-tools forces tools on: in character a reply says "I'll" all the time.
+              if (characterRun) {
+                requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
+              }
             } catch (error) {
               clearSelectedImageEditReference();
               throw error;
@@ -7152,6 +7722,7 @@ export function createOpenAIStreamAdapter(
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
                         requestPayload,
+                        ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,
                         ),
@@ -7193,7 +7764,19 @@ export function createOpenAIStreamAdapter(
               }
             }
 
+            const kvCacheHint =
+              !isExternalRequest &&
+              offersKvCacheHint(
+                runtime.loadedIsGguf,
+                // What is running: status reports the request, which is null for Auto even after a step to q8_0.
+                runtime.loadedEffectiveKvCacheDtype ?? runtime.loadedKvCacheDtype,
+              );
             const durableStream = async function* () {
+              const lengthCheck = createReasoningOnlyLengthCheck({
+                cap: requestPayload.max_tokens ?? null,
+                contextLength: servedContextLength,
+                kvCacheHint,
+              });
               try {
                 for await (const update of followChatGenerationRun(
                   generationRunId!,
@@ -7215,6 +7798,7 @@ export function createOpenAIStreamAdapter(
                           generationFirstChunkAt ??= update.event.createdAt;
                         }
                       }
+                      lengthCheck.observe(chunk);
                       yield chunk;
                     }
                   }
@@ -7239,6 +7823,9 @@ export function createOpenAIStreamAdapter(
                   "Generation was cancelled.",
                 );
               }
+              if (generationStatus === "completed") {
+                lengthCheck.throwIfReasoningOnlyLength();
+              }
             };
             // The window lets a length-stop tell user Max Tokens from the backend's stand-in for Max.
             const sourceStream =
@@ -7248,9 +7835,11 @@ export function createOpenAIStreamAdapter(
                     requestPayload,
                     runSignal,
                     servedContextLength,
+                    kvCacheHint,
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
+            deferLiveArgsParse = () => canPublish.hold();
             const stream = withTrailingPublish(sourceStream, canPublish);
 
             for await (const chunk of stream) {
@@ -7314,25 +7903,24 @@ export function createOpenAIStreamAdapter(
                 // Stay silent when the fit returned the ORIGINAL messages; not `fits`, which is also false for
                 // a shortened prompt.
                 const reallyCompacted = promptWasShortened(chunk.context_truncated);
+                const noticeKind = reallyCompacted
+                  ? compactionNoticeKind(chunk.context_truncated)
+                  : null;
+                // The divider records every compaction; only dropped history also toasts.
                 if (
-                  reallyCompacted &&
+                  (noticeKind === "dropped" || noticeKind === "dropped-after-failed-summary") &&
                   resolvedThreadId &&
                   activeThreadId === resolvedThreadId &&
-                  !rollingContextNoticeThreads.has(resolvedThreadId)
+                  // An explicit /compact always hears what became of it.
+                  (compactNow || !rollingContextNoticeThreads.has(resolvedThreadId)) &&
+                  !droppedHistoryWarned
                 ) {
                   rollingContextNoticeThreads.add(resolvedThreadId);
-                  // Once per thread per page load; the durable record is the notice on the turn that compacted.
-                  const archived = contextTruncation?.archived_messages ?? 0;
-                  toast.info("This conversation was compacted", {
-                    description: archived
-                      ? "It got long, so older turns were removed from the model's " +
-                        "context. They are saved and searchable, and relevant parts are " +
-                        "brought back automatically."
-                      : contextTruncation?.summarized
-                        ? "The full conversation is still visible and saved. " +
-                          "The provider summarized older turns so the chat can continue."
-                        : "The full conversation is still visible and saved. " +
-                          "Unsloth removed complete older turns from this request so the chat can continue.",
+                  droppedHistoryWarned = true;
+                  toast.warning(COMPACTION_NOTICE_LABEL[noticeKind], {
+                    description:
+                      `${COMPACTION_NOTICE_TEXT[noticeKind]} ` +
+                      "The full conversation is still visible and saved.",
                     duration: 8000,
                   });
                 }
@@ -7356,12 +7944,30 @@ export function createOpenAIStreamAdapter(
                     completion_tokens?: unknown;
                     context_tokens?: unknown;
                     cached_tokens?: unknown;
+                    context_window?: unknown;
+                    display_only?: unknown;
                   };
                 }
               )._contextUsage;
               if (liveContext !== undefined) {
-                const { prompt_tokens, completion_tokens, context_tokens, cached_tokens } =
+                const {
+                  prompt_tokens,
+                  completion_tokens,
+                  context_tokens,
+                  cached_tokens,
+                  context_window,
+                  display_only,
+                } =
                   liveContext ?? {};
+                if (
+                  (context_window === null ||
+                    (typeof context_window === "number" && context_window > 0)) &&
+                  isExternalModelId(params.checkpoint)
+                ) {
+                  useChatRuntimeStore
+                    .getState()
+                    .setExternalContextWindow(params.checkpoint, context_window, display_only === true);
+                }
                 if (
                   typeof prompt_tokens === "number" &&
                   typeof completion_tokens === "number" &&
@@ -7390,6 +7996,9 @@ export function createOpenAIStreamAdapter(
                   runtime.setLiveDecode(liveThreadKey(serverCancel), update.decode);
                 } else if (update?.phase === "compacting") {
                   runtime.setLiveCompacting(liveThreadKey(serverCancel), true);
+                } else if (update?.phase === "compaction_failed") {
+                  runtime.setLiveCompacting(liveThreadKey(serverCancel), false);
+                  compactionFailure = update.reason;
                 }
                 continue;
               }
@@ -7436,6 +8045,7 @@ export function createOpenAIStreamAdapter(
                   if (deepResearchHandoff.question !== null) break;
                   continue;
                 }
+                notifyChatImageToolSettled(toolEvent);
                 // Answered in another tab or device: clear the prompt now, not at tool_end.
                 if (toolEvent.type === "tool_approved") {
                   const approvedBackendId =
@@ -7460,7 +8070,12 @@ export function createOpenAIStreamAdapter(
                   const newContainerId = toolEvent.container_id as
                     | string
                     | undefined;
-                  if (newContainerId && resolvedThreadId) {
+                  // Durable Anthropic events are saved atomically with the server event.
+                  if (
+                    newContainerId &&
+                    resolvedThreadId &&
+                    !(generationRun && toolEvent.provider_type === "anthropic")
+                  ) {
                     const field =
                       externalProvider?.providerType === "anthropic"
                         ? "anthropicCodeExecContainerId"
@@ -7514,7 +8129,10 @@ export function createOpenAIStreamAdapter(
                   continue;
                 }
                 if (toolEvent.type === "container_invalidated") {
-                  if (resolvedThreadId) {
+                  if (
+                    resolvedThreadId &&
+                    !(generationRun && toolEvent.provider_type === "anthropic")
+                  ) {
                     const field =
                       externalProvider?.providerType === "anthropic"
                         ? "anthropicCodeExecContainerId"
@@ -7645,19 +8263,12 @@ export function createOpenAIStreamAdapter(
                       (liveArgsTextById.get(liveId) ?? "") + fragment;
                     liveArgsTextById.set(liveId, accum);
                     streamedChars += fragment.length;
-                    const partial = parseLiveToolArgs(accum);
-                    const idx = toolCallParts.findIndex(
+                    const hasCard = toolCallParts.some(
                       (p) => p.toolCallId === liveId,
                     );
-                    if (partial && idx !== -1) {
-                      const existing = toolCallParts[
-                        idx
-                      ] as PositionedToolCallPart;
-                      toolCallParts[idx] = {
-                        ...existing,
-                        args: partial.args as ToolCallMessagePart["args"],
-                        argsText: partial.argsText,
-                      };
+                    if (hasCard) {
+                      unparsedLiveArgs.add(liveId);
+                      unparsedLiveArgsChars += fragment.length;
                       // Pace previews only; tool events carry state, so they stay ungated.
                       if (canPublish(streamedChars)) {
                         yield {
@@ -7706,6 +8317,8 @@ export function createOpenAIStreamAdapter(
                   const staleKey = scopedToolOutputKey(id);
                   useChatRuntimeStore.getState().clearToolLiveOutput(staleKey);
                   useChatRuntimeStore.getState().clearToolFullOutput(staleKey);
+                  // The final arguments land below; a deferred partial parse must not overwrite them.
+                  unparsedLiveArgs.delete(id);
                   const toolArgs = (toolEvent.arguments ??
                     {}) as ToolCallMessagePart["args"];
                   const toolArgsText = toolCallArgumentsText(
@@ -7764,7 +8377,13 @@ export function createOpenAIStreamAdapter(
                         confirmationThreadKey === "__default" ? "" : confirmationThreadKey,
                         toolEvent.image_disclosure as ImageDisclosure | undefined,
                         cancelId,
+                        computerUseAsk(toolEvent.computer_use),
+                        toolEvent.tool_name as string,
+                        sandboxPathsFrom(toolEvent.sandbox_paths),
                       );
+                    if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
+                      void applyRememberedToolApproval(id);
+                    }
                   }
                 } else if (toolEvent.type === "tool_end") {
                   // The round boundary: the last pass's prompt and decode figures must not stand in for the next one's.
@@ -7795,6 +8414,8 @@ export function createOpenAIStreamAdapter(
                   }
                   useChatRuntimeStore.getState().clearToolLiveOutput(liveKey);
                   runToolLiveOutputKeys.delete(liveKey);
+                  // A cut turn ends a card with no tool_start: parse its pending argument tail before the buffer goes.
+                  if (unparsedLiveArgs.has(id)) parseLiveToolArgsFor(id);
                   liveArgsTextById.delete(id);
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -7885,6 +8506,7 @@ export function createOpenAIStreamAdapter(
                       }
                     } else if (
                       createdFiles.length > 0 ||
+                      editedSandboxReceiptPath(toolCallParts[idx].toolName, rawResult) ||
                       SANDBOX_RUN_TOOLS.has(toolCallParts[idx].toolName ?? "")
                     ) {
                       // Structured even without files or images: the session is the only record of WHERE it ran.
@@ -7999,7 +8621,9 @@ export function createOpenAIStreamAdapter(
                   }
                 }
               }
-              const rawDelta = chunk.choices?.[0]?.delta?.content;
+              const rawDelta =
+                chunk.choices?.[0]?.delta?.content ||
+                chunk.choices?.[0]?.delta?.refusal;
               // Normalize structured delta.content (mistral magistral).
               const {
                 text: delta,
@@ -8133,32 +8757,10 @@ export function createOpenAIStreamAdapter(
                 codexRoundToolCallIds = [];
               }
               // Kimi / DeepSeek stream thinking via delta.reasoning_content; wrap it inline as <think>.
-              const rawReasoning = (
-                chunk.choices?.[0]?.delta as
-                  | { reasoning_content?: unknown }
-                  | undefined
-              )?.reasoning_content;
-              // OpenRouter ships reasoning as delta.reasoning_details[] whatever the provider; same wrap.
-              const rawReasoningDetails = (
-                chunk.choices?.[0]?.delta as
-                  | { reasoning_details?: unknown }
-                  | undefined
-              )?.reasoning_details;
-              const reasoningFromDetails = Array.isArray(rawReasoningDetails)
-                ? rawReasoningDetails
-                    .map((part) => {
-                      if (!part || typeof part !== "object") return "";
-                      const text = (part as { text?: unknown }).text;
-                      return typeof text === "string" ? text : "";
-                    })
-                    .join("")
-                : "";
-              const reasoning =
-                (typeof rawReasoning === "string" ? rawReasoning : "") +
-                reasoningFromDetails;
+              const reasoning = deltaReasoningText(chunk.choices?.[0]?.delta);
               if (
                 !capturedGeminiThoughtPart &&
-                externalProvider?.providerType === "gemini" &&
+                isGeminiApiProviderType(externalProvider?.providerType) &&
                 (reasoning || geminiThoughtSignature)
               ) {
                 appendGeminiThoughtReplayPart(
@@ -8595,17 +9197,22 @@ export function createOpenAIStreamAdapter(
               if (reasoning) {
                 if (!reasoningContentOpen) {
                   reasoningDurationTracker.startGroup();
-                  appendCumulative(`<think>${reasoning}`);
+                  appendCumulative(`<think>${markLiteralThinkTags(reasoning)}`);
                   reasoningContentOpen = true;
+                  reasoningContentSeen = true;
                 } else {
-                  appendCumulative(reasoning);
+                  appendCumulative(markLiteralThinkTags(reasoning));
                 }
               }
               if (delta) {
                 if (reasoningContentOpen) {
                   closeReasoningContent();
                 }
-                appendCumulative(delta);
+                if (reasoningContentSeen && typeof rawDelta === "string") {
+                  appendCumulative(markLiteralThinkTags(delta));
+                } else {
+                  appendCumulative(delta);
+                }
               }
               streamedChars += reasoning.length + delta.length;
               producedReplyText = true;
@@ -8879,16 +9486,29 @@ export function createOpenAIStreamAdapter(
 
         if (
           compactNow &&
+          !droppedHistoryWarned &&
           !compactionMarkers?.some(
             (marker) =>
               marker.truncation.manual === true &&
               marker.truncation.checkpoint_started === true,
           )
         ) {
-          toast.info("This chat was not compacted", {
-            description:
-              "Compaction needs the conversation archive and the default checkpoint policy.",
-          });
+          if (compactionFailure) {
+            toast.warning("This chat was not compacted", {
+              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this connection.`,
+              duration: 8000,
+            });
+          } else {
+            toast.info("This chat was not compacted", {
+              description: !isCloudForCompaction
+                ? "Compaction needs the conversation archive and the default checkpoint policy."
+                : externalProvider?.compactionMode === "rolling"
+                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this connection to compact on demand."
+                  : externalProvider?.compactionMode === "checkpoint"
+                    ? "Compaction needs the conversation archive and a model that can use Studio's tools."
+                    : "There was nothing before your latest message to summarize.",
+            });
+          }
         }
         const finalTiming = withPriorTiming(
           buildTiming(
@@ -8968,6 +9588,7 @@ export function createOpenAIStreamAdapter(
               responseDetails: buildResponseDetails(finishedAt),
               timing: finalTiming,
               ...generationCustom(),
+              ...roleplayCustom,
             },
           },
         };
@@ -9062,22 +9683,22 @@ export function createOpenAIStreamAdapter(
               description: oneTurnIsTheProblem
                 ? userCanShortenIt
                   ? `This message is ${tooLong}` +
-                    'Shorten this message, or raise "Context Length" ' +
+                    'Shorten this message, or raise "Context" ' +
                     "in the chat Settings panel (⚙ in the top-right)."
                   : `The last tool result is ${tooLong}` +
-                    'Raise "Context Length" in the chat Settings panel (⚙ in the top-right), ' +
+                    'Raise "Context" in the chat Settings panel (⚙ in the top-right), ' +
                     "or ask for less output from that tool."
                 : historyCannotHelp(irreducible)
                   ?
                     "Even with every earlier turn dropped, this prompt would still be " +
                     "too long, so shortening the conversation will not help. " +
-                    'Raise "Context Length" in the chat Settings panel (⚙ in the top-right), ' +
+                    'Raise "Context" in the chat Settings panel (⚙ in the top-right), ' +
                     "or reduce what every request carries: the system prompt and any " +
                     "tools that are enabled."
                   // llama-server runs with --no-context-shift, so point at the control that raises the ceiling.
                   :
                     "The conversation has filled the model's context window. " +
-                    'Increase "Context Length" in the chat Settings panel (⚙ in the top-right), ' +
+                    'Increase "Context" in the chat Settings panel (⚙ in the top-right), ' +
                     "or start a new chat.",
               duration: 8000,
             });
@@ -9141,6 +9762,7 @@ export function createOpenAIStreamAdapter(
                 timing: partialTiming,
                 resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
                 ...generationCustom(),
+                ...roleplayCustom,
               },
             },
           };

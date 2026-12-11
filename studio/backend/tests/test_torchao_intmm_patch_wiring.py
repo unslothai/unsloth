@@ -34,7 +34,12 @@ _ENTRYPOINTS = [
     _CORE / "training" / "diffusion_train_common.py",
 ]
 
-_SHARED_FUNCTIONS = ("_is_fake_tensor", "_make_safe_int_mm", "_patch_torchao_intmm_module")
+_SHARED_FUNCTIONS = (
+    "_is_fake_tensor",
+    "_int_mm_tn_parity",
+    "_make_safe_int_mm",
+    "_patch_torchao_intmm_module",
+)
 
 
 def _install_call_linenos(node) -> list[int]:

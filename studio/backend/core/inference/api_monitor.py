@@ -232,6 +232,9 @@ class ApiMonitorEntry:
     finished_at: Optional[float] = None
     context_length: Optional[int] = None
     prompt_tokens: Optional[int] = None
+    uncached_prompt_tokens: Optional[int] = None
+    cached_prompt_tokens: Optional[int] = None
+    cache_creation_prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     total_tokens_authoritative: bool = False
@@ -343,6 +346,7 @@ class ApiMonitorEntry:
             "context_length": self.context_length,
             "context_usage": context_usage,
             "prompt_tokens": self.prompt_tokens,
+            "cached_prompt_tokens": self.cached_prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "error": self.error,
@@ -473,6 +477,7 @@ class ApiMonitor:
         running: bool = False,
         via_api_key: bool = False,
         subject: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> str:
         """Pass subject whenever via_api_key is set or attribution reaches nobody; it does not narrow visibility, since rows are shared with every subject"""
         if not self._enabled:
@@ -497,6 +502,7 @@ class ApiMonitor:
             # Refused switches skip api_monitor.start, so this row is the sole trace; attribution opens overlay
             via_api_key = via_api_key,
             subject = subject,
+            account_id = account_id or current_account_id(),
         )
         with self._lock:
             self._entries.appendleft(entry)
@@ -893,6 +899,9 @@ class ApiMonitor:
         entry_id: Optional[str],
         *,
         prompt_tokens: Optional[int] = None,
+        uncached_prompt_tokens: Optional[int] = None,
+        cached_prompt_tokens: Optional[int] = None,
+        cache_creation_prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
         total_tokens: Optional[int] = None,
         context_length: Optional[int] = None,
@@ -904,6 +913,9 @@ class ApiMonitor:
             return
         # Coerce first: snapshot() does math on these arbitrary payload values.
         prompt_tokens = _token_count_or_none(prompt_tokens)
+        uncached_prompt_tokens = _token_count_or_none(uncached_prompt_tokens)
+        cached_prompt_tokens = _token_count_or_none(cached_prompt_tokens)
+        cache_creation_prompt_tokens = _token_count_or_none(cache_creation_prompt_tokens)
         completion_tokens = _token_count_or_none(completion_tokens)
         total_tokens = _token_count_or_none(total_tokens)
         context_length = _token_count_or_none(context_length)
@@ -911,6 +923,19 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None or entry.finished_at is not None:
                 return
+            # Anthropic deltas can omit fields or emit an all-zero usage placeholder.
+            if uncached_prompt_tokens or cached_prompt_tokens or cache_creation_prompt_tokens:
+                if uncached_prompt_tokens is not None:
+                    entry.uncached_prompt_tokens = uncached_prompt_tokens
+                if cached_prompt_tokens is not None:
+                    entry.cached_prompt_tokens = cached_prompt_tokens
+                if cache_creation_prompt_tokens is not None:
+                    entry.cache_creation_prompt_tokens = cache_creation_prompt_tokens
+                prompt_tokens = (
+                    (entry.uncached_prompt_tokens or 0)
+                    + (entry.cached_prompt_tokens or 0)
+                    + (entry.cache_creation_prompt_tokens or 0)
+                )
             if prompt_tokens is not None:
                 entry.prompt_tokens = prompt_tokens
             if completion_tokens is not None:

@@ -34,16 +34,21 @@ def test_stop_unloads_only_a_load_already_sent():
 def test_stopped_compare_never_starts_the_next_step():
     composer = _read("shared-composer.tsx")
     sequence = _between(composer, "setComparing(true);", "} catch (err) {")
+    # Call prefixes, not full calls: ensureModelLoaded also takes the pane key since #22318.
     steps = [
-        "ensureModelLoaded(model1);",
+        "await ensureModelLoaded(model1",
         "handle1.startRun();",
-        "ensureModelLoaded(model2);",
+        "await ensureModelLoaded(model2",
         "handle2.startRun();",
-        "compareStepSucceededRef.current = true;",
+        "compareStepSucceededRef.current = failedPanes.length === 0;",
     ]
     positions = [sequence.index(step) for step in steps]
     for before, after in zip(positions, positions[1:]):
         assert "throwIfCompareCancelled(compareSignal);" in sequence[before:after]
+    # Each run end is checked unconditionally; model 2's needs-load branch check does not count.
+    for pane in ("1", "2"):
+        after_run = _between(sequence, f"const failure{pane} = await done;", f"if (failure{pane})")
+        assert "throwIfCompareCancelled(compareSignal);" in after_run
 
 
 def test_cancelled_load_waits_for_unload_then_reconciles_checkpoint():
@@ -66,7 +71,8 @@ def test_cancelled_load_waits_for_unload_then_reconciles_checkpoint():
 def test_generalized_compare_does_not_relist_threads_mid_send():
     page = _read("chat-page.tsx")
     general = _between(page, "const GeneralCompareContent = memo(", "return (")
-    assert "(anyRunning || comparing) && listedPairRef.current === pairId" in general
+    assert "const busy = anyRunning || comparing;" in general
+    assert "if (busy || !wasBusy) return;" in general
     assert "onComparingChange={setComparing}" in page
     body = _between(page, "const GeneralCompareContent = memo(", "\n});")
     composer = _between(body, "<SharedComposer", "/>")

@@ -8,15 +8,27 @@ import { listEngines, vllmHostSupported } from "../api/engines";
 let available = false;
 // The engine's GPU platform ("cuda" / "rocm"), read with `available`: ROCm vLLM refuses some formats.
 let platform: string | null = null;
+let checkpointEngine = false;
 let started = false;
 let retries = 0;
 let latest = 0;
 const listeners = new Set<() => void>();
 
-function publish(next: boolean, nextPlatform: string | null) {
-  if (next === available && nextPlatform === platform) return;
+function publish(
+  next: boolean,
+  nextPlatform: string | null,
+  nextCheckpointEngine: boolean,
+) {
+  if (
+    next === available &&
+    nextPlatform === platform &&
+    nextCheckpointEngine === checkpointEngine
+  ) {
+    return;
+  }
   available = next;
   platform = nextPlatform;
+  checkpointEngine = nextCheckpointEngine;
   for (const listener of listeners) listener();
 }
 
@@ -32,7 +44,16 @@ async function refresh() {
     const engines = await listEngines();
     if (request !== latest) return;
     const vllm = engines.find((engine) => engine.engine === "vllm");
-    publish(vllmHostSupported(engines), vllm?.platform ?? null);
+    publish(
+      vllmHostSupported(engines),
+      vllm?.platform ?? null,
+      engines.some(
+        (engine) =>
+          (engine.engine === "vllm" || engine.engine === "sglang") &&
+          engine.installed &&
+          engine.unsupported_reason === null,
+      ),
+    );
     if (vllm?.unsupported_reason?.startsWith("Checking")) retry();
   } catch {
     if (request === latest) retry();
@@ -73,5 +94,16 @@ export function useVllmPlatform(): string | null {
     subscribe,
     () => (available ? platform : null),
     () => null,
+  );
+}
+
+const noSubscription = () => () => {};
+
+/** Reads the engines only while `enabled`: a closed picker costs no request. */
+export function useCheckpointEngineInstalled(enabled = true): boolean {
+  return useSyncExternalStore(
+    enabled ? subscribe : noSubscription,
+    () => enabled && checkpointEngine,
+    () => false,
   );
 }

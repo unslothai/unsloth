@@ -124,19 +124,26 @@ def test_assert_behind_a_gdb_dump_raises_to_layer_split_on_the_first_spawn(crash
     assert _latched(backend)
 
 
-@pytest.mark.parametrize("source", ["auto_sidecar", "extra_args", "environment"])
+# The DFlash sidecar reaches the command line when DFlash is chosen in the dropdown, or under Auto only with
+# UNSLOTH_AUTO_DFLASH=1 (#22586: Auto otherwise keeps MTP); both stay covered.
+@pytest.mark.parametrize(
+    "source", ["dflash_sidecar", "auto_sidecar_opt_in", "extra_args", "environment"]
+)
 def test_abort_with_a_separate_drafter_is_not_latched_for_the_model(crashing, monkeypatch, source):
     backend, load, spawns, tmp_path = crashing
     drafter = tmp_path / "dflash-test-Q4_K_M.gguf"
     drafter.write_bytes(b"GGUF")
 
-    if source == "auto_sidecar":
+    if source in ("dflash_sidecar", "auto_sidecar_opt_in"):
         probe = backend.probe_server_capabilities
         backend.probe_server_capabilities = lambda *a, **kw: {
             **probe(*a, **kw),
             "supports_dflash": True,
         }
-        message = load(speculative_type = "auto", dflash_draft_path = str(drafter))
+        if source == "auto_sidecar_opt_in":
+            monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
+        spec = "dflash" if source == "dflash_sidecar" else "auto"
+        message = load(speculative_type = spec, dflash_draft_path = str(drafter))
     elif source == "extra_args":
         message = load(["--model-draft", str(drafter), "--spec-type", "draft-dflash"])
     else:

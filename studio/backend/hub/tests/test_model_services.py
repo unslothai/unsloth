@@ -1086,6 +1086,29 @@ def test_inventory_scans_every_dynamic_cache_root(monkeypatch, tmp_path):
     assert [Path(scan.cache_dir) for scan in result] == [first, second]
 
 
+@pytest.mark.parametrize("failure", ["undecodable_ref", "unexpected_error"])
+def test_failed_scan_keeps_healthy_repos_in_the_same_cache(monkeypatch, tmp_path, failure):
+    for name in ("Healthy", "BadRef"):
+        repo = tmp_path / f"models--Org--{name}"
+        snapshot = repo / "snapshots" / "abc123"
+        snapshot.mkdir(parents = True)
+        (snapshot / "model.safetensors").write_bytes(b"weights")
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_bytes(b"abc123" if name == "Healthy" else b"\xff")
+
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda: [tmp_path])
+
+    # huggingface_hub opens refs in the host locale encoding, so force the UTF-8 failure.
+    def failing_scan(cache_dir):
+        if failure == "unexpected_error":
+            raise RuntimeError("scan aborted")
+        (Path(cache_dir) / "models--Org--BadRef" / "refs" / "main").read_text(encoding = "utf-8")
+
+    monkeypatch.setattr("huggingface_hub.scan_cache_dir", failing_scan)
+    scans = inventory_scan._compute_all_hf_cache_scans()
+    assert [repo.repo_id for scan in scans for repo in scan.repos] == ["Org/Healthy"]
+
+
 def test_inventory_applies_download_state_to_its_owning_cache(monkeypatch, tmp_path):
     state_root = tmp_path / "state"
     cache_a = tmp_path / "cache-a"
@@ -1551,7 +1574,7 @@ def test_local_inventory_scan_stops_retrying_under_constant_invalidation(monkeyp
 
     epoch, scans = [0], []
 
-    async def fake_scan(models_dir, custom_folders, sources):
+    async def fake_scan(models_dir, custom_folders, sources, *_args):
         scans.append(1)
         epoch[0] += 1
         return SimpleNamespace(models = [], model_copy = lambda update = None: SimpleNamespace(models = []))
@@ -1580,7 +1603,7 @@ def test_local_inventory_filters_and_dedupes_off_event_loop(monkeypatch):
     worker_threads = []
     original_dedupe = local_inventory._dedupe_local_models
 
-    async def collect(*_args, **_kwargs):
+    def collect(*_args, **_kwargs):
         return []
 
     def record_dedupe(rows):
@@ -1703,9 +1726,9 @@ def test_local_inventory_indexes_registered_hf_state_once(monkeypatch, tmp_path)
     for name in ("_scan_hf_cache", "_scan_custom_folder"):
         monkeypatch.setattr(local_inventory, name, record_state)
 
-    asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
+    local_inventory._collect_models_from_default_sources(
+        tmp_path / "models",
+        local_inventory._LocalInventorySources(
             active,
             tmp_path / "missing-legacy",
             tmp_path / "missing-default",
@@ -1713,8 +1736,8 @@ def test_local_inventory_indexes_registered_hf_state_once(monkeypatch, tmp_path)
             (),
             (),
             (),
-            [{"path": str(custom)}],
-        )
+        ),
+        [{"path": str(custom)}],
     )
     assert builds == [(("model", "Org/Active", active), ("model", "Org/Custom", custom))]
     assert propagated == [indexed, indexed]
@@ -1731,9 +1754,9 @@ def test_local_inventory_lists_a_hermes_dir_registered_as_a_scan_folder_once(mon
     monkeypatch.setattr(local_inventory, "note_scan_folder_scanned", lambda *_a, **_k: None)
     monkeypatch.setattr(local_inventory, "record_scan_failure", lambda *_a, **_k: None)
 
-    rows = asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
+    rows = local_inventory._collect_models_from_default_sources(
+        tmp_path / "models",
+        local_inventory._LocalInventorySources(
             tmp_path / "hf",
             tmp_path / "legacy",
             tmp_path / "default",
@@ -1741,8 +1764,8 @@ def test_local_inventory_lists_a_hermes_dir_registered_as_a_scan_folder_once(mon
             (),
             (hermes,),
             (),
-            [{"path": str(hermes)}],
-        )
+        ),
+        [{"path": str(hermes)}],
     )
     rows = local_inventory._filter_and_dedupe_local_models(rows)
 
@@ -1769,9 +1792,9 @@ def test_local_inventory_lists_a_registered_hf_home(monkeypatch, tmp_path, regis
     _hf_home_with_gguf(tmp_path / "hf_home")
     monkeypatch.setattr(local_inventory, "note_scan_folder_scanned", lambda *_a, **_k: None)
 
-    rows = asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
+    rows = local_inventory._collect_models_from_default_sources(
+        tmp_path / "models",
+        local_inventory._LocalInventorySources(
             tmp_path / "hf",
             tmp_path / "legacy",
             tmp_path / "default",
@@ -1779,8 +1802,8 @@ def test_local_inventory_lists_a_registered_hf_home(monkeypatch, tmp_path, regis
             (),
             (),
             (),
-            [{"path": str(tmp_path / path)} for path in registered],
-        )
+        ),
+        [{"path": str(tmp_path / path)} for path in registered],
     )
     rows = local_inventory._filter_and_dedupe_local_models(rows)
 
@@ -1803,16 +1826,18 @@ def test_local_inventory_checks_for_hf_home_hub_off_the_event_loop(monkeypatch, 
 
     monkeypatch.setattr(local_inventory.hf_cache_scan, "scan_folder_hf_caches", _spy)
     asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
-            tmp_path / "hf",
-            tmp_path / "legacy",
-            tmp_path / "default",
-            (),
-            (),
-            (),
-            (),
+        local_inventory._scan_local_models_response(
+            str(tmp_path / "hf"),
             [{"path": str(tmp_path / "hf_home")}],
+            local_inventory._LocalInventorySources(
+                tmp_path / "hf",
+                tmp_path / "legacy",
+                tmp_path / "default",
+                (),
+                (),
+                (),
+                (),
+            ),
         )
     )
 
@@ -3669,7 +3694,7 @@ def test_gguf_download_progress_fallback_logs_warning(monkeypatch):
         "PermissionError",
     )
     assert token not in args[4]
-    assert "***" in args[4]
+    assert "<redacted>" in args[4]
     assert kwargs == {}
 
 
@@ -7800,6 +7825,98 @@ def test_a_stale_revisions_filenames_do_not_settle_the_resolved_one(monkeypatch,
     result = _gguf_progress(expected_bytes = 100)
 
     assert result["complete_on_disk"] is False, result
+
+
+_SHARD1 = "Q4_K_M/m-Q4_K_M-00001-of-00002.gguf"
+_SHARD2 = "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf"
+_NEW_SHARD1 = "1" * 64
+
+
+@pytest.mark.parametrize(
+    "cached, files, baseline, new_bytes, partial",
+    [
+        pytest.param(
+            (
+                (_SHARD1, "oldshard1", 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            (
+                (_SHARD1, _NEW_SHARD1, 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            600,
+            400,
+            None,
+            id = "changed-shard",
+        ),
+        pytest.param(
+            # An empty partial of the new shard, left before the job was claimed, is no sign this job's transfer has started.
+            (
+                (_SHARD1, "oldshard1", 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            (
+                (_SHARD1, _NEW_SHARD1, 400),
+                (_SHARD2, "shard2", 500),
+                ("mmproj-F16.gguf", "f16", 100),
+            ),
+            600,
+            400,
+            _NEW_SHARD1,
+            id = "leftover-partial",
+        ),
+        pytest.param(
+            ((_SHARD1, "shard1", 400), (_SHARD2, "shard2", 500), ("mmproj-BF16.gguf", "bf16", 100)),
+            ((_SHARD1, "shard1", 400), (_SHARD2, "shard2", 500), ("mmproj-F16.gguf", "f16", 100)),
+            900,
+            100,
+            None,
+            id = "changed-companion",
+        ),
+    ],
+)
+def test_update_before_its_manifest_does_not_count_the_old_revision(
+    monkeypatch, tmp_path, cached, files, baseline, new_bytes, partial
+):
+    """refs/main names the old revision until the update is verified, so it cannot date snapshots in the window before the worker writes the manifest."""
+    entry = tmp_path / "models--Org--Model-GGUF"
+    blobs = entry / "blobs"
+    old = entry / "snapshots" / ("a" * 40)
+    (old / "Q4_K_M").mkdir(parents = True)
+    blobs.mkdir()
+    for path, blob, size in cached:
+        (blobs / blob).write_bytes(b"x" * size)
+        os.symlink(os.path.relpath(blobs / blob, (old / path).parent), old / path)
+    if partial is not None:
+        (blobs / f"{partial}.incomplete").write_bytes(b"")
+    (entry / "refs").mkdir()
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(snapshot_progress, "preferred_repo_cache_dirs", lambda *_a, **_kw: [entry])
+    expected = tuple(download_manifest.ExpectedFile(path, size, blob) for path, blob, size in files)
+
+    result = snapshot_progress.compute_snapshot_progress(
+        repo_type = "model",
+        repo_id = "Org/Model-GGUF",
+        job_key = "Org/Model-GGUF::Q4_K_M",
+        expected_bytes = 0,
+        hf_token = None,
+        # The unchanged files are the baseline the POST records.
+        registry = _running_registry(baseline),
+        metadata_resolver = lambda *_a: (1000, frozenset(f.sha256 for f in expected)),
+        variant = "Q4_K_M",
+        variant_file_matcher = lambda path, **_kw: "Q4_K_M" in path or path.startswith("mmproj"),
+        expected_files_resolver = lambda *_a: expected,
+        manifest_before_transfer = True,
+    )
+
+    assert result["downloaded_bytes"] == 0, result
+    assert result["expected_bytes"] == new_bytes, result
+    assert result["progress"] == 0, result
+    assert result["target_present"] is True, result
 
 
 def test_local_inventory_classifies_off_the_event_loop(monkeypatch):

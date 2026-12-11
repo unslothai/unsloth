@@ -12,7 +12,6 @@ import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
 
 const NON_MODAL = [
-  ["components/assistant-ui/thread.tsx", "thinkEffortAriaLabel({"],
   ["components/app-sidebar.tsx", "aria-label={options.ariaLabel}"],
   ["components/app-sidebar.tsx", 'aria-label="Chat options"'],
   ["components/app-sidebar.tsx", 'aria-label="Project options"'],
@@ -20,7 +19,7 @@ const NON_MODAL = [
   ["components/app-sidebar.tsx", 't("shell.accountMenu"'],
   ["features/chat/chat-page.tsx", 'aria-label="Project options"'],
   ["features/chat/chat-page.tsx", 'aria-label="Chat options"'],
-  ["features/chat/shared-composer.tsx", "thinkEffortAriaLabel({"],
+  ["features/chat/compare-pane-thinking.tsx", "aria-label={`Thinking: ${label}`}"],
 ] as const;
 
 const MENU_ROOTS = new Set(["NonModalDropdownMenu", "DropdownMenu"]);

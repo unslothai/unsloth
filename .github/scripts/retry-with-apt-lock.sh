@@ -75,10 +75,8 @@ release_apt_locks() {
   sleep 5
 }
 
-# GitHub's Ubuntu images send apt through mirror+file:$APT_MIRRORS with azure.archive.ubuntu.com
-# first. apt fails over only on errors: a mirror trickling at a few KB/s (runner-images #14823)
-# never trips Acquire::*::Timeout, so every retry downloads from the same slow node.
-# This measures each mirror once and puts the fastest first; a failed attempt demotes the leader.
+# apt fails over only on errors, so a trickling mirror (runner-images #14823) never trips
+# Acquire::*::Timeout; probe each mirror once, fastest first; a failed attempt demotes the leader.
 APT_MIRRORS="${APT_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
 MIRROR_PROBE_SECONDS="${APT_MIRROR_PROBE_SECONDS:-5}"
 
@@ -86,8 +84,7 @@ mirror_urls() {
   grep -vE '^[[:space:]]*(#|$)' "$APT_MIRRORS" 2> /dev/null | awk '{print $1}'
 }
 
-# bytes/s fetched from a mirror in MIRROR_PROBE_SECONDS; 0 when unreachable. curl prints the rate
-# even when --max-time cuts the transfer, which is exactly the slow case being measured.
+# Bytes/s in MIRROR_PROBE_SECONDS, 0 if unreachable; curl keeps the rate on a --max-time cut.
 probe_mirror() {
   speed="$(curl -sS -o /dev/null --max-time "$MIRROR_PROBE_SECONDS" -w '%{speed_download}' \
     "${1%/}/dists/${2}/main/binary-${3}/Packages.gz" 2> /dev/null)"
@@ -124,10 +121,10 @@ prefer_fast_apt_mirror() {
   codename="$(. /etc/os-release 2> /dev/null && printf '%s' "${VERSION_CODENAME:-}")"
   arch="$(dpkg --print-architecture 2> /dev/null || echo amd64)"
   [ -n "$codename" ] || return 0
-  # The global archive carries every amd64 pocket, so it is a valid fallback beside any
-  # *.archive.ubuntu.com mirror. ports.ubuntu.com (arm64) has no such twin and is left alone.
-  if printf '%s\n' "$urls" | grep -q 'archive\.ubuntu\.com/ubuntu' \
-    && ! printf '%s\n' "$urls" | grep -qE '^https?://archive\.ubuntu\.com/ubuntu/?$'; then
+  # Global archive has all amd64 pockets, a fallback; ports.ubuntu.com (arm64) has no twin.
+  # Here-strings: under pipefail, `printf | grep -q` can SIGPIPE printf and read a match as a miss.
+  if grep -q 'archive\.ubuntu\.com/ubuntu' <<< "$urls" \
+    && ! grep -qE '^https?://archive\.ubuntu\.com/ubuntu/?$' <<< "$urls"; then
     urls="$(printf '%s\nhttp://archive.ubuntu.com/ubuntu/' "$urls")"
   fi
   ranked=""
@@ -153,22 +150,62 @@ demote_apt_mirror() {
     && echo "apt mirror ${first} moved last for the retry"
 }
 
-# A timed-out attempt can leave apt-get running under sudo (timeout signals sudo, not its
-# grandchildren), still holding the dpkg lock and still downloading from the slow mirror.
+# timeout signals only sudo, so an orphaned apt-get keeps the dpkg lock and its download.
 stop_orphaned_apt() {
   sudo pkill -TERM -x apt-get > /dev/null 2>&1 || true
   sudo pkill -TERM -x apt > /dev/null 2>&1 || true
   sleep 2
-  sudo dpkg --configure -a > /dev/null 2>&1 || true
 }
+
+# Image sets amd64v3 apt variant; mirrors publish v3 builds after baseline, so installs 404 (runner-images #15409).
+APT_VARIANT_CONF="${APT_VARIANT_CONF:-/etc/apt/apt.conf.d/zz-unsloth-ci-baseline-arch}"
+
+use_baseline_apt_arch() {
+  [ "${APT_BASELINE_ARCH:-1}" = "1" ] || return 0
+  [ -d "$(dirname "$APT_VARIANT_CONF")" ] && command -v apt-config > /dev/null 2>&1 || return 0
+  variants="$(apt-config dump 2> /dev/null \
+    | sed -n 's/^APT::Architecture-Variants[: ]*"\([^"]\{1,\}\)";$/\1/p' | paste -sd' ')"
+  [ -n "$variants" ] || return 0
+  # zz- sorts after the image's file, so this #clear drops the variant it sets.
+  if ! printf '#clear APT::Architecture-Variants;\n' | sudo tee "$APT_VARIANT_CONF" > /dev/null 2>&1; then
+    echo "::warning::could not write ${APT_VARIANT_CONF}; apt keeps the ${variants} variant"
+    return 0
+  fi
+  echo "apt architecture variant ${variants} cleared; each attempt refreshes the indexes first until one succeeds"
+  # Cached indexes carry the variant name, so apt finds none until a refresh succeeds; restored below if none does.
+  BASELINE_REFRESHED="${RUNNER_TEMP:-/tmp}/unsloth-apt-baseline-refreshed.$$"
+  rm -f "$BASELINE_REFRESHED"
+}
+
+# Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any. Runs inside the
+# attempt's timeout so callers' step budgets still cover the helper.
+REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
+  if sudo apt-get update -qq --error-on=any; then : > "$0"
+  else echo "::warning::apt-get update after clearing the apt architecture variant failed"; fi
+fi
+exec "$@"'
+
+# A killed attempt can leave dpkg interrupted; repair only after release_apt_locks (the orphan holds the lock until then).
+REPAIR_THEN_RUN='if ! sudo dpkg --configure -a; then
+  echo "::warning::dpkg --configure -a failed; this attempt may stop at an interrupted dpkg"
+fi
+exec "$@"'
 
 prefer_fast_apt_mirror
 configure_apt_fail_fast
+use_baseline_apt_arch
 
 for attempt in $(seq 1 "$ATTEMPTS"); do
   rc=0
   # `|| rc=$?` stays exempt from any caller -e.
-  timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" "$@" || rc=$?
+  run=("$@")
+  if [ -n "${BASELINE_REFRESHED:-}" ]; then
+    run=(bash -c "$REFRESH_THEN_RUN" "$BASELINE_REFRESHED" "${run[@]}")
+  fi
+  if [ "$attempt" -gt 1 ]; then
+    run=(bash -c "$REPAIR_THEN_RUN" repair-dpkg "${run[@]}")
+  fi
+  timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" "${run[@]}" || rc=$?
   if [ "$rc" -eq 0 ]; then
     [ "$attempt" -gt 1 ] && echo "::notice::succeeded on attempt ${attempt}"
     exit 0
@@ -190,5 +227,9 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   release_apt_locks
 done
 
+if [ -n "${BASELINE_REFRESHED:-}" ] && [ ! -e "$BASELINE_REFRESHED" ]; then
+  sudo rm -f "$APT_VARIANT_CONF" > /dev/null 2>&1 || true
+  echo "::warning::the baseline index refresh never succeeded; apt keeps the ${variants} variant"
+fi
 echo "::error::'$*' failed ${ATTEMPTS} times; the attempt warnings above say which way each one went"
 exit 1

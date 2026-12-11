@@ -50,7 +50,7 @@ def _clean_settings(raw: Any) -> dict[str, Any]:
 
 
 def load_settings() -> dict[str, Any]:
-    return _clean_settings(get_app_setting(SETTINGS_KEY, reuse_keeper = True))
+    return _clean_settings(get_app_setting(SETTINGS_KEY))
 
 
 def _zone(name: str):

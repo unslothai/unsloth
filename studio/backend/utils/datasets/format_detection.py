@@ -5,7 +5,7 @@
 
 import re
 
-from .cells import wrapped_messages
+from .cells import typed_csv_columns, wrapped_messages
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -161,24 +161,30 @@ def _detect_conversation_column(
 
 
 def is_plain_text_dataset(dataset) -> bool:
-    """One column of non-blank strings: raw text, whatever the column is called (prepare_raw_text_dataset renames it)."""
+    """One string column, any name; blank and null cells are skipped unless typed CSV columns exist."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is not None and len(list(column_names)) != 1:
         return False
-    rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
-    if not rows:
-        return False
-    return all(_is_single_string_row(row) for row in rows)
-
-
-def _is_single_string_row(row) -> bool:
-    if not isinstance(row, dict) or len(row) != 1:
-        return False
-    value = next(iter(row.values()))
-    if not isinstance(value, str) or not value.strip() or _is_image_value(value):
-        return False
-    # A column of media paths still needs its other roles mapped.
-    return not value.strip().lower().endswith(_AUDIO_EXTENSIONS) and not _is_video_value(value)
+    has_text = False
+    for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
+        if not isinstance(row, dict) or len(row) != 1:
+            return False
+        value = next(iter(row.values()))
+        if value is not None and not isinstance(value, str):
+            return False
+        text = (value or "").strip()
+        if not text:
+            if typed_csv_columns(dataset):
+                return False
+            continue
+        if (
+            _is_image_value(value)
+            or text.lower().endswith(_AUDIO_EXTENSIONS)
+            or _is_video_value(value)
+        ):
+            return False
+        has_text = True
+    return has_text
 
 
 def detect_dataset_format(dataset):
@@ -223,7 +229,10 @@ def detect_dataset_format(dataset):
 
 def detect_custom_format_heuristic(dataset):
     """Detection with priority scoring. For ambiguous keywords like 'task': detect the assistant first (unambiguous), then the user by high-priority keywords, then check the REMAINING columns for system keywords (including 'task'), and only fall back to 'task' as the user column when nothing matched system."""
-    sample = next(iter(dataset))
+    try:
+        sample = next(iter(dataset))
+    except StopIteration:
+        return None
     all_columns = list(sample.keys())
 
     mapping = {}
@@ -595,11 +604,25 @@ def detect_custom_format_heuristic(dataset):
 
 
 def detect_multimodal_dataset(dataset):
-    sample = next(iter(dataset))
+    try:
+        sample = next(iter(dataset))
+    except StopIteration:
+        return {
+            "is_image": False,
+            "is_video": False,
+            "multimodal_columns": [],
+            "modality_types": [],
+            "is_audio": False,
+            "audio_columns": [],
+            "detected_audio_column": None,
+            "detected_text_column": None,
+            "detected_speaker_column": None,
+        }
     column_names = list(sample.keys())
 
     image_keywords = [
         "image",
+        "images",
         "img",
         "pixel",
         "jpg",
@@ -614,8 +637,6 @@ def detect_multimodal_dataset(dataset):
         "pic",
         "picture",
         "visual",
-        "file_name",
-        "filename",
     ]
 
     audio_keywords = ["audio", "speech", "wav", "waveform", "sound"]
@@ -638,7 +659,11 @@ def detect_multimodal_dataset(dataset):
         if col_name in already_detected:
             continue
         value = sample[col_name]
-        if _is_image_value(value) or _holds_images(value):
+        if (
+            _is_image_value(value)
+            or _holds_images(value)
+            or (_is_file_name_column(col_name) and _names_local_image(value))
+        ):
             multimodal_columns.append(col_name)
             modality_types.add("image")
 
@@ -675,10 +700,15 @@ def detect_multimodal_dataset(dataset):
 
     detected_text_col = None
     if audio_columns:
-        text_keywords = ["text", "sentence", "transcript", "transcription", "label"]
-        for col_name in column_names:
-            if col_name.lower() in text_keywords:
-                detected_text_col = col_name
+        # A real transcript beats TTS line names (SparkTTS "prompt", LJSpeech "normalized_text").
+        transcript_names = ("text", "sentence", "transcript", "transcription", "label")
+        fallback_names = ("prompt", "normalized_text")
+        for candidates in (transcript_names, fallback_names):
+            for col_name in column_names:
+                if col_name.lower() in candidates:
+                    detected_text_col = col_name
+                    break
+            if detected_text_col:
                 break
 
     is_audio = len(audio_columns) > 0
@@ -703,6 +733,40 @@ def detect_multimodal_dataset(dataset):
         "detected_text_column": detected_text_col,
         "detected_speaker_column": detected_speaker_col,
     }
+
+
+# A file-name column names documents as often as images: only its value decides.
+def _is_file_name_column(col_name) -> bool:
+    return _keyword_in_column("file_name", col_name) or _keyword_in_column("filename", col_name)
+
+
+def _names_local_image(value) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    import os
+    import stat
+
+    from utils.security.dataset_media import require_readable_media
+
+    from .remote_images import is_network_share
+
+    path = os.path.expanduser(value.strip())
+    # Opening a share signs Windows in to its host (NTLM).
+    if is_network_share(path):
+        return False
+    try:
+        require_readable_media(path)
+        # Nonblocking, then regular files only: opening a FIFO would hang the request.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            head = os.read(fd, 12)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+    return _has_image_header(head) or head[:4] in (b"II*\x00", b"MM\x00*")
 
 
 def _is_decoded_image_value(value) -> bool:
@@ -1091,10 +1155,11 @@ def detect_vlm_dataset_structure(dataset):
         if not has_image_placeholder:
             continue
         image_col = None
-        for col in column_names:
+        # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
+        for col in sample:
             if col == chat_col:
                 continue
-            if _keyword_in_column("image", col) or _keyword_in_column("img", col):
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
                 image_col = col
                 break
         if image_col:

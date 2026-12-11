@@ -4,12 +4,28 @@
 import {
   type TranscriptDetails,
   type TranscriptSegment,
+  detailsFrom,
   hasSpeakers,
   paragraphs,
   speakerLabel,
 } from "./transcript-model.ts";
+import type { TranscriptRecord } from "./transcript-stream.ts";
 
 export type TranscriptExportFormat = "txt" | "srt" | "vtt" | "json";
+
+// A listed record carries timing counts only, a just-saved one the timings; plain text without
+// speakers needs none of it.
+export function needsSavedTimings(
+  format: TranscriptExportFormat,
+  record: Pick<
+    TranscriptRecord,
+    "segment_count" | "has_words" | "speakers" | "segments" | "words"
+  >,
+): boolean {
+  const segments = record.segment_count ?? record.segments?.length;
+  if (format === "txt") return Boolean(segments && record.speakers?.length);
+  return Boolean(segments || (record.has_words ?? record.words?.length));
+}
 
 export interface TranscriptExport {
   title: string;
@@ -17,6 +33,16 @@ export interface TranscriptExport {
   model: string;
   details: TranscriptDetails;
   names: Readonly<Record<string, string>>;
+}
+
+export function transcriptExportFromRecord(record: TranscriptRecord): TranscriptExport {
+  return {
+    title: record.title,
+    text: record.text,
+    model: record.model,
+    details: detailsFrom(record),
+    names: record.speaker_names ?? {},
+  };
 }
 
 function nameOf(input: TranscriptExport, id: string): string {

@@ -4,6 +4,11 @@
 import { normalizeTensorSplit } from "@/hooks/gpu-tensor-split";
 import type { GpuIndexKind } from "@/hooks/use-gpu-info";
 import {
+  type InferenceEngineId,
+  isManagedEngineId,
+  isStackEngine,
+} from "../../../lib/managed-engine.ts";
+import {
   cachedRepoConfigId,
   ggufVariantFromStorageKey,
   isStandaloneGgufPath,
@@ -14,6 +19,7 @@ import {
   publicModelId,
 } from "./model-identity";
 import { isExternalModelId } from "@/features/chat/external-providers";
+import type { LoadModelRequest } from "@/features/chat/types/api";
 import {
   DRAFT_N_MAX_SPEC_TYPES,
   DRAFTER_MODEL_SPEC_TYPES,
@@ -27,7 +33,7 @@ export interface PerModelConfig {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
   customContextLength: number | null;
@@ -37,9 +43,14 @@ export interface PerModelConfig {
   mlxInt8Prefill?: boolean;
   mlxAnePrefill?: boolean;
   mlxFastVerify?: boolean;
+  mlxPreserveDtype?: boolean;
   /** MLX only: share of the PLE tables / routed experts read from disk, "off", or null for Auto. */
   mlxPleOffload?: MlxOffload;
   mlxExpertOffload?: MlxOffload;
+  /** AMD NPU only, sent to FastFlowLM as flm_args; null leaves its default. */
+  npuPowerMode?: NpuPowerMode | null;
+  npuPrefillChunkLen?: number | null;
+  npuImgPreResize?: number | null;
   speculativeType: string | null;
   specDraftNMax: number | null;
   /** Draft-context KV dtype, independent of kvCacheDtype. Optional so older blobs parse. */
@@ -90,8 +101,12 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   mlxInt8Prefill: false,
   mlxAnePrefill: false,
   mlxFastVerify: false,
+  mlxPreserveDtype: false,
   mlxPleOffload: null,
   mlxExpertOffload: null,
+  npuPowerMode: null,
+  npuPrefillChunkLen: null,
+  npuImgPreResize: null,
   speculativeType: null,
   specDraftNMax: null,
   specDraftCacheDtype: null,
@@ -166,6 +181,7 @@ export const MAX_SEQ_LENGTH_STEP = 128;
 export const DEFAULT_MAX_SEQ_LENGTH = 4096;
 export const CONTEXT_LENGTH_MIN = 128;
 
+// Fallback for a backend that does not send mlx_inference; one that does is answered by it.
 const NO_MLX_REASONS = new Set([
   "mlx_unavailable",
   "no_torch",
@@ -179,12 +195,11 @@ export function isServedByMlx(
   isGguf: boolean,
   deviceType: string | null | undefined,
   chatOnlyReason?: string | null,
+  mlxInference?: boolean | null,
 ): boolean {
-  return (
-    !isGguf &&
-    deviceType === "mac" &&
-    !NO_MLX_REASONS.has(chatOnlyReason ?? "")
-  );
+  if (isGguf || deviceType !== "mac") return false;
+  if (typeof mlxInference === "boolean") return mlxInference;
+  return !NO_MLX_REASONS.has(chatOnlyReason ?? "");
 }
 
 /** Native-audio checkpoints load on Apple Silicon without MLX; `loadedIsMlx` null means not loaded. */
@@ -193,9 +208,11 @@ export function residentIsServedByMlx(
   deviceType: string | null | undefined,
   chatOnlyReason: string | null | undefined,
   loadedIsMlx: boolean | null | undefined,
+  mlxInference?: boolean | null,
 ): boolean {
   return (
-    isServedByMlx(isGguf, deviceType, chatOnlyReason) && loadedIsMlx !== false
+    isServedByMlx(isGguf, deviceType, chatOnlyReason, mlxInference) &&
+    loadedIsMlx !== false
   );
 }
 
@@ -203,11 +220,12 @@ export function presetLoadSettingNames(
   isGguf: boolean,
   deviceType: string | null | undefined,
   chatOnlyReason?: string | null,
+  mlxInference?: boolean | null,
 ): string {
   if (isGguf) {
-    return "context length, KV cache dtype, speculative decoding, GPU layers";
+    return "context window, KV cache dtype, speculative decoding, GPU layers";
   }
-  return isServedByMlx(isGguf, deviceType, chatOnlyReason)
+  return isServedByMlx(isGguf, deviceType, chatOnlyReason, mlxInference)
     ? "max seq length, KV cache dtype"
     : "max seq length";
 }
@@ -248,12 +266,16 @@ export function resumesThought(x: {
 export function loadedContextFields(resp: {
   is_gguf?: boolean;
   is_mlx?: boolean;
+  is_npu?: boolean;
   context_length?: number | null;
   native_context_length?: number | null;
+  npu_context_fit?: number | null;
   max_context_length?: number | null;
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   parallel_slots?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   mlx_context_budget?: number | null;
 } | null): {
   loadedContextLength: number | null;
@@ -264,6 +286,9 @@ export function loadedContextFields(resp: {
   loadedContextEnforced: boolean | null;
   loadedContextUnboundedWhenBatched: boolean;
   loadedParallelSlots: number | null;
+  loadedEffectiveNBatch: number | null;
+  loadedEffectiveNUbatch: number | null;
+  loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
 } {
   if (!resp) {
@@ -276,13 +301,24 @@ export function loadedContextFields(resp: {
       loadedContextEnforced: null,
       loadedContextUnboundedWhenBatched: false,
       loadedParallelSlots: null,
+      loadedEffectiveNBatch: null,
+      loadedEffectiveNUbatch: null,
+      loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
   }
   const isGguf = resp.is_gguf ?? false;
   // Unknown, not a default: omitted when reading the window failed.
   const loaded = resp.context_length ?? null;
-  if (!isGguf && !resp.is_mlx && resp.native_context_length == null) {
+  // The NPU reports the ctx_size it loaded even when Lemonade gives no model limit.
+  // A managed engine (vLLM, Strata, ...) enforces the window it launched with.
+  if (
+    !isGguf &&
+    !resp.is_mlx &&
+    !resp.is_npu &&
+    resp.native_context_length == null &&
+    resp.context_length_enforced !== true
+  ) {
     return {
       loadedContextLength: null,
       maxContextLength: null,
@@ -292,6 +328,9 @@ export function loadedContextFields(resp: {
       loadedContextEnforced: null,
       loadedContextUnboundedWhenBatched: false,
       loadedParallelSlots: null,
+      loadedEffectiveNBatch: null,
+      loadedEffectiveNUbatch: null,
+      loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
   }
@@ -309,11 +348,14 @@ export function loadedContextFields(resp: {
       ? false
       : (resp.context_unbounded_when_batched ?? false),
     loadedParallelSlots: resp.parallel_slots ?? null,
+    loadedEffectiveNBatch: isGguf ? (resp.effective_n_batch ?? null) : null,
+    loadedEffectiveNUbatch: isGguf ? (resp.effective_n_ubatch ?? null) : null,
+    loadedNpuContextFit: resp.is_npu ? (resp.npu_context_fit ?? null) : null,
     loadedContextBudget: isGguf ? null : (resp.mlx_context_budget ?? null),
   };
 }
 
-// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types (f16 is the UI default).
+// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types, minus f16, which the dropdowns list on its own.
 export const KV_CACHE_DTYPES = [
   "bf16",
   "q8_0",
@@ -324,6 +366,11 @@ export const KV_CACHE_DTYPES = [
   "iq4_nl",
   "f32",
 ] as const;
+
+export const STORABLE_KV_CACHE_DTYPES: ReadonlySet<string> = new Set<string>([
+  "f16",
+  ...KV_CACHE_DTYPES,
+]);
 
 /** CUDA, ROCm and Metal lack an iq4_nl FlashAttention kernel. A selected value stays listed. */
 export function kvCacheDtypeOptions(
@@ -367,7 +414,6 @@ export function normalizeMlxKvQuant(
   const name = String(supersededBits);
   return VALID_MLX_KV_QUANTS.has(name) ? (name as MlxKvQuant) : null;
 }
-const VALID_KV_CACHE_DTYPES = new Set<string>(KV_CACHE_DTYPES);
 
 export type MlxOffload = "off" | number | null;
 
@@ -376,6 +422,44 @@ export function normalizeMlxOffload(value: unknown): MlxOffload {
   return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1
     ? value
     : null;
+}
+
+// Mirrors core/inference/npu_flm_args.py, itself Lemonade's flm_args allow-list. Default is null.
+export const NPU_POWER_MODES = ["powersaver", "balanced", "performance", "turbo"] as const;
+export type NpuPowerMode = (typeof NPU_POWER_MODES)[number];
+export const NPU_IMG_PRE_RESIZE_MAX = 4;
+
+export function normalizeNpuPowerMode(value: unknown): NpuPowerMode | null {
+  return (NPU_POWER_MODES as readonly unknown[]).includes(value)
+    ? (value as NpuPowerMode)
+    : null;
+}
+
+function wholeNumberIn(value: unknown, min: number, max: number): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : null;
+}
+
+export function normalizeNpuPrefillChunkLen(value: unknown): number | null {
+  return wholeNumberIn(value, 1, MAX_SEQ_LENGTH_MAX);
+}
+
+export function normalizeNpuImgPreResize(value: unknown): number | null {
+  return wholeNumberIn(value, 0, NPU_IMG_PRE_RESIZE_MAX);
+}
+
+export function npuLoadFields(
+  config: Pick<PerModelConfig, "npuPowerMode" | "npuPrefillChunkLen" | "npuImgPreResize">,
+): Pick<LoadModelRequest, "npu_power_mode" | "npu_prefill_chunk_len" | "npu_img_pre_resize"> {
+  const powerMode = normalizeNpuPowerMode(config.npuPowerMode);
+  const prefillChunkLen = normalizeNpuPrefillChunkLen(config.npuPrefillChunkLen);
+  const imgPreResize = normalizeNpuImgPreResize(config.npuImgPreResize);
+  return {
+    ...(powerMode != null && { npu_power_mode: powerMode }),
+    ...(prefillChunkLen != null && { npu_prefill_chunk_len: prefillChunkLen }),
+    ...(imgPreResize != null && { npu_img_pre_resize: imgPreResize }),
+  };
 }
 
 // llama-server's --load-mode enum in --help order. "auto" is the default: the UI shows it, storage keeps null and
@@ -434,9 +518,13 @@ const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
 // would normalize the unknown field straight back out of the record.
 // v2 added nBatch/nUbatch, v3 llamaExtraArgs, v4 disableVision, v5 the llama-server tuning group
 // (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
-// v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision. v8 is skipped: nightly builds stamped it for the reverted custom
+// v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio, v17 mlxPreserveDtype,
+// v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto). v8 is skipped: nightly builds stamped it for the reverted custom
 // llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
-const STORAGE_SCHEMA_VERSION = 15;
+const STORAGE_SCHEMA_VERSION = 18;
+const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
+const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
+const PRE_NPU_FLM_SCHEMA_VERSION = 15;
 const PRE_ENGRAM_SCHEMA_VERSION = 14;
 const PRE_MLX_FAST_VERIFY_SCHEMA_VERSION = 13;
 const PRE_MLX_ANE_PREFILL_SCHEMA_VERSION = 12;
@@ -489,8 +577,12 @@ const STORED_CONFIG_FIELDS = new Set([
   "mlxInt8Prefill",
   "mlxAnePrefill",
   "mlxFastVerify",
+  "mlxPreserveDtype",
   "mlxPleOffload",
   "mlxExpertOffload",
+  "npuPowerMode",
+  "npuPrefillChunkLen",
+  "npuImgPreResize",
   "loadIn4bit",
   "speculativeType",
   "specDraftNMax",
@@ -559,6 +651,9 @@ function normalizeGpuFields(partial: RawConfig): {
     partial.nCpuMoe >= 0
   ) {
     out.nCpuMoe = Math.trunc(partial.nCpuMoe);
+  }
+  if (out.gpuLayers === 0) {
+    out.nCpuMoe = 0;
   }
   if (partial.selectedGpuIds === null) {
     out.selectedGpuIds = null;
@@ -689,12 +784,21 @@ export function savedContextPin(config: {
 }
 
 /** Leaves the pin in exactly one field, since picker and API auto-switch prefer different ones. */
-export function contextPinPatch(value: number, isMlx: boolean): Partial<PerModelConfig> {
+export function contextPinPatch(
+  value: number,
+  isMlx: boolean,
+  npuPrefillChunkLen?: number | null,
+): Partial<PerModelConfig> {
   // Bounded but not rounded to the control's step.
   const pin = boundContextPin(value) ?? MAX_SEQ_LENGTH_MIN;
-  return isMlx
+  const patch: Partial<PerModelConfig> = isMlx
     ? { customContextLength: pin, maxSeqLength: null }
     : { customContextLength: null, maxSeqLength: pin };
+  // The NPU load clamps the chunk to the context; a saved one past it would never match the load.
+  if (npuPrefillChunkLen != null && npuPrefillChunkLen > pin) {
+    patch.npuPrefillChunkLen = pin;
+  }
+  return patch;
 }
 
 function boundContextPin(value: unknown): number | null {
@@ -1076,7 +1180,7 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     speculativeType != null &&
     SEPARATE_DRAFT_MODEL_SPEC_TYPES.has(speculativeType) &&
     typeof partial.specDraftCacheDtype === "string" &&
-    VALID_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
+    STORABLE_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
       ? partial.specDraftCacheDtype
       : null;
   const specDraftModel =
@@ -1087,23 +1191,22 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     partial.specDraftModel.trim().length <= 1024
       ? partial.specDraftModel.trim()
       : null;
+  const engine = isManagedEngineId(partial.engine) ? partial.engine : "auto";
+  const stackOptions = engine === "auto" || isStackEngine(engine);
   return {
-    engineParallelism: partial.engineParallelism === "pipeline" || partial.engineParallelism === "data"
+    engineParallelism: stackOptions && (partial.engineParallelism === "pipeline" || partial.engineParallelism === "data")
       ? partial.engineParallelism : "tensor",
-    enginePrecision: ["bf16", "fp16", "int4", "int8", "fp8"].includes(
+    enginePrecision: stackOptions && ["bf16", "fp16", "int4", "int8", "fp8"].includes(
       partial.enginePrecision ?? "",
     )
       ? partial.enginePrecision
       : "auto",
-    engine:
-      partial.engine === "vllm" || partial.engine === "sglang"
-        ? partial.engine
-        : "auto",
-    engineKvCacheDtype: partial.engineKvCacheDtype === "fp8" ? "fp8" : "auto",
-    engineSeed: normalizeEngineSeed(partial.engineSeed),
-    engineGpuMemoryUtilization: normalizeEngineGpuMemoryUtilization(
-      partial.engineGpuMemoryUtilization,
-    ),
+    engine,
+    engineKvCacheDtype: stackOptions && partial.engineKvCacheDtype === "fp8" ? "fp8" : "auto",
+    engineSeed: stackOptions ? normalizeEngineSeed(partial.engineSeed) : null,
+    engineGpuMemoryUtilization: stackOptions
+      ? normalizeEngineGpuMemoryUtilization(partial.engineGpuMemoryUtilization)
+      : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&
@@ -1116,11 +1219,15 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     mlxInt8Prefill: partial.mlxInt8Prefill === true,
     mlxAnePrefill: partial.mlxAnePrefill === true,
     mlxFastVerify: partial.mlxFastVerify === true,
+    mlxPreserveDtype: partial.mlxPreserveDtype === true,
     mlxPleOffload: normalizeMlxOffload(partial.mlxPleOffload),
     mlxExpertOffload: normalizeMlxOffload(partial.mlxExpertOffload),
+    npuPowerMode: normalizeNpuPowerMode(partial.npuPowerMode),
+    npuPrefillChunkLen: normalizeNpuPrefillChunkLen(partial.npuPrefillChunkLen),
+    npuImgPreResize: normalizeNpuImgPreResize(partial.npuImgPreResize),
     kvCacheDtype:
       typeof partial.kvCacheDtype === "string" &&
-      VALID_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
+      STORABLE_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
         ? partial.kvCacheDtype
         : null,
     speculativeType,
@@ -1203,8 +1310,21 @@ function storedSchemaVersion(normalized: PerModelConfig): number {
   const mode = normalized.speculativeType;
   // A kept Auto and the MLX-only modes are values an older client folds back to unset.
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
-  if (normalized.engramPrecision != null) {
+  if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
     return STORAGE_SCHEMA_VERSION;
+  }
+  if (normalized.mlxPreserveDtype) {
+    return PRE_KV_F16_PIN_SCHEMA_VERSION;
+  }
+  if (
+    normalized.npuPowerMode != null ||
+    normalized.npuPrefillChunkLen != null ||
+    normalized.npuImgPreResize != null
+  ) {
+    return PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION;
+  }
+  if (normalized.engramPrecision != null) {
+    return PRE_NPU_FLM_SCHEMA_VERSION;
   }
   if (normalized.mlxFastVerify) {
     return PRE_ENGRAM_SCHEMA_VERSION;
@@ -1408,8 +1528,12 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
     !config.mlxInt8Prefill &&
     !config.mlxAnePrefill &&
     !config.mlxFastVerify &&
+    !config.mlxPreserveDtype &&
     config.mlxPleOffload == null &&
     config.mlxExpertOffload == null &&
+    config.npuPowerMode == null &&
+    config.npuPrefillChunkLen == null &&
+    config.npuImgPreResize == null &&
     config.speculativeType === DEFAULT_PER_MODEL_CONFIG.speculativeType &&
     config.specDraftNMax == null &&
     config.nParallel == null &&

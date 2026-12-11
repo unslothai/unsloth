@@ -26,9 +26,9 @@ import {
 import { LinkedFoldersManager } from "./linked-folders-manager";
 import { ProjectSourceChip } from "./project-source-chip";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
 } from "./source-drop-policy";
 import {
   type RagUploadItem,
@@ -36,6 +36,7 @@ import {
   useRagDocuments,
 } from "./use-rag-documents";
 import { useUploadQueue } from "./use-upload-queue";
+import { linkedFolderDocumentsSummary } from "./source-folder-copy";
 
 export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -86,7 +87,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     openFolderPicker(({ files: supported, truncated }) => {
       if (supported.length === 0) {
         toast.info("No supported files in that folder", {
-          description: SUPPORTED_SOURCES_HINT,
+          description: SUPPORTED_LIBRARY_SOURCES_HINT,
         });
         return;
       }
@@ -97,7 +98,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
         });
       }
       handleItems(fileItems(supported));
-    }, isSupportedSourceName);
+    }, isSupportedLibrarySourceName);
   }, [handleItems]);
 
   const groups = useMemo(() => groupByLinkedFolder(documents), [documents]);
@@ -148,7 +149,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
   } = useNativeFileDrop({
     onFiles: handleFiles,
     onNativeIntents: handleNativeIntents,
-    accept: RAG_SOURCE_UPLOAD_ACCEPT,
+    accept: RAG_LIBRARY_UPLOAD_ACCEPT,
     folders: true,
   });
 
@@ -173,7 +174,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
         ref={fileInputRef}
         type="file"
         multiple={true}
-        accept={RAG_SOURCE_UPLOAD_ACCEPT}
+        accept={RAG_LIBRARY_UPLOAD_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
@@ -201,7 +202,8 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
               Give this project context
             </p>
             <p className="max-w-sm text-sm text-muted-foreground">
-              Add documents, spreadsheets, slides, e-books, email, text or code.
+              Add documents, spreadsheets, slides, e-books, email, text, code,
+              images or videos.
               Every chat in this project can use them.
             </p>
           </div>
@@ -216,6 +218,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
               <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
               Add sources
             </Button>
+            {addFolderButton}
           </div>
           <p className="text-ui-11 text-muted-foreground">
             {isTauri ? "Or drop files here" : "Or drop files or a folder here"}
@@ -230,7 +233,10 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
           )}
         >
           <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-muted-foreground">
+            <p
+              className="text-sm text-muted-foreground"
+              title="Files added to this project, counting each file from a source folder. A folder that is still syncing adds its files as it reaches them."
+            >
               {documents.length === 1
                 ? "1 source"
                 : `${documents.length} sources`}
@@ -260,6 +266,11 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
                 <DocumentStatusChip
                   key={`folder:${folderId}`}
                   filename={`${name} · ${docs.length} file${docs.length === 1 ? "" : "s"}`}
+                  title={
+                    indexing > 0
+                      ? linkedFolderDocumentsSummary(name, docs.length, indexing).title
+                      : undefined
+                  }
                   status={indexing > 0 ? "running" : "completed"}
                   progress={
                     indexing > 0 ? (docs.length - indexing) / docs.length : null

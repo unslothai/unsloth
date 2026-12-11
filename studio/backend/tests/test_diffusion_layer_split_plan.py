@@ -1464,3 +1464,36 @@ def test_rocm_split_declined_on_memory_keeps_the_primarys_fused_sdpa(
     plan, refined = _refine_rocm_split(monkeypatch, 20_000)
     assert refined is not plan and refined.layer_split.cards == (0, 1)
     assert flags() == (False, True)
+
+
+def test_an_idle_race_render_never_releases_the_serving_graphs_for_another_card(
+    monkeypatch, engine
+):
+    from core.inference import diffusion as D
+    from core.inference import diffusion_batch_idle_race as idle_race
+    from core.inference.diffusion_batch_race import MemoryRefused
+
+    plan, pipe = _layer_plan(monkeypatch, engine)
+    monkeypatch.setattr(
+        D,
+        "reclaimable_snapshot_device_memory",
+        lambda target: dm.DeviceMemory(
+            backend = "cuda",
+            device = "cuda",
+            memory_kind = "discrete_vram",
+            free_mib = 10,
+            total_mib = 102400,
+        ),
+    )
+    resets: list = []
+    monkeypatch.setattr(D.cuda_graph, "reset_all", lambda h: resets.append(h))
+    monkeypatch.setattr(D.cuda_graph, "releasable_pool_bytes", lambda h, device = None: 1 << 50)
+    lsp.apply_layer_split_plan(pipe, plan, placement = "cuda:0")
+    kw = {"width": 1024, "height": 1024, "family": "flux2"}
+    token = idle_race._RACING.set(True)
+    try:
+        with pytest.raises(MemoryRefused):
+            D._guard_layer_cards(pipe, object(), kw, handles = ("g",))
+    finally:
+        idle_race._RACING.reset(token)
+    assert resets == []

@@ -67,7 +67,7 @@ def test_generation_skips_the_old_forward_and_marks_the_batch():
     ast.parse(textwrap.dedent(patched))
     decision = patched.index("_unsloth_rollout_old = _unsloth_grpo_rollout_logps_as_old(")
     skip = re.search(
-        r"\n([ \t]*)if _unsloth_rollout_old:\n\1    old_per_token_logps = None\n"
+        r"\n([ \t]*)if _unsloth_rollout_old(?: or _unsloth_old_from_new)?(?: or _unsloth_old_store)?:\n\1    old_per_token_logps = None\n"
         r"\1elif self\.args\.gradient_accumulation_steps % generate_every != 0",
         patched,
     )
@@ -85,7 +85,12 @@ def test_trl_gate_is_untouched_when_the_flag_is_off():
     )
     assert match is not None
     if "or (" in match.group(1):
-        assert "self.use_vllm and self.vllm_importance_sampling_correction" in match.group(1)
+        # TRL <= 1.19 writes the vLLM IS clause itself; on TRL >= 1.20 Unsloth puts it back with a getattr.
+        assert re.search(
+            r"self\.use_vllm and (?:self\.vllm_importance_sampling_correction|"
+            r"getattr\(self, 'vllm_importance_sampling_correction', False\))",
+            match.group(1),
+        )
 
 
 class _Zoo:

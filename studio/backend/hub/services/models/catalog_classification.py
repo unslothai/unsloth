@@ -122,6 +122,22 @@ def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
     return True
 
 
+def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """Task of an unrunnable-arch GGUF named for a native-GGUF image family (sd.cpp writes MiniMax-H3-Image as ``hyvid``)."""
+    try:
+        from core.inference.diffusion_families import detect_family_for_pick
+        for hint in name_hints:
+            if not hint:
+                continue
+            family = detect_family_for_pick(hint)
+            if family is not None and getattr(family, "native_transformer_files_only", False):
+                buildable = _family_buildable_for_listing(family, model_kind = "gguf")
+                return "text-to-image" if buildable else _UNSUPPORTED_DIFFUSION_TASK
+    except Exception:
+        return None
+    return None
+
+
 def _diffusion_gguf_family_hints(
     arch: Optional[str], name_hints: tuple[Optional[str], ...]
 ) -> tuple[Optional[str], ...]:
@@ -342,7 +358,7 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
                 return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
         return _UNSUPPORTED_DIFFUSION_TASK
     if normalized in _UNSUPPORTED_DIFFUSION_GGUF_ARCHS:
-        return _UNSUPPORTED_DIFFUSION_TASK
+        return _foreign_arch_image_task(name_hints) or _UNSUPPORTED_DIFFUSION_TASK
     return "text-generation"
 
 
