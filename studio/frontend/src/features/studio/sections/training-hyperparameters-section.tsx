@@ -61,6 +61,8 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.adamwTorchFused");
     case "adamw_torch_8bit":
       return t("studio.params.optimizerOptions.adamwTorch8bit");
+    case "adamw_torch_4bit":
+      return t("studio.params.optimizerOptions.adamwTorch4bit");
     case "adamw_4bit_unsloth":
       return t("studio.params.optimizerOptions.adamw4bitUnsloth");
     case "lion_8bit":

@@ -4879,6 +4879,7 @@ export const en = {
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
         adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamwTorch4bit: "AdamW 4-bit (torchao)",
         adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
         lion8bit: "Lion 8-bit",
         pagedLion8bit: "Paged Lion 8-bit",
