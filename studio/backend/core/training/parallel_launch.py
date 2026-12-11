@@ -55,7 +55,7 @@ _LAYOUT_ENV = (
     "UNSLOTH_PP_STAGES_PER_RANK",
     "UNSLOTH_PARALLEL_AUTO_RESOLVED",
 )
-# Unsloth's unsloth/models/fsdp2_row_embedding.py ROW_SHARDED_ENV; set only on the user's opt-in.
+# Must match ROW_SHARDED_ENV in unsloth/models/fsdp2_row_embedding.py.
 ROW_SHARDED_EMBEDDING_ENV = "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
 _PLAN_ENV = (
     "UNSLOTH_FSDP2_LAYOUT",

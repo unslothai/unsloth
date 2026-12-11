@@ -262,7 +262,6 @@ export function parallelRequestFields(
   const known = new Set(capabilities.gpus.map((g) => g.index));
   const fields: ParallelRequestFields = { parallel_mode: override.mode };
   if (override.mode === "custom") fields.parallel_spec = override.spec.trim();
-  // Absent unless opted in, so FSDP2 requests stay byte-identical by default.
   if (override.mode === "fsdp2" && override.rowShardedEmbedding) {
     fields.fsdp2_row_sharded_embedding = true;
   }

@@ -145,7 +145,6 @@ def test_row_sharded_embedding_opt_in_reaches_unsloth_on_every_rank(tmp_path, mo
     ranks = _run_to_completion(
         tmp_path, monkeypatch, parallel = {"env": env, "mode": "fsdp2", "spec": "fsdp=2"}
     )
-    # Unsloth's row_sharded_embedding_requested() is what fsdp2_native reads before row sharding.
     assert {r["core_row_sharded_embedding"] for r in ranks} == {True}
 
 

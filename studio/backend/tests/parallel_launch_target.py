@@ -10,7 +10,7 @@ import time
 
 
 def _core_row_sharded_embedding_requested():
-    """Unsloth's own reader of the flag, loaded from the source file so the package's import-time patching is skipped."""
+    """Load Unsloth's reader from its file: importing the package would run its import-time patching."""
     import importlib.util
 
     path = os.path.join(
