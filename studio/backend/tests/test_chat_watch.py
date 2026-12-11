@@ -11,6 +11,7 @@ import sys
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from functools import partial
 
 _backend = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _backend)
@@ -19,7 +20,7 @@ from auth.authentication import get_current_subject
 from routes import chat_history, chat_watch
 from routes.chat_watch import chat_watch_frames
 from storage import studio_db
-from utils.account_context import AccountContext, bind_account, current_account
+from utils.account_context import AccountContext, bind_account, current_account, reset_account, run_as
 
 THREAD_ID = "watch-thread"
 
@@ -203,6 +204,64 @@ def test_watch_pins_the_request_account_for_a_managed_install(monkeypatch):
     # The read must be pinned to Alice, not left on the streaming task's own context.
     assert pinned == [(alice, read_revisions)]
     assert read_accounts == [alice]
+
+
+def test_watch_frames_read_the_pinned_account_across_the_thread_hop():
+    """Drive the real generator with the reader the route builds for a managed install.
+
+    The route-level pinning test replaces the generator, so it never crosses the
+    ``asyncio.to_thread`` hop or resolves a database path. Here Alice's pinned reader
+    must resolve Alice's database inside the worker thread while Bob stays the
+    ambient account for the whole stream.
+    """
+    alice = AccountContext("account-alice", "alice", "user")
+    bob = AccountContext("account-bob", "bob", "user")
+
+    token = bind_account(alice)
+    try:
+        _seed_thread()
+        _seed_message("alice-1", 1_700_000_000_001)
+        _seed_message("alice-2", 1_700_000_000_002)
+        alice_snapshot = studio_db.get_chat_history_revisions([THREAD_ID])
+    finally:
+        reset_account(token)
+
+    token = bind_account(bob)
+    try:
+        _seed_thread()
+        _seed_message("bob-1", 1_700_000_000_001)
+        bob_snapshot = studio_db.get_chat_history_revisions([THREAD_ID])
+    finally:
+        reset_account(token)
+
+    # The two databases must actually disagree, or the frame below proves nothing.
+    assert alice_snapshot != bob_snapshot
+
+    # Exactly the reader the route builds for a managed install, pinned to Alice.
+    read_revisions = partial(run_as, alice, studio_db.get_chat_history_revisions)
+
+    async def first_frame():
+        token = bind_account(bob)
+        try:
+            frames = chat_watch_frames(
+                [THREAD_ID],
+                0,
+                read_revisions = read_revisions,
+                poll_ms = 1,
+                keepalive_ms = 60_000,
+            )
+            try:
+                return await anext(frames)
+            finally:
+                await frames.aclose()
+        finally:
+            reset_account(token)
+
+    frame = asyncio.run(first_frame())
+    assert _payload(frame) == {
+        "revision": alice_snapshot[0],
+        "threads": alice_snapshot[1],
+    }
 
 
 def test_watch_caps_concurrent_streams_and_frees_on_close(monkeypatch):
