@@ -6751,6 +6751,19 @@ def _managed_flash_attn_on(
     return not metal
 
 
+def _draft_v_cache_quantized(
+    spec_draft_cache_type: Optional[str],
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """A draft context shares --flash-attn and refuses a quantized V without it, like the main one."""
+    types = (spec_draft_cache_type, _extra_args_draft_cache_types(extra_args, env)[1])
+    return any(
+        t in _VALID_KV_CACHE_TYPES and t not in {"f16", "bf16", "f32"}
+        for t in (str(v).strip().lower() for v in types if v)
+    )
+
+
 def _planned_flash_attn_state(
     extra_args: Optional[Iterable[str]] = None,
     *,
@@ -31050,6 +31063,7 @@ class LlamaCppBackend:
                 # Probed once: the plan and the managed argv value below must read one backend.
                 _flash_attn_metal = (
                     self._architecture in _METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES
+                    and not _draft_v_cache_quantized(spec_draft_cache_type, extra_args)
                     and _llama_backend_is_metal(binary)
                 )
                 # After the cache pair: a quantized V forces flash attention on.

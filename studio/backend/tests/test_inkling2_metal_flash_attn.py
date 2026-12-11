@@ -46,6 +46,7 @@ def host(monkeypatch):
     base tree already has, so the base arm fails on its answer rather than on an import."""
     monkeypatch.delenv(KILL_SWITCH, raising = False)
     monkeypatch.delenv("LLAMA_ARG_FLASH_ATTN", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
 
     def set_host(*, apple_silicon: bool, metal_build: bool):
         monkeypatch.setattr(llama_cpp, "_metal_capable_host", lambda: apple_silicon)
@@ -191,6 +192,36 @@ class TestTheLaunch:
         cmd, seen, _ = _launch(tmp_path, n_ctx = 32768)
         assert _flash_attn_values(cmd) == ["on"], cmd
         assert seen and all(state is True for state in seen)
+
+    @pytest.mark.parametrize(
+        "load_kwargs",
+        [
+            {"spec_draft_cache_type": "q8_0"},
+            {"extra_args": ["--cache-type-v-draft", "q4_0"]},
+            {"extra_args": ["-ctvd=q8_0"]},
+        ],
+    )
+    def test_a_quantized_draft_v_cache_launches_on(self, tmp_path, host, load_kwargs):
+        """The draft context shares --flash-attn and refuses a quantized V without it."""
+        host(apple_silicon = True, metal_build = True)
+        cmd, seen, _ = _launch(tmp_path, n_ctx = 32768, **load_kwargs)
+        assert _flash_attn_values(cmd) == ["on"], cmd
+        assert seen and all(state is True for state in seen)
+
+    def test_an_inherited_quantized_draft_v_launches_on(self, tmp_path, host, monkeypatch):
+        host(apple_silicon = True, metal_build = True)
+        monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "q8_0")
+        cmd, _, _ = _launch(tmp_path, n_ctx = 32768)
+        assert _flash_attn_values(cmd) == ["on"], cmd
+
+    @pytest.mark.parametrize(
+        "load_kwargs",
+        [{"spec_draft_cache_type": "f16"}, {"extra_args": ["--cache-type-k-draft", "q8_0"]}],
+    )
+    def test_an_unquantized_draft_v_still_launches_off(self, tmp_path, host, load_kwargs):
+        host(apple_silicon = True, metal_build = True)
+        cmd, _, _ = _launch(tmp_path, n_ctx = 32768, **load_kwargs)
+        assert _flash_attn_values(cmd) == ["off"], cmd
 
     def test_the_off_price_is_the_costlier_one(self, tmp_path):
         """Reachability: without flash attention V is padded, so the two states price apart."""
