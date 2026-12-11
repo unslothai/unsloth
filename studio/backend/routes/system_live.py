@@ -280,7 +280,6 @@ _software: Optional[tuple[float, dict[str, Optional[str]]]] = None
 
 
 def software_versions() -> dict[str, Optional[str]]:
-    # An update swaps llama.cpp in place.
     global _software
     with _software_lock:
         if _software is not None and time.monotonic() - _software[0] < SOFTWARE_TTL_S:

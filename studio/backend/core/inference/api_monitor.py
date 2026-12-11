@@ -262,7 +262,6 @@ class ApiMonitorEntry:
             and self.first_decode_monotonic is not None
             and self.stream_deltas > 1
         ):
-            # About one token per delta on llama-server.
             gen_s = time.monotonic() - self.first_decode_monotonic
             if gen_s > 0.25:
                 live_tok_per_sec = (self.stream_deltas - 1) / gen_s

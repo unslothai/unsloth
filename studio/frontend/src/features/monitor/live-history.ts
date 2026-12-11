@@ -72,7 +72,6 @@ export interface MonitorSample {
   netSent: number | null;
 }
 
-/** Studio-wide GPU numbering. */
 export function gpuLabel(
   device: { visible_ordinal?: number; index?: number },
   position: number,

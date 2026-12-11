@@ -4,7 +4,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-/** Columns a card spans on the widest (four column) grid. */
 export type WidgetSpan = 1 | 2 | 3 | 4;
 export type WidgetSize = { span?: WidgetSpan; height?: number };
 

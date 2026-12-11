@@ -141,7 +141,6 @@ function WidgetFrame({
   const span = shown?.span ?? widget.span;
   const height = shown?.height;
 
-  /** `sx` / `sy`: growth direction per axis; 0 leaves it alone. */
   function startResize(
     event: PointerEvent<HTMLElement>,
     sx: -1 | 0 | 1,

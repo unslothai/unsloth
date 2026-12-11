@@ -286,7 +286,6 @@ test("a kept model's request never borrows the primary model's context size", ()
 });
 
 test("energy keeps a running total and skips long gaps", () => {
-  // 100 W for 3.6 s is 0.1 Wh; a 200 W average for the next 3.6 s is 0.2 Wh.
   let totals = accumulateEnergy({}, undefined, sample(0, 100));
   totals = accumulateEnergy(totals, sample(0, 100), sample(3600, 100));
   totals = accumulateEnergy(totals, sample(3600, 100), sample(7200, 300));
@@ -356,7 +355,6 @@ test("totals weigh rates by tokens and count prompt cache reuse", () => {
     entry({ id: "c", status: "running", completion_tokens: 999 }),
     entry({ id: "d", kind: "lifecycle", event: "load" }),
   ]);
-  // 400 tokens over 2 s + 3 s; 1200 fresh prompt tokens over 1 s + 0.5 s.
   assert.equal(totals.requests, 3);
   assert.equal(totals.finished, 2);
   assert.equal(totals.outputTokens, 400);
