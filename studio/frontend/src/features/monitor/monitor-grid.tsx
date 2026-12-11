@@ -248,7 +248,7 @@ function WidgetFrame({
     >
       {widget.element}
       {editing && (
-        <div className="absolute inset-0 z-10 cursor-grab rounded-2xl border-2 border-dashed border-muted-foreground/35 bg-foreground/[0.02] active:cursor-grabbing">
+        <div className="absolute inset-0 z-10 cursor-grab rounded-2xl border-2 border-dashed border-muted-foreground/35 bg-[color-mix(in_oklab,var(--foreground)_calc(2%*var(--contrast-wash-gain,1)),transparent)] active:cursor-grabbing">
           {EDGES.map((edge) => (
             <div
               key={edge.key}
