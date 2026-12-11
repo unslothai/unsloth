@@ -240,7 +240,7 @@ export const en = {
     newTab: "New tab",
     newTabFullView: "New tab in full view",
     editorPreview: "Editor preview",
-    editorPreviewDescription: "Live viewport from Blender, Godot, Unity, Unreal or Roblox Studio",
+    editorPreviewDescription: "Watch your 3D scene live",
     closeTab: "Close tab",
     close: "Close browser",
     show: "Show browser",

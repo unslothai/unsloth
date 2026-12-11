@@ -230,7 +230,7 @@ export const th = {
     newTab: "แท็บใหม่",
     newTabFullView: "แท็บใหม่แบบเต็มหน้าจอ",
     editorPreview: "ตัวอย่างตัวแก้ไข",
-    editorPreviewDescription: "มุมมองสดจาก Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "ดูฉาก 3D ของคุณแบบสด",
     closeTab: "ปิดแท็บ",
     close: "ปิดเบราว์เซอร์",
     show: "แสดงเบราว์เซอร์",

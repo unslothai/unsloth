@@ -225,7 +225,7 @@ export const ar = {
     newTab: "علامة تبويب جديدة",
     newTabFullView: "علامة تبويب جديدة في العرض الكامل",
     editorPreview: "معاينة المحرر",
-    editorPreviewDescription: "عرض مباشر من Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "شاهد مشهدك ثلاثي الأبعاد مباشرة",
     closeTab: "إغلاق علامة التبويب",
     close: "إغلاق المتصفح",
     show: "إظهار المتصفح",

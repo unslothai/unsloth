@@ -233,7 +233,7 @@ export const nl = {
     newTab: "Nieuw tabblad",
     newTabFullView: "Nieuw tabblad in volledige weergave",
     editorPreview: "Editorvoorbeeld",
-    editorPreviewDescription: "Live weergave uit Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Bekijk je 3D-scène live",
     closeTab: "Tabblad sluiten",
     close: "Browser sluiten",
     show: "Browser weergeven",

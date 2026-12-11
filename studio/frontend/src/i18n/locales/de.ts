@@ -225,7 +225,7 @@ export const de = {
     newTab: "Neuer Tab",
     newTabFullView: "Neuer Tab in Vollansicht",
     editorPreview: "Editor-Vorschau",
-    editorPreviewDescription: "Live-Viewport aus Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Deine 3D-Szene live ansehen",
     closeTab: "Tab schließen",
     close: "Browser schließen",
     show: "Browser anzeigen",

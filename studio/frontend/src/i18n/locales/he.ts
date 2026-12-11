@@ -226,7 +226,7 @@ export const he = {
     newTab: "כרטיסייה חדשה",
     newTabFullView: "כרטיסייה חדשה בתצוגה מלאה",
     editorPreview: "תצוגה מקדימה של העורך",
-    editorPreviewDescription: "תצוגה חיה מ־Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "צפו בסצנת התלת־ממד שלכם בשידור חי",
     closeTab: "סגור כרטיסייה",
     close: "סגור דפדפן",
     show: "הצג דפדפן",

@@ -225,7 +225,7 @@ export const zhCN = {
     newTab: "新标签页",
     newTabFullView: "在全屏视图中新建标签页",
     editorPreview: "编辑器预览",
-    editorPreviewDescription: "来自 Blender, Godot, Unity, Unreal, Roblox Studio 的实时视口",
+    editorPreviewDescription: "实时查看你的 3D 场景",
     closeTab: "关闭标签页",
     close: "关闭浏览器",
     show: "显示浏览器",

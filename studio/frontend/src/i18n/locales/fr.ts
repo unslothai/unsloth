@@ -225,7 +225,7 @@ export const fr = {
     newTab: "Nouvel onglet",
     newTabFullView: "Nouvel onglet en plein écran",
     editorPreview: "Aperçu de l’éditeur",
-    editorPreviewDescription: "Vue en direct depuis Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Voir votre scène 3D en direct",
     closeTab: "Fermer l’onglet",
     close: "Fermer le navigateur",
     show: "Afficher le navigateur",

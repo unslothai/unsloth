@@ -222,7 +222,7 @@ export const it = {
     newTab: "Nuova scheda",
     newTabFullView: "Nuova scheda a schermo intero",
     editorPreview: "Anteprima editor",
-    editorPreviewDescription: "Vista dal vivo da Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Guarda la tua scena 3D dal vivo",
     closeTab: "Chiudi scheda",
     close: "Chiudi browser",
     show: "Mostra browser",

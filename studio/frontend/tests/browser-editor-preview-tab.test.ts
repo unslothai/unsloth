@@ -28,3 +28,10 @@ test("off mobile the chat header has no editor preview button of its own", () =>
   assert.match(page, /\{view\.mode === "single" && isMobile \? \(\s*<Tooltip>\s*<TooltipPrimitive\.Trigger asChild=\{true\}>\s*<button\s*type="button"\s*aria-label="Editor preview"/);
   assert.match(page, /if \(isMobile\) setEditorPreviewOpen\(true\);\s*else useBrowserStore\.getState\(\)\.openInternal\("editor"\);/);
 });
+
+test("the browser's own menu lists the editor tab beside its other pages", () => {
+  assert.match(
+    readSrc("features/browser/browser-panel.tsx"),
+    /store\.openInternal\("history"\)\}>\s*\{t\("browser\.pages\.history"\)\}\s*<\/DropdownMenuItem>\s*<DropdownMenuItem onSelect=\{\(\) => store\.openInternal\("editor"\)\}>/,
+  );
+});

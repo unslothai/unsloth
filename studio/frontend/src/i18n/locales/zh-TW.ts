@@ -229,7 +229,7 @@ export const zhTW = {
     newTab: "新分頁",
     newTabFullView: "以完整檢視開啟新分頁",
     editorPreview: "編輯器預覽",
-    editorPreviewDescription: "來自 Blender, Godot, Unity, Unreal, Roblox Studio 的即時視窗",
+    editorPreviewDescription: "即時查看你的 3D 場景",
     closeTab: "關閉分頁",
     close: "關閉瀏覽器",
     show: "顯示瀏覽器",

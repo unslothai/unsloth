@@ -233,7 +233,7 @@ export const pl = {
     newTab: "Nowa karta",
     newTabFullView: "Nowa karta w pełnym widoku",
     editorPreview: "Podgląd edytora",
-    editorPreviewDescription: "Podgląd na żywo z Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Oglądaj swoją scenę 3D na żywo",
     closeTab: "Zamknij kartę",
     close: "Zamknij przeglądarkę",
     show: "Pokaż przeglądarkę",

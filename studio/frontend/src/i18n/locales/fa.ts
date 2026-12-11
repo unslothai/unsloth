@@ -233,7 +233,7 @@ export const fa = {
     newTab: "زبانهٔ جدید",
     newTabFullView: "زبانهٔ جدید در نمای کامل",
     editorPreview: "پیش‌نمایش ویرایشگر",
-    editorPreviewDescription: "نمای زنده از Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "صحنهٔ سه‌بعدی خود را زنده ببینید",
     closeTab: "بستن زبانه",
     close: "بستن مرورگر",
     show: "نمایش مرورگر",

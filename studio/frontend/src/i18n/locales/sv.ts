@@ -223,7 +223,7 @@ export const sv = {
     newTab: "Ny flik",
     newTabFullView: "Ny flik i helvy",
     editorPreview: "Redigerarförhandsvisning",
-    editorPreviewDescription: "Livevy från Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Se din 3D-scen live",
     closeTab: "Stäng flik",
     close: "Stäng webbläsaren",
     show: "Visa webbläsaren",

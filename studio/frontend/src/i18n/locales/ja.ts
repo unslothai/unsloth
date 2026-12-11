@@ -226,7 +226,7 @@ export const ja = {
     newTab: "新しいタブ",
     newTabFullView: "全画面表示で新しいタブ",
     editorPreview: "エディタープレビュー",
-    editorPreviewDescription: "Blender, Godot, Unity, Unreal, Roblox Studio のライブビューポート",
+    editorPreviewDescription: "3D シーンをライブで表示",
     closeTab: "タブを閉じる",
     close: "ブラウザを閉じる",
     show: "ブラウザを表示",

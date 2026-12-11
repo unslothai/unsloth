@@ -233,7 +233,7 @@ export const uk = {
     newTab: "Нова вкладка",
     newTabFullView: "Нова вкладка на весь екран",
     editorPreview: "Попередній перегляд редактора",
-    editorPreviewDescription: "Живе вікно з Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Дивіться свою 3D-сцену наживо",
     closeTab: "Закрити вкладку",
     close: "Закрити браузер",
     show: "Показати браузер",

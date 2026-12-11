@@ -225,7 +225,7 @@ export const ru = {
     newTab: "Новая вкладка",
     newTabFullView: "Новая вкладка во весь экран",
     editorPreview: "Предпросмотр редактора",
-    editorPreviewDescription: "Окно в реальном времени из Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Смотрите 3D-сцену вживую",
     closeTab: "Закрыть вкладку",
     close: "Закрыть браузер",
     show: "Показать браузер",

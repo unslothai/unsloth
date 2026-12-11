@@ -225,7 +225,7 @@ export const ko = {
     newTab: "새 탭",
     newTabFullView: "전체 보기로 새 탭",
     editorPreview: "편집기 미리보기",
-    editorPreviewDescription: "Blender, Godot, Unity, Unreal, Roblox Studio의 실시간 뷰포트",
+    editorPreviewDescription: "3D 장면을 실시간으로 보기",
     closeTab: "탭 닫기",
     close: "브라우저 닫기",
     show: "브라우저 표시",

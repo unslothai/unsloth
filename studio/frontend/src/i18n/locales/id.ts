@@ -233,7 +233,7 @@ export const id = {
     newTab: "Tab baru",
     newTabFullView: "Tab baru dalam tampilan penuh",
     editorPreview: "Pratinjau editor",
-    editorPreviewDescription: "Viewport langsung dari Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Lihat adegan 3D Anda secara langsung",
     closeTab: "Tutup tab",
     close: "Tutup browser",
     show: "Tampilkan browser",

@@ -225,7 +225,7 @@ export const es = {
     newTab: "Nueva pestaña",
     newTabFullView: "Nueva pestaña en vista completa",
     editorPreview: "Vista previa del editor",
-    editorPreviewDescription: "Vista en directo de Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Mira tu escena 3D en directo",
     closeTab: "Cerrar pestaña",
     close: "Cerrar navegador",
     show: "Mostrar navegador",

@@ -233,7 +233,7 @@ export const tr = {
     newTab: "Yeni sekme",
     newTabFullView: "Tam görünümde yeni sekme",
     editorPreview: "Düzenleyici önizlemesi",
-    editorPreviewDescription: "Blender, Godot, Unity, Unreal, Roblox Studio canlı görünümü",
+    editorPreviewDescription: "3B sahnenizi canlı izleyin",
     closeTab: "Sekmeyi kapat",
     close: "Tarayıcıyı kapat",
     show: "Tarayıcıyı göster",

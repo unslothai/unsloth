@@ -233,7 +233,7 @@ export const vi = {
     newTab: "Thẻ mới",
     newTabFullView: "Thẻ mới ở chế độ toàn màn hình",
     editorPreview: "Xem trước trình chỉnh sửa",
-    editorPreviewDescription: "Khung xem trực tiếp từ Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Xem cảnh 3D của bạn trực tiếp",
     closeTab: "Đóng thẻ",
     close: "Đóng trình duyệt",
     show: "Hiển thị trình duyệt",

@@ -225,7 +225,7 @@ export const hi = {
     newTab: "नया टैब",
     newTabFullView: "पूरे व्यू में नया टैब",
     editorPreview: "एडिटर पूर्वावलोकन",
-    editorPreviewDescription: "Blender, Godot, Unity, Unreal, Roblox Studio से लाइव व्यूपोर्ट",
+    editorPreviewDescription: "अपना 3D दृश्य लाइव देखें",
     closeTab: "टैब बंद करें",
     close: "ब्राउज़र बंद करें",
     show: "ब्राउज़र दिखाएँ",

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
-import { ChevronDownStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
+import { ChevronDownStandardIcon, ChevronRightStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -259,6 +259,11 @@ function EditorPreviewCard() {
         <span className="block text-ui-13 text-muted-foreground">{t("browser.editorPreviewDescription")}</span>
       </span>
       {shortcut ? <span className="shrink-0 text-ui-12 text-muted-foreground">{shortcut}</span> : null}
+      <HugeiconsIcon
+        icon={ChevronRightStandardIcon}
+        strokeWidth={2}
+        className="size-4 shrink-0 text-muted-foreground rtl:-scale-x-100"
+      />
     </button>
   );
 }

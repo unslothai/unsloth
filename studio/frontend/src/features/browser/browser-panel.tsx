@@ -1271,6 +1271,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const fileTab = tab !== undefined && currentEntry(tab).kind === "file";
   const device = useBrowserStore((state) => state.device);
   const [clearOpen, setClearOpen] = useState(false);
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
@@ -1445,6 +1446,10 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => store.openInternal("history")}>
             {t("browser.pages.history")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => store.openInternal("editor")}>
+            {t("browser.pages.editor")}
+            {editorPreviewShortcut ? <DropdownMenuShortcut>{editorPreviewShortcut}</DropdownMenuShortcut> : null}
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setClearOpen(true)}>
             {t("browser.menu.clearData")}

@@ -225,7 +225,7 @@ export const ptBR = {
     newTab: "Nova aba",
     newTabFullView: "Nova aba em tela cheia",
     editorPreview: "Prévia do editor",
-    editorPreviewDescription: "Visualização ao vivo do Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Veja sua cena 3D ao vivo",
     closeTab: "Fechar aba",
     close: "Fechar navegador",
     show: "Mostrar navegador",

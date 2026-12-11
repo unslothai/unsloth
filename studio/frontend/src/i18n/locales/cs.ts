@@ -233,7 +233,7 @@ export const cs = {
     newTab: "Nová karta",
     newTabFullView: "Nová karta v plném zobrazení",
     editorPreview: "Náhled editoru",
-    editorPreviewDescription: "Živý výřez z Blender, Godot, Unity, Unreal, Roblox Studio",
+    editorPreviewDescription: "Sledujte svou 3D scénu živě",
     closeTab: "Zavřít kartu",
     close: "Zavřít prohlížeč",
     show: "Zobrazit prohlížeč",
