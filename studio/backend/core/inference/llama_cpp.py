@@ -13552,7 +13552,6 @@ class LlamaCppBackend:
             return False
         try:
             from utils.llama_cpp_path_settings import host_gpu_vendors
-
             return host_gpu_vendors() == {"amd"}
         except Exception as exc:  # noqa: BLE001 -- unknown keeps the q8_0 step
             logger.debug("GPU vendor probe failed: %s", exc)

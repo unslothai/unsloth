@@ -870,9 +870,7 @@ def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendor
 
 def test_the_rocm_f16_floor_follows_the_planned_card_beside_an_igpu(tmp_path, monkeypatch):
     # A Ryzen iGPU (total 0, host RAM) beside the card: Auto plans on the card alone.
-    cmd = _qwen4_rocm_plan(
-        tmp_path, monkeypatch, memory = [*_ROCM_32GB, (1, 8_000, 0)], apu_ids = (1,)
-    )
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [*_ROCM_32GB, (1, 8_000, 0)], apu_ids = (1,))
 
     assert _kv(cmd) == (None, None), cmd
     assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
