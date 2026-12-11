@@ -8761,17 +8761,54 @@ def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
     return reasoning, answer, in_think
 
 
+class StudioTimingClock:
+    """Studio's own clock over an OpenAI chunk stream, for a server that reports no timings."""
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+        self._streamed = _Span()
+        self._answer = _Span()
+        self._in_think = False
+        self._generated_image = False
+
+    def observe(self, chunk: dict[str, Any]) -> None:
+        event = chunk.get("_toolEvent")
+        if isinstance(event, dict) and event.get("image_b64"):
+            self._generated_image = True
+        reasoning_chars = answer_chars = 0
+        choices = chunk.get("choices")
+        for choice in choices if isinstance(choices, list) else ():
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict):
+                r, a, self._in_think = _delta_text(delta, self._in_think)
+                reasoning_chars += r
+                answer_chars += a
+        if reasoning_chars or answer_chars:
+            now = time.monotonic()
+            self._streamed.add(now, reasoning_chars + answer_chars)
+            self._answer.add(now, answer_chars)
+
+    def timings(self, usage: Any) -> Optional[dict[str, Any]]:
+        if self._streamed.first is None or not isinstance(usage, dict):
+            return None
+        # Generation ends at the last delta, not the trailing usage chunk.
+        timings = _studio_timings(usage, self._start, self._streamed, self._answer)
+        # Usage counts a generated image's tokens, which never enter the text spans.
+        if timings is not None and self._generated_image:
+            timings.pop("predicted_per_second", None)
+        return timings
+
+
 async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
     """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
-    start = time.monotonic()
-    streamed = _Span()
-    answer = _Span()
-    in_think = False
+    clock = StudioTimingClock()
     upstream_timed = False
-    generated_image = False
+    native: Optional[dict[str, Any]] = None
     try:
         async for line in upstream:
-            if upstream_timed or not line.startswith("data:"):
+            if not line.startswith("data:") or (
+                upstream_timed and '"usage"' not in line and '"timings"' not in line
+            ):
                 yield line
                 continue
             try:
@@ -8782,35 +8819,24 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
             if not isinstance(chunk, dict):
                 yield line
                 continue
-            if "timings" in chunk:
+            # A null timings field is no report: keep measuring.
+            if isinstance(chunk.get("timings"), dict):
                 upstream_timed = True
+                native = chunk["timings"]
                 yield line
                 continue
-            event = chunk.get("_toolEvent")
-            if isinstance(event, dict) and event.get("image_b64"):
-                generated_image = True
-            reasoning_chars = answer_chars = 0
-            choices = chunk.get("choices")
-            for choice in choices if isinstance(choices, list) else ():
-                delta = choice.get("delta") if isinstance(choice, dict) else None
-                if isinstance(delta, dict):
-                    r, a, in_think = _delta_text(delta, in_think)
-                    reasoning_chars += r
-                    answer_chars += a
-            if reasoning_chars or answer_chars:
-                now = time.monotonic()
-                streamed.add(now, reasoning_chars + answer_chars)
-                answer.add(now, answer_chars)
-            usage = chunk.get("usage")
-            if streamed.first is not None and isinstance(usage, dict):
-                # Generation ends at the last delta, not the trailing usage chunk.
-                timings = _studio_timings(usage, start, streamed, answer)
-                # Usage counts a generated image's tokens, which never enter the text spans.
-                if timings is not None and generated_image:
-                    timings.pop("predicted_per_second", None)
-                if timings is not None:
-                    chunk["timings"] = timings
+            if upstream_timed:
+                # Strata sends its timings on the finish chunk and usage on the next one.
+                if isinstance(chunk.get("usage"), dict):
+                    chunk["timings"] = native
                     line = "data: " + _json.dumps(chunk)
+                yield line
+                continue
+            clock.observe(chunk)
+            timings = clock.timings(chunk.get("usage"))
+            if timings is not None:
+                chunk["timings"] = timings
+                line = "data: " + _json.dumps(chunk)
             yield line
     finally:
         aclose = getattr(upstream, "aclose", None)

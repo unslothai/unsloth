@@ -1739,14 +1739,28 @@ class ManagedEngine:
         if continuing:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
+        from .external_provider import StudioTimingClock
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
 
         thinking = False
+        clock = StudioTimingClock()
+        engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
-            if event.get("usage") and stats_holder is not None:
-                stats_holder.setdefault("stats", {})["usage"] = event["usage"]
+            if stats_holder is not None:
+                if isinstance(event.get("timings"), dict):
+                    engine_timed = True
+                    stats_holder.setdefault("stats", {})["timings"] = event["timings"]
+                clock.observe(event)
+                if event.get("usage"):
+                    stats = stats_holder.setdefault("stats", {})
+                    stats["usage"] = event["usage"]
+                    # vLLM and SGLang report none; the last usage update covers the whole reply.
+                    if not engine_timed:
+                        measured = clock.timings(event["usage"])
+                        if measured is not None:
+                            stats["timings"] = measured
             if event.get("error"):
                 error = event["error"] if isinstance(event["error"], dict) else {}
                 constrained = payload.get("response_format", {"type": "text"}) != {"type": "text"}

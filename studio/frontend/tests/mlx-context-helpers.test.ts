@@ -83,6 +83,27 @@ test("an MLX response carries a window without a native one", () => {
   assert.equal(loadedContextFields(null).loadedIsGguf, null);
 });
 
+test("a managed engine's enforced window is kept without a native one", () => {
+  const managed = loadedContextFields({
+    is_gguf: false,
+    is_mlx: false,
+    is_npu: false,
+    context_length: 32768,
+    max_context_length: 32768,
+    native_context_length: null,
+    context_length_enforced: true,
+  });
+  assert.equal(managed.loadedContextLength, 32768);
+  assert.equal(managed.maxContextLength, 32768);
+  assert.equal(managed.loadedContextEnforced, true);
+  // A transformers load reports only its requested max_seq_length, which stays unknown.
+  assert.equal(
+    loadedContextFields({ is_gguf: false, context_length: 2048, context_length_enforced: null })
+      .loadedContextLength,
+    null,
+  );
+});
+
 test("the enforcement verdict is a tri-state, and GGUF is true by construction", () => {
   assert.equal(loadedContextFields(GGUF).loadedContextEnforced, true);
   assert.equal(loadedContextFields(MLX).loadedContextEnforced, null);
