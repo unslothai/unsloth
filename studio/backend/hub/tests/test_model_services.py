@@ -5414,16 +5414,32 @@ def test_a_revision_size_answer_missing_a_path_is_asked_again(monkeypatch):
     with gguf_variants._VARIANT_HASH_LOCK:
         gguf_variants._REVISION_FILE_SIZES.clear()
     replies = [
-        [SimpleNamespace(path = "a.gguf", size = 10)],
-        [SimpleNamespace(path = "a.gguf", size = 10), SimpleNamespace(path = "b.gguf", size = 20)],
+        [SimpleNamespace(rfilename = "a.gguf", size = 10)],
+        [
+            SimpleNamespace(rfilename = "a.gguf", size = 10),
+            SimpleNamespace(rfilename = "b.gguf", size = 20),
+        ],
     ]
-    monkeypatch.setattr("huggingface_hub.get_paths_info", lambda *a, **k: replies.pop(0))
+    timeouts = []
+
+    def _model_info(
+        _self,
+        *_args,
+        timeout = None,
+        **_kwargs,
+    ):
+        timeouts.append(timeout)
+        return SimpleNamespace(siblings = replies.pop(0))
+
+    monkeypatch.setattr("huggingface_hub.HfApi.model_info", _model_info)
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_NEG_TTL", 0.0)
     paths = ("a.gguf", "b.gguf")
     assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == {"a.gguf": 10}
     full = {"a.gguf": 10, "b.gguf": 20}
     assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
     assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
+    # The listing waits on this lookup, so it must be bounded.
+    assert timeouts == [gguf_variants._GGUF_METADATA_TIMEOUT_SECONDS] * 2
 
 
 def test_a_cached_quant_missing_only_its_projector_stays_listed(monkeypatch, tmp_path):

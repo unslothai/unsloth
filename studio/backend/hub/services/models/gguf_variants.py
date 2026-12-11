@@ -718,22 +718,22 @@ def _revision_file_sizes(
         return cached[0]
     sizes, failed_at = None, time.monotonic()
     try:
-        from huggingface_hub import get_paths_info
-        infos = list(
-            call_with_anonymous_retry(
-                lambda token: get_paths_info(
-                    repo_id,
-                    list(paths),
-                    revision = commit,
-                    token = token,
-                ),
-                hf_token,
-            )
+        from huggingface_hub import HfApi
+
+        # Not get_paths_info: it takes no timeout, and huggingface_hub's client has none.
+        info = call_with_anonymous_retry(
+            lambda token: HfApi(token = token).model_info(
+                repo_id,
+                revision = commit,
+                files_metadata = True,
+                timeout = _GGUF_METADATA_TIMEOUT_SECONDS,
+            ),
+            hf_token,
         )
-        # An unknown revision answers empty rather than failing, so it stays unverified like an error.
-        if infos:
-            sizes = {info.path: int(info.size) for info in infos if info.size is not None}
-            if all(path in sizes for path in paths):
+        known = {s.rfilename: int(s.size) for s in info.siblings or () if s.size is not None}
+        if known:
+            sizes = {path: known[path] for path in paths if path in known}
+            if len(sizes) == len(paths):
                 failed_at = None
     except Exception as e:
         logger.debug("Could not size %s at %s: %s", repo_id, commit, e)
