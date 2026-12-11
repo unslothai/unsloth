@@ -348,12 +348,18 @@ def test_replace_from_card_keeps_identity_favorite_and_picture(client):
     ).json()["character"]
     assert repictured["avatarRev"] == original["avatarRev"] + 1
 
-    assert client.post(
-        f"/api/characters/{character_id}/replace?filename=x.png", content = _png()
-    ).status_code == 400
-    assert client.post(
-        "/api/characters/missing/replace?filename=x.json", content = json.dumps(newer).encode()
-    ).status_code == 404
+    assert (
+        client.post(
+            f"/api/characters/{character_id}/replace?filename=x.png", content = _png()
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/characters/missing/replace?filename=x.json", content = json.dumps(newer).encode()
+        ).status_code
+        == 404
+    )
 
 
 def test_create_validates_and_uploads_a_portrait(client):
@@ -744,9 +750,7 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
 def test_starters_list_in_the_curated_order(client):
     from core.characters.starters import STARTER_DIR, STARTERS
 
-    names = [
-        json.loads((STARTER_DIR / f"{s}.json").read_text())["data"]["name"] for s in STARTERS
-    ]
+    names = [json.loads((STARTER_DIR / f"{s}.json").read_text())["data"]["name"] for s in STARTERS]
     listed = client.get("/api/characters").json()["characters"]
     assert [c["name"] for c in listed if "Starter" in c["tags"]] == names[::-1]
 
