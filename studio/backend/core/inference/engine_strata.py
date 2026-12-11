@@ -123,7 +123,13 @@ def _has_model_data(data: Path) -> bool:
 
 def has_install_model_data(env_path: Path) -> bool:
     try:
-        return _has_model_data(_original_data_dir(env_path, platform.system() == "Windows"))
+        original = _original_data_dir(env_path, platform.system() == "Windows")
+        # Without --data-dir Strata keeps its library in Strata-data and saves that path.
+        dirs = [original, original / "Strata-data"]
+        saved = _saved_data_dir(env_path)
+        if saved is not None and saved.is_relative_to(env_path):
+            dirs.append(saved)
+        return any(_has_model_data(d) for d in dirs)
     except OSError:
         # A transient read error must not authorize pruning a model library.
         return True
@@ -145,6 +151,7 @@ def _has_legacy_model(
     build: str | None,
     env_path: Path,
     shared = False,
+    partial = True,
 ) -> bool:
     models = data / "models"
     try:
@@ -154,7 +161,8 @@ def _has_legacy_model(
             names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in builds]
             names += [_TABLE[0], _READER[0]] if shared else []
             folder = models / _FAMILY
-            if any((folder / (n + s)).is_file() for n in names for s in ("", ".part")):
+            suffixes = ("", ".part") if partial else ("",)
+            if any((folder / (n + s)).is_file() for n in names for s in suffixes):
                 return True
             return any(_prepared_in(data, env_path, b) for b in builds)
         return _has_model_data(data)
@@ -379,7 +387,8 @@ class Strata(ServerEngine):
         current_roots = (legacy, saved, original, linked) if catalog else (legacy,)
         roots = [(d, launch.env_path) for d in current_roots if d]
         # Old installs may own weights at absolute paths used by their rollback profiles.
-        # Prefer this install's files, then an older copy of the selected build.
+        # Prefer this install's files, then an older copy of the selected build; a finished
+        # download anywhere comes before an unfinished one.
         if launch.env_path.name.startswith("env-"):
             for prior in sorted(launch.env_path.parent.glob("env-*")):
                 if (
@@ -395,9 +404,9 @@ class Strata(ServerEngine):
         keep = next(
             (
                 d
-                for shared in (False, True)
+                for shared, partial in ((False, False), (False, True), (True, True))
                 for d, owner in roots
-                if _has_legacy_model(d, build if catalog else None, owner, shared)
+                if _has_legacy_model(d, build if catalog else None, owner, shared, partial)
             ),
             None,
         )

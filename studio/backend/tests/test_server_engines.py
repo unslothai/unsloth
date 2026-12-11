@@ -1374,6 +1374,42 @@ def test_repair_preserves_legacy_strata_weights_and_prunes_empty_envs(
     assert not empty.exists()
 
 
+def test_repair_keeps_the_default_linux_strata_library_and_prefers_a_finished_download(
+    tmp_path, monkeypatch
+):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import INSTALLED_MARKER
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    root = tmp_path / "strata"
+    prior, current = root / "env-old", root / "env-current"
+    build = "UD-IQ3_XXS"
+    name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    for env in (prior, current):
+        data = env / "share/strata/Strata-data"
+        folder = data / "models/qwen4-35b-a3b"
+        folder.mkdir(parents = True)
+        (env / INSTALLED_MARKER).touch()
+        settings = env / "config/strata/settings.json"
+        settings.parent.mkdir(parents = True)
+        settings.write_text(json.dumps({"data_dir": str(data)}), encoding = "utf-8")
+    finished = prior / "share/strata/Strata-data/models/qwen4-35b-a3b" / name
+    finished.write_bytes(b"weights")
+    (current / "share/strata/Strata-data/models/qwen4-35b-a3b" / (name + ".part")).touch()
+    engine_install._prune_native_installs(root, (current.name,))
+    assert finished.read_bytes() == b"weights"
+    launch = _launch(
+        tmp_path,
+        env_path = current,
+        model_path = None,
+        model_data_dir = tmp_path / "new",
+        served_name = "unsloth/Qwen4-35B-A3B-GGUF",
+        options = {"gguf_file": f"{build}/{name}"},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == prior / "share/strata/Strata-data"
+
+
 def test_strata_counts_tool_call_history_without_changing_the_chat_request():
     import copy
 
