@@ -244,6 +244,7 @@ def _pack_q4_legacy(
     """ggml's legacy 4-bit codes: (int8_t)(x * id + bias), with the bias supplying the rounding."""
     inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
     shifted = x if minimum is None else x - minimum[:, None]
+    # Multiply and add stay unfused: an FMA moves codes on exact .5 edges.
     # A float32-subnormal d makes id infinite; x86's float to int conversion then yields 0, so keep 0 there.
     scaled = shifted * inverse[:, None] + bias
     scaled = torch.where(torch.isfinite(scaled), scaled, 0.0)
