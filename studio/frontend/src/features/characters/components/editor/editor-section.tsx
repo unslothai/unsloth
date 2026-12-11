@@ -3,7 +3,7 @@
 
 import { cn } from "@/lib/utils";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useState, type ReactNode } from "react";
 
 export function EditorCard({ children }: { children: ReactNode }) {
@@ -40,11 +40,13 @@ export function EditorField({
 
 export function EditorSection({
   title,
+  icon,
   badge,
   defaultOpen = false,
   children,
 }: {
   title: string;
+  icon: IconSvgElement;
   badge?: string;
   defaultOpen?: boolean;
   children: ReactNode;
@@ -58,6 +60,7 @@ export function EditorSection({
         onClick={() => setOpen((value) => !value)}
         className="flex w-full cursor-pointer items-center gap-3 px-5 py-4 text-left"
       >
+        <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 text-ui-15 font-semibold text-foreground">{title}</span>
         {badge ? <span className="text-ui-12 text-muted-foreground">{badge}</span> : null}
         <HugeiconsIcon

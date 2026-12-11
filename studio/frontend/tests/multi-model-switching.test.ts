@@ -68,6 +68,7 @@ test("the mounted monitor reflects a mode change made in Settings", async () => 
         },
       },
       "react/jsx-runtime": stubJsxRuntime(),
+      "@/components/ui/button": { Button: "button" },
       "@/components/ui/switch": { Switch: "switch" },
       "@/features/auth": { useIsAccountOwner: () => true },
       "@/features/chat": {

@@ -232,7 +232,8 @@ export const vi = {
     tabs: "Thẻ trình duyệt",
     newTab: "Thẻ mới",
     newTabFullView: "Thẻ mới ở chế độ toàn màn hình",
-    newTabFloating: "Tab mới trong cửa sổ nổi",
+    editorPreview: "Xem trước trình chỉnh sửa",
+    editorPreviewDescription: "Xem cảnh 3D của bạn trực tiếp",
     closeTab: "Đóng thẻ",
     close: "Đóng trình duyệt",
     show: "Hiển thị trình duyệt",
@@ -593,6 +594,7 @@ export const vi = {
       history: "Lịch sử",
       downloads: "Tải xuống",
       bookmarks: "Dấu trang",
+      editor: "Xem trước trình chỉnh sửa",
       search: "Tìm kiếm",
       today: "Hôm nay",
       yesterday: "Hôm qua",
@@ -1760,6 +1762,10 @@ export const vi = {
           label: "Bật/tắt chế độ xem toàn bộ trình duyệt",
           description:
             "Hiển thị trình duyệt trên toàn bộ cửa sổ, với cuộc trò chuyện nổi phía trên",
+        },
+        toggleEditorPreview: {
+          label: "Bật/tắt xem trước trình chỉnh sửa",
+          description: "Hiện hoặc ẩn khung xem trực tiếp của trình chỉnh sửa bên cạnh cuộc trò chuyện",
         },
         openSettings: {
           label: "Mở cài đặt",

@@ -38,7 +38,7 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
-  WinkingIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
@@ -296,11 +296,6 @@ const TABS: TabDef[] = [
     icon: MessageCircleIcon,
   },
   {
-    id: "characters",
-    labelKey: "settings.tabs.characters",
-    icon: WinkingIcon,
-  },
-  {
     id: "personalization",
     labelKey: "settings.tabs.personalization",
     icon: PersonalizationIcon,
@@ -361,6 +356,11 @@ const TABS: TabDef[] = [
     icon: Cursor02Icon,
   },
   {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: MaskTheater02Icon,
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
@@ -396,11 +396,11 @@ export const SETTINGS_NAV_GROUPS: {
       "appearance",
       "resources",
       "chat",
-      "characters",
       "personalization",
       "voice",
       "browser",
       "computer-use",
+      "characters",
       "keyboard-shortcuts",
     ],
   },

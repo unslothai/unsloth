@@ -48,7 +48,7 @@ import {
   TestTube01Icon,
   ApiIcon,
   Clock01Icon,
-  WinkingIcon,
+  MaskTheater02Icon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
@@ -355,7 +355,7 @@ function PaletteContent() {
             onSelect={runAndClose(() => void navigate({ to: "/characters" }))}
             keywords={["characters", "roleplay", "persona", "card", "group chat"]}
           >
-            <HugeiconsIcon icon={WinkingIcon} strokeWidth={1.75} />
+            <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.75} />
             <span>{t("shell.navigation.characters")}</span>
           </PaletteItem>
           <PaletteItem

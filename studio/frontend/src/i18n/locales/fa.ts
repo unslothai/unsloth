@@ -232,7 +232,8 @@ export const fa = {
     tabs: "زبانه‌های مرورگر",
     newTab: "زبانهٔ جدید",
     newTabFullView: "زبانهٔ جدید در نمای کامل",
-    newTabFloating: "زبانه جدید در پنجره شناور",
+    editorPreview: "پیش‌نمایش ویرایشگر",
+    editorPreviewDescription: "صحنهٔ سه‌بعدی خود را زنده ببینید",
     closeTab: "بستن زبانه",
     close: "بستن مرورگر",
     show: "نمایش مرورگر",
@@ -592,6 +593,7 @@ export const fa = {
       history: "سابقه",
       downloads: "دانلودها",
       bookmarks: "نشانک‌ها",
+      editor: "پیش‌نمایش ویرایشگر",
       search: "جستجو",
       today: "امروز",
       yesterday: "دیروز",
@@ -1748,6 +1750,10 @@ export const fa = {
         toggleBrowserFullView: {
           label: "تغییر حالت نمای کامل مرورگر",
           description: "نمایش مرورگر در کل پنجره، با گفتگوی شناور روی آن",
+        },
+        toggleEditorPreview: {
+          label: "نمایش یا پنهان کردن پیش‌نمایش ویرایشگر",
+          description: "نمای زندهٔ ویرایشگر را کنار گفتگو نشان بده یا پنهان کن",
         },
         openSettings: {
           label: "باز کردن تنظیمات",

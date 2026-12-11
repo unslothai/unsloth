@@ -232,7 +232,8 @@ export const cs = {
     tabs: "Karty prohlížeče",
     newTab: "Nová karta",
     newTabFullView: "Nová karta v plném zobrazení",
-    newTabFloating: "Nová karta v plovoucím okně",
+    editorPreview: "Náhled editoru",
+    editorPreviewDescription: "Sledujte svou 3D scénu živě",
     closeTab: "Zavřít kartu",
     close: "Zavřít prohlížeč",
     show: "Zobrazit prohlížeč",
@@ -593,6 +594,7 @@ export const cs = {
       history: "Historie",
       downloads: "Stahování",
       bookmarks: "Záložky",
+      editor: "Náhled editoru",
       search: "Hledat",
       today: "Dnes",
       yesterday: "Včera",
@@ -1761,6 +1763,10 @@ export const cs = {
           label: "Přepnout zobrazení prohlížeče přes celé okno",
           description:
             "Zobrazit prohlížeč přes celé okno s chatem plovoucím nad ním",
+        },
+        toggleEditorPreview: {
+          label: "Přepnout náhled editoru",
+          description: "Zobrazit nebo skrýt živý výřez editoru vedle chatu",
         },
         openSettings: {
           label: "Otevřít nastavení",

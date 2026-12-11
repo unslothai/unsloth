@@ -9,7 +9,7 @@ import { useNativeFileDrop } from "@/features/native-intents";
 import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { PlusSignIcon, Search01Icon, StarIcon, Upload01Icon, UserGroupIcon, WinkingIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Search01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -241,7 +241,7 @@ function EmptyLibrary({ onImport, onCreate }: { onImport: () => void; onCreate: 
   return (
     <div className="mt-14 flex flex-col items-center gap-4 rounded-[28px] bg-muted/60 px-6 py-16 text-center dark:bg-card">
       <span className="flex size-16 items-center justify-center rounded-2xl bg-background text-foreground shadow-sm">
-        <HugeiconsIcon icon={WinkingIcon} strokeWidth={1.5} className="size-8" />
+        <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.5} className="size-8" />
       </span>
       <div className="flex flex-col gap-1.5">
         <h2 className="text-ui-20 font-semibold text-foreground">{t("characters.emptyTitle")}</h2>
