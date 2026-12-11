@@ -389,7 +389,8 @@ def inkling2_resolver_target(
         or base.strip().rstrip("/").lower() not in _INKLING2_NF4_EXPERTS_ONLY_BYTES
     ):
         return model_name, revision
-    return base, adapter.get("revision")
+    # The loaders open an adapter's base at its default revision, never adapter_config.json's pin.
+    return base, None
 
 
 def inkling2_nf4_experts_only() -> bool:

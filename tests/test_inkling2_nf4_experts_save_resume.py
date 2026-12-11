@@ -93,13 +93,19 @@ def test_resolvers_pass_the_revision_to_the_gate(monkeypatch):
     assert seen == [("v1",), ("v1",)]
 
 
-def _adapter(tmp_path, base):
+def _adapter(tmp_path, base, **extra):
     path = tmp_path / "adapter"
     path.mkdir()
     (path / "adapter_config.json").write_text(
-        json.dumps({"base_model_name_or_path": base, "peft_type": "LORA"})
+        json.dumps({"base_model_name_or_path": base, "peft_type": "LORA", **extra})
     )
     return str(path)
+
+
+def test_resolver_target_checks_the_revision_the_base_loads_at(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    adapter = _adapter(tmp_path, MINI, revision = "c" * 40)
+    assert idl.inkling2_resolver_target(adapter, "r") == (MINI, None)
 
 
 def test_resolver_target_reads_an_adapters_base_only_when_opted_in(tmp_path, monkeypatch):
