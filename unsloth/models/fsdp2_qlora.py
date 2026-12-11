@@ -188,9 +188,9 @@ def fsdp2_quant_storage_dtype(dtype):
 
 
 def _quantize_4bit_underallocates():
-    """bitsandbytes releases size float packed storage as (n + 1) // (2 * itemsize) elements, short of the
-    ceil(n / 2) bytes the kernel writes when they do not fill the last element. Probed on the meta
-    allocation (the CUDA kernel's twin); builds without the op (0.45) allocate the same way."""
+    """bitsandbytes sizes float packed storage as (n + 1) // (2 * itemsize) elements, so a weight whose
+    ceil(n / 2) bytes do not fill the last element gets a short buffer. Probed on the meta device;
+    builds without the op (0.45) count as affected."""
     try:
         import bitsandbytes  # noqa: F401
         packed = torch.ops.bitsandbytes.quantize_4bit(
@@ -202,9 +202,6 @@ def _quantize_4bit_underallocates():
 
 
 def _guard_float_storage_quantize():
-    """Quantize new weights whose packed bytes do not fill float storage to bytes, then zero pad and
-    view them as the storage dtype: the buffer, codes and QuantState fixed bitsandbytes produces.
-    Installed only on builds that under-allocate; every other call goes straight through."""
     try:
         import bitsandbytes.functional as bnb_functional
     except Exception:
@@ -244,8 +241,7 @@ def _guard_float_storage_quantize():
 def set_fsdp2_quant_storage(quantization_config, dtype):
     """Store the packed 4-bit bytes of a BitsAndBytesConfig in `dtype`. Returns True when changed.
     A caller's explicit float storage is kept; only the uint8 default is replaced, and only when the
-    FSDP2 wrap will not upcast the whole model (`float_storage_survives_wrap`). Either way, float
-    storage gets `_guard_float_storage_quantize` for the weights it quantizes."""
+    FSDP2 wrap will not upcast the whole model (`float_storage_survives_wrap`)."""
     changed = _set_fsdp2_quant_storage(quantization_config, dtype)
     if quantization_config is not None and getattr(quantization_config, "load_in_4bit", False):
         storage = getattr(quantization_config, "bnb_4bit_quant_storage", None)

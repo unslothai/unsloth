@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 QLoRA float packed storage on bitsandbytes releases that size it as
-(n + 1) // (2 * itemsize) elements: a weight whose ceil(n / 2) packed bytes do not fill the last
-element gets a short buffer (CUDA writes past it, the CPU backend refuses the view).
-`set_fsdp2_quant_storage` installs a guard that quantizes those weights to bytes and zero pads them,
-the buffer a fixed bitsandbytes allocates; aligned weights and byte storage go straight through.
-The module is loaded from its file (importing unsloth needs a GPU)."""
+"""bitsandbytes under-allocates float packed storage. Loaded from its file: importing unsloth needs a GPU."""
 
 import importlib
 import importlib.util
@@ -21,8 +16,7 @@ import bitsandbytes.functional as F  # noqa: E402
 _ROOT = Path(__file__).resolve().parents[1]
 # (rows, cols): ceil(n / 2) bytes not a multiple of 2 (and 4), then aligned controls.
 _SHORT = ((2, 3), (3, 6), (5, 10), (7, 7), (1, 1), (129, 130), (130, 129))
-# bitsandbytes' native CPU dequantize views even-width weights as exactly ceil(n / 2) bytes (also on
-# its fixed builds); odd widths take its generic path, which reads only the payload.
+# Odd widths only: even widths hit the native CPU dequant, which views exactly ceil(n / 2) bytes.
 _ODD_WIDTH = tuple(shape for shape in _SHORT if shape[-1] % 2)
 _ALIGNED = ((64, 64), (4, 8), (130, 256))
 _STORAGE = (torch.bfloat16, torch.float16, torch.float32)
@@ -44,8 +38,6 @@ def q(monkeypatch):
     F = importlib.import_module("bitsandbytes.functional")
     if getattr(bnb, "__unsloth_shim__", False):
         pytest.skip("Unsloth's stand-in sizes its own storage")
-    # Start unguarded (set_fsdp2_quant_storage in an earlier test may have installed it) and put the
-    # function back afterwards.
     original = F.quantize_4bit
     while getattr(original, "_unsloth_packed_capacity", False):
         original = original.__wrapped__
@@ -58,8 +50,7 @@ def _need(n, storage):
     return -(-(-(-n // 2)) // item) * item
 
 
-# 0.50's generic CPU dequantize reads only the payload of a padded buffer; older CPU backends size
-# their output from the buffer (CUDA reads ceil(n / 2) bytes on every release).
+# 0.50+ CPU dequantize reads only the payload of a padded buffer; older CPU backends size output from it.
 _PADDED_CPU_DEQUANT = tuple(int(x) for x in bnb.__version__.split(".")[:2]) >= (0, 50)
 
 
@@ -69,14 +60,12 @@ def _byte_reference(A, nested):
             A, blocksize = 64, compress_statistics = nested, quant_type = "nf4", quant_storage = torch.uint8
         )
     except (NotImplementedError, RuntimeError) as error:
-        # Older releases' CPU backends: no 4-bit CPU quantize, or no partial blocks.
         pytest.skip(
             f"bitsandbytes {bnb.__version__} cannot quantize {tuple(A.shape)} on CPU: {error}"
         )
 
 
 def test_supported_releases_under_allocate(q):
-    # Every release in the supported range (0.45.5 .. 0.50.2) sizes float storage with the floor.
     version = tuple(int(x) for x in bnb.__version__.split(".")[:2])
     if version <= (0, 50):
         assert q._quantize_4bit_underallocates()
@@ -153,7 +142,6 @@ def test_aligned_and_byte_storage_pass_straight_through(q):
     F.quantize_4bit(A, quant_type = "nf4", quant_storage = torch.bfloat16)
     F.quantize_4bit(torch.randn(3, 6, dtype = torch.bfloat16), quant_type = "nf4")
     assert calls == [torch.bfloat16, None]
-    # Installed once.
     guarded = F.quantize_4bit
     assert q._guard_float_storage_quantize() and F.quantize_4bit is guarded
 
@@ -173,9 +161,9 @@ def _config(**kwargs):
 @pytest.mark.parametrize(
     "survives, explicit, guarded",
     (
-        (True, None, True),  # automatic bf16
-        (False, None, False),  # stays uint8
-        (False, torch.float16, True),  # caller's explicit float storage
+        (True, None, True),
+        (False, None, False),
+        (False, torch.float16, True),
         (True, torch.uint8, True),  # explicit uint8 is the default: replaced
     ),
 )

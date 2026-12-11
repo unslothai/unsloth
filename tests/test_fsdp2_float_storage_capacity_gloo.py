@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 QLoRA on 2 gloo ranks (CPU) with bfloat16 packed storage and weights whose ceil(n / 2)
-packed bytes do not fill a bfloat16 element (129 x 129, 129 x 129), next to an aligned one
-(256 x 129). With `set_fsdp2_quant_storage`'s guard the run of test_fsdp2_absmax_shard_gloo holds:
-dequantized weights equal byte storage, losses / grads equal one process, the gathered save loads
-back through `Params4bit.from_prequantized`, and a sharded DCP checkpoint resumes bitwise. Without
-it, bitsandbytes releases cannot build these weights (CPU refuses the view; CUDA writes past the
-buffer)."""
+"""test_fsdp2_absmax_shard_gloo's harness on 2 gloo ranks with short-byte bfloat16 weights (see _LAYERS)."""
 
 import importlib.util
 import os
@@ -57,8 +51,7 @@ def _guarded_case(rank, world_size, guard):
     q = harness._load("fsdp2_qlora")
     out = {}
     if guard:
-        # A caller's explicit float storage (the automatic choice is covered on CPU in
-        # test_fsdp2_float_storage_capacity.py).
+        # Explicit bf16 storage: the automatic choice is covered in test_fsdp2_float_storage_capacity.py.
         config = BitsAndBytesConfig(load_in_4bit = True, bnb_4bit_quant_storage = torch.bfloat16)
         q.set_fsdp2_quant_storage(config, torch.bfloat16)
         out["guarded"] = getattr(bnb.functional.quantize_4bit, "_unsloth_packed_capacity", False)
