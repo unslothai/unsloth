@@ -74,6 +74,8 @@ def test_the_detector_reads_the_installed_xdist(monkeypatch):
     from packaging.version import Version
 
     monkeypatch.undo()  # the autouse stand-in above
+    if Version(xdist.__version__).is_prerelease:
+        pytest.skip("a development build can be on either side of the 3.9 change")
     tags = Version(xdist.__version__) < Version("3.9")
     assert xdist_group_check.xdist_tags_node_ids() is tags, xdist.__version__
 
