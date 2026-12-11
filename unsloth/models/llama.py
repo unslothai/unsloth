@@ -3434,7 +3434,6 @@ def unsloth_fast_generate(self, *args, **kwargs):
     with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
         FastLlamaModel.for_inference(self)
     if fp8_lora_was_attached and not fp8_lora_attached(self):
-        # An eval-mode generate with no for_training after it: the trainer's next model.train() reattaches.
         reattach_fp8_lora_on_train(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.

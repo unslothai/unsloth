@@ -1288,7 +1288,6 @@ def _settle_int8_lora_nf4(model, inputs):
     except torch.cuda.OutOfMemoryError as error:
         failure = f"converting ran out of GPU memory: {error}"
     except Exception as error:
-        # Any failure part way: every layer goes back to 4 bit, never a half converted model.
         failure = f"converting failed: {type(error).__name__}: {error}"
     else:
         if not converted:
@@ -1307,7 +1306,6 @@ def _settle_int8_lora_nf4(model, inputs):
     try:
         restore_fp8_lora_for_inference(model)
     except BaseException as error:
-        # Training must not start on a half switched base: the trainer re-raises this one.
         _mark(INT8_LORA_NF4_OFF)
         raise Int8LoRAConversionError(
             f"Unsloth: undoing a failed int8 LoRA base conversion ({failure}) failed too: {error}. "
@@ -2353,9 +2351,7 @@ def fp8_lora_attached(model) -> bool:
 
 
 def reattach_fp8_lora_on_train(model):
-    """An eval-mode generate() (an eval callback) detached the fp8 / int8 LoRA bases and nothing calls for_training
-    after it: the next model.train() (the trainer resuming) attaches them again, as for_training would. A flag on
-    the model plus a check in its class's train() (installed once per class)."""
+    """Re-attach the fp8 / int8 LoRA bases on the next train() after an eval-mode generate() detached them."""
     cls = type(model)
     if not getattr(cls.train, "_unsloth_fp8_lora_reattach", False):
         original = cls.train

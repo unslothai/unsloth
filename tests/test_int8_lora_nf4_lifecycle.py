@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Lifecycle of a 4-bit base on the int8 LoRA kernels: a loaded weight re-quantizes before a compiled forward, a
-failed first-step switch leaves no layer half converted, an eval-mode generate does not end the int8 base for the
-rest of training, and only NF4 (the measured format) converts."""
-
 import types
 
 import pytest
@@ -86,7 +82,6 @@ def pending(monkeypatch):
         recipe = None,
         allow_cpu = False,
     ):
-        # A backend error after the first layer attached.
         model[0].base_layer.__dict__["_unsloth_fp8_lora"] = types.SimpleNamespace(
             wq = torch.zeros(4), ws = torch.zeros(1), wqt = None, _key = "k"
         )
@@ -165,7 +160,6 @@ def test_eval_generate_without_checkpointing_reattaches_on_train(monkeypatch):
     monkeypatch.setattr(f8t, "enable_fp8_lora", lambda m, *a, **k: enabled.append(m) or [])
 
     def generate(self, *args, **kwargs):
-        # for_inference: the int8 bases go back to 4 bit.
         self.__dict__["_unsloth_fp8_lora_bases"] = ()
         return "tokens"
 

@@ -2895,7 +2895,6 @@ def _generate_restoring_training_mode(generate):
                 return generate(self, *args, **kwargs)
             finally:
                 if attached and not fp8_lora_attached(self):
-                    # for_inference detached the fp8 / int8 LoRA bases: training gets them back.
                     reattach_fp8_lora_on_train(self)
         # An eval callback calls model.eval() before generate(): the trainer's next model.train() flips .training back
         # but not checkpointing or use_cache, so those come back here while each module keeps its eval / train mode.
