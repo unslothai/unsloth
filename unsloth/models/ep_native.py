@@ -801,14 +801,14 @@ def _ep_experts(shard, prior, hidden, index, weights):
     gather = dense and index.shape[-1] == shard.experts
     if gather:
         # top_k == E: [tokens, E] weights look slot ordered to replay, so put them in slot order first.
-        weights = weights.gather(1, index)
+        weights = tpn._slot_weights(shard, index, weights)
     # [tokens, k] like the ids (or dense [tokens, E]), so checkpoint replay pairs weights correctly.
     weights = weights.reshape(tokens, _route_width(weights, tokens))
     routing = tpn._moe_checkpoint_routing()
     if routing is not None:
         index, weights = routing(shard.leaf, index, weights)
     if dense and not gather:
-        weights = weights.gather(1, index)
+        weights = tpn._slot_weights(shard, index, weights)
     group, ep = shard.group, shard.ep
     shard.calls += 1
     # Each token goes once to every rank owning one of its experts.

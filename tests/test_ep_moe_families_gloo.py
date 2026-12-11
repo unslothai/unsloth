@@ -292,8 +292,9 @@ def _fused_only(tpn, model):
     return model
 
 
-def _transformers4_gpt_oss_contract():
-    """transformers 4.x gpt-oss on any version: dense [tokens, E] router scores, E read from their width."""
+def _transformers4_gpt_oss_contract(masked_slot = False):
+    """transformers 4.x gpt-oss on any version: dense [tokens, E] router scores, E read from their width.
+    masked_slot: every other token's last id is E, the masking id these experts skip."""
     import torch.nn.functional as F
     from transformers.models.gpt_oss import modeling_gpt_oss as mod
 
@@ -302,7 +303,11 @@ def _transformers4_gpt_oss_contract():
         logits = F.linear(hidden_states, self.weight, self.bias)
         top_value, indices = torch.topk(logits, self.top_k, dim = -1)
         top_value = torch.nn.functional.softmax(top_value, dim = 1, dtype = top_value.dtype)
-        return torch.zeros_like(logits).scatter_(1, indices, top_value), indices
+        scores = torch.zeros_like(logits).scatter_(1, indices, top_value)
+        if masked_slot:
+            indices = indices.clone()
+            indices[::2, -1] = logits.shape[-1]
+        return scores, indices
 
     def experts_forward(
         self,
@@ -358,6 +363,7 @@ def _case_family(
     config = None,
     experts = None,
     dense_routing = False,
+    masked_slot = False,
     model_class = None,
     zoo = None,
     exclude_modules = None,
@@ -369,7 +375,7 @@ def _case_family(
     from torch.nn.parallel import DistributedDataParallel
 
     if dense_routing:
-        _transformers4_gpt_oss_contract()
+        _transformers4_gpt_oss_contract(masked_slot)
     if expert_rows is not None:
         os.environ["UNSLOTH_EP_EXPERT_ROWS"] = str(expert_rows)
     if checkpoint:
@@ -841,6 +847,19 @@ def test_ep_family_matches_one_process(family):
 
 def test_ep_gpt_oss_dense_routing_weights_match_one_process():
     _check_family(_spawn("_case_family", repo = FAMILIES["gpt_oss"], dense_routing = True), 2)
+
+
+@pytest.mark.parametrize("checkpoint", (False, True))
+def test_ep_gpt_oss_masked_expert_id_matches_one_process(checkpoint):
+    """An id of E (transformers' masked slot) is skipped on every rank, as the one process experts skip it."""
+    results = _spawn(
+        "_case_family",
+        repo = FAMILIES["gpt_oss"],
+        dense_routing = True,
+        masked_slot = True,
+        checkpoint = checkpoint,
+    )
+    _check_family(results, 2)
 
 
 @pytest.mark.parametrize("arm", ("default", "chunked", "checkpoint", "idle_rank"))
