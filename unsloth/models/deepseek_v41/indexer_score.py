@@ -18,7 +18,8 @@ score[b, i, j] = sum_h w[b, i, h] * relu(q[b, i, h] . k[b, j]), -inf where key j
 indexer runs as one query chunk, so that intermediate is s * heads * t * 4 bytes (16 GiB at 16K tokens with 32
 heads). The Triton kernel keeps a [BLOCK_M, BLOCK_N] tile per head in registers and writes only [b, s, t].
 
-Opaque custom op (no gradient: the indexer only selects). UNSLOTH_DSV41_INDEXER_FUSED=0 turns it off.
+Opaque custom op (no gradient: the indexer only selects). UNSLOTH_DSV41_INDEXER_FUSED=0 turns it off;
+UNSLOTH_DSV41_TIE_KERNEL=0 keeps lowest_index_topk's host-checked tie fix-up on CUDA.
 """
 
 import os
@@ -367,6 +368,100 @@ _UNIQUE_KEY_MAX = 1 << 22
 _KEY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 
 
+_TIE_KERNEL = None
+_TIE_KERNEL_BROKEN = set()
+
+
+def _build_tie_kernel():
+    import triton
+    import triton.language as tl
+
+    @triton.jit(do_not_specialize = ["n", "stride_r"])
+    def _fill_ties_kernel(
+        SCORE,
+        THR,
+        NEED,
+        PICKS,
+        SCRATCH,
+        n,
+        stride_r,
+        K1,
+        BLOCK: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        need = tl.load(NEED + row)
+        if need > 0:
+            thr = tl.load(THR + row)
+            found = need * 0
+            for start in range(0, n, BLOCK):
+                offs = start + tl.arange(0, BLOCK)
+                live = (offs < n) & (found < need)
+                v = tl.load(SCORE + row * stride_r + offs, mask = live, other = 0.0)
+                hit = live & (v == thr)
+                slot = found + tl.cumsum(hit.to(tl.int32), 0) - 1
+                tl.store(SCRATCH + row * K1 + slot, offs.to(tl.int64), mask = hit & (slot < need))
+                found += tl.sum(hit.to(tl.int32), 0)
+            tl.debug_barrier()
+            cols = tl.arange(0, BLOCK_K)
+            in_row = cols < K1
+            picks = tl.load(PICKS + row * K1 + cols, mask = in_row, other = 0)
+            empty = in_row & (picks == n)
+            rank = tl.cumsum(empty.to(tl.int32), 0) - 1
+            take = empty & (rank < need)
+            ties = tl.load(SCRATCH + row * K1 + rank, mask = take, other = 0)
+            tl.store(PICKS + row * K1 + cols, ties, mask = take)
+
+    return _fill_ties_kernel
+
+
+def _tie_kernel_ok(score):
+    return (
+        score.is_cuda
+        and os.environ.get("UNSLOTH_DSV41_TIE_KERNEL", "1") != "0"
+        and not is_rocm_torch(torch)
+        and score.dtype in _KEY_DTYPES
+        and score.device not in _TIE_KERNEL_BROKEN
+    )
+
+
+def _fill_ties_on_device(score, picks, low, need, scratch):
+    """Lowest-index ties fill the n-slots of ``picks`` in place; False (picks untouched) if no kernel runs."""
+    global _TIE_KERNEL
+    if not (picks.is_contiguous() and scratch.is_contiguous()):
+        return False
+    try:
+        import triton
+
+        if _TIE_KERNEL is None:
+            _TIE_KERNEL = _build_tie_kernel()
+        n, k1 = score.shape[-1], picks.shape[-1]
+        flat = score.reshape(-1, n)
+        if flat.stride(-1) != 1:
+            flat = flat.contiguous()
+        rows = flat.shape[0]
+        with torch.cuda.device(score.device):
+            _TIE_KERNEL[(rows,)](
+                flat,
+                low.reshape(rows).contiguous(),
+                need.reshape(rows).to(torch.int32),
+                picks,
+                scratch,
+                n,
+                flat.stride(0),
+                k1,
+                BLOCK = 1024,
+                BLOCK_K = triton.next_power_of_2(k1),
+                num_warps = 4,
+            )
+        return True
+    except Exception as exc:
+        if _is_fatal(exc):
+            raise
+        _TIE_KERNEL_BROKEN.add(score.device)
+        return False
+
+
 def _unique_key_topk(score, k):
     """Top-k of an int64 key that orders by score, then by lower index: no two keys are equal, so the pick is unique.
     The fp32 bits map to an int32 in score order (negatives flip their magnitude bits; -0.0 is folded into +0.0)."""
@@ -386,7 +481,7 @@ def _checked_topk(
 ):
     """lowest_index_topk for large inputs, cheap without ties: one top-k of k + 1. If its smallest value occurs once,
     it is the only value below the k-th and is dropped; else a position tying the k-th value was left out and only
-    that row is redone in index order (one host check per call, no pass over the full width otherwise)."""
+    that row is redone in index order."""
     n = score.shape[-1]
     if k >= n:
         return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
@@ -404,6 +499,11 @@ def _checked_topk(
         resolved |= invisible_tie
         # Every visible key is picked; the largest index dropped is an invisible -inf. Indices stay below n.
         picks = torch.where(invisible_tie, idx, above)
+    if _tie_kernel_ok(score):
+        # idx is dead from here on: the kernel's scratch.
+        need = torch.where(resolved, 0, count - 1)
+        if _fill_ties_on_device(score, picks, low, need, idx):
+            return picks.sort(dim = -1).values[..., :k].contiguous()
     out = picks.sort(dim = -1).values[..., :k].contiguous()
     unresolved = ~resolved.reshape(-1)
     if not bool(unresolved.any()):
@@ -482,7 +582,7 @@ def lowest_index_topk(
     k,
     lens = None,
 ):
-    # Opaque under torch.compile: the tie check reads one bool on the host (a graph break if traced).
+    # Opaque under torch.compile: off CUDA the tie check reads one bool on the host (a graph break if traced).
     if _LOWEST_INDEX_TOPK_OP is not None and torch.compiler.is_compiling():
         return _LOWEST_INDEX_TOPK_OP(score, k, lens)
     return _lowest_index_topk(score, k, lens)
