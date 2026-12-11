@@ -2216,6 +2216,9 @@ _GDN_OP = [None]
 _GDN_VARLEN = [False]
 # Dense self-check result; False while a packed first batch defers it.
 _GDN_DENSE = [True]
+# The deferred dense check's inputs, at a bounded shape (B, T) <= _GDN_DENSE_CHECK_SHAPE.
+_GDN_DENSE_INPUTS = [None]
+_GDN_DENSE_CHECK_SHAPE = (2, 512)
 _GDN_STATS = {
     "self_check": None,
     "routed": 0,
@@ -2702,13 +2705,17 @@ def _conv_self_check_for(hidden_states):
         pass
 
 
-def _gdn_check_inputs(gdn, hidden_states):
+def _gdn_check_inputs(
+    gdn,
+    hidden_states,
+    shape = None,
+):
     heads, dk, dv = gdn.num_v_heads, gdn.head_k_dim, gdn.head_v_dim
     # transformers >= 5.23 passes q / k unrepeated.
     qk_heads = getattr(gdn, "num_k_heads", heads)
     if not qk_heads or heads % qk_heads:
         qk_heads = heads
-    B, T = hidden_states.shape[0], hidden_states.shape[1]
+    B, T = shape if shape is not None else (hidden_states.shape[0], hidden_states.shape[1])
     dev, dt = hidden_states.device, hidden_states.dtype
 
     def make_inputs():
@@ -2736,14 +2743,53 @@ def _gdn_dense_pending(layer, hidden_states, kwargs):
     return dense_pending()
 
 
+def _dense_check_inputs(gdn, hidden_states):
+    # Bounded: the deferred check must not add a full-batch peak on top of training's.
+    max_b, max_t = _GDN_DENSE_CHECK_SHAPE
+    shape = (max_b, max(1, min(int(hidden_states.shape[1]), max_t)))
+    return _gdn_check_inputs(gdn, hidden_states, shape)
+
+
 def _check_gdn_dense(layer, hidden_states):
     try:
         from ._gdn_op import dense_ok
-        _GDN_DENSE[0] = dense_ok(_gdn_check_inputs(layer.linear_attn, hidden_states))
+        make_inputs = _GDN_DENSE_INPUTS[0] or _dense_check_inputs(layer.linear_attn, hidden_states)
+        _GDN_DENSE[0] = dense_ok(make_inputs)
     except torch.OutOfMemoryError:
         raise
     except Exception:
         _GDN_DENSE[0] = False
+
+
+def _check_gdn_dense_now(ctx = None):
+    """The deferred dense check, run for real while Dynamo traces a dense call (via comptime: no
+    graph break, no recompile), so the trace that follows already sees the op enabled for dense."""
+    make_inputs = _GDN_DENSE_INPUTS[0]
+    if make_inputs is None or not _GDN_OP[0] or _GDN_DENSE[0]:
+        return
+    try:
+        from ._gdn_op import dense_ok, dense_pending
+        if dense_pending():
+            _GDN_DENSE[0] = dense_ok(make_inputs)
+    except torch.OutOfMemoryError:
+        pass  # still pending: the next eager dense call or trace checks again
+    except Exception:
+        _GDN_DENSE[0] = False
+
+
+_check_gdn_dense_eager = torch.compiler.disable(_check_gdn_dense_now)
+
+
+def _check_gdn_dense_at_trace(layer, hidden_states, kwargs):
+    # Read nothing the check changes before it runs: a stale read would guard on the old value.
+    if getattr(layer, "linear_attn", None) is None or (
+        _packed_kwargs(kwargs) and hidden_states.shape[0] == 1
+    ):
+        return
+    if _comptime is not None:
+        _comptime(_check_gdn_dense_now, _check_gdn_dense_now)
+    else:
+        _check_gdn_dense_eager()
 
 
 def _prepare_gdn(
@@ -2779,6 +2825,8 @@ def _prepare_gdn(
         _GDN_STATS["self_check"] = True
         _GDN_VARLEN[0] = varlen_ok()
         _GDN_DENSE[0] = dense_ok()
+        if not _GDN_DENSE[0]:
+            _GDN_DENSE_INPUTS[0] = _dense_check_inputs(gdn, hidden_states)
         routed = _route_fla_kernel()
         _GDN_STATS["routed"] += routed
         _GDN_OP[0] = routed > 0
@@ -4038,6 +4086,9 @@ def _wrap(
             # (forbidden while tracing) and no nested compiled call, but the same in-block state.
             if _eager_setup_pending(self):
                 _eager_setup(self, hidden_states)
+            elif _GDN_OP[0]:
+                # A packed first batch deferred the dense check: run it before this trace reads it.
+                _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
         if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)

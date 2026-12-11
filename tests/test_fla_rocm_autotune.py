@@ -7,6 +7,8 @@ import types
 import pytest
 
 U = pytest.importorskip("unsloth.models._utils")
+_REAL_MEASURED_HERE = U._fla_rocm_configs_measured_here
+_REAL_DEVICE_MEASURED = getattr(U, "_fla_rocm_device_measured", None)
 
 
 class _Config:
@@ -45,6 +47,7 @@ def fake_fla(monkeypatch):
     monkeypatch.setitem(sys.modules, "fla.ops.utils.cache", mod)
     monkeypatch.delenv("UNSLOTH_FLA_AUTOTUNE", raising = False)
     monkeypatch.setattr(U, "_fla_rocm_configs_measured_here", lambda: True)
+    monkeypatch.setattr(U, "_fla_rocm_device_measured", lambda index: True, raising = False)
     return CachedAutotuner
 
 
@@ -128,3 +131,33 @@ def test_listed_configs_exist_in_fla(monkeypatch):
     if not found:
         pytest.skip("fla not injected here: zoo vendors it only on a CUDA / ROCm host")
     assert all(found.values()), found
+
+
+class _Operand:
+    def __init__(self, index):
+        self.device = U.torch.device("cuda", index)
+
+
+@pytest.mark.parametrize("archs", [("gfx1151", "gfx942"), ("gfx942", "gfx1151")])
+def test_mixed_host_narrows_per_launch_device(fake_fla, monkeypatch, archs):
+    # Device 0's arch must not decide pruning for a launch on device 1, in either order.
+    monkeypatch.setattr(U, "DEVICE_TYPE", "hip")
+    monkeypatch.setattr(U, "_fla_rocm_configs_measured_here", _REAL_MEASURED_HERE)
+    if _REAL_DEVICE_MEASURED is not None:
+        monkeypatch.setattr(U, "_fla_rocm_device_measured", _REAL_DEVICE_MEASURED)
+        monkeypatch.setattr(U, "_FLA_ROCM_ARCH_MEASURED", {})
+    monkeypatch.setattr(U.torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(U.torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        U.torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(gcnArchName = archs[index] + ":xnack-"),
+    )
+    U.patch_fla_rocm_autotune()
+    narrowed = {arch: arch.startswith("gfx115") for arch in archs}
+    for index, arch in enumerate(archs):
+        kept = fake_fla(DHU).prune_configs({"q": _Operand(index)})
+        assert (len(kept) == 1) == narrowed[arch], (index, arch, kept)
+    # No tensor operand: the current device decides.
+    kept = fake_fla(DHU).prune_configs({})
+    assert (len(kept) == 1) == narrowed[archs[0]]

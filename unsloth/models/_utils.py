@@ -7032,12 +7032,39 @@ def _fla_rocm_preferred(autotuner, configs):
     return None
 
 
+_FLA_ROCM_ARCH_MEASURED = {}
+
+
+def _fla_rocm_device_measured(index):
+    if index is None:
+        index = torch.cuda.current_device()
+    measured = _FLA_ROCM_ARCH_MEASURED.get(index)
+    if measured is None:
+        try:
+            arch = str(torch.cuda.get_device_properties(index).gcnArchName)
+        except Exception:
+            arch = ""
+        measured = _FLA_ROCM_ARCH_MEASURED[index] = arch.startswith("gfx115")
+    return measured
+
+
 def _fla_rocm_configs_measured_here():
     try:
-        arch = str(torch.cuda.get_device_properties(0).gcnArchName)
+        count = torch.cuda.device_count()
     except Exception:
         return False
-    return arch.startswith("gfx115")
+    return any(_fla_rocm_device_measured(index) for index in range(count))
+
+
+def _fla_rocm_launch_device(args, kwargs):
+    # The launch's device is its tensor operands' device (prune_configs gets the call's arguments).
+    for value in (*args, *kwargs.values()):
+        values = value.values() if isinstance(value, dict) else (value,)
+        for item in values:
+            device = getattr(item, "device", None)
+            if isinstance(device, torch.device) and device.type == "cuda":
+                return device.index
+    return None
 
 
 def patch_fla_rocm_autotune():
@@ -7059,7 +7086,12 @@ def patch_fla_rocm_autotune():
         # fla's early_config_prune runs first: a config it rejects for this shape is never forced.
         configs = prune_configs(self, *args, **kwargs)
         if len(configs) > 1:
-            preferred = _fla_rocm_preferred(self, configs)
+            # Measured on gfx115x only: a mixed host decides per launch device, not device 0.
+            try:
+                measured = _fla_rocm_device_measured(_fla_rocm_launch_device(args, kwargs))
+            except Exception:
+                measured = False
+            preferred = _fla_rocm_preferred(self, configs) if measured else None
             if preferred is not None:
                 # zoo precompiles its pruned list too; narrow it, or every candidate still compiles.
                 if "_unsloth_to_compile" in self.__dict__:
