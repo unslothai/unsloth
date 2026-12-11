@@ -10,8 +10,6 @@ torch = pytest.importorskip("torch")
 
 
 class _Clock:
-    """Stands in for the backoff clock and timer so the tests do not depend on how long a forward takes."""
-
     def __init__(self):
         self.now = 1000.0
         self.timers = []
@@ -31,7 +29,6 @@ class _Clock:
         return _Timer()
 
     def elapse(self):
-        """Let the newest backoff run out and fire its timer."""
         delay, fn = self.timers[-1]
         self.now += delay
         fn()
@@ -55,7 +52,6 @@ def _setup(
     monkeypatch.setattr(hk, "is_kernels_available", lambda: True)
     reached = []
     if private:
-        # The 5.9 / 5.10.x layout: no public wrapper, the grouped forward calls the private loader.
         monkeypatch.delattr(ff8, "load_finegrained_fp8_kernel", raising = False)
         monkeypatch.setattr(ff8, "_load_finegrained_fp8_kernel", loader, raising = False)
 
@@ -134,7 +130,6 @@ def test_transient_load_failure_retries_after_backoff(monkeypatch, compiled):
         out = fwd(x)
         torch.testing.assert_close(out, _dequant(x, w), rtol = 1e-4, atol = 1e-4)
         assert not reached
-        # Still backing off: no second Hub attempt.
         fwd(x)
         assert len(calls) == 1
         assert clock.timers, "a transient Hub failure scheduled no retry"
@@ -215,7 +210,7 @@ def test_concurrent_probe_success_is_not_overwritten(monkeypatch):
         calls.append(1)
         if len(calls) == 1:
             first_started.set()
-            # Give a racing second caller time to enter the loader too.
+            # The racing caller blocks on the probe lock, so this wait always times out.
             second_started.wait(1.0)
             return object()
         second_started.set()

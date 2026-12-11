@@ -3275,7 +3275,6 @@ if FP8GroupedLinear is not None:
             return grad_x, None, None, None, None, grad_bias
 
     def _fp8_grouped_eval_kernel_loader():
-        """The loader the installed grouped forward calls, or None when it loads no Hub kernel."""
         import transformers.integrations.finegrained_fp8 as _ff8
 
         if "lazy_load_kernel" not in inspect.getsource(_ff8):
@@ -3309,7 +3308,6 @@ if FP8GroupedLinear is not None:
             return os.environ.get("HF_HUB_OFFLINE", "0").upper() in ("1", "ON", "YES", "TRUE")
 
     def _fp8_grouped_eval_load_error_is_permanent(e):
-        # A missing package, module or symbol, or an offline Hub with nothing cached, will not fix itself.
         if isinstance(e, (ImportError, AttributeError)):
             return True
         if type(e).__name__ in ("OfflineModeIsEnabled", "LocalEntryNotFoundError"):
@@ -3328,7 +3326,6 @@ if FP8GroupedLinear is not None:
     )
 
     def _fp8_grouped_eval_kernel_ok():
-        """True / False when the grouped fp8 eval kernel loads or never will, None after a transient failure."""
         try:
             loader = _fp8_grouped_eval_kernel_loader()
             if loader is None:
@@ -3352,8 +3349,6 @@ if FP8GroupedLinear is not None:
     from threading import Lock as _fp8_lock, Timer as _fp8_timer
     from time import monotonic as _fp8_monotonic
 
-    # True: kernel loaded. False: it never will. None: probe on the next eval call. _FP8_KERNEL_RETRY_WAIT: a
-    # transient failure (timeout, reset) is backing off; eval uses dequant until the timer re-arms the probe.
     _FP8_KERNEL_RETRY_WAIT = "retry_wait"
     _FP8_GROUPED_EVAL_KERNEL_OK = None
     _FP8_GROUPED_EVAL_KERNEL_FAILURES = 0
@@ -3403,8 +3398,7 @@ if FP8GroupedLinear is not None:
             )
             _FP8_GROUPED_EVAL_KERNEL_RETRY_AT = _fp8_monotonic() + delay
             _FP8_GROUPED_EVAL_KERNEL_OK = _FP8_KERNEL_RETRY_WAIT
-        # The timer flips the guarded state, so a compiled graph that baked in the dequant path is retraced and the
-        # probe retried at trace time, outside the graph. Eager callers also retry by the clock if it cannot start.
+        # Timer re-arms the probe for compiled graphs; if it cannot start, eager calls still retry by the clock.
         try:
             timer = _fp8_timer(delay, _fp8_grouped_eval_kernel_rearm)
             timer.daemon = True
@@ -3420,8 +3414,7 @@ if FP8GroupedLinear is not None:
             return _fp8_grouped_forward_orig(self, x)
         if not self.training and not _fp8_kernel_unsupported(self.weight, torch.float8_e4m3fn):
             _fp8_grouped_eval_kernel_ready()
-            # Read after the probe: Dynamo guards on this global, so a dequant graph traced while a transient
-            # failure backs off is dropped once the state changes, instead of keeping the dequant path for good.
+            # Read after the probe: Dynamo guards this global; a dequant graph traced in backoff is dropped on change.
             if _FP8_GROUPED_EVAL_KERNEL_OK is True:
                 return _fp8_grouped_forward_orig(self, x)
         bias = self.bias if self.has_bias else None
