@@ -227,10 +227,22 @@ export function characterOutbound<M extends MessageLike & { id: string }>(run: C
 type CountRun = { threadId: string | undefined; inputs: readonly unknown[] | null; run: Promise<CharacterRun | null> };
 const countRuns = new WeakMap<object, CountRun>();
 
-/** The store objects a run's prompt is built from; an edit to a card, persona or scene replaces one. */
+/** What a run's prompt is built from: store objects an edit replaces, and the Settings > Characters values it reads. */
 function countInputs(threadId: string | undefined): readonly unknown[] {
   const { characters, personas, scenes } = useCharactersStore.getState();
-  return [characters, personas, threadId ? scenes[threadId] : undefined];
+  const prefs = useCharacterPreferences.getState();
+  return [
+    characters,
+    personas,
+    threadId ? scenes[threadId] : undefined,
+    prefs.exampleDialogue,
+    prefs.trimIncomplete,
+    prefs.collapseBlankLines,
+    prefs.loreScanDepth,
+    prefs.loreBudget,
+    prefs.replyOrder,
+    prefs.allowSelfReplies,
+  ];
 }
 
 /** prepareCharacterRun for a token count, cached per raw branch and prompt inputs; only a built run is reused. */
