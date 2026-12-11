@@ -56,7 +56,6 @@ def _save_full_finetune(
 ):
     model = _tiny_model().to(torch.bfloat16)
     for param in _decay_params(model).values():
-        # Values bf16 cannot hold, so rounding shows up on reload.
         param.data = (torch.randn_like(param, dtype = torch.float32) * 1.2345678).to(decay_dtype)
     model.save_pretrained(str(path), **save_kwargs)
     return {n: p.detach().clone() for n, p in _decay_params(model).items()}

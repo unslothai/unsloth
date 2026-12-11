@@ -46,7 +46,6 @@ def _checkpoint_shards(checkpoint_dir: Path) -> dict:
 def _match_checkpoint_name(live_name: str, names: set, by_suffix: dict) -> Optional[str]:
     if live_name in names:
         return live_name
-    # The prefix can be renamed (multimodal wrappers): match the layer path, but only if it is unique.
     suffix = _layer_suffix(live_name)
     candidates = by_suffix.get(suffix) if suffix else None
     return candidates[0] if candidates and len(candidates) == 1 else None
@@ -59,7 +58,7 @@ def restore_fp32_decay_parameters(model, checkpoint_path) -> int:
         return 0
     try:
         if any(getattr(m, "_unsloth_block_swap", None) is not None for m in model.modules()):
-            # Block swap keeps its own 16-bit host copies of each layer; leave its layout alone.
+            # Block swap keeps its own 16-bit host copy of each layer.
             return 0
         candidates = [
             (name, param)
