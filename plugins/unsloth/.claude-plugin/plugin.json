@@ -1,6 +1,5 @@
 {
   "name": "unsloth",
-  "displayName": "Unsloth",
   "version": "0.1.0",
   "description": "Teach coding agents how to install Unsloth, start agents against local models with `unsloth start`, fine-tune with the Core Python API, and connect Studio MCP.",
   "author": {
