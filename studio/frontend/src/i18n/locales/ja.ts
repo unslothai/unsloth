@@ -5721,7 +5721,7 @@ export const ja = {
       pitch: "ピッチ",
       preview: "プレビュー",
       stop: "停止",
-      previewFallback: "こんにちは、{name} です。",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "音声設定を使う",
     },
     replaced: "カードから {name} を置き換えました",

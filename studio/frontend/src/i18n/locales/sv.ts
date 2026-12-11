@@ -6003,7 +6003,7 @@ export const sv = {
       pitch: "Tonhöjd",
       preview: "Förhandslyssna",
       stop: "Stoppa",
-      previewFallback: "Hej, jag är {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Använd Röstinställningar",
     },
     replaced: "{name} ersattes från kortet",

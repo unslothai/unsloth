@@ -6128,7 +6128,7 @@ export const id = {
       pitch: "Nada",
       preview: "Pratinjau",
       stop: "Berhenti",
-      previewFallback: "Halo, saya {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Gunakan pengaturan Suara",
     },
     replaced: "{name} diganti dari kartu",

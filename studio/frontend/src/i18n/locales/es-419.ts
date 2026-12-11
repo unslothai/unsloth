@@ -6218,7 +6218,7 @@ export const es419 = {
       pitch: "Tono",
       preview: "Vista previa",
       stop: "Detener",
-      previewFallback: "Hola, soy {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Usar la configuración de Voz",
     },
     replaced: "{name} reemplazado desde la tarjeta",

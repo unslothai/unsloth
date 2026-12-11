@@ -6123,7 +6123,7 @@ export const vi = {
       pitch: "Cao độ",
       preview: "Nghe thử",
       stop: "Dừng",
-      previewFallback: "Xin chào, tôi là {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Dùng cài đặt Giọng nói",
     },
     replaced: "Đã thay thế {name} từ thẻ",

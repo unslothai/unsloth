@@ -5759,7 +5759,7 @@ export const ko = {
       pitch: "피치",
       preview: "미리 듣기",
       stop: "정지",
-      previewFallback: "안녕하세요, {name}입니다.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "음성 설정 사용",
     },
     replaced: "카드로 {name}을(를) 교체했습니다",

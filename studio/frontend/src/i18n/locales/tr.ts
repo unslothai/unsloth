@@ -6126,7 +6126,7 @@ export const tr = {
       pitch: "Perde",
       preview: "Önizleme",
       stop: "Durdur",
-      previewFallback: "Merhaba, ben {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Ses ayarlarını kullan",
     },
     replaced: "{name} karttan değiştirildi",

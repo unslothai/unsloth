@@ -5838,7 +5838,7 @@ export const zhTW = {
       pitch: "音高",
       preview: "試聽",
       stop: "停止",
-      previewFallback: "你好，我是 {name}。",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "使用語音設定",
     },
     replaced: "已用角色卡取代 {name}",

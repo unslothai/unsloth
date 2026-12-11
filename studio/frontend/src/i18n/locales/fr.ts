@@ -5877,7 +5877,7 @@ export const fr = {
       pitch: "Hauteur",
       preview: "Aperçu",
       stop: "Arrêter",
-      previewFallback: "Bonjour, je suis {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Utiliser les paramètres Voix",
     },
     replaced: "{name} remplacé depuis la carte",

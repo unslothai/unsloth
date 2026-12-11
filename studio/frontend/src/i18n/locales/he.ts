@@ -5860,7 +5860,7 @@ export const he = {
       pitch: "גובה צליל",
       preview: "תצוגה מקדימה",
       stop: "עצור",
-      previewFallback: "שלום, אני {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "השתמש בהגדרות הקול",
     },
     replaced: "{name} הוחלף מהכרטיס",

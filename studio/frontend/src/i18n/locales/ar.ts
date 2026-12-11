@@ -5787,7 +5787,7 @@ export const ar = {
       pitch: "طبقة الصوت",
       preview: "معاينة",
       stop: "إيقاف",
-      previewFallback: "مرحبًا، أنا {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "استخدام إعدادات الصوت",
     },
     replaced: "تم استبدال {name} من البطاقة",

@@ -5669,7 +5669,7 @@ export const zhCN = {
       pitch: "音调",
       preview: "试听",
       stop: "停止",
-      previewFallback: "你好，我是 {name}。",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "使用语音设置",
     },
     replaced: "已用角色卡替换 {name}",

@@ -6102,7 +6102,7 @@ export const fa = {
       pitch: "زیر و بمی",
       preview: "پیش‌نمایش",
       stop: "توقف",
-      previewFallback: "سلام، من {name} هستم.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "استفاده از تنظیمات صدا",
     },
     replaced: "{name} از کارت جایگزین شد",

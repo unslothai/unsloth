@@ -5816,7 +5816,7 @@ export const ru = {
       pitch: "Высота голоса",
       preview: "Прослушать",
       stop: "Остановить",
-      previewFallback: "Привет, я {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Использовать настройки «Голос»",
     },
     replaced: "Персонаж {name} заменён из карточки",

@@ -5858,7 +5858,7 @@ export const it = {
       pitch: "Tono",
       preview: "Anteprima",
       stop: "Interrompi",
-      previewFallback: "Ciao, sono {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Usa le impostazioni Voce",
     },
     replaced: "{name} sostituito dalla scheda",

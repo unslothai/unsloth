@@ -6166,7 +6166,7 @@ export const uk = {
       pitch: "Висота голосу",
       preview: "Прослухати",
       stop: "Зупинити",
-      previewFallback: "Привіт, я {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Використати налаштування «Голос»",
     },
     replaced: "Персонажа {name} замінено з картки",

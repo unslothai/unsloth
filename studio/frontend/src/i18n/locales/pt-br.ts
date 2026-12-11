@@ -5817,7 +5817,7 @@ export const ptBR = {
       pitch: "Tom",
       preview: "Prévia",
       stop: "Parar",
-      previewFallback: "Olá, eu sou {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Usar as configurações de Voz",
     },
     replaced: "{name} substituído a partir do card",

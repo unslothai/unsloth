@@ -6149,7 +6149,7 @@ export const cs = {
       pitch: "Výška hlasu",
       preview: "Ukázka",
       stop: "Zastavit",
-      previewFallback: "Ahoj, já jsem {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Použít nastavení Hlas",
     },
     replaced: "Postava {name} nahrazena z karty",

@@ -5894,7 +5894,7 @@ export const th = {
       pitch: "ระดับเสียง",
       preview: "ตัวอย่าง",
       stop: "หยุด",
-      previewFallback: "สวัสดี ฉันคือ {name}",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "ใช้การตั้งค่าเสียงพูด",
     },
     replaced: "แทนที่ {name} จากการ์ดแล้ว",

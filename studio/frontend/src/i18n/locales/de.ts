@@ -5866,7 +5866,7 @@ export const de = {
       pitch: "Tonhöhe",
       preview: "Vorschau",
       stop: "Stopp",
-      previewFallback: "Hallo, ich bin {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Einstellungen für Sprachfunktionen verwenden",
     },
     replaced: "{name} aus der Karte ersetzt",

@@ -5797,7 +5797,7 @@ export const hi = {
       pitch: "पिच",
       preview: "प्रीव्यू",
       stop: "रोकें",
-      previewFallback: "नमस्ते, मैं {name} हूं।",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "आवाज़ सेटिंग इस्तेमाल करें",
     },
     replaced: "{name} को कार्ड से बदला गया",

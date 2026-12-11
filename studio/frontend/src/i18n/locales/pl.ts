@@ -6178,7 +6178,7 @@ export const pl = {
       pitch: "Wysokość głosu",
       preview: "Podgląd",
       stop: "Zatrzymaj",
-      previewFallback: "Cześć, jestem {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Użyj ustawień Głos",
     },
     replaced: "Zastąpiono postać {name} z karty",

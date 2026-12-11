@@ -6174,7 +6174,7 @@ export const nl = {
       pitch: "Toonhoogte",
       preview: "Voorbeeld",
       stop: "Stoppen",
-      previewFallback: "Hallo, ik ben {name}.",
+      previewFallback: "Hello, I'm {name}.",
       useSettings: "Spraakinstellingen gebruiken",
     },
     replaced: "{name} vervangen vanuit de kaart",

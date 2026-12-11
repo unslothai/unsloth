@@ -5812,6 +5812,7 @@ export const en = {
       pitch: "Pitch",
       preview: "Preview",
       stop: "Stop",
+      // Spoken aloud by speech models that are mostly English-only: kept English in every locale.
       previewFallback: "Hello, I'm {name}.",
       useSettings: "Use Voice settings",
     },
