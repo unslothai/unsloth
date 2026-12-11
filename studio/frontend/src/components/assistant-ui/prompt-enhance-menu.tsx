@@ -30,10 +30,17 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   NEW_CHAT_DRAFT_ID,
   composerDraftKey,
+  composerPasteDraftKey,
   isQueryDraftId,
+  latestPasteDraft,
   publishDraft,
   writeComposerDraft,
+  writePasteDraft,
 } from "@/features/chat/utils/composer-draft";
+import {
+  composerPastes,
+  draftWithPastes,
+} from "@/features/chat/utils/pasted-text";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
@@ -63,21 +70,26 @@ import { ListScrollbar } from "./composer-model-picker/list-scrollbar";
 const ENHANCE_DRAFT_SOURCE = Symbol("prompt-enhance");
 
 type Composer = {
-  getState: () => { text: string };
+  getState: () => { text: string; attachments: readonly { id: string }[] };
   setText: (text: string) => void;
+  addAttachment: (file: File) => Promise<void>;
 };
 
 async function runEnhance(
-  shown: Composer,
+  shown: Composer & {
+    attachment: (selector: { id: string }) => { remove: () => Promise<void> };
+  },
   own: Composer | null,
-  saveDraft: ((text: string) => void) | null,
+  saveDraft: ((text: string, pastes?: readonly string[]) => void) | null,
   mainThreadId: () => string | undefined,
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
 ) {
   const before = shown.getState().text;
-  if (!before.trim() || usePromptEnhanceRun.getState().running) return;
+  const pastes = composerPastes(shown.getState().attachments);
+  const draft = draftWithPastes(before, pastes);
+  if (!draft.trim() || usePromptEnhanceRun.getState().running) return;
   const threadAtStart = mainThreadId();
   const sameChat = () => mainThreadId() === threadAtStart;
   // `own` stays on the starting chat; `shown` follows the open one.
@@ -124,12 +136,17 @@ async function runEnhance(
   });
   try {
     const after = await enhancePrompt(
-      before,
+      draft,
       instruction,
       controller.signal,
       stream,
     );
     stream(after);
+    const left = settled ? [] : shown.getState().attachments;
+    const used = pastes.filter((paste) =>
+      left.some((a) => a.id === paste.id),
+    );
+    for (const paste of used) void shown.attachment({ id: paste.id }).remove();
     toast.success("Prompt rewritten", {
       id,
       duration: 8000,
@@ -139,7 +156,10 @@ async function runEnhance(
         onClick: () => {
           try {
             target()?.setText(before);
-            if (!sameChat()) saveDraft?.(before);
+            for (const paste of used) void target()?.addAttachment(paste.file);
+            if (!sameChat()) {
+              saveDraft?.(before, used.map((paste) => paste.text));
+            }
           } catch {
           }
         },
@@ -243,15 +263,20 @@ export function PromptEnhanceSubmenu({
       !item.remoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
     const shared =
       useChatPreferencesStore.getState().shareComposerDraft && !queryId;
-    const draftKey = composerDraftKey(
-      item.remoteId ?? queryId ?? NEW_CHAT_DRAFT_ID,
-      shared,
-    );
+    const draftId = item.remoteId ?? queryId ?? NEW_CHAT_DRAFT_ID;
+    const draftKey = composerDraftKey(draftId, shared);
+    const pasteDraftKey = composerPasteDraftKey(draftId, shared);
     const saveDraft = useChatRuntimeStore.getState().incognito
       ? null
-      : (text: string) => {
+      : (text: string, pastes: readonly string[] = []) => {
           writeComposerDraft(draftKey, text);
           if (shared) publishDraft(text, ENHANCE_DRAFT_SOURCE);
+          if (pastes.length > 0) {
+            writePasteDraft(pasteDraftKey, [
+              ...latestPasteDraft(pasteDraftKey),
+              ...pastes,
+            ]);
+          }
         };
     void runEnhance(
       aui.composer(),

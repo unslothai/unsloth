@@ -163,7 +163,7 @@ test("Enhance prompt is a Chat menu item under More, after Memory, with an empty
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /enhancePrompt: enhancePromptNode,/);
   assert.doesNotMatch(thread, /id === "savedPrompts" \? enhancePromptNode/);
-  assert.match(thread, /!composerHasText\s*\?\s*"Rewrites your message/);
+  assert.match(thread, /!composerHasDraft\s*\?\s*"Rewrites your message/);
 });
 
 test("Composer settings in the + menu opens Settings at the Chat menu section", () => {

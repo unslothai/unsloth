@@ -194,7 +194,11 @@ export async function enhancePrompt(
     {
       ...base,
       // A provider's own minimum can sit above this cap.
-      max_tokens: Math.max(base.max_tokens ?? 0, MAX_TOKENS),
+      max_tokens: Math.max(
+        base.max_tokens ?? 0,
+        MAX_TOKENS,
+        isExternalModelId(model) ? 0 : draft.length,
+      ),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         {
