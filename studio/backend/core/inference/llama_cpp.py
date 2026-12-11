@@ -5466,19 +5466,29 @@ _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
+# Floor for a small (<= _EMBEDDED_MTP_CTX_LOSS_MAX) Auto trim that keeps a drafter: a 64K Auto
+# context that misses by ~0.1 GB (L4, Qwen4-35B-A3B) gives up a few K tokens, not the 1.3-1.9x.
+_DRAFTER_TRIM_CTX_FLOOR = 32768
 
 
-def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
+def _small_drafter_ctx_trim(ctx_without: int, ctx_with: int) -> bool:
     return (
         0 < ctx_with <= ctx_without
         and ctx_with >= ctx_without * (1 - _EMBEDDED_MTP_CTX_LOSS_MAX)
-        and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+        and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX, _DRAFTER_TRIM_CTX_FLOOR)
     )
 
 
+def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
+    return _small_drafter_ctx_trim(ctx_without, ctx_with)
+
+
 def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
-    """Only the fast-MTP floor: a share bound would drop it on a big card that a spilled card keeps."""
-    return 0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+    """Any share down to the fast-MTP floor (a share bound would drop it on a big card that a
+    spilled card keeps), or a small trim down to _DRAFTER_TRIM_CTX_FLOOR."""
+    return (
+        0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+    ) or _small_drafter_ctx_trim(ctx_without, ctx_with)
 
 
 _REASONING_SLOT_CTX_FLOOR = 32768
@@ -33380,11 +33390,11 @@ class LlamaCppBackend:
                         if _target_fits_somewhere and not _both_fit_somewhere and _qwen4_ctx_shrink:
                             _both_fit_somewhere = True
                             logger.info(
-                                "Auto: keeping the %s; context %d -> %d so it fits "
+                                "Auto: context reduced from %d to %d so the %s fits "
                                 "(%.1f GB budget).",
-                                _drafter_pays_ctx_kind or "embedded MTP head",
                                 _qwen4_ctx_shrink[0],
                                 _qwen4_ctx_shrink[1],
+                                _drafter_pays_ctx_kind or "embedded MTP head",
                                 _qwen4_ctx_shrink[2] / 1024,
                             )
                         if _target_fits_somewhere and not _both_fit_somewhere:
