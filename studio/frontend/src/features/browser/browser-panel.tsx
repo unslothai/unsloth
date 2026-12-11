@@ -153,6 +153,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
+import { isEditorPreviewTab } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -2465,9 +2466,12 @@ function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
   const open = new Set(tabs.map((tab) => tab.id));
-  const typed = new Set(tabs.filter((tab) => tab.typedAt !== undefined).map((tab) => tab.id));
+  // The editor preview's live session ends when it unmounts; there is one such tab per chat.
+  const kept = new Set(
+    tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
+  );
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
-  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || typed.has(id));
+  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {

@@ -11,8 +11,18 @@ test("the editor preview is a browser tab, opened once per chat", () => {
   // A reload brings the tab back like the other internal pages.
   assert.match(readSrc("features/browser/tab-session.ts"), /\["history", "downloads", "bookmarks", "editor"\] satisfies InternalPage\[\]/);
   const toggle = readSrc("features/browser/editor-preview-tab.ts");
-  assert.match(toggle, /if \(state\.open && front\?\.openKey === "internal:editor"\) \{\s*state\.closeTab\(front\.id\);/);
+  assert.match(toggle, /if \(state\.open && front && isEditorPreviewTab\(front\)\) \{\s*state\.closeTab\(front\.id\);/);
   assert.match(toggle, /state\.openInternal\("editor"\);/);
+  // Keyed on what the tab shows now: a tab that moved on to a page is not closed as the preview.
+  assert.match(toggle, /return entry\.kind === "internal" && entry\.page === "editor";/);
+});
+
+test("a running editor preview survives the browser's tab eviction", () => {
+  // Unmounting ends the live session, so the editor tab is kept mounted like a typed draft.
+  assert.match(
+    readSrc("features/browser/browser-panel.tsx"),
+    /const kept = new Set\(\s*tabs\.filter\(\(tab\) => tab\.typedAt !== undefined \|\| isEditorPreviewTab\(tab\)\)\.map\(\(tab\) => tab\.id\),\s*\);[\s\S]*?index >= recent\.length - MAX_MOUNTED_TABS \|\| kept\.has\(id\)/,
+  );
 });
 
 test("the browser menu, its chord and the new tab card open the editor tab", () => {
