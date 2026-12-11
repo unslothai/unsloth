@@ -146,6 +146,36 @@ test("each reply is stamped from its first streamed chunk, and the caption sits 
   );
 });
 
+test("audio replies are stamped too, so a switch to or from an audio model is captioned", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const stamp = adapter.indexOf("const modelStamp: ModelStamp = {");
+  const audio = adapter.indexOf(
+    "if (activeModel?.isAudio && !activeModel?.hasAudioInput) {",
+  );
+  assert.ok(
+    stamp > 0 && audio > stamp,
+    "the stamp is built before the audio branch returns",
+  );
+  assert.match(
+    adapter.slice(audio),
+    /^[\s\S]*?const audioMetadata = \{ metadata: \{ custom: \{ modelStamp, \.\.\.roleplayCustom \} \} \};/,
+  );
+  const tts = {
+    modelId: "unsloth/orpheus-3b-0.1-ft",
+    label: "Orpheus 3B",
+    providerType: "local",
+  };
+  const rows = modelSwitchRows([
+    user("u1"),
+    reply("a1", QWEN),
+    user("u2"),
+    reply("a2", tts),
+    user("u3"),
+    reply("a3", QWEN),
+  ]);
+  assert.deepEqual([...rows.keys()], ["u2", "u3"]);
+});
+
 test("rebuilding the rows on each streamed chunk keeps every caption's object, so none re-renders", () => {
   const earlier = [
     user("u1"),

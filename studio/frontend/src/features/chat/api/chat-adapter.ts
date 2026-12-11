@@ -6201,6 +6201,16 @@ export function createOpenAIStreamAdapter(
             }
           : {}),
       });
+      // Before the audio branch, which returns early: its replies are captioned too.
+      const modelStamp: ModelStamp = {
+        modelId: params.checkpoint,
+        ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
+        ...((externalSelection?.modelId ?? selectedModelSummary?.name)
+          ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
+          : {}),
+        providerType: externalProvider?.providerType ?? "local",
+        ...(externalProvider?.name ? { providerName: externalProvider.name } : {}),
+      };
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
@@ -6209,7 +6219,7 @@ export function createOpenAIStreamAdapter(
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
           // Group rounds read the speaker and plan off the reply, audio ones included.
-          const audioMetadata = characterRun ? { metadata: { custom: roleplayCustom } } : {};
+          const audioMetadata = { metadata: { custom: { modelStamp, ...roleplayCustom } } };
           yield {
             content: [{ type: "text" as const, text: "Generating audio..." }],
             ...audioMetadata,
@@ -6425,15 +6435,6 @@ export function createOpenAIStreamAdapter(
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
-      const modelStamp: ModelStamp = {
-        modelId: params.checkpoint,
-        ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
-        ...((externalSelection?.modelId ?? selectedModelSummary?.name)
-          ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
-          : {}),
-        providerType: externalProvider?.providerType ?? "local",
-        ...(externalProvider?.name ? { providerName: externalProvider.name } : {}),
-      };
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
