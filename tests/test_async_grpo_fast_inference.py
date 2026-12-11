@@ -18,6 +18,7 @@ import weakref
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_async_grpo_vllm.py"
 _spec = importlib.util.spec_from_file_location("_async_grpo_vllm", _MODULE)
@@ -1801,8 +1802,9 @@ def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
 @pytest.mark.parametrize("dtype", [None, "bfloat16"])
 def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.fail("needs a CUDA device")
+    # Repo tests (CPU) select `not server and not e2e`, so this gpu-marked test is collected there: skip, not fail.
+    if not has_real_cuda():
+        pytest.skip("needs a real CUDA device")
     dtype = getattr(torch, dtype) if dtype else None
     tensors = {f"layer{i}.lora_A": torch.randn(1024, 1024, device = "cuda") for i in range(64)}
     expected = _snapshot_reference(tensors, dtype)
