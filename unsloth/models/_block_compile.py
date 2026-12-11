@@ -637,7 +637,7 @@ _MIXED_KEEP_NOTE = (
 )
 
 
-# Partial keep: only one layer kind graphs. "recompute" (default), "kept" (crashed on L4 with graphs forced on).
+# Partial keep: only one layer kind graphs: "recompute" (default), "kept" (crashed on L4 forced on), "off" none.
 _MIXED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", "recompute").strip().lower()
 if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
     _MIXED_GRAPHS = "recompute"
