@@ -12,8 +12,10 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 
 def _kernels():
     from unsloth.kernels import fp8_lora, int8_lora
-    if int8_lora.int8_lora_supported(torch.device("cuda")) is not None:
-        pytest.skip("int8 LoRA base unsupported on this GPU")
+
+    why = int8_lora.int8_lora_supported(torch.device("cuda"))
+    if why is not None:
+        pytest.skip(reason = f"the int8 LoRA base kernels do not run on this GPU: {why}")
     return fp8_lora, int8_lora
 
 
