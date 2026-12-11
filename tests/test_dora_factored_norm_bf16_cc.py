@@ -93,7 +93,9 @@ def test_bf16_mm_out_dtype_is_compile_clean(mod):
     if torch.cuda.is_available():
         torch._dynamo.reset()
         x_cuda = torch.full((2,), 3.0, device = "cuda")
-        expected = [6.0, 6.0] if torch.cuda.get_device_capability(x_cuda.device)[0] >= 8 else [4.0, 4.0]
+        expected = (
+            [6.0, 6.0] if torch.cuda.get_device_capability(x_cuda.device)[0] >= 8 else [4.0, 4.0]
+        )
         assert torch.compile(f, fullgraph = True, backend = "eager")(x_cuda).tolist() == expected
 
 
@@ -116,8 +118,8 @@ def test_cuda_pre_ampere_skips_bf16_mm_out_dtype(mod, monkeypatch, w_dtype):
 
     torch.manual_seed(0)
     W = (torch.randn(64, 128, device = "cuda") * 0.02).to(w_dtype)
-    A = (torch.randn(8, 128, device = "cuda") / 128**0.5)
-    B = (torch.randn(64, 8, device = "cuda") * 1e-2)
+    A = torch.randn(8, 128, device = "cuda") / 128**0.5
+    B = torch.randn(64, 8, device = "cuda") * 1e-2
     norm = mod.factored_dora_weight_norm(W, A, B, 2.0, torch.float32)
     assert calls == ([] if w_dtype == torch.bfloat16 else [torch.float16])
     ref = torch.linalg.vector_norm(W.double() + 2.0 * (B.double() @ A.double()), dim = 1)
