@@ -5737,6 +5737,7 @@ class _UnslothFusedLinearHead:
         outputs = ("entropy", "log_sum_sq_probs", "mean_logits", "is_top1"),
         support_ids = None,
         score_ids = None,
+        vocab_size = None,
     ):
         if self._legacy:
             args = (
@@ -5762,6 +5763,10 @@ class _UnslothFusedLinearHead:
                 logit_scale,
                 outputs,
             )
+        if vocab_size is not None:
+            # Newer TRL scores only the first vocab_size head rows (padded heads); its kernel applies the bound in
+            # both forward and backward. Older callers never pass it, and None keeps the route below unchanged.
+            return self.function.apply(*args, support_ids, score_ids, vocab_size)
         if self._score_ids:
             if support_ids is not None or score_ids is not None:
                 return self.function.apply(*args, support_ids, score_ids)
