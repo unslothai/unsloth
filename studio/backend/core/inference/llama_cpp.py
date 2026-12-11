@@ -6921,7 +6921,8 @@ _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
-_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
+# Metal measured on an M5 Max: depth 3 beats 2 on decode, as on CUDA / ROCm (#22619).
+_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm", "metal"})
 # AMD APUs draft deeper on ROCm and Vulkan (#22613); an integrated CUDA SoC (RTX Spark) stays at 2, where 3 lost.
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
@@ -7126,9 +7127,10 @@ def _mtp_default_draft_n_max(
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
 ) -> int:
-    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU or an AMD APU)."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU,
+    Metal or an AMD APU). Apple Silicon enumerates no GPU, so Metal counts as one here only."""
     if _is_qwen4_family(model_names, header_names):
-        if new_head and has_gpu:
+        if new_head and (has_gpu or _metal_capable_host()):
             return _qwen4_new_head_draft_n_max(planned_ctx)
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3
@@ -8405,6 +8407,25 @@ def _capped_draft_n_ubatch(args, env, ctx, *batch_defaults) -> Optional[int]:
         if ctx and ctx > 0:
             ub = min(ub, int(ctx))
     return ub
+
+
+_DFLASH_DRAFT_UBATCH_ENV = "UNSLOTH_DFLASH_DRAFT_UBATCH"
+# Smallest selected card that prices a block drafter at its own ubatch; below, the target's.
+_BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
+
+
+def _block_draft_n_ubatch(
+    path: Optional[str], n_parallel: Optional[int], caps: Mapping[str, object], args, env
+) -> Optional[int]:
+    """The draft ubatch llama.cpp gives a block drafter (common_speculative_size_block_ubatch):
+    max(64, slots * (block + 1)). None when the build lacks --spec-draft-n-ubatch, one is set,
+    or UNSLOTH_DFLASH_DRAFT_UBATCH=off; --fit otherwise measures the draft at the target's."""
+    if not caps.get("supports_spec_draft_n_ubatch") or _draft_n_ubatch(args, env) is not None:
+        return None
+    if _moe_switch(_DFLASH_DRAFT_UBATCH_ENV, env) == "off":
+        return None
+    block = _dflash_block_size(path)
+    return max(64, max(1, int(n_parallel or 1)) * (block + 1)) if block and block > 0 else None
 
 
 _SIDECAR_ADAPTER_FLAGS = (
@@ -13554,6 +13575,7 @@ class LlamaCppBackend:
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
                 "supports_spec_draft_adaptive": False,
+                "supports_spec_draft_n_ubatch": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -13635,6 +13657,7 @@ class LlamaCppBackend:
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
         supports_spec_draft_adaptive = False
+        supports_spec_draft_n_ubatch = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -13843,6 +13866,7 @@ class LlamaCppBackend:
                 )
             )
             supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
+            supports_spec_draft_n_ubatch = bool(probe_ok and _is_real("--spec-draft-n-ubatch"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -13994,6 +14018,7 @@ class LlamaCppBackend:
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
+            "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -32006,6 +32031,23 @@ class LlamaCppBackend:
                     _mtp_draft_for_budget = (
                         _cli_draft_for_budget or _studio_draft_for_budget or _env_draft_for_budget
                     )
+                    # A Studio block drafter gets --spec-draft-n-ubatch at launch (_block_draft_n_ubatch); price it at that.
+                    _block_draft_path = (
+                        _studio_draft_for_budget if _mtp_effective in ("dspark", "dflash") else None
+                    )
+
+                    def _block_draft_priced() -> bool:
+                        # Read at call time (cards get picked later). On a 16 GB card the freed draft
+                        # memory let the raise reach -ub 2048, which OOMed on decode at the 512 MiB fit
+                        # margin (UD-IQ4_XS, cudaGraphInstantiate); -ub 1024 ran clean.
+                        cards = (
+                            gpu_indices
+                            if gpu_indices is not None
+                            else [i for i, _ in _detected_gpus]
+                        )
+                        totals = [total_by_idx.get(int(i), 0) for i in cards]
+                        return bool(totals) and min(totals) >= _BLOCK_DRAFT_PRICE_MIN_MIB
+
                     # Whether a separate drafter is emitted, taken before the CPU nulling below. Not mtp_draft_path: extras owning --spec-type bypass the Unsloth sidecar.
                     _separate_draft_launches = bool(_mtp_draft_for_budget)
                     # The child honors LLAMA_ARG_N_GPU_LAYERS_DRAFT, so consult the env too.
@@ -32186,8 +32228,18 @@ class LlamaCppBackend:
                                 _kv_unified: bool = planned_kv_unified,
                                 _n_ubatch: Optional[int] = _effective_ubatch,
                                 _scratch: int = 0,
+                                _bp: Optional[str] = _block_draft_path,
                             ) -> int:
                                 # Applied here so every gate prices the draft micro-batch.
+                                _block_ub = _block_draft_n_ubatch(
+                                    _bp if _bp and _block_draft_priced() else None,
+                                    _np,
+                                    server_caps,
+                                    extra_args,
+                                    os.environ,
+                                )
+                                if _block_ub and _n_ubatch:
+                                    _block_ub = min(_block_ub, _n_ubatch)
                                 _n_ubatch = (
                                     _capped_draft_n_ubatch(
                                         extra_args,
@@ -32196,6 +32248,7 @@ class LlamaCppBackend:
                                         _emitted_n_batch(n_batch, _np),
                                         n_ubatch,
                                     )
+                                    or _block_ub
                                     or _n_ubatch
                                 )
                                 v = self._estimate_mtp_overhead_bytes(
@@ -38671,6 +38724,21 @@ class LlamaCppBackend:
                             "llama-server has no draft KV cache flags; skipping the requested %s.",
                             _draft_cache_type,
                         )
+                # --fit measures a block drafter at the target's ubatch unless told the one it runs at.
+                if (
+                    self._speculative_type in ("draft-dspark", "draft-dflash")
+                    and "--model-draft" in spec_flags
+                ):
+                    _launch_args = [*cmd, *(extra_args or [])]
+                    _block_ub = _block_draft_n_ubatch(
+                        spec_flags[spec_flags.index("--model-draft") + 1],
+                        _extra_args_n_parallel(_launch_args) or n_parallel,
+                        server_caps,
+                        extra_args,
+                        os.environ,
+                    )
+                    if _block_ub and _block_ub < _named_batch_sizes(_launch_args)[1]:
+                        spec_flags.extend(["--spec-draft-n-ubatch", str(_block_ub)])
                 _no_backend_draft = _draft_backend_sampling_off(
                     spec_flags, server_caps, self._vocab_size, self._is_vulkan_backend(binary)
                 )
@@ -43259,7 +43327,7 @@ class LlamaCppBackend:
                 return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
             names = (model_identifier, model_path)
             headers = getattr(self, "_gguf_general_names", ())
-            new_head = bool(gpus) and not spilled and _qwen4_new_head()
+            new_head = (bool(gpus) or _metal_capable_host()) and not spilled and _qwen4_new_head()
             return _note_new_head(
                 _mtp_default_draft_n_max(
                     bool(gpus), names, headers, new_head = new_head, planned_ctx = planned_ctx

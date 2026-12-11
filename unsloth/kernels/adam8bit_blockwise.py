@@ -278,7 +278,7 @@ def _adam8bit_blockwise_kernel(
     BLOCK: tl.constexpr,  # 256: one absmax per block
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
     V_FLOOR: tl.constexpr = False,  # a positive second moment never encodes to zero (8-bit embedding state)
-    SCALE_PTR: tl.constexpr = False,
+    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE is a device pointer to the clipping scale, not a float
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -365,7 +365,7 @@ def _adam32bit_kernel(
     CAPTURABLE: tl.constexpr,  # STEP / LR are device pointers
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
-    SCALE_PTR: tl.constexpr = False,
+    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE points at device [gradient scale, step-size scale]
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N

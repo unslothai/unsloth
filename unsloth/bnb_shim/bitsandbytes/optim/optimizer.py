@@ -308,7 +308,6 @@ def _multi_tensor_step(
     if (
         not isinstance(optimizer, base2)
         or getattr(optimizer, "optimizer_name", None) != "adam"
-        or (getattr(optimizer, "is_paged", False) and base2 is not Optimizer2State)
         or any(k in vars(optimizer) for k in ("init_state", "get_config"))
         or ("update_step" in vars(optimizer) and _stochastic_seeds(optimizer) is None)
         or cls.update_step is not base2.update_step
@@ -347,6 +346,8 @@ def _multi_tensor_step(
             active.append((gindex, pindex, group, p))
     if not active:
         return False
+    if _paged_declined(optimizer, base2, device):
+        return False
     if any(p.dtype is torch.bfloat16 for _, _, _, p in active) and not _bf16_triton_ok(device):
         return False
     kernels = _triton_kernels(device)
@@ -377,6 +378,7 @@ def _multi_tensor_step(
         if len(optimizer.state[p]) == 0:
             optimizer.init_state(group, p, gindex, pindex)
     parts = {}
+    paged = []
     floored = _v_floor_check()
     for gindex, pindex, group, p in active:
         st = optimizer.state[p]
@@ -390,12 +392,20 @@ def _multi_tensor_step(
         )
         for k in keys:
             v = st.get(k)
-            if not torch.is_tensor(v) or v.device != device or not v.is_contiguous():
+            if not torch.is_tensor(v) or not v.is_contiguous():
                 return False
+            if v.device != device:
+                if not _paged_on(v, device):
+                    return False
+                paged.append(v)
         # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
         # rounding the weight as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
         parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
+    # Before any plan is built: a declined step runs bitsandbytes' own, which advances the step counts the plans
+    # check, so a plan built here would be rebuilt on every declined step.
+    if paged and not _paged_fits(paged, device):
+        return False
     plans = optimizer.__dict__.setdefault(_PLANS, {})
     if any(
         plan.members_ids != _active_ids(parts.get(key, ())) for key, plan in plans.items()
@@ -432,8 +442,12 @@ def _multi_tensor_step(
             plans[key] = plan
         launches.append((plan, members))
         key_of[id(plan)] = key[2]
+    if paged:
+        _prefetch(paged)
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
+    # Before the first launch: a later failed launch still returns True via _finish_rest, which needs the fence too.
+    optimizer.__dict__[_LAUNCH_DEVICE] = device
     for plan, members in launches:
         try:
             plan.set_grads([p.grad for _, p, _ in members])
@@ -462,6 +476,100 @@ def _multi_tensor_step(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+# The device the last routed multi-tensor step launched on (its weights with gradients), for the caller's fence.
+_LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
+
+
+def _paged_on(t, device):
+    """Installed bitsandbytes' paged state: managed memory on a CPU-typed tensor, page_deviceid names the device."""
+    return (
+        getattr(t, "is_paged", False)
+        and t.device.type == "cpu"
+        and device.type == "cuda"
+        and getattr(t, "page_deviceid", None) == device.index
+    )
+
+
+_CONCURRENT_MANAGED = {}
+_CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS = 89
+
+
+def _query_concurrent_managed(index):
+    """CONCURRENT_MANAGED_ACCESS of torch's device index (CUDA_VISIBLE_DEVICES applies); None if unavailable."""
+    import ctypes
+    import sys
+
+    name = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
+    try:
+        lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
+        dev, value = ctypes.c_int(), ctypes.c_int()
+        if lib.cuInit(0) != 0 or lib.cuDeviceGet(ctypes.byref(dev), int(index)) != 0:
+            return None
+        attribute = _CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS
+        if lib.cuDeviceGetAttribute(ctypes.byref(value), attribute, dev) != 0:
+            return None
+        return bool(value.value)
+    except Exception:
+        return None
+
+
+def _wsl_or_windows():
+    import platform
+    import sys
+
+    try:
+        release = platform.uname().release.lower()
+    except Exception:
+        release = ""
+    return sys.platform == "win32" or "microsoft" in release
+
+
+def _concurrent_managed_access(device):
+    """concurrentManagedAccess: 0 on Windows and WSL2 (no host access to managed memory mid-kernel, no prefetch)."""
+    index = torch.cuda.current_device() if device.index is None else device.index
+    known = _CONCURRENT_MANAGED.get(index)
+    if known is None:
+        known = _query_concurrent_managed(index)
+        if known is None:
+            known = not _wsl_or_windows()
+        _CONCURRENT_MANAGED[index] = known
+    return known
+
+
+def _paged_declined(optimizer, base2, device):
+    """True when bitsandbytes' paged optimizer keeps its own step: no concurrent managed access on this device."""
+    return (
+        getattr(optimizer, "is_paged", False)
+        and base2 is not Optimizer2State
+        and not _concurrent_managed_access(device)
+    )
+
+
+def _paged_margin(total):
+    return max(1 << 30, total // 10)
+
+
+def _paged_fits(paged, device):
+    """One launch touches every paged buffer at once: only while free memory alone holds all of it plus a margin
+    (max(1 GiB, 10% of the card)). Pages of it already on the card are not credited: device-wide usage cannot be told
+    apart from another process's allocation, so a state that is resident on a full card takes bitsandbytes' per-weight
+    step (no slower than before). Otherwise pages would thrash (2.6-3.3x slower steps on a T4 at 50% spill)."""
+    need = sum(t.numel() * t.element_size() for t in paged)
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+    except Exception:
+        return False
+    return free >= need + _paged_margin(total)
+
+
+def _prefetch(paged):
+    import sys
+
+    prefetch = getattr(sys.modules.get("bitsandbytes.functional"), "prefetch_tensor", None)
+    if prefetch is None:
+        return
+    for t in paged:
+        prefetch(t)
 
 
 def _v_floor_of(p):
@@ -703,6 +811,20 @@ class Optimizer8bit(torch.optim.Optimizer):
                         if isinstance(v, torch.Tensor):
                             self.state[p][k] = v.to(p.device)
 
+    def _unsloth_preflight_overrides(self):
+        """Refuse unsupported overrides before any weight steps, so a refusal can't leave earlier weights stepped."""
+        if not self.initialized:
+            self.check_overrides()
+        if any(
+            _unsupported(c, self)
+            for d in (self.mng.index2config, self.mng.pid2config)
+            for c in d.values()
+        ):
+            for gindex, group in enumerate(self.param_groups):
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is not None:
+                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
+
     def check_overrides(self):
         for module, attr, config in self.mng.module_weight_config_triple:
             pmodule = getattr(module, attr)
@@ -733,16 +855,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
-        if any(
-            _unsupported(c, self)
-            for d in (self.mng.index2config, self.mng.pid2config)
-            for c in d.values()
-        ):
-            # Refuse before any param steps: a later refusal must not leave earlier weights stepped.
-            for gindex, group in enumerate(self.param_groups):
-                for pindex, p in enumerate(group["params"]):
-                    if p.grad is not None:
-                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
+        self._unsloth_preflight_overrides()
         if _multi_tensor_step(self):
             return loss
         for gindex, group in enumerate(self.param_groups):
@@ -1270,14 +1383,18 @@ def _refuse_unsupported(
         )
 
 
+# Set by a loader (FSDP2 / TP) that allocated gnorm_vec but restored no saved history into it.
+_GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
+
+
 def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
     """(gnorm_scale, update_scale) on device, None when off. A fresh history is filled with this grad, not zeros."""
     gnorm_scale = None
     percentile = config.get("percentile_clipping", 100)
     if percentile < 100:
         gnorm_vec = state.get("gnorm_vec")
-        seed = gnorm_vec is None
-        if seed:
+        seed = state.pop(_GNORM_UNSEEDED, False) or gnorm_vec is None
+        if gnorm_vec is None:
             gnorm_vec = state["gnorm_vec"] = torch.zeros(
                 (100,), dtype = torch.float32, device = p.device
             )
