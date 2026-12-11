@@ -1081,7 +1081,9 @@ def _merge_chat_copies(items: list[dict]) -> list[dict]:
         if original["threadId"] is None and original["projectId"] is None:
             for key in ("threadId", "threadTitle", "pairId", "projectId"):
                 original[key] = item[key]
-            original["_copy"] = (item["id"], copy_fingerprint)
+            original["_copies"] = []
+        if "_copies" in original:
+            original["_copies"].append((item["id"], copy_fingerprint))
         stored = original.get("storageBytes") or original["sizeBytes"]
         original["storageBytes"] = stored + item["sizeBytes"]
         original["sandboxBytes"] = original.get("sandboxBytes", 0) + item["sizeBytes"]
@@ -1386,10 +1388,8 @@ def list_items() -> list[dict]:
     stale: list[tuple[str, str]] = []
     copies: list[tuple[str, str]] = []
     for item in items:
-        copy = item.pop("_copy", None)
         entry = overlay.get(item["id"])
-        if copy is not None:
-            copy_id, copy_fingerprint = copy
+        for copy_id, copy_fingerprint in item.pop("_copies", ()):
             chat = overlay.get(copy_id)
             if chat and chat["fingerprint"] != copy_fingerprint:
                 if chat["fingerprint"] is None:

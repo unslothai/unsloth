@@ -897,6 +897,22 @@ def test_replaced_chat_file_does_not_import_old_overlay(client, monkeypatch):
     assert sandbox not in library_db.list_entries()
 
 
+def test_every_hidden_chat_copy_keeps_its_overlay(client, monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Two chats")
+    directory = _chat_dir("t-two")
+    os.makedirs(directory, exist_ok = True)
+    shutil.copy2(copy, directory)
+    second = f"sandbox:t-two:{os.path.basename(copy)}"
+    library_db.update_entry(
+        second, favorite = True, name = "Mine", fingerprint = library.fingerprint(second)
+    )
+    item = _items(client)[0][f"image:{image}"]
+    assert (item["favorite"], item["name"]) == (True, "Mine")
+
+
 def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
