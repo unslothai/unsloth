@@ -175,9 +175,16 @@ export function installPageAgent(): PageAgent {
   const ariaHidden = (el: Element): boolean => {
     if (el.getAttribute("aria-hidden") !== "true") return false;
     if ((el.textContent ?? "").trim().length > 40 || el.matches(CONTROL) || el.querySelector(CONTROL)) return true;
+    if ([el, ...Array.from(el.querySelectorAll("*"))].some((node) => node.shadowRoot)) return true;
     const rect = el.getBoundingClientRect();
     if (!sized(rect) || clipped(el, rect)) return true;
-    return Array.from(document.querySelectorAll("[aria-modal=true]")).some((modal) => sized(modal.getBoundingClientRect()));
+    const modals = Array.from(document.querySelectorAll("[aria-modal=true]"));
+    try {
+      modals.push(...Array.from(document.querySelectorAll("dialog:modal")));
+    } catch {
+      // Unknown selector.
+    }
+    return modals.some((modal) => sized(modal.getBoundingClientRect()));
   };
   const hidden = (el: Element, style: CSSStyleDeclaration): boolean =>
     ariaHidden(el) ||

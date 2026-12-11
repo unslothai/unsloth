@@ -225,6 +225,15 @@ COVERED = (
     '<div role="dialog" aria-modal="true" style="position: fixed; top: 0; background: white">'
     "<p>We use cookies.</p><button>Accept</button></div>"
 )
+NATIVE_MODAL = (
+    '<p>Shop</p><span aria-hidden="true">Behind 42</span>'
+    "<dialog><p>We use cookies.</p><button>Accept</button></dialog>"
+    "<script>document.querySelector('dialog').showModal()</script>"
+)
+SHADOW_BUTTON = (
+    '<p>Shop</p><div aria-hidden="true"><x-buy style="display: block; width: 80px; height: 20px"></x-buy></div>'
+    "<script>document.querySelector('x-buy').attachShadow({mode: 'open'}).innerHTML = '<button>Buy now</button>'</script>"
+)
 SKIP_LINK = '<a href="/main" aria-hidden="true" tabindex="-1">Skip</a><p>Body</p>'
 CAROUSEL = (
     '<div style="overflow: hidden; width: 300px"><div style="display: flex; width: 900px">'
@@ -239,7 +248,14 @@ ACCORDION = (
 
 @pytest.mark.parametrize(
     "html, word",
-    [(COVERED, "Chat"), (SKIP_LINK, "Skip"), (CAROUSEL, "Slide two"), (ACCORDION, "Folded")],
+    [
+        (COVERED, "Chat"),
+        (NATIVE_MODAL, "Behind"),
+        (SHADOW_BUTTON, "Buy now"),
+        (SKIP_LINK, "Skip"),
+        (CAROUSEL, "Slide two"),
+        (ACCORDION, "Folded"),
+    ],
 )
 def test_aria_hidden_control_or_unseen_text_stays_out(page, html, word):
     assert word not in page(html)
