@@ -162,7 +162,17 @@ def _masked_sdpa_needs_alignment(Q, K, attn_mask):
     )
 
 
-def _training_sdpa(*args, **kwargs):
+def _segment_training_sdpa(*args, **kwargs):
+    """Per-segment packed calls: many small, varying shapes, where cuDNN's per-call cost beats its
+    faster kernel (RTX 5090 Windows padding-free SFT 1.29x slower), so the no-flash cuDNN route is skipped."""
+    return _training_sdpa(*args, _no_flash_cudnn = False, **kwargs)
+
+
+def _training_sdpa(
+    *args,
+    _no_flash_cudnn = True,
+    **kwargs,
+):
     """Avoid per-length cuDNN planning on SM100 training calls, including traced forwards."""
     if len(args) >= 3 and _masked_sdpa_needs_alignment(args[0], args[1], kwargs.get("attn_mask")):
         # Pad 2..9, never 0 or 1: dynamo specialises those and recompiles.
@@ -171,18 +181,24 @@ def _training_sdpa(*args, **kwargs):
         pad = 2 + (-q_len - 2) % _MASKED_SDPA_ALIGNMENT
         Q, K, V = (F.pad(x, (0, 0, 0, pad)) for x in (Q, K, V))
         kwargs = {**kwargs, "attn_mask": _padded_bucket_mask(kwargs["attn_mask"], pad)}
-        return _training_sdpa_call(Q, K, V, *args[3:], **kwargs)[..., :q_len, :]
-    return _training_sdpa_call(*args, **kwargs)
+        return _training_sdpa_call(Q, K, V, *args[3:], _no_flash_cudnn = _no_flash_cudnn, **kwargs)[
+            ..., :q_len, :
+        ]
+    return _training_sdpa_call(*args, _no_flash_cudnn = _no_flash_cudnn, **kwargs)
 
 
-def _training_sdpa_call(*args, **kwargs):
+def _training_sdpa_call(
+    *args,
+    _no_flash_cudnn = True,
+    **kwargs,
+):
     if args and _avoids_cudnn(args[0], True):
         # Narrows the caller's sdpa_kernel policy (MATH stays math); cuDNN-only runs as asked.
         backends = _CUDNN_FREE_BACKENDS[_cudnn_free_index()]
         if backends is not None:
             with _sdpa_kernel(backends):
                 return scaled_dot_product_attention(*args, **kwargs)
-    if len(args) >= 3 and _no_flash_cudnn_applies(*args[:3], **kwargs):
+    if _no_flash_cudnn and len(args) >= 3 and _no_flash_cudnn_applies(*args[:3], **kwargs):
         # cuDNN first, mem-efficient / math behind it; length-bucketed to bound cuDNN's per-length plans.
         # A static length already on the bucket grid is its own plan: no padded spare bucket.
         q_len = args[0].shape[-2]
@@ -1259,7 +1275,7 @@ def _sdpa_packed_segments(
         if gqa:
             kwargs["enable_gqa"] = True
         K_run, V_run = kv(gqa)
-        out = (_training_sdpa if training else _inference_sdpa)(
+        out = (_segment_training_sdpa if training else _inference_sdpa)(
             *_rocm_training_contiguous(Q_run, split(K_run), split(V_run)), **kwargs
         )
         outs.append(out.transpose(1, 2).flatten(0, 1))
@@ -1687,7 +1703,7 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                                 and int(torch._fused_sdp_choice(*leaves, **kw)) != _CUDNN_CHOICE
                             ):
                                 break
-                            out = F.scaled_dot_product_attention(*leaves, **kw)
+                            out = scaled_dot_product_attention(*leaves, **kw)
                             out.backward(go)
                         grads.append([out.detach().float()] + [t.grad.float() for t in leaves])
                     if len(grads) == 2:

@@ -134,3 +134,23 @@ def test_probe_on_gpu():
     dev = str(torch.device("cuda", torch.cuda.current_device()))
     ok = ad._no_flash_cudnn_ok_eager(dev, torch.bfloat16, 128, 8, 2, True)
     assert isinstance(ok, bool)
+
+
+def test_packed_segment_calls_keep_their_kernel(monkeypatch):
+    # Padding-free / packed rows run one small SDPA call per segment length: cuDNN's per-call cost loses there.
+    seen = _record(monkeypatch)
+    q, k, v = _qkv(q_len = 6)
+    lengths = (2, 4)
+    out = ad._sdpa_packed_segments(
+        q,
+        k,
+        v,
+        lengths,
+        n_groups = 2,
+        is_causal = True,
+        sliding_window = None,
+        sdpa_kwargs = {},
+        training = True,
+    )
+    assert out is not None and len(seen) == 2
+    assert all(s["flash"] and s["q_len"] in lengths for s in seen)
