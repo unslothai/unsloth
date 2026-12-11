@@ -1241,7 +1241,6 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
     # One Muon group per member, so each member's schedule still writes only its own rate.
     assert steps and set(steps) == {2}
-    # Adapters keep Muon's default 0.2 update RMS: unit RMS diverges at the 1e-3 adapter rate.
     assert scales == {"match_rms_adamw"}
     alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
     adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
