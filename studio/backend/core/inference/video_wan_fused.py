@@ -556,8 +556,14 @@ def _traced(x: Any) -> bool:
             return True
         from torch._subclasses.fake_tensor import is_fake
         from torch.fx.experimental.proxy_tensor import get_proxy_mode
+        from torch.utils._python_dispatch import _get_current_dispatch_mode
 
-        return bool(is_fake(x)) or get_proxy_mode() is not None
+        # any active dispatch mode (FakeTensorMode with real inputs, proxy, counters): outputs may not be real memory
+        return (
+            bool(is_fake(x))
+            or get_proxy_mode() is not None
+            or _get_current_dispatch_mode() is not None
+        )
     except Exception:  # noqa: BLE001
         return False
 

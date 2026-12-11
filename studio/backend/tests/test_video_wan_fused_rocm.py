@@ -630,3 +630,12 @@ def test_rocm_global_and_nested_hooks_keep_stock():
     finally:
         g.remove()
     assert not wf._hooked_attention(blk)
+
+
+def test_rocm_active_fake_mode_with_real_inputs_keeps_stock():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    x = torch.zeros(4, 8)
+    assert not wf._traced(x)
+    with FakeTensorMode(allow_non_fake_inputs = True):
+        assert wf._traced(x)
