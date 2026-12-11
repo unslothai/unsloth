@@ -6191,6 +6191,42 @@ def _placed_on(tensor: Any, device_type: str, is_torchao: Callable[[Any], bool])
     return tensor.device.type == device_type
 
 
+# "0" copies resident groups straight from their host tensors on ROCm too; "1" stages them on any host (tests).
+ROCM_RESIDENT_STAGE_ENV = "UNSLOTH_ROCM_RESIDENT_COPY_STAGE"
+
+
+def _resident_copy_staged() -> bool:
+    raw = (os.environ.get(ROCM_RESIDENT_STAGE_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    torch = sys.modules.get("torch")
+    return torch is not None and is_rocm_torch(torch)
+
+
+def _resident_device_copy(src: Any, device: Any) -> Any:
+    """``src.to(device)`` for a group made resident; on ROCm through a transient anonymous copy of a pageable source.
+
+    ROCm leaves the host pages behind a pageable host-to-device copy locked while their mapping lives. A group made
+    resident keeps its host tensors (a view of the checkpoint mapping) for a later release, so the copy pins those
+    pages for good while MemAvailable still counts them as reclaimable page cache. R9700, 30 GB host: after 20 GiB
+    copied from a read-only file mapping only 7 GiB could be pinned (21.8 GB available; MADV_DONTNEED does not
+    unlock them), so Krea-2 group offload with 22.8 GB resident failed every render in ``pin_memory``. A clone is
+    freed right after its copy, and its lock with it: 26 GiB pinned after the same 20 GiB, at the same copy speed."""
+    import torch
+
+    if (
+        getattr(src, "device", None) is not None
+        and src.device.type == "cpu"
+        and type(src) in (torch.Tensor, torch.nn.Parameter)
+        and not src.is_pinned()
+        and _resident_copy_staged()
+    ):
+        return src.detach().clone().to(device)
+    return src.to(device)
+
+
 def _keep_groups_resident(
     module: Any,
     room_mib: int,
@@ -6327,7 +6363,7 @@ def _keep_groups_resident(
                 for t in members_tensors:
                     if id(t) in placed or _placed_on(t, onload.type, is_torchao):
                         continue
-                    moved = cpu.get(t, t).to(onload)
+                    moved = _resident_device_copy(cpu.get(t, t), onload)
                     if is_torchao(t):
                         go_compat.swap(t, moved, go)
                     else:
