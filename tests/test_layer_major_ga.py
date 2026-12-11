@@ -224,7 +224,7 @@ def _train(
         logging_steps = 1,
         report_to = [],
         save_strategy = "no",
-        use_cpu = True,
+        use_cpu = extra_args.pop("use_cpu", True),
         seed = 0,
         dataloader_num_workers = 0,
         optim = "adamw_torch",
@@ -266,6 +266,20 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
         assert torch.equal(w0[k], w1[k]), k
     # Each window holds every swapped layer once on the way down and once on the way up.
     assert sw.log.count(("hold", 1)) == 2 * 2 and sw.log.count(("hold", 2)) == 2 * 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.parametrize("fp16", [False, True])
+def test_trainer_matches_standard_accumulation_bitwise_on_cuda(ga, tmp_path, monkeypatch, fp16):
+    if torch.cuda.device_count() > 1:
+        pytest.skip("Trainer wraps several visible GPUs in DataParallel, which runs no windows")
+    mod, engine = ga
+    engine.layer_major_stats(reset = True)
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 4, use_cpu = False, fp16 = fp16)
+    assert _windows(engine) == 0
+    run = _train(mod, tmp_path, monkeypatch, "1", steps = 4, use_cpu = False, fp16 = fp16)
+    assert _windows(engine) == 4
+    _same(base, run)
 
 
 def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp_path, monkeypatch):
@@ -1714,6 +1728,48 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
     assert _windows(engine) == windows, out
     assert synced and not any(synced), synced  # device syncs only while the decision is open
     assert ("layer-major steps took" in out) == (window_s > 1.0)
+    _same(base, run)
+
+
+@pytest.mark.parametrize("window_s, windows, off", [(0.5, 7, False), (1.3, 3, True)])
+def test_auto_timing_keeps_the_first_compile_free_standard_step(
+    ga, tmp_path, monkeypatch, capsys, window_s, windows, off
+):
+    import types
+
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    if getattr(mod, "compile_epoch", None) is None:
+        pytest.skip("unsloth_zoo without compile watching")
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 10)
+
+    def epoch():
+        trainer = _LAST[0] if _LAST else None
+        step = trainer.state.global_step if trainer is not None else 0
+        return (min(step, 2),)  # graphs built during steps 1 and 2, nothing after
+
+    monkeypatch.setattr(mod, "compile_epoch", epoch)
+    monkeypatch.setattr(mod, "_compiled_code", lambda layers: True)
+    clock = [0.0]
+
+    def perf_counter():
+        state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
+        if (
+            sys._getframe(1).f_code.co_name != "_timing_step_begin"
+            and state is not None
+            and state["end"] is None
+        ):
+            clock[0] += window_s if state["kind"] == "win" else 1.0
+        return clock[0]
+
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _train(mod, tmp_path, monkeypatch, "auto", steps = 10, stall = 50.0)
+    out = capsys.readouterr().out
+    assert _windows(engine) == windows, out
+    assert ("layer-major steps took" in out) == off, out
+    assert ("to time them against the layer-major steps" in out) == off, out
     _same(base, run)
 
 
