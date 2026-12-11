@@ -363,9 +363,13 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    # torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart: accelerate swaps the
-    # instance's step under a GradScaler, and the class step would skip theirs.
-    for name in ("_unsloth_torchao_fast_8bit_step", "_unsloth_torchao_chunked_step_fn"):
+    # torchao_fast_4bit.py / torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart:
+    # accelerate swaps the instance's step under a GradScaler, and the class step would skip theirs.
+    for name in (
+        "_unsloth_torchao_fast_4bit_step",
+        "_unsloth_torchao_fast_8bit_step",
+        "_unsloth_torchao_chunked_step_fn",
+    ):
         own = vars(optimizer).get(name)
         if own is not None:
             return own
@@ -1533,9 +1537,10 @@ class _StateOffloader:
             raise
         finally:
             self.inside = False
-            # torchao_fast_8bit's launch plans point at this step's staged state (its qmaps keep the ring
+            # torchao_fast_8bit / 4bit launch plans point at this step's staged state (its qmaps keep the ring
             # buffer alive); every chunk rebuilds them anyway.
             optimizer.__dict__.pop("_unsloth_torchao_fast_8bit_plans", None)
+            optimizer.__dict__.pop("_unsloth_torchao_fast_4bit_plans", None)
         for p in params:
             p.grad = None
         self.hidden = (params, grads)
