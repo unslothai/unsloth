@@ -1331,11 +1331,49 @@ def _case_coalesce_disagreement(rank, world, tmp):
     return res
 
 
+def _case_kv_spread_reload(rank, world, tmp, arch, overrides):
+    """Parity, then the tp-saved adapter reloaded into one process and into a fresh tp model."""
+    from peft import PeftModel
+    from torch.distributed.device_mesh import init_device_mesh
+
+    res = _case_parity(rank, world, tmp, arch, overrides = overrides)
+    import torch.distributed as dist
+
+    dist.barrier()  # rank 0 wrote the tp adapter
+    repo, base_overrides = ARCHS[arch]
+    overrides = {**base_overrides, **overrides}
+    tp_dir, ref_dir = os.path.join(tmp, "tp"), os.path.join(tmp, f"ref{rank}")
+    ids = _batch(build(repo, overrides, lora = False), seed = 3)
+    with torch.no_grad():
+        ref = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), ref_dir, torch_device = "cpu"
+        )
+        one = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), tp_dir, torch_device = "cpu"
+        )
+        model = PeftModel.from_pretrained(
+            build(repo, overrides, lora = False), tp_dir, torch_device = "cpu"
+        )
+        mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+        tpn.apply_tensor_parallel(model, mesh["tp"])
+        res["reload"] = {
+            name: m(input_ids = ids, use_cache = False).logits.detach().clone()
+            for name, m in (("ref", ref), ("one", one), ("tp", model))
+        }
+    k = tpn._unwrap(model).model.layers[0].self_attn
+    res["local_heads"] = (
+        k.__dict__.get("num_key_value_heads"),
+        k.__dict__.get("num_key_value_groups"),
+    )
+    return res
+
+
 CASES = {
     "coalesced_adapter_gather": _case_coalesced_adapter_gather,
     "coalesce_disagreement": _case_coalesce_disagreement,
     "replica_adapters_tight_memory": _case_replica_adapters_tight_memory,
     "parity": _case_parity,
+    "kv_spread_reload": _case_kv_spread_reload,
     "save_subgroup": _case_save_subgroup,
     "fused": _case_fused,
     "guards": _case_guards,
@@ -1414,7 +1452,11 @@ def _spawn(
         ]
 
 
-def _check_parity(results, world):
+def _check_parity(
+    results,
+    world,
+    saved_atol = 1e-5,
+):
     for rank, res in enumerate(results):
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
         logits, grads, losses, norms = res["tp"]
@@ -1431,7 +1473,9 @@ def _check_parity(results, world):
     assert set(saved_tp) == set(saved_ref)
     for key in saved_ref:
         assert saved_tp[key].shape == saved_ref[key].shape, key
-        torch.testing.assert_close(saved_tp[key], saved_ref[key], rtol = 1e-4, atol = 1e-5, msg = key)
+        torch.testing.assert_close(
+            saved_tp[key], saved_ref[key], rtol = 1e-4, atol = saved_atol, msg = key
+        )
 
 
 @pytest.mark.parametrize("arch", ["llama", "llama_bias", "qwen3", "phi3", "stablelm", "gemma2"])
@@ -1494,6 +1538,33 @@ def test_tp2_mlp_dropout_between_column_and_row_matches_one_process(quantized):
 def test_tp4_gqa_matches_one_process():
     overrides = {"num_attention_heads": 8, "num_key_value_heads": 4, "intermediate_size": 64}
     _check_parity(_spawn("parity", 4, arch = "qwen3", overrides = overrides), 4)
+
+
+# num_key_value_heads not a multiple of tp (and tp not a multiple of it): each rank computes the key / value head
+# of each of its query heads from the replicated key / value projections.
+_KV_SPREAD = {"hidden_size": 96, "head_dim": 8, "intermediate_size": 64}
+# Step 0 grads match to ~1e-7; Adam normalizes a few near-zero (~1e-7) grad entries whose fp32 sums run in another
+# order, so after 3 steps those adapter entries differ by up to ~5e-5.
+_KV_SPREAD_SAVED_ATOL = 1e-4
+
+
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+@pytest.mark.parametrize("heads,kv_heads", [(12, 6), (12, 3)])
+def test_tp4_kv_heads_not_split_by_tp_match_one_process(arch, heads, kv_heads):
+    skip_unsupported(arch)
+    overrides = {**_KV_SPREAD, "num_attention_heads": heads, "num_key_value_heads": kv_heads}
+    _check_parity(_spawn("parity", 4, arch = arch, overrides = overrides), 4, _KV_SPREAD_SAVED_ATOL)
+
+
+def test_tp4_kv_spread_adapter_reloads_into_one_process_and_tp():
+    overrides = {**_KV_SPREAD, "num_attention_heads": 12, "num_key_value_heads": 6}
+    results = _spawn("kv_spread_reload", 4, arch = "llama", overrides = overrides)
+    _check_parity(results, 4, _KV_SPREAD_SAVED_ATOL)
+    for rank, res in enumerate(results):
+        assert res["local_heads"] == (3, 1), (rank, res["local_heads"])
+        logits = res["reload"]
+        torch.testing.assert_close(logits["one"], logits["ref"], rtol = 1e-5, atol = 1e-5)
+        torch.testing.assert_close(logits["tp"], logits["ref"], rtol = 1e-5, atol = 1e-5)
 
 
 def test_fused_lora_functions_read_local_shards():

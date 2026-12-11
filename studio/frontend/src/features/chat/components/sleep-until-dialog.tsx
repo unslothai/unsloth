@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/select";
 import { useLocale, useT } from "@/i18n";
 import { type FormEvent, useId, useMemo, useState } from "react";
+import { zoneLabel } from "../../scheduled-tasks/schedule";
 import { sleepSlotTime, sleepTimeSlots } from "../utils/chat-sleep";
 
 const MORNING_MINUTES = 9 * 60;
@@ -74,6 +75,11 @@ function SleepUntilForm({
       { weekday: "short", month: "short", day: "numeric", calendar: "gregory" }),
     [locale],
   );
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = useMemo(
+    () => zoneLabel(timeZone, locale, until ?? now.getTime()),
+    [timeZone, locale, until, now],
+  );
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -108,6 +114,8 @@ function SleepUntilForm({
         startMonth={now}
         disabled={{ before: now }}
         showOutsideDays={false}
+        // Six rows every month, so paging months never resizes the dialog.
+        fixedWeeks
         className="w-full bg-transparent p-0 [--cell-size:--spacing(10)] [&_td]:w-(--cell-size) [&_th]:w-(--cell-size) [&_td]:flex-none [&_th]:flex-none [&_tr]:justify-between"
       />
       <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-4">
@@ -119,10 +127,15 @@ function SleepUntilForm({
           onValueChange={(value) => setPicked(Number(value))}
           disabled={slots.length === 0}
         >
-          <SelectTrigger id={timeId} className="w-36 tabular-nums">
-            <SelectValue />
+          <SelectTrigger id={timeId} title={timeZone} className="min-w-36 tabular-nums">
+            <SelectValue>
+              {until === null ? null : `${timeFormat.format(until)} ${zone}`}
+            </SelectValue>
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent
+            scrollButtons={false}
+            className="max-h-[min(--spacing(72),var(--radix-select-content-available-height))]"
+          >
             {slots.map((slot) => (
               <SelectItem key={slot} value={String(slot)} className="tabular-nums">
                 {timeFormat.format(sleepSlotTime(day, slot))}

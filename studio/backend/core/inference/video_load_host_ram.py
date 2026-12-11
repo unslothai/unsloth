@@ -7,6 +7,10 @@ glibc until the render's end trim) and 32 compile workers stacked to ~35 GiB of 
 first render, so a 32 GB host swaps. The workers are sized here to what the pins leave; the pin path trims its heap.
 
 ``UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM=0`` keeps Inductor's own compile worker count.
+
+When the largest mapped component would pass the pin gate with no workers alive, the workers are sized with the
+gate's reserve so they cannot leave that pin short (a pageable text encoder re-reads GiBs per new prompt).
+``UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM=0`` sizes with the host reserve only.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import os
 from typing import Any, Optional
 
 COMPILE_POOL_HOST_RAM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM"
+COMPILE_POOL_PIN_ROOM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM"
 # RssAnon of one Inductor compile worker (a fresh interpreter importing torch + Triton): 32 workers held 12 GiB on a
 # 192-CPU host (torch 2.13), ~375 MiB each; rounded up.
 COMPILE_WORKER_MIB = 400
@@ -105,6 +110,41 @@ def compile_workers_for_host(
     return fit if fit < current else None
 
 
+def pin_room_reserve_mib(
+    *,
+    available_mib: Optional[int],
+    largest_pending_mib: int,
+    pin_reserve_mib: Optional[int],
+    host_reserve_mib: int,
+) -> int:
+    """The pin gate's reserve when the largest pending pin fits beside it with no workers alive, else the host one."""
+    reserve = max(0, int(host_reserve_mib))
+    if available_mib is None or pin_reserve_mib is None or int(largest_pending_mib) <= 0:
+        return reserve
+    if int(available_mib) - int(largest_pending_mib) - int(pin_reserve_mib) < 0:
+        return reserve
+    return max(reserve, int(pin_reserve_mib))
+
+
+def _pin_gate_reserve_mib() -> Optional[int]:
+    """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on this device
+    (integrated GPU), or unreadable."""
+    try:
+        from . import diffusion_memory as dm
+        from .host_pinning import host_pinning_allowed
+
+        if dm._pin_mode() != "auto" or not host_pinning_allowed():
+            return None
+        total = dm._host_ram_capacity_mib()
+        if total is None:
+            return None
+        return (
+            max(dm._PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * dm._PIN_RESERVE_FRACTION)) >> 20
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _inductor_default_threads() -> Optional[int]:
     try:
         import torch
@@ -140,12 +180,22 @@ def cap_compile_workers(pipe: Any, logger: Any = None) -> Optional[int]:
         components = getattr(pipe, "components", None)
         # A pin of a mapped weight adds a pinned copy the page cache did not count; one of an anonymous weight frees
         # the pageable copy it replaces (trimmed after the pin), so only the mapped ones are still to come.
-        pending = mapped_host_mib(components if isinstance(components, dict) else {})
+        mods = components if isinstance(components, dict) else {}
+        pending = mapped_host_mib(mods)
+        reserve = small_host.host_reserve_mib(total)
+        if pending > 0 and not _env_off(COMPILE_POOL_PIN_ROOM_ENV):
+            largest = max((mapped_host_mib({k: v}) for k, v in mods.items()), default = 0)
+            reserve = pin_room_reserve_mib(
+                available_mib = available,
+                largest_pending_mib = largest,
+                pin_reserve_mib = _pin_gate_reserve_mib(),
+                host_reserve_mib = reserve,
+            )
         cap = compile_workers_for_host(
             current,
             available_mib = available,
             pending_mib = pending,
-            reserve_mib = small_host.host_reserve_mib(total),
+            reserve_mib = reserve,
         )
         if cap is None:
             return None
@@ -157,12 +207,13 @@ def cap_compile_workers(pipe: Any, logger: Any = None) -> Optional[int]:
         if logger is not None:
             logger.info(
                 "video.host_ram: %d Inductor compile worker(s) instead of %d (~%d MiB each): %s MiB available "
-                "host RAM, %d MiB of mapped host weights still to pin (%s=0 keeps %d)",
+                "host RAM, %d MiB of mapped host weights still to pin, %d MiB reserve (%s=0 keeps %d)",
                 cap,
                 current,
                 COMPILE_WORKER_MIB,
                 available,
                 pending,
+                reserve,
                 COMPILE_POOL_HOST_RAM_ENV,
                 current,
             )

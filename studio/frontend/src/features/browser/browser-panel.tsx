@@ -95,6 +95,7 @@ import {
   SmartPhone01Icon,
   StarIcon,
   Tablet01Icon,
+  ThreeDViewIcon,
   UndoIcon,
   ViewIcon,
   VolumeMute02Icon,
@@ -152,6 +153,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
+import { isEditorPreviewTab } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -363,6 +365,7 @@ const INTERNAL_PAGE_ICONS = {
   history: Clock01Icon,
   downloads: Download01Icon,
   bookmarks: StarIcon,
+  editor: ThreeDViewIcon,
 } as const;
 
 function TabIcon({ tab }: { tab: BrowserTab }) {
@@ -1269,6 +1272,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const fileTab = tab !== undefined && currentEntry(tab).kind === "file";
   const device = useBrowserStore((state) => state.device);
   const [clearOpen, setClearOpen] = useState(false);
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
@@ -1443,6 +1447,10 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => store.openInternal("history")}>
             {t("browser.pages.history")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => store.openInternal("editor")}>
+            {t("browser.pages.editor")}
+            {editorPreviewShortcut ? <DropdownMenuShortcut>{editorPreviewShortcut}</DropdownMenuShortcut> : null}
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setClearOpen(true)}>
             {t("browser.menu.clearData")}
@@ -2458,9 +2466,12 @@ function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
   const open = new Set(tabs.map((tab) => tab.id));
-  const typed = new Set(tabs.filter((tab) => tab.typedAt !== undefined).map((tab) => tab.id));
+  // Unmounting ends the editor preview's live session.
+  const kept = new Set(
+    tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
+  );
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
-  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || typed.has(id));
+  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {

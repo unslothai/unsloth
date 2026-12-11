@@ -84,6 +84,7 @@ export type TranslateError =
   | { code: "other"; message: string };
 
 type Result = {
+  clipped: boolean;
   source: string;
   from: string;
   target: string;
@@ -105,9 +106,16 @@ type TranslateState = {
   result: Result | null;
   attempt: Result | null;
   historyUnsaved: boolean;
+  clipped: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
-  setSource: (source: string) => void;
+  setSource: (
+    source: string,
+    opened?: boolean,
+    inputType?: string,
+    overflow?: boolean,
+    whole?: boolean,
+  ) => void;
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
   setTarget: (target: string) => void;
@@ -341,9 +349,14 @@ function savedSettings(
   return null;
 }
 
-function resultOf(source: string, prefs: TranslatePrefs): Result {
+function resultOf(
+  source: string,
+  prefs: TranslatePrefs,
+  clipped: boolean,
+): Result {
   return {
     source,
+    clipped,
     from: prefs.from,
     target: prefs.target,
     mode: prefs.mode,
@@ -412,6 +425,64 @@ function sameDraft(a: string, b: string): boolean {
   return common > 0 && common >= Math.min(a.length, b.length) / 2;
 }
 
+function changedRange(before: string, after: string) {
+  let start = 0;
+  while (
+    start < before.length &&
+    start < after.length &&
+    before[start] === after[start]
+  )
+    start++;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  )
+    end++;
+  return { start, end };
+}
+
+// A browser undo may group several input events. Keep only each edit's changed text.
+type DraftEdit = {
+  start: number;
+  removed: string;
+  added: string;
+  before: boolean;
+  after: boolean;
+};
+const undo: DraftEdit[] = [];
+const redo: DraftEdit[] = [];
+function resetEdits() {
+  undo.length = redo.length = 0;
+}
+
+function restoreEdit(
+  before: string,
+  next: string,
+  backwards: boolean,
+): boolean | undefined {
+  const from = backwards ? undo : redo;
+  const to = backwards ? redo : undo;
+  let text = before;
+  for (let i = from.length - 1; i >= 0; i--) {
+    const edit = from[i];
+    const [remove, insert] = backwards
+      ? [edit.added, edit.removed]
+      : [edit.removed, edit.added];
+    text =
+      text.slice(0, edit.start) +
+      insert +
+      text.slice(edit.start + remove.length);
+    if (text === next) {
+      while (from.length > i) to.push(from.pop()!);
+      return backwards ? edit.before : edit.after;
+    }
+  }
+  resetEdits();
+  return undefined;
+}
+
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
   history: [],
@@ -422,10 +493,35 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   result: null,
   attempt: null,
   historyUnsaved: false,
+  clipped: false,
   readyModels: [],
 
-  setSource: (source) => {
+  setSource: (source, opened = false, inputType, overflow = false, whole) => {
+    const { source: previous, clipped } = get();
+    // The textarea normalizes line endings on its first edit of an opened file.
+    const before = previous.replace(/\r\n?/g, "\n");
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
+    const { start, end } = changedRange(before, next);
+    const replaces =
+      !inputType?.startsWith("delete") &&
+      (whole ?? before.length - start - end > before.length / 2);
+    let cut =
+      next.trim() !== "" &&
+      (overflow || next !== source || (clipped && !opened && !replaces));
+    if (inputType === undefined || opened) {
+      resetEdits();
+    } else if (inputType === "historyUndo" || inputType === "historyRedo") {
+      cut = restoreEdit(before, next, inputType === "historyUndo") ?? cut;
+    } else {
+      redo.length = 0;
+      undo.push({
+        start,
+        removed: before.slice(start, before.length - end),
+        added: next.slice(start, next.length - end),
+        before: clipped,
+        after: cut,
+      });
+    }
     if (next.trim() === "") {
       get().stop();
       set({
@@ -434,10 +530,11 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         error: null,
         result: null,
         attempt: null,
+        clipped: cut,
       });
       return;
     }
-    set({ source: next });
+    set({ source: next, clipped: cut });
   },
 
   setPrefs: (patch) => {
@@ -493,12 +590,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     get().setFrom(prefs.target);
     get().setTarget(from);
     if (current) {
+      resetEdits();
       set({
         source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
         output: "",
         error: null,
         result: null,
         attempt: null,
+        clipped: result.clipped || output.length > TRANSLATE_SOURCE_MAX_CHARS,
       });
     }
   },
@@ -506,6 +605,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   outputToSource: () => {
     const { output, result, attempt, prefs, phase } = get();
     if (!output || phase) return;
+    resetEdits();
     get().setFrom((result ?? attempt)?.target ?? prefs.target);
     set({
       source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
@@ -513,6 +613,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       error: null,
       result: null,
       attempt: null,
+      clipped:
+        ((result ?? attempt)?.clipped ?? false) ||
+        output.length > TRANSLATE_SOURCE_MAX_CHARS,
     });
   },
 
@@ -528,14 +631,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
-    const { source, prefs } = get();
+    const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
     controller?.abort();
     const run = new AbortController();
     controller = run;
     const current = () => controller === run;
-    const request = resultOf(source, prefs);
+    const request = resultOf(source, prefs, clipped);
     set({
       phase: { kind: "preparing" },
       error: null,
@@ -620,13 +723,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           from,
           model,
           settings,
+          clipped,
         });
         if (added[0] === rest[0]) return;
         const kept = new Set(added.map((entry) => entry.id));
         try {
           const saved = await addTranslateHistory(
             added[0],
-            stored.filter((entry) => !kept.has(entry.id)).map((entry) => entry.id),
+            stored
+              .filter((entry) => !kept.has(entry.id))
+              .map((entry) => entry.id),
           );
           if (!historyAllowed()) return;
           const history = parseHistory(saved);
@@ -676,11 +782,20 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   clear: () => {
+    resetEdits();
     get().stop();
-    set({ source: "", output: "", error: null, result: null, attempt: null });
+    set({
+      source: "",
+      output: "",
+      error: null,
+      result: null,
+      attempt: null,
+      clipped: false,
+    });
   },
 
   restore: (entry) => {
+    resetEdits();
     get().stop();
     const saved = savedSettings(entry.settings);
     if (saved) {
@@ -711,7 +826,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         : AUTO_SOURCE;
     if (target) get().setTarget(target);
     get().setFrom(from);
-    const attempt = resultOf(entry.source, get().prefs);
+    const clipped =
+      entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1;
+    const attempt = resultOf(entry.source, get().prefs, clipped);
     // Hy-MT2 may refuse the saved languages: the output keeps them and reads as stale, while
     // `attempt` matches the settings so translating as you type does not replace it.
     set({
@@ -721,6 +838,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       result: { ...attempt, from, ...(target ? { target } : {}) },
       attempt,
       historyUnsaved: false,
+      clipped,
     });
   },
 

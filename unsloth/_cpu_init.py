@@ -58,6 +58,21 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
+# TRL's availability checks are always-truthy tuples on transformers >= 5.3; trl is optional.
+from .import_fixes import fix_trl_vllm_ascend
+
+try:
+    fix_trl_vllm_ascend()
+except Exception:
+    pass
+del fix_trl_vllm_ascend
+
+# peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
+from .import_fixes import fix_peft_stale_torchao_import_error
+
+fix_peft_stale_torchao_import_error()
+del fix_peft_stale_torchao_import_error
+
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
     f"{torch.get_num_threads()} threads, bfloat16 = {cpu_bf16_supported()}). CPU training is much "
@@ -263,6 +278,27 @@ def _raise_if_transformers_too_old(error, handling = None):
     minimum.raise_if_transformers_too_old_in_chain(error, handling)
 
 
+def _drop_cpu_offload_kwargs(kwargs, where):
+    """offload_layers (and its old name block_swap_layers) keeps layers in host RAM and streams them to the GPU;
+    on CPU every layer already lives in host RAM, so there is nothing to offload. Validated as on GPU, then
+    dropped: transformers would hand it to the model constructor, which refuses it."""
+    offload = kwargs.pop("offload_layers", None)
+    legacy = kwargs.pop("block_swap_layers", None)
+    if offload is None:
+        offload = legacy
+    kwargs.pop("prefetch_depth", None)
+    if offload is None or offload is False or offload == 0 or offload == "auto":
+        return
+    if isinstance(offload, bool) or not isinstance(offload, int) or offload < 0:
+        raise ValueError(
+            f"Unsloth: offload_layers must be a layer count (0 = off) or 'auto', not {offload!r}."
+        )
+    print(
+        f"Unsloth (CPU): {where}(offload_layers = {offload}) is ignored: on CPU every layer is "
+        "already in host RAM."
+    )
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -271,6 +307,7 @@ class FastLanguageModel(FastCPUModel):
         **kwargs,
     ):
         handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
+        _drop_cpu_offload_kwargs(kwargs, "from_pretrained")
         try:
             return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
@@ -280,6 +317,7 @@ class FastLanguageModel(FastCPUModel):
     @staticmethod
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
+        _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
@@ -323,6 +361,31 @@ def _cpu_load(
     return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
 
 
+@functools.lru_cache(maxsize = None)
+def _zoo_takes_architecture_skip_modules():
+    # An older unsloth_zoo would hand the kwarg to transformers, which refuses it.
+    import inspect
+    from unsloth_zoo.cpu import loader
+    return (
+        "architecture_skip_modules"
+        in inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    )
+
+
+def _attach_inkling2_lora_targets(model):
+    """Inkling 2's q/k/v/o_proj wrap .linear, which PEFT cannot target; expose the GPU loader's alias map."""
+    config = getattr(model, "config", None)
+    types_ = {getattr(config, "model_type", None)}
+    text = getattr(config, "text_config", None)
+    if text is not None:
+        types_.add(getattr(text, "model_type", None))
+    if not any(isinstance(t, str) and t.startswith("inkling2") for t in types_):
+        return
+    inkling2 = _load_by_file("_cpu_inkling2", "models", "inkling2.py")
+    if inkling2.is_inkling2_config(config):
+        type(model).unsloth_lora_target_modules = inkling2._unsloth_lora_target_modules
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -348,6 +411,12 @@ def _cpu_from_pretrained(
         if packed_load is None and kwargs.get("gguf_file")
         else contextlib.nullcontext()
     )
+    if _zoo_takes_architecture_skip_modules() and "architecture_skip_modules" not in kwargs:
+        # The GPU loaders' per-architecture skip list (Qwen4 hyper-connections, Mamba projections, ...), so a
+        # CPU NF4 load keeps the same modules 16-bit.
+        kwargs["architecture_skip_modules"] = _load_by_file(
+            "_quantization_skip", "models", "_quantization_skip.py"
+        )._architecture_skip_modules
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if packed_load is not None:
@@ -365,6 +434,7 @@ def _cpu_from_pretrained(
         cache_dir = kwargs.get("cache_dir"),
         revision = kwargs.get("revision"),
     )
+    _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _report_cpu_memory("load", model)
     return _attach_cpu_lora_gguf(model), tokenizer

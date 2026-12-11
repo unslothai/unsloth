@@ -516,3 +516,9 @@ def test_memory_does_not_restore_unsafe_launcher_tools(db, monkeypatch, ui_event
             assert inf._confirm_gate_has_no_channel(payload, False, ["terminal"])
     finally:
         reset_tool_policy()
+
+
+def test_explicit_memory_scope_takes_priority(db):
+    description = memory.offer("project-chat")[0]["function"]["description"]
+    assert "If the user names a scope" in description
+    assert "are personal, even in a project chat" in description

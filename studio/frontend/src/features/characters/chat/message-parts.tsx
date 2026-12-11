@@ -16,7 +16,8 @@ import { ActionText } from "../components/action-text";
 import { toggleOnStage } from "../stage-focus";
 import { hiddenRoleplayTurnKind, roleplayMetaOf } from "../meta";
 import { stripSpeakerPrefix } from "../prompt/build";
-import { tidyCharacterDisplay } from "../prompt/display";
+import { cleanReplyText, tidyCharacterDisplay } from "../prompt/display";
+import { type ChatAvatarStyle, useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import { useCharacterChat } from "./character-chat-context";
 
@@ -41,7 +42,13 @@ export function useInCharacterReply(): boolean {
 export function useCharacterReplyText(text: string): string {
   const aui = useAui();
   const speakerName = useContext(CharacterSpeakerNameContext);
-  return speakerName && isTextPart(aui) ? tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName)) : text;
+  const trimIncomplete = useCharacterPreferences((s) => s.trimIncomplete);
+  const collapseBlankLines = useCharacterPreferences((s) => s.collapseBlankLines);
+  const finished = useAuiState(({ message }) => message.status?.type !== "running");
+  if (!speakerName || !isTextPart(aui)) return text;
+  const shown = tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName));
+  // A reply still streaming is never trimmed: its last sentence is not done yet.
+  return cleanReplyText(shown, { collapseBlankLines, trimIncomplete: trimIncomplete && finished });
 }
 
 /** When this message was written (a reply: when it finished), with the full date on hover. */
@@ -113,16 +120,19 @@ function SpeakerFrame({
   speakerId?: string;
   children: ReactNode;
 }) {
+  const portraits = useCharacterPreferences((s) => s.chatAvatars !== "hidden");
   return (
     <div
       className={cn(
-        "relative min-h-[calc(4rem*var(--ui-space-scale,1))] pl-[calc(3.75rem*var(--ui-space-scale,1))] max-sm:pl-[calc(3.25rem*var(--ui-space-scale,1))]",
+        "relative",
+        portraits &&
+          "min-h-[calc(4rem*var(--ui-space-scale,1))] pl-[calc(3.75rem*var(--ui-space-scale,1))] max-sm:pl-[calc(3.25rem*var(--ui-space-scale,1))]",
         "[&_.aui-assistant-message-content_em]:text-[color-mix(in_oklab,currentColor_62%,transparent)] [&_.aui-user-message-content_em]:text-[color-mix(in_oklab,currentColor_62%,transparent)]",
         className,
       )}
       data-speaker={speakerId}
     >
-      {portrait}
+      {portraits ? portrait : null}
       <div className="mb-1 flex h-[calc(1.25rem*var(--ui-space-scale,1))] items-center gap-2">{name}</div>
       {children}
     </div>
@@ -130,11 +140,24 @@ function SpeakerFrame({
 }
 
 const FRAME_PORTRAIT =
-  "absolute left-0 top-0 aspect-[3/4] w-[calc(3rem*var(--ui-space-scale,1))] rounded-[12px] text-[1.05rem] shadow-[0_1px_3px_rgb(0_0_0/0.14)] max-sm:w-[calc(2.5rem*var(--ui-space-scale,1))] max-sm:rounded-[10px]";
+  "absolute left-0 top-0 w-[calc(3rem*var(--ui-space-scale,1))] text-[1.05rem] shadow-[0_1px_3px_rgb(0_0_0/0.14)] max-sm:w-[calc(2.5rem*var(--ui-space-scale,1))]";
+const FRAME_SHAPE: Record<ChatAvatarStyle, string> = {
+  portrait: "aspect-[3/4] rounded-[12px] max-sm:rounded-[10px]",
+  square: "aspect-square rounded-[10px] max-sm:rounded-[8px]",
+  circle: "aspect-square rounded-full",
+  hidden: "",
+};
+
+function useFramePortraitClass(): string {
+  const style = useCharacterPreferences((s) => s.chatAvatars);
+  return cn(FRAME_PORTRAIT, FRAME_SHAPE[style]);
+}
 
 /** Wraps a reply in a character chat: portrait and name above the text, prefix stripping below. */
 export function CharacterReplyFrame({ children }: { children: ReactNode }) {
   const t = useT();
+  const portraitClass = useFramePortraitClass();
+  const timestamps = useCharacterPreferences((s) => s.timestamps);
   const speaker = useReplySpeaker();
   const thread = useCharacterChat();
   const aui = useAui();
@@ -154,7 +177,7 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
               avatarRev: character?.avatarRev ?? 0,
             }}
             label={character && thread ? t("characters.chat.showOnStage", { name: speaker.name }) : speaker.name}
-            className={FRAME_PORTRAIT}
+            className={portraitClass}
             onClick={
               character && thread
                 ? () =>
@@ -178,7 +201,7 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
             >
               {character ? speaker.name : `${speaker.name} · ${t("characters.chat.deleted")}`}
             </span>
-            <MessageTime />
+            {timestamps ? <MessageTime /> : null}
             {/* With "Response model" on, the model shows after the time; the floating badge would sit on the name. */}
             <MessageResponseModelBadge className="min-w-0" />
           </>
@@ -192,6 +215,8 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
 
 export function PersonaMessageFrame({ children }: { children: ReactNode }) {
   const thread = useCharacterChat();
+  const portraitClass = useFramePortraitClass();
+  const timestamps = useCharacterPreferences((s) => s.timestamps);
   // Speaking as the account itself shows the account's own avatar.
   const profileAvatar = useUserProfileStore((s) => s.avatarDataUrl);
   if (!thread) return <>{children}</>;
@@ -205,7 +230,7 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
           subject={persona}
           imageUrl={persona.id ? undefined : profileAvatar}
           label={persona.name}
-          className={FRAME_PORTRAIT}
+          className={portraitClass}
         />
       }
       name={
@@ -213,7 +238,7 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
           <span className="truncate text-ui-14 font-semibold text-foreground" data-testid="persona-tag">
             {persona.name}
           </span>
-          <MessageTime />
+          {timestamps ? <MessageTime /> : null}
         </>
       }
     >
