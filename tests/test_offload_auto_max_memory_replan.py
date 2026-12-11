@@ -160,3 +160,51 @@ def test_both_loaders_record_the_max_memory(loader):
     ]
     assert len(calls) == 1
     assert "planner_kwargs_with_max_memory" in ast.get_source_segment(src, calls[0])
+
+
+def _embedding_check(caps, held, card_free, reserve):
+    """offload_embedding_if_tight against a faked card: `held` bytes allocated, `card_free` usable, a `reserve` step."""
+    import torch
+
+    ns = {"_OFFLOAD_EMBEDDING_AUTO": "auto"}
+    tree = ast.parse(base.SRC)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in CAP_NAMES + (
+            "_wrapper_chain",
+            "offload_embedding_if_tight",
+        ):
+            exec(ast.get_source_segment(base.SRC, node), ns)
+    moved = []
+    ns.update(
+        torch = types.SimpleNamespace(
+            cuda = types.SimpleNamespace(
+                is_available = lambda: True,
+                current_device = lambda: 0,
+                memory_allocated = lambda device = None: held,
+            ),
+            device = torch.device,
+        ),
+        estimate_training_reserve_bytes = object(),
+        usable_cuda_bytes = lambda device: card_free,
+        _training_reserve_bytes = lambda *a, **k: (reserve, None),
+        _offload_embedding_for_room = lambda model, **k: moved.append(model) or True,
+    )
+    weight = types.SimpleNamespace(device = torch.device("cuda", 0))
+    model = types.SimpleNamespace(
+        _unsloth_offload_embedding_mode = "auto",
+        get_input_embeddings = lambda: types.SimpleNamespace(weight = weight),
+    )
+    if caps is not None:
+        model.__dict__["_unsloth_offload_max_memory"] = caps
+    return ns["offload_embedding_if_tight"](model), moved
+
+
+def test_embedding_auto_offload_honours_the_load_max_memory():
+    gib = 2**30
+    # A 30 GiB-free card, a 4 GiB step: without a cap the embedding stays on the GPU, as before.
+    assert _embedding_check(None, 5 * gib, 30 * gib, 4 * gib) == (False, [])
+    # max_memory 8 GiB with 5 GiB held leaves 3 GiB, under the step's reserve: the embedding goes to host RAM.
+    offloaded, moved = _embedding_check({0: 8 * gib}, 5 * gib, 30 * gib, 4 * gib)
+    assert offloaded and len(moved) == 1
+    # A cap with room keeps it on the GPU.
+    assert _embedding_check({0: 12 * gib}, 5 * gib, 30 * gib, 4 * gib) == (False, [])

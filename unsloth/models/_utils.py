@@ -14266,7 +14266,7 @@ def offload_embedding_if_tight(
     if weight is None or weight.device.type != "cuda":
         return False
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
-    if usable_cuda_bytes(weight.device) >= reserve:
+    if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
