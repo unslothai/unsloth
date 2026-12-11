@@ -17,7 +17,7 @@ def open_editor_preview(page):
     header's "Editor preview" button. Either way the first attempt waits for the page to settle."""
     new_tab = page.get_by_role("button", name = "New tab", exact = True)
     header = page.get_by_role("button", name = "Editor preview", exact = True)
-    expect(new_tab.or_(header).first).to_be_visible()
+    new_tab.or_(header).first.wait_for(state = "visible")
     if header.count():
         header.click()
         return
