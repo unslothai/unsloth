@@ -35962,6 +35962,34 @@ async def openai_chat_completions(
     return response
 
 
+async def _connection_memory_window(payload) -> Optional[int]:
+    """The window saved memory is sized against on a connection chat.
+
+    The UI sends context_window only for catalogued models with auto-compaction on; without it
+    memory fell back to a 4K window and kept about one fact, so a cloud model could not read or
+    edit the rest.
+    """
+    if payload.context_window:
+        return payload.context_window
+    provider_type = payload.provider_type
+    if not provider_type and payload.provider_id:
+        config = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
+        provider_type = config["provider_type"] if config else None
+    model = payload.external_model or payload.model
+    if provider_type and model:
+        from routes.providers import cached_catalog_model_context
+        window = cached_catalog_model_context(provider_type, model)
+        if window:
+            return window
+    # A self-hosted server may serve a small window; keep the conservative default there.
+    if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
+        return None
+    from core.chat_memory import MAX_BYTES
+
+    # Room for every saved fact: 16 window tokens per memory byte, both 2 KB scopes plus their keys.
+    return 16 * 4 * MAX_BYTES
+
+
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -36043,7 +36071,7 @@ async def produce_openai_chat_completions(
                 detail = "Audio input is only supported on a local model with audio support.",
             )
         # A hosted request must not inherit an unrelated local model's window.
-        apply_to_request(payload, payload.context_window)
+        apply_to_request(payload, await _connection_memory_window(payload))
         return await _proxy_to_external_provider(payload, request, current_subject)
 
     _mcp_image = await _request_mcp_image(payload, _ui_events)
