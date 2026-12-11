@@ -43,7 +43,6 @@ import {
 } from "@/components/assistant-ui/generated-image-overlay-context";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
-import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
 import {
   compactionDividerRows,
   compactionToolCallDividers,
@@ -9647,7 +9646,6 @@ const UserMessage: FC = () => {
       tabIndex={0}
       {...focusReveal}
     >
-      <ModelSwitchCaption align={characterParts ? "start" : "end"} />
       {characterParts ? (
         <CharacterUserMessageBody parts={characterParts} hasContent={hasContent} />
       ) : (
