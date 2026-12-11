@@ -1739,7 +1739,9 @@ def _gather_expert(
         receives = dst is None or dist.get_rank() == dst
         full = local.new_empty((ep * local.shape[0], *local.shape[1:])) if receives else None
         if dst is None:
-            dist.all_gather_into_tensor(full, local, group = group)
+            # all_gather_into_tensor warns FutureWarning on torch >= 2.14 (renamed all_gather_single).
+            gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
+            gather_into(full, local, group = group)
         else:
             parts = list(full.chunk(ep)) if receives else None
             dist.gather(local, parts, dst = dst, group = group)

@@ -116,7 +116,8 @@ def _case(rank, world, tmp, owner):
         dst = None,
     ):
         seen = []
-        real = {k: getattr(dist, k) for k in ("all_gather", "all_gather_into_tensor", "gather")}
+        names = ("all_gather", "all_gather_into_tensor", "all_gather_single", "gather")
+        real = {k: getattr(dist, k) for k in names if hasattr(dist, k)}
 
         def all_gather(o, *a, **k):
             seen.extend(t.untyped_storage() for t in o)
@@ -125,6 +126,10 @@ def _case(rank, world, tmp, owner):
         def all_gather_into_tensor(o, *a, **k):
             seen.append(o.untyped_storage())
             return real["all_gather_into_tensor"](o, *a, **k)
+
+        def all_gather_single(o, *a, **k):
+            seen.append(o.untyped_storage())
+            return real["all_gather_single"](o, *a, **k)
 
         def gather_(
             t,
@@ -141,6 +146,8 @@ def _case(rank, world, tmp, owner):
             all_gather_into_tensor,
             gather_,
         )
+        if "all_gather_single" in real:
+            dist.all_gather_single = all_gather_single
         try:
             res = gather(q, group, value = value, dst = dst)
         finally:

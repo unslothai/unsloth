@@ -31,7 +31,8 @@ def _bytes_of(t):
 
 def _watch(dist, seen):
     """Record the storages the gathers receive into (the result is added by the caller)."""
-    real = {k: getattr(dist, k) for k in ("all_gather", "all_gather_into_tensor", "gather")}
+    names = ("all_gather", "all_gather_into_tensor", "all_gather_single", "gather")
+    real = {k: getattr(dist, k) for k in names if hasattr(dist, k)}
 
     def all_gather(out, *a, **k):
         seen.extend(t.untyped_storage() for t in out)
@@ -40,6 +41,10 @@ def _watch(dist, seen):
     def all_gather_into_tensor(out, *a, **k):
         seen.append(out.untyped_storage())
         return real["all_gather_into_tensor"](out, *a, **k)
+
+    def all_gather_single(out, *a, **k):
+        seen.append(out.untyped_storage())
+        return real["all_gather_single"](out, *a, **k)
 
     def gather(
         t,
@@ -56,6 +61,8 @@ def _watch(dist, seen):
         all_gather_into_tensor,
         gather,
     )
+    if "all_gather_single" in real:
+        dist.all_gather_single = all_gather_single
     return lambda: [setattr(dist, k, v) for k, v in real.items()]
 
 
