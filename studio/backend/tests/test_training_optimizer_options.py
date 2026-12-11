@@ -14,7 +14,6 @@ _FRONTEND = _STUDIO / "frontend" / "src"
 _UNSLOTH_OPTIMIZERS = {"adamw_4bit_unsloth", "muon", "muon_8bit"}
 _NEW_OPTIONS = (
     "adamw_torch_8bit",
-    "adamw_torch_4bit",
     "lion_8bit",
     "paged_lion_8bit",
     "ademamix_8bit",
