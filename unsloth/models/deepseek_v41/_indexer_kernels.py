@@ -83,7 +83,16 @@ def _indexer_score_kernel(
 
 @triton.jit(do_not_specialize = ["n", "stride_r"])
 def _fill_ties_kernel(
-    SCORE, THR, NEED, PICKS, SCRATCH, n, stride_r, K1, BLOCK: tl.constexpr, BLOCK_K: tl.constexpr
+    SCORE,
+    THR,
+    NEED,
+    PICKS,
+    SCRATCH,
+    n,
+    stride_r,
+    K1,
+    BLOCK: tl.constexpr,  # score columns scanned per loop step
+    BLOCK_K: tl.constexpr,  # K1 padded to a power of two, one tile over the picks row
 ):
     row = tl.program_id(0).to(tl.int64)
     need = tl.load(NEED + row)
