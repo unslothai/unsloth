@@ -709,6 +709,77 @@ def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
     assert len(calls) - whole_calls > whole_calls, "the small chunk did not split any tensor"
 
 
+class _RecordedFile:
+    """A file whose write / readinto sizes outside `_copy_range` are recorded (the rest is the real file's)."""
+
+    def __init__(self, handle, sizes, copying):
+        self._handle, self._sizes, self._copying = handle, sizes, copying
+
+    def __getattr__(self, name):
+        return getattr(self._handle, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._handle.close()
+
+    def _record(self, data):
+        if not self._copying:
+            self._sizes.append(memoryview(data).nbytes)
+
+    def write(self, data):
+        self._record(data)
+        return self._handle.write(data)
+
+    def readinto(self, buffer):
+        self._record(buffer)
+        return self._handle.readinto(buffer)
+
+
+@pytest.mark.parametrize("split", (False, True))
+def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
+    model = _packed_lora(tmp_path, split = split)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    whole = _write(plan, tmp_path / "whole.gguf")
+    sizes, copying = [], []
+    copy_range = sm._copy_range
+
+    def recorded_copy(*args):
+        copying.append(1)
+        try:
+            return copy_range(*args)
+        finally:
+            copying.pop()
+
+    monkeypatch.setattr(sm, "_copy_range", recorded_copy)
+    monkeypatch.setattr(
+        sm, "open", lambda *a, **k: _RecordedFile(open(*a, **k), sizes, copying), raising = False
+    )
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
+    assert _write(plan, tmp_path / "tiled.gguf") == whole
+    # q / k keep the whole-tensor path (their rows may be permuted); every other target is read and written a
+    # row tile at a time, never as one whole payload.
+    rotary = ("attn_q.weight", "attn_k.weight")
+    tiled = [info for info, *_ in plan["targets"] if not info["name"].endswith(rotary)]
+    assert tiled
+    for info in tiled:
+        nbytes = sm._tensor_nbytes(info)
+        rows, cols = int(info["ne"][1]), int(info["ne"][0])
+        tile = max(1, 3 * _HIDDEN // cols) * (nbytes // rows)
+        assert tile < nbytes
+        assert nbytes not in sizes, info["name"]
+        assert sizes.count(tile) >= 2, info["name"]
+
+    # A mismatch in the last row of a tiled target is still caught.
+    info, _, layer, _ = next(t for t in plan["targets"] if t[0]["name"].endswith("ffn_down.weight"))
+    with torch.no_grad():
+        gp._resident_packed(layer.get_base_layer())[-1, 0] ^= 1
+    with pytest.raises(sm.StreamMergeFallback, match = "not the source tensor's rows"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "mismatch.gguf")
+
+
 def test_empty_imatrix_takes_the_16bit_route(tmp_path):
     model = _packed_lora(tmp_path)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m", imatrix_file = "")
