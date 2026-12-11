@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests for UNSLOTH_DEBUG_NONFINITE. CPU only, no downloads."""
-
 import ast
 import importlib.util
 import string
@@ -261,4 +259,4 @@ def test_wired_into_sft_and_rl_trainers():
     template = _rl_template()
     assert "install_nonfinite_debug(self)" in template
     fields = {f for _, f, _, _ in string.Formatter().parse(template) if f}
-    assert "_unsloth_exc" not in fields  # braces escaped, so .format() leaves the f-string intact
+    assert "_unsloth_exc" not in fields

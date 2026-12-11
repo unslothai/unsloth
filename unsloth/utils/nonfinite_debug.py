@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_DEBUG_NONFINITE=1: name the first module whose output (or output grad) went NaN/Inf.
-
-Forward hooks record only inside the root's training-mode forward, so eval and checkpoint recomputes
-are ignored. Flags sync once per optimizer step, never per module. Under reentrant checkpointing,
-backward checks cover only the non-checkpointed parts; compiled regions report at their boundary.
+"""Flags sync once per optimizer step, never per module. Under reentrant checkpointing, backward
+covers only the non-checkpointed parts; compiled regions report at their boundary.
 """
 
 import os
@@ -67,7 +64,7 @@ class NonFiniteTracker:
         self.check_backward = check_backward
         self.handles = []
         self.forward_events = []
-        self.backward_events = []  # (name, flag), appended in backward order
+        self.backward_events = []
         self.root_depth = 0
         self.reported = False
         self.report = None
