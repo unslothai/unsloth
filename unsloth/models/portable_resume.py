@@ -159,9 +159,7 @@ def _full_value(
     layouts = None,
     dst = None,
 ):
-    """Collective over the group sharding `p`: the 1-GPU tensor of `value`, laid out as `p` is. For an expert
-    parallel `p`, `dst` (a global rank) alone receives it: its ep group gathers, the others return None, and the
-    other ep groups (replicas of the same experts) skip the collective."""
+    """Collective over `p`'s group: `value` as a 1-GPU tensor laid out as `p`; for EP `p`, only `dst` receives it."""
     if _is_dtensor(p):
         from .tp_native import _dtensor_api, _full
 
@@ -650,8 +648,8 @@ def portable_optimizer_state(model, optimizer):
         )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
-    # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once;
-    # an expert parallel tensor is gathered onto its owner only (owner is the same on every rank).
+    # keeps only its own, then sends them one parameter at a time.
+    # an expert parallel tensor gathers onto its owner only (same owner on every rank).
     merged, held = {}, {}
     layouts = _layouts_of(model)
     for n, p in _trainables(model):

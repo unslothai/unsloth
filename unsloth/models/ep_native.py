@@ -1734,8 +1734,7 @@ def _gather_expert(
     if byte_dtype is not None:
         local = local.view(torch.uint8)
     if dim == 0 and groups == 1:
-        # Rank order is already the 1-GPU expert order: receive straight into the result (no per-rank parts
-        # beside a concatenated copy), then drop the padded experts as a view.
+        # Rank order is already the 1-GPU expert order: gather straight into the result.
         receives = dst is None or dist.get_rank() == dst
         full = local.new_empty((ep * local.shape[0], *local.shape[1:])) if receives else None
         if dst is None:

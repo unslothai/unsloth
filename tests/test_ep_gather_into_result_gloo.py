@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""EP expert gather on gloo (2 ranks): a one-group, leading-axis stack is received straight into the result
-tensor (no per-rank receive tensors beside a concatenated copy), bitwise equal to the 1-GPU tensor for float32
-and e8m0, padded or not, to rank 0, to rank 1 and on every rank. A grouped dim-1 stack keeps the reorder."""
+"""EP expert gather: bitwise equal to 1-GPU; leading-axis stacks land in the result, grouped dim-1 stacks reorder."""
 
 import multiprocessing
 import os
@@ -30,7 +28,6 @@ def _bytes_of(t):
 
 
 def _watch(dist, seen):
-    """Record the storages the gathers receive into (the result is added by the caller)."""
     names = ("all_gather", "all_gather_into_tensor", "all_gather_single", "gather")
     real = {k: getattr(dist, k) for k in names if hasattr(dist, k)}
 
@@ -77,10 +74,9 @@ def _case(rank, dtype_name):
     dtype = getattr(torch, dtype_name)
     out = {"module": epn.__file__, "rows": []}
     for experts in (3, 4):
-        # The 1-GPU stack padded to E_PAD experts of PER rows each; this rank holds a strided copy of its rows.
         whole = torch.arange(E_PAD * PER * COLS, dtype = torch.uint8).view(E_PAD * PER, COLS) + 7
         rows = whole.shape[0] // EP
-        mine = whole[rank * rows : (rank + 1) * rows].T.contiguous().T  # non-contiguous
+        mine = whole[rank * rows : (rank + 1) * rows].T.contiguous().T
         want = whole[: experts * PER]
         if dtype_name == "float32":
             mine, want = mine.float(), want.float()
@@ -103,7 +99,6 @@ def _case(rank, dtype_name):
                 row["bytes"] = _distinct_bytes(seen)
                 row["result_bytes"] = E_PAD * PER * COLS * want.element_size()
             out["rows"].append(row)
-    # Grouped dim-1 control: (rows, groups * E_PAD) with each rank holding per group its contiguous experts.
     whole = torch.arange(COLS * 2 * E_PAD, dtype = torch.float32).view(COLS, 2 * E_PAD)
     per_rank = E_PAD // EP
     mine = torch.cat(
@@ -163,5 +158,4 @@ def test_ep_leading_axis_gather_lands_in_result_bitwise():
                 assert row["none"] == (not receives), row
                 if receives:
                     assert row["equal"], row
-                    # One padded result tensor is all a receiving rank holds (was the parts plus a copy).
                     assert row["bytes"] == row["result_bytes"], row

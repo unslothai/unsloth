@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel portable optimizer.pt (gloo): each fused expert moment is gathered onto its state owner only.
-Ranks that do not own it never hold the 1-GPU moment, ep groups that only replicate the experts skip the gather,
-and the written state is bitwise the 1-GPU AdamW state (owner rank 0, owner rank 1 / 2 forwarded to rank 0)."""
+"""EP portable optimizer.pt (gloo): expert moments gather onto their owner only, bitwise the 1-GPU AdamW state."""
 
 import multiprocessing
 import os
@@ -10,7 +8,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -82,7 +80,6 @@ def _case(rank, world, tmp, owner):
     optimizer = torch.optim.AdamW([p], lr = 1e-2)
     out = {"file": epn.__file__, "local": tuple(p.shape)}
     if owner == 0:
-        # Every rank steps its shard (replicas alike): the reference is one AdamW step on the 1-GPU tensor.
         p.grad = _grad()[lo:hi].clone()
         optimizer.step()
         ref = torch.nn.Parameter(full.clone())
@@ -91,7 +88,6 @@ def _case(rank, world, tmp, owner):
         ref_opt.step()
         out["want"] = {k: v.clone() for k, v in ref_opt.state[ref].items()}
     elif rank == owner:
-        # Only the owner holds (unstepped) state: rank 0 has none and gets it forwarded.
         g = torch.Generator().manual_seed(5)
         optimizer.state[p].update(
             step = torch.tensor(0.0),
@@ -106,7 +102,6 @@ def _case(rank, world, tmp, owner):
         want["step"] = torch.tensor(0.0)
         out["want"] = want
 
-    # Storage accounting: what each gather receives into and returns, per rank.
     gather, calls = epn._gather_expert, []
 
     def watched(
@@ -223,7 +218,7 @@ def _spawn(world, owner):
 def test_portable_ep_moments_gather_onto_owner_only(world, owner):
     results = _spawn(world, owner)
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
     assert [r["local"] for r in results] == [(E // EP, H, H)] * world, results
     assert [r["why"] for r in results] == [None] * world, results
@@ -232,9 +227,9 @@ def test_portable_ep_moments_gather_onto_owner_only(world, owner):
         same_group = rank // EP == owner // EP
         if rank == owner:
             assert r["calls"] == [moment, moment], (rank, r["calls"])
-        elif same_group:  # sends its slice, holds nothing gathered
+        elif same_group:
             assert r["calls"] == [0, 0], (rank, r["calls"])
-        else:  # a replica group: no gather at all
+        else:
             assert r["calls"] == [], (rank, r["calls"])
     state, want = results[0]["state"], results[owner]["want"]
     assert set(state) == set(want), (state.keys(), want.keys())
