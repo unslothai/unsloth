@@ -9,20 +9,12 @@ import pytest
 import torch
 from torch.overrides import TorchFunctionMode
 
+from dsv41_native import native_experts_forward  # tests/_shared, on sys.path via tests/conftest.py
 from unsloth.models.deepseek_v41 import modeling as dsv41
 
 moe_utils = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils")
 
 E, H, I, R, TOP_K, N_TOK = 6, 32, 16, 4, 2, 10
-
-
-def _native_forward():
-    for value in vars(dsv41._DeepseekV41Experts).values():
-        if getattr(value, "__qualname__", "") == "_DeepseekV41Experts.forward":
-            return value
-    raise AssertionError(
-        "unsloth/models/deepseek_v41/modeling.py no longer defines _DeepseekV41Experts.forward"
-    )
 
 
 def _old_add_expert_lora(out, x, lora, sizes):
@@ -93,7 +85,7 @@ def _setup(monkeypatch, dtype):
         ],
     }
     # zoo's patch_deepseek_v41_moe replaces forward process-wide and never calls _take_expert_lora; pin per setup (tests undo midway).
-    monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", _native_forward())
+    monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", native_experts_forward(dsv41))
     monkeypatch.setattr(dsv41, "_packed_grouped_linear", lambda *p: _dense_grouped)
     monkeypatch.setattr(dsv41, "_take_expert_lora", lambda module, name: tuple(loras[name]))
     hidden = (torch.randn(N_TOK, H)).to(dtype).requires_grad_()

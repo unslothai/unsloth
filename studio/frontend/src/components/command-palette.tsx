@@ -34,6 +34,7 @@ import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
+  ActivityIcon,
   Cancel01Icon,
   ChefHatIcon,
   DashboardCircleIcon,
@@ -48,7 +49,7 @@ import {
   TestTube01Icon,
   ApiIcon,
   Clock01Icon,
-  WinkingIcon,
+  MaskTheater02Icon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
@@ -166,6 +167,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   data: "settings.tabs.data",
   "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
+  characters: "settings.tabs.characters",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",
@@ -354,8 +356,15 @@ function PaletteContent() {
             onSelect={runAndClose(() => void navigate({ to: "/characters" }))}
             keywords={["characters", "roleplay", "persona", "card", "group chat"]}
           >
-            <HugeiconsIcon icon={WinkingIcon} strokeWidth={1.75} />
+            <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.75} />
             <span>{t("shell.navigation.characters")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}
+            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second", "usage"]}
+          >
+            <HugeiconsIcon icon={ActivityIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.monitor")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}

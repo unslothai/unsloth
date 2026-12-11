@@ -220,6 +220,7 @@ class EngramTableDetail(BaseModel):
 class GgufVariantDetail(BaseModel):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
+    is_strata_ple: bool = False
     filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
     quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
     cache_path: Optional[str] = Field(
@@ -341,6 +342,7 @@ LocalModelSource = Literal[
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")

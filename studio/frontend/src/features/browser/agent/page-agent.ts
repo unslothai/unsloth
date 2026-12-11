@@ -161,8 +161,33 @@ export function installPageAgent(): PageAgent {
 
   // Form libraries draw their own box over a transparent native checkbox or radio.
   const toggle = (el: Element) => el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
+  const CONTROL = "a, button, input, select, textarea, summary, [role], [tabindex], [contenteditable]";
+  const clipped = (el: Element, rect: DOMRect): boolean => {
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      const box = up.getBoundingClientRect();
+      if (rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom) return true;
+    }
+    return false;
+  };
+  // Pages aria-hide whole regions, and everything behind a modal; a short drawn label (a price, a count) is still what the user sees.
+  const ariaHidden = (el: Element): boolean => {
+    if (el.getAttribute("aria-hidden") !== "true") return false;
+    if ((el.textContent ?? "").trim().length > 40 || el.matches(CONTROL) || el.querySelector(CONTROL)) return true;
+    if ([el, ...Array.from(el.querySelectorAll("*"))].some((node) => node.shadowRoot)) return true;
+    const rect = el.getBoundingClientRect();
+    if (!sized(rect) || clipped(el, rect)) return true;
+    const modals = Array.from(document.querySelectorAll("[aria-modal=true]"));
+    try {
+      modals.push(...Array.from(document.querySelectorAll("dialog:modal")));
+    } catch {
+      // Unknown selector.
+    }
+    return modals.some((modal) => sized(modal.getBoundingClientRect()));
+  };
   const hidden = (el: Element, style: CSSStyleDeclaration): boolean =>
-    el.getAttribute("aria-hidden") === "true" ||
+    ariaHidden(el) ||
     (el as HTMLElement).hidden === true ||
     style.display === "none" ||
     style.visibility === "hidden" ||
@@ -555,7 +580,8 @@ export function installPageAgent(): PageAgent {
     const links: string[] = [];
     // The snapshot's rules too, so hidden text can't reach the model through a search instead.
     const visible = (el: Element) => {
-      if (el.closest("[aria-hidden=true], [hidden]") || !sized(el.getBoundingClientRect())) return false;
+      if (el.closest("[hidden]") || !sized(el.getBoundingClientRect())) return false;
+      for (let node: Element | null = el; node; node = node.parentElement) if (ariaHidden(node)) return false;
       const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
       if (check && !toggle(el)) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
       if (check && !check.call(el, { checkVisibilityCSS: true })) return false;

@@ -2694,6 +2694,7 @@ async def _admit_training_request(
         "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
+        "nvtx_ranges": request.nvtx_ranges,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2899,6 +2900,13 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
+        from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
+
+        # launch_ranks setdefaults plan env, so a value exported on the server still wins.
+        env = dict(training_kwargs["parallel"].get("env") or {})
+        env[ROW_SHARDED_EMBEDDING_ENV] = "1"
+        training_kwargs["parallel"]["env"] = env
     if pin:
         # The worker's mask lists these ids in this order, so rank r runs on gpu_ids[r].
         training_kwargs["gpu_ids"] = list(plan["gpu_ids"])

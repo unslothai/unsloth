@@ -2931,12 +2931,41 @@ def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp)
     return param
 
 
+# Experts set this True if routing_weights are dense [tokens, E] by expert ID, False if [tokens, top_k] in slot order.
+_ROUTING_BY_EXPERT_ATTR = "_unsloth_routing_weights_by_expert"
+
+
+def _routing_weights_by_expert(leaf):
+    """None when widths decide; gpt-oss experts on transformers 4.x and zoo's are dense, taking E from the width."""
+    declared = getattr(leaf, _ROUTING_BY_EXPERT_ATTR, None)
+    if declared is not None:
+        return bool(declared)
+    cls = type(leaf)
+    if not cls.__name__.startswith("GptOssExperts"):
+        return None
+    if cls.__module__.startswith("unsloth_zoo."):
+        return True
+    import transformers
+
+    return True if int(transformers.__version__.split(".")[0]) < 5 else None
+
+
+def _dense_routing(shard, index, weights):
+    if weights.dim() != 2 or weights.shape[-1] != shard.experts:
+        return False
+    declared = getattr(shard, "by_expert", None)
+    if declared is not None:
+        return declared
+    return index.shape[-1] != shard.experts
+
+
 class _ExpertShard:
     """This rank owns global experts [lo, hi) as local 0 .. hi - lo."""
 
     def __init__(self, block, leaf, lo, hi, per_rank, experts, group):
         self.block, self.leaf, self.group = block, leaf, group
         self.lo, self.hi, self.per_rank, self.experts = lo, hi, per_rank, experts
+        self.by_expert = _routing_weights_by_expert(leaf)
         self.swaps = []
         self.full_attrs = []  # (module, attribute, one-GPU value): tp_replica restores these
         self.frozen = {}
@@ -3026,7 +3055,26 @@ def _rows_sum(rows, index, src):
     return _rows_add_(src.new_zeros((rows, *src.shape[1:])), index, src)
 
 
+def _slot_weights(shard, index, weights):
+    """Gather dense [tokens, E] weights into slot order; an id of E masks its slot (clamped, owned by no rank)."""
+    return weights.gather(1, index.clamp(max = shard.experts - 1))
+
+
 def _sharded_experts(shard, prior, hidden, index, weights):
+    dense = weights.dim() == 2
+    if dense:
+        slots = index
+        if index.dim() != 2:
+            rows = weights.shape[0]
+            width = (
+                -1 if rows else (index.shape[-1] if index.dim() > 1 else 1)
+            )  # -1 is ambiguous when rows is 0
+            slots = index.reshape(rows, width)
+        dense = _dense_routing(shard, slots, weights)
+        index = slots
+    if dense:
+        # Checkpoint replay holds [tokens, top_k] until backward, so narrow to slot order before routing.
+        weights = _slot_weights(shard, index, weights)
     routing = _moe_checkpoint_routing()
     if routing is not None:
         # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
@@ -3042,11 +3090,6 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         weights = weights.new_zeros((1, weights.shape[-1] if weights.dim() > 1 else width))
     rows = x.shape[0]
     index = index.reshape(rows, -1)
-    dense = (
-        weights.dim() == 2
-        and weights.shape[-1] == shard.experts
-        and index.shape[-1] != shard.experts
-    )
     lo, hi = shard.lo, shard.hi
     local = (index >= lo) & (index < hi)
     token, slot = local.nonzero(as_tuple = True)
@@ -3058,13 +3101,12 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         weights = _experts_copy(weights, group)
     xc = _rows_gather(x, token)
     ic = index.new_zeros((1, 1)) if empty else (index[token, slot] - lo).unsqueeze(1)
-    if dense:
-        wc = _rows_gather(weights, token)[:, lo:hi]
-        wc = F.pad(wc, (0, shard.per_rank - wc.shape[1]))
-    else:
-        wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
+    wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
     if empty:
         wc = wc * 0
+    if dense:
+        # Dense experts read E from the weights' width: widen to the local experts.
+        wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
     with _expert_locals(shard):
         yc = prior(xc, ic, wc)
     y = _rows_sum(rows, token, yc)
@@ -3089,6 +3131,14 @@ def _tp_experts_forward(shard, prior):
     return forward
 
 
+def moe_experts_per_rank(leaf, tp):
+    """Experts each rank keeps of `leaf`'s stack: what routing divides expert ids by."""
+    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
+    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
+    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
+    return max(2 if quantized else min_local_experts(), -(-leaf.num_experts // tp))
+
+
 def _shard_moe_experts(
     block,
     mesh,
@@ -3099,10 +3149,7 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
-    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
-    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
-    per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
+    per_rank = moe_experts_per_rank(leaf, tp)
     if per_rank == 1:
         _patch_param_wrapper_one_expert_delta()
     E_pad = per_rank * tp
@@ -8082,6 +8129,8 @@ _UNSUPPORTED_OPTIMIZERS = (
     "torchao",
     "q_galore",
 )
+# torchao AdamW8bit / AdamW4bit step DTensors once _tp_localize_bnb prepares them.
+_TORCHAO_LOW_BIT_OPTIMIZERS = ("adamw_torch_8bit", "adamw_torch_4bit")
 
 
 def _tp_meshes(model):
@@ -8203,7 +8252,11 @@ def _refuse_tp_trainer_args(
         if getattr(args, flag, False):
             problems.append(flag)
     optim = _optim_name(args)
-    if any(key in optim for key in _UNSUPPORTED_OPTIMIZERS) and not _keeps_bnb(optim, cpu_shards):
+    if (
+        any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
+        and optim not in _TORCHAO_LOW_BIT_OPTIMIZERS
+        and not _keeps_bnb(optim, cpu_shards)
+    ):
         problems.append(f"optim = '{optim}' (use 'adamw_torch' or 'adamw_8bit')")
     config = getattr(args, "accelerator_config", None)
     if getattr(config, "dispatch_batches", None):
@@ -8426,15 +8479,18 @@ def tp_trainer_setup(
 
 
 def _tp_localize_bnb(optimizer):
-    """A bitsandbytes Adam / AdamW steps the local shards of the tp DTensors (fsdp2_bnb_optim)."""
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _localize_bnb_optimizer
+    from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
 
     inner = _inner_optimizer(optimizer)
+    if prepare_torchao_dtensor_optimizer(inner):
+        return
     if _localize_bnb_optimizer(optimizer) or not _is_bnb_optimizer_class(type(inner)):
         return
     raise RuntimeError(
         f"Unsloth: a tensor parallel model's parameters are DTensors, which this bitsandbytes optimizer "
-        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW step local shards. Use optim = "
+        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards. "
+        "Use optim = "
         "'adamw_8bit' or 'adamw_torch'." + _env_hint()
     )
 

@@ -157,8 +157,9 @@ def _full_value(
     p,
     value,
     layouts = None,
+    dst = None,
 ):
-    """Collective over the group sharding `p`: the 1-GPU tensor of `value`, laid out as `p` is."""
+    """Collective over `p`'s group: `value` as a 1-GPU tensor laid out as `p`; for EP `p`, only `dst` receives it."""
     if _is_dtensor(p):
         from .tp_native import _dtensor_api, _full
 
@@ -180,7 +181,11 @@ def _full_value(
         return _full(value, p, layouts().get(id(p))).detach()
     if _ep_layout(p) is not None:
         from .ep_native import _gather_expert, _mesh
-        return _gather_expert(p, _mesh(model).get_group(), value = value.to(p.device))
+
+        group = _mesh(model).get_group()
+        if dst is not None and dst not in _dist().get_process_group_ranks(group):
+            return None
+        return _gather_expert(p, group, value = value.to(p.device), dst = dst)
     return value.detach()
 
 
@@ -395,9 +400,16 @@ def _like(value, shape):
     return value
 
 
-def _normalize_entry(entry, eps = 1e-8):
+def _normalize_entry(
+    entry,
+    eps = 1e-8,
+    adam = True,
+    stepped_on = None,
+):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
-    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
+    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state).
+    adam = False (bitsandbytes Lion / AdEMAMix resumed as such): float32 state1 / state2 under their own keys.
+    stepped_on: the device the 8-bit codes were stepped on (AdEMAMix's absmax1 layout), default their own."""
     from .fsdp2_bnb_optim import _dequantize
 
     wrapped = entry.get(_BNB_WRAPPED)
@@ -405,7 +417,7 @@ def _normalize_entry(entry, eps = 1e-8):
         wrapped, dict
     ):  # bitsandbytes >= 0.48 nests the quantized state (FSDP compatibility)
         entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **wrapped}
-    if ("state1" in entry) != ("state2" in entry):
+    if adam and ("state1" in entry) != ("state2" in entry):
         return None
     if any(k + "_absmax" in entry for k in _TORCH_ADAM_KEYS.values()):
         from ..optimizers.cpu_offload_step import float_moments
@@ -426,10 +438,11 @@ def _normalize_entry(entry, eps = 1e-8):
             elif torch.is_tensor(value) and value.dtype == torch.uint8:
                 if f"qmap{key[-1]}" not in entry or f"absmax{key[-1]}" not in entry:
                     return None
-                value = _dequantize(entry, key, value.device)
+                value = _dequantize(entry, key, value.device, stepped_on = stepped_on)
             else:
                 value = value.float()
-            key = _TORCH_ADAM_KEYS[key]
+            if adam:
+                key = _TORCH_ADAM_KEYS[key]
         elif key == "step":
             if _is_dtensor(value):
                 value = value.to_local()
@@ -635,7 +648,8 @@ def portable_optimizer_state(model, optimizer):
         )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
-    # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
+    # keeps only its own, then sends them one parameter at a time.
+    # An expert parallel tensor gathers onto its owner only (same owner on every rank).
     merged, held = {}, {}
     layouts = _layouts_of(model)
     for n, p in _trainables(model):
@@ -651,7 +665,13 @@ def portable_optimizer_state(model, optimizer):
                     value = torch.zeros(
                         _local(p).shape, dtype = torch.float32, device = _local(p).device
                     )
-                value = _full_value(model, p, value, layouts)
+                value = _full_value(
+                    model,
+                    p,
+                    value,
+                    layouts,
+                    dst = owner[n] if dist is not None and _ep_layout(p) is not None else None,
+                )
             else:
                 value = entry.get(key)
                 if value is None:
@@ -904,9 +924,21 @@ def as_named_state(model, inner, state_dict):
     named = _named_from_positional(model, inner, state_dict)
     shapes = {n: tuple(p.shape) for n, p in _named_parameters(model)}
     eps = {n: g.get("eps", 1e-8) for g in named["param_groups"] for n in g["params"]}
+    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer
+
+    # bitsandbytes Lion (state1 only) and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
+    adam = not (
+        is_local_shard_bnb_optimizer(inner)
+        and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
+    )
+    # AdEMAMix 8-bit codes carry their absmax1 layout; only an all-zero tail falls back to where this run steps.
+    stepped_on = next(
+        (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
+        None,
+    )
     state = {}
     for name, entry in named["state"].items():
-        entry = _normalize_entry(entry, eps.get(name, 1e-8))
+        entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
         if name in shapes:

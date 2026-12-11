@@ -720,6 +720,14 @@ class TrainingStartRequest(BaseModel):
             "and expert parallel runs save synchronously, so it is refused there"
         ),
     )
+    nvtx_ranges: bool = Field(
+        False,
+        description = (
+            "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
+            "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
+            "unless a profiler is attached"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")
@@ -793,6 +801,15 @@ class TrainingStartRequest(BaseModel):
         None,
         max_length = 200,
         description = 'With parallel_mode "custom": the UNSLOTH_PARALLEL layout, e.g. "dp=2,tp=2".',
+    )
+    fsdp2_row_sharded_embedding: bool = Field(
+        False,
+        description = (
+            "Native FSDP2 runs only: serve a trainable input embedding from each rank's own rows "
+            "(UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING=1), so the whole table is never all-gathered. Off by default as "
+            "in Unsloth; Unsloth ignores it, with a log line, where the embedding unit is CPU offloaded or not a "
+            "plain nn.Embedding."
+        ),
     )
 
     s3_config: Optional[S3Config] = Field(

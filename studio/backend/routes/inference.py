@@ -15289,14 +15289,26 @@ def _estimate_gguf_required_gb(
             and not _draft_pinned_to_cpu
         )
         # Auto skips DFlash when extras own --spec-type or name their own drafter; the loader uses that one.
-        # Auto only prices DFlash under the loader's UNSLOTH_AUTO_DFLASH opt-in; otherwise it launches MTP.
+        # Unset Qwen4 may load DFlash by free VRAM, which this estimate can't read: charge the larger drafter.
         _auto_dflash = (
             _spec_mode == "auto"
-            and _auto_dflash_enabled()
             and not _extra_args_own_spec
             and not _extras_own_drafter
             and not _draft_pinned_to_cpu
         )
+        if _auto_dflash and not _auto_dflash_enabled():
+            from core.inference.llama_cpp import _auto_dflash_mode, _is_qwen4_family
+            _auto_dflash = _auto_dflash_mode() == "spill" and _is_qwen4_family(
+                (
+                    getattr(config, "identifier", None),
+                    getattr(config, "gguf_hf_repo", None),
+                    getattr(config, "gguf_file", None),
+                ),
+                (),
+            )
+            _auto_dflash_undecided = _auto_dflash
+        else:
+            _auto_dflash_undecided = False
         # Mirrors load_model's #11308 rule: Auto on tensor split runs a loadable MTP sidecar, not DFlash.
         if _auto_dflash:
             from core.inference.llama_server_args import _effective_tensor_parallel
@@ -15416,6 +15428,19 @@ def _estimate_gguf_required_gb(
                     and _same_file_key(str(_manual_draft)) != _same_file_key(str(_configured))
                 ):
                     _sized_attrs.append("gguf_dflash_file")
+                    _mtp = getattr(config, "gguf_mtp_file", None)
+                    if (
+                        _auto_dflash_undecided
+                        and not _forced_dflash
+                        and _configured
+                        and _mtp
+                        and Path(_configured).is_file()
+                        and Path(_mtp).is_file()
+                        and _mtp_drafter_loads_standalone(str(_mtp))
+                        and LlamaCppBackend._get_gguf_size_bytes(str(_mtp))
+                        > LlamaCppBackend._get_gguf_size_bytes(str(_configured))
+                    ):
+                        _sized_attrs[-1] = "gguf_mtp_file"
             else:
                 # The launch drops a drafter it cannot open, so charging one would refuse
                 # a load that fits.
@@ -25106,6 +25131,19 @@ async def clear_api_monitor(current_subject: str = Depends(get_current_subject))
     """
     api_monitor.clear(subject = current_subject)
     return {"cleared": True}
+
+
+@studio_router.delete("/monitor/{entry_id}")
+async def delete_api_monitor_entry(
+    entry_id: str, current_subject: str = Depends(get_current_subject)
+):
+    """Drop one row of this caller's API history, scoped exactly like ``DELETE /monitor``."""
+    outcome = api_monitor.remove(entry_id, subject = current_subject)
+    if outcome == "missing":
+        raise HTTPException(status_code = 404, detail = "Monitor entry not found")
+    if outcome == "running":
+        raise HTTPException(status_code = 409, detail = "This request is still running")
+    return {"removed": True}
 
 
 @studio_router.get("/monitor/{entry_id}")

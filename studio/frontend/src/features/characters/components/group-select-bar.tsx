@@ -19,9 +19,9 @@ export function GroupSelectBar({
 }) {
   const t = useT();
   return (
-    <div className="pointer-events-none sticky bottom-6 z-20 mt-8 flex justify-center">
-      <div className="pointer-events-auto flex items-center gap-3 rounded-full bg-popover py-2 pl-5 pr-2 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.35)] ring-1 ring-border">
-        <span className="text-ui-14 text-muted-foreground">
+    <div data-floating-bar={true} className="pointer-events-none sticky bottom-6 z-20 mt-8 flex justify-center">
+      <div className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-3 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
+        <span className="whitespace-nowrap text-sm font-medium">
           {selected.length < 2
             ? t("characters.groupNeedsTwo")
             : t("characters.selectedCount", { count: selected.length })}
@@ -31,11 +31,11 @@ export function GroupSelectBar({
             <Portrait
               key={character.id}
               subject={character}
-              className="size-7 rounded-full text-[0.8rem] ring-2 ring-popover"
+              className="size-7 rounded-full text-[0.8rem] ring-2 ring-sidebar"
             />
           ))}
         </div>
-        <Button variant="primary" className="rounded-full" disabled={selected.length < 2 || starting} onClick={onStart}>
+        <Button variant="dark" className="rounded-full" disabled={selected.length < 2 || starting} onClick={onStart}>
           <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
           {t("characters.startGroupChat")}
         </Button>
