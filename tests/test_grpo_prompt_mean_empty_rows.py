@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two GRPO edge cases with fully masked or empty completions.
-
-1. UNSLOTH_GRPO_LOSS_AGGREGATION=prompt averages tokens within a group, then over groups. A kept
-   group whose completions carry no loss tokens (all clipped / tool only) adds nothing to the sum
-   and must not count in the group denominator, or every active group's gradient shrinks.
-2. The truncation classifier must accept an empty completion token list (custom rollouts) without
-   raising, so every rank reaches TRL's next collective.
-The helpers are lifted from the shipped source with `ast`, so nothing imports unsloth.
-"""
+"""Empty or fully masked GRPO completions; helpers come from the source via ast so unsloth is not imported."""
 
 from __future__ import annotations
 
@@ -76,7 +68,6 @@ def _weights(
 
 
 def _oracle(per_token, loss_mask):
-    # fp64 prompt mean: (1 / groups with loss tokens) * sum_g (1 / tokens in g) * sum_{i in g, t} l_it
     per_token, loss_mask = per_token.double(), loss_mask.double()
     totals = []
     for g in range(per_token.shape[0] // G):
@@ -88,7 +79,6 @@ def _oracle(per_token, loss_mask):
 
 
 def _weighted_loss(per_token, loss_mask, weight):
-    # unsloth_zoo's summed branch: sum over rows of weight * masked token sum.
     return (weight.unsqueeze(1).double() * per_token.double() * loss_mask.double()).sum()
 
 
@@ -105,14 +95,14 @@ def _case(kind):
         [[1, 1, 1, 0, 0], [1, 1, 1, 1, 1], [1, 1, 0, 0, 0], [1, 1, 1, 1, 0]], dtype = torch.float32
     )
     tool_mask = None
-    if kind == "clipped":  # group 1 fully masked (both completions truncated and masked)
+    if kind == "clipped":
         completion_mask[2:] = 0
-    elif kind == "tool_only":  # group 1 is only tool output
+    elif kind == "tool_only":
         tool_mask = torch.ones_like(completion_mask)
         tool_mask[2:] = 0
     elif kind == "all_masked":
         completion_mask.zero_()
-    rewards = torch.tensor([[0.0], [1.0], [1.0], [0.0]])  # both groups have reward variance
+    rewards = torch.tensor([[0.0], [1.0], [1.0], [0.0]])
     return per_token, completion_mask, tool_mask, rewards
 
 
@@ -124,7 +114,6 @@ def test_prompt_mean_counts_only_groups_with_loss_tokens(kind):
     got = _weighted_loss(per_token, loss_mask, weight)
     assert torch.isfinite(weight).all() and torch.isfinite(got)
     torch.testing.assert_close(got, _oracle(per_token, loss_mask), rtol = 1e-6, atol = 1e-7)
-    # Gradient w.r.t. the token losses is the weight on each loss token: compare per token.
     oracle_grad = torch.zeros_like(per_token, dtype = torch.float64)
     active = [g for g in range(2) if loss_mask[g * G : (g + 1) * G].sum() > 0]
     for g in active:
@@ -135,7 +124,6 @@ def test_prompt_mean_counts_only_groups_with_loss_tokens(kind):
     torch.testing.assert_close(
         weight.unsqueeze(1).double() * loss_mask.double(), oracle_grad, rtol = 1e-6, atol = 1e-9
     )
-    # The zero-variance metric keeps its meaning (exclusion off: always 0.0).
     assert metrics["frac_reward_zero_std_excluded"] == [0.0]
 
 
@@ -175,7 +163,6 @@ def _rank(rank, port, queue):
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
     dist.init_process_group("gloo", rank = rank, world_size = 2, timeout = datetime.timedelta(seconds = 20))
     try:
-        # Rank 1 received an empty completion from a custom rollout; rank 0 did not.
         rows = [[5, EOS], [5, 6]] if rank == 0 else [[5, EOS], []]
         flags = _NS["_unsloth_grpo_is_truncated"](_trainer(), rows, None, [EOS, PAD])
         local = torch.tensor(flags)
