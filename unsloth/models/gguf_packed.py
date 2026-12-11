@@ -5925,8 +5925,7 @@ def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
-    # Disk-backed / compressed swapped weights come back as stand-ins, read below once their layer is resident:
-    # a plain state_dict() would read every such layer to the host first and hold it all through the export.
+    # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
         state = base.state_dict(keep_vars = True)
     for key, tensor in state.items():
@@ -5960,7 +5959,7 @@ def _base_state_items_of(base, dtype, resident):
             # parameters stay float32); only a float32 export widens the rest.
             value = tensor.detach()
             if deferred is not None:
-                # A view of the offload slot, which the next layer's fetch overwrites: a host copy, as before.
+                # A view of the offload slot, which the next layer's fetch overwrites.
                 value = value.to("cpu", copy = True)
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)

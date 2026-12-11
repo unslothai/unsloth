@@ -162,15 +162,7 @@ def test_densify_refused_under_offload(swapped):
     assert sw.fetches == 0
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Disk-backed / compressed layers through BlockSwap's own state_dict hook: each layer is read once, by the
-# resident fetch, not also by an up-front state_dict() that holds every layer's host copy through the export.
-# ----------------------------------------------------------------------------------------------------------
-
-
 class _Renamed(nn.Module):
-    """A child whose own state_dict hook writes its weight under another key (like packed expert blocks)."""
-
     def __init__(self, seed):
         super().__init__()
         g = torch.Generator().manual_seed(seed)
@@ -198,8 +190,7 @@ class _DiskModel(_Model):
 
 
 class _DiskBlock:
-    """BlockSwap's block on the disk tier, on the CPU: every host read (state_dict's host_views, the fetch)
-    counts as one read of the layer from disk."""
+    """Disk-tier BlockSwap block on the CPU: each host_views() or fetch() counts as one disk read of the layer."""
 
     def __init__(self, layer, counter):
         self.params = list(dict.fromkeys(layer.parameters()))
@@ -288,7 +279,6 @@ def test_disk_layers_are_read_once_by_the_dense_export(on_disk):
     assert {"layers.0.norm_alias.weight", "layers.0.renamed.w_blocks"} <= set(want)
     got = dict(gp._base_state_items(model, torch.bfloat16))
     _same(got, want)
-    # Reads N, not 2N: no host_views() read up front, one fetch per disk layer.
     assert counter == {
         "host_views": 0,
         "fetch": _LAYERS,
@@ -302,7 +292,6 @@ def test_disk_layers_hold_no_host_copy_before_the_first_tensor(on_disk):
     model, sw, want, counter = on_disk
     items = gp._base_state_items(model, torch.bfloat16)
     name, value = next(items)
-    # Only the first layer was read (by its fetch), not every layer's host copy.
     assert counter["host_views"] == 0 and counter["fetch"] == 1, counter
     items.close()
     assert not any(b.resident for b in sw.blocks)
@@ -349,7 +338,6 @@ def test_failed_shard_write_releases_the_layers_and_the_deferred_scope(
     assert not any(b.resident for b in sw.blocks)
     assert getattr(block_swap._ADAPTER_SAVE, "deferred", None) is None
     assert counter["host_views"] == 0 and counter["fetch"] < _LAYERS + 1, counter
-    # A plain state_dict() afterwards is the usual eager host copy, not stand-ins.
     sd = model.state_dict()
     assert all(not v.is_meta for v in sd.values())
     assert torch.equal(sd["layers.1.renamed.w_blocks"], want["layers.1.renamed.w_blocks"])
