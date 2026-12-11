@@ -454,8 +454,6 @@ def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want)
 
 
 def test_int8_qkv_fusion_frees_each_block_before_the_next():
-    """At most one block's extra QKV is alive while fusing: a 32 GB card ran out of memory after ~40 of 50 blocks
-    when the row pads kept every source projection until the pass ended."""
     import gc
     import weakref
 
@@ -484,7 +482,6 @@ def test_int8_qkv_fusion_frees_each_block_before_the_next():
         A._self_check = orig
     del check
     gc.collect()
-    # checking block i's fused weight: only blocks i.. still hold their sources
     assert alive == [2, 1]
     assert all(r() is None for refs in sources for r in refs)
 
@@ -513,7 +510,6 @@ def test_int8_qkv_fusion_returns_each_blocks_cache(monkeypatch):
     calls = []
     monkeypatch.setattr(A, "_empty_cuda_cache", lambda: calls.append(1))
     assert S._fuse_qkv(model, None) == 2
-    # once per fused block, then once at the end of the pass
     assert len(calls) == 3
 
 
@@ -537,5 +533,4 @@ def test_a_fuse_oom_is_retried_once(monkeypatch, error, fused):
     monkeypatch.setattr(A, "_empty_cuda_cache", lambda: emptied.append(1))
     assert S._fuse_qkv(model, None) == fused
     assert len(calls) == (3 if error == "oom" else 2)
-    # oom: one empty before the retry, then one per fused block and one at the end
     assert len(emptied) == (4 if error == "oom" else 2)

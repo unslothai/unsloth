@@ -1003,7 +1003,6 @@ def _empty_cuda_cache() -> None:
 
 
 def _fuse_parts(to_q: Any, to_k: Any, to_v: Any, group: Optional[int], kind: str) -> Any:
-    """The fused ``to_qkv`` module for three fusable projections (not yet checked)."""
     from torch import nn
 
     from .diffusion_convrot import _install_rotation
@@ -1031,7 +1030,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         return 0
     fused = 0
     for module in _h3_attention_modules(transformer):
-        # no reference to the previous module's projections survives into this one: freed as soon as it fused
+        # release what an unfused previous module still holds
         spec = to_q = to_k = to_v = linear = None
         try:
             spec = _fusable_parts(module)
@@ -1045,13 +1044,12 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
             try:
                 linear = _fuse_parts(to_q, to_k, to_v, group, kind)
                 break
-            except Exception as exc:  # noqa: BLE001 -- retried once below, else left unfused
+            except Exception as exc:  # noqa: BLE001
                 linear = None
                 if attempt or not is_oom_error(exc):
                     if logger is not None:
                         logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
                     break
-            # the freed per-projection blocks are fragments the 3x larger fused weight cannot reuse
             _empty_cuda_cache()
         if linear is None:
             continue
@@ -1069,8 +1067,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         for name in ("to_q", "to_k", "to_v"):
             delattr(module, name)
         fused += 1
-        # hand this block's freed projections back now: kept as allocator cache they cannot hold the next, 3x larger
-        # fused weight, so the load's reserved peak grew by a whole QKV copy (+3.5 GB at 32 GB free)
+        # free now: as allocator cache these blocks cannot hold the next, 3x larger fused weight (+3.5 GB peak)
         spec = to_q = to_k = to_v = linear = None
         _empty_cuda_cache()
     if fused:
