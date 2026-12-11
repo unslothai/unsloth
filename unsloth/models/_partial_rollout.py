@@ -33,6 +33,7 @@ the E carried groups are not trained.
 """
 
 import functools
+import hashlib
 import inspect
 import json
 import math
@@ -613,7 +614,10 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
             trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
             _warn_once(reason, reason)
             return original(trainer, inputs, *args, **kwargs)
-        trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
+        if restored is not None and not _restored_prompts_match(trainer, restored):
+            restored = None
+            trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
+        # Kept until scoring succeeds (popped below), so a failed first step retries with the restored groups.
         state = restored if restored is not None else PartialRolloutState(run)
     fraction, max_age = settings
     group_size = int(trainer.num_generations)
@@ -680,6 +684,7 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
             del trainer._generate_single_turn
     # Published only after scoring succeeded: a retry of the same batch starts from the previous carry.
     trainer._unsloth_partial_rollout = state
+    trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
     trainer._unsloth_partial_rollout_last = record
     if cut_error is not None:
         trainer._unsloth_partial_rollout_refused = cut_error
@@ -702,21 +707,61 @@ def _plain(value):
     return str(value)
 
 
+def _sha(value):
+    return hashlib.sha256(repr(value).encode("utf-8", "backslashreplace")).hexdigest()[:20]
+
+
+def _dataset_fingerprint(dataset):
+    """Identity of the training rows: the datasets fingerprint when there is one, else the length plus a hash of a few
+    evenly spaced rows. None when neither can be read (then no carry is stored)."""
+    if dataset is None:
+        return None
+    try:
+        size = len(dataset)
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if isinstance(fingerprint, str) and fingerprint:
+            return f"datasets:{fingerprint}:{size}"
+        picks = sorted({(i * (size - 1)) // 7 for i in range(8)}) if size else []
+        return f"rows:{size}:{_sha([dataset[i] for i in picks])}"
+    except Exception:
+        return None
+
+
+def _tokenizer_fingerprint(tokenizer):
+    """Vocabulary size, special token ids and chat template; not name_or_path, which is the load path."""
+    if tokenizer is None:
+        return None
+    inner = getattr(tokenizer, "tokenizer", None)
+    if inner is not None and not hasattr(tokenizer, "all_special_ids"):
+        tokenizer = inner
+    try:
+        size = len(tokenizer)
+    except Exception:
+        size = getattr(tokenizer, "vocab_size", None)
+    special = getattr(tokenizer, "all_special_ids", None)
+    return _sha(
+        [
+            size,
+            list(special) if special is not None else None,
+            [
+                getattr(tokenizer, name, None)
+                for name in ("bos_token_id", "eos_token_id", "pad_token_id")
+            ],
+            getattr(tokenizer, "chat_template", None),
+        ]
+    )
+
+
 def _carry_binding(trainer, settings):
     args = getattr(trainer, "args", None)
-    dataset = getattr(trainer, "train_dataset", None)
-    try:
-        dataset_len = len(dataset) if dataset is not None else None
-    except TypeError:
-        dataset_len = None
-    tokenizer = getattr(trainer, "processing_class", None)
     fields = dict(
         fraction = settings[0],
         max_age = settings[1],
         num_generations = getattr(trainer, "num_generations", None),
         num_iterations = getattr(trainer, "num_iterations", getattr(args, "num_iterations", None)),
-        dataset_len = dataset_len,
-        tokenizer = getattr(tokenizer, "name_or_path", None),
+        dataset = _dataset_fingerprint(getattr(trainer, "train_dataset", None)),
+        tokenizer = _tokenizer_fingerprint(getattr(trainer, "processing_class", None)),
+        shuffle_dataset = getattr(trainer, "shuffle_dataset", getattr(args, "shuffle_dataset", None)),
     )
     for name in (
         "steps_per_generation",
@@ -727,6 +772,7 @@ def _carry_binding(trainer, settings):
         "data_seed",
         "max_completion_length",
         "world_size",
+        "ignore_data_skip",
     ):
         fields[name] = getattr(args, name, None)
     return {k: _plain(v) for k, v in fields.items()}
@@ -745,7 +791,41 @@ def _at_generation_boundary(trainer):
     return micro % every == 0 and done % every == 0
 
 
+def _restored_prompts_match(trainer, restored):
+    """A restored carry is used only if its prompts still tokenize to the saved ids (the tokenizer or chat template may
+    have changed under the same fingerprint); otherwise it is dropped instead of failing the first resumed step."""
+    rows = [row for group in restored.carry for row in group.rows]
+    try:
+        prompts = [row.input["prompt"] for row in rows]
+        try:
+            from .rl_replacements import _unsloth_grpo_clean_video_prompts
+            prompts = _unsloth_grpo_clean_video_prompts(prompts, trainer)
+        except ImportError:
+            pass
+        prompt_ids = trainer._tokenize_prompts(prompts)[0]
+        same = len(prompt_ids) == len(rows) and all(
+            list(ids) == row.prompt_ids for ids, row in zip(prompt_ids, rows)
+        )
+    except Exception as error:
+        _restore_refused(f"cannot re-tokenize the carried prompts ({error}).")
+        return False
+    if not same:
+        _restore_refused("the carried prompts tokenize differently now.")
+    return same
+
+
+def _remove_carry_file(output_dir):
+    try:
+        os.remove(os.path.join(output_dir, CARRY_FILE))
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        _warn_once("remove", f"cannot remove an old {CARRY_FILE} ({error}).")
+
+
 def save_partial_rollout_carry(trainer, output_dir):
+    # A checkpoint folder is reused for the same global_step: never leave an older run's carry beside new weights.
+    _remove_carry_file(output_dir)
     state = trainer.__dict__.get("_unsloth_partial_rollout", None)
     if state is None or not state.carry or state.run != id(getattr(trainer, "state", None)):
         return False
@@ -758,10 +838,17 @@ def save_partial_rollout_carry(trainer, output_dir):
             "a checkpoint inside a generation buffer does not store the carried groups; a resume refills the pool.",
         )
         return False
+    binding = _carry_binding(trainer, settings)
+    if binding["dataset"] is None:
+        _warn_once(
+            "save-dataset",
+            "cannot fingerprint the training dataset; a resume refills the pool.",
+        )
+        return False
     data = dict(
         format = _CARRY_FORMAT,
         global_step = int(trainer.state.global_step),
-        binding = _carry_binding(trainer, settings),
+        binding = binding,
         serial = state.serial,
         steps = state.steps,
         aborted_rows = state.aborted_rows,
@@ -797,11 +884,20 @@ def save_partial_rollout_carry(trainer, output_dir):
             "the carried rows hold dataset fields JSON cannot store exactly; a resume refills the pool.",
         )
         return False
-    os.makedirs(output_dir, exist_ok = True)
     path = os.path.join(output_dir, CARRY_FILE)
-    with open(path + ".tmp", "w", encoding = "utf-8") as file:
-        file.write(text)
-    os.replace(path + ".tmp", path)
+    try:
+        os.makedirs(output_dir, exist_ok = True)
+        with open(path + ".tmp", "w", encoding = "utf-8") as file:
+            file.write(text)
+        os.replace(path + ".tmp", path)
+    except OSError as error:
+        # Never fail the checkpoint itself (trainer_state.json is written after this hook).
+        _warn_once("save-io", f"cannot write {CARRY_FILE} ({error}); a resume refills the pool.")
+        try:
+            os.remove(path + ".tmp")
+        except OSError:
+            pass
+        return False
     return True
 
 
@@ -840,11 +936,9 @@ def load_partial_rollout_carry(trainer, checkpoint):
         saved = saved if isinstance(saved, dict) else {}
         changed = sorted(k for k in set(saved) | set(binding) if saved.get(k) != binding.get(k))
         return _restore_refused(f"settings changed ({', '.join(changed)}).")
-    if (
-        not _at_generation_boundary(trainer)
-        or getattr(trainer, "_buffered_inputs", None) is not None
-    ):
-        return _restore_refused("this trainer already holds a generation buffer.")
+    # At a boundary TRL regenerates on the next micro-step, so a kept (consumed) _buffered_inputs is never read.
+    if not _at_generation_boundary(trainer):
+        return _restore_refused("this trainer is inside a generation buffer.")
     state = PartialRolloutState(id(trainer.state))
     try:
         state.serial = int(data["serial"])
@@ -871,7 +965,7 @@ def load_partial_rollout_carry(trainer, checkpoint):
             if group.serial >= state.serial:
                 raise ValueError("a group serial is not below the next serial")
             state.carry.append(group)
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         return _restore_refused(f"malformed carry ({error}).")
     if not state.carry:
         return False
@@ -902,8 +996,7 @@ def wrap_grpo_partial_rollout(trainer_class):
         @functools.wraps(save_rng)
         def _save_rng_state(self, output_dir, *args, **kwargs):
             out = save_rng(self, output_dir, *args, **kwargs)
-            if "_unsloth_partial_rollout" in self.__dict__:
-                save_partial_rollout_carry(self, output_dir)
+            save_partial_rollout_carry(self, output_dir)
             return out
 
         _save_rng_state._unsloth_partial_rollout_wrapped = True
