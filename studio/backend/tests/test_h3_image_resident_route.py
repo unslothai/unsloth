@@ -119,8 +119,15 @@ def test_a_streamer_with_nothing_to_stream_keeps_parameters(h3i, speed):
     assert every.streamed == 0 and not every.handles
     pipe = types.SimpleNamespace(_unsloth_h3_streamers = [every])
     assert speed._dit_streamer_keeps_parameters(pipe)
+    # the pageable streamer moves data into the same parameters too, so the streamed GEMM serves it
     some = h3i.ModuleListStreamer(blocks, "cpu", 1)
     some._unsloth_role = "transformer"
+    assert some.keeps_parameters
+    assert speed._dit_streamer_keeps_parameters(types.SimpleNamespace(_unsloth_h3_streamers = [some]))
+    some.remove()
+    # one that swaps new tensors in per call (a tensor it could not re-wrap) keeps the stock path
+    some = h3i.ModuleListStreamer(blocks, "cpu", 1)
+    some._unsloth_role, some.keeps_parameters = "transformer", False
     assert not speed._dit_streamer_keeps_parameters(
         types.SimpleNamespace(_unsloth_h3_streamers = [some])
     )

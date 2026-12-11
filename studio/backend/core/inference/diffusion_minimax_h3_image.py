@@ -2243,9 +2243,13 @@ def replan_for_encoder(
 
 
 class ModuleListStreamer:
-    """Streams the non-resident members of a ModuleList through the device: a forward pre-hook swaps each tensor for
-    a device copy, the post-hook swaps the host original back (no device-to-host copy). Works for torchao
-    tensor-subclass weights, whose ``.to(device)`` returns a device subclass tensor."""
+    """Streams the non-resident members of a ModuleList through the device from pageable host memory: a forward
+    pre-hook points each parameter / buffer at a fresh device copy of its host data, the post-hook points it back (no
+    device-to-host copy). The tensors keep their identity, as with the pinned prefetch streamer, so the routes keyed on
+    a Linear's own weight (the streamed int8 GEMM, the shared Q / K / V quant, the fused SwiGLU) serve both streamers
+    alike and a pageable render computes the pinned one's bytes. torchao wrapper weights move as the pinned streamer
+    moves them (``diffusion_offload_prefetch._point_at``); a tensor that cannot be re-wrapped falls back to a device
+    copy swapped in per call, and ``keeps_parameters`` turns False."""
 
     def __init__(self, modules: Any, device: Any, resident: int) -> None:
         import torch
@@ -2253,6 +2257,7 @@ class ModuleListStreamer:
         self.device = torch.device(device)
         self.handles = []
         self.streamed = 0
+        self.keeps_parameters = True
         self._host: dict = {}
         modules = list(modules)
         # host first: rebuilt after a spread pinned streamer, other blocks become resident, so free before placing
@@ -2262,34 +2267,102 @@ class ModuleListStreamer:
             if index < resident:
                 module.to(self.device)
                 continue
-            self._host[id(module)] = [
-                (owner, kind, name, tensor)
-                for owner in module.modules()
-                for kind, table in (("p", owner._parameters), ("b", owner._buffers))
-                for name, tensor in table.items()
-                if tensor is not None
-            ]
+            entries = []
+            for owner in module.modules():
+                for kind, table in (("p", owner._parameters), ("b", owner._buffers)):
+                    for name, tensor in table.items():
+                        if tensor is not None:
+                            entries.append((owner, kind, name, tensor, _host_snapshot(tensor)))
+            if any(host is None for *_k, host in entries):
+                self.keeps_parameters = False
+            self._host[id(module)] = entries
             self.handles.append(module.register_forward_pre_hook(self._onload))
             self.handles.append(module.register_forward_hook(self._offload))
             self.streamed += 1
 
     def _onload(self, module: Any, args: Any) -> None:
         import torch
-        for owner, kind, name, tensor in self._host[id(module)]:
-            moved = tensor.to(self.device, non_blocking = True)
-            if kind == "p":
-                owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
-            else:
-                owner._buffers[name] = moved
+
+        from .diffusion_offload_prefetch import _inner, _point_at, _to_device
+        for owner, kind, name, tensor, host in self._host[id(module)]:
+            if host is None:
+                # legacy: a per-call device copy replaces the entry, the host original comes back after the call
+                moved = tensor.to(self.device, non_blocking = True)
+                if kind == "p":
+                    owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
+                else:
+                    owner._buffers[name] = moved
+                continue
+            # copied on the current stream, which the block's compute follows: no event to wait on
+            _point_at(tensor, _to_device(host, self.device), bool(_inner(tensor)), _swap_tensors)
 
     def _offload(self, module: Any, args: Any, output: Any) -> None:
-        for owner, kind, name, tensor in self._host[id(module)]:
-            (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+        for owner, kind, name, tensor, host in self._host[id(module)]:
+            if host is None:
+                (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+            else:
+                _point_back(tensor, host)
 
     def remove(self) -> None:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        # a forward that raised skipped its post-hook: its block still reads device copies
+        for entries in self._host.values():
+            for owner, kind, name, tensor, host in entries:
+                if host is None:
+                    (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+                elif _leaves_off(tensor, host):
+                    _point_back(tensor, host)
+
+
+def _host_snapshot(tensor: Any) -> Any:
+    """The host data ``tensor`` is pointed back at after each call, held apart from ``tensor`` itself: a plain view
+    of its storage, or a new wrapper over a wrapper subclass's inner tensors; None when it cannot be re-wrapped."""
+    import torch
+
+    from .diffusion_offload_prefetch import _inner, _rewrap
+
+    if not _inner(tensor):
+        return tensor.data if type(tensor) in (torch.Tensor, torch.nn.Parameter) else None
+    try:
+        return _rewrap(tensor)
+    except Exception:  # noqa: BLE001 - not flattenable: the per-call swap stays
+        return None
+
+
+def _swap_tensors(param: Any, source: Any) -> None:
+    """A wrapper weight's first move to the device: the wrapper itself must report it (swap), as the pinned streamer
+    does; a weight that cannot be swapped (a weakref holds it) takes the new inner tensors instead."""
+    import torch
+
+    from .diffusion_offload_prefetch import _inner
+
+    try:
+        torch.utils.swap_tensors(param, source)
+    except RuntimeError:
+        for name, x in _inner(source):
+            setattr(param, name, x)
+
+
+def _point_back(tensor: Any, host: Any) -> None:
+    """``tensor`` reads ``host``'s data again; ``host`` is left untouched."""
+    from .diffusion_offload_prefetch import _inner
+
+    inner = _inner(host)
+    if not inner:
+        tensor.data = host
+        return
+    for name, x in inner:
+        setattr(tensor, name, x)
+
+
+def _leaves_off(tensor: Any, host: Any) -> bool:
+    from .diffusion_offload_prefetch import _plain_leaves
+
+    have = [x.data_ptr() for x in _plain_leaves(tensor)]
+    want = [x.data_ptr() for x in _plain_leaves(host)]
+    return have != want
 
 
 PARKED_ATTR = "_unsloth_h3_parked"
