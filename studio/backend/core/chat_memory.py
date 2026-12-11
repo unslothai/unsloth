@@ -382,15 +382,14 @@ def execute(arguments, thread_id):
         if isinstance(value, str) and key == "fictional_dog_name" and extraction.dog_name(value):
             conn = _connection()
             try:
-                automatic = memory_store._find_by_key(
-                    conn, scope, project_id, profile, extraction.DOG_NAME_KEY
-                )
-                if (
-                    automatic and automatic["provenance"] == "dreaming"
-                    and extraction.dog_name(automatic["fact"])
-                    and not memory_store._find_by_key(conn, scope, project_id, profile, key)
-                ):
-                    key = automatic["key"]
+                if not memory_store._find_by_key(conn, scope, project_id, profile, key):
+                    automatic = [
+                        row for capture_key in (extraction.DOG_NAME_KEY, extraction.DOG_NAME_CAPTURE_KEY)
+                        if (row := memory_store._find_by_key(conn, scope, project_id, profile, capture_key))
+                        and row["provenance"] == "dreaming" and extraction.dog_name(row["fact"])
+                    ]
+                    if len(automatic) == 1:
+                        key = automatic[0]["key"]
             finally:
                 conn.close()
         revision = update(
@@ -487,7 +486,14 @@ def apply_to_request(payload, resident_context_length = None):
         block = context(thread_id, limit, scheduled)
     messages = list(payload.messages or [])
     selected_text = block["text"]
-    if not selected_text:
+    if block.get("status") == "enabled" and scheduled is None:
+        memory_guidance = (
+            "Only report a persistent memory change as successful when a memory tool confirms it. "
+            "Background capture, if enabled, runs separately after the chat is saved. "
+            "You cannot confirm its results from this reply."
+        )
+        block["text"] = f"{selected_text}\n\n{memory_guidance}" if selected_text else memory_guidance
+    elif not selected_text:
         if (
             getattr(payload, "studio_tool_history", None) is True
             and not getattr(payload, "tools", None)

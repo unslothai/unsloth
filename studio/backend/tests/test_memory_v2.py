@@ -30,7 +30,7 @@ def test_browser_memory_lifecycle(tmp_path, monkeypatch, tool_state, capture_aft
         "learned_memory_enabled": True,
         "memory_retrieval_enabled": True,
         "memory_auto_capture": True,
-        "memory_dreaming_enabled": True,
+        "memory_dreaming_enabled": tool_state != "unavailable",
         "memory_semantic_enabled": False,
     })
 
@@ -43,8 +43,11 @@ def test_browser_memory_lifecycle(tmp_path, monkeypatch, tool_state, capture_aft
     def request(thread_id, text):
         payload = SimpleNamespace(
             thread_id = thread_id, messages = [ChatMessage(role = "user", content = text)],
+            enable_tools = tool_state != "unavailable",
         )
-        return chat_memory.apply_to_request(payload, 32768)
+        memory_text = chat_memory.apply_to_request(payload, 32768)
+        assert "Only report a persistent memory change as successful" in payload.messages[0].content
+        return memory_text
 
     def turn(number, text, writes = ()):
         mid = f"user-{number}"
@@ -54,7 +57,8 @@ def test_browser_memory_lifecycle(tmp_path, monkeypatch, tool_state, capture_aft
         })
         request("memory-chat", text)
         file_history.set_turn("memory-chat", mid)
-        chat_memory.offer("memory-chat")
+        if writes:
+            chat_memory.offer("memory-chat")
         try:
             results = [
                 chat_memory.execute({"scope": "personal", "key": key, "value": value}, "memory-chat")
@@ -91,10 +95,12 @@ def test_browser_memory_lifecycle(tmp_path, monkeypatch, tool_state, capture_aft
     results = turn(1, "Remember that " + compound, tool_writes)
     if tool_state == "partly_failed":
         assert results[1].startswith("Error:")
+    elif tool_state == "unavailable":
+        assert not active()
     else:
         assert all(result.startswith("Memory updated:") for result in results)
     if not capture_after_forget:
-        dreaming.run_once(force = True)
+        dreaming.run_once()
     assert len(active()) == 3
     if tool_state == "completed":
         assert all(row["source_message_ids"] == ["user-1"] for row in active())
@@ -129,6 +135,7 @@ def test_browser_memory_lifecycle(tmp_path, monkeypatch, tool_state, capture_aft
     turn(6, "What do you remember about my dog?")
     turn(7, "Do not remember this.")
     turn(8, "Remember this correction.")
+    turn(9, "I prefer extremely long replies. Do not remember this.")
     dreaming.run_once(force = True)
     rows = active()
     assert len(rows) == 2
@@ -162,6 +169,68 @@ assert 'Atlas' not in fresh and 'Orion' not in fresh
 """, str(path)],
         check = True,
     )
+
+
+def test_dog_capture_and_forgetting_preserve_unrelated_keys(db):
+    conn = _conn(db)
+    unrelated = "The project's dog_name identifier uses snake case."
+    store.add(conn, scope = "personal", fact = unrelated, key = "dog_name")
+    text = "Remember that my fictional dog's name is Atlas."
+    capture = extraction.extract_explicit(text, message_id = "first")
+    extraction.apply_capture(conn, capture, thread_id = "chat", text = text)
+    text = "Actually, my dog's name is now Orion, not Atlas. Remember this correction."
+    extraction.apply_capture(
+        conn, extraction.extract_explicit(text, message_id = "second"), thread_id = "chat", text = text,
+    )
+    active = store.list_records(conn, scopes = [("personal", None)])
+    assert {row["fact"] for row in active} == {unrelated, "The user's fictional dog's name is Orion."}
+    dog = next(row for row in active if row["fact"] != unrelated)
+    store.forget_record(conn, dog["id"], permanent = True)
+    assert [row["fact"] for row in store.list_records(conn, scopes = [("personal", None)])] == [unrelated]
+
+
+def test_forget_old_dog_revision_preserves_new_subject_and_edited_summary(db):
+    from core import chat_memory
+
+    conn = _conn(db)
+    conn.execute("INSERT INTO chat_threads(id, model_type) VALUES('t1', 'base')")
+    dog, _ = store.add(conn, scope = "personal", fact = "My dog's name is Orion.", key = "memo")
+    replacement = "User prefers short examples."
+    current, _ = store.add(conn, scope = "personal", fact = replacement, key = "memo")
+    store.mirror_legacy_record(conn, current)
+    store.set_summary(conn, scope = "personal", project_id = None, text = dog["fact"])
+    store.forget_record(conn, dog["id"], permanent = True)
+    conn.commit()
+    assert store.get(conn, dog["id"]) is None
+    assert store.get(conn, current["id"])["status"] == "active"
+    assert store.summary(conn, scope = "personal")["text"] == dog["fact"]
+    assert chat_memory.read()["entries"]["memo"]["value"] == replacement
+    for retrieval in (True, False):
+        db[1]["memory_retrieval_enabled"] = retrieval
+        context = chat_memory.context("t1", 32768, query = "What do you remember about me?")["text"]
+        assert replacement in context and "Orion" not in context
+
+
+def test_forgetting_does_not_discard_unrelated_clauses_in_a_mixed_scope_compound(db):
+    conn = _conn(db)
+    conn.execute("INSERT INTO chat_threads(id, model_type, project_id) VALUES('chat', 'base', 'p')")
+    compound = "My dog's name is Atlas, and this project uses SQLite."
+    conn.execute(
+        "INSERT INTO chat_messages(id, thread_id, role, content_json) VALUES('source', 'chat', 'user', ?)",
+        (json.dumps("Remember that " + compound),),
+    )
+    record, _ = store.add(
+        conn, scope = "personal", fact = compound, key = "old_compound", thread_id = "chat",
+        message_ids = ["source"], provenance = "dreaming",
+    )
+    dog, _ = store.add(conn, scope = "personal", fact = "My dog's name is Atlas.", key = "dog_name", thread_id = "chat")
+    store.forget_record(conn, dog["id"], permanent = True)
+    retained = store.get(conn, record["id"])
+    assert retained["status"] == "archived"
+    assert retained["fact"] == "This project uses SQLite."
+    assert store.get(conn, dog["id"]) is None
+    assert "Atlas" not in store.summary(conn, scope = "personal")["text"]
+    assert not store.list_records(conn, scopes = [("project", "p")])
 
 
 @pytest.fixture

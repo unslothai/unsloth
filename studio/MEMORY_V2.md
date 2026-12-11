@@ -117,6 +117,13 @@ scope ownership and revision before writing. Auto-extracted keys get a
 deterministic hash suffix so two different extracted facts cannot silently
 supersede each other through a generic key.
 
+An immediate change requires an executable Memory tool and a successful tool
+result. The Tools switch controls the general Studio tool catalog. Eligible
+memory-enabled chats can also get a memory-only tool loop. Automatic capture
+processes persisted user messages separately, even when the Memory tool is
+unavailable. It can run after the model replies. The model is instructed to
+confirm persistent changes only after a successful Memory tool result.
+
 Background capture is deliberately conservative. `extract_explicit()` accepts
 only user-role statements such as:
 
@@ -420,9 +427,15 @@ not a memory change.
   retrieval and never authorize deletion or replacement.
 - Chat forgetting requires a successful keyed Memory tool operation or a
   Memory Manager delete. The narrow dog-name rule handles verified
-  source-linked capture and known variants. Pre-existing orphan compounds
-  without a surviving linked name may need individual review in the manager.
-  Edited summaries and historical chat transcripts remain user content.
+  source-linked capture and known variants. For verified compounds, unrelated
+  clauses that cannot safely stay active are retained in a redacted archive
+  for review. Older orphan compounds can require individual edits or deletion
+  in the manager.
+- User-edited memory summaries remain visible in the manager. Neither edited
+  nor generated memory summaries are injected into inference. Recall uses
+  scoped active records or the Default profile's legacy mirror. Historical
+  chat messages can still contain the original facts and can supply them when
+  continuing or searching that conversation.
 - Model extraction remains probabilistic. The live campaign covers one local
   model and a fixed prompt set; results will vary by model and wording.
 - `valid_from`/`valid_to` are stored, but the UI does not expose as-of queries.

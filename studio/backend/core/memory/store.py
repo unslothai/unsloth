@@ -361,7 +361,7 @@ def _legacy_size(entries: dict) -> int:
     )
 
 
-def mirror_legacy_forget(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+def mirror_legacy_forget(conn: sqlite3.Connection, row: sqlite3.Row, *, match_key: bool = True) -> None:
     """Remove a forgotten fact from the legacy blob.
 
     The old ``learned_memory`` blob is still the fallback when structured
@@ -382,7 +382,7 @@ def mirror_legacy_forget(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     for key in list(entries):
         entry = entries.get(key) or {}
         value = _norm_fact(entry.get("value", "")) if isinstance(entry, dict) else ""
-        if (row["key"] and key == row["key"]) or (fact and value == fact):
+        if (match_key and row["key"] and key == row["key"]) or (fact and value == fact):
             entries.pop(key, None)
             changed = True
     if changed:
@@ -934,10 +934,13 @@ def forget_record(
     from core.memory.extraction import dog_name
 
     if row["key"] and dog_name(row["fact"]):
-        related = conn.execute(
-            "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? AND key=?",
-            (row["scope"], row["project_id"], row["profile"], row["key"]),
-        ).fetchall()
+        related = [
+            revision for revision in conn.execute(
+                "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? AND key=?",
+                (row["scope"], row["project_id"], row["profile"], row["key"]),
+            )
+            if dog_name(revision["fact"])
+        ]
     _forget_related(conn, related, permanent = permanent, actor = actor)
     return True
 
@@ -1016,8 +1019,10 @@ def _forget_row(
 ) -> None:
     _write_tombstone(conn, row, row["fact_hash"], permanent = permanent)
     _invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
-    mirror_legacy_forget(conn, row)
-    if row["key"]:
+    active = _find_by_key(conn, row["scope"], row["project_id"], row["profile"], row["key"]) if row["key"] else None
+    owns_key = active is None or active["id"] == row["id"]
+    mirror_legacy_forget(conn, row, match_key = owns_key)
+    if row["key"] and owns_key:
         # Pending proposals under the same key are the same subject. Keeping
         # their text after a forget request would defeat the deletion.
         proposals = conn.execute(

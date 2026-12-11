@@ -381,6 +381,7 @@ def _rewrite(kind: str, clause: str) -> str:
 
 
 DOG_NAME_KEY = "dog_name"
+DOG_NAME_CAPTURE_KEY = "captured_dog_name"
 _DOG_SUBJECT = r"(?:my|your|(?:the )?user['’]s) (?P<fictional>fictional )?dog['’]s name"
 _NAME = r"[\w'-]+(?: [\w'-]+){0,2}?"
 _DOG_NAME = re.compile(
@@ -403,6 +404,7 @@ _DANGLING_INSTRUCTION = re.compile(
     r"\b(?:remember|forget)\b",
     re.IGNORECASE,
 )
+_NO_CAPTURE = re.compile(r"^(?:please\s+)?(?:do not|don['’]t|never)\s+remember\b", re.IGNORECASE)
 
 
 def dog_name(fact: str) -> re.Match | None:
@@ -477,9 +479,12 @@ def extract_explicit(
         return []
     if any(pattern.search(text) for pattern in (_HYPOTHETICAL, _TEMPORARY, _THIRD_PARTY, _INJECTION)):
         return []
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    if any(_NO_CAPTURE.match(sentence) for sentence in sentences):
+        return []
     operations = []
     seen = set()
-    for sentence in re.split(r"(?<=[.!?])\s+", text):
+    for sentence in sentences:
         if sentence.endswith("?"):
             continue
         command = next((match for pattern, _, _ in _PATTERNS[:3] if (match := pattern.fullmatch(sentence))), None)
@@ -553,6 +558,11 @@ def apply_capture(conn, operations, *, thread_id, text):
                     continue
                 operation.key = current[0]["key"]
                 operation.fact = dog_fact_for_storage(dog_name(operation.fact), dog_name(current[0]["fact"]))
+            elif any(row["status"] == "active" and row["key"] == DOG_NAME_KEY for row in rows):
+                # A tool or user may already use this key for a different subject.
+                operation.key = DOG_NAME_CAPTURE_KEY
+                if any(row["status"] == "active" and row["key"] == operation.key for row in rows):
+                    continue
         applied = apply_operations(conn, [operation], thread_id = thread_id)
         results.extend(applied)
         if operation.key and operation.op == "SUPERSEDE" and applied[0]["ok"]:
@@ -614,6 +624,9 @@ def retire_dog_compounds(conn, target, facts: set[str], *, forgetting = False) -
     """Remove old extractor output only when its source proves the overlap."""
     if not facts or not target["source_thread_id"]:
         return
+    from core.memory.dreaming import _thread_project
+
+    source_project = target["project_id"] or _thread_project(conn, target["source_thread_id"])
     identities = {_fact_identity(fact) for fact in facts}
     rows = conn.execute(
         "SELECT * FROM memory_records WHERE profile=? AND scope=? AND project_id IS ? "
@@ -629,17 +642,33 @@ def retire_dog_compounds(conn, target, facts: set[str], *, forgetting = False) -
             if not command or store.fact_hash(row["fact"]) != store.fact_hash(_sentence(command[1])):
                 continue
             operations = extract_explicit(
-                text, project_id = row["project_id"], message_id = message_id, profile = row["profile"]
+                text, project_id = source_project, message_id = message_id, profile = row["profile"]
             )
             overlap = [op for op in operations if op.key == DOG_NAME_KEY and _fact_identity(op.fact) in identities]
             if not overlap or len(operations) < 2:
                 continue
             # Unrelated standalone clauses can be retained independently of
             # the obsolete compound. Honor any existing tombstones.
-            apply_capture(
-                conn, [op for op in operations if op not in overlap and op.scope == row["scope"]],
+            unrelated = [op for op in operations if op not in overlap]
+            same_scope = [op for op in unrelated if (op.scope, op.project_id) == (row["scope"], row["project_id"])]
+            results = apply_capture(
+                conn, same_scope,
                 thread_id = row["source_thread_id"], text = text,
             )
+            if len(same_scope) != len(unrelated) or any(not result["ok"] for result in results):
+                # Preserve the unrelated text for review, without promoting
+                # it across scopes or leaving the obsolete name in recall.
+                retained = " ".join(
+                    op.fact for op in unrelated
+                    if not store.is_forgotten(conn, op.fact, row["scope"], row["project_id"], row["profile"])
+                    and not store.is_forgotten(conn, op.fact, op.scope, op.project_id, op.profile)
+                )
+                if retained:
+                    store.update_record(conn, row["id"], {"fact": retained, "status": "archived"}, actor = "dreaming")
+                    store._write_tombstone(conn, row, row["fact_hash"], permanent = True)
+                    store._invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
+                    store.mirror_legacy_forget(conn, row)
+                    break
             store._forget_row(conn, row, permanent = True, actor = "dreaming")
             break
 
