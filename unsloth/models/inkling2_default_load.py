@@ -379,6 +379,7 @@ def resolve_inkling2_nf4_experts_only(
     max_memory = None,
     free_bytes = None,
     packed_supported = None,
+    dtype = None,
 ):
     """(load_in_4bit, load_in_16bit) after the default pick. Opt-in with UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1: an NF4
     load of a released Inkling 2 repo that fits one card reads its experts packed and turns them into NF4 on the GPU,
@@ -406,6 +407,7 @@ def resolve_inkling2_nf4_experts_only(
         or quantization_config is not None
         or llm_int8_skip_modules is not None
         or max_memory
+        or str(dtype).replace("torch.", "") == "float32"  # the size table assumes 16-bit attention
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
         or _target_device(device_map) == _UNKNOWN_DEVICE
     ):

@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 
 import pytest
+import torch
 
 import unsloth  # noqa: F401
 from unsloth.models import inkling2_default_load as idl
@@ -570,6 +571,7 @@ def test_experts_only_fit_rule_matches_the_hybrid_resident_rule():
         (MINI, {"device_map": "cpu"}),
         (MINI, {"device_map": {"a": 0, "b": 1}}),
         (MINI, {"packed_ok": False}),
+        (MINI, {"dtype": "float32"}),
     ],
 )
 def test_experts_only_needs_unsloths_own_single_card_nf4(_opted_in, name, flags):
@@ -644,3 +646,28 @@ def test_experts_only_survives_the_nested_from_pretrained(_opted_in):
 
     _load()
     assert seen == {"outer": (False, False), "inner": (False, False), "active": True}
+
+
+def test_experts_only_conversion_keeps_expert_parallel_cut_stacks_packed(monkeypatch):
+    # A stack cut to this rank's experts carries expert parallel's mark and is sharded from the packed stack later;
+    # converting it would drop the mark and its whole-model logical shape.
+    from unsloth.models.packed_expert_loader import _EXPERT_PRELOAD
+
+    pe = inkling2_packed._zoo()
+    if pe is None:
+        pytest.skip("unsloth_zoo without packed expert params")
+
+    class _Stack(pe.Mxfp8ExpertParam):
+        pass
+
+    module = torch.nn.Module()
+    calls = []
+    for name in ("gate_up_proj", "down_proj"):
+        codes = torch.zeros(2, 4, 32, dtype = torch.uint8)
+        scales = torch.full((2, 4, 1), 127, dtype = torch.uint8)
+        module._parameters[name] = _Stack(codes, packed_scales = scales, packed_dtype = torch.bfloat16)
+    monkeypatch.setattr(_Stack, "is_cuda", property(lambda self: True), raising = False)
+    setattr(module._parameters["gate_up_proj"], _EXPERT_PRELOAD, (8, 0, 4))
+    nf4 = (lambda m: True, lambda *a, **k: calls.append(1))
+    assert inkling2_packed._module_packed_to_nf4(module, nf4) == (0, 0)
+    assert calls == [] and isinstance(module._parameters["down_proj"], _Stack)

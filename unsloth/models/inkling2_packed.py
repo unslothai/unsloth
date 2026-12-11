@@ -533,6 +533,10 @@ def _module_packed_to_nf4(
     stacks = [(name, module._parameters.get(name)) for name in ("gate_up_proj", "down_proj")]
     if not all(isinstance(p, pe._PackedExpertParam) and p.is_cuda for _, p in stacks):
         return 0, 0
+    from .packed_expert_loader import _EXPERT_PRELOAD
+
+    if any(getattr(p, _EXPERT_PRELOAD, None) is not None for _, p in stacks):
+        return 0, 0  # expert parallel's cut: sharded from the packed stack, so it stays packed
     had_quant_state = "quant_state" in module.__dict__
     marker = module.__dict__.pop("_unsloth_packed_expert_format", None)
     with torch.no_grad():

@@ -1991,6 +1991,7 @@ class FastLanguageModel(FastLlamaModel):
             cache_dir = kwargs.get("cache_dir", None),
             max_memory = kwargs.get("max_memory", None)
             or (device_map_planner_kwargs or {}).get("max_memory", None),
+            dtype = dtype,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
@@ -3140,6 +3141,7 @@ class FastModel(FastBaseModel):
             cache_dir = kwargs.get("cache_dir", None),
             max_memory = kwargs.get("max_memory", None)
             or (device_map_planner_kwargs or {}).get("max_memory", None),
+            dtype = dtype,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
