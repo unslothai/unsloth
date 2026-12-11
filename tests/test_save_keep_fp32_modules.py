@@ -154,7 +154,7 @@ def _tiny_qwen3_5(dtype):
             layer_types = ["linear_attention", "full_attention"],
         )
     except (KeyError, ValueError):
-        pytest.skip("Qwen3.5 needs a newer transformers")
+        pytest.skip(reason = "this transformers has no qwen3_5_text config (added in 5.x)")
     torch.manual_seed(0)
     return AutoModelForCausalLM.from_config(config).to(dtype)
 

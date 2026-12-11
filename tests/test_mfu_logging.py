@@ -308,12 +308,13 @@ def test_shared_stack_runs_whole_and_packed_stack_is_skipped():
 def test_fused_moe_block_matches_measured_matmul_flops(family):
     """The forward count of a real transformers MoE block equals the matmul FLOPs it runs."""
     from torch.utils.flop_counter import FlopCounterMode
+    import transformers
     from transformers import AutoConfig, AutoModelForCausalLM
 
     try:
         config = AutoConfig.for_model(family)
     except (KeyError, ValueError):
-        pytest.skip(f"{family} needs a newer transformers")
+        pytest.skip(reason = f"transformers {transformers.__version__} has no {family} config")
     tiny = dict(
         hidden_size = 32,
         num_hidden_layers = 1,
