@@ -217,6 +217,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
+    "_merge_reads_live_4bit_base",
     # Inkling 2 merged_16bit routing; _gguf_packed_stub reports no fixture as packed.
     "_inkling2_writer_saves",
 )
