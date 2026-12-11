@@ -1065,9 +1065,7 @@ test("Access hidden with Code and computer use off is saved as sandboxed", () =>
     tools: [],
     access: "sandboxed",
   });
-  // A new task that picked Full access and then turned Code off sends no access at all.
   assert.deepEqual(taskToolPatch({} as never, { ...defaultTaskToolForm(), access: "full" }), {});
-  // An old row with Full access and no Code is left alone until Code comes back.
   const stale = savedTask({ tools: [], access: "full" });
   assert.deepEqual(taskToolPatch(stale, taskToolFormFromTask(stale)), {});
 });

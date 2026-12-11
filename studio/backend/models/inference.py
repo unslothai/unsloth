@@ -2548,7 +2548,9 @@ class LoadProgressResponse(BaseModel):
         description = (
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
-            "RAM via mmap), 'ready' (llama-server reported healthy), or null "
+            "RAM via mmap), 'downloading' (a managed engine such as Strata is "
+            "downloading the model itself; bytes are its figures), 'ready' "
+            "(llama-server reported healthy), or null "
             "when no load is in flight."
         ),
     )
@@ -3202,9 +3204,10 @@ class ChatCompletionRequest(BaseModel):
     _website_policy: Optional[dict] = PrivateAttr(default = None)
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
-    # Scheduled runs see only these skills (None: every enabled skill).
+    # None: every enabled skill.
     _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
+    _scheduled_seed: Optional[int] = PrivateAttr(default = None)
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
     _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 

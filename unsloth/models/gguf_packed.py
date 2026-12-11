@@ -91,13 +91,14 @@ def _reference_linear(
     shape,
     bias = None,
 ):
-    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype)
+    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype, fast_cpu = True)
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
 def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
     return torch.matmul(
-        grad_output, _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype)
+        grad_output,
+        _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype, fast_cpu = True),
     )
 
 
@@ -2471,6 +2472,39 @@ def gguf_dense_load_goes_packed(
 
 
 _AUTO_OFFLOAD_VRAM_SHARE = 0.6
+# ROCm needs more room per GGUF byte: gemma-4-26B-A4B UD-IQ2_XXS (9.2 GiB) peaked at 15.1 GiB in a LoRA step on an
+# R9700, so a 16 GB card (15.6 GiB free, a 59% share) runs out of memory at 0.6.
+_AUTO_OFFLOAD_VRAM_SHARE_ROCM = 0.5
+# AMD APUs: their VRAM is carved from host RAM, so streaming layers to host frees nothing. Matched by
+# arch as well as by is_integrated, which some ROCm builds leave 0 on Strix Halo.
+_ROCM_APU_ARCHS = frozenset(
+    (
+        "gfx90c",
+        "gfx1033",
+        "gfx1035",
+        "gfx1036",
+        "gfx1037",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+    )
+)
+
+
+def _rocm_unified_memory_device(device):
+    """True when the HIP device a load goes to shares host RAM (an APU or MI300A), or cannot be read."""
+    try:
+        props = torch.cuda.get_device_properties(device)
+    except Exception:
+        return True
+    if getattr(props, "is_integrated", 0):
+        return True
+    arch = str(getattr(props, "gcnArchName", "") or "").split(":")[0].strip().lower()
+    if not arch or arch in _ROCM_APU_ARCHS:
+        return True
+    return "mi300a" in str(getattr(props, "name", "") or "").lower()
 
 
 def gguf_packed_offload_default(
@@ -2516,9 +2550,12 @@ def gguf_packed_offload_default(
         device = block_swap_load_device(device_map)
         if device is None or is_integrated_unified_memory_gpu():
             return False
-        # ROCm keeps the old default until measured on discrete AMD cards.
+        # ROCm: discrete cards (RDNA3 / RDNA4, CDNA) take the default; APUs keep the old one.
+        share = _AUTO_OFFLOAD_VRAM_SHARE
         if getattr(torch.version, "hip", None):
-            return False
+            if _rocm_unified_memory_device(device):
+                return False
+            share = _AUTO_OFFLOAD_VRAM_SHARE_ROCM
         free = int(torch.cuda.mem_get_info(device)[0])
         hub_kwargs = {"token": token, "revision": revision}
         hub_kwargs.update(
@@ -2528,7 +2565,7 @@ def gguf_packed_offload_default(
         need = sum(os.path.getsize(path) for path in paths)
     except Exception:
         return False
-    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+    if free <= 0 or need <= share * free:
         return False
     kwargs["offload_layers"] = "auto"
     print(
@@ -3334,12 +3371,29 @@ def _shard_table(path):
     return metadata, entries, pos
 
 
+def _gguf_file_identities(path):
+    """(abspath, (dev, inode, size, mtime_ns)) per shard of `path`, or None if one cannot be read."""
+    try:
+        identities = []
+        for shard in gguf_split_paths(path):
+            st = os.stat(shard)
+            identities.append(
+                (os.path.abspath(shard), (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+            )
+        return identities
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def _record_gguf_base(
     model,
     path,
     fused_rows = None,
+    identities_before_load = None,
 ):
-    """Remember the base GGUF file and fused tensors' per-half rows, so an exported LoRA can name and target them."""
+    """Remember the base GGUF file and fused tensors' per-half rows, so an exported LoRA can name and target them.
+    `identities_before_load` (`_gguf_file_identities` taken before any byte was read) must match the files now,
+    else the streamed export, which copies tensors from these files, is not offered."""
     import re
 
     if not path:
@@ -3360,6 +3414,26 @@ def _record_gguf_base(
     except Exception:
         return
     model._unsloth_gguf_base = identity
+    # Streamed-merge source; not part of the identity written into exported LoRA metadata. The file identities
+    # are the ones from before the load: a file rewritten while it was read could mix two versions, so it is
+    # not recorded as a source at all.
+    identities = _gguf_file_identities(path)
+    if identities is not None and (
+        identities_before_load is None
+        or [stat for _, stat in identities] == [stat for _, stat in identities_before_load]
+    ):
+        model._unsloth_gguf_source = source = os.path.abspath(os.fspath(path))
+        own = next((stat for shard, stat in identities if shard == source), identities[0][1])
+        model._unsloth_gguf_source_mtime = own[3]
+        model._unsloth_gguf_source_identity = own
+        if len(identities) > 1:
+            model._unsloth_gguf_shard_identities = identities
+    try:
+        from .gguf_stream_merge import dense_fingerprints
+        model._unsloth_gguf_dense_fingerprints = dense_fingerprints(model)
+    except Exception as error:
+        model.__dict__.pop("_unsloth_gguf_dense_fingerprints", None)
+        model._unsloth_gguf_dense_fingerprint_error = f"{type(error).__name__}: {error}"[:300]
 
 
 def _gguf_field_value(field, gguf):
@@ -3795,12 +3869,12 @@ def _read_scale(header, info):
     return torch.from_numpy(np.array(data, dtype = np.float32))
 
 
-def _apply_weight_scales(quantizer, model):
-    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
-    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+def _weight_scale_targets(quantizer):
+    """({model parameter name: [(weight name, scale info, source pattern)]}, the renaming's converters) of the
+    file's `.scale` tensors."""
     scales = getattr(quantizer, "_unsloth_weight_scales", None)
     if not scales:
-        return 0
+        return {}, []
     import copy
 
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
@@ -3808,11 +3882,20 @@ def _apply_weight_scales(quantizer, model):
     mapping = copy.deepcopy(quantizer.mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
-    owners = quantizer._unsloth_tensor_owner
     targets = {}
     for weight_name, info in scales.items():
         param_name, pattern = rename_source_key(weight_name, renamings, converters)
         targets.setdefault(param_name, []).append((weight_name, info, pattern))
+    return targets, converters
+
+
+def _apply_weight_scales(quantizer, model):
+    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
+    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+    if not getattr(quantizer, "_unsloth_weight_scales", None):
+        return 0
+    owners = quantizer._unsloth_tensor_owner
+    targets, converters = _weight_scale_targets(quantizer)
     applied = 0
     for param_name, sources in targets.items():
         converter = next((c for c in converters if sources[0][2] in c.source_patterns), None)
@@ -5101,6 +5184,9 @@ def _gguf_packed_patches():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
         def read_header(self, gguf_file):
+            # Before the first byte is read: the streamed export copies from these files and checks them against it.
+            # Unreadable: an empty list, which matches no file, so no source is recorded.
+            self._unsloth_identities_before_load = _gguf_file_identities(gguf_file) or []
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
             config = self.quantization_config
             asked_dequantize = config.dequantize
@@ -5178,6 +5264,7 @@ def _gguf_packed_patches():
                 model,
                 getattr(getattr(self, "header", None), "path", None),
                 getattr(self, "_unsloth_fused_rows", None),
+                getattr(self, "_unsloth_identities_before_load", None),
             )
             return model
 
@@ -5734,6 +5821,18 @@ def _swapped_weights_resident():
         return None
 
 
+def _deferred_swapped_reads():
+    try:
+        from unsloth_zoo.block_swap import deferred_swapped_state_dict
+    except Exception:
+        return contextlib.nullcontext(None)
+    return (
+        deferred_swapped_state_dict()
+        if _swapped_weights_resident() is not None
+        else contextlib.nullcontext(None)
+    )
+
+
 class _ResidentLayers:
     """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
 
@@ -5827,7 +5926,10 @@ def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
-    for key, tensor in base.state_dict(keep_vars = True).items():
+    # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
+    with _deferred_swapped_reads() as resolve:
+        state = base.state_dict(keep_vars = True)
+    for key, tensor in state.items():
         if "lora_" in key or "lora_magnitude_vector" in key:
             continue
         # modules_to_save / trainable-token wrappers: the base is `original_module`; the trained copies are the
@@ -5838,6 +5940,9 @@ def _base_state_items_of(base, dtype, resident):
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
         offloaded = resident.hold(owner_name)
+        deferred = resolve(tensor) if resolve is not None else None
+        if deferred is not None:
+            tensor = deferred
         if offloaded and owner is not None:
             # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
             live = owner._parameters.get(leaf)
@@ -5854,9 +5959,12 @@ def _base_state_items_of(base, dtype, resident):
             # Unpacked tensors keep the dtype the model holds them in (A_log / dt_bias and other kept-float32
             # parameters stay float32); only a float32 export widens the rest.
             value = tensor.detach()
+            if deferred is not None:
+                # A view of the offload slot, which the next layer's fetch overwrites.
+                value = value.to("cpu", copy = True)
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
-            elif offloaded:
+            elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
         if name in seen:

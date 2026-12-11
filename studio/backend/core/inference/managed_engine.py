@@ -113,6 +113,44 @@ def _child_cuda_mask(gpu_ids: list[int]) -> str:
     return pinned or ",".join(str(i) for i in gpu_ids)
 
 
+def _mig_cards() -> set[int] | None:
+    """Cards ``nvidia-smi -L`` lists with MIG partitions; None when the listing failed."""
+    try:
+        from utils.hardware import nvidia
+        return nvidia.get_mig_gpu_indices_or_none()
+    except Exception:
+        return None
+
+
+def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
+    """Studio's GPU ids as the card numbers an engine that masks itself puts in its own mask."""
+    from utils.hardware import hardware
+
+    if platform == "rocm":
+        # The engine's HIP_VISIBLE_DEVICES counts cards after an inherited ROCR_VISIBLE_DEVICES.
+        relative = hardware._rocr_relative_visibility(",".join(str(i) for i in gpu_ids))
+        return [int(i) for i in relative.split(",")] if relative else list(gpu_ids)
+    # On a MIG host Studio's ids are CUDA devices: only the per-device map names the card.
+    rows = _mig_rows(gpu_ids)
+    if rows is not None:
+        if any(row.get("mig") for row in rows):
+            raise ValueError(f"{name} runs only on whole GPUs, not MIG instances. Choose Default.")
+        return [int(row["physical_index"]) for row in rows]
+    if _mig_cards() != set():
+        raise ValueError(
+            "Unsloth could not confirm which whole GPU this is (MIG partitions, or nvidia-smi -L "
+            f"failed), so {name} cannot start on it. Try again, or choose Default."
+        )
+    if hardware._mask_names_cuda_ordinals(hardware._get_parent_visible_gpu_spec()):
+        order = os.environ.get("CUDA_DEVICE_ORDER")
+        raise ValueError(
+            f"{name} numbers GPUs as nvidia-smi does, but Unsloth's CUDA_VISIBLE_DEVICES "
+            f"follows CUDA_DEVICE_ORDER={order}. Set CUDA_DEVICE_ORDER=PCI_BUS_ID."
+        )
+    hardware.resolve_requested_gpu_ids(gpu_ids)
+    return list(gpu_ids)
+
+
 def validate_load(engine: str, request) -> list[int]:
     """Returns the physical GPU ids to launch on, all inside the GPUs Studio may use."""
     profile(engine)
@@ -155,6 +193,10 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine, checked)
         if reason:
             raise ValueError(f"GPU {gpu_id}: {reason}")
+    server = SERVER_ENGINES.get(engine)
+    if server is not None and server.sets_device_mask:
+        # Refused here, before the resident model is unloaded.
+        _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
     info = installed(engine)
     if not info:
         raise ValueError(
@@ -305,6 +347,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             "Choose a compatible engine for this model."
         )
     server.check_model(local, config)
+    server.check_config(metadata if isinstance(metadata, dict) else {})
     gguf_file = None
     if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
         gguf_file = _hub_gguf_filename(config, hf_token)
@@ -796,6 +839,7 @@ class ManagedEngine:
         self.model = None
         self.context = 0
         self.phase = "starting"
+        self.download_bytes = None
         self._cancel = threading.Event()
         self._lock = threading.RLock()
         self._lease = None
@@ -1178,9 +1222,11 @@ class ManagedEngine:
         child_env["PATH"] = os.pathsep.join(
             [info["path"] + "/bin", child_env.get("PATH", os.defpath)]
         )
-        child_env["CUDA_VISIBLE_DEVICES"] = _child_cuda_mask(gpu_ids or [0])
-        if info.get("platform") == "rocm":
-            child_env.update(_rocm_visibility(child_env, gpu_ids or [0]))
+        own_mask = self.server.sets_device_mask
+        if not own_mask:
+            child_env["CUDA_VISIBLE_DEVICES"] = _child_cuda_mask(gpu_ids or [0])
+            if info.get("platform") == "rocm":
+                child_env.update(_rocm_visibility(child_env, gpu_ids or [0]))
         child_env["PYTHONNOUSERSITE"] = "1"
         _point_tls_at_studio_ca_bundle(child_env)
         local = model_path
@@ -1192,9 +1238,8 @@ class ManagedEngine:
 
             paths = get_hf_cache_paths()
             hub_cache = Path(env.get("HF_HUB_CACHE") or paths.hub_cache)
-            if paths.source != "default" or hub_cache != paths.hub_cache:
-                # Only weights and prepared files follow the selected Models location.
-                model_data_dir = hub_cache / STRATA_CACHE_DIR
+            # An engine repair rotates env-* directories. Weights must outlive that rotation.
+            model_data_dir = hub_cache / STRATA_CACHE_DIR
             gguf_file = (options or {}).get("gguf_file")
             build = qwen4_catalog_build(model, gguf_file)
             if not local and not build:
@@ -1206,6 +1251,11 @@ class ManagedEngine:
         runs = engine_root() / self.engine / "run"
         runs.mkdir(mode = 0o700, parents = True, exist_ok = True)
         self._workdir = Path(tempfile.mkdtemp(prefix = "start-", dir = runs))
+        # Studio's mask renumbers the selection from zero.
+        picked = list(gpu_ids or [0])
+        launch_gpus = list(range(len(picked)))
+        if own_mask:
+            launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
@@ -1214,8 +1264,7 @@ class ManagedEngine:
                 port = port,
                 key = self.key,
                 context = self.context,
-                # CUDA_VISIBLE_DEVICES renumbers the selection from zero.
-                gpu_ids = list(range(len(gpu_ids or [0]))),
+                gpu_ids = launch_gpus,
                 workdir = self._workdir,
                 options = dict(options or {}),
                 hub_cache = hub_cache,
@@ -1406,8 +1455,15 @@ class ManagedEngine:
                 # Data-parallel ranks each report their own count; the tightest binds all.
                 self._mamba_blocks = min(int(limit.group(2)), self._mamba_blocks or 1 << 30)
             stage = (self.server or self.adapter).progress(line)
+            # Downloads come before the weights load: a later "x of y GB" line is the engine's own log.
+            if stage == "downloading" and self.phase not in ("starting", "downloading"):
+                stage = None
             if stage and self.phase != "ready":
                 self.phase = stage
+                if stage == "downloading" and self.server is not None:
+                    self.download_bytes = self.server.download(line) or self.download_bytes
+                else:
+                    self.download_bytes = None
             try:
                 clean = self._redact_output(line, exact_secrets)
             except Exception:
@@ -1731,14 +1787,28 @@ class ManagedEngine:
         if continuing:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
+        from .external_provider import StudioTimingClock
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
 
         thinking = False
+        clock = StudioTimingClock()
+        engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
-            if event.get("usage") and stats_holder is not None:
-                stats_holder.setdefault("stats", {})["usage"] = event["usage"]
+            if stats_holder is not None:
+                if isinstance(event.get("timings"), dict):
+                    engine_timed = True
+                    stats_holder.setdefault("stats", {})["timings"] = event["timings"]
+                clock.observe(event)
+                if event.get("usage"):
+                    stats = stats_holder.setdefault("stats", {})
+                    stats["usage"] = event["usage"]
+                    # vLLM and SGLang report none; the last usage update covers the whole reply.
+                    if not engine_timed:
+                        measured = clock.timings(event["usage"])
+                        if measured is not None:
+                            stats["timings"] = measured
             if event.get("error"):
                 error = event["error"] if isinstance(event["error"], dict) else {}
                 constrained = payload.get("response_format", {"type": "text"}) != {"type": "text"}

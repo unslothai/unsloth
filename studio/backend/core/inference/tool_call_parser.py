@@ -326,7 +326,6 @@ _TC_FUNC_CLOSE_RE = _tool_healing._TC_FUNC_CLOSE_RE
 _TC_PARAM_START_RE = re.compile(
     r'<(?:parameter|param)(?:=([\w\.\-]+)|\s+name="([\w\.\-]+)")>[^\S\n]*'
 )
-_TC_PARAM_CLOSE_RE = re.compile(r"\s*</(?:parameter|param)>\s*$")
 
 # Llama-3 ``<|python_tag|>NAME.call(...)``.
 _LLAMA3_PYTHON_TAG = "<|python_tag|>"
@@ -401,9 +400,10 @@ _GEMMA_TC_END = "<tool_call|>"
 # skip_special_tokens strips the wrapper, so streamed Gemma calls arrive bare.
 # A value OPENED by Gemma's string delimiter (``key:<|"|>``); a literal one inside another quote is data.
 _GEMMA_QUOTED_VALUE_RE = re.compile(r'(?:^|[{,\[])\s*[A-Za-z_][\w.\-]*\s*:\s*<\|"\|>')
-_GEMMA_BARE_TC_RE = re.compile(r"(?<!\w)call\s*:\s*([\w\.\-]+)\s*\{")
+# The word-boundary lookbehind sits after the literal: leading it, it stops sre's literal-prefix scan (10x slower).
+_GEMMA_BARE_TC_RE = re.compile(r"call(?<!\wcall)\s*:\s*([\w\.\-]+)\s*\{")
 # Partial prefix so the streaming buffer holds it instead of leaking visible text.
-_GEMMA_BARE_TC_PREFIX_RE = re.compile(r"(?<!\w)call\s*(?::\s*[\w\.\-]*)?$")
+_GEMMA_BARE_TC_PREFIX_RE = re.compile(r"call(?<!\wcall)\s*(?::\s*[\w\.\-]*)?$")
 # Keys start with a letter/underscore so ``10:00, 11:00`` in a value isn't misread as a new key
 _GEMMA_KEY_RE = re.compile(r"\s*([A-Za-z_][\w.\-]*)\s*:")
 # JSON number literals only, as tool_healing decides for the wrapped form (int()/float() take "007", "+1", "nan").
@@ -917,18 +917,12 @@ def _inference_wrapper_spans(text: str) -> list:
     return spans
 
 
+_GEMMA_BARE_TRIGGER_RE = re.compile(r"call\s*:")
+
+
 def _has_gemma_bare_trigger(text: str) -> bool:
     """C-level pre-check: the word call alone matches too often, so also require the regex's colon."""
-    n = len(text)
-    at = text.find(_GEMMA_BARE_SENTINEL)
-    while at >= 0:
-        i = at + len(_GEMMA_BARE_SENTINEL)
-        while i < n and text[i].isspace():
-            i += 1
-        if i < n and text[i] == ":":
-            return True
-        at = text.find(_GEMMA_BARE_SENTINEL, at + 1)
-    return False
+    return _GEMMA_BARE_TRIGGER_RE.search(text) is not None
 
 
 # A fenced json block is a real call for some templates, so skip the fence and mask inside.
@@ -956,6 +950,7 @@ def _has_execution_class_hint(text: str) -> bool:
     return "\\" in text or any(hint in text for hint in _EXECUTION_CLASS_HINTS)
 
 
+@_tool_healing._remember_last
 def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
     """Whole balanced body of each blocked call, raw Gemma values included; an unclosed body runs to EOF."""
     spans: list = []
@@ -2107,9 +2102,13 @@ def _first_foreign_tool_signal(content: str) -> int | None:
     ``<|python_tag|>``, which also runs before the Mistral parser)."""
     first = None
     for sig in ("<tool_call>", "<|tool_call>", "<function=", "<|python_tag|>"):
-        p = content.find(sig)
+        # Only an earlier hit matters, so each scan stops where one could still start before first.
+        p = content.find(sig, 0, len(content) if first is None else first + len(sig) - 1)
         if p >= 0 and (first is None or p < first):
             first = p
+    # Both patterns below open with "<", so neither can start before a first signal with no "<" ahead of it.
+    if first is not None and content.find("<", 0, first) < 0:
+        return first
     attr = _ATTR_FUNC_OPEN_RE.search(content)
     if attr is not None and (first is None or attr.start() < first):
         first = attr.start()
@@ -2196,7 +2195,11 @@ def _inside_leading_markerless_body(
     cursor = 0
     while True:
         gem = _GEMMA_BARE_TC_RE.search(content, cursor)
-        reh = _tool_healing._REHEARSAL_RE.search(content, cursor)
+        reh = (
+            _tool_healing._REHEARSAL_RE.search(content, cursor)
+            if content.find("[ARGS]", cursor) >= 0
+            else None
+        )
         m = min((x for x in (gem, reh) if x is not None), key = lambda x: x.start(), default = None)
         if m is None or m.start() > signal:
             return False
@@ -2578,6 +2581,8 @@ def _parse_tool_call_json(
 
 # Identical to the healer's copy; imported so the two cannot drift.
 _trim_param_value = _tool_healing._trim_param_value
+_strip_param_close = _tool_healing._strip_param_close
+_PARAM_CLOSE_TAGS = ("</parameter>", "</param>")
 _json_object_body = _tool_healing._json_object_body
 
 
@@ -2642,10 +2647,10 @@ def _parse_function_xml(
         if len(param_starts) == 1:
             pm = param_starts[0]
             raw_val = body[pm.end() :]
-            param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+            param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
             if not param_closed:
                 param_unclosed = True
-            val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+            val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
             args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
         else:
             for pidx, pm in enumerate(param_starts):
@@ -2654,10 +2659,10 @@ def _parse_function_xml(
                     param_starts[pidx + 1].start() if pidx + 1 < len(param_starts) else len(body)
                 )
                 raw_val = body[val_start:next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
 
         # Strict mode: a dangling parameter means the call was cut off; a closed zero-parameter call stays valid.
@@ -3191,7 +3196,7 @@ def _parse_gemma_tool_calls(
     # A blocked rehearsal's body is argument text too. One forward pass; restarting is quadratic.
     blocked_spans = []
     _reh_cursor = 0
-    _reh_last_close = content.rfind("}")
+    _reh_last_close = content.rfind("}") if "[ARGS]" in content else -1
     while _reh_last_close >= 0:
         _reh = _tool_healing._REHEARSAL_RE.search(content, _reh_cursor)
         if _reh is None or _reh.end() > _reh_last_close:
@@ -4471,10 +4476,10 @@ def _parse_minimax_tool_calls(
             for pidx, pm in enumerate(params):
                 next_param = params[pidx + 1].start() if pidx + 1 < len(params) else len(body)
                 raw_val = body[pm.end() : next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
             if param_unclosed and not allow_incomplete:
                 continue

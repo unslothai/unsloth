@@ -613,6 +613,15 @@ def apply_speed_optims(
             install_vae_attn_chunks(getattr(pipe, "vae", None), target, logger)
         except Exception as exc:  # noqa: BLE001 - keep stock attention
             _warn(logger, "vae attention chunks", exc)
+    if getattr(target, "backend", None) == "mps":
+        # Bit-identical (same fp32 math, no activation-sized fp32 tensor), so before the `off` return too.
+        try:
+            from .diffusion_vae_rms_mps import install as install_vae_rms_mps
+            applied["vae_rms_mps"] = (
+                install_vae_rms_mps(getattr(pipe, "vae", None), target, logger) > 0
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the stock norm
+            _warn(logger, "vae rms mps", exc)
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
@@ -2036,10 +2045,21 @@ def _fused_vae_planned(pipe: Any) -> bool:
         return False
 
 
+def _rocm_fused_vae_planned(pipe: Any) -> bool:
+    """The ROCm layout-preserving RMS norm pass will patch this VAE (its Triton launches stay out of a compile)."""
+    if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
+        return False
+    try:
+        from . import diffusion_vae_fused  # noqa: PLC0415
+        return diffusion_vae_fused.rocm_will_install(getattr(pipe, "vae", None))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
     than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
-    if _fused_vae_planned(pipe):
+    if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
     from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
 

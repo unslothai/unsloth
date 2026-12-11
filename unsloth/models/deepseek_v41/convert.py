@@ -220,6 +220,13 @@ def released_needs_conversion():
         return True
 
 
+def _looks_local(path):
+    """True for strings that cannot be a Hub repo id: absolute, ~ / . prefixed, a backslash, more than one "/"."""
+    if os.path.isabs(path) or path.startswith((".", "~")):
+        return True
+    return "\\" in path or path.count("/") > 1
+
+
 def _source_dir(
     path,
     subfolder = None,
@@ -229,8 +236,14 @@ def _source_dir(
     sub = str(subfolder or "").replace("\\", "/").strip("/")
     if sub:
         _checked_shard(sub)
-    if os.path.isdir(str(path)):
-        base = str(path)
+    local = os.path.expanduser(os.fspath(path))
+    if os.path.isdir(local):
+        base = local
+    elif _looks_local(local):
+        # A Hub id is "name" or "namespace/name"; anything else is a local path that does not exist.
+        raise FileNotFoundError(
+            f"Unsloth: DeepSeek-V4.1 checkpoint directory {local!r} does not exist (or is not a directory)."
+        )
     else:
         from huggingface_hub import snapshot_download
 

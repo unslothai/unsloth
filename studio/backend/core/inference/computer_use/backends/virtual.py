@@ -34,7 +34,6 @@ class VirtualBackend(Backend):
             self.focused = False
             self.scrolled = 0
             self.events: list[tuple] = []
-            # None: this desktop can't report idle time, until a test calls user_input().
             self.last_input_at: Optional[float] = None
             self.behind: list[FrontWindow] = []
             self.front = FrontWindow(

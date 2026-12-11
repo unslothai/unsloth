@@ -77,8 +77,14 @@ def tile_attrs(vae: Any) -> dict:
 def _empty_cache(device: Any) -> None:
     try:
         import torch
-        if getattr(device, "type", None) == "cuda":
+        kind = getattr(device, "type", None)
+        if kind == "cuda":
             torch.cuda.empty_cache()
+        elif kind == "mps":
+            # Queued work pins Metal buffers, which empty_cache cannot free: drain the queue first.
+            from .diffusion_device import mps_synchronize
+            mps_synchronize()
+            torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
 

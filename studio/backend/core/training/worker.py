@@ -2836,6 +2836,7 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_apex_fused",
         "adamw_4bit_unsloth",
         "adamw_torch_8bit",
+        "adamw_torch_4bit",
         # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
         "lion_8bit",
         "paged_lion_8bit",
@@ -4509,6 +4510,7 @@ def _apply_gguf_int8_base(config: dict) -> None:
 _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
+    ("nvtx_ranges", "UNSLOTH_NVTX"),
 )
 
 
@@ -6225,7 +6227,11 @@ def _create_embedding_progress_callback(
     """TrainerCallback that reports embedding training progress to the parent. ``should_stop`` is
     polled in on_train_begin and on_step_end, so a stop signal arriving mid-run is seen."""
     from transformers import TrainerCallback
-    from core.training.startup_progress import TrainingStartupProgress
+    from core.training.startup_progress import (
+        TrainingStartupProgress,
+        restore_substep_hook,
+        retire_substep_hook,
+    )
 
     startup = TrainingStartupProgress()
 
@@ -6235,6 +6241,7 @@ def _create_embedding_progress_callback(
         _eta = None
 
         def on_train_begin(self, args, state, control, **kwargs):
+            restore_substep_hook(self)
             self._start_step = state.global_step
             self._eta = SessionEta()
             if state.global_step > 0:
@@ -6314,6 +6321,8 @@ def _create_embedding_progress_callback(
                 return control
             if message := startup.step_end(state):
                 _send_status(event_queue, message)
+            if startup.step_finished:
+                retire_substep_hook(self)
 
     return _EmbeddingProgressCallback()
 
@@ -6788,11 +6797,6 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
-    from utils.models.training_defaults import muon_optim_args
-
-    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
-    if optim_args:
-        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:

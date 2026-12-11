@@ -33,8 +33,7 @@ class InvalidSchedule(ValueError):
 
 
 def _check_clock(value: str) -> str:
-    # Stripped, not refused: "09:00\n" passes `$`, so older rows may hold one, and the clock
-    # parse behind this refuses the line break.
+    # Stripped, not refused: `$` let "09:00\n" through, so older rows may hold one.
     value = value.strip()
     if not _CLOCK.fullmatch(value):
         raise ValueError("time must be HH:MM on a 24-hour clock")
@@ -67,7 +66,6 @@ def _check_weekdays(value: list[int]) -> list[int]:
 Clock = Annotated[str, AfterValidator(_check_clock)]
 LocalMinute = Annotated[str, AfterValidator(_check_local_minute)]
 LocalDay = Annotated[str, AfterValidator(_check_local_day)]
-# ISO weekdays: 1 is Monday, 7 is Sunday.
 Weekdays = Annotated[list[int], Field(min_length = 1, max_length = 7), AfterValidator(_check_weekdays)]
 
 
@@ -76,7 +74,7 @@ class _Schedule(BaseModel):
 
     @model_serializer(mode = "wrap")
     def _omit_the_defaults(self, handler: SerializerFunctionWrapHandler):
-        # So a stored schedule compares equal to a resubmitted one that leaves the defaults out.
+        # So a stored schedule equals a resubmitted one that omits the defaults.
         fields = type(self).model_fields
         data = {key: value for key, value in handler(self).items() if value != fields[key].default}
         return {"kind": data.pop("kind"), **data}
@@ -88,14 +86,11 @@ class OnceSchedule(_Schedule):
 
 
 class HourlySchedule(_Schedule):
-    """Every `hours` elapsed, or on the hour grid of a `between` window on the allowed `days`."""
-
     kind: Literal["hourly"]
     hours: int = Field(strict = True, ge = 1, le = 24)
-    # Local clock times in the task's zone, both inclusive: runs at from, from + hours, ... to.
+    # With between or days: from, from + hours, ... to inclusive; otherwise every `hours` elapsed.
     between: Optional[Annotated[list[Clock], Field(min_length = 2, max_length = 2)]] = None
     days: Optional[Weekdays] = None
-    # Last local day, in the task's zone, a run may happen.
     until: Optional[LocalDay] = None
 
     @model_validator(mode = "after")
@@ -106,11 +101,8 @@ class HourlySchedule(_Schedule):
 
 
 class _Repeating(_Schedule):
-    """Daily, weekly or monthly, optionally every `every` days, weeks or months from `start`."""
-
     time: Clock
     every: int = Field(1, strict = True, ge = 1, le = 99)
-    # First local day in the task's zone; present exactly when every is above 1.
     start: Optional[LocalDay] = None
     until: Optional[LocalDay] = None
 
@@ -167,7 +159,7 @@ def _utc(day: date, clock: wall_time, zone: ZoneInfo) -> datetime:
 def _next_calendar(
     schedule: Union[DailySchedule, WeeklySchedule, MonthlySchedule], zone: ZoneInfo, after: datetime
 ) -> Optional[datetime]:
-    """The first run on or after start (default: today), then every N days, weeks (Monday-based) or months."""
+    """Weeks are Monday-based; `start` defaults to today."""
     if isinstance(schedule, MonthlySchedule):
         matches = lambda d: d.day == min(schedule.day, calendar.monthrange(d.year, d.month)[1])
         unit = lambda d: d.year * 12 + d.month - 1
@@ -195,7 +187,6 @@ def _next_calendar(
 def _next_hourly_window(
     schedule: HourlySchedule, zone: ZoneInfo, after: datetime
 ) -> Optional[datetime]:
-    """The first wall-clock slot after `after`: from, from + hours, ... to, on the allowed days."""
     first, last = (
         int(clock[:2]) * 60 + int(clock[3:]) for clock in schedule.between or ("00:00", "23:59")
     )
@@ -238,7 +229,7 @@ def next_run_after(
         if anchor_ms is None:
             following = after_ms + interval_ms
         else:
-            # Keep elapsed intervals through DST and delayed polling; missed runs are skipped.
+            # Elapsed intervals survive DST and delayed polling; missed runs are skipped.
             intervals = max(0, (after_ms - anchor_ms) // interval_ms + 1)
             following = anchor_ms + intervals * interval_ms
     else:

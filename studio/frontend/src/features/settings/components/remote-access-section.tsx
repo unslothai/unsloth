@@ -206,7 +206,7 @@ function RemotePasswordRow({
   );
 }
 
-// `title`: the API screens show this same control as "Cloudflare HTTPS".
+// `title`: the API screens show this same control as "Global HTTPS".
 export function RemoteAccessSection({
   title = "Remote access",
   inline = false,
@@ -221,7 +221,10 @@ export function RemoteAccessSection({
 
   const applyStatus = useCallback((next: RemoteAccessStatus) => {
     setStatus(next);
-    usePlatformStore.setState({ cloudflareUrl: next.url });
+    usePlatformStore.setState({
+      cloudflareUrl: next.url,
+      toolCallsPaused: next.toolCallsPaused,
+    });
   }, []);
 
   // A password change rotates credentials, so drop in-flight polls and re-read.

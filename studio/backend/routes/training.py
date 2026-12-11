@@ -40,6 +40,7 @@ from fastapi.responses import StreamingResponse
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 import asyncio
 from datetime import datetime
 import uuid as _uuid
@@ -2693,6 +2694,7 @@ async def _admit_training_request(
         "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
+        "nvtx_ranges": request.nvtx_ranges,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2961,6 +2963,7 @@ async def start_training(
             if reservation == "existing":
                 return _start_request_response(record)
             if reservation == "conflict":
+                log_job_error("training start", record.message, record.job_id)
                 return _start_request_response(record)
             reserved_start_request_id = request.start_request_id
 
@@ -2991,6 +2994,7 @@ async def start_training(
                 reserved_start_request_id,
                 "Training already active",
             )
+            log_job_error("training start", "Training already active", existing_job_id)
             return TrainingJobResponse(
                 job_id = existing_job_id or "",
                 status = "error",
@@ -3012,6 +3016,7 @@ async def start_training(
                 reserved_start_request_id,
                 message,
             )
+            log_job_error("training start", message)
             return TrainingJobResponse(
                 job_id = "",
                 status = "error",
@@ -3165,12 +3170,12 @@ async def start_training(
                         message = "Training job queued and starting in subprocess",
                     )
             else:
-                progress_error = backend.trainer.training_progress.error
-                _reject_start_request(
-                    backend,
-                    reserved_start_request_id,
-                    progress_error or "Failed to start training subprocess",
+                failure_message = (
+                    backend.trainer.training_progress.error or "Failed to start training subprocess"
                 )
+                # Logged here, not after the shielded await, so a disconnected client does not lose it.
+                log_job_error("training start", failure_message, job_id)
+                _reject_start_request(backend, reserved_start_request_id, failure_message)
             return success
 
         def _run_backend_start() -> bool:
@@ -3179,6 +3184,7 @@ async def start_training(
                 with _diffusion_gpu_admission():
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
+                log_job_error("training start", str(exc), job_id)
                 _reject_start_request(
                     backend,
                     reserved_start_request_id,
@@ -3244,11 +3250,13 @@ async def start_training(
         )
         raise
     except ValueError as e:
-        logger.warning("Rejected training GPU selection: %s", e)
         # Deliberate user-facing GPU-selection validation message.
         validation_message = str(e)
         _reject_start_request(backend, reserved_start_request_id, validation_message)
-        raise HTTPException(status_code = 400, detail = validation_message)
+        log_job_error("training start", validation_message)
+        rejection = HTTPException(status_code = 400, detail = validation_message)
+        rejection._unsloth_error_logged = True
+        raise rejection
     except Exception as e:
         _reject_start_request(
             backend,

@@ -30,6 +30,8 @@ def _reset():
         g8._DEVICE_TILES,
         g8._UNLISTED_PROBE,
         g8._UNLISTED_OK,
+        g8._UNLISTED_LOST,
+        g8._UNLISTED_KEY,
         g8._UNLISTED_TIMING,
         g8._UNLISTED_TILE,
         g8._UNLISTED_RACE,
@@ -256,8 +258,27 @@ def _model():
     return lins, {lins[0]: None, lins[1]: 256, lins[2]: 256}  # one plain, two rotated
 
 
-def _swap(monkeypatch, gemm, rot):
+def _lost_verdict(index = 0):
+    key = (index, "auto", ("tile",))
+    g8._UNLISTED_PROBE[index] = True
+    g8._UNLISTED_TIMING[index] = {"fused": 6086.0, "stock": 5956.0}
+    g8._UNLISTED_LOST[key] = True
+    g8._UNLISTED_KEY[index] = key
+
+
+def _swap(
+    monkeypatch,
+    gemm,
+    rot,
+    opt_in = False,
+    exact = False,
+    cls = None,
+):
     lins, groups = _model()
+    if cls is not None:
+        lins.__class__ = type(cls, (torch.nn.ModuleList,), {})
+    if opt_in:
+        lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 6))
     monkeypatch.setattr(
         g8, "_eligible", lambda m: ("v2", groups[m], None, m.weight) if m in groups else None
@@ -268,7 +289,9 @@ def _swap(monkeypatch, gemm, rot):
     monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: rot)
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
-    count = g8._swap_on(lins, None, 0)
+    if not gemm:
+        _lost_verdict()
+    count = g8._swap_on(lins, None, 0, exact = exact)
     recs = [m.__dict__.get(g8._REC) for m in lins]
     g8.uninstall(lins)
     return count, recs
@@ -294,6 +317,283 @@ def test_swap_unlisted_without_rotq_h16_leaves_rotated_linears_to_main(monkeypat
 def test_swap_unlisted_slower_gemm_swaps_nothing(monkeypatch):
     count, recs = _swap(monkeypatch, gemm = False, rot = True)
     assert count == 0 and recs == [None, None, None]
+
+
+def test_slower_gemm_keeps_the_fused_rotation_where_the_family_opts_in(monkeypatch):
+    """A lost GEMM latency check must not turn off the rotation kernel for an opted-in family."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
+    assert count == 2
+    assert recs[0] is None
+    assert [r[2] for r in recs[1:]] == [True, True]
+    assert not any(r[4] for r in recs[1:])
+
+
+def test_slower_gemm_without_the_rotation_kernel_still_swaps_nothing(monkeypatch):
+    count, recs = _swap(monkeypatch, gemm = False, rot = False, opt_in = True)
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize("raw", ["0", "off"])
+def test_rotation_without_gemm_kill_switch(monkeypatch, raw):
+    monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize("cap", [(10, 0), (10, 3)])
+def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch, cap):
+    """B200-class cards skip the Triton GEMM on purpose (``_UNLISTED_SKIP``), so no lost check can arm it."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    lins, groups = _model()
+    lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    monkeypatch.setattr(
+        g8, "_eligible", lambda m: ("v2", groups[m], None, m.weight) if m in groups else None
+    )
+    monkeypatch.setattr(g8, "_split_cards", lambda t: ())
+    monkeypatch.setattr(g8, "_sm100_route", lambda index, transformer, logger: False)
+    monkeypatch.setattr(g8, "device_config", lambda index: None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    armed = []
+    monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: armed.append(index) or True)
+    monkeypatch.setattr(g8, "_op", lambda: "op")
+    g8._UNLISTED_CARDS.add(0)
+    _lost_verdict()
+    count = g8._swap_on(lins, None, 0)
+    g8.uninstall(lins)
+    assert count == 0 and armed == []
+
+
+def test_eager_exact_install_adds_no_rotation_only_swap(monkeypatch):
+    """``install_eager`` keeps the bit-identical routes only: a lost check swaps no rotation-only Linear there."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True, exact = True)
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_layer_split_rehome_keeps_the_install_exact_flag(monkeypatch, exact):
+    """The per-card re-swap after a layer split used to drop ``exact``, so an eager install could reach ``rotq_h16``."""
+    lins, _ = _model()
+    for m in lins:
+        m.__dict__[g8._MARK] = g8._NO_PREV
+        if exact:
+            m.__dict__[g8._EXACT] = True
+    monkeypatch.setattr(g8, "_split_cards", lambda t: (0, 1))
+    seen = []
+    monkeypatch.setattr(
+        g8,
+        "_swap_on",
+        lambda transformer, logger, index, streamed = False, exact = False: seen.append(exact) or 0,
+    )
+    g8.after_layer_split(lins)
+    assert seen == [exact, exact]
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"fused": 11.0, "stock": 0.0},
+        {"fused": float("inf"), "stock": 10.0},
+        {"fused": float("nan"), "stock": 10.0},
+        {"fused": 11.0, "stock": float("nan")},
+    ],
+)
+def test_invalid_timings_are_not_a_lost_verdict(monkeypatch, timing):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    _Fake(monkeypatch, (8, 6), timing = timing)
+    assert g8.device_config(0) is None
+    assert g8.gemm_lost_latency(0) is False
+
+
+@pytest.mark.parametrize(
+    "stored, lost",
+    [
+        ((False, {"fused": 12.0, "stock": 10.0}), True),
+        ((False, {"fused": float("nan"), "stock": 10.0}), False),
+        ((False, {}), False),
+        ((True, {"fused": 9.0, "stock": 10.0}), False),
+    ],
+)
+def test_stored_verdicts(monkeypatch, stored, lost):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: stored)
+    _Fake(monkeypatch, (8, 6))
+    g8.device_config(0)
+    assert g8.gemm_lost_latency(0) is lost
+
+
+def test_force_mode_after_a_loss_clears_the_verdict(monkeypatch):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    _Fake(monkeypatch, (8, 6), timing = {"fused": 11.0, "stock": 10.0})
+    assert g8.device_config(0) is None and g8.gemm_lost_latency(0) is True
+    monkeypatch.setenv(g8.INT8_GEMM_UNLISTED_ENV, "force")
+    g8.device_config(0)
+    assert g8.gemm_lost_latency(0) is False
+
+
+_MEASURED = ("Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel")
+
+
+@pytest.mark.parametrize("cls", _MEASURED)
+def test_measured_families_keep_the_fused_rotation_after_a_lost_gemm_check(monkeypatch, cls):
+    """Lost sm86 check: generic speed layer families keep rotq_h16 by class (no family attribute)."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = cls)
+    assert count == 2 and recs[0] is None
+    assert [r[2] for r in recs[1:]] == [True, True]
+    assert not any(r[4] for r in recs[1:])
+
+
+@pytest.mark.parametrize("raw", ["0", "off"])
+def test_family_opt_in_kill_switch(monkeypatch, raw):
+    monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = "Flux3Transformer2DModel")
+    assert count == 0 and recs == [None, None, None]
+
+
+def test_family_opt_in_keeps_eager_installs_exact(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(
+        monkeypatch, gemm = False, rot = True, cls = "Flux3Transformer2DModel", exact = True
+    )
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [
+        "FluxTransformer2DModel",
+        "ZImageTransformer2DModel",
+        "Krea2Transformer2DModel",
+        "QwenImageTransformer2DModel",
+        "SomeOtherTransformer",
+    ],
+)
+def test_unmeasured_families_keep_the_old_route_after_a_lost_check(monkeypatch, cls):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = cls)
+    assert count == 0 and recs == [None, None, None]
+
+
+def test_rotation_without_gemm_classes_are_the_measured_ones():
+    """Widening needs an sm86 lost-check measurement: faster, and bytes equal to the passing-check route."""
+    assert g8.ROTQ_WITHOUT_GEMM_CLASSES == frozenset((*_MEASURED, _H3_VIDEO))
+
+
+@pytest.mark.parametrize("cls", _MEASURED)
+def test_family_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch, cls):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+
+    def flags(out):
+        count, recs = out
+        return count, [None if r is None else (r[0], r[1], r[2], r[4]) for r in recs]
+
+    for rot in (True, False):
+        assert flags(_swap(monkeypatch, gemm = True, rot = rot, cls = cls)) == flags(
+            _swap(monkeypatch, gemm = True, rot = rot)
+        )
+
+
+def test_rotation_without_gemm_archs_are_the_measured_ones():
+    assert g8.ROTQ_WITHOUT_GEMM_ARCHS == frozenset({(8, 6)})
+
+
+@pytest.mark.parametrize(
+    "cap, armed",
+    [((8, 6), True), ((8, 7), False), ((9, 0), False), ((12, 1), False), ((10, 0), False)],
+)
+def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    lins, groups = _model()
+    lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    monkeypatch.setattr(
+        g8, "_eligible", lambda m: ("v2", groups[m], None, m.weight) if m in groups else None
+    )
+    monkeypatch.setattr(g8, "_split_cards", lambda t: ())
+    monkeypatch.setattr(g8, "_sm100_route", lambda index, transformer, logger: False)
+    monkeypatch.setattr(g8, "device_config", lambda index: None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    calls = []
+    monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: calls.append(index) or True)
+    monkeypatch.setattr(g8, "_op", lambda: "op")
+    g8._UNLISTED_CARDS.add(0)
+    _lost_verdict()
+    count = g8._swap_on(lins, None, 0)
+    g8.uninstall(lins)
+    assert (count == 2) is armed and bool(calls) is armed
+
+
+@pytest.mark.parametrize(
+    "label, probe, timing, armed",
+    [
+        ("lost the latency check", True, {"fused": 11.0, "stock": 10.0}, True),
+        ("failed probe", False, None, False),
+        ("timer raised", True, RuntimeError("timer"), False),
+        ("tie passes the check", True, {"fused": 10.0, "stock": 10.0}, False),
+    ],
+)
+def test_rotation_without_gemm_needs_a_lost_latency_verdict(
+    monkeypatch, label, probe, timing, armed
+):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    _Fake(monkeypatch, (8, 6), probe = probe, timing = timing)
+    cfg = g8.device_config(0)
+    assert (cfg is None) is (label != "tie passes the check"), label
+    assert g8.gemm_lost_latency(0) is armed, label
+
+
+@pytest.mark.parametrize("env", ["1", "force"])
+def test_force_mode_with_a_failed_probe_is_not_a_lost_verdict(monkeypatch, env):
+    monkeypatch.setenv(g8.INT8_GEMM_UNLISTED_ENV, env)
+    _Fake(monkeypatch, (8, 6), probe = False)
+    assert g8.device_config(0) is None
+    assert g8.gemm_lost_latency(0) is False
+
+
+def test_stored_loss_counts_as_a_lost_verdict(monkeypatch):
+    monkeypatch.setattr(
+        g8, "_stored_latency", lambda index, slot: (False, {"fused": 12.0, "stock": 10.0})
+    )
+    fake = _Fake(monkeypatch, (8, 6))
+    assert g8.device_config(0) is None
+    assert fake.timed == [] and g8.gemm_lost_latency(0) is True
+
+
+def test_a_raised_timer_never_reuses_an_earlier_tiles_loss(monkeypatch):
+    """A first decision lost the check on one tile; a later one on another tile whose timer raised leaves no verdict,
+    even though the card's timing dict still holds the first tile's numbers."""
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    fake = _Fake(monkeypatch, (8, 6), timing = {"fused": 110.0, "stock": 100.0})
+    tiles = iter([_L4_TILE, _A100_TILE])
+    monkeypatch.setattr(g8, "_unlisted_tile", lambda index: next(tiles))
+    assert g8.device_config(0) is None and g8.gemm_lost_latency(0) is True
+    fake.timing = RuntimeError("timer")
+    assert g8.device_config(0) is None
+    assert g8._UNLISTED_TIMING[0]["fused"] == 110.0
+    assert g8.gemm_lost_latency(0) is False
+
+
+def test_a_loss_inside_the_rounding_still_counts(monkeypatch):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    _Fake(monkeypatch, (8, 6), timing = {"fused": 100.04, "stock": 100.01})
+    assert g8.device_config(0) is None
+    assert g8._UNLISTED_TIMING[0]["fused"] == g8._UNLISTED_TIMING[0]["stock"]
+    assert g8.gemm_lost_latency(0) is True
+
+
+def test_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+
+    def flags(out):
+        count, recs = out
+        return count, [None if r is None else (r[0], r[1], r[2], r[4]) for r in recs]
+
+    for rot in (True, False):
+        assert flags(_swap(monkeypatch, gemm = True, rot = rot, opt_in = True)) == flags(
+            _swap(monkeypatch, gemm = True, rot = rot)
+        )
 
 
 @pytest.mark.parametrize("env, deferred", [(None, True), ("0", False)])
@@ -523,3 +823,72 @@ def test_held_timing_skips_the_settle_window(monkeypatch):
 
     us = g8._held_us(_G(), 0.1, _Ev(clock), _Ev(clock))
     assert us == pytest.approx(2.0)
+
+
+_H3_VIDEO = "MiniMaxH3Transformer3DModel"
+
+
+def _h3_video_swap(
+    monkeypatch,
+    gemm,
+    exact = False,
+):
+    from core.inference import video_minimax_h3_attn as h3a
+
+    attn = torch.nn.Module()
+    for name in ("to_q", "to_k", "to_v"):
+        setattr(attn, name, torch.nn.Linear(256, 256, bias = False))
+    attn.processor = type("P", (), {"_unsloth_shared_qkv": True})()
+    model = type(_H3_VIDEO, (torch.nn.Module,), {})()
+    model.attn = attn
+    qkv = [attn.to_q, attn.to_k, attn.to_v]
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 6))
+    monkeypatch.setattr(
+        g8, "_eligible", lambda m: ("v2", 256, None, m.weight) if m in qkv else None
+    )
+    monkeypatch.setattr(g8, "_split_cards", lambda t: ())
+    monkeypatch.setattr(g8, "device_config", lambda index: g8._FALLBACK_CONFIG if gemm else None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: True)
+    monkeypatch.setattr(g8, "_op", lambda: "op")
+    monkeypatch.setattr(h3a, "_h3_attention_modules", lambda t: [attn])
+    g8._UNLISTED_CARDS.add(0)
+    if not gemm:
+        _lost_verdict()
+    count = g8._swap_on(model, None, 0, exact = exact)
+    recs = [m.__dict__.get(g8._REC) for m in qkv]
+    shared = h3a.shared_qkv_count(model)
+    g8.uninstall(model)
+    return count, recs, shared
+
+
+def test_h3_video_keeps_the_fused_rotation_and_shared_qkv_after_a_lost_gemm_check(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = False)
+    assert count == 3
+    assert [r[2] for r in recs] == [True, True, True]
+    assert not any(r[4] for r in recs)
+    assert shared == 1
+
+
+@pytest.mark.parametrize("raw", ["0", "off"])
+def test_h3_video_rotation_without_gemm_kill_switch(monkeypatch, raw):
+    monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = False)
+    assert count == 0 and recs == [None, None, None] and shared == 0
+
+
+def test_h3_video_eager_exact_install_adds_no_rotation_only_swap(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = False, exact = True)
+    assert count == 0 and recs == [None, None, None] and shared == 0
+
+
+def test_h3_video_passing_gemm_route_is_unchanged(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs, shared = _h3_video_swap(monkeypatch, gemm = True)
+    monkeypatch.setattr(g8, "ROTQ_WITHOUT_GEMM_CLASSES", frozenset())
+    old = _h3_video_swap(monkeypatch, gemm = True)
+    flags = lambda rs: [(r[0], r[1], r[2], r[4]) for r in rs]
+    assert (count, flags(recs), shared) == (old[0], flags(old[1]), old[2])
+    assert count == 3 and all(r[4] for r in recs) and shared == 1

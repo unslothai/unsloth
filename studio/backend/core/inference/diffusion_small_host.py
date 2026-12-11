@@ -483,7 +483,8 @@ def _converted_components(
         for name, comp in components.items()
         if comp.mib >= _STREAM_MIN_MIB
         and (
-            comp.dtype == "bfloat16"
+            # a bfloat16 load reads bfloat16 weights as stored (only a discrete ROCm refusal prices one)
+            (comp.dtype == "bfloat16" and compute != "bfloat16")
             or (
                 comp.dtype == "float32"
                 and name in INT8_DENOISER_NAMES
@@ -569,15 +570,28 @@ def decide_small_host(
     spill_free_mib: Optional[int] = None,
     dense_denoiser: bool = False,
     force: bool = False,
+    refuse_when_ineligible: bool = False,
 ) -> SmallHostDecision:
     """Whether this pipeline load takes the small-host route. Only CUDA loads converting large bf16 components
     (fp16 / fp32 compute) change; same-dtype loads already stay memory-mapped. ``host_commit_mib`` (Windows)
     also routes a dense load whose commit need does not fit: on Windows commit exhaustion is an access
     violation in native code, not a Python error (#13432, #14513). ``spill_free_mib``: ``spill_capacity_mib``, None = no spill.
     ``dense_denoiser``: the caller asked for the unquantised denoiser, so the route keeps it memory-mapped at its
-    stored dtype (cast per call) instead of storing it as int8."""
+    stored dtype (cast per call) instead of storing it as int8.
+    ``refuse_when_ineligible``: a load the route cannot take (a discrete ROCm GPU) still gets the host-RAM refusal
+    when its dense load does not fit, instead of converting on the host until the OOM killer ends the server."""
     skip = small_host_ineligible(compute_dtype, device = device)
     if skip:
+        if refuse_when_ineligible and not small_host_disabled():
+            return _ineligible_decision(
+                skip,
+                components,
+                compute_dtype,
+                host_total_mib = host_total_mib,
+                host_available_mib = host_available_mib,
+                host_commit_mib = host_commit_mib,
+                pread_libraries = pread_libraries,
+            )
         return SmallHostDecision(False, skip)
     compute = _dtype_name(compute_dtype)
     converted = _converted_components(components, compute)
@@ -669,6 +683,40 @@ def decide_small_host(
         spill_route_host_mib = spill_route if spill else 0,
         dense_denoiser = bool(dense_denoiser),
         **extra,
+    )
+
+
+def _ineligible_decision(
+    skip: str,
+    components: dict[str, StoredComponent],
+    compute_dtype: Any,
+    *,
+    host_total_mib: Optional[int],
+    host_available_mib: Optional[int],
+    host_commit_mib: Optional[int],
+    pread_libraries: tuple[str, ...],
+) -> SmallHostDecision:
+    """Not engaged; refuses when the dense load, priced as ``dense_load_fits`` prices it, does not fit host RAM."""
+    fits, dense = dense_load_fits(
+        components,
+        compute_dtype,
+        host_total_mib = host_total_mib,
+        host_available_mib = host_available_mib,
+        host_commit_mib = host_commit_mib,
+        pread_libraries = pread_libraries,
+    )
+    if fits is not False or host_ram_check_disabled():
+        return SmallHostDecision(False, skip, dense_host_mib = dense)
+    compute = _dtype_name(compute_dtype)
+    reserve = host_reserve_mib(host_total_mib)
+    return SmallHostDecision(
+        False,
+        f"{skip}; dense {compute} load needs ~{dense} MiB + {reserve} MiB reserve of host RAM, "
+        f"{host_available_mib} MiB available",
+        host_available_mib,
+        host_total_mib,
+        dense,
+        refuse = _refusal(dense, reserve, host_available_mib, f"a {compute} load of its weights"),
     )
 
 

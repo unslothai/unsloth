@@ -109,24 +109,22 @@ export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
   return new Date(start + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** A start day only applies to a custom repeat of every 2 or more. */
 export function formUsesStart(form: ScheduleForm): boolean {
   return form.repeat === "custom" && form.every > 1;
 }
 
-/** Elapsed hourly runs ignore the zone, except to check an end date against it. */
+/** Elapsed hourly runs use the zone only to check an end date. */
 export function formUsesZone(form: ScheduleForm): boolean {
   return form.repeat !== "hourly" || form.windowed || form.until !== "";
 }
 
-/** The same task-zone day next month, or that month's last day when it is shorter. */
 export function nextMonthDateKey(now: Date, timeZone?: string): string {
   const [year, month, day] = zoneDateKey(now, timeZone).split("-").map(Number);
   const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
   return new Date(Date.UTC(year, month, Math.min(day, lastDay))).toISOString().slice(0, 10);
 }
 
-/** For a new task only: moves the date defaults the user has not touched onto the new zone's calendar. */
+/** For a new task only: re-dates untouched defaults onto the new zone's calendar. */
 export function rezoneForm(form: ScheduleForm, now: Date, from: string, to: string): ScheduleForm {
   const before = defaultScheduleForm(now, from);
   const after = defaultScheduleForm(now, to);
@@ -218,7 +216,7 @@ function scheduleBody(form: ScheduleForm): TaskSchedule {
       if (!form.windowed) return { kind: "hourly", hours: form.hours };
       const days = sortedDays(form.hourDays);
       const some = days.length < ISO_WEEKDAYS.length;
-      // A whole-day window on some days is the days-only form.
+      // Whole-day on some days is the days-only form.
       const wholeDay = form.windowFrom === "00:00" && form.windowTo === "23:59";
       return {
         kind: "hourly",
@@ -314,7 +312,7 @@ export function formatInterval(every: number, unit: IntervalUnit, locale: string
   return unitFormat(locale, unit).format(every);
 }
 
-/** The unit's name for a count ("weeks"), without the number; a dual that drops the number reads as 10. */
+/** The unit's name for a count ("weeks"); a dual that drops the number is read at 10. */
 export function intervalUnitName(unit: IntervalUnit, every: number, locale: string): string {
   const format = unitFormat(locale, unit);
   const count = Number.isInteger(every) && every > 0 ? every : 2;
@@ -388,7 +386,7 @@ export function formatWeekdays(days: readonly number[], locale: string): string 
   );
 }
 
-/** Through the form and back: days sorted, a plain interval dropped, one spelling per hourly window. */
+/** Round-trips through the form so equivalent schedules compare equal. */
 function canonical(schedule: TaskSchedule): string {
   return JSON.stringify(scheduleFromForm(formFromSchedule(schedule, new Date(0))));
 }
@@ -548,7 +546,6 @@ export function titleFromPrompt(prompt: string): string {
   return `${(space > AUTO_TITLE_LENGTH / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-/** A task's tools, skills, sandbox and limits as the dialog edits them. */
 export interface TaskToolForm {
   webSearch: boolean;
   code: boolean;
@@ -567,7 +564,6 @@ export type TaskToolPatch = Pick<
   "tools" | "skills" | "access" | "sandboxLevel" | "maxToolCalls" | "maxRunMinutes"
 >;
 
-/** A new task: every tool and skills off, sandboxed at the default level and limits. */
 export function defaultTaskToolForm(): TaskToolForm {
   return {
     webSearch: false,
@@ -599,7 +595,6 @@ export function taskToolFormFromTask(task: ScheduledTask): TaskToolForm {
   };
 }
 
-/** Web search, Code and computer use, in the order a task sends them. */
 function formTools(form: TaskToolForm): TaskTool[] {
   const tools: TaskTool[] = [];
   if (form.webSearch) tools.push("web_search");
@@ -624,18 +619,16 @@ function sameSkills(a: TaskSkills | null, b: TaskSkills | null): boolean {
   return sameItems(a, b);
 }
 
-/** Only the fields the form changes from the saved task; an unchanged task gives {}. */
 export function taskToolPatch(task: ScheduledTask, form: TaskToolForm): TaskToolPatch {
   const saved = taskToolFormFromTask(task);
   const patch: TaskToolPatch = {};
   if (!sameItems(formTools(saved), formTools(form))) patch.tools = formTools(form);
   const skills = formSkills(form);
   if (!sameSkills(formSkills(saved), skills)) patch.skills = skills;
-  // Access applies only to Code and computer use; with both off its row is hidden, so Full access is not kept.
+  // Access applies only to Code and computer use; its row is hidden with both off.
   const effective = (tools: TaskToolForm) => (tools.code || tools.computer ? tools.access : "sandboxed");
   const access = effective(form);
   if (access !== effective(saved)) patch.access = access;
-  // Full access has no sandbox, so its level is never sent.
   if (access === "sandboxed" && form.sandboxLevel !== saved.sandboxLevel) {
     patch.sandboxLevel = form.sandboxLevel;
   }
