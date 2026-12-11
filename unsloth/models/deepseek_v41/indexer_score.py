@@ -46,6 +46,17 @@ INDEXER_SCORE_STATS = {"fused": 0, "torch": 0, "fallback": 0}
 _TORCH_BUDGET = 1 << 26
 
 
+def _tracing():
+    """torch.compile, or any other trace (make_fx, export, fake mode): a dispatch mode is active. A Triton launch
+    is invisible to such a trace (its output would replay as uninitialised memory), so the opaque op runs it."""
+    if torch.compiler.is_compiling():
+        return True
+    return _dispatch_stack_len() > 0
+
+
+_dispatch_stack_len = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
+
+
 def _count(key):
     if not torch.compiler.is_compiling():
         INDEXER_SCORE_STATS[key] += 1
@@ -84,71 +95,7 @@ _KERNEL = None
 
 
 def _build_kernel():
-    import triton
-    import triton.language as tl
-
-    # seqlen / n_comp stay specialized (% 16: 1.35x faster at 8K on L4); the rest: no speed, more compiled variants.
-    @triton.jit(do_not_specialize = ["ratio", "row_offset", "stride_wb", "stride_ob"])
-    def _indexer_score_kernel(
-        Q,
-        K,
-        W,
-        OUT,
-        seqlen,
-        n_comp,
-        heads,
-        ratio,
-        row_offset,
-        stride_qb,
-        stride_qs,
-        stride_qh,
-        stride_kb,
-        stride_kt,
-        stride_wb,
-        stride_ws,
-        stride_ob,
-        stride_os,
-        HEAD_DIM: tl.constexpr,  # indexer head dim, fixed per model
-        BLOCK_D: tl.constexpr,  # HEAD_DIM padded to a power of two (min 16) for tl.dot
-        BLOCK_M: tl.constexpr,  # query rows per program
-        BLOCK_N: tl.constexpr,  # key rows per program
-        IEEE: tl.constexpr,  # float32 inputs: full-precision dot instead of TF32
-    ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-        b = tl.program_id(2).to(tl.int64)
-        rows = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
-        cols = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        dims = tl.arange(0, BLOCK_D)
-        row_ok = rows < seqlen
-        col_ok = cols < n_comp
-        dim_ok = dims < HEAD_DIM
-        lens = (rows + row_offset + 1) // ratio
-        visible = (cols[None, :] < lens[:, None]) & row_ok[:, None] & col_ok[None, :]
-        # Tiles whose keys are all in the future of every query row: only the -inf mask.
-        last_row = tl.minimum(pid_m * BLOCK_M + BLOCK_M, seqlen) - 1
-        last_len = (last_row + row_offset + 1) // ratio
-        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
-        if pid_n * BLOCK_N < last_len:
-            k_ptrs = K + b * stride_kb + cols[:, None].to(tl.int64) * stride_kt + dims[None, :]
-            k = tl.load(k_ptrs, mask = col_ok[:, None] & dim_ok[None, :], other = 0.0)
-            q_base = Q + b * stride_qb + rows[:, None].to(tl.int64) * stride_qs + dims[None, :]
-            w_base = W + b * stride_wb + rows.to(tl.int64) * stride_ws
-            for h in range(0, heads):
-                q = tl.load(
-                    q_base + h * stride_qh, mask = row_ok[:, None] & dim_ok[None, :], other = 0.0
-                )
-                if IEEE:
-                    s = tl.dot(q, tl.trans(k), input_precision = "ieee")
-                else:
-                    s = tl.dot(q, tl.trans(k))
-                w = tl.load(w_base + h, mask = row_ok, other = 0.0)
-                acc += tl.maximum(s, 0.0) * w[:, None]
-        acc = tl.where(visible, acc, float("-inf"))
-        o_ptrs = OUT + b * stride_ob + rows[:, None].to(tl.int64) * stride_os + cols[None, :]
-        tl.store(o_ptrs, acc, mask = row_ok[:, None] & col_ok[None, :])
-        tl.static_assert(BLOCK_D >= HEAD_DIM)
-
+    from ._indexer_kernels import _indexer_score_kernel
     return _indexer_score_kernel
 
 
@@ -299,7 +246,7 @@ def indexer_score(
 ):
     """[b, s, t] fp32 masked indexer score for queries q [b, s, heads, d] (rows row_offset ..) against keys
     index_k [b, t, d] with per-head weights [b, s, heads]."""
-    if _OP is not None and torch.compiler.is_compiling():
+    if _OP is not None and _tracing():
         return _OP(q, index_k, weights, int(ratio), int(row_offset))
     return _indexer_score_impl(q, index_k, weights, int(ratio), int(row_offset))
 
@@ -373,45 +320,7 @@ _TIE_KERNEL_BROKEN = set()
 
 
 def _build_tie_kernel():
-    import triton
-    import triton.language as tl
-
-    @triton.jit(do_not_specialize = ["n", "stride_r"])
-    def _fill_ties_kernel(
-        SCORE,
-        THR,
-        NEED,
-        PICKS,
-        SCRATCH,
-        n,
-        stride_r,
-        K1,
-        BLOCK: tl.constexpr,
-        BLOCK_K: tl.constexpr,
-    ):
-        row = tl.program_id(0).to(tl.int64)
-        need = tl.load(NEED + row)
-        if need > 0:
-            thr = tl.load(THR + row)
-            found = need * 0
-            for start in range(0, n, BLOCK):
-                offs = start + tl.arange(0, BLOCK)
-                live = (offs < n) & (found < need)
-                v = tl.load(SCORE + row * stride_r + offs, mask = live, other = 0.0)
-                hit = live & (v == thr)
-                slot = found + tl.cumsum(hit.to(tl.int32), 0) - 1
-                tl.store(SCRATCH + row * K1 + slot, offs.to(tl.int64), mask = hit & (slot < need))
-                found += tl.sum(hit.to(tl.int32), 0)
-            tl.debug_barrier()
-            cols = tl.arange(0, BLOCK_K)
-            in_row = cols < K1
-            picks = tl.load(PICKS + row * K1 + cols, mask = in_row, other = 0)
-            empty = in_row & (picks == n)
-            rank = tl.cumsum(empty.to(tl.int32), 0) - 1
-            take = empty & (rank < need)
-            ties = tl.load(SCRATCH + row * K1 + rank, mask = take, other = 0)
-            tl.store(PICKS + row * K1 + cols, ties, mask = take)
-
+    from ._indexer_kernels import _fill_ties_kernel
     return _fill_ties_kernel
 
 
@@ -426,19 +335,22 @@ def _tie_kernel_ok(score):
 
 
 def _fill_ties_on_device(score, picks, low, need, scratch):
-    """Lowest-index ties fill the n-slots of ``picks`` in place; False (picks untouched) if no kernel runs."""
+    """Lowest-index ties fill the n-slots of ``picks`` in place: True if the kernel ran, False if it did not (picks
+    untouched), None if it raised (picks and scratch may be partly written)."""
     global _TIE_KERNEL
-    if not (picks.is_contiguous() and scratch.is_contiguous()):
+    if not (picks.is_contiguous() and scratch.is_contiguous()) or score.stride(-1) != 1:
+        return False
+    n, k1 = score.shape[-1], picks.shape[-1]
+    try:
+        # No copy: a score whose rows do not flatten takes the host-checked path, free when no row ties.
+        flat = score.view(-1, n)
+    except RuntimeError:
         return False
     try:
         import triton
 
         if _TIE_KERNEL is None:
             _TIE_KERNEL = _build_tie_kernel()
-        n, k1 = score.shape[-1], picks.shape[-1]
-        flat = score.reshape(-1, n)
-        if flat.stride(-1) != 1:
-            flat = flat.contiguous()
         rows = flat.shape[0]
         with torch.cuda.device(score.device):
             _TIE_KERNEL[(rows,)](
@@ -459,7 +371,7 @@ def _fill_ties_on_device(score, picks, low, need, scratch):
         if _is_fatal(exc):
             raise
         _TIE_KERNEL_BROKEN.add(score.device)
-        return False
+        return None
 
 
 def _unique_key_topk(score, k):
@@ -478,6 +390,7 @@ def _checked_topk(
     score,
     k,
     lens = None,
+    on_device = True,
 ):
     """lowest_index_topk for large inputs, cheap without ties: one top-k of k + 1. If its smallest value occurs once,
     it is the only value below the k-th and is dropped; else a position tying the k-th value was left out and only
@@ -499,11 +412,16 @@ def _checked_topk(
         resolved |= invisible_tie
         # Every visible key is picked; the largest index dropped is an invisible -inf. Indices stay below n.
         picks = torch.where(invisible_tie, idx, above)
-    if _tie_kernel_ok(score):
+    if on_device and _tie_kernel_ok(score):
         # idx is dead from here on: the kernel's scratch.
         need = torch.where(resolved, 0, count - 1)
-        if _fill_ties_on_device(score, picks, low, need, idx):
+        filled = _fill_ties_on_device(score, picks, low, need, idx)
+        if filled:
             return picks.sort(dim = -1).values[..., :k].contiguous()
+        if filled is None:
+            # A failed launch may have written picks (``above`` itself without lens) and idx: start over on the
+            # host-checked path.
+            return _checked_topk(score, k, lens, on_device = False)
     out = picks.sort(dim = -1).values[..., :k].contiguous()
     unresolved = ~resolved.reshape(-1)
     if not bool(unresolved.any()):
@@ -582,8 +500,9 @@ def lowest_index_topk(
     k,
     lens = None,
 ):
-    # Opaque under torch.compile: off CUDA the tie check reads one bool on the host (a graph break if traced).
-    if _LOWEST_INDEX_TOPK_OP is not None and torch.compiler.is_compiling():
+    # Opaque when traced: off CUDA the tie check reads one bool on the host (a graph break), and on CUDA the tie
+    # kernel's in-place fill of the picks is invisible to the trace.
+    if _LOWEST_INDEX_TOPK_OP is not None and _tracing():
         return _LOWEST_INDEX_TOPK_OP(score, k, lens)
     return _lowest_index_topk(score, k, lens)
 
