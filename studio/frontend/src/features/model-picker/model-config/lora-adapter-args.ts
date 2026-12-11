@@ -198,3 +198,86 @@ export function loraAdapterChoices(
   }
   return choices;
 }
+
+/** llama.cpp splits a --lora-scaled entry on every ':' (common/arg.cpp), so a drive-lettered path can't carry a scale. */
+export function loraScaleSupported(path: string): boolean {
+  return !path.includes(":");
+}
+
+/** Re-attaches PATH: --lora at scale 1, --lora-scaled PATH:SCALE otherwise. */
+export function withLoraScale(
+  tokens: readonly string[] | null | undefined,
+  path: string,
+  scale: number,
+): string[] {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return [...(tokens ?? [])];
+  }
+  const rest = withoutLoraAdapter(tokens, trimmed) ?? [];
+  if (scale === 1 || !loraScaleSupported(trimmed)) {
+    return [...rest, "--lora", trimmed];
+  }
+  return [...rest, "--lora-scaled", `${trimmed}:${scale}`];
+}
+
+/** Repo or file name reduced to the model it was trained from, for matching an adapter to the loaded base. */
+export function loraBaseKey(id: string | null | undefined): string | null {
+  if (!id) {
+    return null;
+  }
+  const name = id.split(/[\\/]/).filter(Boolean).at(-1);
+  if (!name) {
+    return null;
+  }
+  const key = name
+    .toLowerCase()
+    .replace(/:[^:]*$/, "")
+    .replace(/\.gguf$/, "")
+    .replace(/-gguf$/, "")
+    .replace(/-(?:unsloth-)?bnb-4bit$/, "")
+    .replace(/-unsloth$/, "");
+  return key || null;
+}
+
+export function splitLoraChoicesByBase(
+  choices: readonly LoraAdapterChoice[],
+  targetId: string | null | undefined,
+): { matching: LoraAdapterChoice[]; other: LoraAdapterChoice[] } {
+  const base = loraBaseKey(targetId);
+  const matching: LoraAdapterChoice[] = [];
+  const other: LoraAdapterChoice[] = [];
+  for (const choice of choices) {
+    if (base && loraBaseKey(choice.baseModel) === base) {
+      matching.push(choice);
+    } else {
+      other.push(choice);
+    }
+  }
+  return { matching, other };
+}
+
+/** Order-free identity of the adapters a set of args loads, scale included. */
+export function loraArgsSignature(tokens: readonly string[] | null | undefined): string {
+  return attachedLoraAdapters(tokens)
+    .map((a) => `${a.path}\u0000${a.scale ?? 1}`)
+    .sort()
+    .join("\n");
+}
+
+/** Rewrites the adapters ENTRIES name so each is attached at its scale when enabled and absent when not. */
+export function withLoraCollection(
+  tokens: readonly string[] | null | undefined,
+  entries: readonly { path: string; scale: number; enabled: boolean }[],
+): string[] | null {
+  let next: string[] = [...(tokens ?? [])];
+  for (const entry of entries) {
+    next = withoutLoraAdapter(next, entry.path) ?? [];
+  }
+  for (const entry of entries) {
+    if (entry.enabled) {
+      next = withLoraScale(next, entry.path, entry.scale);
+    }
+  }
+  return next.length > 0 ? next : null;
+}
