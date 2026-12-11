@@ -243,9 +243,14 @@ test("the Max Tokens slider reaches a served window off the 64 grid", () => {
       "",
     );
   };
-  const snap = new Function(
-    `${fn("snapToStep")}\n${fn("snapSliderToStep")}; return snapSliderToStep;`,
-  )() as (value: number, step: number, min: number, max: number) => number;
+  type Snap = (value: number, step: number, min: number, max: number) => number;
+  const [typed, snap] = new Function(
+    `${fn("snapToStep")}\n${fn("snapSliderToStep")}; return [snapToStep, snapSliderToStep];`,
+  )() as [Snap, Snap];
+  // Typing the window, or more, commits the window itself.
+  assert.equal(typed(50_000, 64, 64, 50_000), 50_000);
+  assert.equal(typed(999_999, 64, 64, 50_000), 50_000);
+  assert.equal(typed(49_990, 64, 64, 50_000), 49_984);
   // Radix hands over min + k*step: 49,984 on a 50,000 window from min 64, 49,985 from min 1.
   assert.equal(snap(49_984, 64, 64, 50_000), 50_000);
   assert.equal(snap(49_985, 64, 1, 50_000), 50_000);

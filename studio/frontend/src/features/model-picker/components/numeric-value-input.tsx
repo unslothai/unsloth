@@ -19,6 +19,8 @@ export function snapToStep(
   const lo = min ?? Number.NEGATIVE_INFINITY;
   const hi = max ?? Number.POSITIVE_INFINITY;
   const clamped = Math.min(Math.max(value, lo), hi);
+  // An endpoint is a valid value even off the step grid (a served window of 50,000).
+  if (clamped === hi) return hi;
   const stepStr = String(step);
   const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
   const base = Number.isFinite(lo) ? lo : 0;
