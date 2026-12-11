@@ -292,8 +292,7 @@ def _fused_only(tpn, model):
     return model
 
 
-def _transformers4_gpt_oss_contract():
-    """transformers 4.x gpt-oss on any version: dense [tokens, E] router scores, E read from their width."""
+def _transformers4_gpt_oss_contract(masked_slot = False):
     import torch.nn.functional as F
     from transformers.models.gpt_oss import modeling_gpt_oss as mod
 
@@ -302,7 +301,11 @@ def _transformers4_gpt_oss_contract():
         logits = F.linear(hidden_states, self.weight, self.bias)
         top_value, indices = torch.topk(logits, self.top_k, dim = -1)
         top_value = torch.nn.functional.softmax(top_value, dim = 1, dtype = top_value.dtype)
-        return torch.zeros_like(logits).scatter_(1, indices, top_value), indices
+        scores = torch.zeros_like(logits).scatter_(1, indices, top_value)
+        if masked_slot:
+            indices = indices.clone()
+            indices[::2, -1] = logits.shape[-1]
+        return scores, indices
 
     def experts_forward(
         self,
@@ -358,6 +361,7 @@ def _case_family(
     config = None,
     experts = None,
     dense_routing = False,
+    masked_slot = False,
     model_class = None,
     zoo = None,
     exclude_modules = None,
@@ -369,7 +373,7 @@ def _case_family(
     from torch.nn.parallel import DistributedDataParallel
 
     if dense_routing:
-        _transformers4_gpt_oss_contract()
+        _transformers4_gpt_oss_contract(masked_slot)
     if expert_rows is not None:
         os.environ["UNSLOTH_EP_EXPERT_ROWS"] = str(expert_rows)
     if checkpoint:
@@ -843,6 +847,18 @@ def test_ep_gpt_oss_dense_routing_weights_match_one_process():
     _check_family(_spawn("_case_family", repo = FAMILIES["gpt_oss"], dense_routing = True), 2)
 
 
+@pytest.mark.parametrize("checkpoint", (False, True))
+def test_ep_gpt_oss_masked_expert_id_matches_one_process(checkpoint):
+    results = _spawn(
+        "_case_family",
+        repo = FAMILIES["gpt_oss"],
+        dense_routing = True,
+        masked_slot = True,
+        checkpoint = checkpoint,
+    )
+    _check_family(results, 2)
+
+
 @pytest.mark.parametrize("arm", ("default", "chunked", "checkpoint", "idle_rank"))
 def test_ep_gpt_oss_dense_routing_weights_with_every_expert_selected(arm):
     kwargs = dict(
@@ -1026,3 +1042,30 @@ def test_ep_resume_refuses_another_lora_b_layout():
             assert r[key] is not None and "UNSLOTH_MOE_LORA_B_LAYOUT" in r[key], r
         assert r["same"] is None and r["legacy_default"] is None, r
         assert r["recorded"] == ["rank_major"], r
+
+
+@pytest.mark.parametrize("layout", ["slot_weights", "dense_weights", "dense_every_expert"])
+def test_ep_checkpoint_replay_routing_shapes(layout, monkeypatch):
+    import types
+
+    _, tpn, epn = _modules()
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def routing(leaf, index, weights):
+        seen.append((tuple(index.shape), tuple(weights.shape)))
+        raise Stop
+
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: routing)
+    E, H, T = 4, 3, 5
+    K = E if layout == "dense_every_expert" else 2
+    dense = layout != "slot_weights"
+    probs = torch.randn(T, E).softmax(-1)
+    index = probs.topk(K, dim = -1).indices
+    weights = probs if dense else probs.gather(1, index).unsqueeze(0)
+    shard = types.SimpleNamespace(leaf = None, experts = E, by_expert = True if dense else None)
+    with pytest.raises(Stop):
+        epn._ep_experts(shard, None, torch.randn(1, T, H), index.unsqueeze(0), weights)
+    assert seen == [((T, K), (T, E if layout == "dense_weights" else K))]
