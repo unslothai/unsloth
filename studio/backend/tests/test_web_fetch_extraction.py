@@ -4311,6 +4311,36 @@ def test_youtube_read_deadline_holds_while_dns_stalls(stalled_dns):
     assert "timed out" in out.lower()
 
 
+def test_stalled_youtube_dns_does_not_hold_up_shutdown():
+    import subprocess
+    import textwrap
+
+    script = textwrap.dedent(
+        f"""
+        import socket, sys, threading, time
+        sys.path.insert(0, {_BACKEND_DIR!r})
+
+        def stalled(*args, **kwargs):
+            time.sleep(30)
+            raise socket.gaierror("stalled")
+
+        socket.getaddrinfo = stalled
+        from core.inference.tools import _youtube_transcript_text
+
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert _youtube_transcript_text(url, time.monotonic() + 2, None, None) is None
+        started = time.monotonic()
+        threading._shutdown()
+        print(round(time.monotonic() - started, 1))
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output = True, text = True, timeout = 60
+    )
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip().splitlines()[-1]) < 5
+
+
 def test_reading_past_a_youtube_title_page_does_not_repeat_it(monkeypatch):
     from core.inference.tools import _fetch_page_text
     from core.youtube_transcript import TranscriptUnavailable

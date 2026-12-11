@@ -17865,6 +17865,42 @@ def _github_blob_raw_url(url: str) -> str | None:
 _YOUTUBE_TRANSCRIPT_TIMEOUT_S = 20.0
 
 
+# The default executor's workers are joined at exit, so a stalled lookup there would hold up Quit.
+async def _daemon_getaddrinfo(
+    loop,
+    host,
+    port,
+    family = 0,
+    type = 0,
+    proto = 0,
+    flags = 0,
+):
+    import socket
+
+    future = loop.create_future()
+
+    def _settle(value, error):
+        if future.done():
+            return
+        if error is None:
+            future.set_result(value)
+        else:
+            future.set_exception(error)
+
+    def _resolve():
+        try:
+            outcome = (socket.getaddrinfo(host, port, family, type, proto, flags), None)
+        except Exception as exc:
+            outcome = (None, exc)
+        try:
+            loop.call_soon_threadsafe(_settle, *outcome)
+        except RuntimeError:
+            pass
+
+    threading.Thread(target = _resolve, name = "web-fetch-youtube-dns", daemon = True).start()
+    return await future
+
+
 def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -> str | None:
     from core.youtube_transcript import extract_video_id, fetch_transcript, watch_url
     from .web_access_policy import check_url_access
@@ -17881,10 +17917,16 @@ def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -
     result: "queue.Queue" = queue.Queue(maxsize = 1)
 
     def _fetch():
+        loop = asyncio.new_event_loop()
+        loop.getaddrinfo = partial(_daemon_getaddrinfo, loop)
         try:
-            result.put(asyncio.run(asyncio.wait_for(fetch_transcript(video_id), timeout)))
+            result.put(
+                loop.run_until_complete(asyncio.wait_for(fetch_transcript(video_id), timeout))
+            )
         except Exception:
             result.put(None)
+        finally:
+            loop.close()
 
     # A daemon thread, never joined: a stalled DNS lookup must not hold up Stop or the deadline.
     threading.Thread(target = _fetch, name = "web-fetch-youtube", daemon = True).start()
