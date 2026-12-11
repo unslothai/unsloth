@@ -585,6 +585,8 @@ export interface ApiMonitorEntry {
   prompt_tok_per_sec?: number | null;
   /** Running rows only: streamed deltas per second, until the engine's own timing lands. */
   live_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas so far, about one token each on llama-server. */
+  live_completion_tokens?: number | null;
   stop_reason?: string | null;
 }
 

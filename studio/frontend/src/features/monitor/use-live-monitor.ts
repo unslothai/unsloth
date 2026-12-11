@@ -10,7 +10,7 @@ import {
   type SystemInfoResponse,
   fetchSystemInfo,
 } from "@/hooks/use-system";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 import {
   type GpuSample,
@@ -104,6 +104,7 @@ async function poll(intervalMs: number): Promise<void> {
     const sample: MonitorSample = {
       t: Date.now(),
       cpu: system ? finite(system.cpu?.usage_percent) : null,
+      cpuTempC: finite(counters?.cpu.temperature_c),
       ramUsedGb:
         memory && memory.total_gb > 0
           ? Math.max(0, memory.total_gb - memory.available_gb)
@@ -174,4 +175,30 @@ export function useLiveMonitorPolling(
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [intervalMs, paused]);
+}
+
+export type MonitorView = "overview" | "detailed";
+const VIEW_KEY = "unsloth_monitor_view";
+
+function storedView(): MonitorView {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === "detailed"
+      ? "detailed"
+      : "overview";
+  } catch {
+    return "overview";
+  }
+}
+
+export function useMonitorView(): [MonitorView, (view: MonitorView) => void] {
+  const [view, setView] = useState<MonitorView>(storedView);
+  const choose = useCallback((next: MonitorView) => {
+    setView(next);
+    try {
+      window.localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Storage blocked: the choice lasts for this visit.
+    }
+  }, []);
+  return [view, choose];
 }

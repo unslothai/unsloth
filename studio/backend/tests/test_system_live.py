@@ -120,6 +120,7 @@ def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
         clock["now"] += 0.05
         monitor.append_reply(entry_id, "b")
     assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
+    assert monitor.get(entry_id)["live_completion_tokens"] == 21
 
     # A full-response append is not a streamed delta.
     monitor.append_reply(entry_id, "rest", stamp_first_token = False)
@@ -127,3 +128,30 @@ def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
 
     monitor.finish(entry_id)
     assert monitor.get(entry_id)["live_tok_per_sec"] is None
+    assert monitor.get(entry_id)["live_completion_tokens"] is None
+
+
+class _Temp:
+    def __init__(self, label, current):
+        self.label = label
+        self.current = current
+
+
+class _Sensors:
+    def __init__(self, chips):
+        self._chips = chips
+
+    def sensors_temperatures(self):
+        return self._chips
+
+
+def test_linux_cpu_temperature_prefers_the_package_sensor():
+    read = system_live._linux_cpu_temperature
+    intel = {"coretemp": [_Temp("Core 0", 70.0), _Temp("Package id 0", 64.0)]}
+    assert read(_Sensors(intel)) == 64.0
+    amd = {"nvme": [_Temp("Composite", 40.0)], "k10temp": [_Temp("Tctl", 55.5)]}
+    assert read(_Sensors(amd)) == 55.5
+    # A board with only per-core sensors reports the hottest.
+    assert read(_Sensors({"cpu_thermal": [_Temp("", 48.0), _Temp("", 51.0)]})) == 51.0
+    assert read(_Sensors({"nvme": [_Temp("Composite", 40.0)]})) is None
+    assert read(object()) is None

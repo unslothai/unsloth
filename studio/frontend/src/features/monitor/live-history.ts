@@ -10,6 +10,7 @@ export interface LiveCounters {
   interval_s: number | null;
   cpu: {
     name?: string | null;
+    temperature_c?: number | null;
     per_core_percent: number[] | null;
     load_average: number[] | null;
   };
@@ -35,6 +36,7 @@ export interface GpuSample {
 export interface MonitorSample {
   t: number;
   cpu: number | null;
+  cpuTempC: number | null;
   ramUsedGb: number | null;
   gpus: GpuSample[];
   decode: number | null;
@@ -158,7 +160,12 @@ export type ModelPhase =
       processed: number | null;
       total: number | null;
     }
-  | { kind: "generating"; streams: number; rate: number | null };
+  | {
+      kind: "generating";
+      streams: number;
+      rate: number | null;
+      tokens: number | null;
+    };
 
 export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   if (!response) {
@@ -180,11 +187,18 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
     const rates = generating
       .map((entry) => entry.live_tok_per_sec)
       .filter((rate): rate is number => rate != null);
+    const counts = generating
+      .map((entry) => entry.live_completion_tokens)
+      .filter((count): count is number => count != null);
     return {
       kind: "generating",
       streams: generating.length,
       rate:
         rates.length > 0 ? rates.reduce((sum, rate) => sum + rate, 0) : null,
+      tokens:
+        counts.length > 0
+          ? counts.reduce((sum, count) => sum + count, 0)
+          : null,
     };
   }
   const reading = requests.find(
@@ -333,4 +347,131 @@ export function formatTokens(value: number | null | undefined): string {
     return `${(value / 1000).toFixed(1)}k`;
   }
   return String(Math.round(value));
+}
+
+export type RequestStatus =
+  | "Queued"
+  | "Reading"
+  | "Generating"
+  | "Done"
+  | "Max tokens"
+  | "Stopped"
+  | "Error";
+
+export function requestStatus(entry: ApiMonitorEntry): RequestStatus {
+  if (entry.status === "running") {
+    if (entry.running_phase === "token_generation") {
+      return "Generating";
+    }
+    if (entry.running_phase === "prompt_processing") {
+      return "Reading";
+    }
+    return "Queued";
+  }
+  if (entry.status === "error") {
+    return "Error";
+  }
+  if (entry.status === "cancelled") {
+    return "Stopped";
+  }
+  return entry.stop_reason === "length" || entry.stop_reason === "max_tokens"
+    ? "Max tokens"
+    : "Done";
+}
+
+export interface RequestTotals {
+  requests: number;
+  finished: number;
+  outputTokens: number;
+  /** Generated tokens over decode time, so a long reply weighs more than a short one. */
+  outputRate: number | null;
+  promptRate: number | null;
+  reusedTokens: number;
+  reusedRequests: number;
+}
+
+export function requestTotals(
+  entries: readonly ApiMonitorEntry[],
+): RequestTotals {
+  let finished = 0;
+  let outputTokens = 0;
+  let decodeTokens = 0;
+  let decodeSeconds = 0;
+  let promptTokens = 0;
+  let promptSeconds = 0;
+  let reusedTokens = 0;
+  let reusedRequests = 0;
+  const requests = entries.filter(isRequest);
+  for (const entry of requests) {
+    if (entry.status === "running") {
+      continue;
+    }
+    finished += 1;
+    const output = entry.completion_tokens ?? 0;
+    outputTokens += output;
+    if (output > 0 && entry.tok_per_sec != null && entry.tok_per_sec > 0) {
+      decodeTokens += output;
+      decodeSeconds += output / entry.tok_per_sec;
+    }
+    const cached = entry.cached_prompt_tokens ?? 0;
+    const fresh = Math.max(0, (entry.prompt_tokens ?? 0) - cached);
+    if (
+      fresh > 0 &&
+      entry.prompt_tok_per_sec != null &&
+      entry.prompt_tok_per_sec > 0
+    ) {
+      promptTokens += fresh;
+      promptSeconds += fresh / entry.prompt_tok_per_sec;
+    }
+    if (cached > 0) {
+      reusedTokens += cached;
+      reusedRequests += 1;
+    }
+  }
+  return {
+    requests: requests.length,
+    finished,
+    outputTokens,
+    outputRate: decodeSeconds > 0 ? decodeTokens / decodeSeconds : null,
+    promptRate: promptSeconds > 0 ? promptTokens / promptSeconds : null,
+    reusedTokens,
+    reusedRequests,
+  };
+}
+
+export interface ModelRow {
+  model: string;
+  running: number;
+  queued: number;
+  requests: number;
+  lastRate: number | null;
+  totals: RequestTotals;
+}
+
+/** Per-model figures from the recorded requests, busiest first. */
+export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
+  const byModel = new Map<string, ApiMonitorEntry[]>();
+  for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {
+    if (!entry.model) {
+      continue;
+    }
+    byModel.set(entry.model, [...(byModel.get(entry.model) ?? []), entry]);
+  }
+  return [...byModel.entries()]
+    .map(([model, entries]) => {
+      const running = entries.filter((entry) => entry.status === "running");
+      const lastDone = entries.find(
+        (entry) => entry.status === "completed" && entry.tok_per_sec != null,
+      );
+      const live = running.find((entry) => entry.live_tok_per_sec != null);
+      return {
+        model,
+        running: running.filter((entry) => entry.running_phase != null).length,
+        queued: running.filter((entry) => entry.running_phase == null).length,
+        requests: entries.length,
+        lastRate: live?.live_tok_per_sec ?? lastDone?.tok_per_sec ?? null,
+        totals: requestTotals(entries),
+      };
+    })
+    .sort((a, b) => b.running - a.running || b.requests - a.requests);
 }

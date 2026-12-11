@@ -13,11 +13,14 @@ import type {
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
 import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { PauseIcon } from "@/lib/media-control-icons";
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { Tick02Icon } from "@/lib/tick-icon";
+import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
   ArrowRight01Icon,
+  Copy01Icon,
   CpuIcon,
   DashboardSpeed01Icon,
   GpuIcon,
@@ -25,287 +28,65 @@ import {
   PlayIcon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
-import {
-  type CSSProperties,
-  Fragment,
-  type ReactElement,
-  type ReactNode,
-  useId,
-  useMemo,
-  useState,
-} from "react";
+import { type ReactElement, useId, useMemo, useState } from "react";
 import {
   type ContextFill,
   MONITOR_WINDOWS_MS,
   type ModelPhase,
   type MonitorSample,
   type MonitorWindowMs,
+  type RequestStatus,
   contextFill,
   energyWh,
   formatRate,
   formatTokens,
   modelPhase,
+  modelRows,
   niceCeiling,
   recentRequests,
+  requestStatus,
+  requestTotals,
   samplesInWindow,
 } from "./live-history";
-import { type ChartSeries, TimeSeriesChart } from "./time-series";
+import { ModelsTable, SensorCards, SessionStrip } from "./monitor-detailed";
 import {
+  COLORS,
+  CardChart,
+  DIVIDER,
+  IconChip,
+  LiveDot,
+  Meter,
+  MetricCard,
+  SURFACE,
+  WINDOW_LABELS,
+  clampPercent,
+  formatClock,
+  formatMs,
+  formatTokPerSec,
+  latest,
+} from "./monitor-parts";
+import { monitorSummary } from "./monitor-summary";
+import { TimeSeriesChart } from "./time-series";
+import {
+  type MonitorView,
   displayedGpu,
   gpuKey,
   useLiveMonitorPolling,
   useLiveMonitorStore,
+  useMonitorView,
 } from "./use-live-monitor";
 
 const POLL_MS = 1000;
-const SURFACE = "elevated-card bg-card";
-const DIVIDER = "glass-divider border-border/60 dark:border-background";
-const COLORS = {
-  primary: "var(--chart-1)",
-  secondary: "var(--chart-3)",
-  tertiary: "var(--chart-5)",
-  warm: "var(--chart-4)",
-} as const;
-
-const WINDOW_LABELS: Record<MonitorWindowMs, string> = {
-  60000: "1m",
-  300000: "5m",
-  900000: "15m",
-};
-
-function clampPercent(value: number): number {
-  return Math.max(0, Math.min(100, value));
-}
-
-function formatClock(t: number, seconds = true): string {
-  return new Date(t).toLocaleTimeString(
-    [],
-    withTimeFormat(
-      seconds
-        ? { hour: "numeric", minute: "2-digit", second: "2-digit" }
-        : { hour: "numeric", minute: "2-digit" },
-    ),
-  );
-}
-
-function formatTokPerSec(value: number | null | undefined, digits = 1): string {
-  return value == null ? "–" : value.toFixed(value >= 100 ? 0 : digits);
-}
-
-function formatMs(value: number | null | undefined): string {
-  if (value == null) {
-    return "–";
-  }
-  if (value < 1000) {
-    return `${Math.round(value)} ms`;
-  }
-  if (value < 60_000) {
-    return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1)} s`;
-  }
-  const minutes = Math.floor(value / 60_000);
-  return `${minutes}m ${Math.round((value % 60_000) / 1000)}s`;
-}
-
-function latest<T>(values: readonly T[]): T | undefined {
-  return values[values.length - 1];
-}
-
-function IconChip({
-  icon,
-  tint,
-}: { icon: IconSvgElement; tint: string }): ReactElement {
-  return (
-    <span
-      className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full"
-      style={{ "--chip-tint": tint } as CSSProperties}
-    >
-      <HugeiconsIcon
-        icon={icon}
-        strokeWidth={1.6}
-        className="size-[calc(15px*var(--ui-space-scale,1))]"
-      />
-    </span>
-  );
-}
-
-function LiveDot({
-  tone,
-}: { tone: "live" | "busy" | "warn" | "idle" | "error" }): ReactElement {
-  return (
-    <span className="relative inline-flex size-2 shrink-0" aria-hidden={true}>
-      {(tone === "live" || tone === "busy") && (
-        <span
-          className={cn(
-            "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
-            tone === "busy" ? "bg-blue-500" : "bg-emerald-500",
-          )}
-        />
-      )}
-      <span
-        className={cn(
-          "relative inline-flex size-2 rounded-full",
-          tone === "live" && "bg-emerald-500",
-          tone === "busy" && "bg-blue-500",
-          tone === "warn" && "bg-amber-500",
-          tone === "idle" && "bg-muted-foreground/50",
-          tone === "error" && "bg-red-500",
-        )}
-      />
-    </span>
-  );
-}
-
-function MetricCard({
-  icon,
-  tint,
-  title,
-  badge,
+const VIEW_OPTIONS = [
+  { value: "overview", label: "Overview" },
+  { value: "detailed", label: "Detailed" },
+] as const satisfies readonly { value: MonitorView; label: string }[];
+const WINDOW_OPTIONS = MONITOR_WINDOWS_MS.map((value) => ({
   value,
-  unit,
-  caption,
-  children,
-  chart,
-  testId,
-  className,
-}: {
-  icon: IconSvgElement;
-  tint: string;
-  title: string;
-  badge?: ReactNode;
-  value?: string;
-  unit?: string;
-  caption?: ReactNode;
-  children?: ReactNode;
-  chart?: ReactNode;
-  testId?: string;
-  className?: string;
-}): ReactElement {
-  const muted = value === "–";
-  return (
-    <section
-      data-testid={testId}
-      aria-label={title}
-      className={cn(
-        SURFACE,
-        "flex min-w-0 flex-col overflow-hidden",
-        className,
-      )}
-    >
-      <div className="flex items-center gap-2.5 px-4 pt-4">
-        <IconChip icon={icon} tint={tint} />
-        <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
-          {title}
-        </h2>
-        {badge && (
-          <span className="ml-auto shrink-0 text-ui-11 text-muted-foreground">
-            {badge}
-          </span>
-        )}
-      </div>
-      {value !== undefined && (
-        <div className="flex items-baseline gap-1 px-4 pt-3">
-          <span
-            className={cn(
-              "font-heading text-ui-30 font-semibold leading-none tracking-[-0.03em] tabular-nums",
-              muted ? "text-muted-foreground/60" : "text-foreground",
-            )}
-          >
-            {value}
-          </span>
-          {unit && !muted && (
-            <span className="text-ui-13 text-muted-foreground">{unit}</span>
-          )}
-        </div>
-      )}
-      {caption && (
-        <div className="min-h-[1lh] truncate px-4 pt-1.5 text-ui-12 text-muted-foreground">
-          {Array.isArray(caption)
-            ? caption.map((part, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional.
-                <Fragment key={index}>
-                  {index > 0 && " · "}
-                  {part}
-                </Fragment>
-              ))
-            : caption}
-        </div>
-      )}
-      {children && (
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5">{children}</div>
-      )}
-      {chart ? (
-        <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3">
-          {chart}
-        </div>
-      ) : (
-        <div className="pb-4" />
-      )}
-    </section>
-  );
-}
-
-function Meter({
-  label,
-  readout,
-  percent,
-  color = COLORS.primary,
-}: {
-  label: string;
-  readout: string;
-  percent: number | null;
-  color?: string;
-}): ReactElement {
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-3 text-ui-11">
-        <span className="truncate text-muted-foreground">{label}</span>
-        <span className="shrink-0 tabular-nums text-foreground">{readout}</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-        {percent !== null && (
-          <div
-            className="h-full rounded-full transition-[width] duration-500 ease-out"
-            style={{
-              width: `${clampPercent(percent)}%`,
-              backgroundColor: color,
-            }}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-function CardChart({
-  samples,
-  windowMs,
-  series,
-  max,
-  formatValue,
-  label,
-}: {
-  samples: readonly MonitorSample[];
-  windowMs: number;
-  series: ChartSeries[];
-  max: number;
-  formatValue: (value: number | null) => string;
-  label: string;
-}): ReactElement {
-  return (
-    <TimeSeriesChart
-      ariaLabel={label}
-      className="min-h-14 w-full flex-1"
-      times={samples.map((sample) => sample.t)}
-      series={series}
-      windowMs={windowMs}
-      max={max}
-      formatValue={formatValue}
-      formatTime={(t) => formatClock(t)}
-    />
-  );
-}
+  label: WINDOW_LABELS[value],
+}));
 
 type HeaderStatus = {
   label: string;
@@ -339,33 +120,37 @@ function headerStatus(
   }
 }
 
-function WindowToggle({
+function Segmented<T extends string | number>({
+  legend,
   value,
+  options,
   onChange,
 }: {
-  value: MonitorWindowMs;
-  onChange: (value: MonitorWindowMs) => void;
+  legend: string;
+  value: T;
+  options: readonly { value: T; label: string }[];
+  onChange: (value: T) => void;
 }): ReactElement {
   const group = useId();
   return (
     <fieldset className="flex min-w-0">
-      <legend className="sr-only">Time window</legend>
+      <legend className="sr-only">{legend}</legend>
       <div className="hub-tab-toggle inline-flex h-8 items-center rounded-full">
-        {MONITOR_WINDOWS_MS.map((option) => (
+        {options.map((option) => (
           <button
-            key={option}
+            key={option.value}
             type="button"
-            aria-pressed={value === option}
-            onClick={() => onChange(option)}
+            aria-pressed={value === option.value}
+            onClick={() => onChange(option.value)}
             className={cn(
               "relative inline-flex h-8 items-center rounded-full px-3 text-ui-12 font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              value === option
+              value === option.value
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            {value === option && <SegmentedPill group={`${group}-window`} />}
-            {WINDOW_LABELS[option]}
+            {value === option.value && <SegmentedPill group={group} />}
+            {option.label}
           </button>
         ))}
       </div>
@@ -373,7 +158,13 @@ function WindowToggle({
   );
 }
 
-function PhaseReadout({ phase }: { phase: ModelPhase }): ReactElement {
+function PhaseReadout({
+  phase,
+  finished,
+}: {
+  phase: ModelPhase;
+  finished: ApiMonitorEntry | undefined;
+}): ReactElement {
   if (phase.kind === "prefill") {
     const percent = phase.percent;
     return (
@@ -405,31 +196,56 @@ function PhaseReadout({ phase }: { phase: ModelPhase }): ReactElement {
       </div>
     );
   }
+  if (phase.kind === "generating") {
+    const detail = [
+      phase.tokens != null ? `${formatTokens(phase.tokens)} tokens` : null,
+      phase.rate != null ? `${formatTokPerSec(phase.rate)} tok/s` : null,
+    ].filter(Boolean);
+    return (
+      <div className="flex w-full max-w-72 flex-col gap-1.5" aria-live="polite">
+        <div className="flex items-baseline justify-between gap-3 text-ui-12">
+          <span className="flex items-center gap-2 text-foreground">
+            <LiveDot tone="busy" />
+            {phase.streams > 1
+              ? `${phase.streams} replies streaming`
+              : "Streaming a reply"}
+          </span>
+          <span className="tabular-nums text-muted-foreground">
+            {detail.join(" · ")}
+          </span>
+        </div>
+        <div className="relative h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="loading-bar-slide absolute inset-y-0 left-0 w-1/3 rounded-full"
+            style={{ backgroundColor: COLORS.primary }}
+          />
+        </div>
+      </div>
+    );
+  }
+  const last =
+    phase.kind === "ready" && finished?.completion_tokens != null
+      ? `Last reply: ${formatTokens(finished.completion_tokens)} tokens${
+          finished.tok_per_sec != null
+            ? ` at ${formatTokPerSec(finished.tok_per_sec)} tok/s`
+            : ""
+        }`
+      : null;
   const text =
-    phase.kind === "generating"
-      ? phase.streams > 1
-        ? `${phase.streams} replies streaming`
-        : "Streaming a reply"
-      : phase.kind === "loading"
-        ? phase.progress != null
-          ? `Loading ${Math.round(phase.progress)}%`
-          : "Loading the model"
-        : phase.kind === "queued"
-          ? "Starting a request"
-          : phase.kind === "ready"
-            ? "Waiting for a request"
-            : "Load a model to see it work";
+    phase.kind === "loading"
+      ? phase.progress != null
+        ? `Loading ${Math.round(phase.progress)}%`
+        : "Loading the model"
+      : phase.kind === "queued"
+        ? "Starting a request"
+        : phase.kind === "ready"
+          ? (last ?? "Waiting for a request")
+          : "Load a model to see it work";
   return (
     <span
-      className={cn(
-        "flex items-center gap-2 text-ui-12",
-        phase.kind === "generating"
-          ? "text-foreground"
-          : "text-muted-foreground",
-      )}
+      className="flex items-center gap-2 text-ui-12 text-muted-foreground"
       aria-live="polite"
     >
-      {phase.kind === "generating" && <LiveDot tone="busy" />}
       {phase.kind === "loading" && <LiveDot tone="warn" />}
       {text}
     </span>
@@ -551,7 +367,7 @@ function ModelCard({
             )}
           </div>
         </div>
-        <PhaseReadout phase={phase} />
+        <PhaseReadout phase={phase} finished={finished} />
       </div>
 
       <div className="flex flex-col gap-2 px-5 pb-4">
@@ -673,7 +489,16 @@ function CpuCard({
       icon={CpuIcon}
       tint={COLORS.primary}
       title="CPU"
-      badge={load ? `load ${load[0].toFixed(2)}` : undefined}
+      badge={
+        [
+          counters?.cpu.temperature_c != null
+            ? `${Math.round(counters.cpu.temperature_c)}°C`
+            : null,
+          load ? `load ${load[0].toFixed(2)}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ") || undefined
+      }
       value={usage == null ? "–" : String(Math.round(usage))}
       unit="%"
       caption={<span title={caption}>{caption || " "}</span>}
@@ -1270,24 +1095,37 @@ function ContextRing({ fill }: { fill: ContextFill | null }): ReactElement {
   );
 }
 
-const STATUS_STYLE: Record<
-  ApiMonitorEntry["status"],
-  { label: string; dot: string }
-> = {
-  running: { label: "Running", dot: "bg-blue-500 animate-pulse" },
-  completed: { label: "Done", dot: "bg-emerald-500" },
-  cancelled: { label: "Stopped", dot: "bg-muted-foreground/60" },
-  error: { label: "Error", dot: "bg-red-500" },
+const STATUS_DOT: Record<RequestStatus, string> = {
+  Queued: "bg-muted-foreground/60 animate-pulse",
+  Reading: "bg-cyan-500 animate-pulse",
+  Generating: "bg-blue-500 animate-pulse",
+  Done: "bg-emerald-500",
+  "Max tokens": "bg-amber-500",
+  Stopped: "bg-muted-foreground/60",
+  Error: "bg-red-500",
 };
+
+const OVERVIEW_ROWS = 6;
+const DETAILED_ROWS = 12;
 
 function RequestsCard({
   api,
-  entries,
+  detailed,
 }: {
   api: ApiMonitorResponse | null;
-  entries: ApiMonitorEntry[];
+  detailed: boolean;
 }): ReactElement {
   useTimeFormat();
+  const [showAll, setShowAll] = useState(false);
+  const all = recentRequests(api, Number.POSITIVE_INFINITY);
+  const limit = detailed
+    ? showAll
+      ? all.length
+      : DETAILED_ROWS
+    : OVERVIEW_ROWS;
+  const entries = all.slice(0, limit);
+  const totals = requestTotals(all);
+  const manyModels = new Set(all.map((entry) => entry.model)).size > 1;
   const recordingOff = api?.logging_enabled === false;
   const headers = [
     "Time",
@@ -1299,6 +1137,17 @@ function RequestsCard({
     "First token",
     "Duration",
   ];
+  const summary = [
+    totals.outputRate != null
+      ? `${formatTokPerSec(totals.outputRate)} tok/s generation`
+      : null,
+    totals.promptRate != null
+      ? `${formatTokPerSec(totals.promptRate, 0)} tok/s prompt reading`
+      : null,
+    totals.reusedTokens > 0
+      ? `${formatTokens(totals.reusedTokens)} prompt tokens reused from cache in ${totals.reusedRequests} of them`
+      : null,
+  ].filter(Boolean);
   return (
     <section
       aria-label="Recent requests"
@@ -1308,17 +1157,28 @@ function RequestsCard({
         <h2 className="text-ui-13 font-medium text-foreground">
           Recent requests
         </h2>
-        <Link
-          to="/api-monitor"
-          className="group/link inline-flex items-center gap-1 text-ui-12 text-muted-foreground transition-colors hover:text-foreground"
-        >
-          Open API monitor
-          <HugeiconsIcon
-            icon={ArrowRight01Icon}
-            strokeWidth={1.75}
-            className="size-3.5 transition-transform group-hover/link:translate-x-0.5"
-          />
-        </Link>
+        <div className="flex items-center gap-3">
+          {detailed && all.length > DETAILED_ROWS && (
+            <button
+              type="button"
+              onClick={() => setShowAll((value) => !value)}
+              className="text-ui-12 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {showAll ? "Show fewer" : `Show all ${all.length}`}
+            </button>
+          )}
+          <Link
+            to="/api-monitor"
+            className="group/link inline-flex items-center gap-1 text-ui-12 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Open API monitor
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              strokeWidth={1.75}
+              className="size-3.5 transition-transform group-hover/link:translate-x-0.5"
+            />
+          </Link>
+        </div>
       </div>
       {entries.length === 0 ? (
         <p className="px-5 pb-8 pt-6 text-center text-ui-12 text-muted-foreground">
@@ -1327,7 +1187,13 @@ function RequestsCard({
             : "Chats and API calls show up here as they run."}
         </p>
       ) : (
-        <div className="min-w-0 overflow-x-auto pb-2">
+        <div
+          className={cn(
+            "min-w-0 overflow-x-auto pb-2",
+            showAll &&
+              "max-h-[calc(480px*var(--ui-space-scale,1))] overflow-y-auto",
+          )}
+        >
           <table className="w-full min-w-[calc(640px*var(--ui-space-scale,1))] border-collapse text-ui-12">
             <thead>
               <tr className="text-left text-ui-11 text-muted-foreground">
@@ -1347,11 +1213,14 @@ function RequestsCard({
             </thead>
             <tbody>
               {entries.map((entry) => {
-                const status = STATUS_STYLE[entry.status];
-                const rate =
-                  entry.status === "running"
-                    ? entry.live_tok_per_sec
-                    : entry.tok_per_sec;
+                const status = requestStatus(entry);
+                const running = entry.status === "running";
+                const rate = running
+                  ? entry.live_tok_per_sec
+                  : entry.tok_per_sec;
+                const output = running
+                  ? entry.live_completion_tokens
+                  : entry.completion_tokens;
                 return (
                   <tr
                     key={entry.id}
@@ -1366,15 +1235,29 @@ function RequestsCard({
                     <td className="px-3 py-2">
                       <span className="flex items-center gap-1.5 whitespace-nowrap">
                         <span
-                          className={cn("size-1.5 rounded-full", status.dot)}
+                          className={cn(
+                            "size-1.5 rounded-full",
+                            STATUS_DOT[status],
+                          )}
                         />
-                        <span className="text-foreground">{status.label}</span>
                         <span
-                          className="max-w-40 truncate font-mono text-ui-11 text-muted-foreground"
-                          title={entry.model}
+                          className={cn(
+                            "text-foreground",
+                            status === "Error" &&
+                              "text-red-600 dark:text-red-400",
+                          )}
+                          title={entry.error ?? undefined}
                         >
-                          {entry.model}
+                          {status}
                         </span>
+                        {(manyModels || !detailed) && (
+                          <span
+                            className="max-w-40 truncate font-mono text-ui-11 text-muted-foreground"
+                            title={entry.model}
+                          >
+                            {entry.model}
+                          </span>
+                        )}
                       </span>
                     </td>
                     <td className="px-3 py-2 text-right text-foreground">
@@ -1384,7 +1267,7 @@ function RequestsCard({
                       {formatTokens(entry.cached_prompt_tokens)}
                     </td>
                     <td className="px-3 py-2 text-right text-foreground">
-                      {formatTokens(entry.completion_tokens)}
+                      {formatTokens(output)}
                     </td>
                     <td className="px-3 py-2 text-right text-foreground">
                       {formatTokPerSec(rate)}
@@ -1402,13 +1285,54 @@ function RequestsCard({
           </table>
         </div>
       )}
+      {detailed && totals.finished > 1 && summary.length > 0 && (
+        <p
+          className={cn(
+            "border-t px-5 py-3 text-ui-11 text-muted-foreground",
+            DIVIDER,
+          )}
+        >
+          {`Across ${totals.finished} finished requests: ${summary.join(" · ")}.`}
+        </p>
+      )}
     </section>
+  );
+}
+
+function CopySummaryButton({ build }: { build: () => string }): ReactElement {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        void copyToClipboard(build()).then((ok) => {
+          if (!ok) {
+            return;
+          }
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+      title="Copy the model's speed and this machine's hardware as text, for an issue or a chat"
+      className="h-8 gap-1.5 rounded-full"
+    >
+      <HugeiconsIcon
+        icon={copied ? Tick02Icon : Copy01Icon}
+        strokeWidth={1.75}
+        className="size-3.5"
+      />
+      {copied ? "Copied" : "Copy summary"}
+    </Button>
   );
 }
 
 export function MonitorPage(): ReactElement {
   useTimeFormat();
   const [paused, setPaused] = useState(false);
+  const [view, setView] = useMonitorView();
+  const detailed = view === "detailed";
   const [windowMs, setWindowMs] = useState<MonitorWindowMs>(
     MONITOR_WINDOWS_MS[1],
   );
@@ -1432,9 +1356,14 @@ export function MonitorPage(): ReactElement {
   const unified =
     devices.length > 0 &&
     devices.every((device) => device.shared_memory || device.unified_memory);
-  const requests = recentRequests(api, 8);
   const fill = contextFill(api);
   const stale = failures >= 2;
+  const models = detailed ? modelRows(api) : [];
+  const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
+  const energy = devices.reduce<number | null>((sum, device, position) => {
+    const wh = energyWh(allSamples, gpuKey(device, position));
+    return wh == null ? sum : (sum ?? 0) + wh;
+  }, null);
 
   return (
     <main className="monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 sm:px-10">
@@ -1456,8 +1385,30 @@ export function MonitorPage(): ReactElement {
             Live hardware and model activity on this machine.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <WindowToggle value={windowMs} onChange={setWindowMs} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            legend="View"
+            value={view}
+            options={VIEW_OPTIONS}
+            onChange={setView}
+          />
+          <Segmented
+            legend="Time window"
+            value={windowMs}
+            options={WINDOW_OPTIONS}
+            onChange={setWindowMs}
+          />
+          <CopySummaryButton
+            build={() =>
+              monitorSummary({
+                api,
+                system,
+                counters,
+                gpus: devices,
+                at: new Date(),
+              })
+            }
+          />
           <Button
             type="button"
             variant="outline"
@@ -1488,6 +1439,8 @@ export function MonitorPage(): ReactElement {
           samples={samples}
           windowMs={windowMs}
         />
+
+        {detailed && models.length > 1 && <ModelsTable rows={models} />}
 
         <div className="grid grid-cols-1 gap-5 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4">
           <CpuCard
@@ -1524,9 +1477,23 @@ export function MonitorPage(): ReactElement {
           />
         </div>
 
+        {detailed && (
+          <SensorCards
+            devices={devices}
+            unified={unified}
+            counters={counters}
+            samples={samples}
+            windowMs={windowMs}
+          />
+        )}
+
+        {detailed && (
+          <SessionStrip totals={totals} energy={energy} counters={counters} />
+        )}
+
         <div className="grid grid-cols-1 gap-5 @4xl/page:grid-cols-[minmax(0,calc(320px*var(--ui-space-scale,1)))_minmax(0,1fr)]">
           <ContextRing fill={fill} />
-          <RequestsCard api={api} entries={requests} />
+          <RequestsCard api={api} detailed={detailed} />
         </div>
       </div>
     </main>

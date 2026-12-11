@@ -15,9 +15,13 @@ import {
   energyWh,
   formatRate,
   modelPhase,
+  modelRows,
   niceCeiling,
+  requestStatus,
+  requestTotals,
   throughputAt,
 } from "../src/features/monitor/live-history.ts";
+import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
 
 function entry(overrides: Partial<ApiMonitorEntry> = {}): ApiMonitorEntry {
   return {
@@ -56,6 +60,7 @@ function sample(t: number, powerW: number | null = null): MonitorSample {
   return {
     t,
     cpu: 10,
+    cpuTempC: null,
     ramUsedGb: 4,
     gpus:
       powerW === null
@@ -198,11 +203,13 @@ test("phase prefers generation, then prompt reading, then a model load", () => {
     status: "running",
     running_phase: "token_generation",
     live_tok_per_sec: 20,
+    live_completion_tokens: 140,
   });
   assert.deepEqual(modelPhase(response([reading, streaming])), {
     kind: "generating",
     streams: 1,
     rate: 20,
+    tokens: 140,
   });
   assert.deepEqual(modelPhase(response([entry({ status: "running" })])), {
     kind: "queued",
@@ -219,9 +226,16 @@ test("context fill reads the live request first, then the latest finished one", 
     completion_tokens: 200,
     context_length: 4096,
   });
+  const past = contextFill(response([finished]));
   assert.deepEqual(
-    (({ entry: _entry, ...rest }) => rest)(contextFill(response([finished]))!),
-    { live: false, contextLength: 4096, cached: 600, prompt: 400, output: 200 },
+    past && [
+      past.live,
+      past.contextLength,
+      past.cached,
+      past.prompt,
+      past.output,
+    ],
+    [false, 4096, 600, 400, 200],
   );
   const live = entry({
     id: "live",
@@ -259,4 +273,121 @@ test("chart ceilings and rates read cleanly", () => {
   assert.equal(formatRate(512), "512 B/s");
   assert.equal(formatRate(1_500_000), "1.5 MB/s");
   assert.equal(formatRate(250_000_000), "250 MB/s");
+});
+
+test("request status names the phase and a reply cut short by max tokens", () => {
+  assert.equal(requestStatus(entry({ status: "running" })), "Queued");
+  assert.equal(
+    requestStatus(
+      entry({ status: "running", running_phase: "prompt_processing" }),
+    ),
+    "Reading",
+  );
+  assert.equal(
+    requestStatus(
+      entry({ status: "running", running_phase: "token_generation" }),
+    ),
+    "Generating",
+  );
+  assert.equal(requestStatus(entry({ stop_reason: "length" })), "Max tokens");
+  assert.equal(requestStatus(entry({ stop_reason: "stop" })), "Done");
+  assert.equal(requestStatus(entry({ status: "cancelled" })), "Stopped");
+  assert.equal(requestStatus(entry({ status: "error" })), "Error");
+});
+
+test("totals weigh rates by tokens and count prompt cache reuse", () => {
+  const totals = requestTotals([
+    entry({
+      id: "a",
+      completion_tokens: 100,
+      tok_per_sec: 50,
+      prompt_tokens: 1000,
+      prompt_tok_per_sec: 1000,
+    }),
+    entry({
+      id: "b",
+      completion_tokens: 300,
+      tok_per_sec: 100,
+      prompt_tokens: 1200,
+      cached_prompt_tokens: 1000,
+      prompt_tok_per_sec: 400,
+    }),
+    entry({ id: "c", status: "running", completion_tokens: 999 }),
+    entry({ id: "d", kind: "lifecycle", event: "load" }),
+  ]);
+  // 400 tokens over 2 s + 3 s; 1200 fresh prompt tokens over 1 s + 0.5 s.
+  assert.equal(totals.requests, 3);
+  assert.equal(totals.finished, 2);
+  assert.equal(totals.outputTokens, 400);
+  assert.equal(totals.outputRate, 80);
+  assert.equal(totals.promptRate, 800);
+  assert.deepEqual([totals.reusedTokens, totals.reusedRequests], [1000, 1]);
+});
+
+test("model rows group requests per model, busiest first", () => {
+  const rows = modelRows(
+    response([
+      entry({ id: "1", model: "small", started_at: 1, tok_per_sec: 80 }),
+      entry({ id: "2", model: "big", started_at: 2, tok_per_sec: 20 }),
+      entry({
+        id: "3",
+        model: "big",
+        started_at: 3,
+        status: "running",
+        running_phase: "token_generation",
+        live_tok_per_sec: 25,
+      }),
+      entry({ id: "4", model: "big", started_at: 4, status: "running" }),
+    ]),
+  );
+  assert.deepEqual(
+    rows.map((row) => [
+      row.model,
+      row.running,
+      row.queued,
+      row.requests,
+      row.lastRate,
+    ]),
+    [
+      ["big", 1, 1, 3, 25],
+      ["small", 0, 0, 1, 80],
+    ],
+  );
+});
+
+test("the copied summary names the model, the last reply and the hardware", () => {
+  const text = monitorSummary({
+    api: response([
+      entry({
+        completion_tokens: 500,
+        tok_per_sec: 210.4,
+        prompt_tok_per_sec: 4398,
+        ttft_ms: 66,
+      }),
+    ]),
+    system: {
+      status: "ready",
+      platform: "macOS-26.1-arm64",
+      device_backend: "mlx",
+      cpu: { logical_count: 16, usage_percent: 9 },
+      memory: { total_gb: 64, available_gb: 27.7 },
+    } as never,
+    counters: { cpu: { name: "Apple M3 Max", temperature_c: 45.2 } } as never,
+    gpus: [
+      { name: "Apple M3 Max", gpu_utilization_pct: 87, temperature_c: 64 },
+    ],
+    at: new Date("2026-12-10T10:00:00Z"),
+  });
+  assert.equal(
+    text,
+    [
+      "Unsloth Monitor, 2026-12-10 10:00:00 UTC",
+      "- Model: local-model (8.2k context)",
+      "- Last reply: 210.4 tok/s generation, 4398 tok/s prompt reading, 66 ms to first token",
+      "- CPU: Apple M3 Max, 16 threads, 9%, 45°C",
+      "- Memory: 36.3 GiB / 64.0 GiB",
+      "- GPU: Apple M3 Max, 87% load, 64°C",
+      "- Platform: macOS-26.1-arm64, mlx",
+    ].join("\n"),
+  );
 });

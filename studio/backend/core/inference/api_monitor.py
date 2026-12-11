@@ -340,6 +340,9 @@ class ApiMonitorEntry:
             "live_tok_per_sec": (
                 round(live_tok_per_sec, 2) if live_tok_per_sec is not None else None
             ),
+            "live_completion_tokens": (
+                self.stream_deltas if self.status == "running" and self.stream_deltas else None
+            ),
             "stop_reason": self.stop_reason,
         }
         if include_details:

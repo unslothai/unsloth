@@ -37,6 +37,7 @@ class _Sample:
     network: Optional[tuple[int, int]]
     process_cpu_s: Optional[float]
     process_threads: Optional[int]
+    cpu_temperature_c: Optional[float] = None
 
 
 _lock = threading.Lock()
@@ -117,6 +118,7 @@ def _take_sample() -> _Sample:
         network = _read_network(psutil),
         process_cpu_s = process_cpu_s,
         process_threads = process_threads,
+        cpu_temperature_c = cpu_temperature_c(),
     )
 
 
@@ -171,6 +173,40 @@ def cpu_name() -> Optional[str]:
     return " ".join(name.split()) or None
 
 
+# Package sensors first; a per-core reading is the fallback, never an average with them.
+_LINUX_CPU_CHIPS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal")
+_LINUX_PACKAGE_LABELS = ("package id 0", "tctl", "tdie")
+
+
+def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
+    readers = getattr(psutil, "sensors_temperatures", None)
+    if readers is None:
+        return None
+    chips = readers()
+    for chip in _LINUX_CPU_CHIPS:
+        entries = [entry for entry in chips.get(chip, []) if entry.current and entry.current > 0]
+        if not entries:
+            continue
+        for entry in entries:
+            if (entry.label or "").lower() in _LINUX_PACKAGE_LABELS:
+                return round(entry.current, 1)
+        return round(max(entry.current for entry in entries), 1)
+    return None
+
+
+def cpu_temperature_c() -> Optional[float]:
+    try:
+        if sys.platform == "darwin":
+            from utils.hardware import apple
+            return apple.read_cpu_temperature_c()
+        if sys.platform.startswith("linux"):
+            import psutil
+            return _linux_cpu_temperature(psutil)
+    except Exception as e:
+        logger.debug("CPU temperature unavailable: %s", e)
+    return None
+
+
 def _load_average() -> Optional[list[float]]:
     # os.getloadavg only: psutil's Windows emulation starts a thread and reads 0 for its first 5 s.
     if not hasattr(os, "getloadavg"):
@@ -205,6 +241,7 @@ def build_reading(now: _Sample, before: Optional[_Sample]) -> dict[str, Any]:
         "interval_s": round(seconds, 3) if rated else None,
         "cpu": {
             "name": cpu_name(),
+            "temperature_c": now.cpu_temperature_c,
             "per_core_percent": _core_percents(now.cores, before.cores if before else None),
             "load_average": _load_average(),
         },
