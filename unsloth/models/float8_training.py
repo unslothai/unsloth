@@ -813,6 +813,8 @@ def _nf4_linear(module) -> bool:
         isinstance(module, torch.nn.Linear)
         and type(weight).__name__ == "Params4bit"
         and getattr(weight, "quant_state", None) is not None
+        # Measured on NF4 only: an FP4 base keeps its 4-bit kernels.
+        and getattr(weight.quant_state, "quant_type", "nf4") == "nf4"
     )
 
 
@@ -1284,7 +1286,10 @@ def _settle_int8_lora_nf4(model, inputs):
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
     except torch.cuda.OutOfMemoryError as error:
-        failure = str(error)
+        failure = f"converting ran out of GPU memory: {error}"
+    except Exception as error:
+        # Any failure part way: every layer goes back to 4 bit, never a half converted model.
+        failure = f"converting failed: {type(error).__name__}: {error}"
     else:
         if not converted:
             return _stay(None)
@@ -1299,8 +1304,20 @@ def _settle_int8_lora_nf4(model, inputs):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     owner.__dict__["_unsloth_fp8_lora_bases"] = attached
-    restore_fp8_lora_for_inference(model)
-    return _stay(f"converting ran out of GPU memory: {failure}")
+    try:
+        restore_fp8_lora_for_inference(model)
+    except BaseException as error:
+        # Training must not start on a half switched base: the trainer re-raises this one.
+        _mark(INT8_LORA_NF4_OFF)
+        raise Int8LoRAConversionError(
+            f"Unsloth: undoing a failed int8 LoRA base conversion ({failure}) failed too: {error}. "
+            "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps the 4-bit kernels."
+        ) from error
+    return _stay(failure)
+
+
+class Int8LoRAConversionError(RuntimeError):
+    """The first-step int8 LoRA base switch left the model half converted: training must stop."""
 
 
 def int8_lora_auto_expected(
@@ -2323,6 +2340,36 @@ def restore_fp8_lora_for_inference(model):
     for module in bases:
         kernels.detach_fp8_lora_base(module)
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
+
+
+_REATTACH_ON_TRAIN = "_unsloth_fp8_lora_reattach_on_train"
+
+
+def fp8_lora_attached(model) -> bool:
+    try:
+        return bool(_fp8_lora_owner(model).__dict__.get("_unsloth_fp8_lora_bases"))
+    except Exception:
+        return False
+
+
+def reattach_fp8_lora_on_train(model):
+    """An eval-mode generate() (an eval callback) detached the fp8 / int8 LoRA bases and nothing calls for_training
+    after it: the next model.train() (the trainer resuming) attaches them again, as for_training would. A flag on
+    the model plus a check in its class's train() (installed once per class)."""
+    cls = type(model)
+    if not getattr(cls.train, "_unsloth_fp8_lora_reattach", False):
+        original = cls.train
+
+        @functools.wraps(original)
+        def train(self, mode = True):
+            out = original(self, mode)
+            if mode and self.__dict__.pop(_REATTACH_ON_TRAIN, False):
+                enable_fp8_lora(self)
+            return out
+
+        train._unsloth_fp8_lora_reattach = True
+        cls.train = train
+    model.__dict__[_REATTACH_ON_TRAIN] = True
 
 
 def _frozen_base_lora_forward():

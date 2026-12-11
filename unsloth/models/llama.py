@@ -104,6 +104,8 @@ from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
 from .float8_training import (
     enable_fp8_lora,
     fp8_checkpoint_before_peft,
+    fp8_lora_attached,
+    reattach_fp8_lora_on_train,
     restore_fp8_lora_for_inference,
 )
 from ..utils.packing import (
@@ -3426,8 +3428,14 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
     from .gguf_packed import keep_gguf_int8_codes
 
+    fp8_lora_was_attached = (
+        not restore_training_mode and eval_modes is None and fp8_lora_attached(self)
+    )
     with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
         FastLlamaModel.for_inference(self)
+    if fp8_lora_was_attached and not fp8_lora_attached(self):
+        # An eval-mode generate with no for_training after it: the trainer's next model.train() reattaches.
+        reattach_fp8_lora_on_train(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
     _maybe_encoding = kwargs.get("input_ids", None)

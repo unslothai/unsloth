@@ -294,6 +294,8 @@ from ._utils import eval_generate_state, restore_eval_generate_state
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
+    fp8_lora_attached,
+    reattach_fp8_lora_on_train,
     fp8_checkpoint_before_peft,
     restore_fp8_lora_for_inference,
 )
@@ -2888,7 +2890,13 @@ def _generate_restoring_training_mode(generate):
             # Restoring the wrong mode would turn checkpointing off for training: confirm on every module.
             use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
         if not training and not use_gradient_checkpointing:
-            return generate(self, *args, **kwargs)
+            attached = fp8_lora_attached(self)
+            try:
+                return generate(self, *args, **kwargs)
+            finally:
+                if attached and not fp8_lora_attached(self):
+                    # for_inference detached the fp8 / int8 LoRA bases: training gets them back.
+                    reattach_fp8_lora_on_train(self)
         # An eval callback calls model.eval() before generate(): the trainer's next model.train() flips .training back
         # but not checkpointing or use_cache, so those come back here while each module keeps its eval / train mode.
         # Only what for_inference changed and training needs is put back (a full for_training costs a generate loop
