@@ -551,6 +551,9 @@ test("only a paste over the whole draft clears the cut flag", () => {
   state().setSource(cut, true);
   state().setSource(`${"x".repeat(30_000)}end`, false, "insertFromPaste", false, true);
   assert.equal(state().clipped, false, "select all and paste a file sharing its start");
+  state().setSource(cut, true);
+  state().setSource(state().source.slice(100), false, "deleteByCut", false, true);
+  assert.equal(state().clipped, true, "a cut with a stale whole-draft selection");
 });
 
 test("a one-character textarea edit of an opened CRLF file preserves clipping in History", async () => {

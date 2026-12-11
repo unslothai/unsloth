@@ -1384,6 +1384,15 @@ export function TranslatePage() {
   const [overlayOpen, setOverlayOpen] = useState(false);
   const overflowingPaste = useRef(false);
   const wholeSelected = useRef(false);
+  const trackSelection = useCallback((box: HTMLTextAreaElement | null) => {
+    if (!box) return;
+    const capture = (event: InputEvent) => {
+      wholeSelected.current =
+        event.inputType !== "insertFromDrop" && selectsAll(box);
+    };
+    box.addEventListener("beforeinput", capture);
+    return () => box.removeEventListener("beforeinput", capture);
+  }, []);
   const fileInput = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const sourceScrollRef = useRef<HTMLDivElement>(null);
@@ -1819,6 +1828,7 @@ export function TranslatePage() {
                 }}
               >
                 <Textarea
+                  ref={trackSelection}
                   value={source}
                   onChange={(event) => {
                     const inputType = (event.nativeEvent as InputEvent)
@@ -1836,7 +1846,6 @@ export function TranslatePage() {
                   onPaste={(event) => {
                     const box = event.currentTarget;
                     const before = box.value;
-                    wholeSelected.current = selectsAll(box);
                     const pasted = event.clipboardData
                       .getData("text")
                       .replace(/\r\n?/g, "\n");
@@ -1856,11 +1865,7 @@ export function TranslatePage() {
                       overflowingPaste.current = false;
                     });
                   }}
-                  onDrop={() => {
-                    wholeSelected.current = false;
-                  }}
                   onKeyDown={(event) => {
-                    wholeSelected.current = selectsAll(event.currentTarget);
                     if (
                       event.key === "Enter" &&
                       (event.metaKey || event.ctrlKey) &&
