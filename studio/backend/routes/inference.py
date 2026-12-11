@@ -8570,15 +8570,18 @@ def _monitor_openai_chunk(
         delta = choice.get("delta") or {}
         message = choice.get("message") or {}
         if not streaming and isinstance(message, dict):
-            reasoning = message.get("reasoning_content")
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
             api_monitor.count_output(
                 monitor_id, len(reasoning) if isinstance(reasoning, str) else 0
             )
         raw_content = delta.get("content") if isinstance(delta, dict) else None
         thought_chars = 0
         if isinstance(delta, dict):
-            reasoning = delta.get("reasoning_content")
             details = delta.get("reasoning_details")
+            # vLLM names it `reasoning`; OpenRouter's `reasoning` repeats reasoning_details.
+            reasoning = delta.get("reasoning_content") or (
+                None if isinstance(details, list) else delta.get("reasoning")
+            )
             if isinstance(reasoning, str) and reasoning:
                 thought_chars = len(reasoning)
             elif isinstance(raw_content, list):

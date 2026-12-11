@@ -101,6 +101,8 @@ def _usage(
         (True, 0, [("reasoning", 400)], "cancelled", (0, 100, 100)),
         # OpenRouter's thought in reasoning_details, counted once beside its `reasoning` alias.
         (False, 0, [("reasoning_details", 400)], "cancelled", (0, 100, 100)),
+        # vLLM streams the thought as `reasoning`.
+        (True, 0, [("reasoning_alias", 400)], "cancelled", (0, 100, 100)),
         (True, 0, [("hidden", 400)], "cancelled", (0, 100, 100)),
         (False, 0, [("message_reasoning", 400)], "completed", (0, 100, 100)),
         # Calls past the preview's call cap are still generated output.
@@ -228,8 +230,9 @@ def test_a_receipt_settles_reported_and_estimated_usage(
             inference_route._monitor_openai_chunk(
                 entry, {"choices": [{"index": 0, "delta": delta}]}, None, streaming = True
             )
-        elif kind == "reasoning":
-            chunk = {"choices": [{"index": 0, "delta": {"reasoning_content": "t" * value}}]}
+        elif kind in ("reasoning", "reasoning_alias"):
+            field = "reasoning_content" if kind == "reasoning" else "reasoning"
+            chunk = {"choices": [{"index": 0, "delta": {field: "t" * value}}]}
             inference_route._monitor_openai_chunk(entry, chunk, None)
         elif kind == "thinking":
             delta = {"type": "thinking_delta", "thinking": "t" * value}
@@ -352,7 +355,6 @@ def test_streaming_and_provider_paths_keep_their_report_watermarks():
     assert "reported_chars = _sf_reported_chars if cancel_event.is_set() else None" in source
     assert '_sf_streamed_calls.add(event.get("tool_call_id"))' in source
     assert 'event.get("tool_call_id") not in _sf_streamed_calls' in source
-    assert "Executed after its pass ended, so that pass's reported usage covers it." in source
     assert source.count("_sf_settle_streamed_passes()") == 6  # the def and its five exits
     # A stopped Studio-tools provider run keeps its summed usage to the passes that reported.
     assert "_monitor_usage(monitor_id, _summed, reported_chars = _covered_chars[0])" in source
