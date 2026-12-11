@@ -1069,9 +1069,12 @@ def _oom_run(
     steps = 2,
     stack_bytes = None,
     catch = False,
+    faulty_from = 0,
 ):
     """Two steps of fp32 weights (bf16 Newton-Schulz stacks) with a cap-sized Gram stack; fault(op, size) raises
-    out of memory. Returns the weights, the momenta and the faulted calls."""
+    out of memory (from step faulty_from on; faulty_from[0] when a list, which the caller's own wrappers read).
+    Returns the weights, the momenta and the faulted calls."""
+    gate = faulty_from if isinstance(faulty_from, list) else [faulty_from]
     m, n, usual = 32, 48, 4
     usual_bytes = usual * m * n * 2 if stack_bytes is None else stack_bytes
     monkeypatch.setattr(M, "_stack_bytes", lambda device: usual_bytes)
@@ -1120,9 +1123,11 @@ def _oom_run(
     for step in range(steps):
         for w in weights:
             w.grad = torch.randn(w.shape, generator = torch.Generator().manual_seed(step))
+        gate.append(step >= gate[0])
         with monkeypatch.context() as mp:
             for (obj, name), fn in patches.items():
-                mp.setattr(obj, name, fn)
+                if gate[-1]:
+                    mp.setattr(obj, name, fn)
             try:
                 opt.step()
             except torch.cuda.OutOfMemoryError:
@@ -1264,6 +1269,152 @@ def test_q8_readback_is_bounded_and_exact(monkeypatch):
                 M._q8_read(grad, M._Q8Momentum((codes, absmax, 2, 0)), 0.95, nesterov, out)
             assert 0 < widest[0] <= 2 * Q.BLOCK
             assert torch.equal(out, filled)
+
+
+def _state_of(
+    M,
+    eight,
+    fault = None,
+    read_fault = None,
+    fill_fault = None,
+):
+    """Weights and momenta after a clean step and a second step whose faults (from the second step on) raise."""
+    import _pytest.monkeypatch
+
+    with _pytest.monkeypatch.MonkeyPatch.context() as mp:
+        gate = [1]
+        if read_fault is not None:
+            read, reads = M._q8_read, []
+
+            def wrapped_read(grad, *a, **k):
+                if gate[-1]:
+                    reads.append(grad.shape[0] if grad.ndim == 3 else 1)
+                    if read_fault(len(reads)):
+                        raise torch.cuda.OutOfMemoryError("injected readback")
+                return read(grad, *a, **k)
+
+            mp.setattr(M, "_q8_read", wrapped_read)
+        if fill_fault is not None:
+            update, fills = M._q8_update, []
+
+            def wrapped_fill(*a, **k):
+                if gate[-1]:
+                    fills.append(1)
+                    if fill_fault(len(fills)):
+                        raise torch.cuda.OutOfMemoryError("injected fill")
+                return update(*a, **k)
+
+            mp.setattr(M, "_q8_update", wrapped_fill)
+        w, mom, calls = _oom_run(
+            mp, M, 16, fault or (lambda name, size: False), eight = eight, steps = 2,
+            catch = True, faulty_from = gate,
+        )  # fmt: skip
+    return w, mom, calls
+
+
+def test_gram_cap_8bit_terminal_readback_out_of_memory_restores_every_child(monkeypatch):
+    """A retry whose later child runs out of memory down to one matrix used to re-raise with the earlier children's
+    weights already written. Every position of the terminal failure now leaves the weights exactly as before the
+    step and the momentum exactly as the fill left it (advanced once, as before the retry)."""
+    bmm = lambda name, size: name == "bmm" and size > 8
+    M = _load_pkg()
+    before_w, _, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1)
+    M = _load_pkg()
+    _, filled_m, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: False)
+    assert ("raised", 1) not in calls
+    M = _load_pkg()
+    _, advanced_m, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: True)
+    assert ("raised", 1) in calls
+    reads = 0
+    for first_bad in range(1, 64):
+        M = _load_pkg()
+        w, mom, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: call >= first_bad)
+        if ("raised", 1) not in calls:
+            break
+        reads += 1
+        for a, b in zip(w, before_w):
+            assert torch.equal(a, b), first_bad
+        for a, b in zip(mom, advanced_m):
+            assert torch.equal(a, b), first_bad
+    # Positions past the first child: a successful child followed by a terminal one.
+    assert reads >= 3 and first_bad > reads
+
+
+def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypatch):
+    """The Gram stack runs out of memory before its fill: each smaller stack fills (advances) its own momentum. A
+    later child that cannot fill re-raises; the earlier children's weights and momenta are restored, so the step
+    leaves both exactly as before it (the retried stack: an earlier stack that finished stays applied)."""
+    empty = lambda name, size: name == "empty" and size > 8
+    M = _load_pkg()
+    before_w, before_m, _ = _oom_run(
+        monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1
+    )
+    fills = 0
+    for first_bad in range(1, 64):
+        M = _load_pkg()
+        w, mom, calls = _state_of(M, True, fault = empty, fill_fault = lambda call: call >= first_bad)
+        if ("empty", 5) in calls:
+            # The fault reached the next stack (the 5-matrix one, no retry): the retried 13-matrix stack applied
+            # whole, a completed stack, not a half-applied one.
+            break
+        fills += 1
+        for a, b in zip(w + mom, before_w + before_m):
+            assert torch.equal(a, b), first_bad
+    assert fills >= 3 and first_bad > fills
+
+
+def test_q8_readback_does_not_copy_a_transposed_gradient(monkeypatch):
+    """A transposed retry slice does not flatten in place: the readback used to reshape (copy) the whole gradient
+    even with Nesterov off. It now reads one pass of rows at a time and writes exactly what the fill wrote."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    M = _load_pkg()
+    Q = sys.modules["_test_muon_gram_ns_pkg.muon_8bit"]
+    monkeypatch.setattr(Q, "_READ_BLOCKS", 4, raising = False)
+
+    class Widest(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.bytes = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            seen = {
+                t.untyped_storage().data_ptr()
+                for t in torch.utils._pytree.tree_leaves((args, kwargs))
+                if isinstance(t, torch.Tensor)
+            }
+            for t in torch.utils._pytree.tree_leaves(out):
+                if isinstance(t, torch.Tensor) and t.untyped_storage().data_ptr() not in seen:
+                    self.bytes = max(self.bytes, t.untyped_storage().nbytes())
+            return out
+
+    torch.manual_seed(0)
+    for dtype in (torch.bfloat16, torch.float32):
+        for shape in [(3, 128, 192), (128, 192)]:
+            for nesterov in (False, True):
+                grad = torch.randn(shape[:-2] + shape[:-3:-1], dtype = dtype).transpose(-1, -2)
+                codes, absmax = Q.q8_state(grad)
+                Q.q8_update(torch.randn(shape, dtype = dtype), codes, absmax, 0.95, False, 1)
+                filled = torch.empty(shape, dtype = dtype)
+                Q.q8_update(grad, codes, absmax, 0.95, nesterov, 2, out = filled)
+                out = torch.empty(shape, dtype = dtype)
+                with Widest() as mode:
+                    M._q8_read(grad, M._Q8Momentum((codes, absmax, 2, 0)), 0.95, nesterov, out)
+                assert torch.equal(out, filled)
+                # One pass (4 blocks) in float32 plus the rows it spans, far under one matrix.
+                bound = 4 * (4 * Q.BLOCK + 2 * shape[-1])
+                assert mode.bytes <= bound < shape[-2] * shape[-1] * dtype.itemsize, (
+                    dtype,
+                    shape,
+                    nesterov,
+                )
 
 
 def test_unsplittable_out_of_memory_is_not_retried(monkeypatch):

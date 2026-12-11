@@ -1868,14 +1868,19 @@ class UnslothMuon(torch.optim.Optimizer):
         apply,
         advanced = False,
         retry = False,
+        journal = None,
     ):
         """One stack's update; a Gram-cap stack out of memory anywhere before its weights change (the stack, the
         Nesterov temporary, Newton-Schulz) retries on the usual cap's smaller stacks, as without the Gram-space path.
         The momentum already advanced (8-bit: in the fill) is read back, never advanced twice. A retried stack out of
         memory halves again, down to one matrix, so the retry cannot stop with its momentum advanced and some of its
         weights unchanged where one more split would fit. A stack that cannot split re-raises: the same allocation
-        would fail again."""
+        would fail again. The retry keeps host copies of what it writes (weights before each smaller stack applies,
+        8-bit momentum before a smaller stack fills it) and restores them before a re-raise, so a retry that fails
+        leaves the stack as its first attempt did; the first attempt itself copies nothing."""
         filled = [0, False]
+        if journal is not None and not advanced and isinstance(c[0][0][2], _Q8Momentum):
+            journal.extend(_host_copies(t for _, _, buf, *_ in c[0] for t in buf[:2]))
         try:
             O = self._ns_chunk(c, ns, filled = filled, advanced = advanced)
         except torch.cuda.OutOfMemoryError:
@@ -1884,13 +1889,28 @@ class UnslothMuon(torch.optim.Optimizer):
                 raise
             O = None
         if O is not None:
+            if journal is not None:
+                journal.extend(_host_copies(p for p, *_ in c[0]))
             self._ns_apply(c, O, apply)
             return
         # Out of the except block: its traceback no longer holds the failed stack.
         torch.cuda.empty_cache()
         advanced = advanced or filled[1]
-        for part in parts:
-            self._ns_or_split(part, ns, apply, advanced = advanced, retry = True)
+        if journal is not None:
+            for part in parts:
+                self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
+            return
+        journal = []
+        try:
+            for part in parts:
+                self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
+        except BaseException:
+            with torch.no_grad():
+                for t, saved in reversed(journal):
+                    t.copy_(saved)
+            raise
+        finally:
+            del journal
 
     def _split_fused(self, params, grads, bufs, sr_steps):
         """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
@@ -3164,6 +3184,11 @@ def _q8_read(grad, buf, momentum, nesterov, out):
 
     codes, absmax, _, _ = buf
     q8_read(grad, codes, absmax, momentum, nesterov, out)
+
+
+def _host_copies(tensors):
+    """(tensor, host copy) pairs for an out of memory retry to restore: host memory, since the device is short."""
+    return [(t, t.detach().to("cpu", copy = True)) for t in tensors]
 
 
 def _split_chunk(c, per):

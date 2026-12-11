@@ -252,25 +252,55 @@ def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
 _READ_BLOCKS = 1024
 
 
+def _flat_range(t, lo, hi):
+    """t.reshape(-1)[lo:hi] without copying t: a view when t flattens in place, else a copy of only the rows the
+    range covers (a transposed slice would copy whole)."""
+    try:
+        return t.view(-1)[lo:hi]
+    except RuntimeError:
+        pass
+    if t.ndim == 2:
+        cols = t.shape[1]
+        r0, r1 = lo // cols, -(-hi // cols)
+        return t[r0:r1].reshape(-1)[lo - r0 * cols : hi - r0 * cols]
+    inner = t[0].numel()
+    pieces = [
+        _flat_range(t[r], max(lo - r * inner, 0), min(hi - r * inner, inner))
+        for r in range(lo // inner, -(-hi // inner))
+    ]
+    return pieces[0] if len(pieces) == 1 else torch.cat(pieces)
+
+
+def _row(t, k, j):
+    """Row j of t taken as (k, numel // k), without a reshape copy of t."""
+    if k == 1:
+        return t
+    if t.shape[0] == k:
+        return t[j]
+    return t.reshape(k, -1)[j]
+
+
 def q8_read(grad, codes, absmax, beta, nesterov, out):
     """q8_update's output from momentum it already advanced, written into out in bounded passes: the stored value,
-    Nesterov-mixed with the gradient, with the same float32 math as q8_update."""
+    Nesterov-mixed with the gradient, with the same float32 math as q8_update. The gradient and codes are read one
+    pass at a time (a whole-tensor reshape copies a transposed retry slice)."""
     if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
         absmax = absmax.view(1, -1)
     k, nb = absmax.shape
     n = grad.numel() // k
-    g_all, c_all, o_all = grad.reshape(k, n), codes.reshape(k, n), out.view(k, n)
+    o_all = out.view(k, n)
     for j in range(k):
+        g_row, c_row = _row(grad, k, j), _row(codes, k, j)
         for b0 in range(0, nb, _READ_BLOCKS):
             b1 = min(nb, b0 + _READ_BLOCKS)
             lo, hi = b0 * BLOCK, min(n, b1 * BLOCK)
             pad = (b1 - b0) * BLOCK - (hi - lo)
             scale = (absmax[j, b0:b1].to(grad.device) / _LEVELS).unsqueeze(-1)
-            stored = c_all[j, lo:hi].to(grad.device, torch.float32)
+            stored = _flat_range(c_row, lo, hi).to(grad.device, torch.float32)
             stored = torch.nn.functional.pad(stored, (0, pad)).view(-1, BLOCK).mul_(scale)
             stored = stored.view(-1)[: hi - lo]
             if nesterov:
-                g = g_all[j, lo:hi].to(torch.float32)
+                g = _flat_range(g_row, lo, hi).to(torch.float32)
                 stored = stored.sub_(g).mul_(beta).add_(g)
             o_all[j, lo:hi] = stored
     return out
