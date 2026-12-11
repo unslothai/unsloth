@@ -519,6 +519,57 @@ def test_managed_lifecycle_backfills_an_unpinned_registration(monkeypatch):
     assert pinned == [("mac01", "install-1")]
 
 
+def test_managed_lifecycle_backfill_skips_a_blank_identity_and_survives_a_pin_failure(monkeypatch):
+    monkeypatch.setattr(
+        mesh_route.providers_db,
+        "get_provider",
+        lambda _id: _probe_row(id = "mac01"),
+    )
+    monkeypatch.setattr(
+        mesh_route.nodes_db,
+        "get_registration",
+        lambda provider_id: {"provider_id": provider_id, "remote_id": None},
+    )
+    pinned = []
+    monkeypatch.setattr(
+        mesh_route.nodes_db,
+        "register_node",
+        lambda provider_id, remote_id: pinned.append((provider_id, remote_id)),
+    )
+    monkeypatch.setattr(mesh_route, "resolve_provider_api_key_or_400", lambda *_args, **_kwargs: "")
+
+    class Client:
+        health_id = "   "
+
+        async def studio_health(self):
+            return {"service": "Unsloth UI Backend", "studio_root_id": self.health_id}
+
+        async def manage_studio_model(self, action, model):
+            return {"success": True, "model": model}
+
+        async def close(self):
+            return None
+
+    client = Client()
+    monkeypatch.setattr(mesh_route, "ExternalProviderClient", lambda **_kwargs: client)
+    payload = mesh_route.MeshModelAction(model = "qwen3")
+
+    # A whitespace-only identity is no identity: nothing is pinned (the same
+    # hub would be refused at registration), and the action still runs.
+    result = asyncio.run(mesh_route.manage_mesh_model("studio-node:mac01", "load", payload, False))
+    assert result["success"] is True
+    assert pinned == []
+
+    # A pin write that raises must not block the lifecycle action either.
+    def failing_register(provider_id, remote_id):
+        raise RuntimeError("mesh store unavailable")
+
+    monkeypatch.setattr(mesh_route.nodes_db, "register_node", failing_register)
+    client.health_id = "install-1"
+    result = asyncio.run(mesh_route.manage_mesh_model("studio-node:mac01", "load", payload, False))
+    assert result["success"] is True
+
+
 def test_managed_lifecycle_uses_the_connection_model_allowlist(monkeypatch):
     monkeypatch.setattr(
         mesh_route.providers_db,
