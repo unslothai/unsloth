@@ -420,6 +420,53 @@ test("profile switch retires scoped data and reloads while keeping the destinati
   });
 });
 
+test("switching back to this computer keeps the saved local session", async () => {
+  const b = browserWith({
+    [BROWSER_ACCOUNT_KEY]: browserAccountMarker(hubA),
+    "unsloth-private": "hub-a-private",
+    "chat-draft:1": "hub-a-draft",
+  });
+  writeProfileSession(null, {
+    accessToken: "local-access",
+    refreshToken: "local-refresh",
+    sessionMark: "local-mark",
+  }, b.browser.localStorage);
+  writeProfileSession("hub-a", {
+    accessToken: "a-access",
+    refreshToken: "a-refresh",
+    sessionMark: "a-mark",
+  }, b.browser.localStorage);
+
+  assert.equal(
+    await switchBrowserAccountProfile(
+      null,
+      "unsloth",
+      "/login",
+      b.browser,
+      async () => undefined,
+    ),
+    true,
+  );
+
+  assert.deepEqual(b.replaced, ["/login"]);
+  // The hub's scoped data is retired, but no sign-in follows a profile switch,
+  // so the local session it switches to must still be there afterwards.
+  assert.equal(b.data.has("unsloth-private"), false);
+  assert.equal(b.data.has("chat-draft:1"), false);
+  assert.deepEqual(readProfileSession(null, b.browser.localStorage), {
+    accessToken: "local-access",
+    refreshToken: "local-refresh",
+    sessionMark: "local-mark",
+    mustChangePassword: false,
+  });
+  assert.deepEqual(readProfileSession("hub-a", b.browser.localStorage), {
+    accessToken: "a-access",
+    refreshToken: "a-refresh",
+    sessionMark: "a-mark",
+    mustChangePassword: false,
+  });
+});
+
 test("changing an account keeps saved connection profiles", async () => {
   const b = browserWith({
     [BROWSER_ACCOUNT_KEY]: browserAccountMarker(hubA),
