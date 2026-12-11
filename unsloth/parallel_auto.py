@@ -1141,9 +1141,13 @@ def _checkpoint_tensors(
 
         files = _safetensors_files(cached, variant)
         if files is None:
-            raise FileNotFoundError(
-                f"no cached safetensors checkpoint for {name} (local_files_only)"
-            )
+            # A PEFT adapter repo holds adapter_model.safetensors only.
+            adapter = cached("adapter_model.safetensors")
+            if adapter is None:
+                raise FileNotFoundError(
+                    f"no cached safetensors checkpoint for {name} (local_files_only)"
+                )
+            files = [adapter]
         return _safetensors_headers(files)
     if subfolder or variant:
         # get_safetensors_metadata reads the repo root's default names only: headers by range, single file first.
@@ -1170,12 +1174,22 @@ def _checkpoint_tensors(
             for tensors in metas
             for key, info in tensors.items()
         ]
-    from huggingface_hub import get_safetensors_metadata
+    from huggingface_hub import get_safetensors_metadata, parse_safetensors_file_metadata
+    from huggingface_hub.utils import NotASafetensorsRepoError
 
-    meta = get_safetensors_metadata(name, revision = revision, token = token)
+    try:
+        meta = get_safetensors_metadata(name, revision = revision, token = token)
+        metas = meta.files_metadata.values()
+    except NotASafetensorsRepoError:
+        # A PEFT adapter repo holds adapter_model.safetensors only.
+        metas = [
+            parse_safetensors_file_metadata(
+                name, "adapter_model.safetensors", revision = revision, token = token
+            )
+        ]
     return [
         (key, str(info.dtype).upper(), tuple(info.shape))
-        for file_meta in meta.files_metadata.values()
+        for file_meta in metas
         for key, info in file_meta.tensors.items()
     ]
 
