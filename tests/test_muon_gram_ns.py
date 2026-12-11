@@ -37,10 +37,11 @@ def _kernel_module():
     sys.modules[name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
+    except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined.
-        if has_real_cuda():
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined; any other
+        # import failure is a real error.
+        if has_real_cuda() or "active drivers" not in str(exc):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
@@ -944,6 +945,7 @@ def test_gram_cap_stack_out_of_memory_takes_the_usual_cap(monkeypatch, eight):
             torch.nn.Parameter(torch.randn(5, m, n)),
         ]
         monkeypatch.setattr(M, "_gram_stack_bytes", lambda *a, **k: cap * m * n * 4)
+        monkeypatch.setattr(M, "_gram_stack_works", lambda *a: True, raising = False)
         opt = M.UnslothMuon(weights, lr = 0.02, momentum_8bit = eight)
         empty, requests = torch.empty, []
 
@@ -987,3 +989,335 @@ def test_directions_below_float16_range_stay_bounded(monkeypatch):
     assert ref[0, 1, 1].abs() < 1e-9
     assert (out - ref).abs().max() < 2e-2
     assert (out[0, 1:] - ref[0, 1:]).abs().max() < 1e-9
+
+
+def _l4_layout(monkeypatch):
+    M = _load()
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    M._GRAM_GPU_WORK_BY_DEVICE.clear()
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: M._SMALL_GPU_STACK_BYTES)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+    monkeypatch.setattr(M, "_ns_dtype", lambda device, ns_dtype: torch.bfloat16)
+    return M
+
+
+@pytest.mark.parametrize(
+    "shapes, expect",
+    [
+        # Two experts tensors whose bucket clears the gate: packed [70, 70] each missed it on a 35 MiB stack.
+        ([(70, 256, 1024)] * 2, [16, 16, 16, 16, 6] * 2),
+        # The bucket's last stack ([85, 20]) fell below the gate on a 15 MiB stack.
+        ([(105, 512, 768)], [85, 10, 10]),
+        ([(200, 512, 768)], [85, 85, 10, 10, 10]),
+        ([(170, 512, 768)], [85, 85]),
+    ],
+)
+def test_layout_gates_each_packed_stack(monkeypatch, shapes, expect):
+    """Each Gram-cap stack itself clears the work gate (else the usual cap): the bucket total no longer stands in for
+    stacks the packing splits off below it. Every matrix stays in one stack, in order."""
+    M = _l4_layout(monkeypatch)
+    cuda = torch.device("cuda", 0)
+    m, n = shapes[0][1:]
+    usual = M._SMALL_GPU_STACK_BYTES // (m * n * 2)
+    work = dict(M._GRAM_GPU_MIN_WORK)[("L4",)]
+    layout = M._chunk_layout([M._Matrix(s, cuda) for s in shapes], None)
+    assert [c[1] for c in layout] == expect
+    seen = []
+    for chunk, count, *_ in layout:
+        assert count <= usual or _work(count, min(m, n), max(m, n)) >= work
+        assert sum(k for _, _, k in chunk) == count
+        for i, e, k in chunk:
+            start = 0 if e is None else e
+            seen.extend((i, j) for j in range(start, start + k))
+    assert seen == [(i, j) for i, s in enumerate(shapes) for j in range(s[0])]
+
+
+def test_stack_spans_gate_each_stack():
+    works = lambda k: _work(k, 512, 768) >= 6 << 30
+    M = _load()
+    assert M._stack_spans(105, 85, 10, works) == [(0, 85), (85, 10), (95, 10)]
+    assert M._stack_spans(170, 85, 10, works) == [(0, 85), (85, 85)]
+    assert M._stack_spans(20, 10, 10, works) == [(0, 10), (10, 10)]
+
+
+def _load_pkg():
+    """muon.py inside a package, so its 8-bit momentum can import muon_8bit."""
+    name = "_test_muon_gram_ns_pkg"
+    if name not in sys.modules:
+        pkg = types.ModuleType(name)
+        pkg.__path__ = [_OPT]
+        sys.modules[name] = pkg
+    for mod in ("muon_8bit", "muon"):
+        spec = importlib.util.spec_from_file_location(
+            f"{name}.{mod}", os.path.join(_OPT, f"{mod}.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def _oom_run(
+    monkeypatch,
+    M,
+    cap,
+    fault,
+    eight = False,
+    nesterov = True,
+    steps = 2,
+    stack_bytes = None,
+):
+    """Two steps of fp32 weights (bf16 Newton-Schulz stacks) with a cap-sized Gram stack; fault(op, size) raises
+    out of memory. Returns the weights, the momenta and the faulted calls."""
+    m, n, usual = 32, 48, 4
+    usual_bytes = usual * m * n * 2 if stack_bytes is None else stack_bytes
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: usual_bytes)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+    monkeypatch.setattr(M, "_gram_stack_bytes", lambda *a, **k: cap * m * n * 2)
+    monkeypatch.setattr(M, "_gram_stack_works", lambda *a: True, raising = False)
+    monkeypatch.setattr(M, "_ns_dtype", lambda device, ns_dtype: torch.bfloat16)
+    monkeypatch.setenv(M._MUON_8BIT_MIN_NUMEL_ENV, "0")
+    torch.manual_seed(0)
+    weights = [
+        torch.nn.Parameter(torch.randn(12, m, n)),
+        torch.nn.Parameter(torch.randn(m, n)),
+        torch.nn.Parameter(torch.randn(5, m, n)),
+    ]
+    opt = M.UnslothMuon(weights, lr = 0.02, momentum_8bit = eight, nesterov = nesterov)
+    calls = []
+
+    def hook(name, real, size_of):
+        def wrapped(*args, **kwargs):
+            size = size_of(*args, **kwargs)
+            if size is not None:
+                calls.append((name, size))
+                if fault(name, size):
+                    raise torch.cuda.OutOfMemoryError(f"injected {name} {size}")
+            return real(*args, **kwargs)
+
+        return wrapped
+
+    def stack_size(*shape, **kwargs):
+        size = tuple(shape[0]) if len(shape) == 1 and isinstance(shape[0], (tuple, list)) else shape
+        return size[0] if len(size) == 3 and tuple(size[1:]) == (m, n) else None
+
+    def lerp_size(tensors, *a, **k):
+        return sum(t.shape[0] if t.ndim == 3 else 1 for t in tensors)
+
+    def bmm_size(a, *rest, **k):
+        return (
+            a.shape[0] if a.ndim == 3 and a.shape[-1] in (m, n) and a.shape[-2] in (m, n) else None
+        )
+
+    patches = {
+        (torch, "empty"): hook("empty", torch.empty, stack_size),
+        (torch, "_foreach_lerp"): hook("lerp", torch._foreach_lerp, lerp_size),
+        (torch, "bmm"): hook("bmm", torch.bmm, bmm_size),
+    }
+    for step in range(steps):
+        for w in weights:
+            w.grad = torch.randn(w.shape, generator = torch.Generator().manual_seed(step))
+        with monkeypatch.context() as mp:
+            for (obj, name), fn in patches.items():
+                mp.setattr(obj, name, fn)
+            opt.step()
+    momenta = []
+    for w in weights:
+        st = opt.state[w]
+        if eight:
+            momenta += [st["momentum_q"].clone(), st["momentum_absmax"].clone()]
+        else:
+            momenta.append(st["momentum_buffer"].clone())
+    return [w.detach().clone() for w in weights], momenta, calls
+
+
+@pytest.mark.parametrize("op", ["lerp", "bmm"])
+def test_gram_cap_out_of_memory_after_the_stack_keeps_state_consistent(monkeypatch, op):
+    """Out of memory past the stack allocation (the fp32 Nesterov temporary, a Newton-Schulz workspace) used to escape
+    the split after the momentum advanced, leaving the weights unchanged. Now that stack retries on the usual cap's
+    stacks, reading the advanced momentum once: weights and momenta match the usual-cap run."""
+    M = _load()
+    ref_w, ref_m, _ = _oom_run(monkeypatch, M, 4, lambda name, size: False)
+    M = _load()
+    out_w, out_m, calls = _oom_run(monkeypatch, M, 16, lambda name, size: name == op and size > 8)
+    assert any(name == op and size > 8 for name, size in calls)
+    for a, b in zip(out_w + out_m, ref_w + ref_m):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
+
+
+def test_gram_cap_8bit_out_of_memory_after_the_fill_reads_the_momentum_back(monkeypatch):
+    """8-bit momentum advances inside the stack fill: a Newton-Schulz out of memory after it retries from the stored
+    momentum instead of advancing it a second time."""
+    M = _load_pkg()
+    # The same fill calls (the PyTorch fallback's rounding draws follow them), no fault.
+    ref_w, ref_m, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True)
+    M = _load_pkg()
+    out_w, out_m, calls = _oom_run(
+        monkeypatch, M, 16, lambda name, size: name == "bmm" and size > 8, eight = True
+    )
+    assert any(name == "bmm" and size > 8 for name, size in calls)
+    for a, b in zip(out_w + out_m, ref_w + ref_m):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
+
+
+def test_gram_cap_8bit_fill_out_of_memory_is_not_retried(monkeypatch):
+    """An 8-bit fill that raises may have advanced part of its momentum (the PyTorch fallback writes codes block by
+    block): the step re-raises instead of retrying, which would advance it a second time."""
+    M = _load_pkg()
+    update, calls = M._q8_update, []
+
+    def partial(*a, **k):
+        update(*a, **k)
+        calls.append(1)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("injected")
+
+    monkeypatch.setattr(M, "_q8_update", partial)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        _oom_run(monkeypatch, M, 16, lambda name, size: False, steps = 1, eight = True)
+    assert calls == [1]
+
+
+def test_unsplittable_out_of_memory_is_not_retried(monkeypatch):
+    """One matrix over the usual cap (the cap rounds up to a whole matrix) cannot shrink: its out of memory raises
+    after one attempt instead of repeating the same allocation."""
+    attempts = []
+
+    def fault(name, size):
+        if name == "empty" and size == 1:
+            attempts.append(size)
+            return True
+        return False
+
+    M = _load()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        _oom_run(monkeypatch, M, 0, fault, steps = 1, stack_bytes = 1024)
+    assert attempts == [1]
+
+
+class _Sharded:
+    def __init__(self, t):
+        self._local_tensor = t
+        self.shape = t.shape
+
+
+class _Mesh:
+    ndim = 1
+
+    def size(self, dim = 0):
+        return 1
+
+    def get_local_rank(self, dim = 0):
+        return 0
+
+
+class _Rounding:
+    def update_(self, opt, p, target, update, offset, decay, alpha, step):
+        target.mul_(decay).add_(update.to(target.dtype), alpha = alpha)
+
+
+def test_rounded_stacks_out_of_memory_retries_on_the_usual_cap(monkeypatch):
+    """The stochastically rounded FSDP2 expert path: a Gram-cap slice out of memory at its Nesterov lerp retries on
+    the usual cap's slices instead of raising after the local momentum advanced."""
+    m, n, usual = 32, 48, 4
+
+    def run(cap, limit):
+        M = _load()
+        monkeypatch.setattr(M, "_stack_bytes", lambda device: usual * m * n * 2)
+        monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+        monkeypatch.setattr(M, "_gram_stack_bytes", lambda *a, **k: cap * m * n * 2)
+        monkeypatch.setattr(M, "_gram_stack_works", lambda *a: True, raising = False)
+        monkeypatch.setattr(M, "_ns_dtype", lambda device, ns_dtype: torch.bfloat16)
+        torch.manual_seed(0)
+        w = torch.randn(13, m, n)
+        g = torch.randn(13, m, n)
+        buf = torch.randn(13, m, n)
+        opt = M.UnslothMuon([torch.nn.Parameter(torch.zeros(1, 1))], lr = 0.02)
+        opt.__dict__["_unsloth_sr_muon"] = _Rounding()
+        group = dict(opt.param_groups[0])
+        p = _Sharded(w)
+        lerp, faults = torch.Tensor.lerp, []
+
+        def limited(self, *a, **k):
+            if self.ndim == 3 and self.shape[0] > limit:
+                faults.append(self.shape[0])
+                raise torch.cuda.OutOfMemoryError("injected")
+            return lerp(self, *a, **k)
+
+        monkeypatch.setattr(torch.Tensor, "lerp", limited)
+        try:
+            opt._rounded_stacks(
+                group, [(p, _Sharded(g), _Sharded(buf), (_Mesh(), 0))], 0.02, {id(p): 1}
+            )
+        finally:
+            monkeypatch.setattr(torch.Tensor, "lerp", lerp)
+        return w, buf, faults
+
+    ref_w, ref_b, _ = run(usual, 1 << 30)
+    out_w, out_b, faults = run(16, usual)
+    assert faults
+    torch.testing.assert_close(out_b, ref_b, rtol = 0, atol = 0)
+    torch.testing.assert_close(out_w, ref_w, rtol = 0, atol = 1e-6)
+
+
+def test_rounded_stacks_free_each_output_before_the_next_stack(monkeypatch):
+    """The FSDP2 rounded path holds one stack's Newton-Schulz output at a time: the previous one is freed before the
+    next stack's Newton-Schulz runs."""
+    import weakref
+
+    m, n, usual = 32, 48, 4
+    M = _load()
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: usual * m * n * 2)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+    monkeypatch.setattr(M, "_gram_stack_bytes", lambda *a, **k: 0)
+    monkeypatch.setattr(M, "_ns_dtype", lambda device, ns_dtype: torch.bfloat16)
+    ns, alive, calls = M.zeropower_via_newtonschulz, [], []
+
+    def tracked(*a, **k):
+        calls.append(sum(r() is not None for r in alive))
+        out = ns(*a, **k)
+        alive.append(weakref.ref(out))
+        return out
+
+    monkeypatch.setattr(M, "zeropower_via_newtonschulz", tracked)
+    torch.manual_seed(0)
+    w, g, buf = torch.randn(13, m, n), torch.randn(13, m, n), torch.randn(13, m, n)
+    opt = M.UnslothMuon([torch.nn.Parameter(torch.zeros(1, 1))], lr = 0.02)
+    opt.__dict__["_unsloth_sr_muon"] = _Rounding()
+    p = _Sharded(w)
+    opt._rounded_stacks(
+        dict(opt.param_groups[0]), [(p, _Sharded(g), _Sharded(buf), (_Mesh(), 0))], 0.02, {id(p): 1}
+    )
+    assert calls == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "error, skips",
+    [
+        (RuntimeError("0 active drivers ([]). There should only be one."), True),
+        (NameError("name 'tl' is not defined"), False),
+        (RuntimeError("something else"), False),
+    ],
+)
+def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skips):
+    pytest.importorskip("triton")
+    # On a GPU every kernel import error is real, the driverless one included.
+    skips = skips and not has_real_cuda()
+
+    class Loader:
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            raise error
+
+    spec = importlib.util.spec_from_loader("_test_muon_gram_ns_kernel", Loader())
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", lambda *a, **k: spec)
+    if skips:
+        with pytest.raises(pytest.skip.Exception):
+            _kernel_module()
+    else:
+        with pytest.raises(type(error)):
+            _kernel_module()

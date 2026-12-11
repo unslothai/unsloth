@@ -278,10 +278,11 @@ def _kernel_module():
     sys.modules[name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
+    except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined.
-        if has_real_cuda():
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined; any other
+        # import failure is a real error.
+        if has_real_cuda() or "active drivers" not in str(exc):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
@@ -655,3 +656,33 @@ def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
     )
     assert M._collective_device(None, [cpu, gpu1]) == torch.device("cuda", 1)
     assert M._collective_device(None, []) == torch.device("cuda", 0)
+
+
+@pytest.mark.parametrize(
+    "error, skips",
+    [
+        (RuntimeError("0 active drivers ([]). There should only be one."), True),
+        (NameError("name 'tl' is not defined"), False),
+        (RuntimeError("something else"), False),
+    ],
+)
+def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skips):
+    pytest.importorskip("triton")
+    # On a GPU every kernel import error is real, the driverless one included.
+    skips = skips and not has_real_cuda()
+
+    class Loader:
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            raise error
+
+    spec = importlib.util.spec_from_loader("_test_muon_half_gram_kernel", Loader())
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", lambda *a, **k: spec)
+    if skips:
+        with pytest.raises(pytest.skip.Exception):
+            _kernel_module()
+    else:
+        with pytest.raises(type(error)):
+            _kernel_module()
