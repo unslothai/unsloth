@@ -107,11 +107,16 @@ def _fuse_qkv(transformer: Any, logger: Any) -> int:
 
     pads = [p for p in _row_pads(transformer) if p[1] in ("to_q", "to_k", "to_v")]
     _unwrap(pads)
+    # the parent holds each projection now; a wrapper still holding it would keep every fused block's source
+    # weights alive until the pass ends (a whole extra QKV copy: a 32 GB card ran out after ~40 of 50 blocks)
+    for _parent, _leaf, wrapper in pads:
+        wrapper._modules.pop("inner", None)
     try:
         fused = fuse_h3_qkv_(transformer, logger = logger)
     finally:
         for parent, leaf, wrapper in pads:
             if leaf in parent._modules:  # left unfused
+                wrapper._modules["inner"] = parent._modules[leaf]
                 setattr(parent, leaf, wrapper)
     for parent, _leaf, _wrapper in pads:
         if getattr(parent, "fused_projections", False) and type(

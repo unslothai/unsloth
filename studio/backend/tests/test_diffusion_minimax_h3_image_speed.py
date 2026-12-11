@@ -451,3 +451,58 @@ def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want)
     assert len(procs) == 4 and all(p._unsloth_qk_rope for p in procs)
     assert all(p._unsloth_qk_rope_once is (want == "once") for p in procs)
     assert "h3_qk_rope" in levers and ("h3_qk_rope_once" in levers) == (want == "once")
+
+
+def test_int8_qkv_fusion_frees_each_block_before_the_next():
+    """At most one block's extra QKV is alive while fusing: a 32 GB card ran out of memory after ~40 of 50 blocks
+    when the row pads kept every source projection until the pass ended."""
+    import gc
+    import weakref
+
+    model = _quantized_padded(_model())
+    sources = []
+    for block in model.transformer_blocks:
+        attn = block.attn
+        sources.append(
+            [
+                weakref.ref(getattr(attn, n)._modules["inner"].weight)
+                for n in ("to_q", "to_k", "to_v")
+            ]
+        )
+    alive = []
+    orig = A._self_check
+
+    def check(parts, fused):
+        gc.collect()
+        alive.append(sum(1 for refs in sources if any(r() is not None for r in refs)))
+        return orig(parts, fused)
+
+    A._self_check = check
+    try:
+        assert S._fuse_qkv(model, None) == 2
+    finally:
+        A._self_check = orig
+    del check
+    gc.collect()
+    # checking block i's fused weight: only blocks i.. still hold their sources
+    assert alive == [2, 1]
+    assert all(r() is None for refs in sources for r in refs)
+
+
+def test_a_block_left_unfused_keeps_its_row_pads(monkeypatch):
+    model = _quantized_padded(_model())
+    calls = []
+    orig = A._self_check
+
+    def refuse_first(parts, fused):
+        calls.append(1)
+        return False if len(calls) == 1 else orig(parts, fused)
+
+    monkeypatch.setattr(A, "_self_check", refuse_first)
+    assert S._fuse_qkv(model, None) == 1
+    first, second = (b.attn for b in model.transformer_blocks)
+    assert not first.fused_projections
+    for n in ("to_q", "to_k", "to_v"):
+        pad = getattr(first, n)
+        assert type(pad).__name__ == "H3ImageRowPad" and "inner" in pad._modules
+    assert second.fused_projections and type(second.to_qkv).__name__ == "H3ImageRowPad"
