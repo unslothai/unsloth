@@ -156,6 +156,22 @@ def _placement_devices(device_map, device_count, current):
     return None
 
 
+def _max_memory_budgets(max_memory, devices):
+    """{cuda index: bytes} from a caller's max_memory, or None when none was given. Devices it leaves out get
+    no budget (the planner and accelerate do not place weights there)."""
+    if not max_memory:
+        return None
+    from accelerate.utils import convert_file_size_to_int
+
+    budgets = {}
+    for key, value in dict(max_memory).items():
+        if isinstance(key, str) and key.startswith("cuda:") and key[5:].isdigit():
+            key = int(key[5:])
+        if isinstance(key, int) and not isinstance(key, bool) and key in devices:
+            budgets[key] = int(convert_file_size_to_int(value))
+    return budgets
+
+
 def _cards_needed(weights, free):
     """Fewest leading cards (primary first) that hold `weights` plus max(2 GiB, 20% of their free memory), the
     share the device-map planner keeps for activations; None when even all of them do not."""
@@ -278,6 +294,7 @@ def nf4_hybrid_experts_only_fits(
     cache_dir = None,
     local_files_only = False,
     variant = None,
+    max_memory = None,
 ):
     """(keep, extra_bytes, reason) for a load without offload_layers = "auto", sized from the checkpoint's
     safetensors headers: keep only when the load with the 16-bit modules fits fully resident on as many cards
@@ -298,11 +315,21 @@ def nf4_hybrid_experts_only_fits(
             devices = _placement_devices(device_map, torch.cuda.device_count(), current)
         if not devices:
             return False, None, "the device map is not one this check can size"
+        if isinstance(device_map, dict) and len(devices) > 1:
+            # The loader keeps the caller's per-module placement, so pooled free memory cannot vouch for each card.
+            return False, None, "the device map pins modules to several GPUs"
+        budgets = _max_memory_budgets(max_memory, devices)
+        if budgets is not None:
+            devices = [d for d in devices if d in budgets]
+            if not devices:
+                return False, None, "max_memory leaves no GPU this check can size"
         old, new = _header_sizes(
             model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
             local_files_only, variant,
         )  # fmt: skip
         free = [int(torch.cuda.mem_get_info(d)[0]) for d in devices]
+        if budgets is not None:
+            free = [min(f, budgets[d]) for f, d in zip(free, devices)]
     except Exception as error:
         return False, None, f"their size could not be checked ({type(error).__name__})"
     keep, reason = nf4_hybrid_resident_decision(old, new, free)

@@ -393,6 +393,53 @@ def test_fit_guard_unknowns_fall_back(env, monkeypatch):
     assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
 
 
+def test_fit_guard_explicit_placement(env, monkeypatch):
+    hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
+    # An explicit map over two cards keeps its per-module placement: pooled memory cannot vouch for each card.
+    _mock_sizes(monkeypatch, [24 * GIB, 24 * GIB], 30 * GIB, 34 * GIB)
+    keep, _, reason = nf4_hybrid_experts_only_fits("m", [], hybrid, {"a": 0, "b": 1})
+    assert not keep and "several GPUs" in reason
+    _mock_sizes(monkeypatch, [40 * GIB, 40 * GIB], 20 * GIB, 22 * GIB)
+    assert nf4_hybrid_experts_only_fits("m", [], hybrid, {"a": 0, "b": 0})[0]
+    # A caller's max_memory bounds each card below its free memory, and cards it leaves out are not used.
+    _mock_sizes(monkeypatch, [40 * GIB], 20 * GIB, 22 * GIB)
+    assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
+    keep, _, reason = nf4_hybrid_experts_only_fits(
+        "m", [], hybrid, "unsloth", max_memory = {0: "26GiB", "cpu": "100GiB"}
+    )
+    assert not keep and "would not fit" in reason
+    assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth", max_memory = {0: 30 * GIB})[0]
+    keep, _, reason = nf4_hybrid_experts_only_fits(
+        "m", [], hybrid, "unsloth", max_memory = {"cpu": "1GiB"}
+    )
+    assert not keep and "max_memory" in reason
+
+
+def test_armed_fp8_conversion_keeps_its_own_list():
+    # The FP8 -> NF4 converter parks the checkpoint config under this attribute: the loader passes it as the
+    # checkpoint's quantization, so UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT=1 still quantizes every linear.
+    import ast
+
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "unsloth",
+        "models",
+        "vision.py",
+    )
+    tree = ast.parse(open(path, encoding = "utf-8").read())
+    call = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "nf4_hybrid_load_skip_modules"
+    )
+    value = next(k.value for k in call.keywords if k.arg == "checkpoint_quantization_config")
+    assert "UNSLOTH_FP8_TO_NF4_ATTR" in ast.unparse(value)
+    assert (
+        nf4_hybrid_load_skip_modules(["qwen4_moe"], True, checkpoint_quantization_config = {"fp8": 1})
+        == []
+    )
+
+
 # offload_layers = "auto": one planner pass, for the old NF4 list. Its plan (layers, device_map, embedding) first:
 @pytest.mark.parametrize(
     "old_plan, keep, why",

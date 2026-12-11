@@ -440,6 +440,7 @@ try:
 except:
     from huggingface_hub.utils._token import get_token
 from .._gc_passes import collect_garbage
+from .fp8_to_nf4 import UNSLOTH_FP8_TO_NF4_ATTR
 from .nf4_hybrid import (
     nf4_hybrid_auto_offload_decision,
     nf4_hybrid_auto_resident_fits,
@@ -5330,7 +5331,9 @@ class FastBaseModel:
             load_in_4bit,
             user_quantization_config = user_quantization_config,
             user_skip_modules = kwargs.get("llm_int8_skip_modules"),
-            checkpoint_quantization_config = getattr(auto_config, "quantization_config", None),
+            # An armed FP8 -> NF4 load parked the checkpoint's FP8 config: its converter owns the 16-bit list.
+            checkpoint_quantization_config = getattr(auto_config, "quantization_config", None)
+            or getattr(auto_config, UNSLOTH_FP8_TO_NF4_ATTR, None),
             gguf_packed = _gguf_packed_load,
             load_in_16bit = load_in_16bit,
             full_finetuning = full_finetuning,
@@ -5362,6 +5365,9 @@ class FastBaseModel:
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
                 variant = kwargs.get("variant"),
+                max_memory = (
+                    planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs) or {}
+                ).get("max_memory"),
             )
 
         def _nf4_hybrid_not_kept(reason):
