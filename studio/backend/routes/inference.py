@@ -35970,6 +35970,7 @@ _MEMORY_SELF_HOSTED_PROVIDERS = _SERVED_WINDOW_PROVIDERS | {
 
 
 def connection_memory_window(provider_type, provider_id, model) -> Optional[int]:
+    """Window memory is sized against on a connection chat sent without context_window."""
     if not provider_type and provider_id:
         config = providers_db.get_provider(provider_id)
         provider_type = config["provider_type"] if config else None
