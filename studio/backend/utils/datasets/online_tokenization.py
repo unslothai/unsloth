@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Online (overlapped) tokenization for the plain-text SFT path: tokenize in DataLoader workers instead of TRL's up-front map. ``with_transform`` gives an immutable view (``set_transform`` would mutate the caller's dataset); TRL gets ``skip_prepare_dataset`` so it does not materialise the pass; persistent workers survive the one-batch preflight into ``train()`` and must be shut down with :func:`release_train_dataloader`. Rows match ``sft_prepare_dataset`` exactly; anything not provably identical stays eager, see :func:`decide_online_tokenization`."""
 
 from __future__ import annotations
 
@@ -248,6 +249,7 @@ def host_memory_fork_veto(
 
 
 def prewarm_batch_count(grad_accum: int, workers: int, prefetch_factor: int) -> int:
+    """Recorded online-path depth; nonzero marks the run as online. The preflight still pulls one batch, not this many."""
     return max(1, int(grad_accum or 1), int(workers or 0) * int(prefetch_factor or 0))
 
 
