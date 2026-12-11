@@ -29,12 +29,12 @@ __all__ = [
 
 BLOCK = 128
 MAX_GROUPS = 4
-_NB = 4  # blocks per program: 4 beat 2, 8 and 16 on A100, L4 and RTX PRO 6000 (8: +13% A100 step time)
+_NB = 4  # blocks per program: 4 beats 2, 8, 16 on A100, L4, RTX PRO 6000 (8: +13% A100 step time)
 _E32 = 1024
 _CB = 1024
-_RG = 16  # column max: rows per tile
-_CM_ITER = 2  # column max: tiles per program
-# CUDA's sqrt.rn is exact on float32 subnormals; only ROCm needs _sqrt_rn's rescale (same bits either way).
+_RG = 16
+_CM_ITER = 2
+# only ROCm needs _sqrt_rn's subnormal rescale: CUDA's sqrt.rn is exact there (same bits).
 _SUBNORMAL_FIX = is_rocm_torch(torch)
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
@@ -43,8 +43,7 @@ _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 @triton.jit
 def _sqrt_rn(x, SUBNORMAL_FIX: tl.constexpr = True):
     # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient);
-    # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit. CUDA's
-    # sqrt.rn is exact on subnormals: SUBNORMAL_FIX = False skips the rescale there (same bits).
+    # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit.
     if SUBNORMAL_FIX:
         tiny = x < 1.1754943508222875e-38
         y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
@@ -98,8 +97,7 @@ def _round_store_at(
 
 @triton.jit
 def _nf4_code(r, rmax, tab_ptr, BSEARCH: tl.constexpr):
-    """Count of k in 0..14 with r > rmax * mid[k]. rmax >= 0 (or nan) and the midpoints rise, so the bounds are
-    sorted and the comparisons true for a prefix of k: a 4-step binary search gives the same count."""
+    """Count of k in 0..14 with r > rmax * mid[k]. Sorted bounds (rmax >= 0 or nan, mids rise) make the search exact."""
     if BSEARCH:
         c = (r > rmax * tl.load(tab_ptr + 23)).to(tl.int32) * 8
         c += (r > rmax * tl.load(tab_ptr + 19 + c)).to(tl.int32) * 4
@@ -148,7 +146,7 @@ def _new_sqrt_v(
     n_old = tl.load(vs_ptr + blk, mask = bmask, other = 0.0)[:, None]
     colmask = mask & (cols > 0)
     if FASTCOL:
-        # cols is a multiple of 128 and j < 64: off0 % cols, one modulo per block instead of per element
+        # cols is a multiple of 128 and j < 64, so one modulo per block equals off0 % cols
         c0 = ((blk % tl.maximum(cols // 128, 1)) * 128)[:, None] + j[None, :]
     else:
         c0 = off0 % tl.maximum(cols, 1)
@@ -166,8 +164,8 @@ def _new_sqrt_v(
 @triton.jit(do_not_specialize = ["T"])
 def _colmax_kernel(
     PTRS, COLS, SCR_OFF, ROWS, TILE_T, TILE_J, SCR, tab_ptr, T, b2, omb2,
-    DTYPE: tl.constexpr, RG: tl.constexpr,  # weight dtype; weight rows per pass, in one 128-column block
-    ITER: tl.constexpr = 1,  # passes per program: RG * ITER rows
+    DTYPE: tl.constexpr, RG: tl.constexpr,
+    ITER: tl.constexpr = 1,
     FASTCOL: tl.constexpr = True,
     SUBNORMAL_FIX: tl.constexpr = True,
 ):  # fmt: skip
@@ -182,8 +180,7 @@ def _colmax_kernel(
     cb = jt % col_blocks
     ptrs = _weight(PTRS, T, t, DTYPE)
     g_ptr, vc_ptr, vs_ptr, col_ptr = ptrs[1], ptrs[4], ptrs[5], ptrs[6]
-    # Tile maxima combine with the same nan-ignoring max as tl.max, so the ITER tiles give one RG * ITER-row tile's
-    # bits: a column that is nan in one tile but not in another stays finite (an int max of the bits would give nan).
+    # Combine tile maxima with nan-ignoring max (an int max of the bits gives nan): ITER tiles = one RG*ITER-row tile.
     for i in tl.static_range(ITER):
         r = r0 + i * RG + tl.arange(0, RG).to(tl.int64)
         blk = r * col_blocks + cb
@@ -292,7 +289,6 @@ def _sr_code(s, n, tab_ptr, offs, seed, BSEARCH: tl.constexpr):
     """Stochastic code of s / n on the v levels, unbiased in sqrt(v).
     n == 0 (all-zero block): code 0, which dequantizes to 0."""
     if BSEARCH:
-        # n >= 0 (or nan) and the levels rise: the bounds n * level[c] are sorted, the binary search counts as the loop.
         k = (s >= n * tl.load(tab_ptr + 40)).to(tl.int32) * 8
         k += (s >= n * tl.load(tab_ptr + 36 + k)).to(tl.int32) * 4
         k += (s >= n * tl.load(tab_ptr + 34 + k)).to(tl.int32) * 2
@@ -350,21 +346,20 @@ def _adamw32_sr_kernel(
 
 @triton.jit(do_not_specialize = ["T"])
 def _adamw32_sr_multi_kernel(
-    PTRS,  # int64 [4, T]: weight, gradient, exp_avg, exp_avg_sq
-    NUMELS,  # int64 [T]
-    GROUP_OF,  # int32 [T]: group slot (0..3)
-    SEEDS,  # int64 [T]: stochastic rounding seed per weight
+    PTRS,
+    NUMELS,
+    GROUP_OF,
+    SEEDS,
     BLOCK_T,
     BLOCK_J,
     T,
     b1, b2, omb1, omb2, eps, inv_sqrt_bc2,
     SS0, SS1, SS2, SS3,
     WF0, WF1, WF2, WF3,
-    DTYPE: tl.constexpr,  # the weight and gradient dtype
-    E: tl.constexpr,  # elements per program
+    DTYPE: tl.constexpr,
+    E: tl.constexpr,
     SUBNORMAL_FIX: tl.constexpr = True,
 ):  # fmt: skip
-    """_adamw32_sr_kernel over many weights in one launch: the same per-element math, so the same bits."""
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
     n = tl.load(NUMELS + t)
@@ -505,8 +500,7 @@ class MultiTensorPlan4bit:
 
 
 class MultiTensorPlan32bit:
-    """One launch over float32-state weights of one dtype and device (adamw_32bit_sr_step per weight in one
-    kernel). Reuse needs the same tensors: the caller keys plans by every pointer and size."""
+    """One launch over float32-state weights of one dtype and device; reuse needs the same tensors (pointers, sizes)."""
 
     def __init__(self, params, states, slots):
         device = params[0].device
@@ -527,7 +521,6 @@ class MultiTensorPlan32bit:
     def set_grads(self, grads):
         ptrs = [g.data_ptr() for g in grads]
         if ptrs != self.grad_ptrs:
-            # pageable host -> device copy, stream ordered; no device sync
             self.ptrs[1].copy_(torch.tensor(ptrs, dtype = torch.int64), non_blocking = True)
             self.grad_ptrs = ptrs
 

@@ -430,7 +430,6 @@ _DTENSOR = []
 
 
 def _dtensor_class():
-    # Cached: step() asks several times per weight, and a repeated from-import costs microseconds each.
     if not _DTENSOR:
         try:
             from torch.distributed.tensor import DTensor
@@ -602,7 +601,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
-        self.kernel_32bit_calls = 0  # one-launch float32-state steps (engagement count)
+        self.kernel_32bit_calls = 0
         self.kernel_8bit_calls = 0  # 8-bit state (embedding) kernel launches (engagement count)
         self.native_cpu_calls = 0  # engagement count
         self._numels_8bit = (
@@ -904,7 +903,6 @@ class AdamW4bit(torch.optim.Optimizer):
                     and p.dtype in (torch.float32, torch.float16, torch.bfloat16)
                     and _triton_dtype_ok(p)
                 ):
-                    # Float32-state weights (norms, biases, small weights): one launch for all of them.
                     key = (
                         p.device,
                         p.dtype,
