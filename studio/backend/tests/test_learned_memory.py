@@ -388,7 +388,6 @@ def test_memory_budget_uses_serving_window_after_routing(db, monkeypatch, hosted
     [
         ("openrouter", None, 131072),
         ("openai", 8192, 8192),
-        # Self-hosted: the served window may be smaller than the catalogued one.
         ("vllm", None, 4096),
         ("ollama", 131072, 4096),
         ("lemonade", None, 4096),
