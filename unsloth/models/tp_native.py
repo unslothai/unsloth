@@ -3131,6 +3131,14 @@ def _tp_experts_forward(shard, prior):
     return forward
 
 
+def moe_experts_per_rank(leaf, tp):
+    """Experts each rank keeps of `leaf`'s stack: what routing divides expert ids by."""
+    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
+    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
+    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
+    return max(2 if quantized else min_local_experts(), -(-leaf.num_experts // tp))
+
+
 def _shard_moe_experts(
     block,
     mesh,
@@ -3141,10 +3149,7 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
-    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
-    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
-    per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
+    per_rank = moe_experts_per_rank(leaf, tp)
     if per_rank == 1:
         _patch_param_wrapper_one_expert_delta()
     E_pad = per_rank * tp
