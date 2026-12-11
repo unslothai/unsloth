@@ -291,3 +291,14 @@ def test_cause_after_a_crash_line_ending_in_a_period():
     message = unexpected_exit_message(7, SIGKILL, "Fatal Python error: Aborted.\n", "Cause.")
     assert "Aborted.." not in message
     assert message.endswith("Fatal Python error: Aborted. Cause.")
+
+
+def test_run_quietly_keeps_only_the_tail(monkeypatch):
+    monkeypatch.setattr(wec, "_KERNEL_LOG_MAX_BYTES", 1000)
+    out = wec._run_quietly(["sh", "-c", "head -c 200000 /dev/zero | tr '\\0' a; printf END"])
+    assert out is not None and len(out) == 1000 and out.endswith("aEND")
+
+
+def test_run_quietly_gives_up_on_a_slow_reader(monkeypatch):
+    monkeypatch.setattr(wec, "_KERNEL_LOG_TIMEOUT_S", 0.3)
+    assert wec._run_quietly(["sh", "-c", "printf x; sleep 5"]) is None

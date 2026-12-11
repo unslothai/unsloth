@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import selectors
 import shutil
 import signal
 import subprocess
@@ -232,19 +233,45 @@ def _run_quietly(argv: list[str]) -> Optional[str]:
     except Exception:
         pass
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             argv,
             stdin = subprocess.DEVNULL,
             stdout = subprocess.PIPE,
             stderr = subprocess.DEVNULL,
-            timeout = _KERNEL_LOG_TIMEOUT_S,
             env = env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if result.returncode != 0 or not result.stdout:
+    # Keep only the tail while reading, so a large journal never sits in memory whole.
+    tail = bytearray()
+    deadline = time.monotonic() + _KERNEL_LOG_TIMEOUT_S
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    return None
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                tail += chunk
+                if len(tail) > _KERNEL_LOG_MAX_BYTES:
+                    del tail[: len(tail) - _KERNEL_LOG_MAX_BYTES]
+        returncode = proc.wait(timeout = max(deadline - time.monotonic(), 0.1))
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return result.stdout[-_KERNEL_LOG_MAX_BYTES:].decode("utf-8", errors = "replace")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout = 1)
+            except subprocess.SubprocessError:
+                pass
+        proc.stdout.close()
+    if returncode != 0 or not tail:
+        return None
+    return bytes(tail).decode("utf-8", errors = "replace")
 
 
 def read_kernel_log(start: float) -> list[tuple[float, str]]:
