@@ -13,6 +13,10 @@
 """Pure-torch reference dequantizers for ggml / GGUF types, bit-exact against llama.cpp gguf-py."""
 
 import math
+import os
+import sys
+import threading
+import time
 
 import torch
 
@@ -935,7 +939,9 @@ def dequantize_gguf(
     ggml_type: int,
     shape,
     dtype = torch.float32,
+    fast_cpu = False,
 ) -> torch.Tensor:
+    """fast_cpu: decode CPU blocks with an Inductor-compiled decoder once that repays the compile (bitwise equal)."""
     ggml_type = int(ggml_type)
     fn = _DEQUANT.get(ggml_type)
     if fn is None:
@@ -957,8 +963,79 @@ def dequantize_gguf(
     n_blocks = blocks.shape[0]
     chunk = max(1, _CHUNK_ELEMS // block)
     if n_blocks <= chunk:
-        return fn(blocks).reshape(shape).to(dtype)
+        return _call(fn, ggml_type, blocks, fast_cpu).reshape(shape).to(dtype)
     out = torch.empty((n_blocks, block), dtype = dtype, device = packed.device)
     for start in range(0, n_blocks, chunk):
-        out[start : start + chunk] = fn(blocks[start : start + chunk]).to(dtype)
+        out[start : start + chunk] = _call(
+            fn, ggml_type, blocks[start : start + chunk], fast_cpu
+        ).to(dtype)
     return out.reshape(shape)
+
+
+# CPU training / inference on packed GGUF weights decodes every frozen weight twice per step (forward and dX). The
+# eager decoders run ~10 elementwise ops over fp32 intermediates, which costs more than the matmul they feed
+# (Q4_K 3072 x 1024: 9.3 ms eager vs 0.8 ms compiled vs 3.0 ms for its 1024-token bf16 matmul, 4 threads).
+# Inductor's C++ backend fuses each decoder into one loop with bitwise equal output. A type is compiled only once
+# its eager decodes have cost more than a cold compile (seconds), so short runs and one-off decodes stay eager.
+# UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling.
+_CPU_DECODERS = {}  # ggml type -> [eager seconds so far, compiled decoder | None | False (unavailable)]
+_CPU_DECODER_LOCK = threading.Lock()
+
+
+def _cpu_compile_after():
+    value = os.environ.get("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return 2.0
+
+
+def _cpu_compile_possible():
+    if os.environ.get("TORCHDYNAMO_DISABLE", "").strip().lower() in ("1", "true"):
+        return False
+    if os.environ.get("UNSLOTH_CPU_COMPILE", "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        import torch._dynamo
+        if getattr(torch._dynamo.config, "disable", False):
+            return False
+    except Exception:
+        return False
+    if sys.platform == "win32":
+        # Inductor needs MSVC's cl; the zoo loads the Visual Studio environment when it is installed.
+        try:
+            from unsloth_zoo.cpu.loader import _load_msvc_environment
+            return bool(_load_msvc_environment())
+        except Exception:
+            return False
+    return True
+
+
+def _call(fn, ggml_type, blocks, fast_cpu):
+    if not fast_cpu or blocks.device.type != "cpu" or torch.compiler.is_compiling():
+        return fn(blocks)
+    state = _CPU_DECODERS.get(ggml_type)
+    if state is None:
+        state = _CPU_DECODERS.setdefault(ggml_type, [0.0, None])
+    compiled = state[1]
+    if compiled is None:
+        after = _cpu_compile_after()
+        if after is None or state[0] < after:
+            start = time.perf_counter()
+            out = fn(blocks)
+            state[0] += time.perf_counter() - start
+            return out
+        with _CPU_DECODER_LOCK:
+            if state[1] is None:
+                state[1] = torch.compile(fn, dynamic = True) if _cpu_compile_possible() else False
+        compiled = state[1]
+    if compiled is False:
+        return fn(blocks)
+    try:
+        return compiled(blocks)
+    except Exception:
+        # No working C++ toolchain, or a decoder Inductor cannot build: this type stays eager.
+        state[1] = False
+        return fn(blocks)
