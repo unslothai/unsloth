@@ -341,19 +341,40 @@ class _Experts(torch.nn.Module):
         return out
 
 
-@pytest.mark.parametrize("dense", [False, True], ids = ["per_slot_weights", "dense_weights"])
-def test_local_dispatch_sums_to_the_whole_call(dense, monkeypatch):
-    """_sharded_experts per rank (collectives as identity): partial outputs and grads sum to the whole call."""
+@pytest.mark.parametrize(
+    "case",
+    ["per_slot_weights", "dense_weights", "dense_every_expert", "dense_every_expert_replay"],
+)
+def test_local_dispatch_sums_to_the_whole_call(case, monkeypatch):
+    """_sharded_experts per rank (collectives as identity): partial outputs and grads sum to the whole call.
+
+    dense_every_expert: top_k == E, so dense expert-ID weights are as wide as slot ones; the experts declare
+    their layout. _replay: a checkpoint replay hands back the first pass's experts in another slot order."""
     import types
 
     monkeypatch.setattr(tpn, "_experts_copy", lambda t, group: t)
     monkeypatch.setattr(tpn, "_experts_reduce", lambda t, group: t)
+    dense = case != "per_slot_weights"
+    every = case.startswith("dense_every_expert")
+    if case.endswith("_replay"):
+        blend = pytest.importorskip("unsloth_zoo.gradient_checkpointing")._blend_checkpoint_routing
+
+        def routing(leaf, index, weights):
+            first = index.flip(-1)  # the same experts, another order
+            stored = weights.detach().flip(-1)
+            return first, blend(index, weights, first, stored)
+
+        monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: routing)
     torch.manual_seed(0)
     E, H, T, K, tp = 5, 4, 9, 2, 2
+    if every:
+        K = E
     full = _Experts(E, H, dense)
     x0 = torch.randn(T, H)
     probs = torch.randn(T, E).softmax(-1)
     index = probs.topk(K, dim = -1).indices
+    if every:
+        assert (index.diff(dim = -1) < 0).any()  # slot order is not expert-ID order
     w0 = probs if dense else probs.gather(1, index)
     x, w = x0.clone().requires_grad_(True), w0.clone().requires_grad_(True)
     full(x, index, w).square().sum().backward()
@@ -376,6 +397,9 @@ def test_local_dispatch_sums_to_the_whole_call(dense, monkeypatch):
             experts = E,
             swaps = [],
             frozen = {},
+            by_expert = True
+            if every
+            else None,  # what _ExpertShard resolves for declared dense experts
         )
         xr, wr = x0.clone().requires_grad_(True), w0.clone().requires_grad_(True)
         y = tpn._sharded_experts(shard, local.forward, xr, index, wr)
@@ -385,6 +409,31 @@ def test_local_dispatch_sums_to_the_whole_call(dense, monkeypatch):
     torch.testing.assert_close(y_sum, full(x0, index, w0).detach(), rtol = 1e-5, atol = 1e-5)
     torch.testing.assert_close(dx_sum, x.grad, rtol = 1e-5, atol = 1e-5)
     torch.testing.assert_close(dw_sum, w.grad, rtol = 1e-5, atol = 1e-5)
+
+
+def test_routing_weights_layout_is_declared_by_the_experts(monkeypatch):
+    import transformers
+
+    class Plain(torch.nn.Module):
+        pass
+
+    declared = Plain()
+    declared._unsloth_routing_weights_by_expert = True
+    assert tpn._routing_weights_by_expert(Plain()) is None  # read from the widths
+    assert tpn._routing_weights_by_expert(declared) is True
+    GptOssExperts = type("GptOssExperts", (torch.nn.Module,), {})
+    zoo = type(
+        "GptOssExpertsBnb4bit",
+        (torch.nn.Module,),
+        {"__module__": "unsloth_zoo.temporary_patches.gpt_oss"},
+    )
+    assert tpn._routing_weights_by_expert(zoo()) is True
+    monkeypatch.setattr(transformers, "__version__", "4.57.6")
+    assert tpn._routing_weights_by_expert(GptOssExperts()) is True
+    monkeypatch.setattr(transformers, "__version__", "5.0.0")
+    assert (
+        tpn._routing_weights_by_expert(GptOssExperts()) is None
+    )  # [tokens, top_k] in slot order on 5.x
 
 
 def test_lora_b_layout_is_resolved_per_wrapper(monkeypatch):

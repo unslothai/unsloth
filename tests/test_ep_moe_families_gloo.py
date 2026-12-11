@@ -221,6 +221,18 @@ def _local_config(tmp, rank, config):
     return path
 
 
+def _zoo_checkpoint_routing():
+    """Load zoo's MoE checkpoint routing replay in this rank (as model load does)."""
+    import importlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_ep_conftest", os.path.join(os.path.dirname(os.path.abspath(__file__)), "conftest.py")
+    )
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    importlib.import_module("unsloth_zoo.gradient_checkpointing")
+
+
 def _zoo_patch(name):
     """Apply unsloth_zoo's patch for one family in this rank (as model load does), plus the save-side factor
     rewrite; return whether its experts class trains swapped LoRA factors."""
@@ -333,6 +345,8 @@ def _transformers4_gpt_oss_contract():
     mod.GptOssTopKRouter.forward = router_forward
     mod.GptOssExperts.forward = experts_forward
     mod.GptOssMLP.forward = mlp_forward
+    # The experts declare their layout (transformers 4.x itself is recognized): at top_k == E the widths cannot.
+    mod.GptOssExperts._unsloth_routing_weights_by_expert = True
 
 
 def _case_family(
@@ -348,6 +362,8 @@ def _case_family(
     model_class = None,
     zoo = None,
     exclude_modules = None,
+    expert_rows = None,
+    checkpoint = False,
 ):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -355,6 +371,10 @@ def _case_family(
 
     if dense_routing:
         _transformers4_gpt_oss_contract()
+    if expert_rows is not None:
+        os.environ["UNSLOTH_EP_EXPERT_ROWS"] = str(expert_rows)
+    if checkpoint:
+        _zoo_checkpoint_routing()
     swapped = _zoo_patch(zoo)
     build, tpn, epn = _modules()
     if config is not None:
@@ -378,7 +398,19 @@ def _case_family(
     )
 
     model = _build(build, repo, overrides, experts, model_class, exclude_modules)
+    if checkpoint:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+        model.train()
     epn.apply_expert_parallel(model, mesh)
+    epn.EP_REPLAY_STATS.update(counts_stored = 0, counts_reused = 0)
+    # Rows whose top-k ids are not ascending: there slot order and expert-ID order differ.
+    unsorted = []
+    for block in tpn.moe_blocks_with_experts(model):
+        router = block._modules.get("router") or block._modules.get("gate")
+        if router is not None:
+            router.register_forward_hook(
+                lambda m, a, out: unsorted.append(int((out[-1].diff(dim = -1) < 0).any(-1).sum()))
+            )
     group = epn._mesh(model).get_group()
     ddp = DistributedDataParallel(model)
     loss = _sum_loss(ddp, *rows[rank]) * world / n
@@ -399,7 +431,12 @@ def _case_family(
         )
     )
     shard = tpn.moe_blocks_with_experts(model)[0].__dict__["_unsloth_tp_expert_shard"]
+    shards = [b.__dict__["_unsloth_tp_expert_shard"] for b in tpn.moe_blocks_with_experts(model)]
     return {
+        "by_expert": getattr(shard, "by_expert", None),
+        "unsorted": sum(unsorted),
+        "chunked_calls": sum(getattr(s, "chunked_calls", 0) for s in shards),
+        "replay": dict(epn.EP_REPLAY_STATS),
         "loss": (float(value), want_loss),
         "norm": (norm, want_norm),
         "grads": (got, want),
@@ -806,6 +843,32 @@ def test_ep_family_matches_one_process(family):
 
 def test_ep_gpt_oss_dense_routing_weights_match_one_process():
     _check_family(_spawn("_case_family", repo = FAMILIES["gpt_oss"], dense_routing = True), 2)
+
+
+@pytest.mark.parametrize("arm", ("default", "chunked", "checkpoint", "idle_rank"))
+def test_ep_gpt_oss_dense_routing_weights_with_every_expert_selected(arm):
+    # top_k == E: dense expert-ID weights are as wide as slot-ordered ones, so only the experts' declared layout
+    # tells them apart. Read as slot weights, out-of-order ids pair each weight with another expert.
+    kwargs = dict(
+        repo = FAMILIES["gpt_oss"], dense_routing = True, overrides = dict(num_experts_per_tok = 4)
+    )
+    world = (
+        3 if arm == "idle_rank" else 2
+    )  # 4 experts over 3 ranks: rank 2 owns only padding experts
+    if arm == "chunked":
+        kwargs["expert_rows"] = 3
+    if arm == "checkpoint":
+        kwargs["checkpoint"] = True
+    results = _spawn("_case_family", world = world, **kwargs)
+    _check_family(results, world)
+    for r in results:
+        assert r["experts"] == 4 and r["unsorted"] > 0, r
+        if arm == "chunked":
+            assert r["chunked_calls"] > 0, r
+        if arm == "checkpoint":
+            assert r["replay"]["counts_stored"] > 0 and r["replay"]["counts_reused"] > 0, r[
+                "replay"
+            ]
 
 
 def test_ep_three_ranks_pad_experts_and_leave_one_rank_only_padding():
