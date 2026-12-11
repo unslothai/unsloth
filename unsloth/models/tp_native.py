@@ -5615,7 +5615,10 @@ def _shard_kv_replicated(region, proj, mesh, rank, tp):
                 A, B = lora_A[adapter], module.lora_B[adapter]
                 _set_dtensor(A, "weight", A.weight, mesh, "replicate")
                 _set_dtensor(B, "weight", B.weight, mesh, "replicate")
-        module.__dict__["_unsloth_tp_kv_rows"] = _spread_kv_rows(region, rank, tp)
+        rows = _spread_kv_rows(region, rank, tp)
+        if weight.device.type != "meta":
+            rows = rows.to(weight.device)  # no host-to-device copy per forward
+        module.__dict__["_unsloth_tp_kv_rows"] = rows
         return
     head = rank // (tp // kv_heads)
     if _is_params4bit(weight):
