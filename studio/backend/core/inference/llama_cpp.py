@@ -38457,32 +38457,53 @@ class LlamaCppBackend:
                     elif n_cpu_moe:
                         # Dense: nothing emitted, so don't report a count the server never got.
                         self._n_cpu_moe = 0
-                    # Emit only with >1 GPU and a matching length: llama.cpp zero-pads short lists silently.
-                    _split_gpus = self._effective_gpu_count(gpu_indices)
-                    if tensor_split and _split_gpus > 1:
-                        # All-zero/non-positive split assigns nothing; use free-VRAM default.
+                    if tensor_split:
+                        _split_gpus = self._effective_gpu_count(gpu_indices)
+                        _named_devices = self._effective_device_ids(extra_args, os.environ)
+                        _named_gpus = (
+                            None
+                            if _named_devices is None
+                            else len({d.lower() for d in _named_devices} - _CPU_DEVICE_VALUES)
+                        )
+                        if (
+                            gpu_indices is None
+                            and _split_gpus == 0
+                            and not self._backend_lacks_gpu_lib(binary)
+                        ):
+                            # Torch-free: the launcher's memory probe already honours visibility masks.
+                            _split_gpus = len(_detected_gpus)
+                            _discrete = [i for i, _f in _detected_gpus if i not in _shared_gpu_ids]
+                            if _named_gpus is None and _discrete:
+                                # Unpinned, llama.cpp adds integrated GPUs only when it finds no discrete one.
+                                _split_gpus = len(_discrete)
+                        if gpu_indices is None and _named_gpus is not None:
+                            _split_gpus = min(_split_gpus, _named_gpus)
                         _sanitized_split = self._sanitize_tensor_split(tensor_split)
                         _split_total = sum(_sanitized_split)
-                        if len(_sanitized_split) == _split_gpus and _split_total > 0:
+                        # llama.cpp silently zero-pads short lists.
+                        if (
+                            _split_gpus > 1
+                            and len(_sanitized_split) == _split_gpus
+                            and _split_total > 0
+                        ):
                             cmd.extend(
                                 ["--tensor-split", ",".join(f"{x:g}" for x in _sanitized_split)]
                             )
                             self._tensor_split = _sanitized_split
-                            manual_tensor_split_emitted = True
+                            # --device names compact ids, so re-pinning the mask would move a subset.
+                            manual_tensor_split_emitted = _named_gpus is None or _named_gpus >= len(
+                                _detected_gpus
+                            )
                         else:
                             logger.warning(
-                                "Dropping manual --tensor-split (%d entries for "
-                                "%d GPUs, sanitized total %s); llama.cpp's "
-                                "free-VRAM split applies instead",
+                                "Dropping manual --tensor-split (entries: %d, detected GPUs: "
+                                "%d, sanitized total: %s); llama.cpp's "
+                                "default placement applies instead",
                                 len(tensor_split),
                                 _split_gpus,
                                 _split_total,
                             )
                             self._tensor_split = None
-                    elif tensor_split:
-                        # Single effective GPU: the split is never emitted, so
-                        # don't report it as active via /status and /load.
-                        self._tensor_split = None
                 elif use_fit and _metal_full_offload_pinned:
                     # Keep the launch on the full-offload mapping the discount measured.
                     cmd.extend(["-ngl", "-1", "--fit", "off"])
