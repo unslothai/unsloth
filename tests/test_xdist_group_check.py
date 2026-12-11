@@ -28,7 +28,7 @@ class _Item:
 @pytest.fixture(autouse = True)
 def _tagging_xdist(monkeypatch):
     """These cases model an xdist that tags node ids, whichever xdist is installed."""
-    monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda: True)
+    monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda config = None: True)
 
 
 def _config(loadgroup = True, worker = True):
@@ -62,11 +62,28 @@ def test_only_a_loadgroup_worker_is_checked(config):
 
 def test_an_xdist_that_sends_group_names_separately_is_not_checked(monkeypatch):
     """pytest-xdist 3.9 ships groups beside the ids, so an untagged id is not a lost group."""
-    monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda: False)
+    monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda config = None: False)
     item = _Item("t.py::test_a", True)
     assert xdist_group_check.ungrouped(_config(), [item]) == []
     xdist_group_check.check(_config(), [item])
     assert "runtest" not in vars(item)
+
+
+def test_the_detector_follows_the_interactor_registered_on_the_worker(monkeypatch):
+    """The controller ships the worker code, so a worker's installed xdist can be another version."""
+    monkeypatch.undo()  # the autouse stand-in above
+
+    class WorkerInteractor:
+        pass
+
+    def config_with(plugin):
+        return SimpleNamespace(
+            pluginmanager = SimpleNamespace(get_plugins = lambda: [object(), plugin])
+        )
+
+    assert xdist_group_check.xdist_tags_node_ids(config_with(WorkerInteractor())) is True
+    WorkerInteractor._group_name = staticmethod(lambda item: None)
+    assert xdist_group_check.xdist_tags_node_ids(config_with(WorkerInteractor())) is False
 
 
 def test_the_detector_reads_the_installed_xdist(monkeypatch):
