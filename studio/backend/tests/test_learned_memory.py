@@ -433,6 +433,10 @@ def test_connection_memory_is_sized_without_a_request_window(
         )
     expected = memory.context("chat", expected_window)
     assert str(sent.value) == expected["text"]
+    from routes.chat_history import get_memory_context
+
+    preview = get_memory_context("chat", None, provider_type, None, "vendor/new-model", "t")
+    assert preview["text"] == expected["text"] and preview["omitted"] == expected["omitted"]
     if provider_type == "openrouter":
         assert expected["omitted"] == 0 and str(sent.value).count("personal.fact_") == 10
     else:

@@ -120,15 +120,25 @@ function isMemoryFact(fact: unknown): fact is MemoryFact {
   );
 }
 
+/** A connection chat: the backend sizes its memory as the chat request does. */
+export type MemoryConnection = {
+  providerType?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+};
+
 async function fetchMemoryContext(
   threadId: string,
-  contextLength: number,
+  contextLength: number | null,
   fallback: string,
+  connection?: MemoryConnection | null,
 ): Promise<unknown> {
-  const query = new URLSearchParams({
-    thread_id: threadId,
-    context_length: String(contextLength),
-  });
+  const query = new URLSearchParams({ thread_id: threadId });
+  if (contextLength) query.set("context_length", String(contextLength));
+  if (connection?.providerType)
+    query.set("provider_type", connection.providerType);
+  if (connection?.providerId) query.set("provider_id", connection.providerId);
+  if (connection?.model) query.set("model", connection.model);
   const response = await authFetch(`/api/chat/memory-context?${query}`);
   if (!response.ok) {
     throw new Error(await readFastApiError(response, fallback));
@@ -157,10 +167,16 @@ export async function getMemoryContext(
 
 export async function loadChatContextMemory(
   threadId: string,
-  contextLength: number,
+  contextLength: number | null,
   fallback: string,
+  connection?: MemoryConnection | null,
 ): Promise<ContextMemorySnapshot> {
-  const body = await fetchMemoryContext(threadId, contextLength, fallback);
+  const body = await fetchMemoryContext(
+    threadId,
+    contextLength,
+    fallback,
+    connection,
+  );
   if (
     !hasOmittedCount(body) ||
     !("status" in body) ||
