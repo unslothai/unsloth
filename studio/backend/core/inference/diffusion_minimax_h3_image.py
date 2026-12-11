@@ -174,15 +174,13 @@ H2D_ENV = "UNSLOTH_H3_IMAGE_H2D_GIBS"
 DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
-# "0": a per-prompt int8 encoder is counted whole against host RAM, as before it streamed from its file mapping
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
 
 
 def te_mapped_for(te_scheme: Optional[str], *, supplied: bool, local_encoder: bool) -> bool:
-    """Whether a per-prompt encoder would be the hosted int8 safetensors file, whose tensors stay views of its private
-    file mapping (no dtype copy of the int8 layers): not a supplied module, a local folder's encoder or bf16."""
+    """Whether a per-prompt encoder streams from its file mapping: the hosted int8 file, unless TE_MAPPED_ENV is off."""
     return (
         te_scheme == "int8" and not supplied and not local_encoder and not _env_off(TE_MAPPED_ENV)
     )
@@ -1645,8 +1643,6 @@ class H3ImagePlan:
     te_resident_layers: Optional[int] = None
     # False: the encoder is loaded for each encode and freed after (host RAM cannot hold it beside the DiT)
     te_kept_on_host: bool = True
-    # The per-prompt encoder is the hosted int8 file, streamed from its memory mapping: only its dense pieces are
-    # counted against host RAM (``TE_MAPPED_HOST_GB``), its int8 layers are page cache the kernel takes back
     te_mapped: bool = False
     reasons: list = field(default_factory = list)
     # host GB held once placed (host DiT blocks + encoder + 4 GB); None without a host budget
@@ -1889,14 +1885,11 @@ TE_TOP_GB = 3.0
 # Parkable once-per-phase pieces (measured: refiner + context embedder 1.49 GiB, vision tower 1.11 GiB).
 DIT_REFINER_GB = 1.6
 TE_VISION_GB = 1.2
-# Host GB a per-prompt int8 encoder streamed from its file mapping is counted at: its dense pieces (embedding 1.56 +
-# vision tower 1.19 GB bf16, copied only where the compute dtype differs) plus page-cache room for the layer being
-# read. Its 24.4 GB of int8 layers are clean file pages: reclaimable, so they are not counted.
+# Per-prompt int8 encoder streamed from its file mapping: only its dense pieces count (int8 layers are reclaimable).
 TE_MAPPED_HOST_GB = TE_TOP_GB
 
 
 def plan_te_host_gb(plan: "H3ImagePlan") -> float:
-    """Host GB the plan counts for the text encoder: all of it, or its dense pieces when it streams mapped."""
     return TE_MAPPED_HOST_GB if plan.te_mapped else float(plan.te_gb)
 
 
@@ -2040,8 +2033,6 @@ def plan_placement(
     - stream: DiT blocks stream past the ones that fit, the encoder streams every layer (L4 24 GB).
 
     Host: the encoder is kept only when it fits beside the DiT, else it loads per prompt and is freed after.
-    ``te_mapped``: that per-prompt encoder is the hosted int8 file read from its memory mapping, so only its dense
-    pieces count (``TE_MAPPED_HOST_GB``) and the DiT's pins replace the host copies the plan counts.
     ``inflight``: streamed members on the device at once (2 with the prefetch streamer: one runs, one copies).
 
     Stream tier layouts: today's keeps the encoder's embedding + vision tower, the token refiner and the VAE on the
@@ -2191,7 +2182,6 @@ def plan_placement(
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
         plan.te_kept_on_host = host_gb >= need
-        # A per-prompt int8 encoder streams from its file mapping: its layers are page cache, not held memory.
         plan.te_mapped = bool(te_mapped and not plan.te_kept_on_host)
         te_host = plan_te_host_gb(plan)
         if plan.te_mapped:
@@ -5787,7 +5777,6 @@ def load_h3_image_text_encoder(
 
 
 def file_mapped_bytes(module: Any, maps_path: str = "/proc/self/maps") -> tuple[int, int]:
-    """(bytes of ``module``'s CPU tensors that are views of a file mapping, all its CPU tensor bytes)."""
     import bisect
 
     from .video_minimax_h3_te import _file_mappings
@@ -5812,7 +5801,6 @@ def file_mapped_bytes(module: Any, maps_path: str = "/proc/self/maps") -> tuple[
 
 
 def _log_te_mapped_share(encoder: Any) -> None:
-    """The per-prompt encoder's file-mapped share; a warning when more of it is in memory than the plan counts."""
     try:
         mapped, total = file_mapped_bytes(encoder)
     except Exception as exc:  # noqa: BLE001 - diagnostics only
@@ -5844,8 +5832,6 @@ def pin_room_bytes(plan: H3ImagePlan, pinned: Sequence[Any] = ()) -> Optional[in
 
 
 def pins_replace_counted(plan: H3ImagePlan) -> bool:
-    """Pins may replace counted host copies only where the plan keeps every host copy (the encoder too), or where
-    the per-prompt encoder streams mapped (its counted share never needs the DiT's room)."""
     return bool(
         plan.host_gb is not None
         and plan.host_need_gb is not None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on a small host (a 32 GB PC, 16 GB card): the per-prompt int8 encoder streams from its file
-mapping, so only its dense pieces count against host RAM. Hosts that keep the encoder plan exactly as before."""
-
 from __future__ import annotations
 
 import os
@@ -14,7 +11,6 @@ import torch
 import core.inference.diffusion_minimax_h3_image as h3i
 
 INT8 = {"dit_gb": 21.9, "te_gb": 27.2, "inflight": 2}
-# RTX 4080 in a 30.0 GiB container: 16.3 GB free on the card, about 28.5 GB of the cgroup free at load
 RTX4080_30GIB = {"vram_gb": 16.3, "host_gb": 28.5}
 
 
@@ -46,17 +42,16 @@ def test_a_30gib_host_loads_with_the_mapped_int8_encoder():
     assert plan.placement == h3i.PLACE_STREAM
     assert plan.te_mapped and not plan.te_kept_on_host
     dit_host = _dit_host(plan)
-    assert 14.0 < dit_host < 15.5  # the 4080's 14.7 GB of host-side DiT blocks
+    assert 14.0 < dit_host < 15.5
     assert plan.host_need_gb == pytest.approx(dit_host + h3i.TE_MAPPED_HOST_GB + 4.0)
     assert dit_host + h3i.TE_MAPPED_HOST_GB + 1.0 <= RTX4080_30GIB["host_gb"]
-    # the DiT's pins replace the counted host copies, so the streamed blocks pin under the live budget
     assert h3i.pins_replace_counted(plan)
     assert any("streams from its file mapping" in r for r in plan.reasons)
     assert plan.as_dict()["te_mapped"] is True
 
 
 def test_a_12gb_card_on_the_rented_3060_box_loads_too():
-    # section 6 of the C8 report: 26.9 GB available, 18.7 GB of DiT blocks on the host
+    # section 6 of the C8 report: 26.9 GB available
     with pytest.raises(RuntimeError, match = "free system memory"):
         h3i.plan_placement(vram_gb = 12.4, host_gb = 26.9, **INT8)
     plan = h3i.plan_placement(vram_gb = 12.4, host_gb = 26.9, **INT8, te_mapped = True)
@@ -90,7 +85,6 @@ def test_hosts_that_keep_the_encoder_plan_exactly_as_before(vram, host, park):
         return
     after = h3i.plan_placement(**args, te_mapped = True)
     if not before.te_kept_on_host:
-        # per-prompt tier: only the encoder's counted share and the pin crediting move
         assert after.te_mapped and not after.te_kept_on_host
         assert after.placement == before.placement
         assert after.host_need_gb < before.host_need_gb
