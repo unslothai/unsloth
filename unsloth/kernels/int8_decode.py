@@ -8,6 +8,8 @@ import os
 
 import torch
 
+from ..rocm_build import is_rocm_torch
+
 try:
     import triton
     import triton.language as tl
@@ -39,7 +41,7 @@ _UNSUPPORTED = set()
 @functools.lru_cache(maxsize = 16)
 def _capability_ok(index) -> bool:
     try:
-        return torch.version.hip is None and torch.cuda.get_device_capability(index) >= (8, 0)
+        return not is_rocm_torch(torch) and torch.cuda.get_device_capability(index) >= (8, 0)
     except Exception:
         return False
 
@@ -53,15 +55,18 @@ def device_supported(device) -> bool:
 
 
 def _launch_errors():
+    # Written-out imports: each class may be missing on some Triton release, so each is tried on its own.
     errors = []
-    for module, name in (
-        ("triton.runtime.errors", "OutOfResources"),
-        ("triton.compiler.errors", "CompilationError"),
-    ):
-        try:
-            errors.append(getattr(__import__(module, fromlist = [name]), name))
-        except Exception:
-            pass
+    try:
+        from triton.runtime.errors import OutOfResources
+        errors.append(OutOfResources)
+    except Exception:
+        pass
+    try:
+        from triton.compiler.errors import CompilationError
+        errors.append(CompilationError)
+    except Exception:
+        pass
     return tuple(errors)
 
 
@@ -93,12 +98,12 @@ if triton is not None:
         k_per_split,
         scale,
         inv_norm,
-        HAS_LORA: tl.constexpr,
-        SPLIT_K: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_R: tl.constexpr,
-        GROUP_K: tl.constexpr,
+        HAS_LORA: tl.constexpr,  # 1: add the rank-R LoRA delta (A, B) to the output
+        SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
+        BLOCK_M: tl.constexpr,  # decode rows M padded to a power of two, >= 16 (3 values up to MAX_ROWS)
+        BLOCK_N: tl.constexpr,  # output features per program
+        BLOCK_R: tl.constexpr,  # LoRA rank padded to a power of two, >= 16
+        GROUP_K: tl.constexpr,  # K per scale group (GROUP = 128), the Hadamard block size
     ):
         pid_n = tl.program_id(0)
         pid_k = tl.program_id(1)
@@ -172,11 +177,11 @@ if triton is not None:
         stride_yn,
         scale,
         inv_norm,
-        HAS_LORA: tl.constexpr,
-        SPLIT_K: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_R: tl.constexpr,
+        HAS_LORA: tl.constexpr,  # 1: add the rank-R LoRA delta (A, B) to the output
+        SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
+        BLOCK_M: tl.constexpr,  # decode rows M padded to a power of two, >= 16 (3 values up to MAX_ROWS)
+        BLOCK_N: tl.constexpr,  # output features per program
+        BLOCK_R: tl.constexpr,  # LoRA rank padded to a power of two, >= 16
     ):
         pid_n = tl.program_id(0)
         rm = tl.arange(0, BLOCK_M)
@@ -341,6 +346,7 @@ def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv
         GROUP_K = GROUP,
         num_warps = warps,
         num_stages = stages,
+        enable_fp_fusion = True,
     )
     if sk > 1:
         _int8_decode_reduce_kernel[(triton.cdiv(N, bn),)](
@@ -362,6 +368,7 @@ def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv
             BLOCK_N = bn,
             BLOCK_R = block_r,
             num_warps = 4,
+            enable_fp_fusion = True,
         )
 
 

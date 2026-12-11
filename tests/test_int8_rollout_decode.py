@@ -6,8 +6,9 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
 
 def _int8_lora():
@@ -174,6 +175,10 @@ def test_device_supported_needs_sm80(monkeypatch):
 
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm wheel's +rocm version tag would still read as ROCm; decide by the patched hip alone.
+    monkeypatch.setattr(
+        int8_decode, "is_rocm_torch", lambda torch_mod = None: bool(torch.version.hip)
+    )
     for cap, ok in (((7, 5), False), ((8, 0), True), ((8, 9), True), ((12, 0), True)):
         int8_decode._capability_ok.cache_clear()
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index, cap = cap: cap)
@@ -183,3 +188,15 @@ def test_device_supported_needs_sm80(monkeypatch):
     assert not int8_decode.device_supported(torch.device("cuda", 0))
     assert not int8_decode.device_supported(torch.device("cpu"))
     int8_decode._capability_ok.cache_clear()
+
+
+def test_launch_errors_are_the_triton_classes_a_failed_launch_raises():
+    # The fallback catches exactly these; a release missing one keeps the others.
+    pytest.importorskip("triton")
+    from triton.compiler.errors import CompilationError
+    from triton.runtime.errors import OutOfResources
+
+    from unsloth.kernels import int8_decode
+
+    assert int8_decode._launch_errors() == (OutOfResources, CompilationError)
+    assert int8_decode._LAUNCH_ERRORS == (OutOfResources, CompilationError)
