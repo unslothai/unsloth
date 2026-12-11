@@ -38,6 +38,7 @@ def _load(*names):
         "OFFLOAD_EMBEDDING_AUTO": "auto",
         "is_distributed": lambda: _DISTRIBUTED[0],
         "_zoo_reserve_estimate": None,
+        "is_nf4_embedding": lambda embedding: False,  # plain nn.Embedding tables only
     }
     wanted = set(names)
     for node in mod.body:
