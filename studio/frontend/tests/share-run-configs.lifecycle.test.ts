@@ -414,6 +414,13 @@ test("a known safetensors model is refused for GGUF links and needs an MLX machi
     assert.equal(app.inbox.getSnapshot() === null, mlxRefused);
   }
   assert.deepEqual([app.errors.length, app.errors[2]], [3, app.errors[1]]);
+  for (const settled of [{ target: { id: "owner/native", meta: {} } }, { draftKey: "bound" }]) {
+    const id = `settled-${Object.keys(settled)[0]}`;
+    app.inbox.submit({ id, value: { format: "mlx", config: { nParallel: 3 } }, selectedModel: "owner/native", ...settled } as never);
+    app.lookupFromHub({ pending: app.inbox.getSnapshot(), mlxRefused: true });
+    assert.equal(app.inbox.getSnapshot(), null);
+    assert.equal(app.errors.at(-1), app.errors[1]);
+  }
   assert.match(readFileSync(new URL("../src/features/model-picker/sharing/link-editor.tsx", import.meta.url), "utf8"), /mlx &&\s*s\.fetched &&\s*!s\.verdictStale &&\s*!s\.detectionDeferred &&\s*!isServedByMlx\(false, s\.deviceType, s\.chatOnlyReason, s\.mlxInference\),[\s\S]*!currentModel &&\s*!mlxRefused;/);
 });
 

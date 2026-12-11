@@ -139,7 +139,11 @@ export function openRunConfigTarget(
   },
 ): (() => void) | undefined {
   // An MLX link, with or without a model, is refused before any model prompt where MLX cannot run.
-  if (isLive(context) && !context.pending.target && context.mlxRefused) {
+  if (
+    context.mlxRefused &&
+    context.pending &&
+    runConfigInbox.getSnapshot() === context.pending
+  ) {
     runConfigInbox.clear(context.pending.id);
     toast.error(MLX_MACHINE_ERROR);
     return;
