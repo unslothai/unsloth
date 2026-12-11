@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Export reload of a full finetune keeps the checkpoint's fp32 A_log / dt_bias (Gated DeltaNet decay)."""
-
 import json
 from pathlib import Path
 
@@ -56,10 +54,9 @@ def _save_full_finetune(
     decay_dtype = torch.float32,
     **save_kwargs,
 ):
-    """What a float32 / FSDP2 full finetune writes: 16-bit weights, decay in its own dtype."""
     model = _tiny_model().to(torch.bfloat16)
     for param in _decay_params(model).values():
-        # Values a bf16 round trip cannot hold, so a rounded reload is visible.
+        # Values bf16 cannot hold, so rounding shows up on reload.
         param.data = (torch.randn_like(param, dtype = torch.float32) * 1.2345678).to(decay_dtype)
     model.save_pretrained(str(path), **save_kwargs)
     return {n: p.detach().clone() for n, p in _decay_params(model).items()}
@@ -73,7 +70,6 @@ def test_reload_rounds_decay_and_restore_brings_back_the_fp32_values(tmp_path):
     saved = _save_full_finetune(tmp_path)
     assert saved and all(v.dtype == torch.float32 for v in saved.values())
     model = _reload(tmp_path)
-    # The premise: the 16-bit reload casts them, so the export would write rounded values.
     assert all(p.dtype == torch.bfloat16 for p in _decay_params(model).values())
 
     assert restore_fp32_decay_parameters(model, str(tmp_path)) == len(saved)
@@ -81,9 +77,7 @@ def test_reload_rounds_decay_and_restore_brings_back_the_fp32_values(tmp_path):
     for name, value in saved.items():
         assert restored[name].dtype == torch.float32
         assert torch.equal(restored[name].detach(), value)
-    # Everything else stays as loaded.
     assert model.get_input_embeddings().weight.dtype == torch.bfloat16
-    # A second call is a no-op.
     assert restore_fp32_decay_parameters(model, str(tmp_path)) == 0
 
 
@@ -98,7 +92,6 @@ def test_sharded_checkpoint(tmp_path):
 def test_renamed_prefix_matches_on_the_layer_path(tmp_path):
     saved = _save_full_finetune(tmp_path)
     model = _reload(tmp_path)
-    # Rewrite the checkpoint under a wrapper prefix, as a multimodal checkpoint names its text backbone.
     from safetensors.torch import load_file, save_file
 
     tensors = load_file(str(tmp_path / "model.safetensors"))
@@ -123,7 +116,6 @@ def test_16bit_checkpoint_decay_is_left_alone(tmp_path):
 
 def test_models_without_decay_and_hub_ids_do_nothing(tmp_path):
     plain = torch.nn.Sequential(torch.nn.Linear(4, 4).to(torch.bfloat16))
-    # No decay parameters: the checkpoint folder is never read (it does not even exist).
     assert restore_fp32_decay_parameters(plain, tmp_path / "missing") == 0
     model = _tiny_model().to(torch.bfloat16)
     assert restore_fp32_decay_parameters(model, "Qwen/Qwen3-Next-80B-A3B-Instruct") == 0
@@ -153,7 +145,6 @@ def test_shape_mismatch_is_skipped(tmp_path):
 
 
 def test_export_load_restores_decay_for_full_finetunes_only():
-    """ExportBackend.load_checkpoint runs the restore on the non-PEFT, non-MLX branch."""
     source = (Path(__file__).resolve().parents[1] / "core" / "export" / "export.py").read_text(
         encoding = "utf-8"
     )

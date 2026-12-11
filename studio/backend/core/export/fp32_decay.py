@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep a full finetune's fp32 linear-attention decay (A_log / dt_bias) through the Export reload.
-
-A float32 or FSDP2 full finetune of a Gated DeltaNet / Mamba model writes A_log and dt_bias as F32 (Qwen3.5
-ships them that way too). The Export page reloads that checkpoint in 16 bit, and transformers casts every
-parameter it does not list in ``_keep_in_fp32_modules`` to the load dtype, so A_log and dt_bias come back
-rounded. Core's merged 16-bit save keeps them in fp32 only when the live tensors are fp32, so the export
-wrote the rounded copy. This puts the checkpoint's F32 values back on those parameters after the load.
-Only these few small vectors are read; a model without them never opens the checkpoint files."""
-
 import json
 import os
 import re
@@ -34,7 +25,6 @@ def _layer_suffix(name: str) -> Optional[str]:
 
 
 def _checkpoint_shards(checkpoint_dir: Path) -> dict:
-    """{tensor name: shard path} for the decay tensors of a local safetensors checkpoint."""
     index = checkpoint_dir / "model.safetensors.index.json"
     if index.is_file():
         with open(index, encoding = "utf-8") as handle:
@@ -56,17 +46,13 @@ def _checkpoint_shards(checkpoint_dir: Path) -> dict:
 def _match_checkpoint_name(live_name: str, names: set, by_suffix: dict) -> Optional[str]:
     if live_name in names:
         return live_name
-    # transformers may rename the prefix (a multimodal wrapper's language_model); match on the layer path,
-    # and only when exactly one checkpoint tensor has it.
+    # The prefix can be renamed (multimodal wrappers): match the layer path, but only if it is unique.
     suffix = _layer_suffix(live_name)
     candidates = by_suffix.get(suffix) if suffix else None
     return candidates[0] if candidates and len(candidates) == 1 else None
 
 
 def restore_fp32_decay_parameters(model, checkpoint_path) -> int:
-    """Reload the checkpoint's F32 A_log / dt_bias onto parameters the load rounded to 16 bit.
-
-    Returns how many parameters were restored. Any problem leaves the model as loaded."""
     import torch
 
     if model is None or not checkpoint_path or not hasattr(model, "named_parameters"):
@@ -82,7 +68,7 @@ def restore_fp32_decay_parameters(model, checkpoint_path) -> int:
             and param.dtype in (torch.float16, torch.bfloat16)
             and param.device.type != "meta"
         ]
-    except Exception:  # noqa: BLE001 -- best effort: the export proceeds with what loaded
+    except Exception:  # noqa: BLE001
         return 0
     if not candidates:
         return 0
