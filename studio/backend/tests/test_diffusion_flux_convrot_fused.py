@@ -576,6 +576,18 @@ def test_flux3_span_switch_keeps_the_separate_quant(span_patched, monkeypatch):
 # ------------------------------------------------------------------------------------------------ streamed denoisers
 
 
+@pytest.fixture()
+def arm_env(monkeypatch):
+    """Arming only (mock denoisers and offload groups): no diffusers FLUX.2 / FLUX.3 module needed."""
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_flux_convrot_fused as fused
+
+    fused.uninstall()
+    monkeypatch.delenv(fused.FLUX_CONVROT_FUSED_ENV, raising = False)
+    yield torch, fused
+    fused.uninstall()
+
+
 class _Group:
     def __init__(self, device):
         self.onload_device = device
@@ -610,8 +622,8 @@ def _streamed_flux3(
     return Flux3Transformer2DModel(), armed, merged
 
 
-def test_streamed_flux3_arms_the_producer_on_the_onload_card(env, monkeypatch):
-    torch, _f2, _f3, fused, _gemm = env
+def test_streamed_flux3_arms_the_producer_on_the_onload_card(arm_env, monkeypatch):
+    torch, fused = arm_env
     groups = [
         _Group(torch.device("cuda", 1)),
         _Group(torch.device("cuda", 1)),
@@ -628,8 +640,8 @@ def test_streamed_flux3_arms_the_producer_on_the_onload_card(env, monkeypatch):
     assert merged == [transformer]
 
 
-def test_streamed_flux3_without_cuda_groups_arms_nothing(env, monkeypatch):
-    torch, _f2, _f3, fused, _gemm = env
+def test_streamed_flux3_without_cuda_groups_arms_nothing(arm_env, monkeypatch):
+    torch, fused = arm_env
     transformer, armed, _ = _streamed_flux3(
         torch, monkeypatch, fused, [_Group(torch.device("cpu")), _Group(None)]
     )
@@ -638,16 +650,16 @@ def test_streamed_flux3_without_cuda_groups_arms_nothing(env, monkeypatch):
     assert fused._arm_cards(transformer) == [] and armed == []
 
 
-def test_streamed_flux3_on_rocm_arms_nothing(env, monkeypatch):
-    torch, _f2, _f3, fused, _gemm = env
+def test_streamed_flux3_on_rocm_arms_nothing(arm_env, monkeypatch):
+    torch, fused = arm_env
     transformer, armed, _ = _streamed_flux3(
         torch, monkeypatch, fused, [_Group(torch.device("cuda", 0))], rocm = True
     )
     assert fused._arm_cards(transformer) == [] and armed == []
 
 
-def test_resident_card_wins_over_offload_groups(env, monkeypatch):
-    torch, _f2, _f3, fused, _gemm = env
+def test_resident_card_wins_over_offload_groups(arm_env, monkeypatch):
+    torch, fused = arm_env
     from core.inference import diffusion_int8_fused as i8f
 
     transformer, armed, _ = _streamed_flux3(
@@ -657,8 +669,8 @@ def test_resident_card_wins_over_offload_groups(env, monkeypatch):
     assert fused._arm_cards(transformer) == [0] and armed == [0]
 
 
-def test_streamed_flux1_keeps_the_gelu_path_resident_only(env, monkeypatch):
-    torch, _f2, _f3, fused, _gemm = env
+def test_streamed_flux1_keeps_the_gelu_path_resident_only(arm_env, monkeypatch):
+    torch, fused = arm_env
     from core.inference import diffusion_convrot_quant as cq
 
     _t, _armed, _ = _streamed_flux3(torch, monkeypatch, fused, [_Group(torch.device("cuda", 0))])
@@ -674,8 +686,11 @@ def test_streamed_flux1_keeps_the_gelu_path_resident_only(env, monkeypatch):
 
 
 def test_producer_probe_out_of_memory_is_no_verdict(monkeypatch):
+    """OOM raised by the kernel launch inside the real probe: no verdict is kept, so the next arm probes again; a
+    wrong result is still a kept verdict."""
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_convrot_quant as cq
+    from core.inference import diffusion_cuda_graph as cg
 
     index = 7
     monkeypatch.setattr(cq, "_PRODUCER_DEVICE", {})
@@ -685,21 +700,40 @@ def test_producer_probe_out_of_memory_is_no_verdict(monkeypatch):
     monkeypatch.setattr(cq, "_PRODUCER_HANDLE", None)
     monkeypatch.setattr(cq, "rotquant_producer_enabled", lambda: True)
     monkeypatch.setattr(cq, "_producer_op", lambda: "producer-op")
-    calls = []
+    monkeypatch.setattr(cq, "producer_layout_ok", lambda prefix, gate, value: True)
+    monkeypatch.setattr(cg, "synchronize_outside_capture", lambda dev: None)
+    g = torch.ones(4, 256, dtype = torch.bfloat16)
+    monkeypatch.setattr(cq, "_producer_probe_inputs", lambda m, pre, f, gen, dev: (None, g, g))
+    monkeypatch.setattr(cq, "producer_reference", lambda prefix, gate, value, act = 0: gate)
+    monkeypatch.setattr(cq, "rotquant_reference", lambda x, group, kind, v = None: ("q", kind))
+    monkeypatch.setattr(cq, "codes_close", lambda q, s, rq, rs: (q, s) == (rq, rs))
+    launches = []
 
-    def probe(i):
-        calls.append(i)
-        if len(calls) == 1:
+    def launch(
+        prefix,
+        gate,
+        value,
+        kind,
+        act = 0,
+    ):
+        launches.append(kind)
+        if len(launches) == 1:
             raise torch.cuda.OutOfMemoryError("CUDA out of memory")
-        return True
+        return ("q", kind)
 
-    monkeypatch.setattr(cq, "_producer_probe", probe)
+    monkeypatch.setattr(cq, "_h16x_launch", launch)
     assert cq._arm_producer(index) is False
     assert index not in cq._PRODUCER_DEVICE  # no verdict kept: the next arm probes again
-    assert cq._arm_producer(index) is True
-    assert calls == [index, index] and cq._PRODUCER_DEVICE[index] is True
-    # a real failure is still a verdict: no second probe
+    assert cq._arm_producer(index) is True and cq._PRODUCER_DEVICE[index] is True
+    n = len(launches)
+    assert cq._arm_producer(index) is True and len(launches) == n  # a kept verdict: no third probe
+    # a wrong result is a verdict: probed once, then kept
     monkeypatch.setattr(cq, "_PRODUCER_DEVICE", {})
-    monkeypatch.setattr(cq, "_producer_probe", lambda i: calls.append(i) or False)
+    monkeypatch.setattr(
+        cq,
+        "_h16x_launch",
+        lambda prefix, gate, value, kind, act = 0: launches.append(kind) or ("bad", kind),
+    )
+    n = len(launches)
     assert cq._arm_producer(index) is False and cq._arm_producer(index) is False
-    assert calls == [index, index, index]
+    assert len(launches) == n + 1

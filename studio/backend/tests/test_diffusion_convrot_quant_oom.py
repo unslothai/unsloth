@@ -88,6 +88,30 @@ def test_producer_launch_error_still_falls_back_and_is_remembered(monkeypatch, p
     assert cq._PRODUCER_DEVICE[gate.device.index] is False
 
 
+def test_producer_launch_error_falls_back_to_the_armed_rotq_h16(monkeypatch, producer):
+    """A compiled graph keeps calling the producer op after a failed launch: the body must take the rotation + quant
+    an unfused layer runs (rotq_h16 where armed), not the dense reference."""
+
+    def broken(
+        prefix,
+        gate,
+        value,
+        kind,
+        act = 0,
+    ):
+        producer["launch"] += 1
+        raise RuntimeError("triton launch failed")
+
+    h16 = []
+    monkeypatch.setattr(cq, "_h16x_launch", broken)
+    monkeypatch.setattr(cq, "_h16_ok", lambda x2d, group, v2d = None: True)
+    monkeypatch.setattr(cq, "_h16_launch", lambda x2d, kind, v2d = None: h16.append(kind) or "h16")
+    gate, value = _inputs()
+    assert cq._producer_run(None, gate, value, 256, True) == "h16"  # noqa: SLF001
+    assert cq._producer_run(None, gate, value, 256, False) == "h16"  # noqa: SLF001
+    assert producer == {"launch": 1, "product": 2, "quant": 0} and h16 == ["v2", "v1"]
+
+
 @pytest.fixture()
 def h16(monkeypatch):
     calls = {"launch": 0, "quant": 0}

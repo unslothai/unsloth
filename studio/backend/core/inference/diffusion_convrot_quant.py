@@ -1542,9 +1542,8 @@ def _producer_run(
             if _is_oom(exc):
                 raise
             verdicts[index] = False
-    return rotquant_reference(
-        producer_reference(prefix, gate, value, act).contiguous(), group, kind
-    )
+    # the incumbent rotation + quant (rotq_h16 where armed), as an unfused layer would run it
+    return _rotq_run(producer_reference(prefix, gate, value, act).contiguous(), group, v2)
 
 
 @lru_cache(maxsize = 1)
