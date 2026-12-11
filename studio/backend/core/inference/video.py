@@ -4926,8 +4926,10 @@ def _read_cast_cache(
             return []
         mapped: list = []
         if device is not None:
+            from .diffusion_cast_cache import cached_components
             from .video_small_host import converted_others_mib, loaded_mib, stage_misses
 
+            # A cached narrow cast is mapped by stage_misses, never converted: not priced here.
             others = converted_others_mib(
                 source,
                 cands + over_budget,
@@ -4936,7 +4938,7 @@ def _read_cast_cache(
                 if source and os.path.isdir(str(source))
                 else pipe_kwargs.get("cache_dir"),
                 revision = revision,
-                skip = tuple(pipe_kwargs),
+                skip = tuple(pipe_kwargs) + tuple(cached_components(narrow)),
             ) + sum(int(loaded_mib(c) or 0) for c in over_budget)
             done = stage_misses(
                 cands,
@@ -16118,6 +16120,12 @@ class VideoBackend:
                         "attention modules",
                         shared_qkv,
                     )
+            # Uncompiled blocks: AdaLN rows read through the index (bit-exact, raced per card), as H3-Image does
+            # outside its compile. A compiled block keeps the stock forward; a hooked block (streamed) is skipped.
+            if effective_speed != SPEED_OFF and "compiled" not in speed_optims:
+                from .video_minimax_h3_rowmod import install as install_h3_row_mod
+                if install_h3_row_mod(getattr(pipe, denoiser_component, None), logger = logger):
+                    speed_optims += ("h3_row_mod",)
         except Exception as exc:  # noqa: BLE001 -- optimisation only, never fail a load
             logger.warning("video.h3_speed_optims failed, continuing unoptimised: %s", exc)
         # Must precede the first forward and any graph capture.

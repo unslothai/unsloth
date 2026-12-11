@@ -74,6 +74,7 @@ _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
 _BNB_PAGED_MIN = 100_000
+_BNB_ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
 
 
 def bnb_layout(label):
@@ -177,6 +178,7 @@ def state_bytes_fn(
     options = None,
     paged_on_host = False,
     sharded = False,
+    device = None,
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
@@ -195,9 +197,20 @@ def state_bytes_fn(
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
         embeddings = _bnb_embedding_ids(model) if eight else set()
 
+        # As fsdp2_bnb_optim does: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
+        ragged_fp32 = "ademamix" in name and (sharded or world > 1)
+        flat_type = None if device is None else torch.device(device).type
+
         def per_shard(p, shape, n):
             # Precision follows the full weight (fsdp2_bnb_optim picks it on the full size), bytes the shard.
             quantized = eight and id(p) not in embeddings and p.numel() >= min_8bit
+            if (
+                quantized
+                and ragged_fp32
+                and n % _BNB_BLOCK
+                and (flat_type or p.device.type) in _BNB_ADEMAMIX_FLAT_DEVICES
+            ):
+                quantized = False
             scales = states * (-(-n // _BNB_BLOCK)) * 4 if quantized else 0
             if paged and paged_on_host and n >= _BNB_PAGED_MIN:
                 return scales  # absmax stays on the device

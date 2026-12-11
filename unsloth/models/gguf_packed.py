@@ -91,13 +91,14 @@ def _reference_linear(
     shape,
     bias = None,
 ):
-    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype)
+    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype, fast_cpu = True)
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
 def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
     return torch.matmul(
-        grad_output, _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype)
+        grad_output,
+        _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype, fast_cpu = True),
     )
 
 

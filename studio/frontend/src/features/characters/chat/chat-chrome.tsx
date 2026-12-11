@@ -4,8 +4,10 @@
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -16,6 +18,7 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Portrait } from "../components/portrait";
 import { chatViewOf, setChatView } from "../chat-view";
+import { type ChatAvatarStyle, useCharacterPreferences } from "../preferences-store";
 import type { ChatView } from "../types";
 import { useThreadScene } from "./use-thread-scene";
 
@@ -74,9 +77,18 @@ const VIEWS: { value: ChatView; label: TranslationKey; hint: TranslationKey | nu
   { value: "novel", label: "characters.chat.viewNovel", hint: "characters.chat.viewNovelHint", icon: ImageCompositionIcon },
 ];
 
+// The same choice as Settings > Characters > Avatars, so it applies to every character chat.
+const AVATARS: [ChatAvatarStyle, TranslationKey][] = [
+  ["portrait", "settings.characters.avatarPortrait"],
+  ["square", "settings.characters.avatarSquare"],
+  ["circle", "settings.characters.avatarCircle"],
+  ["hidden", "settings.characters.avatarHidden"],
+];
+
 export function ChatViewMenu({ threadId }: { threadId: string | null | undefined }) {
   const t = useT();
   const thread = useThreadScene(threadId);
+  const avatars = useCharacterPreferences((s) => s.chatAvatars);
   if (!thread || !threadId) return null;
   const view = chatViewOf(thread.scene.settings);
   const current = VIEWS.find((option) => option.value === view) ?? VIEWS[0];
@@ -112,6 +124,20 @@ export function ChatViewMenu({ threadId }: { threadId: string | null | undefined
                 <span>{t(option.label)}</span>
                 {option.hint ? <span className="text-ui-12 text-muted-foreground">{t(option.hint)}</span> : null}
               </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-ui-12 font-normal text-muted-foreground">
+          {t("settings.characters.avatars")}
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={avatars}
+          onValueChange={(next) => useCharacterPreferences.getState().set({ chatAvatars: next as ChatAvatarStyle })}
+        >
+          {AVATARS.map(([value, label]) => (
+            <DropdownMenuRadioItem key={value} value={value} data-testid={`chat-avatars-${value}`}>
+              {t(label)}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

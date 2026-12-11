@@ -6,9 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { useSettingsDialogStore } from "@/features/settings";
+import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { PlusSignIcon, Search01Icon, StarIcon, Upload01Icon, UserGroupIcon, WinkingIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Search01Icon, Settings01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -18,10 +20,12 @@ import {
   groupTags,
   liveSelection,
   readSort,
+  subscribeSort,
   sortCharacters,
   writeSort,
   type SortKey,
 } from "../library-filters";
+import { useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character } from "../types";
 import { CharacterCard } from "./character-card";
@@ -42,6 +46,9 @@ export function CharactersLibrary() {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
+  useEffect(() => subscribeSort(setSort), []);
+  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const tagStrip = useDragScroll<HTMLDivElement>();
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
 
@@ -72,6 +79,7 @@ export function CharactersLibrary() {
   return (
     <div className="relative min-h-[60vh]" ref={drop.ref} {...drop.dragHandlers}>
       <CharactersPageHeader
+        tab="characters"
         description={t("characters.description")}
         actions={
           <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
@@ -101,7 +109,10 @@ export function CharactersLibrary() {
 
       {list.length > 0 ? (
         <div className="mt-6 flex items-center gap-2">
-          <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [scrollbar-width:none]">
+          <div
+            ref={tagStrip}
+            className="-mx-1 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-4.5rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+          >
             <FilterChip
               active={!favoritesOnly && !tag}
               onClick={() => {
@@ -151,6 +162,16 @@ export function CharactersLibrary() {
               <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
               {selecting ? t("common.cancel") : t("characters.select")}
             </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="rounded-full text-muted-foreground hover:text-foreground"
+              aria-label={t("characters.settings")}
+              title={t("characters.settings")}
+              onClick={() => useSettingsDialogStore.getState().openDialog("characters")}
+            >
+              <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
+            </Button>
           </div>
         </div>
       ) : null}
@@ -158,7 +179,7 @@ export function CharactersLibrary() {
       {loading && list.length === 0 ? (
         <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3">
           {Array.from({ length: 6 }).map((_, index) => (
-            <Skeleton key={index} className="aspect-[2/3] w-full rounded-[22px]" />
+            <Skeleton key={index} className={cn("w-full rounded-[22px]", square ? "aspect-square" : "aspect-[2/3]")} />
           ))}
         </div>
       ) : status === "error" && list.length === 0 ? (
@@ -233,7 +254,7 @@ function EmptyLibrary({ onImport, onCreate }: { onImport: () => void; onCreate: 
   return (
     <div className="mt-14 flex flex-col items-center gap-4 rounded-[28px] bg-muted/60 px-6 py-16 text-center dark:bg-card">
       <span className="flex size-16 items-center justify-center rounded-2xl bg-background text-foreground shadow-sm">
-        <HugeiconsIcon icon={WinkingIcon} strokeWidth={1.5} className="size-8" />
+        <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.5} className="size-8" />
       </span>
       <div className="flex flex-col gap-1.5">
         <h2 className="text-ui-20 font-semibold text-foreground">{t("characters.emptyTitle")}</h2>

@@ -284,6 +284,9 @@ def _instance_overrides(trainer):
             and getattr(value, "_unsloth_layer_major_observer", None) is value
         ):
             continue
+        # Our own wrappers outside the step (offload_layers host promotion's evaluate / predict demotion).
+        if getattr(value, "_unsloth_layer_major_safe", False):
+            continue
         return name
     return None
 

@@ -8,11 +8,11 @@ import {
   Copy01Icon,
   Download01Icon,
   HelpCircleIcon,
-  PlayIcon,
   ThreeDViewIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { PlayIcon } from "@/lib/play-icon";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { authFetch } from "@/features/auth";
 import { ContractArrowsIcon, ExpandArrowsIcon } from "@/lib/expand-icons";
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import { readFrames, readSocketFrames } from "./frame-stream";
 
@@ -397,13 +398,9 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
     setError("");
     try {
       const response = await request("/adapters/" + editor);
-      const href = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = "unsloth-preview-" + editor + ".zip";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(href), 2000);
+      await downloadBlobStreaming(await response.blob(), "unsloth-preview-" + editor + ".zip");
     } catch (cause) {
+      if (isDownloadCancelled(cause)) return;
       setError(cause instanceof Error ? cause.message : "Could not download adapter.");
     }
   }
@@ -604,7 +601,7 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
                   disabled={busy}
                   onClick={() => void start()}
                 >
-                  {busy ? <Spinner /> : <HugeiconsIcon icon={PlayIcon} />}
+                  {busy ? <Spinner /> : <PlayIcon />}
                   {busy ? "Starting…" : "Start preview"}
                 </Button>
               )}

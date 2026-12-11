@@ -1186,7 +1186,12 @@ def _fingerprint(
 
     items = []
     devices = set()
+    # The captured step never reads an int8-decoded host master; the codes' addresses are fingerprinted below.
+    host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
     for p in model.parameters():
+        if p.device.type == "cpu" and id(p) in host_masters:
+            items.append((p.data_ptr(), p.dtype, p.shape))
+            continue
         devices.add(p.device)
         items.append((p.data_ptr(), p.dtype, p.shape))
     if len(devices) != 1 or next(iter(devices)).type != "cuda":
@@ -1225,6 +1230,8 @@ def _fingerprint(
                         None if cast is None else (cast[1].data_ptr(), cast[2].data_ptr()),
                     )
                 )
+                if id(W) in host_masters:
+                    items.append((W_quant.wq.data_ptr(), W_quant.ws.data_ptr()))
         rope = getattr(attn, "rotary_emb", None)
         if rope is not None and id(rope) not in seen_rope:
             seen_rope.add(id(rope))
@@ -1242,8 +1249,22 @@ def _fingerprint(
     return tuple(items)
 
 
+def _int8_decode_masters(model, K):
+    out = set()
+    for module in model.modules():
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if (
+            type(state) is K._Int8LoRABaseState
+            and state.offloaded
+            and state.wq is not None
+            and state.wq.is_cuda
+            and K._int8_decode_mod.device_supported(state.wq.device)
+        ):
+            out.add(id(module.weight))
+    return out
+
+
 def _adapter_state(model):
-    """(module, disabled, active adapters, merged) of every adapter-aware module; None if unreadable."""
     items = []
     for module in model.modules():
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):

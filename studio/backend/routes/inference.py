@@ -25151,6 +25151,19 @@ async def clear_api_monitor(current_subject: str = Depends(get_current_subject))
     return {"cleared": True}
 
 
+@studio_router.delete("/monitor/{entry_id}")
+async def delete_api_monitor_entry(
+    entry_id: str, current_subject: str = Depends(get_current_subject)
+):
+    """Drop one row of this caller's API history, scoped exactly like ``DELETE /monitor``."""
+    outcome = api_monitor.remove(entry_id, subject = current_subject)
+    if outcome == "missing":
+        raise HTTPException(status_code = 404, detail = "Monitor entry not found")
+    if outcome == "running":
+        raise HTTPException(status_code = 409, detail = "This request is still running")
+    return {"removed": True}
+
+
 @studio_router.get("/monitor/{entry_id}")
 async def get_api_monitor_entry(
     entry_id: str,
