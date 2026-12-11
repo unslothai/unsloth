@@ -34,7 +34,6 @@ def _grad(tail):
 
 
 def _cancelled_slow_tail(localize):
-    # Two steps cancel the last element's slow EMA to zero but not its fast EMA (the zero-slow-tail case).
     bo = _bo()
     p = torch.nn.Parameter(torch.zeros(_N))
     opt = bnb.optim.AdEMAMix8bit([p], lr = 1e-3, betas = _BETAS, min_8bit_size = 0)

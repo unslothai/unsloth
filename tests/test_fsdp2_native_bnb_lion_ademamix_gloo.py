@@ -571,7 +571,6 @@ def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
     # n < 256: both EMAs share the one slot, the first quantized at the (larger) second's scale
     assert rel < (5e-2 if n < 256 else 2e-2), rel
     assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
-    # A nonzero last slot proves the row layout; a zero one proves nothing, so the stepping device decides.
     rows = torch.zeros_like(raw["absmax1"])
     row_codes = torch.zeros_like(raw["state1"])
     bo._quantize_into(values, raw["qmap1"], row_codes, rows)

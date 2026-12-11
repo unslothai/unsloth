@@ -191,7 +191,6 @@ _ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
 
 @functools.lru_cache(maxsize = None)
 def _ademamix_flat_absmax(device_type):
-    """Whether this device's AdEMAMix 8-bit kernel indexes absmax1 flat: second EMA's block i at slot n // 256 + i."""
     if device_type not in _ADEMAMIX_FLAT_DEVICES:
         return False
     try:
