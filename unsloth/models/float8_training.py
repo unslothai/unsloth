@@ -2359,7 +2359,12 @@ def reattach_fp8_lora_on_train(model):
         @functools.wraps(original)
         def train(self, mode = True):
             out = original(self, mode)
-            if mode and self.__dict__.pop(_REATTACH_ON_TRAIN, False):
+            # for_training may have attached them already: no second conversion.
+            if (
+                mode
+                and self.__dict__.pop(_REATTACH_ON_TRAIN, False)
+                and not fp8_lora_attached(self)
+            ):
                 enable_fp8_lora(self)
             return out
 

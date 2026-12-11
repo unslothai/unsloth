@@ -197,3 +197,23 @@ def test_fp4_base_keeps_its_4bit_kernels():
     model = torch.nn.Sequential(_Lora(fp4))
     assert not f8t._nf4_base_convertible(model)
     assert f8t._nf4_base_convertible(torch.nn.Sequential(_Lora(nf4)))
+
+
+def test_train_after_for_training_reattached_does_not_convert_again(monkeypatch):
+    from unsloth.models import vision
+
+    model = _Owner()
+    model.eval()
+    enabled = []
+    monkeypatch.setattr(f8t, "enable_fp8_lora", lambda m, *a, **k: enabled.append(m) or [])
+
+    def generate(self, *args, **kwargs):
+        self.__dict__["_unsloth_fp8_lora_bases"] = ()
+        return "tokens"
+
+    vision._generate_restoring_training_mode(generate)(model)
+    # for_training attached the bases without going through the patched train().
+    model.__dict__["_unsloth_fp8_lora_bases"] = (model.layer,)
+    model.train()
+    assert enabled == []
+    assert f8t._REATTACH_ON_TRAIN not in model.__dict__
