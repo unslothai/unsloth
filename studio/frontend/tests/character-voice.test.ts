@@ -80,3 +80,18 @@ test("read aloud honours a per-message voice, and character chats register one",
   assert.match(read("features/characters/chat/character-stage.tsx"), /<CharacterVoiceController \/>/);
   assert.match(read("components/assistant-ui/auto-read-aloud.tsx"), /threadAutoReads\(/);
 });
+
+test("a character's speed and pitch keep an explicit 1.00 and show the Settings value when unset", () => {
+  const editor = read("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /value=\{\[current\.rate \?\? settingsRate\]\}/);
+  assert.match(editor, /onValueChange=\{\(\[value\]\) => update\(\{ rate: value \}\)\}/);
+  assert.match(editor, /onValueChange=\{\(\[value\]\) => update\(\{ pitch: value \}\)\}/);
+  assert.match(editor, /update\(\{ rate: undefined \}\)/);
+  assert.doesNotMatch(editor, /Math\.abs\(value - 1\)/);
+});
+
+test("a group round waits for the reply being read aloud before the next character starts", () => {
+  const round = read("features/characters/chat/group-round-controller.tsx");
+  assert.match(round, /const narrated = useVoiceSettingsStore\.getState\(\)\.autoReadAloud \|\| threadAutoReads\(threadId\);/);
+  assert.match(round, /if \(speaking \|\| \(!heard && Date\.now\(\) - startedAt < NARRATION_START_MS\)\)/);
+});

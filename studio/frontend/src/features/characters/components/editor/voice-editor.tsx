@@ -71,6 +71,8 @@ function useSystemVoices(): SpeechSynthesisVoice[] {
 export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProps) {
   const t = useT();
   const engine = useVoiceSettingsStore((s) => s.ttsEngine);
+  const settingsRate = useVoiceSettingsStore((s) => s.ttsRate);
+  const settingsPitch = useVoiceSettingsStore((s) => s.ttsPitch);
   const savedVoices = useAudioVoicesStore((s) => s.voices);
   const systemVoices = useSystemVoices();
   const [uploading, setUploading] = useState(false);
@@ -203,31 +205,42 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
       </EditorField>
       <EditorField label={t("characters.voice.speed")} hint={t("characters.voice.speedHint")}>
         <div className="flex items-center gap-3">
+          {/* Unset follows Voice settings and shows its value; any move, 1.00 included, is the character's own. */}
           <Slider
-            value={[current.rate ?? 1]}
+            value={[current.rate ?? settingsRate]}
             min={0.5}
             max={2}
             step={0.05}
             className="max-w-80 flex-1"
             aria-label={t("characters.voice.speed")}
-            onValueChange={([value]) => update({ rate: Math.abs(value - 1) < 0.001 ? undefined : value })}
+            onValueChange={([value]) => update({ rate: value })}
           />
-          <span className="w-12 text-ui-12 tabular-nums text-muted-foreground">{(current.rate ?? 1).toFixed(2)}×</span>
+          <span className="w-12 text-ui-12 tabular-nums text-muted-foreground">{(current.rate ?? settingsRate).toFixed(2)}×</span>
+          {current.rate !== undefined ? (
+            <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => update({ rate: undefined })}>
+              {t("characters.voice.useSettings")}
+            </Button>
+          ) : null}
         </div>
       </EditorField>
       {engine === "system" ? (
         <EditorField label={t("characters.voice.pitch")}>
           <div className="flex items-center gap-3">
             <Slider
-              value={[current.pitch ?? 1]}
+              value={[current.pitch ?? settingsPitch]}
               min={0}
               max={2}
               step={0.05}
               className="max-w-80 flex-1"
               aria-label={t("characters.voice.pitch")}
-              onValueChange={([value]) => update({ pitch: Math.abs(value - 1) < 0.001 ? undefined : value })}
+              onValueChange={([value]) => update({ pitch: value })}
             />
-            <span className="w-12 text-ui-12 tabular-nums text-muted-foreground">{(current.pitch ?? 1).toFixed(2)}</span>
+            <span className="w-12 text-ui-12 tabular-nums text-muted-foreground">{(current.pitch ?? settingsPitch).toFixed(2)}</span>
+            {current.pitch !== undefined ? (
+              <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => update({ pitch: undefined })}>
+                {t("characters.voice.useSettings")}
+              </Button>
+            ) : null}
           </div>
         </EditorField>
       ) : null}

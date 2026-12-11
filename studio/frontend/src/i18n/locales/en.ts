@@ -5782,6 +5782,7 @@ export const en = {
       preview: "Preview",
       stop: "Stop",
       previewFallback: "Hello, I'm {name}.",
+      useSettings: "Use Voice settings",
     },
     replaced: "Replaced {name} from the card",
     replaceFailed: "Couldn't replace the character",
