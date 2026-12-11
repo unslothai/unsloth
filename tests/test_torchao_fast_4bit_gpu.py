@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/torchao_fast_4bit.py on a GPU: torchao AdamW4bit stepped by the Triton launches against
-torchao's own compiled step from the same start (4-bit and small unquantized weights, two param groups, an lr
-change), the kernel against the torch reference, engagement counts, the kill switch, and checkpoints moving
-between the two steps."""
-
 import os
 
 import pytest
@@ -69,7 +64,6 @@ def _train(
 
 def _dtypes():
     out = [torch.float32]
-    # collected on CPU-only hosts too, where the capability query raises
     if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
         out.append(torch.bfloat16)
     return out
@@ -161,7 +155,6 @@ def test_kernel_matches_reference():
 
 
 def _train_skipping(hook, steps = 12):
-    # the last weight has no gradient on step 1, so its step count trails the others from then on
     from torchao.optim import AdamW4bit
 
     chunked, fast = _modules()
@@ -188,10 +181,9 @@ def test_trailing_step_keeps_its_plan(monkeypatch):
     ref, ref_opt = _train_skipping(hook = False)
     builds = fast.STATS["plan_builds"]
     out, opt = _train_skipping(hook = True)
-    # dense + 4-bit for the leading weights, 4-bit for the trailing one after step 1, plus step 1's own
+    # plans rebuild on membership changes, not every step: a handful across 12 steps
     assert fast.STATS["plan_builds"] - builds <= 5
     assert float(opt.state[out[2]]["step"]) == 11.0
-    # a 4-bit code flip near a rounding tie moves a weight by a fraction of lr; a wrong bias correction on the
-    # trailing weight would move it by a large part of lr on every early step
+    # a code flip near a tie moves a weight a fraction of lr; a wrong bias correction on ps[2] moves it far more
     for a, b in zip(ref, out):
         assert (a - b).abs().max().item() <= 2e-5

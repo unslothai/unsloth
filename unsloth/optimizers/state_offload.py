@@ -363,8 +363,7 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    # torchao_fast_4bit.py / torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart:
-    # accelerate swaps the instance's step under a GradScaler, and the class step would skip theirs.
+    # unhooked steps live in the instance dict: accelerate swaps the instance step, and the class step would skip them.
     for name in (
         "_unsloth_torchao_fast_4bit_step",
         "_unsloth_torchao_fast_8bit_step",

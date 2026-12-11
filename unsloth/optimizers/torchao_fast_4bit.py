@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao's 4-bit Adam/AdamW (optim="adamw_torch_4bit"), stepped by one Triton launch on torchao's own state.
-
-torchao compiles and calls its step once per weight; on LoRA that is hundreds of calls per step. The launch here
-covers every 4-bit weight of a device and dtype, with torchao's arithmetic and maps (state bytes unchanged in
-layout, so checkpoints move both ways); a second one covers the small weights torchao keeps unquantized. Weights
-it does not cover (float16, DTensor, amsgrad, CPU) keep torchao's step, row chunked when torchao_chunked_step.py hooked it first.
-UNSLOTH_TORCHAO_FAST_4BIT=0 turns it off."""
+"""Triton launches step torchao's 4-bit Adam/AdamW on its unchanged state layout, so checkpoints move both ways."""
 
 import os
 import types
@@ -117,7 +111,6 @@ def _collect(optimizer):
                 continue
             exp_avg, exp_avg_sq = state.get("exp_avg"), state.get("exp_avg_sq")
             if _dense(exp_avg, p) and _dense(exp_avg_sq, p):
-                # torchao keeps small weights' moments unquantized, in the weight's dtype
                 view = {"m": exp_avg, "v": exp_avg_sq, "step": int(state["step"].item())}
                 device = p.device
                 out.append((slot, group, p, state, view))
@@ -180,11 +173,12 @@ def _fast_step(optimizer):
     groups = {m[0]: m[1] for m in members}
     lrs, lrwds = [], []
     for s in slots:
-        lr = groups[s]["lr"]  # float32 CPU tensor (torchao's add_param_group): no device sync
+        lr = groups[s]["lr"]
         wd = float(groups[s]["weight_decay"]) if optimizer.is_adamw else 0.0
         lrs.append(float(lr))
-        lrwds.append(float(lr * wd))  # torchao's float32 product
-    # One launch per (dtype, step, betas, eps): the bias corrections are per launch.
+        lrwds.append(
+            float(lr * wd)
+        )  # one launch per (dense, dtype, step, betas, eps): bias corrections are per launch.
     by_kind = {}
     for m in members:
         g = m[1]
@@ -201,8 +195,6 @@ def _fast_step(optimizer):
     stochastic = bool(optimizer.bf16_stochastic_round)
     stepped = []
     for (dense, dtype, step, b1, b2, eps), part in by_kind.items():
-        # weights whose step counts drifted apart (a weight without a gradient on some steps) split into parts
-        # with the same kind: key by membership so each part keeps its plan instead of rebuilding every step
         plan_key = (dense, dtype, b1, b2, eps, tuple(id(m[2]) for m in part))
         plan = plans.get(plan_key)
         if plan is None or not _plan_ok(plan, part) or plan.slots != [index[m[0]] for m in part]:
@@ -222,7 +214,6 @@ def _fast_step(optimizer):
                 plans.clear()
             plans[plan_key] = plan
             STATS["plan_builds"] += 1
-        # torchao: 1 - beta ** step and its square root in float32 (step is a float32 tensor)
         t = torch.tensor(float(step), dtype = torch.float32)
         bc1 = 1 - b1**t
         bc2 = 1 - b2**t
@@ -244,7 +235,7 @@ def _fast_step(optimizer):
             )
             from ..kernels.adam8bit_blockwise import bump_versions
 
-            bump_versions([m[2] for m in part])  # raw-pointer writes, as an in-place op
+            bump_versions([m[2] for m in part])
         except Exception as error:
             plans.clear()
             if not _triton_failed(error) or stepped:
@@ -257,8 +248,7 @@ def _fast_step(optimizer):
 
 
 def fast_torchao_4bit_step(optimizer):
-    """Hook torchao's 4-bit Adam/AdamW step; True if hooked. Call before an LR scheduler wraps optimizer.step,
-    after torchao_chunked_step.chunk_torchao_low_bit_step (its chunked step then covers the rest)."""
+    """Hook torchao's 4-bit step. Call after chunk_torchao_low_bit_step, before an LR scheduler wraps optimizer.step."""
     if optimizer is None or not _is_torchao_4bit(optimizer) or optimizer.__dict__.get(_MARK):
         return False
     if int(getattr(optimizer, "block_size", 0)) != _BLOCK:
@@ -270,7 +260,7 @@ def fast_torchao_4bit_step(optimizer):
         return False
     rest = optimizer.__dict__.get(_CHUNKED_FN)
     if "step" in vars(optimizer) and rest is None:
-        return False  # someone else's instance step
+        return False
     if rest is None:
         rest = raw
 
@@ -310,7 +300,6 @@ def fast_torchao_4bit_step(optimizer):
 
 
 def reference_step(p, g, view, lr, lrwd, b1, b2, eps, bc1, sqrt_bc2):
-    """The kernel's arithmetic in torch (float32 weight, round to nearest): a reference for tests."""
     mq, vq = view["m_qmap"].float(), view["v_qmap"].float()
 
     def unpack(codes, scale, qmap):

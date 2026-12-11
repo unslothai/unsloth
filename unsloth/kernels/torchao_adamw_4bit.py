@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One Triton launch for torchao's 4-bit Adam / AdamW state (torchao.optim.subclass_4bit.OptimState4bit).
+"""One Triton launch for torchao's 4-bit Adam / AdamW state, arithmetic as torchao's single_param_adam.
 
-torchao's layout: 128-element blocks, one float32 absmax per block, byte i holds element 2i in its high nibble and
-element 2i + 1 in its low nibble; m on torchao's signed 4-bit dynamic map, v on its unsigned linear map without 0.
-The arithmetic follows torchao's single_param_adam: decay first (AdamW), lerp both moments in float32, update the
-weight from the unquantized moments, then requantize them with round-to-nearest on the maps."""
+Byte i holds elements 2i (high nibble) and 2i + 1 (low nibble); m uses the signed map, v the unsigned map without 0."""
 
 import torch
 import triton
@@ -20,8 +17,8 @@ __all__ = ["TorchaoMultiTensorPlan4bit", "BLOCK", "MAX_GROUPS"]
 
 BLOCK = 128
 MAX_GROUPS = 4
-_NB = 8  # 128-value blocks per program
-_E = 1024  # elements per program, unquantized state
+_NB = 8
+_E = 1024
 _TL_DTYPE = {torch.float32: tl.float32, torch.bfloat16: tl.bfloat16}
 
 
@@ -39,7 +36,6 @@ def _code(x, tab_ptr):
 
 @triton.jit
 def _lerp(a, b, w, W_HIGH: tl.constexpr):
-    # torch.lerp: a + w * (b - a) for w < 0.5, else b - (b - a) * (1 - w)
     if W_HIGH:
         return b - (b - a) * (1.0 - w)
     else:
@@ -48,24 +44,20 @@ def _lerp(a, b, w, W_HIGH: tl.constexpr):
 
 @triton.jit(do_not_specialize = ["T", "seed"])
 def _torchao_adamw4bit_kernel(
-    PTRS,  # int64 [6, T]: weight, gradient, m codes, m scales, v codes, v scales
+    PTRS,
     NBLOCKS,
     GROUP_OF,
     BLOCK_T,
     BLOCK_J,
-    tab_ptr,  # float32 [32]: signed map [16], unsigned map [16]
-    T,
-    w1, w2,  # lerp weights 1 - beta
-    eps, bc1, sqrt_bc2,
+    tab_ptr,    T,
+    w1, w2,    eps, bc1, sqrt_bc2,
     LR0, LR1, LR2, LR3,
-    LW0, LW1, LW2, LW3,  # lr * weight_decay (AdamW), as torchao's float32 product
-    seed,
+    LW0, LW1, LW2, LW3,    seed,
     DTYPE: tl.constexpr,
     NB: tl.constexpr,
     W1_HIGH: tl.constexpr,
     W2_HIGH: tl.constexpr,
-    SR: tl.constexpr,  # stochastic rounding to bfloat16
-):  # fmt: skip
+    SR: tl.constexpr,):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
     grp = tl.load(GROUP_OF + t)
@@ -83,9 +75,8 @@ def _torchao_adamw4bit_kernel(
     mask = bmask[:, None]
     j = tl.arange(0, 64).to(tl.int64)
     coff = blk[:, None] * 64 + j[None, :]
-    off0 = blk[:, None] * 128 + 2 * j[None, :]  # high nibble
-    off1 = off0 + 1  # low nibble
-
+    off0 = blk[:, None] * 128 + 2 * j[None, :]
+    off1 = off0 + 1
     cm = tl.load(mc_ptr + coff, mask = mask, other = 0).to(tl.int32)
     cv = tl.load(vc_ptr + coff, mask = mask, other = 0).to(tl.int32)
     ms = tl.load(ms_ptr + blk, mask = bmask, other = 0.0)[:, None]
@@ -107,7 +98,6 @@ def _torchao_adamw4bit_kernel(
     _round_store_at(p_ptr, off0, off0, p0, mask, seed_t, SR)
     _round_store_at(p_ptr, off1, off1, p1, mask, seed_t, SR)
 
-    # torchao's scale_tensor: absmax clipped at 1e-12
     msn = tl.maximum(tl.maximum(tl.max(tl.abs(m0), axis = 1), tl.max(tl.abs(m1), axis = 1)), 1e-12)
     vsn = tl.maximum(tl.maximum(tl.max(tl.abs(v0), axis = 1), tl.max(tl.abs(v1), axis = 1)), 1e-12)
     qm = (_code(tl.div_rn(m0, msn[:, None]), tab_ptr) << 4) | _code(
@@ -124,8 +114,7 @@ def _torchao_adamw4bit_kernel(
 
 @triton.jit(do_not_specialize = ["T", "seed"])
 def _torchao_adam_dense_kernel(
-    PTRS,  # int64 [4, T]: weight, gradient, m, v (all the weight's dtype: torchao's small-weight state)
-    NUMEL,
+    PTRS,    NUMEL,
     GROUP_OF,
     BLOCK_T,
     BLOCK_J,
@@ -175,9 +164,7 @@ def _chunk_table(counts, device):
 
 
 class TorchaoMultiTensorPlan4bit:
-    """Pointer tables for one step over torchao 4-bit weights (dense: torchao's unquantized small-weight state, in
-    the weight's dtype) of one dtype and device. Reuse needs the same
-    tensors: the caller keys plans by every pointer."""
+    """Pointer tables for one step; reuse only while the weight and state pointers are unchanged."""
 
     def __init__(
         self,
@@ -216,7 +203,6 @@ class TorchaoMultiTensorPlan4bit:
     def set_grads(self, grads):
         ptrs = [g.data_ptr() for g in grads]
         if ptrs != self.grad_ptrs:
-            # pageable host -> device copy, stream ordered; no device sync
             self.ptrs[1].copy_(torch.tensor(ptrs, dtype = torch.int64), non_blocking = True)
             self.grad_ptrs = ptrs
 
@@ -267,7 +253,7 @@ class TorchaoMultiTensorPlan4bit:
         key = tuple(sorted(constexprs.items()))
         with torch.cuda.device(self.device):
             if key not in self.compiled:
-                # Compile before any launch: a compile failure leaves every buffer untouched for the caller's fallback.
+                # compile before launching: a compile failure must leave every buffer untouched for the fallback.
                 kernel.warmup(*args, grid = (self.programs,), **constexprs, enable_fp_fusion = True)
                 self.compiled.add(key)
             _run(

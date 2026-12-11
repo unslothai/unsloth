@@ -2225,7 +2225,7 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
             except Exception as exc:
                 print(f"Unsloth: torchao 8-bit Triton step was not enabled ({exc}).")
             try:
-                # after the chunked step: it then steps the weights the 4-bit launch does not cover
+                # after the chunked step, which steps the weights this launch does not cover
                 from .torchao_fast_4bit import fast_torchao_4bit_step
                 fast_torchao_4bit_step(inner)
             except Exception as exc:

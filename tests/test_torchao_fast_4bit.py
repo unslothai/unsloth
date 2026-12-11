@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/torchao_fast_4bit.py without a GPU: the torch reference of the Triton launch reproduces
-torchao's own 4-bit AdamW step (codes and scales equal, weights within float32 rounding), torchao's maps are what
-the kernel's binary search assumes, and CPU weights / the kill switch keep torchao's step (chunked or not)."""
-
 import importlib.util
 import os
 
