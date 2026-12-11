@@ -245,7 +245,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
         </div>
       </div>
 
-      <div data-floating-bar={true} className="pointer-events-none sticky bottom-6 z-30 mt-10 flex justify-center">
+      <div data-floating-bar={true} className="pointer-events-none sticky bottom-2 z-30 mt-10 flex justify-center">
         <div data-testid="editor-save-bar" className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 has-[>span:empty]:pl-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
           <span className="mr-4 min-w-0 truncate text-sm font-medium empty:hidden" data-testid="editor-token-estimate">
             {permanent > 0 ? t("characters.editor.tokens", { count: formatNumber(permanent, locale, {}) }) : null}
