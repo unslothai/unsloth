@@ -1450,18 +1450,6 @@ class UnslothTrainer:
         )
         return steps_per_epoch * num_epochs
 
-    def _apply_muon_scale(self, config: dict, training_args: dict) -> None:
-        from utils.models.training_defaults import is_adapter_model, muon_optim_args
-
-        adapter = is_adapter_model(getattr(self, "model", None)) and not training_args.get(
-            "is_cpt", False
-        )
-        optim_args = muon_optim_args(
-            config.get("optim"), adapter = adapter, optim_args = config.get("optim_args")
-        )
-        if optim_args:
-            config["optim_args"] = optim_args
-
     def _build_audio_training_args(
         self,
         training_args,
@@ -1514,7 +1502,6 @@ class UnslothTrainer:
         )
         if extra_args:
             config.update(extra_args)
-        self._apply_muon_scale(config, training_args)
 
         return config
 
@@ -5412,8 +5399,6 @@ class UnslothTrainer:
                     logger.info(
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
-
-            self._apply_muon_scale(config_args, training_args)
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
