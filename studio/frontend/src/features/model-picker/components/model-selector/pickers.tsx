@@ -376,7 +376,7 @@ function focusFirstChildOption(optionKey: string): boolean {
     makeModelOptionChildrenId(optionKey),
   );
   const option = childList?.querySelector<HTMLElement>(
-    "[data-model-picker-option]",
+    "[data-model-picker-option]:not(:disabled)",
   );
   if (!option) {
     return false;
