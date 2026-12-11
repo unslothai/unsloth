@@ -411,6 +411,35 @@ def test_local_dispatch_sums_to_the_whole_call(case, monkeypatch):
     torch.testing.assert_close(dw_sum, w.grad, rtol = 1e-5, atol = 1e-5)
 
 
+@pytest.mark.parametrize("by_expert", [None, True])
+def test_dense_every_expert_with_no_tokens(by_expert, monkeypatch):
+    import types
+
+    monkeypatch.setattr(tpn, "_experts_copy", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_experts_reduce", lambda t, group: t)
+    E, H = 4, 3
+    local = _Experts(2, H, dense = True)
+    shard = types.SimpleNamespace(
+        block = None,
+        leaf = local,
+        group = None,
+        lo = 0,
+        hi = 2,
+        per_rank = 2,
+        experts = E,
+        swaps = [],
+        frozen = {},
+        by_expert = by_expert,
+    )
+    x = torch.randn(0, H, requires_grad = True)
+    index = torch.zeros(0, E, dtype = torch.long)
+    weights = torch.zeros(0, E, requires_grad = True)
+    y = tpn._sharded_experts(shard, local.forward, x, index, weights)
+    assert y.shape == (0, H)
+    y.sum().backward()
+    assert x.grad.shape == (0, H)
+
+
 def test_routing_weights_layout_is_declared_by_the_experts(monkeypatch):
     import transformers
 

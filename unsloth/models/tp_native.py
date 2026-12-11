@@ -3061,10 +3061,17 @@ def _rows_sum(rows, index, src):
 
 
 def _sharded_experts(shard, prior, hidden, index, weights):
-    dense = _dense_routing(shard, index, weights)
+    dense = weights.dim() == 2
+    if dense:
+        rows = weights.shape[0]
+        width = (
+            -1 if rows else (index.shape[-1] if index.dim() > 1 else 1)
+        )  # reshape cannot infer it from 0
+        slots = index.reshape(rows, width)
+        dense = _dense_routing(shard, slots, weights)
     if dense:
         # Slot order from here on, so checkpoint replay pairs each weight with its own expert.
-        weights = weights.gather(1, index.reshape(weights.shape[0], -1))
+        weights = weights.gather(1, slots)
     routing = _moe_checkpoint_routing()
     if routing is not None:
         # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
