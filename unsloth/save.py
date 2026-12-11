@@ -996,17 +996,17 @@ def _detach_hf_quantizers(model):
     return detached
 
 
-def _merge_needs_cache_purge(model, save_directory):
-    """True unless `save_directory` measurably holds twice the 16-bit checkpoint (the shards plus
-    any merged tensors spilled to disk). Unmeasurable keeps the old behaviour and purges."""
+def _merge_needs_cache_purge(model, *directories):
+    """True unless every directory (the destination and the spill location, which may sit on
+    different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
     try:
         need = model_16bit_bytes(model)
-        free = free_bytes(save_directory)
+        frees = [free_bytes(directory) for directory in directories]
     except Exception:
         return True
-    if not need or free is None:
+    if not need or not frees or any(free is None for free in frees):
         return True
-    return free < 2 * need
+    return any(free < 2 * need for free in frees)
 
 
 def _free_cached_model(model):
@@ -2138,10 +2138,10 @@ def unsloth_save_model(
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
     # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space, but only when the
-    # destination is short: the merge reads the loaded weights, so the cache is not needed, yet
+    # destination or the spill location is short: the merge reads the loaded weights, so the cache is not needed, yet
     # deleting it forces a full re-download on the next load of the same model.
     if (IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT) and _merge_needs_cache_purge(
-        internal_model, save_pretrained_settings["save_directory"]
+        internal_model, save_pretrained_settings["save_directory"], temporary_location
     ):
         logger.warning_once(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"

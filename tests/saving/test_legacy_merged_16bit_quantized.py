@@ -139,3 +139,9 @@ def test_merge_needs_cache_purge(monkeypatch):
     monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 0)
     monkeypatch.setattr(S, "free_bytes", lambda path: 20)
     assert S._merge_needs_cache_purge(object(), ".") is True
+    # A roomy destination does not hide a short spill disk.
+    monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 10)
+    monkeypatch.setattr(S, "free_bytes", lambda path: 100 if path == "dest" else 19)
+    assert S._merge_needs_cache_purge(object(), "dest", "spill") is True
+    monkeypatch.setattr(S, "free_bytes", lambda path: 100)
+    assert S._merge_needs_cache_purge(object(), "dest", "spill") is False
