@@ -2243,6 +2243,180 @@ def test_codex_chat_receives_the_current_date(monkeypatch):
     assert captured["messages"][1] == {"role": "user", "content": "hello"}
 
 
+@pytest.mark.parametrize(
+    "opt_in,window,overflow_status,with_tools",
+    [
+        (None, 128_000, 200, False),
+        (False, 128_000, 400, False),
+        (True, 128_000, 200, False),
+        (True, 128_000, 400, True),
+        (True, 8_000, None, False),
+    ],
+)
+def test_subscription_auto_compaction_at_threshold_and_on_overflow(
+    monkeypatch, opt_in, window, overflow_status, with_tools
+):
+    from collections import OrderedDict
+    from core.inference import cloud_compaction, studio_tool_loop
+    from models.inference import ChatCompletionRequest
+    from routes import inference as inf
+    from storage import studio_db
+
+    model = "gpt-5.4"
+    row = {
+        "id": "codex-compact",
+        "provider_type": "openai_codex",
+        "base_url": OPENAI_CODEX_API_BASE,
+        "display_name": "ChatGPT subscription",
+        "is_enabled": True,
+        "models": [model],
+    }
+    if opt_in is not None:
+        row["codex_auto_compact"] = opt_in
+    monkeypatch.setattr(inf.providers_db, "get_provider", lambda _pid: row)
+    monkeypatch.setattr(codex_auth, "load_oauth_bundle", lambda _pid: {"account_id": "acct-1"})
+    monkeypatch.setattr(codex_client, "subscription_catalog_matches_account", lambda *_args: True)
+    monkeypatch.setattr(codex_client, "subscription_catalog_known", lambda _pid: True)
+    monkeypatch.setattr(codex_client, "offered_subscription_model_ids", lambda _pid: {model})
+    monkeypatch.setattr(
+        codex_client,
+        "offered_subscription_model",
+        lambda *_args: {"context_length": window, "vision": False},
+    )
+
+    async def resolve(_pid, **_kwargs):
+        return "token", "acct-1"
+
+    monkeypatch.setattr(codex_auth, "resolve_access", resolve)
+    tool_calls = []
+    if with_tools:
+
+        async def select_tools(*_args, **_kwargs):
+            return [
+                {
+                    "type": "function",
+                    "function": {"name": "test_tool", "parameters": {"type": "object"}},
+                }
+            ]
+
+        monkeypatch.setattr(inf, "_select_request_tools", select_tools)
+        monkeypatch.setattr(
+            studio_tool_loop,
+            "execute_tool",
+            lambda name, arguments, **_kwargs: tool_calls.append((name, arguments))
+            or "Tool result",
+        )
+
+    seen = []
+    summary = "## Goal\nPreserve the earlier project decision."
+    last_question = "What should we do next?"
+
+    def sse(*events):
+        return httpx.Response(
+            200,
+            headers = {"Content-Type": "text/event-stream"},
+            text = "".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        )
+
+    def respond(request):
+        body = json.loads(request.content)
+        summarizing = cloud_compaction.SUMMARY_SYSTEM_PROMPT in body["instructions"]
+        history = json.dumps(body["input"])
+        seen.append((summarizing, body))
+        if with_tools and len(seen) == 1:
+            return sse(
+                {
+                    "type": "response.output_item.done",
+                    "item": {
+                        "type": "function_call",
+                        "call_id": "call_compact",
+                        "name": "test_tool",
+                        "arguments": "{}",
+                    },
+                },
+                {"type": "response.completed", "response": {}},
+            )
+        if not summarizing and overflow_status and len(history) > 22_000:
+            error = {"code": "context_length_exceeded", "message": "Please reduce the input."}
+            if overflow_status == 400:
+                return httpx.Response(400, json = {"error": error})
+            return sse({"type": "response.failed", "response": {"error": error}})
+        return sse(
+            {
+                "type": "response.output_text.delta",
+                "delta": summary if summarizing else "Continued.",
+            },
+            {"type": "response.completed", "response": {}},
+        )
+
+    monkeypatch.setattr(
+        codex_client,
+        "_create_http_client",
+        lambda: httpx.AsyncClient(transport = httpx.MockTransport(respond)),
+    )
+    messages = [
+        {"role": role, "content": f"Earlier turn {i}. " + ("project detail " * 650)}
+        for i in range(4)
+        for role in ("user", "assistant")
+    ] + [{"role": "user", "content": last_question}]
+    thread_id = "codex-overflow-recovery" if opt_in and overflow_status == 200 else None
+    if thread_id:
+        studio_db.upsert_chat_thread({"id": thread_id, "modelType": "base", "createdAt": 1})
+    # Even if the request carries the global rolling settings, the saved subscription opt-in
+    # is the authority. Use the larger catalogued window so overflow tests reach upstream.
+    payload = ChatCompletionRequest(
+        messages = messages,
+        provider_id = row["id"],
+        thread_id = thread_id,
+        external_model = model,
+        stream = True,
+        enable_tools = with_tools,
+        run_tools_locally = with_tools,
+        permission_mode = "full",
+        tool_call_timeout = 2,
+        nudge_tool_calls = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 4_000,
+    )
+    request = SimpleNamespace(
+        headers = {},
+        state = SimpleNamespace(skip_api_monitor = True, ui_stream_events = True),
+        is_disconnected = _is_disconnected,
+    )
+
+    async def run():
+        response = await inf._proxy_to_external_provider(payload, request, current_subject = "t")
+        return "".join([chunk async for chunk in response.body_iterator])
+
+    result = asyncio.run(run())
+    chat_requests = [body for summarizing, body in seen if not summarizing]
+    if not opt_in:
+        assert len(seen) == len(chat_requests) == 1
+        assert "context_length_exceeded" in result
+        assert "Continued." not in result
+        return
+
+    assert len(chat_requests) == 1 + bool(overflow_status) + with_tools
+    assert seen[0][0] is (overflow_status is None)
+    assert any(summarizing and body["tool_choice"] == "none" for summarizing, body in seen)
+    fitted_input = json.dumps(chat_requests[-1]["input"])
+    assert json.dumps(summary)[1:-1] in fitted_input
+    assert last_question in fitted_input
+    assert "Earlier turn 0." not in fitted_input
+    assert "Continued." in result
+    assert "context_length_exceeded" not in result
+    assert "context_truncated" in result
+    if with_tools:
+        assert tool_calls == [("test_tool", {})]
+        assert "Tool result" in fitted_input
+    if thread_id:
+        monkeypatch.setattr(cloud_compaction, "_memory_summaries", OrderedDict())
+        seen.clear()
+        assert "Continued." in asyncio.run(run())
+        assert len(seen) == 1 and not seen[0][0]
+        assert json.dumps(summary)[1:-1] in json.dumps(seen[0][1]["input"])
+
+
 def test_chat_accepts_a_plan_listed_slug(monkeypatch):
     listed = "gpt-5.7-nova"
 

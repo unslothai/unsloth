@@ -60,6 +60,7 @@ export interface ProviderConfig {
   auto_compact_tokens?: number | null;
   auto_compact_percent?: number | null;
   auto_compact_percent_by_model?: Record<string, number>;
+  codex_auto_compact?: boolean;
   compaction_mode?: ProviderCompactionMode | null;
   reasoning_config?: CustomReasoningConfig | null;
   extra_headers?: Record<string, string>;
@@ -326,6 +327,7 @@ export async function updateProviderConfig(
     autoCompactTokens?: number | null;
     autoCompactPercent?: number | null;
     autoCompactPercentByModel?: Record<string, number>;
+    codexAutoCompact?: boolean;
     compactionMode?: ProviderCompactionMode | null;
     reasoningConfig?: CustomReasoningConfig | null;
     extraHeaders?: Record<string, string>;
@@ -363,6 +365,9 @@ export async function updateProviderConfig(
         ...(payload.autoCompactPercentByModel === undefined
           ? {}
           : { auto_compact_percent_by_model: payload.autoCompactPercentByModel }),
+        ...(payload.codexAutoCompact === undefined
+          ? {}
+          : { codex_auto_compact: payload.codexAutoCompact }),
         ...(payload.compactionMode === undefined
           ? {}
           : { compaction_mode: payload.compactionMode }),

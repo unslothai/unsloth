@@ -187,6 +187,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent INTEGER")
     if "auto_compact_percent_by_model_json" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent_by_model_json TEXT")
+    if "codex_auto_compact" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN codex_auto_compact INTEGER NOT NULL DEFAULT 0"
+        )
     if "compaction_mode" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN compaction_mode TEXT")
     if "reasoning_config_json" not in existing_cols:
@@ -329,6 +333,7 @@ def update_provider(
     extra_headers: dict | None | object = _UNSET,
     shared: bool | None = None,
     auto_compact_tokens: int | None | object = _UNSET,
+    codex_auto_compact: bool | None = None,
     compaction_mode: str | None | object = _UNSET,
     auto_compact_percent: int | None | object = _UNSET,
     auto_compact_percent_by_model: dict | None | object = _UNSET,
@@ -365,6 +370,9 @@ def update_provider(
     if auto_compact_tokens is not _UNSET:
         updates.append("auto_compact_tokens = ?")
         params.append(auto_compact_tokens)
+    if codex_auto_compact is not None:
+        updates.append("codex_auto_compact = ?")
+        params.append(int(codex_auto_compact))
     if compaction_mode is not _UNSET:
         updates.append("compaction_mode = ?")
         params.append(compaction_mode)
@@ -433,6 +441,7 @@ def _row_to_provider(row: sqlite3.Row) -> dict:
     data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
     data["request_usage"] = bool(data.get("request_usage"))
+    data["codex_auto_compact"] = bool(data.get("codex_auto_compact"))
     return data
 
 

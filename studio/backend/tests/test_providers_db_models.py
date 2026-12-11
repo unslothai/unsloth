@@ -111,6 +111,7 @@ def test_existing_provider_rows_migrate_to_unset_override(isolated_providers_db:
     assert row is not None
     assert row["max_output_tokens"] is None
     assert row["request_usage"] is False
+    assert row["codex_auto_compact"] is False
 
 
 def test_custom_request_usage_round_trip(isolated_providers_db: Path):
