@@ -9450,6 +9450,16 @@ def _guard_moe_cache_direct_io(
     return True
 
 
+def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
+    """Return the launch's explicit fallback-copy policy, or None for Studio to decide."""
+    for name in _MOE_CACHE_MAPPING_ENVS:
+        value = env.get(name)
+        # llama.cpp uses atoi for both switches. Disabling device lookups also skips the copy.
+        if value is not None and not re.match(r"\s*[+-]?0*[1-9]", value, re.ASCII):
+            return False
+    return True if _MOE_CACHE_MATERIALIZE_ENV in env else None
+
+
 def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool) -> bool:
     """Set LLAMA_MOE_CACHE_MATERIALIZE=0 when cmd carries the cache and ``planned`` (the planner's
     ROCm mapped-cache path, with no room for a copy of the routed experts beside the load). When
@@ -9462,9 +9472,8 @@ def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool)
         return False
     env[_MOE_CACHE_MATERIALIZE_ENV] = "0"
     logger.info(
-        "MoE cache: launching with %s=0; RAM cannot hold a copy of the routed experts beside this "
-        "load, so if ROCm cannot register their mapping, llama.cpp serves them from it with host "
-        "lookups instead of copying them.",
+        "MoE cache: launching with %s=0 because the planner could not fit a copy of the routed "
+        "experts beside this load. If ROCm cannot register their mapping, llama.cpp uses host lookups.",
         _MOE_CACHE_MATERIALIZE_ENV,
     )
     return True
@@ -31296,7 +31305,6 @@ class LlamaCppBackend:
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
                 _moe_cache_on_mmap_rocm = False
-                _moe_copy_kept = False
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -37580,14 +37588,17 @@ class LlamaCppBackend:
                             n_ubatch,
                         )
                     # Sized last, so it takes only RAM the decisions above (priced at the default) left.
-                    if (
+                    _size_prompt_cache = (
                         cache_ram is None
                         # Windows full offload (never use_fit) sets --cache-ram 0 itself.
                         and (sys.platform != "win32" or use_fit)
                         and server_caps.get("supports_cache_ram")
                         and not _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
                         and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
-                    ):
+                    )
+                    # A named prompt cache still contributes to the peak used for the ROCm copy.
+                    _cache_fit = None
+                    if _size_prompt_cache or _moe_cache_on_mmap_rocm:
                         _cache_fit = dict(_fit_load_mode_kwargs)
                         if not _moe_cache_lazy_table:
                             _cache_fit["host_only_bytes"] += int(
@@ -37605,6 +37616,7 @@ class LlamaCppBackend:
                                 )
                                 + _moe_host_expert_bytes
                             )
+                    if _size_prompt_cache:
                         _planned_cache_ram = self._sized_cache_ram_mib(
                             _cache_fit,
                             _cache_fit["kv_cache_bytes"]
@@ -37698,6 +37710,7 @@ class LlamaCppBackend:
                                 _planned_cache_ram,
                                 effective_ctx,
                             )
+                    if _cache_fit is not None:
                         self._host_peak_estimate_bytes = self._host_peak_bytes(
                             _cache_fit,
                             self._llama_server_growth_bytes(
@@ -37714,27 +37727,6 @@ class LlamaCppBackend:
                                 + _ckpt_host_bytes,
                             ),
                         )
-                        if _moe_cache_on_mmap_rocm and self._host_peak_estimate_bytes is not None:
-                            # Where ROCm cannot register the mapping, llama.cpp copies every routed
-                            # expert into RAM for the GPU lookups (2.3x decode on an R9700): keep
-                            # that copy only when RAM holds it beside the load, and price it.
-                            _moe_copy_kept = self._rocm_expert_copy_fits(
-                                self._host_peak_estimate_bytes, _moe_host_expert_bytes
-                            )
-                            if _moe_copy_kept:
-                                self._host_peak_estimate_bytes += _moe_host_expert_bytes
-                                logger.info(
-                                    "MoE cache: RAM holds the %.1f GB copy of the routed experts "
-                                    "llama.cpp makes if ROCm cannot register their mapping; "
-                                    "priced in the peak below.",
-                                    _moe_host_expert_bytes / (1024**3),
-                                )
-                        if self._host_peak_estimate_bytes is not None:
-                            logger.info(
-                                "Host RAM: llama-server peaks at about %.1f GB resident "
-                                "(host-side weights, checkpoints, prompt cache, server).",
-                                self._host_peak_estimate_bytes / (1024**3),
-                            )
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True
@@ -37747,7 +37739,7 @@ class LlamaCppBackend:
                     _placement_unpriced = True
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
-                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_copy_kept = False
+                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
@@ -39480,9 +39472,6 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
-                    self._moe_cache_on_rocm_mmap = (
-                        _moe_cache_on_mmap and _moe_cache_on_mmap_rocm and not _moe_copy_kept
-                    )
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.
                         _held = (
@@ -39549,6 +39538,30 @@ class LlamaCppBackend:
 
                 # Library paths so llama-server finds its shared libs and CUDA DLLs.
                 env = self._llama_server_env_for_binary(binary)
+                # A tensor-spill plan can replace the fitter's placement and omit the cache.
+                if self._moe_cache_flags and _moe_cache_on_mmap_rocm:
+                    _copy_allowed = _rocm_expert_copy_override(env)
+                    if _copy_allowed is None:
+                        _copy_allowed = (
+                            self._host_peak_estimate_bytes is not None
+                            and self._rocm_expert_copy_fits(
+                                self._host_peak_estimate_bytes, _moe_host_expert_bytes
+                            )
+                        )
+                        self._moe_cache_on_rocm_mmap = not _copy_allowed
+                    if _copy_allowed and self._host_peak_estimate_bytes is not None:
+                        self._host_peak_estimate_bytes += _moe_host_expert_bytes
+                        logger.info(
+                            "MoE cache: the host peak includes up to %.1f GB for a copy "
+                            "of the routed experts if ROCm cannot register their mapping.",
+                            _moe_host_expert_bytes / (1024**3),
+                        )
+                if self._host_peak_estimate_bytes is not None:
+                    logger.info(
+                        "Host RAM: llama-server peaks at about %.1f GB resident "
+                        "(host-side weights, checkpoints, prompt cache, server).",
+                        self._host_peak_estimate_bytes / (1024**3),
+                    )
                 # The GGUF header controls pooling; ignore inherited defaults.
                 for _pooling_var in (
                     "LLAMA_ARG_POOLING",

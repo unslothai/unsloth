@@ -135,7 +135,7 @@ def test_rocm_mapped_cache_keeps_the_experts_copy_only_where_ram_holds_it(
     tmp_path, _moe_cache_host, monkeypatch, signal, fits
 ):
     # A 6900 XT could not register the read-only file mapping, so llama.cpp's materialize_mapped
-    # copied every routed expert into RAM (20.9 GB). The copy runs the GPU lookups (2.3x decode on
+    # copied every routed expert into RAM (20,928 MiB). The copy enables GPU lookups (2.3x decode on
     # an R9700), so it is skipped only when RAM cannot hold it, and priced when it is kept.
     monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
     _refuse_pin(monkeypatch)
@@ -151,12 +151,18 @@ def test_rocm_mapped_cache_keeps_the_experts_copy_only_where_ram_holds_it(
     )
 
 
-def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _moe_cache_host, monkeypatch):
-    monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
+@pytest.fixture
+def _rocm_cache_env(_moe_cache_host, monkeypatch):
+    for name in lc._MOE_CACHE_MAPPING_ENVS:
+        monkeypatch.delenv(name, raising = False)
     _refuse_pin(monkeypatch)
     _rocm_without_torch(monkeypatch, "hip_lib")
     _reuse_build(monkeypatch, True)
     _lists(monkeypatch, "ROCm0")
+    return _child_env(monkeypatch)
+
+
+def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _rocm_cache_env, monkeypatch):
     peaks = {}
     for fits in (False, True):
         _copy_fits(monkeypatch, fits)
@@ -185,6 +191,81 @@ def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin(monkeypatch):
     assert not fits(1 * GIB, 0)
     avail[0] = None
     assert not fits(1 * GIB, 1 * GIB)
+
+
+@pytest.mark.parametrize(
+    "base_peak_gib, materialize, device, copy_gib, child_materialize",
+    [
+        (50, "1", None, 20, "1"),
+        (5, "0", None, 0, "0"),
+        (5, "", None, 0, ""),
+        (5, None, "0", 0, None),
+        (5, "1", "0", 0, "1"),
+        (None, None, None, None, "0"),
+    ],
+)
+def test_rocm_peak_prices_the_copy_allowed_by_the_launch_env(
+    tmp_path,
+    _rocm_cache_env,
+    monkeypatch,
+    base_peak_gib,
+    materialize,
+    device,
+    copy_gib,
+    child_materialize,
+):
+    for name, value in (
+        (lc._MOE_CACHE_MATERIALIZE_ENV, materialize),
+        ("LLAMA_MOE_CACHE_DEVICE", device),
+    ):
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    base = None if base_peak_gib is None else base_peak_gib * GIB
+    monkeypatch.setattr(LlamaCppBackend, "_host_peak_bytes", lambda *a: base)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd)
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == child_materialize
+    assert _rocm_cache_env.get("LLAMA_MOE_CACHE_DEVICE") == device
+    assert backend._host_peak_estimate_bytes == (None if base is None else base + copy_gib * GIB)
+
+
+@pytest.mark.parametrize("source", ["setting", "argv", "env"])
+def test_a_named_prompt_cache_is_priced_before_keeping_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch, source
+):
+    peaks = []
+    for mib in (0, 512):
+        directory = tmp_path / str(mib)
+        directory.mkdir()
+        kwargs = {}
+        if source == "setting":
+            kwargs["cache_ram"] = mib
+        elif source == "argv":
+            kwargs["extra_args"] = ["--cache-ram", str(mib)]
+        else:
+            monkeypatch.setenv("LLAMA_ARG_CACHE_RAM", str(mib))
+        _rocm_cache_env.clear()
+        backend, cmd = _spilled_qwen4(directory, **kwargs)
+        assert placement._has_moe_cache(cmd)
+        assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+        peaks.append(backend._host_peak_estimate_bytes)
+    assert peaks[1] - peaks[0] == 512 * 1024**2
+
+
+def test_tensor_spill_omits_the_cache_and_its_copy_from_the_peak(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    from core.inference.offload_planner import Plan
+
+    spill = Plan(spilled_blocks = (0,), ot_patterns = ("blk.0.ffn_.*",))
+    monkeypatch.setattr(LlamaCppBackend, "_planned_tensor_spill", lambda *a, **k: spill)
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "on")
+    monkeypatch.setattr(LlamaCppBackend, "_host_peak_bytes", lambda *a: 5 * GIB)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert "-ot" in cmd
+    assert not placement._has_moe_cache(cmd)
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+    assert backend._host_peak_estimate_bytes == 5 * GIB
 
 
 @pytest.mark.parametrize(
