@@ -649,7 +649,7 @@ def portable_optimizer_state(model, optimizer):
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time.
-    # an expert parallel tensor gathers onto its owner only (same owner on every rank).
+    # An expert parallel tensor gathers onto its owner only (same owner on every rank).
     merged, held = {}, {}
     layouts = _layouts_of(model)
     for n, p in _trainables(model):
