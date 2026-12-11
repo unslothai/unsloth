@@ -184,6 +184,7 @@ def test_generic_merge_reads_the_master_beside_its_quant_state(cpu_dequant, tmp_
 
     from unsloth import save
 
+    monkeypatch.setenv("UNSLOTH_QLORA_MERGE_BASE", "dequant")
     model, proj = _qlora_proj()
     state = _attach_cpu_state(proj.base_layer, model)
     seen = []
@@ -227,3 +228,46 @@ def test_masters_resident_round_trip(cpu_dequant, monkeypatch):
     assert state.offloaded is True and torch.equal(weight.data, packed)
     W, W_quant, *_ = kutils.get_lora_parameters_bias(proj)
     assert W is state.proxy and W_quant is state
+
+
+def test_generic_merge_from_the_16bit_checkpoint_leaves_masters_in_host_ram(
+    cpu_dequant, tmp_path, monkeypatch
+):
+    import unsloth_zoo.saving_utils as zoo_saving
+
+    from unsloth import save
+
+    monkeypatch.setenv("UNSLOTH_QLORA_MERGE_BASE", "original")
+    model, proj = _qlora_proj()
+    state = _attach_cpu_state(proj.base_layer, model)
+    seen = []
+
+    def merge(*args, **kwargs):
+        seen.append(state.offloaded)
+        raise RuntimeError("stop after the merge call")
+
+    monkeypatch.setattr(zoo_saving, "merge_and_overwrite_lora", merge)
+    monkeypatch.setattr(type(state), "restore", lambda self, module: pytest.fail("restored"))
+    with pytest.raises(RuntimeError, match = "stop after the merge call"):
+        save.unsloth_generic_save(
+            model, None, str(tmp_path / "out"), save_method = "merged_16bit", push_to_hub = False
+        )
+    assert seen == [True]
+
+
+def test_masters_resident_skips_a_state_detached_inside(cpu_dequant, monkeypatch):
+    from unsloth.kernels import fp8_lora
+    from unsloth.models.float8_training import int8_nf4_masters_resident
+
+    monkeypatch.setattr(fp8_lora, "_OFFLOAD_CPU_WEIGHTS", True)
+
+    model, proj = _qlora_proj()
+    state = _attach_cpu_state(proj.base_layer, model)
+    offloads = []
+    monkeypatch.setattr(
+        type(state), "offload", lambda self, module: offloads.append(module) or True
+    )
+    with int8_nf4_masters_resident(model):
+        assert state.offloaded is False
+        proj.base_layer.__dict__.pop("_unsloth_fp8_lora")  # what merge_and_unload's detach leaves
+    assert offloads == []

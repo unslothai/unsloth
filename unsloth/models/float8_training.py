@@ -2317,7 +2317,9 @@ def int8_nf4_masters_resident(model):
         yield
     finally:
         for module, state in restored:
-            state.offload(module)
+            # merge_and_unload detaches the state and keeps the merged weight on its GPU.
+            if module.__dict__.get("_unsloth_fp8_lora") is state:
+                state.offload(module)
 
 
 def restore_fp8_lora_for_inference(model):
