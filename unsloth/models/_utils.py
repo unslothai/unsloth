@@ -7371,21 +7371,6 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
         Trainer._unsloth_settles_int8_lora_auto = True
 
-    # Host RAM layers go to spare VRAM at the first training step (and come back before evaluate / predict).
-    if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
-        _training_step_before_host_promotion = Trainer.training_step
-
-        @functools.wraps(_training_step_before_host_promotion)
-        def _unsloth_training_step_promoting_host_layers(self, *args, **kwargs):
-            try:
-                _promote_host_layers_at_step(self)
-            except Exception:
-                pass
-            return _training_step_before_host_promotion(self, *args, **kwargs)
-
-        Trainer.training_step = _unsloth_training_step_promoting_host_layers
-        Trainer._unsloth_host_promotion_wrapped = True
-
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
         _original_trainer_init = Trainer.__init__
@@ -7672,6 +7657,22 @@ def patch_gradient_accumulation_fix(Trainer):
         patch_layer_major_gradient_accumulation(Trainer)
     except Exception as e:
         logger.warning_once(f"Unsloth: layer-major gradient accumulation not installed ({e})")
+
+    # Host RAM layers go to spare VRAM at the first training step (and come back before evaluate / predict). Outermost,
+    # over layer-major gradient accumulation: a step its window runs never reaches the wrappers inside it.
+    if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
+        _training_step_before_host_promotion = Trainer.training_step
+
+        @functools.wraps(_training_step_before_host_promotion)
+        def _unsloth_training_step_promoting_host_layers(self, *args, **kwargs):
+            try:
+                _promote_host_layers_at_step(self)
+            except Exception:
+                pass
+            return _training_step_before_host_promotion(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_promoting_host_layers
+        Trainer._unsloth_host_promotion_wrapped = True
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -14846,6 +14847,7 @@ def _replan_auto_offload_safely(trainer):
     try:
         swapper = replan_auto_offload_for_trainer(trainer)
         _promote_disk_layers_for_trainer(trainer)
+        _arm_first_step_host_promotion(trainer)
         return swapper
     except AutoOffloadDoesNotFit:
         raise
@@ -15193,10 +15195,18 @@ def _promote_host_layers_at_step(trainer):
     model, swapper = _host_promotion_swapper(trainer)
     if swapper is None:
         return 0
+    return _promote_host_layers_by_estimate(trainer, model, swapper)
+
+
+def _promote_host_layers_by_estimate(trainer, model, swapper):
     keep = swapper.__dict__.get("_unsloth_host_promotion_keep")
     if keep is None or swapper.__dict__.get("_unsloth_host_promoted_now", False):
         return 0
-    swapper.__dict__["_unsloth_host_promoted_now"] = True
+    # Tried once per train() run (each builds a new TrainerState): a later run whose card has room promotes then.
+    run = _host_promotion_run(trainer)
+    if run is not None and swapper.__dict__.get("_unsloth_host_promotion_run") is run:
+        return 0
+    swapper.__dict__["_unsloth_host_promotion_run"] = run
     if _trainer_generates_or_teaches(trainer):
         swapper.__dict__.pop("_unsloth_host_promotion_keep", None)
         return 0
@@ -15218,8 +15228,55 @@ def _promote_host_layers_at_step(trainer):
         print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
         return 0
     if moved:
+        swapper.__dict__["_unsloth_host_promoted_now"] = True
         _demote_host_layers_before_eval(trainer)
     return moved
+
+
+def _arm_first_step_host_promotion(trainer):
+    """Only a load too big to re-plan priced the first-step copy of host RAM layers (_promote_disk_layers_for_trainer):
+    an offload_layers = "auto" plan that re-planned (for example on a card capped by max_memory) gets the same margin,
+    so _promote_host_layers_at_step copies layers whenever the card has that room."""
+    model = getattr(trainer, "model", None)
+    swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
+    if (
+        swapper is None
+        or "_unsloth_host_promotion_keep" in swapper.__dict__
+        or getattr(swapper, "promote_host_to_vram", None) is None
+        or not getattr(swapper, "indices", None)
+        or (
+            getattr(model, "_unsloth_offload_layers_auto", None) is None
+            and getattr(model, "_unsloth_offload_layers_optim", None) is None
+        )
+        or _trainer_offload_replan_skip(trainer) not in (None, "optimizer")
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    ):
+        return None
+    batch, rows, seq_len, optim = _trainer_batch(trainer)
+    # Same pricing as _promote_disk_layers_for_trainer: the real batch, floored at get_peft_model's batch-2 pricing.
+    reserve = max(
+        _training_reserve_bytes(
+            model,
+            seq_len,
+            batch_size = rows,
+            optim = optim,
+            args = getattr(trainer, "args", None),
+            options = _trainer_optim_options(trainer),
+        )[0],
+        _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
+    )
+    keep = reserve + max(2 * 1024**3, reserve // 4)
+    swapper.__dict__["_unsloth_host_promotion_keep"] = keep
+    return keep
+
+
+def _host_promotion_run(trainer):
+    """A token for this train() run, kept on the TrainerState it built (a new run builds a new one); None without."""
+    state = getattr(trainer, "state", None)
+    try:
+        return state.__dict__.setdefault("_unsloth_host_promotion_run", object())
+    except (AttributeError, TypeError):
+        return None
 
 
 def _demote_host_layers_before_eval(trainer):
@@ -15277,6 +15334,8 @@ def _demote_host_layers_for_eval(trainer):
     # Cleared only once the copies are given back: a failed drain keeps them and leaves the demotion pending.
     moved, _ = demote()
     swapper.__dict__["_unsloth_host_promoted_now"] = False
+    # The next training step copies them again.
+    swapper.__dict__.pop("_unsloth_host_promotion_run", None)
     if moved:
         torch.cuda.empty_cache()
     return moved
