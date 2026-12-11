@@ -260,3 +260,38 @@ def test_wired_into_sft_and_rl_trainers():
     assert "install_nonfinite_debug(self)" in template
     fields = {f for _, f, _, _ in string.Formatter().parse(template) if f}
     assert "_unsloth_exc" not in fields
+
+
+def test_raising_forward_unwinds_root_depth():
+    model = _tiny_llama(poison_layer = None)
+    tracker = nfd.NonFiniteTracker(model)
+    with pytest.raises(Exception):
+        model(input_ids = torch.full((1, 4), 10_000))
+    assert tracker.root_depth == 0
+
+
+def test_healthy_train_removes_hooks_and_retrain_reattaches(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_DEBUG_NONFINITE", "1")
+    model = _tiny_llama(poison_layer = None)
+    before = _hook_count(model)
+    trainer = _trainer(model, tmp_path)
+    tracker = nfd.install_nonfinite_debug(trainer)
+    trainer.train()
+    assert tracker.report is None
+    assert _hook_count(model) == before
+    seen = []
+    trainer.add_callback(
+        type(
+            "Probe",
+            (nfd_callback_base(),),
+            {"on_step_end": lambda self, *a, **k: seen.append(_hook_count(model))},
+        )()
+    )
+    trainer.train()
+    assert seen and all(n > before for n in seen)
+    assert _hook_count(model) == before
+
+
+def nfd_callback_base():
+    from transformers import TrainerCallback
+    return TrainerCallback

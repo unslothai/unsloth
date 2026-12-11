@@ -73,7 +73,8 @@ class NonFiniteTracker:
     def _register(self):
         root = self.model
         self.handles.append(root.register_forward_pre_hook(self._root_pre, with_kwargs = False))
-        self.handles.append(root.register_forward_hook(self._root_post))
+        # always_call: a forward that raises (OOM, then a smaller retry) must still unwind root_depth.
+        self.handles.append(root.register_forward_hook(self._root_post, always_call = True))
         for name, module in root.named_modules():
             if module is root or not name:
                 continue
@@ -192,8 +193,17 @@ def install_nonfinite_debug(trainer, mode = None):
     from transformers import TrainerCallback
 
     class _UnslothNonFiniteCallback(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            if not tracker.handles and not tracker.reported:
+                tracker.root_depth = 0
+                tracker._register()
+
         def on_step_end(self, args, state, control, **kwargs):
             tracker.resolve(int(state.global_step))
+
+        def on_train_end(self, args, state, control, **kwargs):
+            # Nothing drains the flags after train(): a later trainer on this model must not keep paying for them.
+            tracker.remove()
 
     trainer.add_callback(_UnslothNonFiniteCallback())
     return tracker
