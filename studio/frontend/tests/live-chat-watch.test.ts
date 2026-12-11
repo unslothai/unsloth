@@ -198,6 +198,40 @@ test("an older hub answers 404 or 405, so the watch reports unsupported", async 
   }
 });
 
+test("a deterministic rejection (400 or 422) reports unsupported, so the caller stops retrying", async () => {
+  for (const status of [400, 422]) {
+    const seen = installFetch(() => new Response(null, { status }));
+    let frames = 0;
+
+    const result = await watchChatRevisions({
+      threadIds: ["a"],
+      after: 1,
+      signal: new AbortController().signal,
+      onFrame: () => {
+        frames += 1;
+      },
+    });
+
+    assert.equal(result, "unsupported", `status ${status}`);
+    assert.equal(frames, 0, `status ${status} must not forward frames`);
+    assert.equal(seen.length, 1);
+  }
+});
+
+test("the stream cap (429) is transient and resolves closed, so the caller retries", async () => {
+  const seen = installFetch(() => new Response(null, { status: 429 }));
+
+  const result = await watchChatRevisions({
+    threadIds: ["a"],
+    after: 1,
+    signal: new AbortController().signal,
+    onFrame: () => {},
+  });
+
+  assert.equal(result, "closed");
+  assert.equal(seen.length, 1);
+});
+
 type WatchOptions = {
   threadIds: string[];
   after: number;

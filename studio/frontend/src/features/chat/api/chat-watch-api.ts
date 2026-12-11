@@ -19,7 +19,12 @@ const WATCH_STALL_TIMEOUT_MS = 45_000;
  */
 const WATCH_CONNECT_TIMEOUT_MS = WATCH_STALL_TIMEOUT_MS;
 
-/** "unsupported" only when the server predates the route, so the caller stops retrying. */
+/**
+ * "unsupported" when retrying the identical request can never succeed: the server
+ * predates the route (404/405) or deterministically rejects this request's shape
+ * (400/422). Transient failures — 429 (the stream cap), 5xx, transport — stay
+ * "closed", so the caller reconnects with backoff.
+ */
 export type ChatWatchResult = "closed" | "unsupported";
 
 export type ChatWatchOptions = {
@@ -68,7 +73,10 @@ export async function watchChatRevisions(
     if (!response.ok) {
       // A non-ok body is never read; cancel it for every status, not only 404/405.
       await response.body?.cancel().catch(() => undefined);
-      return response.status === 404 || response.status === 405
+      return response.status === 404 ||
+        response.status === 405 ||
+        response.status === 400 ||
+        response.status === 422
         ? "unsupported"
         : "closed";
     }

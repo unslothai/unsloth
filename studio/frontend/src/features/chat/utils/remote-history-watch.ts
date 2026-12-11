@@ -16,7 +16,7 @@ import {
   createRemoteHistorySync,
 } from "./remote-history-sync";
 
-/** The watch route rejects more ids than this with 400, which is not an "unsupported" server. */
+/** The watch route rejects more ids than this with 400; the watch caps its own set so it never trips that rejection. */
 const WATCH_THREAD_LIMIT = 50;
 /** A stream we did not stop gets retried, backing off from this delay. */
 const WATCH_RECONNECT_MIN_MS = 15_000;
