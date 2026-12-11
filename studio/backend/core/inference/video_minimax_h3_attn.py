@@ -16,6 +16,7 @@ import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
+from .diffusion_batched import is_oom_error
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -992,16 +993,6 @@ def _self_check(parts: tuple, fused: Any) -> bool:
 FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
 
 
-def _is_oom(exc: BaseException) -> bool:
-    try:
-        import torch
-        if isinstance(exc, torch.OutOfMemoryError):
-            return True
-    except Exception:  # noqa: BLE001
-        pass
-    return "out of memory" in str(exc).lower()
-
-
 def _empty_cuda_cache() -> None:
     try:
         import torch
@@ -1056,7 +1047,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
                 break
             except Exception as exc:  # noqa: BLE001 -- retried once below, else left unfused
                 linear = None
-                if attempt or not _is_oom(exc):
+                if attempt or not is_oom_error(exc):
                     if logger is not None:
                         logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
                     break
