@@ -142,7 +142,9 @@ def ep_env_load(fn, args, kwargs, sharded):
 
 def ep_env_apply(model):
     """get_peft_model / Trainer.__init__ under UNSLOTH_EP_SIZE."""
-    if ep_env_size() > 1 and isinstance(model, nn.Module) and not is_expert_parallel(model):
+    # Already expert parallel models go through too: apply_expert_parallel's vote returns them unchanged when
+    # every rank agrees, and refuses on every rank when only some ranks hold one.
+    if ep_env_size() > 1 and isinstance(model, nn.Module):
         apply_expert_parallel(model, ep_env_mesh())
     return model
 
@@ -965,11 +967,6 @@ def _split_mesh(mesh):
     return mesh["ep"], mesh[names[0]]
 
 
-def _fsdp2():
-    from . import fsdp2_native
-    return fsdp2_native
-
-
 def _ep_setup_plan(model, mesh, world):
     """The checks apply_expert_parallel makes before changing a module; raises on refusal, changes nothing."""
     tpn = _tpn()
@@ -1032,24 +1029,127 @@ def _ep_setup_plan(model, mesh, world):
     return ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists
 
 
-def _agree_on_ep_plan(ep, sharded, listed, fused_lists):
+def _ep_preload_problem(leaf, E, E_pad, ep_mesh, ep):
+    """What _shard_moe_experts would refuse mid-mutation about a stack expert_parallel_loading already cut, or None."""
+    tpn = _tpn()
+    want = (E, ep, tuple(ep_mesh.mesh.tolist()))
+    for name, p in leaf._parameters.items():
+        preload = None if p is None else getattr(p, tpn._EXPERT_PRELOAD, None)
+        if preload is None:
+            continue
+        plain = not (tpn._is_params4bit(p) or tpn._is_packed_expert(p))
+        if preload != want or (plain and E_pad != E):
+            return (
+                f"Unsloth: the experts '{name}' were sharded by expert_parallel_loading as {preload} (experts, "
+                f"ranks, rank ids), not over this mesh; pass the same ep mesh to both."
+            )
+    return None
+
+
+def _ep_block_plan(model, ep, ep_mesh, sharded, kept, listed, fused_lists):
+    """Everything that decides which rank owns which expert of which layer: block paths, expert counts and
+    experts per rank (UNSLOTH_EP_ONE_EXPERT_SHARD, the loaded zoo), and the LoRA B layouts the shard cuts by.
+    Raises what the shard would refuse half way (a stale load-time cut), so the vote sees it first."""
+    tpn = _tpn()
+    paths = {id(m): n for n, m in model.named_modules()}
+
+    def where(block):
+        return (paths.get(id(block), "?"), type(block).__name__)
+
+    plan_sharded = []
+    for block in sharded:
+        chain = tpn._experts_chain(block)
+        leaf = chain[-1]
+        E = leaf.num_experts
+        per_rank = tpn.moe_experts_per_rank(leaf, ep)
+        problem = _ep_preload_problem(leaf, E, per_rank * ep, ep_mesh, ep)
+        if problem is not None:
+            raise ValueError(problem)
+        layouts = tuple(
+            (i, str(adapter), tpn._lora_b_layout(wrapper, adapter))
+            for i, wrapper in enumerate(chain[:-1])
+            for adapter in getattr(wrapper, "lora_A", {})
+        )
+        plan_sharded.append(where(block) + (E, per_rank, layouts))
+    plan_listed = []
+    for block in listed:
+        E = len(block._modules["experts"])
+        plan_listed.append(where(block) + (E, -(-E // ep)))
+    plan_fused = []
+    for block in fused_lists:
+        E = block._modules["experts"].num_experts
+        plan_fused.append(where(block) + (E, E // ep))
+    return (
+        ep,
+        tuple(plan_sharded),
+        tuple(plan_listed),
+        tuple(plan_fused),
+        tuple(where(b) for b, _ in kept),
+    )
+
+
+_PLAN_PARTS = (
+    "ep",
+    "sharded blocks",
+    "per-expert list blocks",
+    "fused list blocks",
+    "blocks kept whole",
+)
+
+
+def _plan_difference(mine, other):
+    for part, a, b in zip(_PLAN_PARTS, mine, other):
+        if a == b:
+            continue
+        if isinstance(a, tuple) and isinstance(b, tuple):
+            for i, (x, y) in enumerate(zip(a, b)):
+                if x != y:
+                    return f"{part} #{i}: {y} there, {x} here"
+            return f"{part}: {len(b)} there, {len(a)} here"
+        return f"{part}: {b} there, {a} here"
+    return "unknown difference"
+
+
+def _ep_world_vote(already, error, plan):
+    """One all_gather_object over the world before any module changes. Each rank sends one of: already expert
+    parallel, its refusal, or its shard plan. Every rank reaches the same outcome: True (all already expert
+    parallel, nothing to do), False (one identical plan: shard), or the same refusal raised everywhere."""
     import torch.distributed as dist
 
-    plan = (
-        ep,
-        tuple(type(b).__name__ for b in sharded),
-        tuple(type(b).__name__ for b in listed),
-        tuple(type(b).__name__ for b in fused_lists),
-    )
-    plans = [None] * dist.get_world_size()
-    dist.all_gather_object(plans, plan)
-    for r, other in enumerate(plans):
+    if already:
+        mine = ("ep", None)
+    elif error is not None:
+        mine = ("error", f"{type(error).__name__}: {error}"[:1000])
+    else:
+        mine = ("plan", plan)
+    votes = [None] * dist.get_world_size()
+    dist.all_gather_object(votes, mine)
+    me = dist.get_rank()
+    if error is not None:
+        raise error
+    failed = next(((r, v[1]) for r, v in enumerate(votes) if v[0] == "error"), None)
+    if failed is not None:
+        raise RuntimeError(
+            f"Unsloth: apply_expert_parallel was refused on another rank: rank {failed[0]} failed ({failed[1]})."
+        )
+    done = [r for r, v in enumerate(votes) if v[0] == "ep"]
+    if len(done) == len(votes):
+        return True
+    if done:
+        fresh = [r for r, v in enumerate(votes) if v[0] != "ep"]
+        raise ValueError(
+            f"Unsloth: apply_expert_parallel found an expert parallel model on rank(s) {done} but an unsharded "
+            f"one on rank(s) {fresh}; every rank must hold the same model. Rebuild it on every rank (or on none) "
+            "before applying expert parallel again."
+        )
+    for r, (_, other) in enumerate(votes):
         if other != plan:
             raise ValueError(
-                f"Unsloth: apply_expert_parallel found different MoE blocks to shard on rank {r} "
-                f"(ep, sharded, per-expert lists, fused lists = {other}) than on rank {dist.get_rank()} "
-                f"({plan}); every rank must hold the same model."
+                f"Unsloth: apply_expert_parallel found a different expert layout on rank {r} than on rank {me} "
+                f"({_plan_difference(plan, other)}); every rank must hold the same model with the same "
+                "UNSLOTH_* environment and the same unsloth / unsloth_zoo versions."
             )
+    return False
 
 
 def apply_expert_parallel(model, mesh = None):
@@ -1059,27 +1159,25 @@ def apply_expert_parallel(model, mesh = None):
     tpn = _tpn()
     if mesh is None:
         mesh = tpn._world_mesh()
-    if is_expert_parallel(model):
-        return model
     world = dist.get_world_size() if dist.is_initialized() else 1
-    try:
-        ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists = _ep_setup_plan(
-            model, mesh, world
-        )
-        error = None
-    except Exception as exc:
-        error = exc
-    # Vote before any module changes: a rank whose plan alone raised would strand its peers in collectives.
-    if world > 1:
-        fsdp2 = _fsdp2()
-        if not fsdp2._all_ranks_agree(error is None, None):
-            fsdp2._raise_agreed_failure(
-                error, None, "Unsloth: apply_expert_parallel was refused on another rank"
+    already = is_expert_parallel(model)
+    if already and world == 1:
+        return model
+    plan, error = None, None
+    if not already:
+        try:
+            ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists = _ep_setup_plan(
+                model, mesh, world
             )
+            plan = _ep_block_plan(model, ep, ep_mesh, sharded, kept, listed, fused_lists)
+        except Exception as exc:
+            error = exc
+    # One vote before any module changes, the already expert parallel ranks included: a rank whose plan raised,
+    # differs, or skips the setup would strand its peers in collectives or route tokens to the wrong experts.
+    if world > 1 and _ep_world_vote(already, error, plan):
+        return model
     if error is not None:
         raise error
-    if world > 1:
-        _agree_on_ep_plan(ep, sharded, listed, fused_lists)
     for block in sharded:
         for wrapper in tpn._experts_chain(block)[
             :-1
