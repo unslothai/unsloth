@@ -562,8 +562,8 @@ def test_the_prompt_cache_is_kept_when_no_cache_size_fits_the_rocm_copy(
 def test_the_keep_resident_lock_is_priced_when_sizing_for_the_rocm_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # The lock reaches the argv after the cache is sized; locked source pages stay beside the
-    # copy, so the sizer must price the full copy on top of the mapped peak.
+    # Model Memory's keep-resident adds --load-mode mmap+mlock after the cache is sized; locked
+    # source pages stay beside the copy, so the sizer must price the full copy on top.
     import utils.model_memory_settings as mms
 
     monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (True, False))

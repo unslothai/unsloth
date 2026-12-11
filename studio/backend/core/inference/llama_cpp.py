@@ -37895,21 +37895,14 @@ class LlamaCppBackend:
                                     == self._FIT_LOAD_MODE
                                 )
 
-                            # The requested load mode and Model Memory's keep-resident lock land
-                            # in the argv later; the extras win last, as they do there.
-                            _copy_sizing_locked = _argv_locks_pages(
-                                [
-                                    *(["--load-mode", str(load_mode)] if load_mode else []),
-                                    *(_fit_extras or ()),
-                                ]
-                            ) or bool(_mem_settings[0] and not _mem_settings[1])
-
                             def _copy_holds(mib: int) -> bool:
                                 peak = self._rocm_expert_copy_peak(
                                     _cache_fit,
                                     self._llama_server_growth_bytes(mib * 1024 * 1024, _map_state),
                                     _moe_host_expert_bytes,
-                                    locked = _copy_sizing_locked,
+                                    # Model Memory's keep-resident lock lands later in the argv.
+                                    locked = _argv_locks_pages(_fit_extras or ())
+                                    or (_mem_settings[0] and not _mem_settings[1]),
                                 )
                                 return peak is not None and self._rocm_expert_copy_fits(
                                     peak, _moe_host_expert_bytes
