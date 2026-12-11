@@ -1171,6 +1171,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
                 self.device = w.device
             self.wq, self.ws = quantize_weight(w)
             self.wqt = _fp8.fp8_transpose(self.wq) if _CACHE_T else None
+            self._codes_source = _fp8.codes_source_digest(w)
         self.scaling = "int8_rotated"
         self.dtype = weight.dtype
         self._key = key
@@ -1364,7 +1365,7 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
             module.__dict__.pop(_fp8._PARKED, None)
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
         state = _fp8.unpark_fp8_lora_base(
-            module, offload_supported() if offload is None else offload
+            module, offload_supported() if offload is None else offload, Int8LoRABaseState
         )
         if state is None:
             state = Int8LoRABaseState(module.weight)
