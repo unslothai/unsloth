@@ -10,7 +10,10 @@ import torch.nn.functional as F
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
 
 if ad._CUDNN_FIRST_BACKENDS is None:
-    pytest.skip("SDPBackend.CUDNN_ATTENTION not in this torch", allow_module_level = True)
+    pytest.skip(
+        "this torch has no SDPBackend.CUDNN_ATTENTION, so the no-flash cuDNN route cannot exist",
+        allow_module_level = True,
+    )
 
 
 class _CudaLooking(torch.Tensor):
@@ -45,6 +48,7 @@ def _record(
             {
                 "cudnn": torch.backends.cuda.cudnn_sdp_enabled(),
                 "flash": torch.backends.cuda.flash_sdp_enabled(),
+                "efficient": torch.backends.cuda.mem_efficient_sdp_enabled(),
                 "order": tuple(order())[:1],
                 "q_len": q.shape[-2],
                 "kwargs": kwargs,
@@ -129,7 +133,9 @@ def test_device_set_gates(monkeypatch):
     assert ad._no_flash_cudnn_training_devices() == frozenset()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "the probe runs a real cuDNN forward and backward"
+)
 def test_probe_on_gpu():
     dev = str(torch.device("cuda", torch.cuda.current_device()))
     ok = ad._no_flash_cudnn_ok_eager(dev, torch.bfloat16, 128, 8, 2, True)
@@ -154,3 +160,25 @@ def test_packed_segment_calls_keep_their_kernel(monkeypatch):
     )
     assert out is not None and len(seen) == 2
     assert all(s["flash"] and s["q_len"] in lengths for s in seen)
+
+
+@pytest.mark.parametrize(
+    "backends",
+    [
+        [torch.nn.attention.SDPBackend.MATH],
+        [torch.nn.attention.SDPBackend.EFFICIENT_ATTENTION, torch.nn.attention.SDPBackend.MATH],
+    ],
+)
+def test_caller_policy_without_cudnn_is_kept(monkeypatch, backends):
+    seen = _record(monkeypatch)
+    with torch.nn.attention.sdpa_kernel(backends):
+        ad._training_sdpa(*_qkv(), is_causal = True)
+    assert seen[0]["q_len"] == 6 and not seen[0]["cudnn"]
+
+
+def test_caller_disabled_fallback_stays_disabled(monkeypatch):
+    seen = _record(monkeypatch)
+    SDPBackend = torch.nn.attention.SDPBackend
+    with torch.nn.attention.sdpa_kernel([SDPBackend.CUDNN_ATTENTION, SDPBackend.MATH]):
+        ad._training_sdpa(*_qkv(), is_causal = True)
+    assert seen[0]["cudnn"] and seen[0]["efficient"] is False
