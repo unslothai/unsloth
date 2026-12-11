@@ -586,3 +586,22 @@ def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
     else:  # aligned: the same as one row per EMA
         monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: False)
         assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
+
+
+@pytest.mark.parametrize("flat", [True, False])
+def test_ademamix_8bit_misaligned_state_is_32bit_under_the_flat_kernel(flat, monkeypatch):
+    # Where the kernel shares one absmax slot between the EMAs (CUDA, numel % 256 != 0), the state stays 32-bit.
+    import bitsandbytes as bnb
+
+    _load_native()
+    import unsloth.models.fsdp2_bnb_optim as bo
+
+    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: flat)
+    params = [torch.nn.Parameter(torch.zeros(n)) for n in (5000, 4096)]
+    opt = bnb.optim.AdEMAMix8bit(params, lr = 1e-3, min_8bit_size = 0)
+    assert bo.localize_bnb_optimizer(opt)
+    for p in params:
+        p.grad = torch.ones_like(p)
+    opt.step()
+    dtypes = [opt.state[p]["state1"].dtype for p in params]
+    assert dtypes == [torch.float32 if flat else torch.uint8, torch.uint8], dtypes

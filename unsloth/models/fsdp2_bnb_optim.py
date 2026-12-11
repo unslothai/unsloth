@@ -372,6 +372,15 @@ class _LocalShardMixin:
             full = group["params"][pindex].numel()
             # One GPU picks 8-bit state for numel >= min_8bit_size: decide on the full size.
             config["min_8bit_size"] = 0 if full >= config["min_8bit_size"] else local.numel() + 1
+        tensor = local if local is not None else group["params"][pindex]
+        if (
+            getattr(self, "optimizer_name", None) == "ademamix"
+            and tensor.numel() % _BLOCKSIZE
+            and _ademamix_flat_absmax(tensor.device.type)
+        ):
+            # bitsandbytes' CUDA AdEMAMix 8-bit kernel gives both EMAs one absmax slot when numel % 256 != 0 (the
+            # second EMA's first block is off by orders of magnitude): keep such a tensor's state in 32-bit.
+            config["min_8bit_size"] = tensor.numel() + 1
         return config
 
     def _shard_call(
@@ -746,6 +755,14 @@ def localize_bnb_optimizer(optimizer):
             "Unsloth: native FSDP2 got a bitsandbytes optimizer that already holds state for DTensor "
             "parameters; build it after `shard_model(model)` and before training."
         )
+    if getattr(optimizer, "optimizer_name", None) == "ademamix":
+        # probe the kernel's absmax1 layout now, not inside the first step (get_config reads it)
+        for device_type in {
+            getattr(p, "_local_tensor", p).device.type
+            for g in optimizer.param_groups
+            for p in g["params"]
+        }:
+            _ademamix_flat_absmax(device_type)
     optimizer.__class__ = _local_shard_class(type(optimizer))
     _rebind_scheduler_step(optimizer)
     return True
