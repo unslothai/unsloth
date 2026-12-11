@@ -2522,21 +2522,20 @@ def _in_rollout() -> bool:
 
 
 def _int8_rollout_decode(bases) -> bool:
-    import os
-
-    if os.environ.get("UNSLOTH_INT8_ROLLOUT_DECODE", "0") != "1":
-        return False
     try:
         from ..kernels import int8_decode, int8_lora
+        from ..kernels import utils as kernel_utils
     except Exception:
         return False
-    if int8_decode.triton is None:
+    # The projection dispatch reads UNSLOTH_INT8_ROLLOUT_DECODE once at import: keeping the int8 codes attached
+    # with that dispatch off would decode through the W8A8 path instead.
+    if not getattr(kernel_utils, "_INT8_DECODE", False) or int8_decode.triton is None:
         return False
     for module in bases:
         state = module.__dict__.get("_unsloth_fp8_lora")
         if type(state) is not int8_lora.Int8LoRABaseState or not state.offloaded:
             return False
-        if state.wq is None or not int8_decode.device_supported(state.wq.device):
+        if not int8_decode.state_supported(state):
             return False
     return bool(bases)
 

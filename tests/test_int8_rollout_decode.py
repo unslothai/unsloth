@@ -114,17 +114,30 @@ def test_rollout_decode_gate(monkeypatch):
         m.__dict__["_unsloth_fp8_lora"] = state
         return m
 
+    from unsloth.kernels import utils as kernel_utils
+
     state = int8_lora.Int8LoRABaseState.__new__(int8_lora.Int8LoRABaseState)
     state.offloaded = True
-    state.wq = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 0))
+    state.wq = types.SimpleNamespace(
+        is_cuda = True,
+        device = torch.device("cuda", 0),
+        shape = (1024, 2560),
+        dim = lambda: 2,
+        stride = lambda dim: (2560, 1)[dim],
+    )
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(int8_decode, "_capability_ok", lambda index: True)
-    monkeypatch.delenv("UNSLOTH_INT8_ROLLOUT_DECODE", raising = False)
-    assert not int8_decode.enabled()
-    assert not float8_training._int8_rollout_decode((base(state),))
+    # Retention follows the projection dispatch's import-time flag, not a later environment change.
+    monkeypatch.setattr(kernel_utils, "_INT8_DECODE", False)
     monkeypatch.setenv("UNSLOTH_INT8_ROLLOUT_DECODE", "1")
     assert int8_decode.enabled()
+    assert not float8_training._int8_rollout_decode((base(state),))
+    monkeypatch.setattr(kernel_utils, "_INT8_DECODE", True)
     assert float8_training._int8_rollout_decode((base(state),))
+    # Codes the fused kernel cannot read keep the detach.
+    state.wq.shape = (1024, 2600)
+    assert not float8_training._int8_rollout_decode((base(state),))
+    state.wq.shape = (1024, 2560)
     assert not float8_training._int8_rollout_decode(())
     assert not float8_training._int8_rollout_decode((base(state), base(_FakeState())))
     state.offloaded = False

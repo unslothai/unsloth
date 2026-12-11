@@ -1975,10 +1975,30 @@ def _hooks_align_only(model):
     return True
 
 
-def _param_devices(model):
+def _int8_host_masters(model):
+    """id(weight) -> int8 codes of the bases UNSLOTH_INT8_ROLLOUT_DECODE keeps attached through a rollout: their
+    16-bit master stays on the host and the step reads only the codes."""
+    from ..kernels import utils as K
+
+    if not getattr(K, "_INT8_DECODE", False):
+        return {}
+    ids = G._int8_decode_masters(model, K)
+    if not ids:
+        return {}
+    out = {}
+    for module in model.modules():
+        weight = module.__dict__.get("_parameters", {}).get("weight")
+        if weight is not None and id(weight) in ids and weight.device.type == "cpu":
+            state = module.__dict__["_unsloth_fp8_lora"]
+            out[id(weight)] = (state.wq.data_ptr(), state.ws.data_ptr())
+    return out
+
+
+def _param_devices(model, masters = None):
     # An input embedding offloaded to the host is looked up outside the graph: its device does not count.
     host = _offloaded_input_embedding(model)
-    exempt = {id(p) for p in host.parameters()} if host is not None else ()
+    exempt = {id(p) for p in host.parameters()} if host is not None else set()
+    exempt.update(_int8_host_masters(model) if masters is None else masters)
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
 
@@ -2004,12 +2024,17 @@ def _fingerprint(model, state = None):
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
     exempt = {id(p) for p in host.parameters()} if host is not None else ()
+    # Host masters of int8-decoded bases are exempt like the legacy fingerprint: their codes are keyed instead.
+    masters = _int8_host_masters(model)
     for p in model.parameters():
         if id(p) in exempt:
             items.append(id(p))
         # Address, not version: a graph reads the live tensor, so an in-place update (optimizer step) replays.
         items.append((p.data_ptr(), p.dtype, tuple(p.shape)))
-    devices = _param_devices(model)
+        codes = masters.get(id(p)) if masters else None
+        if codes is not None:
+            items.append(codes)
+    devices = _param_devices(model, masters)
     if not devices or any(d.type != _BACKEND.device_type for d in devices):
         if state is not None:
             state.fp_reason = "not one CUDA device / adapters"
