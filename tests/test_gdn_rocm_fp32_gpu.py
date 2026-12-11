@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Real fla kernels on a ROCm gfx11 GPU: a bfloat16 packed warmup settles the opaque op's dense
-check, then float32 dense training must keep the stock path (fla's float32 kernels fault on gfx11,
-so zoo routes float32 to torch there and raises in the low-level entry points the op calls)."""
-
 import statistics
 import time
 
@@ -132,7 +128,6 @@ def test_bf16_dense_after_bf16_packed_warmup_uses_the_op(toy, record_property):
     assert all(torch.equal(a.grad, b.grad) for a, b in zip(args, ref_args))
     assert block._GDN_STATS["op"] > before
 
-    # Steady-state step time (fwd + bwd), three repeats of a median over 20 steps.
     medians = []
     for _ in range(3):
         times = []

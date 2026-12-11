@@ -2218,8 +2218,7 @@ _GDN_VARLEN = [False]
 _GDN_DENSE = [True]
 _GDN_DENSE_INPUTS = [None]
 _GDN_DENSE_CHECK_SHAPE = (2, 512)
-# ROCm gfx11 device indices: fla's float32 kernels fault there, so float32 q / k / v keep the stock
-# path (zoo routes it to torch) whatever dtype the self-checks ran in. Empty on CUDA.
+# ROCm gfx11 device indices where fla's float32 kernels fault: float32 q/k/v keep the stock path.
 _GDN_FP32_FAULTS = [frozenset()]
 
 

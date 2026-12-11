@@ -242,8 +242,6 @@ def _on(index):
     "archs", [("gfx1151", "gfx942"), ("gfx942", "gfx1151"), ("gfx950", "gfx1151")]
 )
 def test_mixed_host_shared_tuner_keeps_each_arch_winner(monkeypatch, archs, reuse):
-    # One autotuner serves every GPU, and Triton's key has no device: the first architecture's
-    # winner must not be launched on the other one.
     cache, triton = _vendored_fla_cache(monkeypatch)
     _hip_host(monkeypatch, archs)
     U.patch_fla_autotuner_fast_path() if reuse else U.patch_fla_rocm_autotune()
@@ -256,8 +254,7 @@ def test_mixed_host_shared_tuner_keeps_each_arch_winner(monkeypatch, archs, reus
                 assert tuner.best_config.kwargs["BV"] == expected[index]
             if rep == 0:
                 first = list(benched)
-        # The non-gfx115x architecture benchmarks once (older Triton also times the single narrowed
-        # gfx115x config), and nothing benchmarks again on the second round.
+        # Older Triton also times the single narrowed gfx115x config, so 2 or 3 benchmarks.
         assert benched == first and benched.count(64) == 1 and len(benched) in (2, 3)
         assert tuner.run(q = _on(order[0]), T = 1024) == expected[order[0]]
 

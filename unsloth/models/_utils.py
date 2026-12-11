@@ -7090,8 +7090,7 @@ def _fla_rocm_host_is_mixed():
 
 
 def _fla_rocm_arch_tuner(self, args, kwargs):
-    # Triton's tuning key has no device, and zoo reuses the first winner for every key: one
-    # autotuner shared by two GPU architectures would launch the first one's config on the other.
+    # Triton's key has no device: a shared tuner launches one architecture's config on the other.
     arch = _fla_rocm_device_arch(_fla_rocm_launch_device(args, kwargs))
     tuners = self.__dict__.get("_unsloth_arch_tuners")
     if tuners is None:
@@ -7120,8 +7119,6 @@ def _fla_rocm_arch_tuner(self, args, kwargs):
 
 
 def _patch_fla_rocm_per_arch_tuners(CachedAutotuner):
-    """A host with more than one GPU architecture tunes each fla kernel once per architecture.
-    A single-architecture host is left untouched."""
     inner = getattr(CachedAutotuner, "run", None)
     if inner is None or getattr(inner, "_unsloth_per_arch", False) or not _fla_rocm_host_is_mixed():
         return
@@ -7206,7 +7203,6 @@ def patch_fla_autotuner_fast_path():
     if getattr(cache_mode, "value", None) == "always":
         return
     original_run = CachedAutotuner.run
-    # Per-architecture dispatch stays outermost: each architecture's tuner settles its own config.
     per_arch = getattr(original_run, "_unsloth_per_arch", False)
     if per_arch:
         original_run = original_run.__wrapped__
