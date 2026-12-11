@@ -1488,7 +1488,7 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 _CAUSAL_BLOCK_MASKS = {}
-_CAUSAL_BLOCK_SIZE = 128
+_CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
 
 
 def _causal_mask_mod(b, h, q_idx, kv_idx):
@@ -1511,6 +1511,7 @@ def _ordered_tiles(tiles):
     count = before[..., -1:]
     cols = torch.arange(tiles.shape[-1], device = tiles.device, dtype = torch.int32).expand(tiles.shape)
     slot = torch.where(tiles.bool(), before - 1, count + cols - before)
+    # Contiguous int32 like create_block_mask: flex compiles per index stride.
     order = torch.empty(tiles.shape, device = tiles.device, dtype = torch.int32)
     order.scatter_(-1, slot.to(torch.int64), cols)
     return count[..., 0].contiguous(), order
