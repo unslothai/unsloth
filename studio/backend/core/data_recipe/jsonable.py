@@ -111,7 +111,7 @@ def to_jsonable(value: Any) -> Any:
 
     if np is not None:
         if isinstance(value, np.ndarray):
-            return value.tolist()
+            return to_jsonable(value.tolist())
         if isinstance(value, np.generic):
             value = value.item()
             if not isinstance(value, float):
