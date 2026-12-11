@@ -2297,9 +2297,79 @@ def _prepare_fp8_lora_loss(model):
     owner.__dict__["_unsloth_fp8_lora_loss_forwards"] = tuple(forwards)
 
 
+def _int8_nf4_state(module):
+    base = getattr(module, "base_layer", module)
+    state = base.__dict__.get("_unsloth_fp8_lora") if hasattr(base, "__dict__") else None
+    return (base, state) if getattr(type(state), "_unsloth_int8_nf4", False) else (base, None)
+
+
+def _master_needs_move(host, state):
+    return state.offloaded and host.device != state.device
+
+
+def _master_to_device(host, state):
+    return host.to(state.device)
+
+
+@contextlib.contextmanager
+def _int8_nf4_master_on_device(base, state):
+    """The packed 4-bit master of one converted base on its GPU for one read, then its host copy again (the same
+    host tensor: nothing is allocated on the way back)."""
+    weight = base.weight
+    host = weight.data
+    if not _master_needs_move(host, state):
+        yield
+        return
+    with torch.no_grad():
+        weight.data = _master_to_device(host, state)
+    try:
+        yield
+    finally:
+        # A merge_and_unload inside detaches the state and keeps its merged weight where it is.
+        if base.__dict__.get("_unsloth_fp8_lora") is state:
+            weight.data = host
+            state._key = state._weight_key(weight)
+
+
+def _lazy_master_reader(dequantize):
+    import functools
+
+    @functools.wraps(dequantize)
+    def dequantize_module_weight(module, *args, **kwargs):
+        base, state = _int8_nf4_state(module)
+        if state is None:
+            return dequantize(module, *args, **kwargs)
+        with _int8_nf4_master_on_device(base, state):
+            return dequantize(module, *args, **kwargs)
+
+    dequantize_module_weight._unsloth_lazy_master = True
+    return dequantize_module_weight
+
+
 @contextlib.contextmanager
 def int8_nf4_masters_resident(model):
-    restored = []
+    """For an export that decodes the live 4-bit base (unsloth_zoo's dequant merge base): each converted base's
+    packed master comes to its GPU only while that layer is decoded, so the export holds one layer's master on
+    the GPU, not all of them. A zoo without that reader gets every master restored for the export (as before);
+    either way every master is back in host RAM after, and a cleanup error never hides the export's own error."""
+    try:
+        import unsloth_zoo.saving_utils as zoo_saving
+    except Exception:
+        zoo_saving = None
+    reader = (
+        getattr(zoo_saving, "dequantize_module_weight", None) if zoo_saving is not None else None
+    )
+    if callable(reader):
+        if getattr(reader, "_unsloth_lazy_master", False):
+            yield
+            return
+        zoo_saving.dequantize_module_weight = _lazy_master_reader(reader)
+        try:
+            yield
+        finally:
+            if getattr(zoo_saving.dequantize_module_weight, "_unsloth_lazy_master", False):
+                zoo_saving.dequantize_module_weight = reader
+        return
     try:
         owner = _fp8_lora_owner(model)
         bases = (
@@ -2307,18 +2377,37 @@ def int8_nf4_masters_resident(model):
         )
     except Exception:
         bases = ()
+    moved, failure = [], None
     try:
         for module in bases:
-            state = module.__dict__.get("_unsloth_fp8_lora")
-            if getattr(type(state), "_unsloth_int8_nf4", False) and state.offloaded:
-                if state.restore(module):
-                    restored.append((module, state))
+            base, state = _int8_nf4_state(module)
+            host = base.weight.data if state is not None else None
+            if state is None or not _master_needs_move(host, state):
+                continue
+            with torch.no_grad():
+                base.weight.data = _master_to_device(host, state)
+            moved.append((base, state, host))
         yield
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        for module, state in restored:
-            # merge_and_unload detaches the state and keeps the merged weight on its GPU.
-            if module.__dict__.get("_unsloth_fp8_lora") is state:
-                state.offload(module)
+        # Best effort over every layer (each takes its own host tensor back, nothing is allocated); a cleanup
+        # error never replaces the export's own.
+        errors = []
+        for base, state, host in reversed(moved):
+            try:
+                if base.__dict__.get("_unsloth_fp8_lora") is state:
+                    base.weight.data = host
+                    state._key = state._weight_key(base.weight)
+            except BaseException as error:
+                errors.append(error)
+        if errors and failure is None:
+            raise errors[0]
+        if errors and hasattr(failure, "add_note"):
+            failure.add_note(
+                f"Unsloth: returning a 4-bit master to host RAM also failed: {errors[0]!r}"
+            )
 
 
 def restore_fp8_lora_for_inference(model):
