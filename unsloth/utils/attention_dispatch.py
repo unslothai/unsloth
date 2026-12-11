@@ -240,8 +240,11 @@ def _cudnn_first_eager(*args, **kwargs):
     """cuDNN ahead of mem-efficient only for this call; None when the caller's order must run instead."""
     if _NO_FLASH_CUDNN_FAILED and _cudnn_first_class(args[0], args[1]) in _NO_FLASH_CUDNN_FAILED:
         return None
+    orders = _cudnn_first_orders()
+    if orders is None:
+        return None
     # Only the priority order changes: the caller's enabled backends are never written.
-    torch._C._set_sdp_priority_order(_CUDNN_FIRST_ORDER)
+    torch._C._set_sdp_priority_order(orders[1])
     try:
         return _cudnn_first_sdpa(*args, **kwargs)
     except RuntimeError:
@@ -249,19 +252,20 @@ def _cudnn_first_eager(*args, **kwargs):
         _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
         return None
     finally:
-        torch._C._set_sdp_priority_order(_DEFAULT_SDP_ORDER)
+        torch._C._set_sdp_priority_order(orders[0])
 
 
 def _cudnn_first_graph_node(*args, **kwargs):
     """One graph node (allow_in_graph): reads the caller's policy at run time, and restores the order
     even when tracing or the call raises (paired enter / exit nodes leaked it on a failed trace)."""
-    if not _cudnn_first_allowed_now():
+    orders = _cudnn_first_orders()
+    if orders is None:
         return _cudnn_first_sdpa(*args, **kwargs)
-    torch._C._set_sdp_priority_order(_CUDNN_FIRST_ORDER)
+    torch._C._set_sdp_priority_order(orders[1])
     try:
         return _cudnn_first_sdpa(*args, **kwargs)
     finally:
-        torch._C._set_sdp_priority_order(_DEFAULT_SDP_ORDER)
+        torch._C._set_sdp_priority_order(orders[0])
 
 
 if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "allow_in_graph"):
@@ -472,17 +476,22 @@ except Exception:
     _CUDNN_CHOICE = None
     _CUDNN_FIRST_BACKENDS = None
 
-# torch's default order with cuDNN moved just ahead of mem-efficient (flash keeps its place).
-_DEFAULT_SDP_ORDER = _CUDNN_FIRST_ORDER = None
+# torch's default priority order, and the enabled flag of each backend the route compares.
+_DEFAULT_SDP_ORDER = _SDP_ENABLED_FLAGS = _EFFICIENT_CHOICE = None
 if _CUDNN_FIRST_BACKENDS is not None:
     try:
         _DEFAULT_SDP_ORDER = tuple(torch._C._get_sdp_priority_order())
-        _CUDNN_FIRST_ORDER = [b for b in _DEFAULT_SDP_ORDER if b != _CUDNN_CHOICE]
-        _CUDNN_FIRST_ORDER.insert(
-            _CUDNN_FIRST_ORDER.index(int(_SDPBackend.EFFICIENT_ATTENTION)), _CUDNN_CHOICE
+        _EFFICIENT_CHOICE = int(_SDPBackend.EFFICIENT_ATTENTION)
+        _SDP_ENABLED_FLAGS = (
+            (int(_SDPBackend.MATH), torch.backends.cuda.math_sdp_enabled),
+            (int(_SDPBackend.FLASH_ATTENTION), torch.backends.cuda.flash_sdp_enabled),
+            (_EFFICIENT_CHOICE, torch.backends.cuda.mem_efficient_sdp_enabled),
+            (_CUDNN_CHOICE, torch.backends.cuda.cudnn_sdp_enabled),
         )
+        if _CUDNN_CHOICE not in _DEFAULT_SDP_ORDER or _EFFICIENT_CHOICE not in _DEFAULT_SDP_ORDER:
+            raise ValueError
     except Exception:
-        _DEFAULT_SDP_ORDER = _CUDNN_FIRST_ORDER = None
+        _DEFAULT_SDP_ORDER = _SDP_ENABLED_FLAGS = _EFFICIENT_CHOICE = None
 
 
 def _per_device_backends(capabilities):
@@ -555,7 +564,7 @@ def _no_flash_cudnn_training_devices():
         return frozenset()
     if (
         _CUDNN_FIRST_BACKENDS is None
-        or _CUDNN_FIRST_ORDER is None
+        or _DEFAULT_SDP_ORDER is None
         or not _sdpa_kernel_takes_priority()
     ):
         return frozenset()
@@ -1003,15 +1012,26 @@ def _constant_probe(fn):
     return probe
 
 
+def _cudnn_first_orders():
+    """(caller's order, that order with cuDNN moved just ahead of mem-efficient), or None when the
+    caller's policy must stay: cuDNN or mem-efficient disabled, or an explicit
+    sdpa_kernel(set_priority = True) order. Only enabled backends are compared with torch's default:
+    sdpa_kernel's exit moves globally disabled ones (enable_flash_sdp(False)) to the end."""
+    if _SDP_ENABLED_FLAGS is None:
+        return None
+    enabled = {b for b, is_enabled in _SDP_ENABLED_FLAGS if is_enabled()}
+    if _CUDNN_CHOICE not in enabled or _EFFICIENT_CHOICE not in enabled:
+        return None
+    order = list(torch._C._get_sdp_priority_order())
+    if [b for b in order if b in enabled] != [b for b in _DEFAULT_SDP_ORDER if b in enabled]:
+        return None
+    first = [b for b in order if b != _CUDNN_CHOICE]
+    first.insert(first.index(_EFFICIENT_CHOICE), _CUDNN_CHOICE)
+    return order, first
+
+
 def _cudnn_first_allowed_now():
-    """The caller allows cuDNN ahead of mem-efficient: both enabled and torch's default order kept
-    (an explicit sdpa_kernel(set_priority = True) order wins)."""
-    cuda = torch.backends.cuda
-    return (
-        cuda.cudnn_sdp_enabled()
-        and cuda.mem_efficient_sdp_enabled()
-        and tuple(torch._C._get_sdp_priority_order()) == _DEFAULT_SDP_ORDER
-    )
+    return _cudnn_first_orders() is not None
 
 
 _sdpa_backend_state = _constant_probe(_sdpa_backend_state)

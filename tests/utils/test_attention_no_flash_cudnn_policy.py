@@ -248,3 +248,21 @@ def test_failed_trace_restores_order(monkeypatch):
     finally:
         torch._C._set_sdp_priority_order(list(before[-1]))
         torch._dynamo.reset()
+
+
+def test_globally_disabled_backend_keeps_route_after_priority_scope(route):
+    # sdpa_kernel(set_priority = True) exits with globally disabled backends moved last.
+    seen, probes = route
+    start = _state()
+    torch.backends.cuda.enable_flash_sdp(False)
+    try:
+        with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH], set_priority = True):
+            pass
+        before = _state()
+        assert before[-1] != start[-1]
+        ad._training_sdpa(*_qkv(), is_causal = True)
+        assert len(probes) == 1 and _cudnn_first(seen[0][-1]) and seen[0][:4] == before[:4]
+        assert _state() == before
+    finally:
+        torch.backends.cuda.enable_flash_sdp(start[0])
+        torch._C._set_sdp_priority_order(list(start[-1]))
