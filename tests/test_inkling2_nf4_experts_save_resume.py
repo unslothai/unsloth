@@ -148,11 +148,11 @@ def _nf4_model(tmp_path):
         from unsloth_zoo import packed_experts
         from unsloth_zoo.temporary_patches.inkling2 import patch_inkling2_moe_experts
     except Exception:
-        pytest.skip("unsloth_zoo without packed Inkling 2 experts")
-    from test_inkling2_support import _quantized_checkpoint
+        pytest.skip(reason = "unsloth_zoo without packed Inkling 2 experts")
+    from tests.test_inkling2_support import _quantized_checkpoint
 
     if not ink.register_inkling2_expert_dequantization():
-        pytest.skip("transformers without the Inkling 2 expert converters")
+        pytest.skip(reason = "transformers without the Inkling 2 expert converters")
     assert inkling2_packed.install_inkling2_packed_expert_loading()
     src, _ = _quantized_checkpoint(tmp_path, True)
     with patch.dict(os.environ, {"UNSLOTH_INKLING2_PACKED_EXPERTS": "1"}):
@@ -160,7 +160,7 @@ def _nf4_model(tmp_path):
     patch_inkling2_moe_experts()
     nf4 = inkling2_packed._nf4_converter()
     if nf4 is None:
-        pytest.skip("unsloth_zoo without the NF4 expert converter")
+        pytest.skip(reason = "unsloth_zoo without the NF4 expert converter")
     converted = 0
     # CPU bitsandbytes stands in for the GPU: only the placement check is bypassed.
     with patch.object(
@@ -169,7 +169,7 @@ def _nf4_model(tmp_path):
         for module in model.modules():
             converted += inkling2_packed._module_packed_to_nf4(module, nf4)[0]
     if not converted:
-        pytest.skip("the NF4 expert forward is not routed in this unsloth_zoo")
+        pytest.skip(reason = "the NF4 expert forward is not routed in this unsloth_zoo")
     live = {
         name: inkling2_packed.inkling2_nf4_expert_dense(param)
         for name, param in inkling2_packed.inkling2_nf4_expert_stacks(model).items()
