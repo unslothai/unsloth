@@ -6468,6 +6468,8 @@ export const vi = {
         "Tệp cũng sẽ bị xóa khỏi cuộc trò chuyện mà nó được đính kèm.",
       deleteImage: "Tệp cũng sẽ bị xóa khỏi thư viện Hình ảnh của bạn.",
       deleteVideo: "Tệp cũng sẽ bị xóa khỏi thư viện Video của bạn.",
+      deleteChatImage: "Hình ảnh cũng sẽ bị xóa khỏi thư viện Hình ảnh của bạn và cuộc trò chuyện nơi hình ảnh được tạo.",
+      deleteChatVideo: "Video cũng sẽ bị xóa khỏi thư viện Video của bạn và cuộc trò chuyện nơi video được tạo.",
       deleteAudio: "Tệp cũng sẽ bị xóa khỏi thư viện Âm thanh của bạn.",
       deleteSandbox: "Tệp cũng sẽ bị xóa khỏi cuộc trò chuyện đã tạo ra nó.",
       deleteModel: "Thao tác này sẽ xóa vĩnh viễn mô hình khỏi ổ đĩa.",

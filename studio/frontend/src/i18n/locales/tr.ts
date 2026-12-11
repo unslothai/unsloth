@@ -6471,6 +6471,8 @@ export const tr = {
       deleteAttachment: "Dosya, eklendiği sohbetten de kaldırılır.",
       deleteImage: "Görseller galerinizden de kaldırılır.",
       deleteVideo: "Video galerinizden de kaldırılır.",
+      deleteChatImage: "Görsel, Görseller galerinizden ve oluşturulduğu sohbetten de kaldırılır.",
+      deleteChatVideo: "Video, Videolar galerinizden ve oluşturulduğu sohbetten de kaldırılır.",
       deleteAudio: "Ses galerinizden de kaldırılır.",
       deleteSandbox: "Onu oluşturan sohbetten de kaldırılır.",
       deleteModel: "Bu işlem modeli diskten kalıcı olarak siler.",
