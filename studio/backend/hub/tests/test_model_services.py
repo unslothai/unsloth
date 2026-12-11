@@ -5409,12 +5409,12 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
         assert row.pending_drafter_filename == mtp_name
 
 
-def test_a_revision_size_answer_missing_a_path_is_asked_again(monkeypatch):
-    """Only a full answer is cached for good; a partial one retries after the negative TTL."""
+def test_one_revision_size_lookup_serves_every_quant(monkeypatch):
+    """Quants of one revision share a single bounded lookup; a failed one is retried after the TTL."""
     with gguf_variants._VARIANT_HASH_LOCK:
         gguf_variants._REVISION_FILE_SIZES.clear()
     replies = [
-        [SimpleNamespace(rfilename = "a.gguf", size = 10)],
+        RuntimeError("stalled"),
         [
             SimpleNamespace(rfilename = "a.gguf", size = 10),
             SimpleNamespace(rfilename = "b.gguf", size = 20),
@@ -5429,16 +5429,23 @@ def test_a_revision_size_answer_missing_a_path_is_asked_again(monkeypatch):
         **_kwargs,
     ):
         timeouts.append(timeout)
-        return SimpleNamespace(siblings = replies.pop(0))
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(siblings = reply)
 
     monkeypatch.setattr("huggingface_hub.HfApi.model_info", _model_info)
+    commit = "c" * 40
+    assert gguf_variants._revision_file_sizes("org/repo", commit, ("a.gguf",), None) is None
+    assert gguf_variants._revision_file_sizes("org/repo", commit, ("b.gguf",), None) is None
+    assert len(timeouts) == 1
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_NEG_TTL", 0.0)
-    paths = ("a.gguf", "b.gguf")
-    assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == {"a.gguf": 10}
-    full = {"a.gguf": 10, "b.gguf": 20}
-    assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
-    assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
-    # The listing waits on this lookup, so it must be bounded.
+    assert gguf_variants._revision_file_sizes("org/repo", commit, ("a.gguf",), None) == {
+        "a.gguf": 10
+    }
+    assert gguf_variants._revision_file_sizes("org/repo", commit, ("b.gguf", "c.gguf"), None) == {
+        "b.gguf": 20
+    }
     assert timeouts == [gguf_variants._GGUF_METADATA_TIMEOUT_SECONDS] * 2
 
 
