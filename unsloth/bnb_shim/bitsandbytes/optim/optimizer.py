@@ -483,11 +483,13 @@ _LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
 
 def _init_fresh(optimizer, active, device):
     """init_state on `device`: bitsandbytes zero-fills it on the current device; the fit gate credits it to `device`."""
-    fresh = [
-        (gindex, pindex, group, p)
-        for gindex, pindex, group, p in active
-        if len(optimizer.state[p]) == 0
-    ]
+    # Once per weight: a weight listed twice in a group (torch only warns) would otherwise allocate two pairs of paged
+    # moments, and bitsandbytes' page manager keeps the first pair after the second replaces it in the state.
+    fresh, seen = [], set()
+    for gindex, pindex, group, p in active:
+        if len(optimizer.state[p]) == 0 and id(p) not in seen:
+            seen.add(id(p))
+            fresh.append((gindex, pindex, group, p))
     if fresh:
         with torch.cuda.device(device):
             for gindex, pindex, group, p in fresh:

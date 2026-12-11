@@ -81,7 +81,7 @@ def _indexer_score_kernel(
     tl.static_assert(BLOCK_D >= HEAD_DIM)
 
 
-@triton.jit(do_not_specialize = ["n", "stride_r"])
+@triton.jit(do_not_specialize = ["n", "stride_a", "stride_b"])
 def _fill_ties_kernel(
     SCORE,
     THR,
@@ -89,7 +89,10 @@ def _fill_ties_kernel(
     PICKS,
     SCRATCH,
     n,
-    stride_r,
+    size_b,
+    stride_a,
+    stride_b,
+    stride_c,
     K1,
     BLOCK: tl.constexpr,  # score columns scanned per loop step
     BLOCK_K: tl.constexpr,  # K1 padded to a power of two, one tile over the picks row
@@ -97,13 +100,15 @@ def _fill_ties_kernel(
     row = tl.program_id(0).to(tl.int64)
     need = tl.load(NEED + row)
     if need > 0:
-        thr = tl.load(THR + row)
+        base = SCORE + (row // size_b) * stride_a + (row % size_b) * stride_b
+        # Compared in fp32 (exact for every key dtype): Triton 3.0 cannot lower a bf16 equality.
+        thr = tl.load(THR + row).to(tl.float32)
         found = need * 0
         for start in range(0, n, BLOCK):
             offs = start + tl.arange(0, BLOCK)
             live = (offs < n) & (found < need)
-            v = tl.load(SCORE + row * stride_r + offs, mask = live, other = 0.0)
-            hit = live & (v == thr)
+            v = tl.load(base + offs.to(tl.int64) * stride_c, mask = live, other = 0.0)
+            hit = live & (v.to(tl.float32) == thr)
             slot = found + tl.cumsum(hit.to(tl.int32), 0) - 1
             tl.store(SCRATCH + row * K1 + slot, offs.to(tl.int64), mask = hit & (slot < need))
             found += tl.sum(hit.to(tl.int32), 0)

@@ -47,14 +47,20 @@ _TORCH_BUDGET = 1 << 26
 
 
 def _tracing():
-    """torch.compile, or any other trace (make_fx, export, fake mode): a dispatch mode is active. A Triton launch
-    is invisible to such a trace (its output would replay as uninitialised memory), so the opaque op runs it."""
-    if torch.compiler.is_compiling():
+    """True under torch.compile or any trace (dispatch mode active): Triton launches and host branches go unseen."""
+    if torch.compiler.is_compiling() or _jit_tracing():
         return True
-    return _dispatch_stack_len() > 0
+    return _dispatch_stack_len() > 0 or _pre_dispatch_stack_len() > 0
 
 
 _dispatch_stack_len = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
+_jit_tracing = getattr(torch._C, "_is_tracing", lambda: False)
+try:
+    from torch._ops import _len_torch_dispatch_stack_pre_dispatch as _pre_dispatch_stack_len
+except ImportError:  # pragma: no cover - older torch
+
+    def _pre_dispatch_stack_len():
+        return 0
 
 
 def _count(key):
@@ -223,9 +229,33 @@ def _register():
     try:
         op = custom_op("unsloth::dsv41_indexer_score", mutates_args = ())(_indexer_score_op)
         op.register_fake(_indexer_score_fake)
-        return op
     except Exception:
         return None
+    try:
+        op.register_autograd(_indexer_score_backward, setup_context = _indexer_score_setup)
+    except Exception:
+        pass
+    return op
+
+
+def _indexer_score_setup(ctx, inputs, output):
+    q, index_k, weights, ratio, row_offset = inputs
+    ctx.save_for_backward(q, index_k, weights)
+    ctx.ratio, ctx.row_offset = ratio, row_offset
+
+
+def _indexer_score_backward(ctx, grad):
+    """The torch reference's own backward (the fused kernel has none): recompute it under autograd."""
+    inputs = ctx.saved_tensors
+    needs = ctx.needs_input_grad[:3]
+    with torch.enable_grad():
+        leaves = [t.detach().requires_grad_(need) for t, need in zip(inputs, needs)]
+        out = indexer_score_reference(*leaves, ctx.ratio, ctx.row_offset)
+        wanted = [t for t, need in zip(leaves, needs) if need]
+        got = (
+            iter(torch.autograd.grad(out, wanted, grad, allow_unused = True)) if wanted else iter(())
+        )
+    return (*(next(got) if need else None for need in needs), None, None)
 
 
 def _indexer_score_op(
@@ -330,47 +360,75 @@ def _tie_kernel_ok(score):
         and os.environ.get("UNSLOTH_DSV41_TIE_KERNEL", "1") != "0"
         and not is_rocm_torch(torch)
         and score.dtype in _KEY_DTYPES
-        and score.device not in _TIE_KERNEL_BROKEN
+        and (score.device, score.dtype) not in _TIE_KERNEL_BROKEN
     )
+
+
+def _row_layout(score):
+    dims = []
+    for size, stride in zip(score.shape[:-1], score.stride()[:-1]):
+        if size == 1:
+            continue
+        if dims and dims[-1][1] == size * stride:
+            dims[-1] = (dims[-1][0] * size, stride)
+        else:
+            dims.append((size, stride))
+    return dims or [(1, 0)]
+
+
+def _launch_tie_kernel(score, picks, low, need, scratch):
+    n, k1 = score.shape[-1], picks.shape[-1]
+    dims = _row_layout(score)
+    if len(dims) > 2:
+        # The kernel addresses two coalesced dims: more means one launch per leading index (no copy, no sync).
+        for i in range(score.shape[0]):
+            _launch_tie_kernel(score[i], picks[i], low[i], need[i], scratch[i])
+        return
+    (size_a, stride_a), (size_b, stride_b) = dims if len(dims) == 2 else (dims[0], (1, 0))
+    rows = size_a * size_b
+    _TIE_KERNEL[(rows,)](
+        score,
+        low.reshape(rows),
+        need.reshape(rows).to(torch.int32),
+        picks,
+        scratch,
+        n,
+        size_b,
+        stride_a,
+        stride_b,
+        score.stride(-1),
+        k1,
+        BLOCK = 1024,
+        BLOCK_K = _next_power_of_2(k1),
+        num_warps = 4,
+    )
+
+
+def _next_power_of_2(x):
+    return 1 << max(0, int(x) - 1).bit_length()
 
 
 def _fill_ties_on_device(score, picks, low, need, scratch):
     """Lowest-index ties fill the n-slots of ``picks`` in place: True if the kernel ran, False if it did not (picks
     untouched), None if it raised (picks and scratch may be partly written)."""
     global _TIE_KERNEL
-    if not (picks.is_contiguous() and scratch.is_contiguous()) or score.stride(-1) != 1:
+    if not (
+        picks.is_contiguous()
+        and scratch.is_contiguous()
+        and low.is_contiguous()
+        and need.is_contiguous()
+    ):
         return False
-    n, k1 = score.shape[-1], picks.shape[-1]
     try:
-        # No copy: a score whose rows do not flatten takes the host-checked path, free when no row ties.
-        flat = score.view(-1, n)
-    except RuntimeError:
-        return False
-    try:
-        import triton
-
         if _TIE_KERNEL is None:
             _TIE_KERNEL = _build_tie_kernel()
-        rows = flat.shape[0]
         with torch.cuda.device(score.device):
-            _TIE_KERNEL[(rows,)](
-                flat,
-                low.reshape(rows).contiguous(),
-                need.reshape(rows).to(torch.int32),
-                picks,
-                scratch,
-                n,
-                flat.stride(0),
-                k1,
-                BLOCK = 1024,
-                BLOCK_K = triton.next_power_of_2(k1),
-                num_warps = 4,
-            )
+            _launch_tie_kernel(score, picks, low, need, scratch)
         return True
     except Exception as exc:
         if _is_fatal(exc):
             raise
-        _TIE_KERNEL_BROKEN.add(score.device)
+        _TIE_KERNEL_BROKEN.add((score.device, score.dtype))
         return None
 
 
