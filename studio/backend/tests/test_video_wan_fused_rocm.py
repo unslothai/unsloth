@@ -64,8 +64,8 @@ def test_rocm_gfx1151_installs(rocm):
     assert wf.install(torch.float16, "cuda:0") is True
 
 
-# RDNA4, measured on discrete cards: self-check and per-block fused == stock bit for bit, Studio render faster
-MEASURED_RDNA = ["gfx1200", "gfx1201"]
+# R9700, measured: self-check and per-block fused == stock bit for bit, Studio render faster
+MEASURED_RDNA = ["gfx1201"]
 
 
 @pytest.mark.parametrize("arch", MEASURED_RDNA)
@@ -79,6 +79,7 @@ def test_rocm_measured_rdna_archs_install(rocm, arch):
 @pytest.mark.parametrize(
     "arch",
     [
+        "gfx1200",
         "gfx1100",
         "gfx1101",
         "gfx1102",
@@ -380,7 +381,7 @@ def _skip_without_amd_linker(exc):
         pytest.skip(f"no AMD linker for the offline build: {exc}")
 
 
-@pytest.mark.parametrize("arch", ["gfx1151", *MEASURED_RDNA])
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1200", *MEASURED_RDNA])
 def test_rocm_kernels_build_without_fused_multiply_add(tmp_path, monkeypatch, arch):
     try:
         asm = _amd_compile(True, tmp_path, monkeypatch, arch)
