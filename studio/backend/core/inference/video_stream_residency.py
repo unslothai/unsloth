@@ -215,8 +215,7 @@ def _cap_to_card(
 ) -> Optional[int]:
     """Cap the caching allocator at this process's share of the card on an oversubscribing host, so a full cache is
     flushed and the allocation retried (native Linux out-of-memory handling) instead of spilling to system memory.
-    Measured: LTX-2.5 INT8 streamed on an RTX 5090 (WSL2), renders 2-4 at 17.6 / 16.0 / 15.9 s and 29.6 GB reserved,
-    against 23.0 / 606 / 132 s and 35.2-36.5 GB uncapped. Returns the cap in MiB, or None when not applied."""
+    Returns the cap in MiB, or None when not applied."""
     if _off(VIDEO_DIT_RESIDENT_CARD_CAP_ENV) or not oversubscribing_host():
         return None
     try:
@@ -244,7 +243,8 @@ def _cap_to_card(
 
 
 def release_card_cap() -> None:
-    """Lift the caps ``_cap_to_card`` set (the video load is unloaded or rolled back). Never raises."""
+    """Lift the caps ``_cap_to_card`` set (unload / rollback). Never raises. torch < 2.10 cannot unset a fraction:
+    1.0 leaves the allocator capped at the card's total."""
     if not _CAPS:
         return
     try:
