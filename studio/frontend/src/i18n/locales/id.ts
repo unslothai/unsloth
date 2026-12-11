@@ -4743,6 +4743,9 @@ export const id = {
       overrideHint: "Otomatis memilih mode tercepat yang muat. Hapus centang GPU untuk membiarkannya bebas bagi chat atau proses lain.",
       modeLabel: "Mode",
       specLabel: "Tata letak",
+      rowShardedEmbedding: "Embedding dibagi per baris",
+      rowShardedEmbeddingHint:
+        "Finetuning penuh FSDP2: setiap GPU hanya mencari barisnya sendiri dari embedding input yang dapat dilatih, sehingga seluruh tabel tidak pernah dikumpulkan. Membantu kosakata besar. Diabaikan saat embedding dipindahkan ke CPU.",
       unavailable: "Tidak tersedia di sini",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",

@@ -4449,6 +4449,9 @@ export const ar = {
       overrideHint: "يختار الوضع التلقائي أسرع وضع مناسب. ألغِ تحديد وحدة GPU لتبقى متاحة للدردشة أو لتشغيل آخر.",
       modeLabel: "الوضع",
       specLabel: "التخطيط",
+      rowShardedEmbedding: "تضمين مجزأ حسب الصفوف",
+      rowShardedEmbeddingHint:
+        "التدريب الكامل مع FSDP2: كل وحدة GPU تبحث فقط في صفوفها من التضمين الداخلي القابل للتدريب، فلا يُجمع الجدول كاملا أبدا. مفيد للمفردات الكبيرة. يُتجاهل عند نقل التضمين إلى CPU.",
       unavailable: "غير متاح هنا",
       runChip: "{mode} · {count} GPU",
       rankGpu: "الرتبة {rank} · GPU {index}",

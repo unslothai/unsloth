@@ -4812,6 +4812,9 @@ export const es419 = {
       overrideHint: "Automático elige el modo más rápido que cabe. Desmarca una GPU para dejarla libre para el chat u otro entrenamiento.",
       modeLabel: "Modo",
       specLabel: "Distribución",
+      rowShardedEmbedding: "Embedding fragmentado por filas",
+      rowShardedEmbeddingHint:
+        "Ajuste completo con FSDP2: cada GPU consulta solo sus propias filas de un embedding de entrada entrenable, así que la tabla completa nunca se reúne. Ayuda con vocabularios grandes. Se ignora cuando el embedding se descarga a la CPU.",
       unavailable: "No disponible aquí",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rango {rank} · GPU {index}",

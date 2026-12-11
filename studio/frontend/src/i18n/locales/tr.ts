@@ -4744,6 +4744,9 @@ export const tr = {
       overrideHint: "Otomatik, sığan en hızlı modu seçer. Sohbet veya başka bir çalıştırma için boş bırakmak istediğiniz GPU'nun işaretini kaldırın.",
       modeLabel: "Mod",
       specLabel: "Düzen",
+      rowShardedEmbedding: "Satıra bölünmüş embedding",
+      rowShardedEmbeddingHint:
+        "FSDP2 tam ince ayar: her GPU eğitilebilir giriş embedding'inin yalnızca kendi satırlarına bakar, böylece tablonun tamamı hiç toplanmaz. Büyük sözlüklerde yardımcı olur. Embedding CPU'ya aktarıldığında yok sayılır.",
       unavailable: "Burada kullanılamaz",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Sıra {rank} · GPU {index}",

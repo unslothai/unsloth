@@ -4467,6 +4467,9 @@ export const en = {
         "Automatic picks the fastest mode that fits. Untick a GPU to leave it free for chat or another run. Training uses the GPUs in this machine only: multi-node training (for example two DGX Sparks) is not part of this release.",
       modeLabel: "Mode",
       specLabel: "Layout",
+      rowShardedEmbedding: "Row-sharded embedding",
+      rowShardedEmbeddingHint:
+        "FSDP2 full finetuning: each GPU looks up only its own rows of a trainable input embedding, so the whole table is never gathered. Helps large vocabularies. Ignored when the embedding is offloaded to CPU.",
       unavailable: "Not available here",
       runChip: "{mode} · {count} GPUs",
       rankGpu: "Rank {rank} · GPU {index}",

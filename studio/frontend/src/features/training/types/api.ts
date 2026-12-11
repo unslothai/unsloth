@@ -76,6 +76,7 @@ export interface TrainingStartRequest {
   parallel_mode?: ParallelModeChoice;
   parallel_spec?: string;
   gpu_ids?: number[];
+  fsdp2_row_sharded_embedding?: boolean;
   prefetch_depth: number | "auto";
   gguf_int8_base: GgufInt8Base;
   lora_base_precision: LoraBasePrecision;

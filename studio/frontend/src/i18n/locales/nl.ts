@@ -4791,6 +4791,9 @@ export const nl = {
       overrideHint: "Automatisch kiest de snelste modus die past. Vink een GPU uit om hem vrij te houden voor chat of een andere run.",
       modeLabel: "Modus",
       specLabel: "Indeling",
+      rowShardedEmbedding: "Embedding per rij verdeeld",
+      rowShardedEmbeddingHint:
+        "Volledige finetuning met FSDP2: elke GPU leest alleen zijn eigen rijen van een trainbare invoer-embedding, zodat de hele tabel nooit wordt verzameld. Helpt bij grote vocabulaires. Genegeerd als de embedding naar de CPU is verplaatst.",
       unavailable: "Hier niet beschikbaar",
       runChip: "{mode} · {count} GPU's",
       rankGpu: "Rank {rank} · GPU {index}",

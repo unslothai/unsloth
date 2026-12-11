@@ -4468,6 +4468,9 @@ export const ptBR = {
       overrideHint: "Automático escolhe o modo mais rápido que cabe. Desmarque uma GPU para deixá-la livre para o chat ou outro treinamento.",
       modeLabel: "Modo",
       specLabel: "Layout",
+      rowShardedEmbedding: "Embedding particionado por linhas",
+      rowShardedEmbeddingHint:
+        "Ajuste fino completo com FSDP2: cada GPU consulta apenas as próprias linhas de um embedding de entrada treinável, então a tabela inteira nunca é reunida. Ajuda com vocabulários grandes. Ignorado quando o embedding é descarregado para a CPU.",
       unavailable: "Indisponível aqui",
       runChip: "{mode} · {count} GPUs",
       rankGpu: "Rank {rank} · GPU {index}",

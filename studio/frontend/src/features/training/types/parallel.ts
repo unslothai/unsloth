@@ -74,10 +74,13 @@ export interface ParallelOverride {
   gpuIds: number[] | null;
   /** Only sent with "custom", e.g. "dp=2,tp=2". */
   spec: string;
+  /** Only sent with "fsdp2": Unsloth's UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING opt-in. Off by default. */
+  rowShardedEmbedding?: boolean;
 }
 
 export interface ParallelRequestFields {
   parallel_mode?: ParallelModeChoice;
   parallel_spec?: string;
   gpu_ids?: number[];
+  fsdp2_row_sharded_embedding?: boolean;
 }

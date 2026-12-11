@@ -4762,6 +4762,9 @@ export const cs = {
       overrideHint: "Automaticky vybere nejrychlejší režim, který se vejde. Zrušte zaškrtnutí GPU, kterou chcete nechat volnou pro chat nebo jiný běh.",
       modeLabel: "Režim",
       specLabel: "Rozvržení",
+      rowShardedEmbedding: "Embedding dělený po řádcích",
+      rowShardedEmbeddingHint:
+        "Plné dolaďování s FSDP2: každá GPU vyhledává jen své řádky trénovatelného vstupního embeddingu, takže se celá tabulka nikdy neshromažďuje. Pomáhá u velkých slovníků. Ignoruje se, když je embedding přesunut na CPU.",
       unavailable: "Zde nedostupné",
       runChip: "{mode} · GPU: {count}",
       rankGpu: "Rank {rank} · GPU {index}",

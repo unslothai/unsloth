@@ -4498,6 +4498,9 @@ export const it = {
       overrideHint: "Automatico sceglie la modalità più veloce che ci sta. Deseleziona una GPU per lasciarla libera per la chat o un'altra esecuzione.",
       modeLabel: "Modalità",
       specLabel: "Layout",
+      rowShardedEmbedding: "Embedding suddiviso per righe",
+      rowShardedEmbeddingHint:
+        "Finetuning completo FSDP2: ogni GPU legge solo le proprie righe di un embedding di input addestrabile, quindi la tabella intera non viene mai raccolta. Utile con vocabolari grandi. Ignorato quando l'embedding è scaricato sulla CPU.",
       unavailable: "Non disponibile qui",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",
