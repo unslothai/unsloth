@@ -99,8 +99,7 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
     except Exception:  # noqa: BLE001
         rm_stock = not row_mod_enabled()
     rm = "#rmstock" if rm_stock else ""
-    # the streamed tier's int8 GEMM (pinned or pageable stream; UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps it off)
-    # changes the bytes and the speed a verdict was raced on: its own verdict
+    # the streamed int8 GEMM changes the bytes and speed a verdict was raced on: its own verdict
     i8 = ""
     try:
         from .diffusion_minimax_h3_image_speed import speed_levers
@@ -108,7 +107,7 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
         pipe = getattr(state, "pipe", None)
         if "h3_int8_gemm_streamed" in (speed_levers(pipe) or ()):
             i8 = "#i8s"
-            # a Linear left the GEMM mid-session (its weight fell back to the per-call swap): a mixed route
+            # a Linear left the GEMM mid-session (per-call swap): a mixed route
             if any(
                 int(getattr(s, "left_gemm", 0) or 0) > 0
                 for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()

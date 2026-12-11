@@ -2243,10 +2243,7 @@ def replan_for_encoder(
 
 
 class ModuleListStreamer:
-    """Streams the non-resident members of a ModuleList from pageable host memory. Tensors keep their identity (plain
-    ones via ``.data``, torchao wrappers via ``swap_tensors``) so the int8 routes keyed on a Linear's weight engage as
-    with the pinned streamer; tied / unwrappable / non-strided tensors get a per-call swap and clear
-    ``keeps_parameters``."""
+    """Pageable streamer: tensors keep identity unless tied, unwrappable or non-strided (clears keeps_parameters)."""
 
     def __init__(self, modules: Any, device: Any, resident: int) -> None:
         import torch
@@ -2257,7 +2254,6 @@ class ModuleListStreamer:
         self.keeps_parameters = True
         self._host: dict = {}
         self._blocks: dict = {}
-        # GEMM Linears moved to the per-call swap at run time
         self.left_gemm = 0
         modules = list(modules)
         # host first: rebuilt after a spread pinned streamer, other blocks become resident, so free before placing
@@ -2318,9 +2314,7 @@ class ModuleListStreamer:
         moved: Any,
         rehome: bool = False,
     ) -> None:
-        """A refused wrapper swap (weakref) moves the tensor to the per-call swap, this call included. ``rehome``:
-        refused on the way back, so the slot takes a new host object over ``moved``. GEMM Linears get their row pad
-        back."""
+        """Refused wrapper swap: slot goes per-call. ``rehome``: refused on the way back, slot takes ``moved``."""
         import torch
 
         value = torch.nn.Parameter(moved, requires_grad = False) if kind == "p" else moved
@@ -2373,18 +2367,16 @@ class ModuleListStreamer:
 
 
 def _host_snapshot(tensor: Any) -> Any:
-    """Host data ``tensor`` is pointed back at after each call, or None (not re-wrappable, or non-strided)."""
     import torch
 
     from .diffusion_offload_prefetch import _inner, _plain_leaves, _rewrap
-
     try:
         if any(leaf.layout != torch.strided for leaf in _plain_leaves(tensor)):
             return None
         if not _inner(tensor):
             return tensor.data if type(tensor) in (torch.Tensor, torch.nn.Parameter) else None
         return _rewrap(tensor)
-    except Exception:  # noqa: BLE001 - not flattenable: the per-call swap stays
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -2416,7 +2408,6 @@ def _point_back(
     host: Any,
     check: bool = True,
 ) -> bool:
-    """False when a wrapper swap was refused: inner tensors are restored, the wrapper still reports the device."""
     from .diffusion_offload_prefetch import _inner, _rewrap
 
     if (
@@ -6350,7 +6341,6 @@ def demote_dit_blocks(
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:
         old.remove()
         new = ModuleListStreamer(blocks, device, keep)
-        # a rebuilt streamer that swaps a parameter per call leaves the GEMM: torchao's stock path needs the pads
         if gemm and getattr(old, "keeps_parameters", False) and not new.keeps_parameters:
             restore_row_pads(transformer)
     else:
@@ -6378,10 +6368,8 @@ def demote_dit_blocks(
             keep = resident
             new = _pinned(resident)
             if new is None:
-                # last resort: a pageable streamer that swaps parameters leaves torchao's stock path, which needs
-                # the row pads back (else cuBLASLt refuses packed row counts and torchao falls back to fp32 matmul)
                 new = ModuleListStreamer(blocks, device, resident)
-                # a pageable streamer that keeps the parameters keeps the streamed GEMM: no pads needed
+                # a per-call swap leaves the GEMM: row pads back, else cuBLASLt refuses packed row counts
                 padded = restore_row_pads(transformer) if gemm and not new.keeps_parameters else 0
                 logger.warning(
                     "diffusion.minimax_h3_image: the pinned DiT streamer could not be rebuilt: %d resident "

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image's pageable DiT streamer (pins off, or a host the pin budget declines) keeps each streamed
-tensor's identity, as the pinned prefetch streamer does, so the int8 routes keyed on a Linear's own weight (the
-streamed int8 GEMM, shared Q / K / V quant, fused SwiGLU) engage on both and the two render the same bytes. It used
-to swap in a new Parameter per call, which kept the GEMM off and rendered different images (LPIPS 0.10-0.23)."""
-
 from __future__ import annotations
 
 import sys
@@ -68,11 +63,9 @@ def _run(blocks, x):
 
 @pytest.fixture
 def copies(monkeypatch):
-    """A CPU stand-in for the host-to-device copy: a fresh copy each call, so pointing at it is observable."""
     import copy
 
     from core.inference import diffusion_offload_prefetch as op
-
     monkeypatch.setattr(op, "_to_device", lambda src, device: copy.deepcopy(src))
 
 
@@ -107,10 +100,8 @@ def test_the_pageable_streamer_keeps_every_tensor_object(h3i, copies, quant):
     assert torch.equal(got, want)
     for i, b in enumerate(blocks):
         during, ptrs = seen[id(b)]
-        # the same objects the Linear's int8 routes recorded, reading the copy while the block runs
         assert all(t is u for t, u in zip(during, before[id(b)]))
         assert (ptrs != host[id(b)]) == (i >= 1)
-        # and the host data again after it
         assert all(t is u for t, u in zip((b.proj.weight, b.proj.bias, b.gain), before[id(b)]))
         assert [_ptrs(t) for t in before[id(b)]] == host[id(b)]
     streamer.remove()
@@ -157,7 +148,6 @@ def test_remove_points_a_block_left_mid_forward_back_at_its_host_data(h3i, copie
     want = _run(blocks, x)
     streamer = h3i.ModuleListStreamer(blocks, "cpu", 0)
     entries = streamer._host[id(blocks[0])]
-    # an onload whose forward raised: the post-hook never ran
     streamer._onload(blocks[0], (x,))
     assert all(h3i._leaves_off(tensor, host) for *_k, tensor, host in entries)
     objects = [e[3] for e in entries]
@@ -168,8 +158,7 @@ def test_remove_points_a_block_left_mid_forward_back_at_its_host_data(h3i, copie
 
 
 def test_a_wrapper_weight_reports_its_payload_device_and_stays_a_parameter(h3i, monkeypatch):
-    """torchao wrappers are swapped whole each way: after the call the weight reports the host again, over host
-    payloads, and is still a Parameter (a one-way swap left it reporting the device over CPU payloads)."""
+    """Wrappers are swapped whole both ways: a one-way swap left the weight reporting the device over CPU payloads."""
     import torch
 
     blocks = _blocks(quant = True)
@@ -197,7 +186,6 @@ def test_a_wrapper_weight_reports_its_payload_device_and_stays_a_parameter(h3i, 
     assert blocks[0].proj.weight is w and w.device.type == "cpu"
     assert all(x.device.type == "cpu" for x in _plain_leaves(w))
     assert isinstance(w, torch.nn.Parameter)
-    # an onload whose post-hook never ran: remove points it back too
     streamer._onload(blocks[1], ())
     streamer.remove()
     w1 = blocks[1].proj.weight
@@ -214,7 +202,6 @@ def test_a_sparse_buffer_keeps_the_per_call_swap_and_remove_completes(h3i):
     x = torch.randn(2, 37, 256, dtype = torch.bfloat16)
     want = _run(blocks, x)
     streamer = h3i.ModuleListStreamer(blocks, "cpu", 0)
-    # a buffer keys no int8 route: the parameters keep their identity
     assert streamer.keeps_parameters
     hosts = {name: host for _o, _k, name, _t, host in streamer._host[id(blocks[1])]}
     assert hosts["sparse"] is None and hosts["weight"] is not None
@@ -224,8 +211,7 @@ def test_a_sparse_buffer_keeps_the_per_call_swap_and_remove_completes(h3i):
 
 
 def test_a_tied_tensor_keeps_the_per_call_swap(h3i, copies):
-    """A tensor two streamed blocks share would be pointed back by the first post-hook while the other block may
-    still read it (nested calls): it keeps the per-call swap, the untied ones keep their identity."""
+    """Tied tensors take the per-call swap: a post-hook would point it back while another block still reads it."""
     import torch
 
     blocks = _blocks()
@@ -234,7 +220,6 @@ def test_a_tied_tensor_keeps_the_per_call_swap(h3i, copies):
     x = torch.randn(2, 37, 256, dtype = torch.bfloat16)
     want = _run(blocks, x)
     streamer = h3i.ModuleListStreamer(blocks, "cpu", 0)
-    # a tied parameter: the int8 routes cannot rely on its identity
     assert not streamer.keeps_parameters
     hosts = {name: host for _o, _k, name, _t, host in streamer._host[id(blocks[1])]}
     assert hosts["gain"] is None and hosts["bias"] is None and hosts["weight"] is not None
@@ -258,8 +243,6 @@ def test_the_batch_verdict_key_names_the_streamed_int8_gemm(h3i, speed, monkeypa
 
 
 def test_a_refused_wrapper_swap_takes_the_per_call_swap_with_consistent_devices(h3i, monkeypatch):
-    """A weakref on a wrapper weight makes torch refuse the swap: the weight then streams per call (a device copy
-    in its slot for the call, the original back after), never one device reported over payloads on another."""
     import copy
     import weakref
 
@@ -337,9 +320,6 @@ def _consistent(t, device):
 
 
 def test_a_weakref_taken_mid_forward_leaves_a_consistent_host_weight(h3i, monkeypatch):
-    """The upload swap succeeds, then a weakref taken during the call refuses the swap back: the slot gets a host
-    wrapper that reports the host (never the device wrapper over host payloads), the weight streams per call from
-    then on, and remove() leaves a host weight."""
     import weakref
 
     blocks = _wrapper_blocks(h3i, monkeypatch)
@@ -367,9 +347,6 @@ def test_a_weakref_taken_mid_forward_leaves_a_consistent_host_weight(h3i, monkey
 def test_a_gemm_linear_that_falls_back_mid_render_gets_its_row_pad_back(
     h3i, speed, monkeypatch, late
 ):
-    """A streamed-GEMM Linear (row pad removed at install) whose weight falls back to the per-call swap at run time
-    leaves the GEMM: it is padded again for torchao's stock path, and the batch verdict stops being the pure GEMM
-    one. A Linear the GEMM never took keeps its shape."""
     import weakref
 
     import torch

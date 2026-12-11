@@ -190,9 +190,7 @@ def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
-    """The DiT streamer moves data into the same parameters: the pinned one, and the pageable ``ModuleListStreamer``
-    unless one of its tensors could not be re-wrapped (it then swaps in new ones per call, so the GEMM would always
-    fall back while the row pads were already lost). One with nothing left to stream swaps no parameter either."""
+    """Whether the DiT streamers keep their parameters: a streaming pageable one that swaps per call drops the GEMM."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
 
     streamers = [

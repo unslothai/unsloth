@@ -119,13 +119,11 @@ def test_a_streamer_with_nothing_to_stream_keeps_parameters(h3i, speed):
     assert every.streamed == 0 and not every.handles
     pipe = types.SimpleNamespace(_unsloth_h3_streamers = [every])
     assert speed._dit_streamer_keeps_parameters(pipe)
-    # the pageable streamer moves data into the same parameters too, so the streamed GEMM serves it
     some = h3i.ModuleListStreamer(blocks, "cpu", 1)
     some._unsloth_role = "transformer"
     assert some.keeps_parameters
     assert speed._dit_streamer_keeps_parameters(types.SimpleNamespace(_unsloth_h3_streamers = [some]))
     some.remove()
-    # one that swaps new tensors in per call (a tensor it could not re-wrap) keeps the stock path
     some = h3i.ModuleListStreamer(blocks, "cpu", 1)
     some._unsloth_role, some.keeps_parameters = "transformer", False
     assert not speed._dit_streamer_keeps_parameters(
@@ -503,8 +501,6 @@ def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_spli
 def test_the_pageable_last_resort_pads_the_int8_rows_only_off_the_gemm(
     h3i, speed, monkeypatch, keeps
 ):
-    """Pageable fallback after both pinned rebuilds fail: a streamer that swaps parameters leaves the GEMM, so the
-    row pads torchao's stock path needs come back; one that keeps them (the default) keeps the GEMM and no pads."""
     import torch
 
     pytest.importorskip("torchao")
@@ -590,8 +586,6 @@ def test_the_pageable_last_resort_pads_the_int8_rows_only_off_the_gemm(
 def test_a_pageable_to_pageable_demotion_pads_the_int8_rows_only_off_the_gemm(
     h3i, speed, monkeypatch, keeps
 ):
-    """An already pageable DiT demoted further: a rebuilt streamer that swaps a parameter per call leaves the GEMM,
-    so the row pads torchao's stock path needs come back; one that keeps them keeps the GEMM and no pads."""
     import torch
 
     pytest.importorskip("torchao")
