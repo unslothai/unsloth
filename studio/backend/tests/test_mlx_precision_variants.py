@@ -440,6 +440,7 @@ def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tm
         write_manifest("model", _REPO, "6-bit", files, **meta)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(model_config, "is_model_cached", lambda *a, **k: True)
+    monkeypatch.setattr("utils.hardware.hardware.is_apple_silicon", lambda: True)
     # A bare id opens a cached folder only when no revision holds a root checkpoint.
     config = model_config.ModelConfig.from_identifier(_REPO)
     loads = cached in ("folder", "embedding", "stray")
@@ -1164,6 +1165,43 @@ def test_an_update_requested_in_lowercase_reclaims_the_folder_it_replaced(monkey
     _publish(repo, "b" * 40, folder(b"new"), w._variant_reclaimer(_REPO, "bf16", plan, None))
     assert not (repo / "snapshots" / ("a" * 40) / "BF16" / "model.safetensors").exists()
     assert b"old" not in {b.read_bytes() for b in (repo / "blobs").iterdir()}
+
+
+def test_a_folder_update_keeps_a_gguf_cached_inside_the_folder(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+
+    from hub.workers import hf_download as w
+
+    repo = _cached_repo(monkeypatch, tmp_path, _REPO, "").parents[1]
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(repo.parent))
+    folder = lambda data: {"4-bit/config.json": b"{}", "4-bit/model.safetensors": data}
+    _publish(repo, "a" * 40, {**folder(b"old"), "4-bit/m-Q4_K_M.gguf": b"quant"}, None)
+    os.utime(repo / "snapshots" / ("a" * 40), (1, 1))
+    _publish(
+        repo, "b" * 40, folder(b"new"), lambda state: w._reclaim_mlx_copies(_REPO, "4-bit", state)
+    )
+    old = repo / "snapshots" / ("a" * 40) / "4-bit"
+    assert not (old / "model.safetensors").exists() and (old / "m-Q4_K_M.gguf").exists()
+    assert b"quant" in {b.read_bytes() for b in (repo / "blobs").iterdir()}
+
+
+@pytest.mark.parametrize("apple", [True, False])
+def test_a_bare_id_looks_for_cached_folders_only_where_mlx_loads(monkeypatch, apple):
+    from hub.utils import mlx_variants
+    from utils.models import model_config
+
+    seen = []
+    monkeypatch.setattr("utils.hardware.hardware.is_apple_silicon", lambda: apple)
+    monkeypatch.setattr(mlx_variants, "bare_load_precision_folder", lambda i: seen.append(i))
+    monkeypatch.setattr(mlx_variants, "stranded_root", lambda i: seen.append(i))
+    monkeypatch.setattr(model_config, "is_model_cached", lambda *a, **k: True)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    # Named like any repo: an MLX repo can be known by its card alone.
+    try:
+        model_config.ModelConfig.from_identifier("someone/Llama-4bit")
+    except Exception:
+        pass
+    assert seen == (["someone/Llama-4bit"] * 2 if apple else [])
 
 
 @pytest.mark.parametrize("target", ["BF16/m-BF16.gguf", "BF16/model.safetensors"])

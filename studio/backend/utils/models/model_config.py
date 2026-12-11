@@ -5181,9 +5181,10 @@ class ModelConfig:
             check_model = identifier
 
         precision_folder = None
-        from hub.utils.mlx_variants import looks_like_mlx_repo
+        from utils.hardware.hardware import is_apple_silicon
 
-        mlx_id = not is_local and not is_lora and looks_like_mlx_repo(identifier)
+        # Only an MLX load opens a precision folder; elsewhere the cache scan is pure cost.
+        mlx_id = not is_local and not is_lora and is_apple_silicon()
         if not gguf_variant and mlx_id:
             from hub.utils.mlx_variants import bare_load_precision_folder
             gguf_variant = bare_load_precision_folder(identifier)
