@@ -28,7 +28,11 @@ def test_local_shard_alias_is_the_same_object_every_step(one_rank, monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     _load_native()
     from torch.distributed.device_mesh import init_device_mesh
-    from torch.distributed.tensor import Shard, distribute_tensor
+
+    try:
+        from torch.distributed.tensor import Shard, distribute_tensor
+    except ImportError:
+        pytest.skip("no public torch.distributed.tensor (torch < 2.5)")
 
     from unsloth.models import fsdp2_bnb_optim
     from unsloth.models.fsdp2_bnb_optim import bnb_steps_cpu_tensors, localize_bnb_optimizer
@@ -76,3 +80,17 @@ def test_local_shard_alias_is_the_same_object_every_step(one_rank, monkeypatch):
     assert len(fsdp2_bnb_optim._SHARD_ALIASES) == before + 1
     del tmp
     assert len(fsdp2_bnb_optim._SHARD_ALIASES) == before
+
+
+def test_shard_alias_compiles_without_a_graph_break():
+    _load_native()
+    from unsloth.models import fsdp2_bnb_optim
+
+    local = torch.randn(8)
+    fsdp2_bnb_optim._shard_alias(local)  # warmed: a cache hit in eager
+    torch._dynamo.reset()
+    step = torch.compile(
+        lambda x: fsdp2_bnb_optim._shard_alias(x) * 2, fullgraph = True, dynamic = True, backend = "eager"
+    )
+    assert torch.equal(step(local), local * 2)
+    torch._dynamo.reset()

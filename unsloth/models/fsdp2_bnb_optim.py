@@ -161,7 +161,8 @@ def _shard_alias(local):
     if seen is not None and seen[0]() is local:
         alias = seen[1]
         if (
-            alias.data_ptr() == local.data_ptr()
+            # data_ptr would break a traced graph: compiled steps trust the cached shard's memory
+            (torch.compiler.is_compiling() or alias.data_ptr() == local.data_ptr())
             and alias.dtype == local.dtype
             and alias.shape == local.shape
             and alias.stride() == local.stride()
