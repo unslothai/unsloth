@@ -1143,6 +1143,7 @@ export const sv = {
       tasks: "Schemalagt",
       translate: "Översätt",
       characters: "Karaktärer",
+      monitor: "Övervakning",
       imagesDescription: "Generera bilder",
       videoDescription: "Generera videor",
       audioDescription: "Generera ljud",

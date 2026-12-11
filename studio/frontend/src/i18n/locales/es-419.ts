@@ -1197,6 +1197,7 @@ export const es419 = {
       tasks: "Programadas",
       translate: "Traducir",
       characters: "Personajes",
+      monitor: "Monitor",
       imagesDescription: "Generar imágenes",
       videoDescription: "Generar videos",
       audioDescription: "Generar audio",

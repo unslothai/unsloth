@@ -1094,6 +1094,7 @@ export const es = {
       tasks: "Programadas",
       translate: "Traducir",
       characters: "Personajes",
+      monitor: "Monitor",
       imagesDescription: "Generar imágenes",
       videoDescription: "Generar vídeos",
       audioDescription: "Generar audio",

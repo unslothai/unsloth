@@ -1093,6 +1093,7 @@ export const ru = {
       tasks: "Запланированные",
       translate: "Перевод",
       characters: "Персонажи",
+      monitor: "Монитор",
       imagesDescription: "Создать изображения",
       videoDescription: "Создать видео",
       audioDescription: "Создать аудио",

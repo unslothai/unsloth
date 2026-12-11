@@ -1095,6 +1095,7 @@ export const fr = {
       tasks: "Planifiées",
       translate: "Traduire",
       characters: "Personnages",
+      monitor: "Moniteur",
       imagesDescription: "Générer des images",
       videoDescription: "Générer des vidéos",
       audioDescription: "Générer de l’audio",

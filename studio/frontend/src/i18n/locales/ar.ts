@@ -1089,6 +1089,7 @@ export const ar = {
       tasks: "المجدولة",
       translate: "الترجمة",
       characters: "الشخصيات",
+      monitor: "المراقبة",
       imagesDescription: "توليد الصور",
       videoDescription: "توليد الفيديو",
       audioDescription: "توليد الصوت",

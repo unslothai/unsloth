@@ -1093,6 +1093,7 @@ export const ptBR = {
       tasks: "Agendadas",
       translate: "Traduzir",
       characters: "Personagens",
+      monitor: "Monitor",
       imagesDescription: "Gerar imagens",
       videoDescription: "Gerar vídeos",
       audioDescription: "Gerar áudio",

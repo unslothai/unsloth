@@ -1198,6 +1198,7 @@ export const pl = {
       tasks: "Zaplanowane",
       translate: "Tłumacz",
       characters: "Postacie",
+      monitor: "Monitor",
       imagesDescription: "Generuj obrazy",
       videoDescription: "Generuj wideo",
       audioDescription: "Generuj dźwięk",

@@ -34,6 +34,7 @@ import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
+  ActivityIcon,
   Cancel01Icon,
   ChefHatIcon,
   DashboardCircleIcon,
@@ -357,6 +358,13 @@ function PaletteContent() {
           >
             <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.75} />
             <span>{t("shell.navigation.characters")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}
+            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second", "usage"]}
+          >
+            <HugeiconsIcon icon={ActivityIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.monitor")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}

@@ -1093,6 +1093,7 @@ export const en = {
       tasks: "Scheduled",
       translate: "Translate",
       characters: "Characters",
+      monitor: "Monitor",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
       videoDescription: "Generate videos",
@@ -3088,6 +3089,13 @@ export const en = {
       description: "Monitor this Unsloth server's hardware and storage.",
       liveUpdates: "Live updates",
       floatingWindow: "Floating window",
+      monitorPage: "Monitor page",
+      monitorWindow: "Chart range",
+      monitorWindowDescription: "Adds a custom range next to 1m, 5m and 15m.",
+      monitorWindowOff: "Off",
+      monitorRefresh: "Refresh rate",
+      monitorRefreshDescription: "Slower rates use less CPU and network over a remote link.",
+      monitorWindowUnit: "min",
       showFloatingWindow: "Show floating window",
       showFloatingWindowDescription: "Keep CPU, RAM and GPU usage on screen over Unsloth.",
       liveMonitor: {

@@ -1138,6 +1138,7 @@ export const th = {
       tasks: "ตามกำหนดเวลา",
       translate: "แปลภาษา",
       characters: "ตัวละคร",
+      monitor: "มอนิเตอร์",
       imagesDescription: "สร้างรูปภาพ",
       videoDescription: "สร้างวิดีโอ",
       audioDescription: "สร้างเสียง",

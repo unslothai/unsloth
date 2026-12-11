@@ -142,6 +142,7 @@ import {
   PanelLeftIcon,
   LeftToRightListBulletIcon,
   LayerIcon,
+  ActivityIcon,
   ApiIcon,
   Clock01Icon,
   AiTranslateIcon,
@@ -1095,8 +1096,8 @@ function MoreMenuItem({
       className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {badge && <span className={NAV_TAG}>{badge}</span>}
+      <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
+      {badge && <span className={cn(NAV_TAG, "mr-auto")}>{badge}</span>}
       {spinner && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
       {newAction && (
         <button
@@ -3752,6 +3753,19 @@ export function AppSidebar() {
       },
       onIntent: () => {
         preloadSilently(router.preloadRoute({ to: "/translate" }));
+      },
+    },
+    monitor: {
+      icon: ActivityIcon,
+      label: t("shell.navigation.monitor"),
+      badge: t("shell.navigation.newBadge"),
+      active: pathname === "/monitor",
+      onClick: () => {
+        navigateFromRow({ to: "/monitor" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/monitor" }));
       },
     },
     characters: {

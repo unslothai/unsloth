@@ -1093,6 +1093,7 @@ export const hi = {
       tasks: "शेड्यूल्ड",
       translate: "अनुवाद",
       characters: "किरदार",
+      monitor: "मॉनिटर",
       imagesDescription: "इमेज बनाएँ",
       videoDescription: "वीडियो बनाएँ",
       audioDescription: "ऑडियो बनाएँ",

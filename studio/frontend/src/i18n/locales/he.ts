@@ -1124,6 +1124,7 @@ export const he = {
       tasks: "מתוזמנות",
       translate: "תרגום",
       characters: "דמויות",
+      monitor: "ניטור",
       imagesDescription: "יצירת תמונות",
       videoDescription: "יצירת סרטונים",
       audioDescription: "יצירת אודיו",
