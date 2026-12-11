@@ -56,7 +56,12 @@ _RANK_NEUTRAL_READS = {
     ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
-_DEVICE_MASKS = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+_DEVICE_MASKS = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+)
 # Environment scans during the import that only look at names with a prefix: (scanning function) -> prefix.
 _PREFIX_SCANS = {
     "unsloth_zoo/disk_utils.py:is_colab_environment": "COLAB_",

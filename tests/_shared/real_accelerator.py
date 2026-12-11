@@ -5,6 +5,13 @@
 
 from __future__ import annotations
 
+import os
+
+HIDDEN_ACCELERATORS = {
+    "CUDA_VISIBLE_DEVICES": "",
+    "ZE_AFFINITY_MASK": "-1",
+}
+
 _REAL_ACCELERATOR: bool | None = None
 _REAL_CUDA: bool | None = None
 
@@ -45,3 +52,11 @@ def has_real_cuda() -> bool:
     if _REAL_CUDA is None:
         _record()
     return _REAL_CUDA
+
+
+def hide_accelerators(env = None):
+    """Spawned gloo ranks: CPU only, also on CUDA / XPU hosts. Sets every device mask in `env` (default
+    os.environ) to no device and returns `env`."""
+    env = os.environ if env is None else env
+    env.update(HIDDEN_ACCELERATORS)
+    return env

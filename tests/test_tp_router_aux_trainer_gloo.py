@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from real_accelerator import hide_accelerators
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REPO = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
@@ -82,7 +83,7 @@ def _env(extra = None):
             ("UNSLOTH_CP_", "UNSLOTH_TP_", "UNSLOTH_PP_", "UNSLOTH_FSDP2", "UNSLOTH_EP_")
         )
     }
-    env["CUDA_VISIBLE_DEVICES"] = ""
+    hide_accelerators(env)
     env["UNSLOTH_FORCE_CPU"] = "1"
     # Keep the stock forward's unweighted aux term even where zoo weights it by the token share.
     env["UNSLOTH_CPU_ROUTER_AUX_GA"] = "0"
