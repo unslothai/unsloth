@@ -276,7 +276,14 @@ def _kernel_module():
     spec = importlib.util.spec_from_file_location(name, os.path.join(_OPT, "muon_half_gram.py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(name, None)
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined.
+        if has_real_cuda():
+            raise
+        pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
 
 
