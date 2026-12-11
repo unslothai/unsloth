@@ -150,7 +150,11 @@ def _census(model_type, user_skip = None):
     quantizer = AutoHfQuantizer.from_config(
         BitsAndBytesConfig(llm_int8_skip_modules = skip, **kw), pre_quantized = False
     )
-    assert type(quantizer).__name__ == "Bnb4BitHfQuantizer"
+    # Unsloth's fp8 -> NF4 load registers a Bnb4BitHfQuantizer subclass process-wide, identical to its parent on a
+    # load without the parked fp8 block: what matters is that this is the bnb 4-bit quantizer.
+    from transformers.quantizers.quantizer_bnb_4bit import Bnb4BitHfQuantizer
+
+    assert isinstance(quantizer, Bnb4BitHfQuantizer), type(quantizer)
     quantizer._process_model_before_weight_loading(model, device_map = None)
     out = collections.defaultdict(set)
     for name, module in model.named_modules():
