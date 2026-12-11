@@ -211,7 +211,7 @@ def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
         from triton.compiler import ASTSource
         import triton.backends.amd  # noqa: F401
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no Triton AMD backend: {exc}")
+        pytest.skip(f"no Triton AMD backend: {exc}")  # CPU-only Triton builds lack the hip target
     sigs = {
         "modnorm": (
             {
@@ -432,7 +432,7 @@ def test_rocm_kernels_match_the_stock_chain_in_the_interpreter(tmp_path):
         timeout = 600,
     )
     if "TRITON_INTERPRET" in r.stderr and "not supported" in r.stderr:
-        pytest.skip("Triton interpreter unavailable")
+        pytest.skip("Triton interpreter unavailable")  # Triton < 3.x ships no interpreter
     assert r.returncode == 0 and "OK" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]
 
 
@@ -492,7 +492,9 @@ def test_rocm_affine_norm_guard():
 
 def test_eligible_consults_the_affine_guard_on_rocm_only():
     import inspect
-    src = inspect.getsource(wf._eligible)
+
+    # whitespace-collapsed: the formatter may wrap the condition
+    src = " ".join(inspect.getsource(wf._eligible).split())
     assert (
         "is_rocm_torch(torch) and not isinstance(norm2, torch.nn.Identity) and not _rocm_affine_ok(norm2, x)"
         in src
