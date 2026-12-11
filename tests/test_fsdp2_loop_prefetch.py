@@ -372,7 +372,9 @@ def test_two_gloo_ranks_real_fully_shard(checkpoint):
     dist = pytest.importorskip("torch.distributed")
     pytest.importorskip("torch.distributed.fsdp")
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("gloo backend unavailable")
+        pytest.skip(
+            "torch.distributed was built without the gloo backend, so two CPU ranks cannot run here"
+        )
     import torch.multiprocessing as mp
 
     ctx = mp.get_context("spawn")
