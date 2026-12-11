@@ -81,3 +81,7 @@ test("API page: info glyph before the chevron, hover-only hints, and a per-reque
   assert.match(page, /onSelect=\{\(\) => onDelete\(entry\.id\)\}/);
   assert.match(read("features/chat/api/chat-api.ts"), /\/api\/inference\/monitor\/\$\{encodeURIComponent\(id\)\}`, \{\s*method: "DELETE"/);
 });
+
+test("Settings marks the Characters tab as New", () => {
+  assert.match(read("features/settings/settings-dialog.tsx"), /labelKey: "settings\.tabs\.characters",\s*icon: MaskTheater02Icon,\s*badgeKey: "shell\.navigation\.newBadge",/);
+});
