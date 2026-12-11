@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import type { ModelStamp } from "../model-switch";
 import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
@@ -6424,8 +6425,18 @@ export function createOpenAIStreamAdapter(
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
+      const modelStamp: ModelStamp = {
+        modelId: params.checkpoint,
+        ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
+        ...((externalSelection?.modelId ?? selectedModelSummary?.name)
+          ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
+          : {}),
+        providerType: externalProvider?.providerType ?? "local",
+        ...(externalProvider?.name ? { providerName: externalProvider.name } : {}),
+      };
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
+        modelStamp,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -9586,6 +9597,7 @@ export function createOpenAIStreamAdapter(
                   }
                 : undefined,
               responseDetails: buildResponseDetails(finishedAt),
+              modelStamp,
               timing: finalTiming,
               ...generationCustom(),
               ...roleplayCustom,
