@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 4-bit base moved to the int8 LoRA kernels keeps its NF4 master for every weight read: merges and
-exports write the NF4 master plus the adapter, never the int8 codes the training GEMMs use."""
-
 import pytest
 import torch
 
@@ -57,7 +54,6 @@ def _qlora_proj(
 
 
 def _attach_cpu_state(base, model = None):
-    """What attach_int8_nf4_base leaves on a GPU: int8 codes of the NF4 master, master offloaded."""
     from bitsandbytes.functional import dequantize_4bit
 
     weight = base.weight
@@ -77,7 +73,6 @@ def _attach_cpu_state(base, model = None):
     state._key = state._weight_key(weight)
     base.__dict__["_unsloth_fp8_lora"] = state
     if model is not None:
-        # enable_fp8_lora tracks the converted bases on the model it converted.
         from unsloth.models.float8_training import _fp8_lora_owner
         _fp8_lora_owner(model).__dict__["_unsloth_fp8_lora_bases"] = (base,)
     return state
@@ -95,14 +90,12 @@ def test_legacy_merge_after_conversion_is_bitwise_the_unconverted_merge(cpu_dequ
     with torch.no_grad():
         reference, _ = save._merge_lora(proj, "proj.weight")
     state = _attach_cpu_state(proj.base_layer)
-    # The training path still sees the int8 proxy.
     W, W_quant, *_ = kutils.get_lora_parameters(proj)
     assert W is state.proxy and W_quant is state
     with torch.no_grad():
         converted, _ = save._merge_lora(proj, "proj.weight")
     assert converted.dtype == reference.dtype
     assert torch.equal(converted, reference)
-    # The int8 approximation differs from the NF4 master, so the check above can fail.
     approx = state._dense(None)
     assert not torch.equal(
         approx, kutils.fast_dequantize(proj.base_layer.weight, proj.base_layer.weight.quant_state)
@@ -115,7 +108,6 @@ def test_master_lora_parameters_skip_the_proxy(cpu_dequant):
     W, W_quant, A, B, s, bias = kutils.get_lora_master_parameters_bias(proj)
     assert W is proj.base_layer.weight and W_quant is proj.base_layer.weight.quant_state
     assert A is proj.lora_A["default"].weight and s == proj.scaling["default"]
-    # The training read is unchanged.
     W, W_quant, *_ = kutils.get_lora_parameters_bias(proj)
     assert W is state.proxy and W_quant is state
 
@@ -187,8 +179,7 @@ def test_legacy_merged_save_after_conversion_is_bitwise_the_unconverted_save(cpu
 
 
 def test_generic_merge_reads_the_master_beside_its_quant_state(cpu_dequant, tmp_path, monkeypatch):
-    """save_pretrained_merged / push_to_hub_merged / GGUF (and Studio's export through them) merge in
-    unsloth_zoo, which decodes a live 4-bit base itself: its master must be back beside its quant state."""
+    """unsloth_zoo's generic merge decodes a live 4-bit base itself, so its master must sit beside its quant state."""
     import unsloth_zoo.saving_utils as zoo_saving
 
     from unsloth import save

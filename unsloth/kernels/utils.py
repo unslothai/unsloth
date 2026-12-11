@@ -690,9 +690,7 @@ def get_lora_parameters_bias(proj):
 
 
 def get_lora_master_parameters_bias(proj):
-    """get_lora_parameters_bias for weight reads (LoRA merge, export): a 4-bit base on the int8 LoRA kernels hands
-    back its packed 4-bit master and quant state (on its GPU when the master sits in host RAM), never the int8 proxy
-    the training GEMMs use, which only approximates it."""
+    """Weight reads: a 4-bit base on the int8 LoRA kernels yields its NF4 master, not the int8 proxy."""
     base_layer = getattr(proj, "base_layer", proj)
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is None or not getattr(type(state), "_unsloth_int8_nf4", False):

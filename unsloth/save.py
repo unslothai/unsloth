@@ -8698,7 +8698,6 @@ def unsloth_generic_save(
         try:
             from unsloth.models.float8_training import int8_nf4_masters_resident
 
-            # A 4-bit base on the int8 LoRA kernels: the merge decodes its 4-bit master, on its GPU.
             _merge_stack.enter_context(int8_nf4_masters_resident(model))
             _gguf_resolver = (
                 None

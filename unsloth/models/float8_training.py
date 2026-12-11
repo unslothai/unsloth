@@ -2299,9 +2299,7 @@ def _prepare_fp8_lora_loss(model):
 
 @contextlib.contextmanager
 def int8_nf4_masters_resident(model):
-    """Weight reads outside the training forward (merge, export): every 4-bit base on the int8 LoRA kernels has
-    its packed 4-bit master back on its GPU beside its quant state, then in host RAM again after. Readers that
-    decode the master themselves (unsloth_zoo's merge, PEFT's dequantize) never see a host copy or the int8 codes."""
+    """Restore int8-LoRA bases' NF4 masters to GPU for merge/export reads that decode them; offload again after."""
     restored = []
     try:
         owner = _fp8_lora_owner(model)
