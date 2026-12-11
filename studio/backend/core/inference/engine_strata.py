@@ -257,8 +257,7 @@ def _count_message(message: dict) -> dict:
             blocks.append({"type": "text", "text": content})
         for call in message.get("tool_calls") or ():
             fn = call.get("function", call)
-            # The pinned endpoint accepts serialized arguments and applies the same
-            # parser as chat, including for truncated calls replayed from history.
+            # The pinned endpoint parses serialized arguments like chat, even for truncated replayed calls.
             blocks.append(
                 {
                     "type": "tool_use",
@@ -338,7 +337,6 @@ class Strata(ServerEngine):
         from utils.subprocess_compat import windows_hidden_subprocess_kwargs
         from .engine_install import engine_lease, installed, install_environment
 
-        # This previews the same file set the launcher checks, without setup or downloads.
         with engine_lease(self.id):
             info = installed(self.id)
             if info is None:
@@ -391,9 +389,7 @@ class Strata(ServerEngine):
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
         current_roots = (legacy, saved, original, linked) if catalog else (legacy,)
         roots = [(d, launch.env_path) for d in current_roots if d]
-        # Old installs may own weights at absolute paths used by their rollback profiles.
-        # Prefer this install's files, then an older copy of the selected build; a finished
-        # download anywhere comes before an unfinished one.
+        # Older env-* installs may own weights; finished downloads beat partial, ties go to this install.
         if launch.env_path.name.startswith("env-"):
             for prior in sorted(launch.env_path.parent.glob("env-*")):
                 if (
