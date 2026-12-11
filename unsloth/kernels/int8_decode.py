@@ -53,15 +53,18 @@ def device_supported(device) -> bool:
 
 
 def _launch_errors():
+    # Written-out imports: each class may be missing on some Triton release, so each is tried on its own.
     errors = []
-    for module, name in (
-        ("triton.runtime.errors", "OutOfResources"),
-        ("triton.compiler.errors", "CompilationError"),
-    ):
-        try:
-            errors.append(getattr(__import__(module, fromlist = [name]), name))
-        except Exception:
-            pass
+    try:
+        from triton.runtime.errors import OutOfResources
+        errors.append(OutOfResources)
+    except Exception:
+        pass
+    try:
+        from triton.compiler.errors import CompilationError
+        errors.append(CompilationError)
+    except Exception:
+        pass
     return tuple(errors)
 
 
