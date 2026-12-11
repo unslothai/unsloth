@@ -3,16 +3,13 @@
 
 """Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
 pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
-(T4) or bf16 (eager loads: GGUF, speed off) CUDA, or ROCm on a measured arch (gfx1151) with Triton 3.6 or 3.8+, no grad,
-not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0 (all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only),
-UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only), UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0 (ROCm only)."""
+(T4) or bf16 (eager loads) CUDA or ROCm gfx1151, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0 (all),
+_BF16=0 (bf16 loads only), _ROPE=0 (rotary only), UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0 (ROCm only)."""
 
 from __future__ import annotations
 
 import functools
 import os
-import re
-import sys
 import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
@@ -26,13 +23,6 @@ WAN_FUSED_ANY_LENGTH_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ANY_LENGTH"
 # bf16 loads only (fp16 stays on): UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0
 WAN_FUSED_BF16_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_BF16"
 WAN_LEAN_TEMB_ENV = "UNSLOTH_DIFFUSION_WAN_LEAN_TEMB"
-# ROCm only (NVIDIA unchanged): UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0
-WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
-# ROCm archs where the fused block was measured faster than stock with the self-check passing; others keep stock.
-_ROCM_ARCHS = frozenset({"gfx1151"})
-# Measured stacks: Triton 3.6 (Linux ROCm wheels) and 3.8+ (Windows ROCm). 3.7.x miscompiles on gfx1151
-# (triton#11378, fixed in 3.8), so it keeps stock.
-_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
 # Self-check tokens (the full stock reference at 1280x704x121 needs ~4 GiB of float32 modulation); a multiple of 16.
 _VERIFY_TOKENS = 4096
 _MODULE = "diffusers.models.transformers.transformer_wan"
@@ -62,80 +52,6 @@ def _bf16_disabled() -> bool:
     return (os.environ.get(WAN_FUSED_BF16_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-def _rocm_disabled() -> bool:
-    return (os.environ.get(WAN_FUSED_ROCM_ENV) or "").strip().lower() in ("0", "off", "false", "no")
-
-
-def _triton_version() -> tuple:
-    try:
-        import triton
-        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
-        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
-    except Exception:  # noqa: BLE001
-        return (0, 0)
-
-
-def _rocm_triton_ok() -> bool:
-    v = _triton_version()
-    return v == _ROCM_TRITON_MEASURED[0] or v >= _ROCM_TRITON_MEASURED[1]
-
-
-def _rocm_toolchain_ok() -> bool:
-    """Windows Triton builds its launcher with MSVC: without the CRT headers every JIT fails, so keep stock."""
-    if sys.platform != "win32":
-        return True
-    try:
-        from .._msvc_env import crt_headers_reachable
-        return bool(crt_headers_reachable())
-    except Exception:  # noqa: BLE001
-        return True
-
-
-def _gfx_arch(index: Optional[int] = None) -> str:
-    """gfx name of card ``index`` (None: the current one), "" when unreadable."""
-    try:
-        import torch
-
-        if not torch.cuda.is_available():
-            return ""
-        props = torch.cuda.get_device_properties(
-            torch.cuda.current_device() if index is None else index
-        )
-        return str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-@functools.lru_cache(maxsize = 16)
-def _rocm_card_ok(index: Optional[int]) -> bool:
-    """Card ``index`` (None: the current one) is a measured arch; a mixed-GPU host may hold others."""
-    return _gfx_arch(index) in _ROCM_ARCHS
-
-
-def _rocm_call_ok(x: Any) -> bool:
-    """Per call on ROCm: a kill switch set after load, or a block on an unmeasured card of a mixed host, keeps stock."""
-    return not _rocm_disabled() and _rocm_card_ok(getattr(x.device, "index", None))
-
-
-def _device_index(device: Any) -> Optional[int]:
-    """Card index of ``device``; a bare "cuda" is the current card (the per-arch cache is keyed by index)."""
-    try:
-        import torch
-        index = torch.device(device).index
-        return torch.cuda.current_device() if index is None else index
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _rocm_wanted(device: Any) -> bool:
-    return (
-        not _rocm_disabled()
-        and _rocm_triton_ok()
-        and _rocm_toolchain_ok()
-        and _rocm_card_ok(_device_index(device))
-    )
-
-
 def _dtypes() -> tuple:
     """Activation dtypes the fused block takes: fp16, and bf16 unless UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0."""
     import torch
@@ -143,9 +59,8 @@ def _dtypes() -> tuple:
 
 
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
-    """An fp16 or bf16 CUDA load with Triton available (ROCm: a measured arch and Triton, see _rocm_wanted); fp32 loads
-    keep the stock forward. A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks
-    (GGUF, speed off, ROCm without a passing compile probe)."""
+    """An fp16 or bf16 CUDA load with Triton available (ROCm: gfx1151 + Triton 3.6 / 3.8+, _rocm_wanted); fp32 loads keep
+    stock. A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, eager)."""
     if disabled():
         return False
     try:
@@ -164,12 +79,10 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
 def _kernels() -> Optional[dict]:
     """Build the Triton kernels once; None when Triton is unavailable (the stock forward then stays)."""
     try:
-        import torch
         import triton
         import triton.language as tl
     except Exception:  # noqa: BLE001
         return None
-    rocm = is_rocm_torch(torch)
 
     # L only splits the row id into (sample, token): no alignment depends on it.
     any_length = (os.environ.get(WAN_FUSED_ANY_LENGTH_ENV) or "").strip().lower() not in (
@@ -180,21 +93,12 @@ def _kernels() -> Optional[dict]:
     )
     unspec = ["L"] if any_length else []
 
-    if rocm:
-        # AMDGPU has no PTX; with enable_fp_fusion=False the AMD backend's LLVM keeps the multiply and the add
-        # separately rounded (no v_fma), which the per-device self-check confirms bit for bit.
-        @triton.jit
-        def _mul_rn(a, b):
-            return a * b
-
-    else:
-
-        @triton.jit
-        def _mul_rn(a, b):
-            # enable_fp_fusion=False is not enough (ptxas forms FFMA2 on sm_100), hence inline PTX.
-            return tl.inline_asm_elementwise(
-                "mul.rn.f32 $0, $1, $2;", "=r,r,r", [a, b], dtype = tl.float32, is_pure = True, pack = 1
-            )
+    @triton.jit
+    def _mul_rn(a, b):
+        # enable_fp_fusion=False is not enough (ptxas forms FFMA2 on sm_100), hence inline PTX.
+        return tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=r,r,r", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+        )
 
     @triton.jit(do_not_specialize = unspec)
     def _modnorm(
@@ -315,6 +219,16 @@ def _kernels() -> Optional[dict]:
         tl.store(oo, even.to(OUT.dtype.element_ty), mask = mask)
         tl.store(oo + 1, odd.to(OUT.dtype.element_ty), mask = mask)
 
+    import torch
+
+    if is_rocm_torch(torch):
+        # AMDGPU has no PTX. With enable_fp_fusion=False the AMD backend keeps each multiply and add separately rounded
+        # (no v_fma), which the per-device self-check confirms bit for bit. Rebound after the kernels (they resolve it
+        # at compile time), so the NVIDIA kernels' source lines and Triton cache keys stay as they were.
+        @triton.jit
+        def _mul_rn(a, b):  # noqa: F811
+            return a * b
+
     block = 1024
 
     def _grid(rows: int, d: int) -> tuple:
@@ -427,6 +341,102 @@ def _kernels() -> Optional[dict]:
     }
 
 
+# ROCm only (NVIDIA unchanged): UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0
+WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
+# ROCm archs where the fused block was measured faster than stock with the self-check passing; others keep stock.
+_ROCM_ARCHS = frozenset({"gfx1151"})
+# Measured stacks: Triton 3.6 (Linux ROCm wheels) and 3.8+ (Windows ROCm). 3.7.x miscompiles on gfx1151
+# (triton#11378, fixed in 3.8), so it keeps stock.
+_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
+
+
+def _rocm_disabled() -> bool:
+    return (os.environ.get(WAN_FUSED_ROCM_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _triton_version() -> tuple:
+    try:
+        import re
+
+        import triton
+
+        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    except Exception:  # noqa: BLE001
+        return (0, 0)
+
+
+def _rocm_triton_ok() -> bool:
+    v = _triton_version()
+    return v == _ROCM_TRITON_MEASURED[0] or v >= _ROCM_TRITON_MEASURED[1]
+
+
+def _rocm_toolchain_ok() -> bool:
+    """Windows Triton builds its launcher with MSVC: without the CRT headers every JIT fails, so keep stock."""
+    import sys
+
+    if sys.platform != "win32":
+        return True
+    try:
+        from .._msvc_env import crt_headers_reachable
+        return bool(crt_headers_reachable())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _gfx_arch(index: Optional[int] = None) -> str:
+    """gfx name of card ``index`` (None: the current one), "" when unreadable."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return ""
+        props = torch.cuda.get_device_properties(
+            torch.cuda.current_device() if index is None else index
+        )
+        return str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@functools.lru_cache(maxsize = 16)
+def _rocm_card_ok(index: Optional[int]) -> bool:
+    """Card ``index`` (None: the current one) is a measured arch; a mixed-GPU host may hold others."""
+    return _gfx_arch(index) in _ROCM_ARCHS
+
+
+def _rocm_call_ok(x: Any) -> bool:
+    """Per call on ROCm: a kill switch set after load, or a block on an unmeasured card of a mixed host, keeps stock."""
+    return not _rocm_disabled() and _rocm_card_ok(getattr(x.device, "index", None))
+
+
+def _is_rocm() -> bool:
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
+
+
+def _device_index(device: Any) -> Optional[int]:
+    """Card index of ``device``; a bare "cuda" is the current card (the per-arch cache is keyed by index)."""
+    try:
+        import torch
+        index = torch.device(device).index
+        return torch.cuda.current_device() if index is None else index
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wanted(device: Any) -> bool:
+    return (
+        not _rocm_disabled()
+        and _rocm_triton_ok()
+        and _rocm_toolchain_ok()
+        and _rocm_card_ok(_device_index(device))
+    )
+
+
 def _stats(x: Any, eps: float) -> tuple:
     """Per-row (mean, rstd) from PyTorch's own layer norm on the fp16 / bf16 rows: bit-identical to ``layer_norm(x.float())``."""
     import torch
@@ -468,7 +478,12 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
 
     if not torch.is_tensor(x) or x.dtype not in _dtypes() or not x.is_cuda or x.dim() != 3:
         return False
-    if is_rocm_torch(torch) and not _rocm_call_ok(x):
+    # ROCm: per call, a kill switch set after load or an unmeasured card keeps stock; any grad mode too (the kernels'
+    # outputs carry no autograd graph, so a trainable attn / ffn child would lose its gradient), and a row start off
+    # 16 bytes (an offset view can take PyTorch's rowwise HIP layer norm instead of the vectorized one checked).
+    if is_rocm_torch(torch) and (
+        not _rocm_call_ok(x) or torch.is_grad_enabled() or x.data_ptr() % 16
+    ):
         return False
     if torch.is_grad_enabled() and (
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
@@ -700,7 +715,8 @@ def _lean_block(
 
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
-    if _lean_ok(block, args[2]):
+    # ROCm kill switch flipped after load: the exact diffusers forward ROCm ran before, not the lean variant
+    if _lean_ok(block, args[2]) and not (_rocm_disabled() and _is_rocm()):
         return _lean_block(block, *args)
     return stock(block, *args)
 
@@ -763,6 +779,9 @@ def _make_forward(stock: Callable) -> Callable:
             temb.dtype,
             not hasattr(self.norm2, "weight") or self.norm2.weight is None,
         )
+        if _is_rocm():
+            # ROCm: the width picks PyTorch's HIP layer norm launch, so a verdict covers one width only
+            key = key + (hidden_states.shape[-1],)
         ok = _VERIFIED.get(key)
         if ok is None:
             numel = hidden_states.numel()

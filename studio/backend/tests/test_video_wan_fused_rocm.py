@@ -152,6 +152,55 @@ def test_eligible_consults_the_rocm_guard(rocm, monkeypatch):
     assert calls == [fake]
 
 
+class _FakeX:
+    dtype = torch.bfloat16
+    is_cuda = True
+    requires_grad = False
+    shape = (1, 8, 64)
+    device = types.SimpleNamespace(index = 0)
+
+    def __init__(self, ptr = 4096):
+        self.ptr = ptr
+
+    def dim(self):
+        return 3
+
+    def data_ptr(self):
+        return self.ptr
+
+
+def _reaches_later_checks(monkeypatch, x):
+    reached = []
+    monkeypatch.setattr(torch, "is_tensor", lambda t: True)
+    monkeypatch.setattr(wf, "_thread_compiling", lambda: reached.append(True) or True)
+    assert wf._eligible(torch.nn.Module(), x, None, None) is False
+    return bool(reached)
+
+
+def test_rocm_grad_mode_keeps_stock(rocm, monkeypatch):
+    # the kernels' outputs carry no autograd graph: a trainable attn / ffn child would silently lose its gradient
+    with torch.no_grad():
+        assert _reaches_later_checks(monkeypatch, _FakeX())
+    with torch.inference_mode():
+        assert _reaches_later_checks(monkeypatch, _FakeX())
+    with torch.enable_grad():
+        assert not _reaches_later_checks(monkeypatch, _FakeX())
+
+
+def test_rocm_misaligned_rows_keep_stock(rocm, monkeypatch):
+    with torch.no_grad():
+        assert not _reaches_later_checks(monkeypatch, _FakeX(ptr = 4096 + 2))
+        assert _reaches_later_checks(monkeypatch, _FakeX(ptr = 4096 + 16))
+
+
+def test_nvidia_eligibility_is_unchanged(monkeypatch):
+    # NVIDIA: grad mode with frozen params and an offset view still reach the later checks, exactly as before
+    monkeypatch.setattr(wf, "is_rocm_torch", lambda *_a, **_k: False)
+    monkeypatch.setattr(wf, "_rocm_call_ok", lambda x: pytest.fail("ROCm guard read on NVIDIA"))
+    with torch.enable_grad():
+        assert _reaches_later_checks(monkeypatch, _FakeX(ptr = 4096 + 2))
+
+
 def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
     """amdgcn assembly of each fused kernel for gfx1151, built offline by Triton's AMD backend (own cache dir: the
     two _mul_rn variants are closures, which Triton's on-disk cache key does not tell apart)."""
@@ -233,6 +282,8 @@ def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
     }
     real_is_rocm = wf.is_rocm_torch
     wf._kernels.cache_clear()
+    # the closure publisher leaves the first build's _mul_rn as a module global; drop it so each build hashes its own
+    monkeypatch.delitem(wf.__dict__, "_mul_rn", raising = False)
     wf.is_rocm_torch = lambda *_a, **_k: rocm_variant
     try:
         k = wf._kernels()
@@ -270,8 +321,36 @@ def test_rocm_kernels_build_for_gfx1151_without_fused_multiply_add(tmp_path, mon
 
 def test_nvidia_kernels_keep_the_ptx_multiply(tmp_path, monkeypatch):
     # the CUDA build is unchanged: its inline PTX multiply cannot target AMDGPU, which is why ROCm needs its own
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match = "LLD|mul.rn|invalid instruction"):
         _amd_compile(False, tmp_path, monkeypatch)
+
+
+def test_nvidia_and_rocm_kernels_hash_apart():
+    # distinct Triton cache keys per variant (fresh processes: one variant per build, as in Studio)
+    script = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import triton
+from core.inference import video_wan_fused as wf
+wf.is_rocm_torch = lambda *a, **k: sys.argv[2] == "rocm"
+k = wf._kernels()
+print(",".join(next(c.cell_contents for c in k[n].__closure__ if isinstance(c.cell_contents,
+      triton.runtime.jit.JITFunction)).cache_key for n in ("modnorm", "gate_residual", "affine_norm", "rope")))
+"""
+    pytest.importorskip("triton")
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": ""}
+    keys = {}
+    for variant in ("cuda", "rocm"):
+        r = subprocess.run(
+            [sys.executable, "-c", script, str(BACKEND), variant],
+            capture_output = True,
+            text = True,
+            env = env,
+            timeout = 300,
+        )
+        assert r.returncode == 0, r.stderr[-3000:]
+        keys[variant] = r.stdout.strip().splitlines()[-1].split(",")
+    assert all(a != b for a, b in zip(keys["cuda"], keys["rocm"]))
 
 
 _INTERP_CHILD = r"""
@@ -355,3 +434,40 @@ def test_rocm_kernels_match_the_stock_chain_in_the_interpreter(tmp_path):
     if "TRITON_INTERPRET" in r.stderr and "not supported" in r.stderr:
         pytest.skip("Triton interpreter unavailable")
     assert r.returncode == 0 and "OK" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]
+
+
+@pytest.mark.parametrize("rocm_build, want", [(True, "stock"), (False, "lean")])
+def test_late_rocm_kill_switch_restores_the_diffusers_forward(monkeypatch, rocm_build, want):
+    monkeypatch.setattr(wf, "_is_rocm", lambda: rocm_build)
+    monkeypatch.setattr(wf, "_lean_ok", lambda *_a: True)
+    monkeypatch.setattr(wf, "_lean_block", lambda *_a: "lean")
+    monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")
+    assert wf._stock_call(lambda *_a: "stock", object(), 1, 2, 3, 4) == want
+    monkeypatch.delenv(wf.WAN_FUSED_ROCM_ENV)
+    assert wf._stock_call(lambda *_a: "stock", object(), 1, 2, 3, 4) == "lean"
+
+
+@pytest.mark.parametrize("rocm_build, checks", [(True, 2), (False, 1)])
+def test_rocm_self_check_verdict_is_per_width(monkeypatch, rocm_build, checks):
+    monkeypatch.setattr(wf, "_is_rocm", lambda: rocm_build)
+    monkeypatch.setattr(wf, "_kernels", lambda: {})
+    monkeypatch.setattr(wf, "_eligible", lambda *_a: True)
+    monkeypatch.setattr(wf, "_fused_forward", lambda *_a: "fused")
+    seen = []
+    monkeypatch.setattr(
+        wf, "_verify", lambda blk, args, stock: seen.append(args[0].shape[-1]) or True
+    )
+    fwd = wf._make_forward(lambda *_a: "stock")
+    blk = types.SimpleNamespace(norm2 = types.SimpleNamespace(weight = None))
+    temb = types.SimpleNamespace(dim = lambda: 4, dtype = torch.bfloat16)
+    wf._VERIFIED.clear()
+    for d in (3072, 5120, 3072):
+        x = types.SimpleNamespace(
+            device = types.SimpleNamespace(index = 0),
+            dtype = torch.bfloat16,
+            shape = (1, 8, d),
+            numel = lambda: 8,
+        )
+        assert fwd(blk, x, None, temb, None) == "fused"
+    wf._VERIFIED.clear()
+    assert len(seen) == checks
