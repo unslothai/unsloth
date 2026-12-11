@@ -7452,7 +7452,13 @@ def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
     optim = getattr(training_args, "optim", None)
     if optim is None or optimizer_cls_and_kwargs:
         return None
-    return str(getattr(optim, "value", optim))
+    try:
+        from .fsdp2_perf import _state_size_module
+
+        # The placeholder + optim_args marker optimizers (adamw_4bit_unsloth, muon) by the name the Trainer builds.
+        return _state_size_module().resolve_optim_name(training_args)
+    except Exception:
+        return str(getattr(optim, "value", optim))
 
 
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):

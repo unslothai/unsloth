@@ -372,3 +372,41 @@ def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch
         model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
     )
     assert (n, total) == (0, 10)
+
+
+def test_auto_cpu_offload_plan_prices_the_marked_optimizer_the_trainer_builds(monkeypatch):
+    """optim = "adamw_torch" plus the adamw_4bit_unsloth optim_args marker builds AdamW4bit: the plan prices its
+    packed moments (fewer offloaded blocks), not float32 AdamW's. A shard below min_4bit_numel of a weight above it
+    is 4-bit, as AdamW4bit picks the bits on the full weight."""
+    native = __import__("importlib").import_module("unsloth.models.fsdp2_native")
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    marked = types.SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit")
+    assert native._planned_optim(marked) == "adamw_4bit_unsloth"
+    assert native._planned_optim(types.SimpleNamespace(optim = "adamw_torch")) == "adamw_torch"
+    assert native._planned_optim(marked, (torch.optim.AdamW, {"lr": 1e-3})) is None
+
+    units = [torch.nn.Linear(64, 64, bias = True) for _ in range(3)]
+    model = torch.nn.Sequential(*units)
+    state = perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2)
+    weight, bias = units[0].weight, units[0].bias
+    # 4096 elements over 2 ranks: per rank 2048 code bytes and two float32 scales per 128 (64 columns: no column
+    # scale), not float32 AdamW's 2 * 8 * 2048.
+    assert state(weight) * weight.numel() == 2 * (2048 + 2 * 16 * 4)
+    assert state(bias) * bias.numel() == 8 * 64  # below min_4bit_numel: float32 moments
+    seen = {}
+    plan = perf.plan_cpu_offload_units
+
+    def spy(unit_bytes, fixed, budget):
+        seen["units"], seen["fixed"] = unit_bytes, fixed
+        return plan(unit_bytes, fixed, budget)
+
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", spy)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    run = lambda optim, budget: (
+        monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: budget),
+        perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, optim = optim)[0],
+    )[1]
+    run("adamw_4bit_unsloth", 1 << 40)
+    budget = seen["fixed"] + sum(seen["units"])  # all three blocks fit with packed moments
+    assert run("adamw_4bit_unsloth", budget) == 0
+    assert run("adamw_torch", budget) >= 1  # float32 moments: the same budget offloads blocks
