@@ -374,11 +374,7 @@ def _multi_tensor_step(
         )
         if scalars.setdefault(gindex, value) != value:
             return False
-    fresh = set()
-    for gindex, pindex, group, p in active:
-        if len(optimizer.state[p]) == 0:
-            optimizer.init_state(group, p, gindex, pindex)
-            fresh.add(id(p))
+    fresh = _init_fresh(optimizer, active, device)
     parts = {}
     paged = []
     fresh_bytes = 0
@@ -483,6 +479,22 @@ def _multi_tensor_step(
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
 # The device the last routed multi-tensor step launched on (its weights with gradients), for the caller's fence.
 _LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
+
+
+def _init_fresh(optimizer, active, device):
+    """init_state for weights without state, on the weights' device: bitsandbytes allocates paged state and
+    zero-fills it with a kernel on the current device, while the fit gate credits that state to the weights' device
+    (page_deviceid). Returns the ids of the weights it initialized. Steps with no new state skip the device switch."""
+    fresh = [
+        (gindex, pindex, group, p)
+        for gindex, pindex, group, p in active
+        if len(optimizer.state[p]) == 0
+    ]
+    if fresh:
+        with torch.cuda.device(device):
+            for gindex, pindex, group, p in fresh:
+                optimizer.init_state(group, p, gindex, pindex)
+    return {id(p) for _, _, _, p in fresh}
 
 
 def _paged_on(t, device):

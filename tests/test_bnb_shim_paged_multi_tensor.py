@@ -156,6 +156,88 @@ print("OK")
 """
 
 
+FRESH_BODY = f"""
+import importlib.util, types
+spec = importlib.util.spec_from_file_location("_unsloth_bnb_shim", {SHIM_INIT!r})
+shim = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shim)
+assert shim.install()
+import torch
+from bitsandbytes.optim import optimizer as O
+GB = 1 << 30
+cuda1 = torch.device("cuda", 1)
+
+# Two simulated devices, cuda:0 current, weights on cuda:1. bitsandbytes' init_state allocates paged state tagged with
+# the weight's device (page_deviceid) and zero-fills it with a kernel on the current device, where its pages land.
+current = [0]
+free = {{0: 12 * GB, 1: 5 * GB}}
+class device:  # torch.cuda.device
+    def __init__(self, d):
+        self.index = d.index if isinstance(d, torch.device) else d
+    def __enter__(self):
+        self.prev, current[0] = current[0], self.index
+    def __exit__(self, *exc):
+        current[0] = self.prev
+torch.cuda.device = device
+torch.cuda.mem_get_info = lambda d = None: (free[current[0] if d is None else d.index], 16 * GB)
+torch.cuda.memory_reserved = lambda d = None: 0
+
+class Opt:
+    def __init__(self, params):
+        self.state = {{p: {{}} for p in params}}
+        self.calls = []
+    def init_state(self, group, p, gindex, pindex):
+        self.calls.append((p.name, current[0]))
+        st = self.state[p]
+        for k in ("state1", "state2"):
+            t = torch.zeros(1, dtype = torch.uint8).expand(GB)  # 1 GiB, no memory behind it
+            t.is_paged, t.page_deviceid = True, p.device.index
+            free[current[0]] -= t.numel()  # first touch by the fill kernel
+            st[k] = t
+class P:
+    def __init__(self, name):
+        self.name, self.device = name, cuda1
+a, b = P("a"), P("b")
+opt = Opt([a, b])
+active = [(0, 0, {{}}, a), (0, 1, {{}}, b)]
+
+fresh = O._init_fresh(opt, active, cuda1)
+assert fresh == {{id(a), id(b)}}
+assert opt.calls == [("a", 1), ("b", 1)], opt.calls  # initialized with the weights' device current
+assert current[0] == 0                                 # caller's device restored
+assert free == {{0: 12 * GB, 1: GB}}, free             # the new state sits on cuda:1
+# the gate credits it to cuda:1, where 1 GiB free is now short of the 1.6 GiB margin: bitsandbytes' own step
+paged = [v for st in opt.state.values() for v in st.values()]
+assert all(O._paged_on(v, cuda1) for v in paged)
+assert not O._paged_fits(opt, paged, 4 * GB, cuda1)
+free[1] = 3 * GB
+assert O._paged_fits(opt, paged, 4 * GB, cuda1)
+
+# a step with no new state never switches devices
+def refuse(d):
+    raise AssertionError("device switch without new state")
+torch.cuda.device = refuse
+assert O._init_fresh(opt, active, cuda1) == set() and len(opt.calls) == 2
+print("OK")
+"""
+
+
+def test_fresh_state_initialized_on_weight_device():
+    env = dict(
+        os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
+    )
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(FRESH_BODY)],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 300,
+        cwd = REPO,
+    )
+    assert proc.returncode == 0 and "OK" in proc.stdout, proc.stdout + proc.stderr
+
+
 def test_paged_state_gate_and_prefetch():
     env = dict(
         os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
