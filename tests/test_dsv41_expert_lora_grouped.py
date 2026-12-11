@@ -17,7 +17,6 @@ E, H, I, R, TOP_K, N_TOK = 6, 32, 16, 4, 2, 10
 
 
 def _native_forward():
-    """Unsloth's own experts forward, also when unsloth_zoo has already swapped it for its MoE backend."""
     for value in vars(dsv41._DeepseekV41Experts).values():
         if getattr(value, "__qualname__", "") == "_DeepseekV41Experts.forward":
             return value
@@ -93,9 +92,7 @@ def _setup(monkeypatch, dtype):
             2.0,
         ],
     }
-    # unsloth_zoo's patch_deepseek_v41_moe swaps the class's forward process-wide once an earlier test in the
-    # worker applies the temporary patches, and that forward never calls _take_expert_lora (no LoRA gradient).
-    # These tests are about the native packed path, so every setup (the tests undo monkeypatch midway) pins it.
+    # zoo's patch_deepseek_v41_moe replaces forward process-wide and never calls _take_expert_lora; pin per setup (tests undo midway).
     monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", _native_forward())
     monkeypatch.setattr(dsv41, "_packed_grouped_linear", lambda *p: _dense_grouped)
     monkeypatch.setattr(dsv41, "_take_expert_lora", lambda module, name: tuple(loras[name]))
