@@ -5297,6 +5297,7 @@ def test_cached_flash_next_quant_needs_managed_mtp_before_it_is_downloaded(
     "cache_case",
     [
         "predates-drafter",
+        "shared-store",
         "drafter-unfinished",
         "truncated-main",
         "manifest-replaced",
@@ -5320,10 +5321,17 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
     mtp_name = "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
     blob = snapshot.parent.parent / "blobs" / ("b" * 64)
     blob.parent.mkdir()
-    blob.write_bytes(b"GGUF" + b"m" * (60 if cache_case == "truncated-main" else 96))
+    if cache_case == "shared-store":
+        # huggingface_hub >= 1.32: the repo blob links on to <cache>/blobs/<xx>/<xet hash>.
+        stored = hub_cache / "blobs" / "dd" / ("d" * 64)
+        stored.parent.mkdir(parents = True)
+        stored.write_bytes(b"GGUF" + b"m" * 96)
+        blob.symlink_to(os.path.relpath(stored, blob.parent))
+    else:
+        blob.write_bytes(b"GGUF" + b"m" * (60 if cache_case == "truncated-main" else 96))
     (snapshot / main_name).symlink_to(os.path.relpath(blob, snapshot))
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
-    if cache_case != "predates-drafter" and cache_case != "main-current":
+    if cache_case not in {"predates-drafter", "shared-store", "main-current"}:
         planned = [download_manifest.ExpectedFile(main_name, 100)]
         if cache_case != "truncated-main":
             planned.append(
@@ -5383,7 +5391,7 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
     )
 
     row = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
-    if cache_case in {"predates-drafter", "manifest-replaced"}:
+    if cache_case in {"predates-drafter", "shared-store", "manifest-replaced"}:
         assert (row.partial, row.downloaded, row.update_available) == (False, True, True)
         assert row.pending_drafter_filename is None
         return

@@ -2980,9 +2980,16 @@ async def get_gguf_variants_answer(
                         ):
                             break
                         if cached.is_symlink():
+                            # Hub >= 1.32 links this repo's blob on to the shared <cache>/blobs/<xx>/<hash>.
+                            repo_blob = Path(os.path.normpath(cached.parent / os.readlink(cached)))
+                            shared = blob.parent.parent == blobs_dir.parent.parent / "blobs" and (
+                                blob.parent.name == blob.name[:2]
+                            )
                             if (
-                                blob.parent != blobs_dir
+                                repo_blob.parent.resolve() != blobs_dir
+                                or re.fullmatch(r"[0-9a-f]{64}", repo_blob.name) is None
                                 or re.fullmatch(r"[0-9a-f]{64}", blob.name) is None
+                                or (blob.parent != blobs_dir and not shared)
                             ):
                                 break
                         else:
