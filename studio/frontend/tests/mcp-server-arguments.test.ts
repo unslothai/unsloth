@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   createMcpStdioSnapshot,
+  looksLikeCommandLine,
   resolveMcpStdioUrl,
 } from "../src/features/chat/mcp-server-form.ts";
 import {
@@ -31,6 +32,9 @@ const CHAT_MCP_SERVERS_DIALOG = readSrc(
 );
 const MCP_COMPOSER_BUTTON = readSrc("features/chat/mcp-composer-button.tsx");
 const SYSTEMONE_API = readSrc("features/settings/api/systemone.ts");
+const TOOL_PROFILE_DIALOG = readSrc(
+  "features/recipe-studio/dialogs/tool-profile/tool-profile-dialog.tsx",
+);
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -112,6 +116,49 @@ test("the helper never parses, splits, joins, trims, or quotes commands", () => 
   const helper = readSrc("features/chat/mcp-server-form.ts");
   assert.doesNotMatch(helper, /\.(?:split|join|trim)\s*\(/);
   assert.doesNotMatch(helper, /JSON\.stringify|replace\s*\(/);
+});
+
+test("a pasted command line is offered a split, a single executable is not", () => {
+  for (const line of [
+    "npx -y @modelcontextprotocol/server-everything",
+    "uvx mcp-server-time",
+    "python\t-m mod",
+    "C:\\Program Files\\nodejs\\node.exe",
+  ]) {
+    assert.equal(looksLikeCommandLine(line), true, line);
+  }
+  for (const executable of ["", "npx", " npx ", "uvx\n", "/usr/local/bin/uvx"]) {
+    assert.equal(looksLikeCommandLine(executable), false, executable);
+  }
+});
+
+test("a command line is only split by the backend after the offer is clicked", () => {
+  const split = sourceBetween(
+    CHAT_MCP_SERVERS_DIALOG,
+    "async function splitCommandLine",
+    "function handleOpenChange",
+  );
+  assert.match(
+    split,
+    /setCodecPending\(true\);[\s\S]*await decodeMcpStdioCommand\(form\.url\);\s*if \(formGenerationRef\.current !== generation\) return;[\s\S]*url: decoded\.command,\s*arguments: argumentsFromStrings\(decoded\.arguments \?\? \[\]\)/,
+  );
+  assert.equal(
+    CHAT_MCP_SERVERS_DIALOG.match(/splitCommandLine\(\)/g)?.length,
+    2,
+    "only the offer's button may split the executable",
+  );
+  assert.match(
+    CHAT_MCP_SERVERS_DIALOG,
+    /addressIsCommand &&\s*!decodingCommand &&\s*form\.arguments\.length === 0 &&\s*looksLikeCommandLine\(form\.url\) && \([\s\S]*?disabled=\{formPending\}\s*onClick=\{\(\) => void splitCommandLine\(\)\}[\s\S]*?Split into arguments/,
+  );
+  assert.match(
+    TOOL_PROFILE_DIALOG,
+    /looksLikeCommandLine\(provider\.command \?\? ""\) &&[\s\S]*?onClick=\{\(\) => onSplitProviderCommand\(provider\)\}[\s\S]*?Split into arguments/,
+  );
+  assert.match(
+    TOOL_PROFILE_DIALOG,
+    /async function splitProviderCommand[\s\S]*await decodeMcpStdioCommand\(command\)/,
+  );
 });
 
 test("the dialog wires backend codec calls, stale guards, and a stdio-only editor", () => {

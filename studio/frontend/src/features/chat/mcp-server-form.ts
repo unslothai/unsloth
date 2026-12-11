@@ -45,3 +45,7 @@ export function resolveMcpStdioUrl(
 
   return { kind: "encode", command, arguments: [...arguments_] };
 }
+
+export function looksLikeCommandLine(command: string): boolean {
+  return /\S\s+\S/.test(command);
+}

@@ -66,6 +66,7 @@ import {
 import {
   type McpStdioSnapshot,
   createMcpStdioSnapshot,
+  looksLikeCommandLine,
   resolveMcpStdioUrl,
 } from "./mcp-server-form";
 import { McpImageMappings } from "./mcp-image-mappings";
@@ -630,6 +631,27 @@ export function ChatMcpServersDialog({
     setForm(EMPTY_FORM);
   }
 
+  async function splitCommandLine() {
+    const generation = formGenerationRef.current;
+    setCodecPending(true);
+    try {
+      const decoded = await decodeMcpStdioCommand(form.url);
+      if (formGenerationRef.current !== generation) return;
+      setForm((prev) => ({
+        ...prev,
+        url: decoded.command,
+        arguments: argumentsFromStrings(decoded.arguments ?? []),
+      }));
+    } catch (err) {
+      if (formGenerationRef.current !== generation) return;
+      toast.error("Could not split the command", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (formGenerationRef.current === generation) setCodecPending(false);
+    }
+  }
+
   function handleOpenChange(next: boolean) {
     // once crud starts, dismissal must wait for the authoritative refresh
     if (!next && ((saving && !codecPending) || busyIdsRef.current.size > 0))
@@ -1039,6 +1061,26 @@ export function ChatMcpServersDialog({
                     ? "An http(s) URL for a remote server."
                     : "An http(s) URL for a remote server, or an executable for local stdio. Add local arguments in the Arguments rows."}
               </span>
+              {addressIsCommand &&
+                !decodingCommand &&
+                form.arguments.length === 0 &&
+                looksLikeCommandLine(form.url) && (
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3 py-2">
+                    <span className="text-xs text-muted-foreground">
+                      Pasted a full command line?
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      disabled={formPending}
+                      onClick={() => void splitCommandLine()}
+                    >
+                      Split into arguments
+                    </Button>
+                  </div>
+                )}
               {decodingCommand && (
                 <span
                   role="status"
