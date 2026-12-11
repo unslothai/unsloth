@@ -1369,8 +1369,7 @@ def _is_bnb_4bit_weight(weight) -> bool:
 
 
 def _quant_state_on(quant_state, device):
-    """A 4-bit quant state (absmax, code, nested state) on `device`, in place: a weight loaded into host RAM brings
-    host scales, and the CUDA decoder reads the scales where the packed bytes are."""
+    """Move the quant state's scales to `device` in place: the CUDA decoder reads them where the packed bytes are."""
     absmax = getattr(quant_state, "absmax", None)
     if (
         isinstance(absmax, torch.Tensor)
@@ -1422,7 +1421,7 @@ class Int8NF4BaseState(Int8LoRABaseState):
                 (N, K), (0, 1)
             )
         if self.device.type != "cuda" or getattr(self.quant_state, "quant_type", "nf4") != "nf4":
-            # Off the GPU, or a loaded FP4 weight (the int8 base was measured on NF4 only): the 4-bit kernels.
+            # Off the GPU, or FP4 (the int8 base was measured on NF4 only): the 4-bit kernels.
             self.wq = self.ws = self.wqt = None
             self._key = key
             return self
@@ -1514,21 +1513,18 @@ def nf4_eligible_base(module) -> Optional[str]:
 
 
 def _nf4_requantize_after_load(module, incompatible_keys):
-    """Re-quantize only when the load changed the packed weight (a new tensor or an in-place copy): PyTorch runs
-    this hook on every load that visits the module, adapter-only loads (strict=False) included."""
+    """Re-quantize only when a load changed the packed weight: PyTorch runs this hook on adapter-only loads too."""
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
         return
     weight = module.weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is not None and getattr(quant_state, "quant_type", "nf4") != "nf4":
-        # A loaded FP4 weight: the int8 base was measured on NF4 only, so the layer goes back to its 4-bit kernels
-        # (its weight and scales on the GPU the int8 base ran on).
         _quant_state_on(quant_state, state.device)
         _fp8.detach_fp8_lora_base(module)
         return
     if weight.is_inference():
-        # No version counter: an in-place copy under inference_mode() would keep the key, so re-quantize.
+        # No version counter to catch an in-place copy under inference_mode(): re-quantize.
         state._key = None
     state.refresh(weight)
 

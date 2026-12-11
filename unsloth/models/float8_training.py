@@ -1243,9 +1243,6 @@ def _mark_int8_lora_nf4(model, owner, mode):
 
 
 def _undo_int8_lora_conversion(model, owner, failure):
-    """Back to 4 bit after a conversion failed part way: every attached layer's int8 codes dropped, then its
-    master back. Any error on the way (a CUDA error surfacing at the cache release included) marks the model 4-bit
-    and raises Int8LoRAConversionError, which the Trainer re-raises: training never runs half switched."""
     try:
         attached = tuple(m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__)
         for module in attached:
@@ -1266,7 +1263,6 @@ def _undo_int8_lora_conversion(model, owner, failure):
 
 
 def _nf4_int8_fits(model, bases, reserve):
-    """(fits, why): the int8 codes of `bases` plus `reserve` bytes for a step fit in the GPU's free memory."""
     device = bases[0].weight.device
     grow, peak = _nf4_int8_growth(bases)
     peak = max(peak, _nf4_int8_16bit_peak(model))
@@ -1319,7 +1315,6 @@ def _settle_int8_lora_nf4(model, inputs):
     fits, why = _nf4_int8_fits(model, bases, reserve)
     if not fits:
         return _stay(why)
-    # A later reattach (after an eval-mode generate) checks the same step's memory again.
     owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve)
     _mark(INT8_LORA_NF4_ON)
     try:
@@ -2398,9 +2393,6 @@ def fp8_lora_attached(model) -> bool:
 
 
 def _reattach_fp8_lora(model):
-    """enable_fp8_lora for a reattach after an eval-mode generate, under the first step's guards: an automatic
-    4-bit base checks the memory its int8 codes need again (the first step's reserve), and a failure part way
-    undoes every layer it attached (training goes on 4 bit) or raises Int8LoRAConversionError."""
     owner = _fp8_lora_owner(model)
     nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) == INT8_LORA_NF4_ON
     if nf4:
@@ -2665,8 +2657,7 @@ def enable_fp8_lora(
         try:
             state = attach(base, offload = offload and not reads_raw)
         finally:
-            # Tracked as each layer converts: a failure on a later layer (or inside this one, after it attached)
-            # still leaves every attached layer where for_inference / the rollback finds it.
+            # Track each layer as it attaches, even if attach then raises: the rollback and for_inference find it.
             if "_unsloth_fp8_lora" in base.__dict__:
                 tracked = tracked_bases.get("_unsloth_fp8_lora_bases") or ()
                 if not any(m is base for m in tracked):

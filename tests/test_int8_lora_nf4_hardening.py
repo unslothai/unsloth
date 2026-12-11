@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 4-bit base on the int8 LoRA kernels across reloads, a failed first-step undo, and a reattach after an
-eval-mode generate: every path ends with the layer on int8 codes of its current NF4 weight, or back on 4 bit, or
-raises Int8LoRAConversionError; never half switched."""
-
 import types
 
 import pytest
@@ -18,8 +14,6 @@ from tests.test_int8_lora_nf4_lifecycle import _attached, _ids
 
 
 class _HostQuantState:
-    """A bitsandbytes-like quant state loaded into host RAM: its scales are CPU tensors until moved."""
-
     def __init__(self, quant_type = "nf4"):
         self.shape = torch.Size([256, 384])
         self.dtype = torch.bfloat16
@@ -57,7 +51,7 @@ def test_a_host_loaded_weight_brings_its_scales_to_the_gpu_before_decoding(monke
 
 def test_an_fp4_weight_loaded_into_a_converted_layer_goes_back_to_4bit(monkeypatch):
     base, state = _attached(monkeypatch)
-    state.offloaded = False  # its master on the GPU (a CPU stand-in here)
+    state.offloaded = False
     quantized = state.quantizations
     base.load_state_dict({"weight": _replacement(2, _HostQuantState("fp4"))}, assign = True)
     assert "_unsloth_fp8_lora" not in base.__dict__
@@ -68,10 +62,8 @@ def test_an_fp4_weight_loaded_into_a_converted_layer_goes_back_to_4bit(monkeypat
 def test_an_adapter_only_load_keeps_the_int8_codes(monkeypatch):
     base, state = _attached(monkeypatch)
     codes, quantized = state.wq, state.quantizations
-    # PEFT loads adapters with strict=False: PyTorch still runs every visited module's post-load hook.
     base.load_state_dict({}, strict = False)
     assert state.wq is codes and state.quantizations == quantized
-    # A real reload still re-quantizes.
     base.load_state_dict({"weight": _replacement(3)}, assign = True)
     assert state.quantizations == quantized + 1
 
@@ -82,7 +74,6 @@ def test_an_inference_mode_weight_loads(monkeypatch):
         weight = _replacement(2)
     base.load_state_dict({"weight": weight}, assign = True)
     assert state.wq is not None and state._key[1] is None
-    # An inference tensor changes in place under inference_mode() without a version bump: still re-quantized.
     quantized = state.quantizations
     with torch.inference_mode():
         base.load_state_dict({"weight": _replacement(5)})
@@ -135,8 +126,6 @@ class _State:
 
 
 def _converting(monkeypatch, fail_at = None):
-    """The real enable_fp8_lora over stand-in attachments; attaching layer `fail_at` (0-based) runs out of memory
-    after the layer is attached."""
     calls = []
 
     def attach(module, offload = None):
@@ -154,7 +143,6 @@ def _converting(monkeypatch, fail_at = None):
     monkeypatch.setattr(f8t, "_load_fp8_lora_kernels", lambda: int8_lora._fp8)
     monkeypatch.setattr(int8_lora._fp8, "offload_supported", lambda: True)
     enable = f8t.enable_fp8_lora
-    # Stand-in layers live on the CPU.
     monkeypatch.setattr(
         f8t, "enable_fp8_lora", lambda model, *a, **k: enable(model, allow_cpu = True)
     )
@@ -198,7 +186,6 @@ def test_a_reattach_that_runs_out_of_memory_goes_back_to_4bit(pending, monkeypat
     assert len(calls) == 2 and _converted(model) == []
     assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_OFF
     assert "rest of training" in capsys.readouterr().out
-    # Training goes on in 4 bit: no further attempt.
     model.train()
     assert len(calls) == 2
 

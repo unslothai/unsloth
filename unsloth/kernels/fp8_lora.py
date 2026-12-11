@@ -777,7 +777,7 @@ class Fp8LoRABaseState:
         try:
             version = weight._version
         except RuntimeError:
-            # An inference tensor has no version counter: the key is its storage (the NF4 load hook re-quantizes).
+            # No version counter on an inference tensor: keyed by storage; the NF4 load hook re-quantizes.
             version = None
         return (
             weight.data_ptr(),
