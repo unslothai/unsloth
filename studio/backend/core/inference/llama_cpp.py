@@ -15564,12 +15564,7 @@ class LlamaCppBackend:
         return int(peak_bytes) + margin <= int(avail) * 1024 * 1024
 
     def _rocm_expert_copy_peak(
-        self,
-        fit_kwargs: Mapping[str, Any],
-        growth_bytes: int,
-        expert_bytes: int,
-        *,
-        locked: bool,
+        self, fit_kwargs: Mapping[str, Any], growth_bytes: int, expert_bytes: int, *, locked: bool
     ) -> Optional[int]:
         """Host peak with llama.cpp's copy of the routed experts; None when unpriceable."""
         mapped = self._host_peak_bytes(fit_kwargs, growth_bytes)

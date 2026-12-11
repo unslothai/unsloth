@@ -539,7 +539,9 @@ def test_the_prompt_cache_shrinks_to_keep_the_rocm_copy(
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, _rocm_cache_env
     cache = int(_flag(cmd, "--cache-ram"))
     assert full_cache - short_mib - 1 <= cache <= full_cache - short_mib, (cache, full_cache)
-    assert backend._host_peak_estimate_bytes + 2 * GIB <= (full_peak + 2 * GIB) - short_mib * 1024**2
+    assert (
+        backend._host_peak_estimate_bytes + 2 * GIB <= (full_peak + 2 * GIB) - short_mib * 1024**2
+    )
 
 
 def test_the_prompt_cache_is_kept_when_no_cache_size_fits_the_rocm_copy(
