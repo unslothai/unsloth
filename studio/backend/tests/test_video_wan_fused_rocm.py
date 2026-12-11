@@ -471,3 +471,29 @@ def test_rocm_self_check_verdict_is_per_width(monkeypatch, rocm_build, checks):
         assert fwd(blk, x, None, temb, None) == "fused"
     wf._VERIFIED.clear()
     assert len(seen) == checks
+
+
+def test_rocm_affine_norm_guard():
+    # gamma / beta must sit on x's card, 16-byte aligned, and not behind an offload hook (the kernel reads them directly)
+    x = types.SimpleNamespace(device = torch.device("cpu"))
+    norm = torch.nn.LayerNorm(64)
+    assert wf._rocm_affine_ok(norm, x)
+    storage = torch.zeros(65)
+    norm.weight = torch.nn.Parameter(storage[1:])  # 4 bytes into its storage
+    assert not wf._rocm_affine_ok(norm, x)
+    norm = torch.nn.LayerNorm(64)
+    assert not wf._rocm_affine_ok(norm, types.SimpleNamespace(device = torch.device("meta")))
+    norm._hf_hook = object()
+    assert not wf._rocm_affine_ok(norm, x)
+    norm = torch.nn.LayerNorm(64)
+    norm._diffusers_hook = types.SimpleNamespace(hooks = {"group_offloading": object()})
+    assert not wf._rocm_affine_ok(norm, x)
+
+
+def test_eligible_consults_the_affine_guard_on_rocm_only():
+    import inspect
+    src = inspect.getsource(wf._eligible)
+    assert (
+        "is_rocm_torch(torch) and not isinstance(norm2, torch.nn.Identity) and not _rocm_affine_ok(norm2, x)"
+        in src
+    )

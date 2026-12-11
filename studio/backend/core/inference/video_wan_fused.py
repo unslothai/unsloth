@@ -521,7 +521,22 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     norm2 = block.norm2
     if not (isinstance(norm2, torch.nn.Identity) or _affine_fp32_norm(norm2, D)):
         return False
+    if (
+        is_rocm_torch(torch)
+        and not isinstance(norm2, torch.nn.Identity)
+        and not _rocm_affine_ok(norm2, x)
+    ):
+        return False
     return True
+
+
+def _rocm_affine_ok(norm: Any, x: Any) -> bool:
+    """ROCm: norm2's gamma / beta on x's card, 16-byte aligned (the stock HIP layer norm keeps its vectorized path, the one
+    the self-check saw) and not owned by an offload hook (the kernel reads them directly, skipping the hook's onload)."""
+    hooks = getattr(getattr(norm, "_diffusers_hook", None), "hooks", None) or {}
+    if getattr(norm, "_hf_hook", None) is not None or any("offload" in str(name) for name in hooks):
+        return False
+    return all(t.device == x.device and t.data_ptr() % 16 == 0 for t in (norm.weight, norm.bias))
 
 
 def _rope_ok(x: Any, freqs: Any) -> bool:
