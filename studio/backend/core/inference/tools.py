@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
     MCP_TOOL_PREFIX,
@@ -15597,7 +15598,7 @@ async def get_enabled_mcp_tools(
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")))
+                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])
@@ -16133,6 +16134,8 @@ def execute_tool(
             editor = EDITORS.get(server.get("builtin_id") or "")
             if editor is not None:
                 result += f" {editor.not_ready}"
+        elif isinstance(result, str) and REFUSED_SERVER in result:
+            result = result.replace(REFUSED_SERVER, f"'{display}' refused")
         if mcp_image is not None and isinstance(result, str):
             # Returned images may be resized copies of the user's; none of them reach the model on this call.
             result, returned_images, _ = result.partition(MCP_IMAGES_SENTINEL)

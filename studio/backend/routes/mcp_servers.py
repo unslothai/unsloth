@@ -33,6 +33,7 @@ from core.inference.mcp_client import (
     DEFAULT_OAUTH_CALLBACK_HOST,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
+    McpAccessRefused,
     StdioStderr,
     cache_tools,
     call_tool_structured_sync,
@@ -50,6 +51,7 @@ from core.inference.mcp_client import (
     oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
+    probe_refusal,
     probe_timeout,
     read_resource_sync,
     record_probe_failure,
@@ -240,6 +242,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
+        probe_error = probe_refusal(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -832,7 +835,7 @@ async def refresh_mcp_server_tools(
             current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
-            record_probe_failure(server_id, use_oauth)
+            record_probe_failure(server_id, use_oauth, exc)
         detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
         return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
@@ -1006,6 +1009,7 @@ async def _warm_tool_cache(server: dict) -> None:
         if tools is None and not in_failure_cooloff(server_id):
             use_oauth = bool(server.get("use_oauth"))
             url = server["url"]
+            error = None
             try:
                 tools = await list_tools_async(
                     url = url,
@@ -1014,15 +1018,19 @@ async def _warm_tool_cache(server: dict) -> None:
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
                 )
-            except Exception:  # noqa: BLE001 - a probe failure reads as "nothing declared"
-                tools = None
+            except Exception as exc:  # noqa: BLE001 - a probe failure reads as "nothing declared"
+                tools, error = None, exc
             # A row edited mid-probe: the old endpoint's answer must neither authorize a read nor be cached.
             if not _row_still_matches(server_id, server):
                 tools = None
             elif tools is None:
-                record_probe_failure(server_id, use_oauth)
+                record_probe_failure(server_id, use_oauth, error)
             else:
                 cache_tools(server_id, tools)
+
+
+def _refusal_or(message: str, error: Exception) -> str:
+    return str(error) if isinstance(error, McpAccessRefused) else message
 
 
 def _ui_call_kwargs(server_id: str, server: dict, thread_id, session_id) -> dict:
@@ -1073,7 +1081,7 @@ async def read_mcp_ui_resource(
         raise log_and_http_error(
             exc,
             502,
-            "Could not load this MCP app's interface.",
+            _refusal_or("Could not load this MCP app's interface.", exc),
             event = "mcp_servers.ui_resource_failed",
             log = logger,
         )
@@ -1137,7 +1145,7 @@ async def call_mcp_ui_tool(
         raise log_and_http_error(
             exc,
             502,
-            "The MCP app's tool call failed.",
+            _refusal_or("The MCP app's tool call failed.", exc),
             event = "mcp_servers.ui_tool_call_failed",
             log = logger,
         )

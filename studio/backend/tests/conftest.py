@@ -495,6 +495,7 @@ def _forget_mcp_discovery_state():
         if client is not None:
             client._tool_cache.clear()
             client._probe_cooloff_until.clear()
+            client._probe_refusals.clear()
             if client._mcp_sessions:
                 try:
                     client.close_mcp_sessions(all_accounts = True)
