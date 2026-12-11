@@ -546,3 +546,27 @@ def test_rocm_fake_tensors_keep_stock_without_reading_a_pointer(rocm, monkeypatc
     )
     with torch.no_grad():
         assert wf._eligible(torch.nn.Module(), x, None, None) is False
+
+
+def test_rocm_vmap_tensors_keep_stock(rocm):
+    seen = []
+
+    def probe(x):
+        seen.append(wf._traced(x))
+        return x
+
+    torch.func.vmap(probe)(torch.zeros(2, 4, 8))
+    assert seen == [True]
+    assert not wf._traced(torch.zeros(4, 8))
+
+
+def test_rocm_hooked_attention_keeps_stock():
+    # a diffusers attention-cache hook (pyramid attention broadcast) must see every block call: stock path
+    blk = types.SimpleNamespace(attn1 = torch.nn.Module(), attn2 = torch.nn.Module())
+    assert not wf._hooked_attention(blk)
+    blk.attn2._diffusers_hook = types.SimpleNamespace(hooks = {})
+    assert not wf._hooked_attention(blk)
+    blk.attn2._diffusers_hook = types.SimpleNamespace(
+        hooks = {"pyramid_attention_broadcast": object()}
+    )
+    assert wf._hooked_attention(blk)

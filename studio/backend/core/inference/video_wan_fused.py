@@ -485,7 +485,11 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     # outputs carry no autograd graph, so a trainable attn / ffn child would lose its gradient), and a row start off
     # 16 bytes (an offset view can take PyTorch's rowwise HIP layer norm instead of the vectorized one checked).
     if is_rocm_torch(torch) and (
-        _traced(x) or not _rocm_call_ok(x) or torch.is_grad_enabled() or x.data_ptr() % 16
+        _traced(x)
+        or not _rocm_call_ok(x)
+        or torch.is_grad_enabled()
+        or x.data_ptr() % 16
+        or _hooked_attention(block)
     ):
         return False
     if torch.is_grad_enabled() and (
@@ -534,16 +538,32 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
 
 
 def _traced(x: Any) -> bool:
-    """Compiling or a fake tensor (make_fx, export): no real pointer to check, and the self-check must not cache a verdict."""
+    """Compiling, a fake tensor (make_fx, export) or a functorch wrapper (vmap): no real pointer to check, and the
+    self-check must not cache a verdict."""
     import torch
 
     if torch.compiler.is_compiling():
         return True
     try:
+        wrapped = getattr(
+            getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
+        )
+        if wrapped is not None and wrapped(x):
+            return True
         from torch._subclasses.fake_tensor import is_fake
+
         return bool(is_fake(x))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _hooked_attention(block: Any) -> bool:
+    """attn1 / attn2 carry a diffusers hook (attention cache): the fused path and the sliced self-check skip it."""
+    for name in ("attn1", "attn2"):
+        registry = getattr(getattr(block, name, None), "_diffusers_hook", None)
+        if getattr(registry, "hooks", None):
+            return True
+    return False
 
 
 def _rocm_affine_ok(norm: Any, x: Any) -> bool:
