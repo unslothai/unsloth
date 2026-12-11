@@ -460,6 +460,13 @@ test("a replayed reply with tools between its texts keeps their order", () => {
     tool,
     { type: "text", text: "Found it." },
   ]);
+  // Cleanup reaches every replayed part, as each part is cleaned on screen.
+  const trimmed = { role: "assistant", content: [{ type: "text", text: "Done. And then" }, tool, { type: "text", text: "Ok. but" }] };
+  assert.deepEqual(shapeReplayMessage(trimmed, "unused", "Bo", false, "Bo", { trimIncomplete: true }).content, [
+    { type: "text", text: "Done." },
+    tool,
+    { type: "text", text: "Ok." },
+  ]);
   const plain = { role: "assistant", content: [tool, { type: "text", text: "Bo: Hi" }] };
   assert.deepEqual(shapeReplayMessage(plain, "Bo: Hi.", "Bo", true).content, [tool, { type: "text", text: "Bo: Hi." }]);
 });

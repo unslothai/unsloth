@@ -181,13 +181,14 @@ export async function prepareCharacterRun(args: {
   });
   if (!speaker) return null;
   const { chat, input } = promptHistoryOf(threadId, messages);
+  const options = characterPromptOptions();
   const built = buildCharacterPrompt({
     cast: cast.map(toPromptCharacter),
     speakerId: speaker.speakerId,
     persona: { name: persona.name, description: persona.description },
     scene: scene.settings,
     ...input,
-    options: characterPromptOptions(),
+    options,
   });
   const byId = new Map(chat.map((m, index) => [m.id, built.texts[index]]));
   const unsent = new Set(chat.filter((_m, index) => !built.sent[index]).map((m) => m.id));
@@ -198,7 +199,7 @@ export async function prepareCharacterRun(args: {
     const meta = roleplayMetaOf(thread);
     const name = replyNameOf(meta, cast, cast[0].name);
     const recorded = meta?.kind === "reply" ? meta.speakerName || name : name;
-    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded) as unknown as M;
+    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, options) as unknown as M;
   };
   return {
     system: built.system,

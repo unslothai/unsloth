@@ -4,7 +4,7 @@
 import { escapeRegExp } from "../../../lib/escape-regexp.ts";
 import type { DepthPrompt, Lorebook, RoleplayMessageMeta, SceneSettings } from "../types";
 import { DEFAULT_NOTE_DEPTH } from "./defaults.ts";
-import { cleanReplyText } from "./display.ts";
+import { cleanReplyText, type ReplyCleanup } from "./display.ts";
 import { activateLorebook, loreBudget, type ActivatedLore } from "./lorebook.ts";
 import { applyMacros, applyNameMacros } from "./macros.ts";
 import { seededRandom, shortName } from "./speakers.ts";
@@ -168,13 +168,17 @@ export function shapeReplayMessage<M extends { role: string; content: unknown }>
   replyName: string,
   group: boolean,
   recordedName = replyName,
+  cleanup: ReplyCleanup = {},
 ): M {
   const parts = message.content as readonly ContentPart[];
   const firstText = parts.findIndex((part) => part.type === "text");
   if (message.role === "assistant" && parts.filter((part) => part.type === "text").length > 1) {
-    const content = parts.map((part, index) =>
-      index === firstText ? { ...part, text: replayedReply(part.text ?? "", replyName, group, recordedName) } : part,
-    );
+    // Each part cleaned on its own, as the chat shows them, so the model sees what the user saw.
+    const content = parts.map((part, index) => {
+      if (part.type !== "text") return part;
+      const text = cleanReplyText(part.text ?? "", cleanup);
+      return { ...part, text: index === firstText ? replayedReply(text, replyName, group, recordedName) : text };
+    });
     return { ...message, content };
   }
   const others = parts.filter((part) => part.type !== "text");
