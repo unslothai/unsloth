@@ -160,3 +160,15 @@ def test_packed_linear_forward_and_dx_take_the_fast_decode(fresh):
     y = gp._reference_linear(x, packed, t, (8, 256))
     dx = gp._reference_linear_backward_input(torch.randn(3, 8), packed, t, (8, 256))
     assert y.shape == (3, 8) and dx.shape == (3, 256) and seen == [True, True]
+
+
+def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
+    # A `with torch.device(...)` / set_default_device elsewhere must not move the decoded CPU weight.
+    fresh.setattr(ref.torch, "compile", lambda fn, **kw: fn)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q4_K"]
+    packed = _blocks("Q4_K", 64, 256)
+    with torch.device("meta"):
+        fast = ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16, fast_cpu = True)
+    assert fast.device.type == "cpu"
+    assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16))

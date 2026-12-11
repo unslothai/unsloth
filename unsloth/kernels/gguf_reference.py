@@ -1070,7 +1070,7 @@ def _call(
     if compiled is False:
         return _eager(fn, blocks, dtype, out)
     if out is None:
-        out = torch.empty((n, block), dtype = dtype)
+        out = torch.empty((n, block), dtype = dtype, device = blocks.device)
     full = n - n % big
     try:
         # no_grad: one grad mode for every caller (forward, dX), so no recompile per mode.
