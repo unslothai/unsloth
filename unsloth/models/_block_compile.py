@@ -660,10 +660,26 @@ def _checkpoint_keep_mixed(layer):
     seen = _CUDAGRAPH_STATE["gc_kinds"]
     try:
         seen.add(layer)
-        kinds = {_gc_kind(m) for m in list(seen)}
+        kinds = set()
+        for m in list(seen):
+            kinds.add(_gc_kind(m))
+            if "kept" in kinds and "recompute" in kinds:
+                return True
     except TypeError:
-        return False
-    return "kept" in kinds and "recompute" in kinds
+        pass
+    return False
+
+
+def _mixed_keep_plain(layer):
+    """Partial keep: this layer is not of the graphed kind. The graphed kind only registers itself, so every
+    recomputed block replay of an all-checkpointed run (the common case) skips the O(layers) scan."""
+    if _gc_kind(layer) != _MIXED_GRAPHS:
+        return _checkpoint_keep_mixed(layer)
+    try:
+        _CUDAGRAPH_STATE["gc_kinds"].add(layer)
+    except TypeError:
+        pass
+    return False
 
 
 _PACKED_STOCK_NOTE = (
@@ -3956,11 +3972,7 @@ def _wrap(
                     or _graphs_unsafe_int8(self)
                     or flex
                     or side
-                    or (
-                        _MIXED_GRAPHS != "off"
-                        and _checkpoint_keep_mixed(self)
-                        and _gc_kind(self) != _MIXED_GRAPHS
-                    )
+                    or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
                 ):
                     _after_graphs_off(self)
                     region = fast(kwargs) if plain is compiled else plain
