@@ -5309,6 +5309,8 @@ export const vi = {
       prefetchDepth: "Độ sâu tải trước",
       prefetchDepthTooltip:
         "Số lớp đã chuyển ra được sao chép trước lớp đang chạy. Tự động bắt đầu từ 1 và chỉ giữ nhóm sâu hơn khi việc đó giảm rõ rệt thời gian chờ sao chép.",
+      offloadExpertLoraLowerRank: "Hạ hạng LoRA của expert",
+      offloadExpertLoraLowerRankTooltip: "Mô hình MoE với offload tự động: khi không số lớp offload nào còn đủ chỗ cho hạng LoRA này trên các lớp expert, chúng được huấn luyện ở hạng 8 hoặc 4 thay vì bị bỏ qua. Cùng tỉ lệ cập nhật, nhiều tham số huấn luyện hơn, bước chậm hơn.",
       offloadPanelTitle: "Các lớp đã chuyển ra",
       offloadPanelGpu: "Trên GPU",
       offloadPanelHost: "Trong RAM hệ thống",

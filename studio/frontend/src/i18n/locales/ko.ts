@@ -4969,6 +4969,8 @@ export const ko = {
       offloadVramBudgetGpu: "GPU {index} VRAM 예산 (GiB)",
       prefetchDepth: "프리페치 깊이",
       prefetchDepthTooltip: "실행 중인 레이어보다 먼저 복사할 오프로드 레이어 수입니다. 자동은 1에서 시작해 복사 대기가 실제로 줄 때만 깊게 유지합니다.",
+      offloadExpertLoraLowerRank: "전문가 LoRA 랭크 낮추기",
+      offloadExpertLoraLowerRankTooltip: "자동 오프로드를 쓰는 MoE 모델: 어떤 오프로드 레이어 수로도 전문가 레이어에 이 LoRA 랭크를 둘 공간이 없으면, 건너뛰는 대신 랭크 8 또는 4로 학습합니다. 업데이트 스케일은 같고, 학습 파라미터는 늘며, 스텝은 느려집니다.",
       offloadPanelTitle: "오프로드된 레이어",
       offloadPanelGpu: "GPU에 있음",
       offloadPanelHost: "시스템 RAM에 있음",

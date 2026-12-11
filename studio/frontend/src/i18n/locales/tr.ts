@@ -5314,6 +5314,8 @@ export const tr = {
       prefetchDepth: "Ön getirme derinliği",
       prefetchDepthTooltip:
         "Çalışan katmandan önce kaç boşaltılmış katmanın önceden kopyalanacağı. Otomatik seçeneği 1 ile başlar ve daha derin bir havuzu yalnızca kopyalama beklemesini ölçülebilir şekilde azalttığı sürece korur.",
+      offloadExpertLoraLowerRank: "Uzmanlar için düşük LoRA rankı",
+      offloadExpertLoraLowerRankTooltip: "Otomatik boşaltmalı MoE modelleri: boşaltılan katman sayısı ne olursa olsun uzman katmanlarında bu LoRA rankına yer kalmıyorsa, atlanmak yerine rank 8 veya 4 ile eğitilirler. Aynı güncelleme ölçeği, daha fazla eğitilebilir parametre, daha yavaş adımlar.",
       offloadPanelTitle: "Boşaltılan katmanlar",
       offloadPanelGpu: "GPU'da",
       offloadPanelHost: "Sistem RAM'inde",

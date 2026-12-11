@@ -161,6 +161,8 @@ export interface TrainingConfigState {
   offloadVramGb: number | null;
   /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
   offloadVramGbPerDevice: Record<string, number | null>;
+  /** Auto offload on MoE: expert stacks train at a lower LoRA rank when the requested one fits no layer count. */
+  offloadExpertLoraLowerRank: boolean;
   prefetchDepth: PrefetchDepth;
   randomSeed: number;
   enableWandb: boolean;
@@ -321,6 +323,7 @@ export interface TrainingConfigActions {
   setOffloadLayers: (value: OffloadLayers) => void;
   setOffloadVramGb: (value: number | null) => void;
   setOffloadVramGbForDevice: (gpuIndex: number, value: number | null) => void;
+  setOffloadExpertLoraLowerRank: (value: boolean) => void;
   setPrefetchDepth: (value: PrefetchDepth) => void;
   setRandomSeed: (value: number) => void;
   setEnableWandb: (value: boolean) => void;

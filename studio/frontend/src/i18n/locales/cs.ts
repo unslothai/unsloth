@@ -5329,6 +5329,8 @@ export const cs = {
       prefetchDepth: "Hloubka předběžného načítání",
       prefetchDepthTooltip:
         "Kolik odložených vrstev se kopíruje dopředu před právě běžící vrstvou. Režim Automaticky začíná na 1 a hlubší zásobník udržuje jen tehdy, když měřitelně zkracuje čekání na kopírování.",
+      offloadExpertLoraLowerRank: "Nižší LoRA rank expertů",
+      offloadExpertLoraLowerRankTooltip: "Modely MoE s automatickým odkládáním: když žádný počet odložených vrstev nenechá místo pro tento LoRA rank na expertních vrstvách, trénují se s rankem 8 nebo 4 místo vynechání. Stejné měřítko aktualizace, více trénovatelných parametrů, pomalejší kroky.",
       offloadPanelTitle: "Odložené vrstvy",
       offloadPanelGpu: "V GPU",
       offloadPanelHost: "V systémové RAM",

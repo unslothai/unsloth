@@ -5073,6 +5073,8 @@ export const fr = {
       offloadVramBudgetGpu: "Budget VRAM GPU {index} (Gio)",
       prefetchDepth: "Profondeur de préchargement",
       prefetchDepthTooltip: "Nombre de couches déchargées copiées avant celle qui s'exécute. Auto commence à 1 et ne garde une réserve plus profonde que si elle réduit l'attente des copies de façon mesurable.",
+      offloadExpertLoraLowerRank: "Rang LoRA réduit pour les experts",
+      offloadExpertLoraLowerRankTooltip: "Modèles MoE avec déchargement auto : quand aucun nombre de couches déchargées ne laisse de place pour ce rang LoRA sur les couches d'experts, elles sont entraînées au rang 8 ou 4 au lieu d'être ignorées. Même échelle de mise à jour, plus de paramètres entraînables, étapes plus lentes.",
       offloadPanelTitle: "Couches déchargées",
       offloadPanelGpu: "Sur le GPU",
       offloadPanelHost: "En RAM système",

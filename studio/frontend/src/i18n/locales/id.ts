@@ -5312,6 +5312,8 @@ export const id = {
       prefetchDepth: "Kedalaman prefetch",
       prefetchDepthTooltip:
         "Berapa banyak lapisan yang di-offload yang disalin lebih dulu dari lapisan yang sedang berjalan. Otomatis dimulai dari 1 dan mempertahankan kumpulan yang lebih dalam hanya selama hal itu terukur mengurangi waktu tunggu penyalinan.",
+      offloadExpertLoraLowerRank: "Rank LoRA expert lebih rendah",
+      offloadExpertLoraLowerRankTooltip: "Model MoE dengan offload otomatis: jika tidak ada jumlah layer yang di-offload yang menyisakan ruang untuk rank LoRA ini pada layer expert, layer tersebut dilatih pada rank 8 atau 4 alih-alih dilewati. Skala pembaruan sama, lebih banyak parameter yang dilatih, langkah lebih lambat.",
       offloadPanelTitle: "Lapisan yang di-offload",
       offloadPanelGpu: "Di GPU",
       offloadPanelHost: "Di RAM sistem",

@@ -77,6 +77,8 @@ export interface TrainingStartRequest {
   parallel_spec?: string;
   gpu_ids?: number[];
   fsdp2_row_sharded_embedding?: boolean;
+  /** Sent only when on with offload_layers "auto"; absent keeps the default plan. */
+  offload_expert_lora_lower_rank?: boolean;
   prefetch_depth: number | "auto";
   gguf_int8_base: GgufInt8Base;
   lora_base_precision: LoraBasePrecision;

@@ -4520,6 +4520,41 @@ def _apply_training_env_toggles(config: dict) -> None:
             os.environ[env] = "1"
 
 
+EXPERT_LORA_LOWER_RANK_ENV = "UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK"
+
+
+def _core_applies_expert_lora_rank() -> bool:
+    """Only an Unsloth that applies the planner's expert rank may get the switch: with an older one the plan would
+    reserve for the lower rank while get_peft_model still builds the requested rank on the expert stacks."""
+    try:
+        from unsloth.models import loader_utils
+    except Exception:
+        return False
+    return callable(getattr(loader_utils, "auto_plan_expert_lora_rank", None))
+
+
+def _apply_expert_lora_lower_rank(config: dict, event_queue: Any = None) -> bool:
+    """Opt-in lower LoRA rank on MoE expert stacks under offload_layers = "auto"; read when the model loads."""
+    if (
+        config.get("offload_expert_lora_lower_rank") is not True
+        or config.get("offload_layers") != "auto"
+    ):
+        return False
+    if not _core_applies_expert_lora_rank():
+        if event_queue is not None:
+            event_queue.put(
+                {
+                    "type": "warning",
+                    "message": "Lower expert LoRA rank under Auto offload needs a newer Unsloth; training "
+                    "with the default plan.",
+                    "ts": time.time(),
+                }
+            )
+        return False
+    os.environ[EXPERT_LORA_LOWER_RANK_ENV] = "1"
+    return True
+
+
 @keeps_system_awake
 def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> None:
     """Fresh subprocess entrypoint: events out on event_queue, stop commands in on stop_queue."""
@@ -5279,6 +5314,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "ts": time.time(),
                 }
             )
+
+    # After the diffusion check: only a run still on "auto" offload plans the expert rank.
+    _apply_expert_lora_lower_rank(config, event_queue)
 
     def _configure_training_vram_budget() -> None:
         _wants_budget = bool(

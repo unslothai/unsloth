@@ -4935,6 +4935,8 @@ export const ja = {
       offloadVramBudgetGpu: "GPU {index} のVRAM予算 (GiB)",
       prefetchDepth: "プリフェッチ深度",
       prefetchDepthTooltip: "実行中の層より先にコピーするオフロード層の数です。自動は1から始め、コピー待ちが実際に減る場合だけ深くします。",
+      offloadExpertLoraLowerRank: "エキスパートの LoRA ランクを下げる",
+      offloadExpertLoraLowerRankTooltip: "自動オフロードの MoE モデル: オフロードするレイヤー数をどう選んでもエキスパート層にこの LoRA ランクの余裕がない場合、スキップせずランク 8 または 4 で学習します。更新スケールは同じで、学習パラメータは増え、ステップは遅くなります。",
       offloadPanelTitle: "オフロード層",
       offloadPanelGpu: "GPU上",
       offloadPanelHost: "システムRAM",
