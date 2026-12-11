@@ -12975,8 +12975,7 @@ def _foreign_cuda_bytes(device):
 
 
 def _shares_host_memory(device):
-    """ROCm integrated GPU whose memory is host RAM (Strix Halo, Strix Point): free device memory then also
-    falls with this process's own host allocations and every other program's, not only other GPU users."""
+    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
     try:
         if not getattr(torch.version, "hip", None) or device.type != "cuda":
             return False
@@ -13689,8 +13688,7 @@ class _AutoCheckpointSkip:
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
             grown = _foreign_cuda_bytes(device) - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
-                # Host RAM is the device pool: any program's growth shows up here. Size the next forwards
-                # within what is left instead of checkpointing every layer again.
+                # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
                 planner.foreign += grown
                 planner.sizing["usable"] = max(0, planner.sizing["usable"] - grown)
                 planner.planned = min(planner.planned, planner.count_for(*planner.sizing["target"]))

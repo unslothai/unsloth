@@ -984,7 +984,6 @@ def test_another_process_growing_ends_the_resizing(monkeypatch):
 
 
 def test_shared_memory_growth_shrinks_the_budget_instead(monkeypatch):
-    # ROCm APU: device memory is host RAM, so any program's growth reads as foreign; re-size within what is left.
     ns, found = _load()
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
@@ -1007,7 +1006,6 @@ def test_shared_memory_growth_shrinks_the_budget_instead(monkeypatch):
     model(torch.zeros(1, 16, 4))
     want = planner.count_for(1, 16)
     assert len(planner.kept) == want and 0 < want <= 8
-    # Growth within the margin of the new level changes nothing; a later large one shrinks it again.
     foreign[0] = 2 * gib + (1 << 20)
     _backward(model)
     optimizer.step()
