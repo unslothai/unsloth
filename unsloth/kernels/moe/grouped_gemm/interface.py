@@ -58,6 +58,11 @@ from .kernels.tuning import (
     KernelConfigForward,
 )
 
+# The GPU backend module: torch.xpu on Intel GPUs, else torch.cuda (also ROCm / HIP).
+_gpu = torch.xpu if DEVICE_TYPE == "xpu" else torch.cuda
+_GPU_DEVICE_TYPES = ("cuda", "xpu")
+_GPU_DEVICE = "xpu" if DEVICE_TYPE == "xpu" else "cuda"
+
 logger = logging.getLogger(__name__)
 formatter = logging.Formatter("%(asctime)s::%(levelname)s,%(pathname)s:%(lineno)d:: %(message)s")
 
@@ -90,7 +95,7 @@ _DEVICE_MODELS = {}
 
 
 def _device_index(device):
-    return device.index if device.index is not None else torch.cuda.current_device()
+    return device.index if device.index is not None else _gpu.current_device()
 
 
 def _device_model(device):
@@ -119,9 +124,15 @@ def _num_sms(device):
     index = _device_index(device)
     count = _DEVICE_SM_COUNTS.get(index)
     if count is None:
-        count = _DEVICE_SM_COUNTS[index] = torch.cuda.get_device_properties(
-            index
-        ).multi_processor_count
+        if (
+            DEVICE_TYPE == "xpu"
+        ):  # torch.xpu has no multi_processor_count; Triton's XPU driver reports it
+            count = triton.runtime.driver.active.utils.get_device_properties(index)[
+                "multiprocessor_count"
+            ]
+        else:
+            count = torch.cuda.get_device_properties(index).multi_processor_count
+        _DEVICE_SM_COUNTS[index] = count
     return count
 
 
@@ -193,7 +204,7 @@ def _autotuner_for(kernel, device):
     """Triton's autotune key omits the device, so each card gets a copy; same-model copies share one
     results cache; nargs stays per card (one autograd thread per device); no lock, since a cached
     launch never waits on another card's tuning."""
-    if torch.cuda.device_count() <= 1 or not hasattr(kernel, "cache"):
+    if _gpu.device_count() <= 1 or not hasattr(kernel, "cache"):
         return kernel
     key = (id(kernel), _device_index(device))
     tuner = _DEVICE_AUTOTUNERS.get(key)
@@ -292,8 +303,8 @@ def _grouped_gemm_forward_impl(
     use_fast_accum is currently unused.
     """
 
-    assert X.device.type == "cuda", "X and W must be on CUDA"
-    assert m_sizes.device.type == "cuda", "m_sizes must be on CUDA"
+    assert X.device.type in _GPU_DEVICE_TYPES, "X and W must be on CUDA or XPU"
+    assert m_sizes.device.type in _GPU_DEVICE_TYPES, "m_sizes must be on CUDA or XPU"
 
     X = X.contiguous()
     W = W.contiguous()
@@ -316,7 +327,7 @@ def _grouped_gemm_forward_impl(
         if _HAS_SET_ALLOCATOR and not getattr(triton, "_unsloth_allocator_set", False):
 
             def alloc_fn(size: int, alignment: int, stream: int):
-                return torch.empty(size, device = "cuda", dtype = torch.int8)
+                return torch.empty(size, device = _GPU_DEVICE, dtype = torch.int8)
 
             triton.set_allocator(alloc_fn)
 
@@ -335,7 +346,7 @@ def _grouped_gemm_forward_impl(
             gather_indices is not None
         ), "gather_indices must be provided when permute_x or permute_y is True"
         assert gather_indices.is_contiguous()
-        assert gather_indices.device.type == "cuda"
+        assert gather_indices.device.type in _GPU_DEVICE_TYPES
         assert gather_indices.ndim == 1
         total_tokens = gather_indices.shape[0]
         num_tokens = total_tokens // topk
@@ -362,7 +373,7 @@ def _grouped_gemm_forward_impl(
         assert permute_y, "FUSE_MUL requires PERMUTE_Y"
         assert topk_weights is not None
         assert topk_weights.numel() == total_tokens
-        assert topk_weights.device.type == "cuda"
+        assert topk_weights.device.type in _GPU_DEVICE_TYPES
         assert topk_weights.is_contiguous()
         topk_weights = topk_weights.view(-1)
         if debug:
@@ -488,7 +499,7 @@ def _grouped_gemm_dX_impl(
         if _HAS_SET_ALLOCATOR and not getattr(triton, "_unsloth_allocator_set", False):
 
             def alloc_fn(size: int, alignment: int, stream: int):
-                return torch.empty(size, device = "cuda", dtype = torch.int8)
+                return torch.empty(size, device = _GPU_DEVICE, dtype = torch.int8)
 
             triton.set_allocator(alloc_fn)
 
@@ -763,14 +774,14 @@ def _launch_grouped_gemm_dW(
         if _HAS_SET_ALLOCATOR and not getattr(triton, "_unsloth_allocator_set", False):
 
             def alloc_fn(size: int, alignment: int, stream: int):
-                return torch.empty(size, device = "cuda", dtype = torch.int8)
+                return torch.empty(size, device = _GPU_DEVICE, dtype = torch.int8)
 
             triton.set_allocator(alloc_fn)
 
     if permute_x or permute_y:
         assert gather_indices is not None
         assert gather_indices.is_contiguous()
-        assert gather_indices.device.type == "cuda"
+        assert gather_indices.device.type in _GPU_DEVICE_TYPES
         assert gather_indices.ndim == 1
         total_tokens = gather_indices.shape[0]
         num_tokens = total_tokens // topk
@@ -1201,6 +1212,8 @@ def _dW_accumulate_target(ctx, X, autotune):
         return None
     if getattr(param, "_unsloth_dw_side_stream", False):
         return None
+    if X.device.type != "cuda":
+        return None  # torch.xpu has no default_stream(), so a side stream cannot be ruled out: keep the returned-gradient path
     if torch.cuda.current_stream(X.device) != torch.cuda.default_stream(X.device):
         return None
     try:
