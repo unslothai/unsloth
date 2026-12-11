@@ -9701,6 +9701,7 @@ def _spilled_moe_ngram_n_max() -> Optional[int]:
         return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
     return value if 1 <= value <= 64 else _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
 
+
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480

@@ -21,7 +21,15 @@ import core.inference.llama_cpp as lc  # noqa: E402
 QWEN4 = "unsloth/Qwen4-35B-A3B-GGUF"
 
 
-def _flags(monkeypatch, mode, *, spilled, moe = True, gpus = True, **kwargs):
+def _flags(
+    monkeypatch,
+    mode,
+    *,
+    spilled,
+    moe = True,
+    gpus = True,
+    **kwargs,
+):
     backend = _backend(monkeypatch)
     backend._architecture = "qwen4exp"
     backend._nextn_predict_layers = 1
