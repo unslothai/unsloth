@@ -11,10 +11,40 @@ from typing import Any, Optional
 LORA_BASE_PRECISION_LOAD_KWARGS: dict[str, dict[str, Any]] = {
     "fp8": {"load_in_4bit": False, "load_in_fp8": True},
     "fp8_block": {"load_in_4bit": False, "load_in_fp8": "block"},
+    "fp8_block_experts": {"load_in_4bit": False, "load_in_fp8": "block"},
     "fp8_lora": {"load_in_4bit": False, "float8_training": "fp8_lora"},
     "nvfp4": {"load_in_4bit": "nvfp4"},
     "mxfp4": {"load_in_4bit": "mxfp4"},
 }
+
+# Environment a choice sets in the training worker before the load (a fresh process per job, so nothing leaks).
+# load_in_fp8 on a 16-bit MoE converts only nn.Linear and keeps the routed-expert stacks (most of the weights) in 16
+# bit by default; this opts them into block FP8, about half their memory.
+LORA_BASE_PRECISION_ENV: dict[str, dict[str, str]] = {
+    "fp8_block_experts": {"UNSLOTH_MOE_EXPERTS_QUANTIZE": "fp8_block"},
+}
+
+
+def _zoo_expert_formats() -> tuple:
+    try:
+        from unsloth_zoo.packed_experts import EXPERTS_QUANTIZE_FORMATS
+    except ImportError:
+        return ()
+    return tuple(EXPERTS_QUANTIZE_FORMATS)
+
+
+def lora_base_precision_env(precision: str) -> dict[str, str]:
+    """The environment ``precision`` sets before the load; raises when the installed unsloth_zoo cannot honour it
+    (an older one refuses an unknown UNSLOTH_MOE_EXPERTS_QUANTIZE mid-load)."""
+    env = LORA_BASE_PRECISION_ENV.get(precision, {})
+    fmt = env.get("UNSLOTH_MOE_EXPERTS_QUANTIZE")
+    if fmt is not None and fmt not in _zoo_expert_formats():
+        raise RuntimeError(
+            f"lora_base_precision '{precision}' needs a newer unsloth_zoo with {fmt} routed experts. "
+            "Update with `unsloth studio update`, or pick 'fp8_block'."
+        )
+    return dict(env)
+
 
 # Full Finetuning: the float8_training recipe Core trains the Linear layers with.
 FULL_FINETUNING_PRECISION_RECIPES: dict[str, str] = {"int8": "int8"}
@@ -86,7 +116,7 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
 
 
 # lora_base_precision choices that ask Core for load_in_fp8; an FP8 layer shows under one of these names.
-_LOAD_IN_FP8_PRECISIONS = ("fp8", "fp8_block")
+_LOAD_IN_FP8_PRECISIONS = ("fp8", "fp8_block", "fp8_block_experts")
 _FP8_COUNT_MARKERS = ("Float8", "FP8", "Fp8", "float8")
 
 

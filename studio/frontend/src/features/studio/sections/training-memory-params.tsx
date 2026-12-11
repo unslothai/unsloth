@@ -134,6 +134,7 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
   fp8_lora: "FP8 LoRA",
   fp8: "FP8",
   fp8_block: "FP8 block",
+  fp8_block_experts: "FP8 block + MoE",
   nvfp4: "NVFP4",
   mxfp4: "MXFP4",
   int4: "INT4",
