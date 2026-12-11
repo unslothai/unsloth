@@ -271,7 +271,7 @@ def _pipeline_complete(
             from pathlib import Path
 
             try:
-                payload = json.loads((Path(root) / "text_encoder" / "config.json").read_text())
+                payload = json.loads((Path(root) / "text_encoder" / "config.json").read_text(encoding = "utf-8"))
             except (OSError, ValueError):
                 return False
             if not isinstance(payload, dict):
