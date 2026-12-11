@@ -19,12 +19,7 @@ export function foldIntoFirstSend(
   audio: string | null,
   now: { turn: number; threadId: string | null; messages: number },
 ): boolean {
-  if (
-    !pending ||
-    now.messages > 0 ||
-    now.turn !== pending.turn ||
-    now.threadId !== pending.threadId
-  ) {
+  if (!pending || now.messages > 0 || now.turn !== pending.turn || now.threadId !== pending.threadId) {
     return false;
   }
   if (said && said !== pending.text) pending.text = `${pending.text} ${said}`;

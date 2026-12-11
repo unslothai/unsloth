@@ -82,10 +82,7 @@ import {
 } from "@/features/chat/voice/turn-end";
 import type { VoiceLoopPorts } from "../voice/voice-loop-ports";
 import { voiceHearsAudio } from "@/features/chat/voice/voice-models";
-import {
-  attachInputSpectrum,
-  detachInputSpectrum,
-} from "@/features/chat/voice/voice-spectrum";
+import { attachInputSpectrum, detachInputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
 import { isTrackingSttDownload } from "@/features/settings/lib/stt-download-mirror";
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
@@ -147,8 +144,7 @@ type AudioContextCtor = typeof AudioContext;
 
 const vadModel = () => loopPorts().runtime().selectedVadModelId;
 const vadDisabled = () => vadUnavailable(vadModel(), voiceOffEpoch());
-const disableVad = (model: string) =>
-  markVadUnavailable(model, voiceOffEpoch());
+const disableVad = (model: string) => markVadUnavailable(model, voiceOffEpoch());
 
 const getAudioContextCtor = (): AudioContextCtor | undefined => {
   if (typeof window === "undefined") return undefined;
@@ -172,8 +168,7 @@ function isHallucinatedTranscript(text: string): boolean {
 let heldTurn: { text: string; at: number; turnId: string | null } | null = null;
 // randomUUID alone fails on LAN addresses (not a secure context).
 const newTurnId = (): string =>
-  globalThis.crypto?.randomUUID?.() ??
-  `t${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  globalThis.crypto?.randomUUID?.() ?? `t${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 // Resumes as a barge-in; the paused reply's gate never records or times out.
 let heldFromBarge = false;
 // The last transcript this loop put in the composer: the re-arm clears only that, never a typed draft.
@@ -217,10 +212,7 @@ let heldEpoch = 0;
 let micMuted = false;
 
 // A new listen() cancels the old one, or an orphan holds the mic.
-let liveSession: {
-  cancel: () => void;
-  reacquire: (reason: string) => void;
-} | null = null;
+let liveSession: { cancel: () => void; reacquire: (reason: string) => void } | null = null;
 export function setMicMuted(muted: boolean): void {
   micMuted = muted;
 }
@@ -242,12 +234,7 @@ let finishedJudge: {
 
 function watchFinished(id: string): void {
   if (finishedJudge?.timer) clearTimeout(finishedJudge.timer);
-  const entry = {
-    id,
-    at: performance.now(),
-    quick: false,
-    timer: null as ReturnType<typeof setTimeout> | null,
-  };
+  const entry = { id, at: performance.now(), quick: false, timer: null as ReturnType<typeof setTimeout> | null };
   entry.timer = setTimeout(() => {
     if (finishedJudge === entry) finishedJudge = null;
     reportLayaOutcome(id, "sent");
@@ -269,9 +256,7 @@ function settleFinished(realSpeech: boolean): void {
   if (!f?.quick) return;
   finishedJudge = null;
   const gapMs = Math.round(performance.now() - f.at);
-  reportLayaOutcome(f.id, realSpeech ? "continued_quickly" : "sent", {
-    gap_ms: gapMs,
-  });
+  reportLayaOutcome(f.id, realSpeech ? "continued_quickly" : "sent", { gap_ms: gapMs });
 }
 
 // Missing punctuation means something only for a punctuating transcriber.
@@ -290,10 +275,7 @@ async function turnUnfinished(
   const unfinished =
     sounded === null
       ? !r.finished
-      : fuseTurn(
-          { pText: r.p, audioFinished: sounded.audioFinished },
-          sounded.judgeBar,
-        ) !== "confirmed";
+      : fuseTurn({ pText: r.p, audioFinished: sounded.audioFinished }, sounded.judgeBar) !== "confirmed";
   heldJudgeId = unfinished ? (r?.id ?? null) : null;
   if (r?.id && !unfinished) watchFinished(r.id);
   return unfinished;
@@ -327,8 +309,7 @@ export function dropVoiceUtteranceAudio(): void {
 }
 
 // One mic stream per voice session: reopening it each turn re-ran the device fallback and reloaded VAD and STT.
-let voiceMic: { stream: MediaStream; epoch: number; wanted: string } | null =
-  null;
+let voiceMic: { stream: MediaStream; epoch: number; wanted: string } | null = null;
 let micOpening: {
   epoch: number;
   wanted: string;
@@ -349,10 +330,7 @@ export function releaseVoiceMic(): void {
   micOpening = null;
 }
 
-async function openVoiceMic(
-  wanted: string,
-  epoch: number,
-): Promise<MediaStream> {
+async function openVoiceMic(wanted: string, epoch: number): Promise<MediaStream> {
   const baseAudio: MediaTrackConstraints = {
     echoCancellation: true,
     noiseSuppression: true,
@@ -378,13 +356,10 @@ export function acquireVoiceMic(): Promise<MediaStream> {
   const wanted = loopPorts().settings().micDeviceId;
   const stale =
     voiceMic &&
-    (voiceMic.epoch !== epoch ||
-      voiceMic.wanted !== wanted ||
-      !micLive(voiceMic.stream));
+    (voiceMic.epoch !== epoch || voiceMic.wanted !== wanted || !micLive(voiceMic.stream));
   if (stale) releaseVoiceMic();
   if (voiceMic) return Promise.resolve(voiceMic.stream);
-  if (micOpening?.epoch === epoch && micOpening.wanted === wanted)
-    return micOpening.promise;
+  if (micOpening?.epoch === epoch && micOpening.wanted === wanted) return micOpening.promise;
   const opening = {
     epoch,
     wanted,
@@ -419,10 +394,7 @@ let sessionLoads: { epoch: number; byKey: Map<string, Promise<unknown>> } = {
   byKey: new Map(),
 };
 
-function loadOncePerSession<T>(
-  key: string,
-  load: () => Promise<T>,
-): Promise<T> {
+function loadOncePerSession<T>(key: string, load: () => Promise<T>): Promise<T> {
   const epoch = voiceOffEpoch();
   if (sessionLoads.epoch !== epoch) sessionLoads = { epoch, byKey: new Map() };
   const byKey = sessionLoads.byKey;
@@ -550,8 +522,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     let voicedMs = 0;
     const offAtOpen = voiceOffEpoch();
     // Off now, or off and back on since this recording opened: either way its words are dropped.
-    const switchedOff = () =>
-      getVoiceMode() === "off" || voiceOffEpoch() !== offAtOpen;
+    const switchedOff = () => getVoiceMode() === "off" || voiceOffEpoch() !== offAtOpen;
     // Taken as the session opens: a clear while it still records drops what it hears.
     const epoch = heldEpoch;
     let noiseFloor = 0;
@@ -560,16 +531,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     // A re-arm may have given up while this clip was in STT: voice still on listens again.
     const dropSwitched = () => {
       finish("cancelled");
-      if (getVoiceMode() === "active")
-        setTimeout(() => requestVoiceResume(), 0);
+      if (getVoiceMode() === "active") setTimeout(() => requestVoiceResume(), 0);
     };
-    const submitLater = (
-      text: string,
-      meta?: { turnId?: string; confirmedEarly?: boolean },
-    ) =>
+    const submitLater = (text: string, meta?: { turnId?: string; confirmedEarly?: boolean }) =>
       setTimeout(() => {
-        if (!switchedOff() && epoch === heldEpoch)
-          requestVoiceSubmit(text, meta);
+        if (!switchedOff() && epoch === heldEpoch) requestVoiceSubmit(text, meta);
       }, 0);
     let prerollVoicedMs = 0;
     const bargeGate = createBargeGate(
@@ -592,11 +558,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     let bargePeakMs = 0;
     const preroll: Float32Array[] = [];
     const prerollLoud: boolean[] = [];
-    let live: {
-      session: LiveTranscript;
-      modelId: string | undefined;
-      fed: number;
-    } | null = null;
+    let live: { session: LiveTranscript; modelId: string | undefined; fed: number } | null = null;
     // A pause took the live transcript; only more speech starts another.
     let liveTaken = false;
     let liveOff = false;
@@ -608,10 +570,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     let speechBarSeen = 0;
     const endZeroRun = () => {
       if (zeroRunMs >= ZERO_RUN_TRACE_MS)
-        voiceTrace("mic.zeros", {
-          ms: Math.round(zeroRunMs),
-          device: trackLabel,
-        });
+        voiceTrace("mic.zeros", { ms: Math.round(zeroRunMs), device: trackLabel });
       zeroRunMs = 0;
     };
     let trackLabel = "";
@@ -638,14 +597,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
 
     const shown = (transcript: string): string => {
       const parked = getVoiceParkedText();
-      return parked && transcript
-        ? `${parked} ${transcript}`
-        : parked || transcript;
+      return parked && transcript ? `${parked} ${transcript}` : parked || transcript;
     };
     const emitSpeech = (transcript: string, isFinal: boolean) => {
       voiceBoxText = shown(transcript);
-      for (const cb of speechCallbacks)
-        cb({ transcript: voiceBoxText, isFinal });
+      for (const cb of speechCallbacks) cb({ transcript: voiceBoxText, isFinal });
     };
 
     const session: DictationAdapter.Session = {
@@ -708,9 +664,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       finish("stopped");
       setTimeout(() => requestVoiceResume(), 0);
     };
-    let unsubMic: (() => void) | null = ports.onMicDeviceChange((to) =>
-      reopen("micSwitch", { to }),
-    );
+    let unsubMic: (() => void) | null = ports.onMicDeviceChange((to) => reopen("micSwitch", { to }));
     // Output routes change too (macOS fires this when a reply plays): only a changed set of inputs reopens.
     let inputIds: string | null = null;
     const audioInputIds = async () => {
@@ -735,10 +689,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     // WebKit mutes a capture track while the window is away and may never unmute it: reopen it on focus.
     const onFocus = () => {
       const t = stream?.getAudioTracks()[0];
-      if (t?.muted)
-        reopen("mutedOnFocus", {
-          mutedMs: Math.round(performance.now() - trackMutedAt),
-        });
+      if (t?.muted) reopen("mutedOnFocus", { mutedMs: Math.round(performance.now() - trackMutedAt) });
     };
     window.addEventListener("focus", onFocus);
 
@@ -752,10 +703,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       silenceTimer = null;
       unsubMic?.();
       unsubMic = null;
-      navigator.mediaDevices.removeEventListener?.(
-        "devicechange",
-        onDevicesChanged,
-      );
+      navigator.mediaDevices.removeEventListener?.("devicechange", onDevicesChanged);
       window.removeEventListener("focus", onFocus);
       ports.setHearing(false);
       if (processor) {
@@ -818,9 +766,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         return null;
       }
     };
-    const publishVad = (
-      vad: { kept: boolean; speech_ms: number } | null,
-    ): boolean | null => {
+    const publishVad = (vad: { kept: boolean; speech_ms: number } | null): boolean | null => {
       if (!vad) return null;
       publishVadDecision(vad.kept);
       voiceTrace("vad", { ...vad, bargedIn, bargeConfirming });
@@ -845,13 +791,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       const vad = vadReady && !vadDisabled() ? rt.selectedVadModelId : "off";
       return `${span.start}:${span.end}:${rt.selectedSttModelId ?? ""}:${vad}`;
     };
-    const spanSamples = (span: {
-      start: number;
-      end: number;
-    }): Float32Array => {
-      const total = chunks
-        .slice(span.start, span.end + 1)
-        .reduce((n, c) => n + c.length, 0);
+    const spanSamples = (span: { start: number; end: number }): Float32Array => {
+      const total = chunks.slice(span.start, span.end + 1).reduce((n, c) => n + c.length, 0);
       const merged = new Float32Array(total);
       let offset = 0;
       for (let i = span.start; i <= span.end; i++) {
@@ -881,16 +822,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         liveOff = true;
         return;
       }
-      voiceTrace("stt.live", {
-        from: span.start,
-        frames: chunks.length - span.start,
-      });
+      voiceTrace("stt.live", { from: span.start, frames: chunks.length - span.start });
       live = { session, modelId, fed: span.start };
       feedLive();
     };
     const turnEnd = createTurnEndCheck(
-      (wav, signal) =>
-        askTurnEnd(wav, signal, ports.settings().dictationLanguage),
+      (wav, signal) => askTurnEnd(wav, signal, ports.settings().dictationLanguage),
       (answer, ms) => {
         turnHeardEnd = answer.p !== null && answer.finished;
         voiceTrace("turn.end", { ...answer, ms, turnId });
@@ -908,10 +845,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     };
     let bargeNothingKey: string | null = null;
     let bargeReadingKey: string | null = null;
-    const analyseClip = (span: {
-      start: number;
-      end: number;
-    }): ClipAnalysis => {
+    const analyseClip = (span: { start: number; end: number }): ClipAnalysis => {
       const merged = spanSamples(span);
       const wav = wavBlob(merged, sampleRate);
       const modelId = ports.runtime().selectedSttModelId ?? undefined;
@@ -932,9 +866,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           try {
             return await heard;
           } catch (error) {
-            voiceTrace("stt.liveFailed", {
-              message: error instanceof Error ? error.message : String(error),
-            });
+            voiceTrace("stt.liveFailed", { message: error instanceof Error ? error.message : String(error) });
           }
         }
         return (await transcribeAudioBlob(wav, { model: modelId })).trim();
@@ -985,10 +917,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
     };
     const finalizeHeard = async () => {
-      voiceTrace("turn.speechEnd", {
-        turnId,
-        silenceMs: Math.round(performance.now() - lastVoiceAt),
-      });
+      voiceTrace("turn.speechEnd", { turnId, silenceMs: Math.round(performance.now() - lastVoiceAt) });
       turnEnd.clear();
 
       // A barge-in already passed its own bar: a quick "stop" is shorter than a turn.
@@ -1005,11 +934,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       voiceTrace("session.finalize", {
         why: soundedFinished ? "sounded finished" : "silence",
-        trailingMs: Math.round(
-          (chunks.length - 1 - chunkVoiced.lastIndexOf(true)) *
-            (chunks[0].length / sampleRate) *
-            1000,
-        ),
+        trailingMs: Math.round((chunks.length - 1 - chunkVoiced.lastIndexOf(true)) * (chunks[0].length / sampleRate) * 1000),
       });
       const key = clipKey(span);
       // Words heard across a voice off or reset are dropped anyway: no VAD or STT run for them.
@@ -1071,16 +996,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           transcript = "";
         }
         if (hasClosingMark(transcript)) punctuatingStt = sttKey(modelId);
-        voiceTrace("stt", {
-          transcript,
-          bargedIn,
-          heldTurn: heldTurn?.text ?? null,
-        });
-        if (
-          transcript &&
-          bargedIn &&
-          isReplyEcho(transcript, getVoiceReplyText())
-        ) {
+        voiceTrace("stt", { transcript, bargedIn, heldTurn: heldTurn?.text ?? null });
+        if (transcript && bargedIn && isReplyEcho(transcript, getVoiceReplyText())) {
           voiceTrace("barge.abort", { why: "echo" });
           settleFinished(false);
           publishSttDecision(false, "echo");
@@ -1090,28 +1007,15 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           return;
         }
         const acknowledged =
-          Boolean(transcript) &&
-          bargedIn &&
-          isAcknowledgement(transcript, getVoiceReplyText());
+          Boolean(transcript) && bargedIn && isAcknowledgement(transcript, getVoiceReplyText());
         // A noise word that continues a held turn ("Translate the phrase" + "thank you") or answers the
         // reply's question ("you or me?" + "you") is speech, not a hallucination.
         const noise =
-          isSttNoise(transcript) &&
-          !heldTurn &&
-          !answersClosingQuestion(transcript, getVoiceReplyText());
-        if (
-          transcript &&
-          (acknowledged || isBackchannel(transcript) || noise)
-        ) {
-          voiceTrace("stt.drop", {
-            transcript,
-            why: acknowledged ? "acknowledgement" : "noise",
-          });
+          isSttNoise(transcript) && !heldTurn && !answersClosingQuestion(transcript, getVoiceReplyText());
+        if (transcript && (acknowledged || isBackchannel(transcript) || noise)) {
+          voiceTrace("stt.drop", { transcript, why: acknowledged ? "acknowledgement" : "noise" });
           settleFinished(false);
-          publishSttDecision(
-            false,
-            acknowledged || isBackchannel(transcript) ? "backchannel" : "noise",
-          );
+          publishSttDecision(false, acknowledged || isBackchannel(transcript) ? "backchannel" : "noise");
           if (bargedIn) {
             voiceTrace("barge.abort", { why: "backchannel" });
             requestVoiceBargeAbort();
@@ -1143,16 +1047,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         const check = judged ? turnCheck(turnEnding, soundedFinished) : "none";
         const unfinished =
           check === "fused"
-            ? await turnUnfinished(transcript, modelId, {
-                audioFinished: turnHeardEnd,
-                judgeBar: turnJudgeBar,
-              })
+            ? await turnUnfinished(transcript, modelId, { audioFinished: turnHeardEnd, judgeBar: turnJudgeBar })
             : check === "cutOff"
               ? readsCutOff(transcript, modelId)
-              : check === "judge" &&
-                (await turnUnfinished(transcript, modelId));
-        if (judged)
-          voiceTrace("turn.judgeDone", { turnId, unfinished, soundedFinished });
+              : check === "judge" && (await turnUnfinished(transcript, modelId));
+        if (judged) voiceTrace("turn.judgeDone", { turnId, unfinished, soundedFinished });
         // The user may claim the held fragment while the judge decides: their edit is never auto-sent,
         // and the box already holds the fragment, so only the new words join it.
         if (!editing && !heldEdit.autoSend()) {
@@ -1197,11 +1096,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           reveal = mine;
           try {
             if (liveShown) mine.rush = true;
-            for (
-              let i = stepChars;
-              i < total && !mine.rush && !soundedFinished;
-              i += stepChars
-            ) {
+            for (let i = stepChars; i < total && !mine.rush && !soundedFinished; i += stepChars) {
               if (ended || epoch !== heldEpoch) break;
               const partial = transcript.slice(0, i);
               emitSpeech(partial, false);
@@ -1226,10 +1121,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             setTimeout(() => requestVoiceResume(), 0);
           } else {
             voiceTrace("turn.confirmed", { turnId, early: soundedFinished });
-            submitLater(transcript, {
-              turnId: turnId ?? undefined,
-              confirmedEarly: soundedFinished,
-            });
+            submitLater(transcript, { turnId: turnId ?? undefined, confirmedEarly: soundedFinished });
           }
         } else {
           if (bargedIn) {
@@ -1256,10 +1148,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     void (async () => {
       try {
         // A stuck device's open must not hold a session that already ended.
-        const acquired = await Promise.race([
-          acquireVoiceMic(),
-          endedPromise.then(() => null),
-        ]);
+        const acquired = await Promise.race([acquireVoiceMic(), endedPromise.then(() => null)]);
         if (ended || !acquired) {
           teardown();
           return;
@@ -1297,42 +1186,24 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         const listening = { signal: trackListeners.signal };
         for (const track of stream.getAudioTracks()) {
           trackLabel = track.label;
-          track.addEventListener(
-            "ended",
-            () => reopen("trackEnded", { label: track.label }),
-            listening,
-          );
-          track.addEventListener(
-            "mute",
-            () => {
-              trackMutedAt = performance.now();
-              // WebKit mutes capture while the window is in the background: barge-in is deaf then.
-              voiceTrace("mic.muted", {
-                label: track.label,
-                playback: isVoicePlaybackActive(),
-              });
-            },
-            listening,
-          );
-          track.addEventListener(
-            "unmute",
-            () => {
-              voiceTrace("mic.unmuted", {
-                label: track.label,
-                mutedMs: Math.round(performance.now() - trackMutedAt),
-                playback: isVoicePlaybackActive(),
-              });
-              const t = performance.now();
-              startedAt = t;
-              lastVoiceAt = t;
-            },
-            listening,
-          );
+          track.addEventListener("ended", () => reopen("trackEnded", { label: track.label }), listening);
+          track.addEventListener("mute", () => {
+            trackMutedAt = performance.now();
+            // WebKit mutes capture while the window is in the background: barge-in is deaf then.
+            voiceTrace("mic.muted", { label: track.label, playback: isVoicePlaybackActive() });
+          }, listening);
+          track.addEventListener("unmute", () => {
+            voiceTrace("mic.unmuted", {
+              label: track.label,
+              mutedMs: Math.round(performance.now() - trackMutedAt),
+              playback: isVoicePlaybackActive(),
+            });
+            const t = performance.now();
+            startedAt = t;
+            lastVoiceAt = t;
+          }, listening);
         }
-        voiceTrace("mic.open", {
-          label: trackLabel,
-          muted: stream.getAudioTracks()[0]?.muted ?? null,
-        });
+        voiceTrace("mic.open", { label: trackLabel, muted: stream.getAudioTracks()[0]?.muted ?? null });
         source = audioCtx.createMediaStreamSource(stream);
         attachInputSpectrum(audioCtx, source);
         processor = audioCtx.createScriptProcessor(4096, 1, 1);
@@ -1356,22 +1227,13 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           handle.reacquire("silent");
         }, 250);
 
-        const sttPick =
-          ports.runtime().selectedSttModelId ?? ports.settings().sttModel;
+        const sttPick = ports.runtime().selectedSttModelId ?? ports.settings().sttModel;
         const sttPicked = () => ports.runtime().selectedSttModelId === sttPick;
         // Missing transcriber is not reloaded until its download ends (409 otherwise).
         const sttLoad: Promise<unknown> =
           ports.runtime().sttSlotDownload === null
             ? loadOncePerSession(`stt:${sttPick}`, () =>
-                loadSttModel(
-                  sttPick,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  true,
-                ),
+                loadSttModel(sttPick, undefined, undefined, undefined, undefined, undefined, true),
               )
             : Promise.resolve();
         if (ports.runtime().sttSlotDownload === null) {
@@ -1483,8 +1345,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             lastVoiceAt = now;
             const cut = stepBargeGate(bargeGate, rms, frameMs);
             prerollLoud.push(bargeGate.wasLoud);
-            if (bargeConfirming)
-              bargePeakMs = Math.max(bargePeakMs, bargeGate.loudMs);
+            if (bargeConfirming) bargePeakMs = Math.max(bargePeakMs, bargeGate.loudMs);
             const rt = ports.runtime();
             const hint = hearingHint.step(
               bargeGate.loudMs > 0,
@@ -1554,7 +1415,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               // Muted or gated while the detector was asked (the pause already dropped): not a barge-in.
               if (voiced === false || framesGated() || !bargePaused) {
                 dropBargePause();
-                if (hearingHint.reject() === false) ports.setHearing(false);
+                if (hearingHint.reject() === false)
+                  ports.setHearing(false);
                 return;
               }
               commitBarge();
@@ -1573,14 +1435,10 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             let sq = 0;
             for (let i = 0; i < frame.length; i++) sq += frame[i] * frame[i];
             const level = Math.sqrt(sq / frame.length);
-            const loud =
-              level >= Math.max(SPEECH_RMS_MIN, noiseFloor * SPEECH_OVER_FLOOR);
+            const loud = level >= Math.max(SPEECH_RMS_MIN, noiseFloor * SPEECH_OVER_FLOOR);
             chunks.push(frame);
             chunkVoiced.push(loud);
-            chunkNotSilent.push(
-              level >=
-                Math.max(SILENCE_RMS_MIN, noiseFloor * SILENCE_OVER_FLOOR),
-            );
+            chunkNotSilent.push(level >= Math.max(SILENCE_RMS_MIN, noiseFloor * SILENCE_OVER_FLOOR));
             // Counted only once live speech follows: echo left after the reply must not become a turn.
             if (loud) prerollVoicedMs += frameMs;
           }
@@ -1592,13 +1450,9 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           ) {
             ports.setHearing(false);
           }
-          const speechBar = Math.max(
-            SPEECH_RMS_MIN,
-            noiseFloor * SPEECH_OVER_FLOOR,
-          );
+          const speechBar = Math.max(SPEECH_RMS_MIN, noiseFloor * SPEECH_OVER_FLOOR);
           speechBarSeen = speechBar;
-          const notSilent =
-            rms >= Math.max(SILENCE_RMS_MIN, noiseFloor * SILENCE_OVER_FLOOR);
+          const notSilent = rms >= Math.max(SILENCE_RMS_MIN, noiseFloor * SILENCE_OVER_FLOOR);
           const speech = rms >= speechBar;
           if (!heardSpeech && !speech) {
             // After the first quiet frames the floor drifts slowly, so a soft word does not lift it under itself.
@@ -1624,20 +1478,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           const sinceVoice = now - lastVoiceAt;
           const elapsed = now - startedAt;
           const enoughSpeech =
-            heardSpeech &&
-            !finalizing &&
-            voicedMs >= (bargedIn ? BARGE_CONFIRMED_MS : MIN_SPEECH_MS);
+            heardSpeech && !finalizing && voicedMs >= (bargedIn ? BARGE_CONFIRMED_MS : MIN_SPEECH_MS);
           // The end-of-turn model is unreliable on a second or two of speech over a reply.
           const askTurn = turnReady && !bargedIn;
-          if (
-            enoughSpeech &&
-            sinceVoice >= (askTurn ? TURN_ASK_AFTER_MS : SPECULATE_AFTER_MS)
-          ) {
-            const span = utteranceSpan(
-              chunkVoiced,
-              chunkNotSilent,
-              padFrames(),
-            );
+          if (enoughSpeech && sinceVoice >= (askTurn ? TURN_ASK_AFTER_MS : SPECULATE_AFTER_MS)) {
+            const span = utteranceSpan(chunkVoiced, chunkNotSilent, padFrames());
             if (span) {
               const key = clipKey(span);
               const analysis = early.start(key, () => analyseClip(span));
@@ -1645,15 +1490,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
                 void finalize();
                 return;
               }
-              if (
-                !bargedIn &&
-                questionKey === key &&
-                sinceVoice >= TURN_END_AFTER_MS
-              ) {
-                voiceTrace("turn.endByQuestion", {
-                  turnId,
-                  sinceVoice: Math.round(sinceVoice),
-                });
+              if (!bargedIn && questionKey === key && sinceVoice >= TURN_END_AFTER_MS) {
+                voiceTrace("turn.endByQuestion", { turnId, sinceVoice: Math.round(sinceVoice) });
                 soundedFinished = true;
                 void finalize();
                 return;
@@ -1683,12 +1521,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             const span = turnClipSpan(chunkVoiced, chunkNotSilent);
             const key = span ? `${span.start}:${span.end}` : null;
             if (span && key) {
-              turnEnd.ask(key, () =>
-                wavBlob(
-                  turnClipTail(spanSamples(span), sampleRate),
-                  sampleRate,
-                ),
-              );
+              turnEnd.ask(key, () => wavBlob(turnClipTail(spanSamples(span), sampleRate), sampleRate));
               if (turnEnd.finished(key) && sinceVoice >= TURN_END_AFTER_MS) {
                 soundedFinished = true;
                 void finalize();

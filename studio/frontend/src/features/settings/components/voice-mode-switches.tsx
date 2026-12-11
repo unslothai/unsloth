@@ -41,12 +41,7 @@ function RolloutRow({ setting }: { setting: VoiceRolloutSetting }) {
   const setVoiceRollout = useVoiceSettingsStore((s) => s.setVoiceRollout);
   const label = t(`settings.voice.voiceMode.switches.${setting}.label`);
   return (
-    <SettingsRow
-      label={label}
-      description={t(
-        `settings.voice.voiceMode.switches.${setting}.description`,
-      )}
-    >
+    <SettingsRow label={label} description={t(`settings.voice.voiceMode.switches.${setting}.description`)}>
       <Switch
         checked={on}
         onCheckedChange={(value) => setVoiceRollout(setting, value)}
@@ -69,39 +64,23 @@ function TurnEndingRow() {
     <>
       <SettingsRow
         label={label}
-        description={t(
-          `settings.voice.voiceMode.turnEnding.options.${ending}.description`,
-        )}
+        description={t(`settings.voice.voiceMode.turnEnding.options.${ending}.description`)}
       >
-        <Select
-          value={ending}
-          onValueChange={(value) => setEnding(value as VoiceTurnEnding)}
-        >
-          <SelectTrigger
-            aria-label={label}
-            className="w-56"
-            data-testid="voice-turn-ending"
-          >
+        <Select value={ending} onValueChange={(value) => setEnding(value as VoiceTurnEnding)}>
+          <SelectTrigger aria-label={label} className="w-56" data-testid="voice-turn-ending">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
             {VOICE_TURN_ENDINGS.map((option) => (
               <SelectItem key={option} value={option}>
-                {t(
-                  `settings.voice.voiceMode.turnEnding.options.${option}.label`,
-                )}
+                {t(`settings.voice.voiceMode.turnEnding.options.${option}.label`)}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
       </SettingsRow>
       {ending === "smartTurnJudge" ? (
-        <SettingsRow
-          label={barLabel}
-          description={t(
-            "settings.voice.voiceMode.turnEnding.judgeBar.description",
-          )}
-        >
+        <SettingsRow label={barLabel} description={t("settings.voice.voiceMode.turnEnding.judgeBar.description")}>
           <div className="flex w-56 items-center gap-3">
             <Slider
               value={[turnJudgeBar]}
@@ -134,13 +113,9 @@ function DecisionModelRow() {
   const label = t("settings.voice.voiceMode.decisionModel.label");
   // "None" still decides with the launch default, or the built-in classifiers.
   const fallback = status?.launch_default ?? null;
-  const current =
-    !status || status.source !== "setting"
-      ? NO_DECISION_MODEL
-      : (status.current ?? NO_DECISION_MODEL);
+  const current = !status || status.source !== "setting" ? NO_DECISION_MODEL : (status.current ?? NO_DECISION_MODEL);
   const noneLabel = fallback
-    ? (status?.models.find((model) => model.name === fallback)?.label ??
-      fallback)
+    ? (status?.models.find((model) => model.name === fallback)?.label ?? fallback)
     : status?.builtin_configured
       ? t("voicePanel.builtinClassifiers")
       : t("settings.voice.voiceMode.decisionModel.none");
@@ -171,43 +146,21 @@ function DecisionModelRow() {
     <SettingsRow label={label} description={description}>
       <div className="flex items-center gap-2">
         {state === "loading" || saving ? (
-          <Spinner
-            className="size-3.5"
-            label={t("settings.voice.voiceMode.decisionModel.loading")}
-          />
+          <Spinner className="size-3.5" label={t("settings.voice.voiceMode.decisionModel.loading")} />
         ) : null}
-        <Select
-          value={current}
-          onValueChange={pick}
-          disabled={failed !== null || !status || saving}
-        >
-          <SelectTrigger
-            aria-label={label}
-            className="w-56"
-            data-testid="voice-decision-model"
-          >
+        <Select value={current} onValueChange={pick} disabled={failed !== null || !status || saving}>
+          <SelectTrigger aria-label={label} className="w-56" data-testid="voice-decision-model">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
-            {status?.source === "setting" &&
-            fallback !== null &&
-            status.current === fallback ? null : (
+            {status?.source === "setting" && fallback !== null && status.current === fallback ? null : (
               <SelectItem value={NO_DECISION_MODEL}>{noneLabel}</SelectItem>
             )}
-            {(status?.models ?? [])
-              .filter(
-                (model) =>
-                  status?.source === "setting" || model.name !== fallback,
-              )
-              .map((model) => (
-                <SelectItem
-                  key={model.name}
-                  value={model.name}
-                  disabled={!model.available}
-                >
-                  {model.label}
-                </SelectItem>
-              ))}
+            {(status?.models ?? []).filter((model) => status?.source === "setting" || model.name !== fallback).map((model) => (
+              <SelectItem key={model.name} value={model.name} disabled={!model.available}>
+                {model.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>
@@ -222,35 +175,22 @@ function ReplyInstructionRow() {
   const custom = useVoiceSettingsStore((s) => s.replyInstructionCustom);
   const setCustom = useVoiceSettingsStore((s) => s.setReplyInstructionCustom);
   const label = t("settings.voice.voiceMode.replyInstruction.label");
-  const customLabel = t(
-    "settings.voice.voiceMode.replyInstruction.custom.label",
-  );
+  const customLabel = t("settings.voice.voiceMode.replyInstruction.custom.label");
   const customId = useId();
   return (
     <>
       <SettingsRow
         label={label}
-        description={t(
-          `settings.voice.voiceMode.replyInstruction.options.${choice}.description`,
-        )}
+        description={t(`settings.voice.voiceMode.replyInstruction.options.${choice}.description`)}
       >
-        <Select
-          value={choice}
-          onValueChange={(value) => setChoice(value as VoiceReplyInstruction)}
-        >
-          <SelectTrigger
-            aria-label={label}
-            className="w-56"
-            data-testid="voice-reply-instruction"
-          >
+        <Select value={choice} onValueChange={(value) => setChoice(value as VoiceReplyInstruction)}>
+          <SelectTrigger aria-label={label} className="w-56" data-testid="voice-reply-instruction">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
             {VOICE_REPLY_INSTRUCTIONS.map((option) => (
               <SelectItem key={option} value={option}>
-                {t(
-                  `settings.voice.voiceMode.replyInstruction.options.${option}.label`,
-                )}
+                {t(`settings.voice.voiceMode.replyInstruction.options.${option}.label`)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -265,9 +205,7 @@ function ReplyInstructionRow() {
             id={customId}
             rows={4}
             className="resize-y text-sm"
-            placeholder={t(
-              "settings.voice.voiceMode.replyInstruction.custom.placeholder",
-            )}
+            placeholder={t("settings.voice.voiceMode.replyInstruction.custom.placeholder")}
             value={custom}
             maxLength={VOICE_CUSTOM_INSTRUCTION_MAX}
             onChange={(event) => setCustom(event.target.value)}
@@ -309,8 +247,7 @@ function SpeakingVoiceRow() {
     ? t("voicePanel.chatModelVoice")
     : audioModelLabel(modelId).replace(/-GGUF$/i, "");
   const speakers = preset.speakers;
-  const builtins =
-    speakers && speakers.values.length > 1 ? speakers.values : [];
+  const builtins = speakers && speakers.values.length > 1 ? speakers.values : [];
   const saved = preset.canClone ? savedVoices : [];
   const heard =
     savedVoiceId && saved.some((v) => v.id === savedVoiceId)
@@ -328,20 +265,14 @@ function SpeakingVoiceRow() {
       store.setSelectedVoiceId(value.slice(SAVED_PREFIX.length));
     } else {
       store.setSelectedVoiceId("");
-      store.setSelectedVoiceSpeaker(
-        value.startsWith(SPEAKER_PREFIX)
-          ? value.slice(SPEAKER_PREFIX.length)
-          : "",
-      );
+      store.setSelectedVoiceSpeaker(value.startsWith(SPEAKER_PREFIX) ? value.slice(SPEAKER_PREFIX.length) : "");
     }
   };
   const hasChoices = builtins.length > 0 || saved.length > 0;
   return (
     <SettingsRow
       label={label}
-      description={t("settings.voice.voiceMode.voice.description", {
-        model: modelName,
-      })}
+      description={t("settings.voice.voiceMode.voice.description", { model: modelName })}
       below={
         chatVoice ? null : (
           <div className="w-full">
@@ -356,23 +287,13 @@ function SpeakingVoiceRow() {
     >
       {hasChoices ? (
         <Select value={heard} onValueChange={choose}>
-          <SelectTrigger
-            aria-label={label}
-            className="min-w-56 max-w-72"
-            size="sm"
-            data-testid="voice-speaking-voice"
-          >
+          <SelectTrigger aria-label={label} className="min-w-56 max-w-72" size="sm" data-testid="voice-speaking-voice">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent
-            align="end"
-            className="max-h-[min(--spacing(72),var(--radix-select-content-available-height))]"
-          >
+          <SelectContent align="end" className="max-h-[min(--spacing(72),var(--radix-select-content-available-height))]">
             <SelectItem value={MODEL_DEFAULT_VOICE}>
               {defaultName
-                ? t("settings.voice.voiceMode.voice.modelDefaultNamed", {
-                    name: defaultName,
-                  })
+                ? t("settings.voice.voiceMode.voice.modelDefaultNamed", { name: defaultName })
                 : t("voicePanel.modelsOwnVoice")}
             </SelectItem>
             {builtins
@@ -390,14 +311,9 @@ function SpeakingVoiceRow() {
           </SelectContent>
         </Select>
       ) : preset.spec.state === "loading" ? (
-        <Spinner
-          className="size-4 text-muted-foreground"
-          label={t("voicePanel.optionsLoading")}
-        />
+        <Spinner className="size-4 text-muted-foreground" label={t("voicePanel.optionsLoading")} />
       ) : (
-        <span className="text-sm text-muted-foreground">
-          {preset.label ?? t("voicePanel.modelsOwnVoice")}
-        </span>
+        <span className="text-sm text-muted-foreground">{preset.label ?? t("voicePanel.modelsOwnVoice")}</span>
       )}
     </SettingsRow>
   );
