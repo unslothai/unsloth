@@ -18,11 +18,15 @@ from torchao.quantization.qat.fake_quantizer import (
     IntxFakeQuantizer,
 )
 
+from unsloth.models._qat_lora_merged import MergedLoRAWeightFakeQuantizer
+
 pytestmark = pytest.mark.gpu
 
 
 class _CountingFakeQuantizer(torch.nn.Module):
     """Fake quantizer that counts how many times it was called."""
+
+    enabled = True  # merged QAT-LoRA's exact forward reads the weight quantizer's `enabled`
 
     def __init__(self):
         super().__init__()
@@ -78,21 +82,17 @@ def _test_linear_is_fake_quantized(linear: torch.nn.Linear, qat_scheme: str):
         assert isinstance(base_layer, FakeQuantizedLinear)
         if not weight_only:
             assert isinstance(base_layer.activation_fake_quantizer, act_fq_class)
-        assert isinstance(base_layer.weight_fake_quantizer, weight_fq_class)
+        weight_fake_quantizer = base_layer.weight_fake_quantizer
+        if base_layer is not linear:
+            # QAT + LoRA trains Q(W + s * B @ A) by default, so the torchao quantizer is wrapped.
+            assert isinstance(weight_fake_quantizer, MergedLoRAWeightFakeQuantizer)
+            weight_fake_quantizer = weight_fake_quantizer.inner
+        assert isinstance(weight_fake_quantizer, weight_fq_class)
 
     if hasattr(linear, "lora_A") and hasattr(linear, "lora_B"):
-        lora_A = linear.lora_A.default
-        lora_B = linear.lora_B.default
-        if lora_A.in_features >= min_in_features:
-            assert isinstance(lora_A, FakeQuantizedLinear)
-            if not weight_only:
-                assert isinstance(lora_A.activation_fake_quantizer, act_fq_class)
-            assert isinstance(lora_A.weight_fake_quantizer, weight_fq_class)
-        if lora_B.in_features >= min_in_features:
-            assert isinstance(lora_B, FakeQuantizedLinear)
-            if not weight_only:
-                assert isinstance(lora_B.activation_fake_quantizer, act_fq_class)
-            assert isinstance(lora_B.weight_fake_quantizer, weight_fq_class)
+        # Adapters are merged into the base before quantization, so they are not fake quantized.
+        assert not isinstance(linear.lora_A.default, FakeQuantizedLinear)
+        assert not isinstance(linear.lora_B.default, FakeQuantizedLinear)
 
 
 def _test_fake_quantizers_are_called(
@@ -103,7 +103,8 @@ def _test_fake_quantizers_are_called(
 
     def _swap_fake_quantizers(model: torch.nn.Module):
         for name, child in model.named_children():
-            if isinstance(child, FakeQuantizerBase):
+            # The merged wrapper runs a private copy of its inner quantizer: count the wrapper.
+            if isinstance(child, (FakeQuantizerBase, MergedLoRAWeightFakeQuantizer)):
                 setattr(model, name, _CountingFakeQuantizer())
 
     def _assert_fake_quantizers_are_called(model: torch.nn.Module):
