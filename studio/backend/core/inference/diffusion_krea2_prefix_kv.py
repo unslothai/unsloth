@@ -9,6 +9,11 @@ The start lives in a CPU tensor an opaque custom op reads (one compiled graph fo
 never CUDA-graph recorded (the graph key hook raises = run eager). Unplanned calls (CFG-stacked batches, deepcopy
 replicas whose root hooks never run) read the plan off their own mask; grad calls run the stock processor.
 ``UNSLOTH_DIFFUSION_KREA2_PREFIX_KV=0`` turns it off.
+
+With the text trim on, the key start is the prompt's pad count up to the next 128 rows, non-zero for nearly every
+prompt, so the whole-step graph would decline every call while its arming still sizes the placement (an offloaded
+load then keeps every block streamed). The denoiser is marked graph-unsafe at install instead, so it places and runs
+like a graph-free load. ``UNSLOTH_DIFFUSION_KREA2_PREFIX_GRAPHS=1`` arms the graphs as before.
 """
 
 from __future__ import annotations
@@ -33,11 +38,28 @@ _MASK_MEMO_MAX = 8
 _SLOTS: dict = {}
 _FLASH_OK: dict = {}
 SLOT_ATTR = "_unsloth_krea2_kv_slot"
+PREFIX_GRAPHS_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_GRAPHS"
+# diffusion_cuda_graph._graph_unsafe reads it; graph_eligible then declines the denoiser with this reason
+GRAPH_UNSAFE_ATTR = "_unsloth_cuda_graph_unsafe"
+GRAPH_UNSAFE_REASON = (
+    "Krea 2 prefix K/V attention with the text trim: the key start is per prompt and non-zero for nearly every "
+    "prompt, so a whole-step graph would decline every call"
+)
 _STATE: dict = {"op": None, "proc_cls": None}
 
 
 def enabled() -> bool:
     return (os.environ.get(PREFIX_ENV) or "").strip().lower() not in _OFF
+
+
+def prefix_graphs_wanted() -> bool:
+    return (os.environ.get(PREFIX_GRAPHS_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def _mark_graph_unsafe(transformer: Any) -> None:
+    from . import diffusion_krea2_text_trim as trim
+    if trim.enabled() and not prefix_graphs_wanted():
+        transformer.__dict__.setdefault(GRAPH_UNSAFE_ATTR, GRAPH_UNSAFE_REASON)
 
 
 def new_starts() -> Any:
@@ -410,6 +432,7 @@ def install(transformer: Any, logger: Any = None) -> int:
 
         transformer._unsloth_graph_key_extra = _key
         transformer.__dict__[_INSTALLED_ATTR] = n
+        _mark_graph_unsafe(transformer)
         if logger is not None:
             logger.info(
                 "diffusion.krea2: block attention reads the valid key prefix with no mask (%d blocks)",
