@@ -570,3 +570,26 @@ def test_rocm_hooked_attention_keeps_stock():
         hooks = {"pyramid_attention_broadcast": object()}
     )
     assert wf._hooked_attention(blk)
+
+
+def test_rocm_forward_ad_and_proxy_tracing_keep_stock():
+    import torch.autograd.forward_ad as fwAD
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    x = torch.zeros(4, 8)
+    with fwAD.dual_level():
+        assert wf._traced(fwAD.make_dual(x, torch.ones_like(x)))
+    seen = []
+    make_fx(lambda t: seen.append(wf._traced(t)) or t)(x)
+    assert seen == [True]
+
+
+def test_rocm_attention_torch_hooks_and_sequence_parallel_keep_stock():
+    blk = types.SimpleNamespace(attn1 = torch.nn.Module(), attn2 = torch.nn.Module())
+    blk.attn1.register_forward_hook(lambda *a: None)
+    assert wf._hooked_attention(blk)
+    blk = types.SimpleNamespace(attn1 = torch.nn.Module(), attn2 = torch.nn.Module())
+    blk.attn1.processor = types.SimpleNamespace(_parallel_config = None)
+    assert not wf._hooked_attention(blk)
+    blk.attn1.processor._parallel_config = object()
+    assert wf._hooked_attention(blk)

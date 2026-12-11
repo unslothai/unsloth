@@ -538,8 +538,8 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
 
 
 def _traced(x: Any) -> bool:
-    """Compiling, a fake tensor (make_fx, export) or a functorch wrapper (vmap): no real pointer to check, and the
-    self-check must not cache a verdict."""
+    """Compiling, FX / fake tracing (make_fx, export), a functorch wrapper (vmap) or forward-mode AD: no real pointer
+    to check, the kernels drop tangents, and the self-check must not cache a verdict."""
     import torch
 
     if torch.compiler.is_compiling():
@@ -550,18 +550,28 @@ def _traced(x: Any) -> bool:
         )
         if wrapped is not None and wrapped(x):
             return True
+        if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
+            return True
         from torch._subclasses.fake_tensor import is_fake
+        from torch.fx.experimental.proxy_tensor import get_proxy_mode
 
-        return bool(is_fake(x))
+        return bool(is_fake(x)) or get_proxy_mode() is not None
     except Exception:  # noqa: BLE001
         return False
 
 
 def _hooked_attention(block: Any) -> bool:
-    """attn1 / attn2 carry a diffusers hook (attention cache): the fused path and the sliced self-check skip it."""
+    """attn1 / attn2 carry a hook (diffusers attention cache, torch forward hooks) or a sequence-parallel processor:
+    the fused path and the sliced self-check would skip or desync them."""
     for name in ("attn1", "attn2"):
-        registry = getattr(getattr(block, name, None), "_diffusers_hook", None)
-        if getattr(registry, "hooks", None):
+        attn = getattr(block, name, None)
+        if attn is None:
+            continue
+        if getattr(getattr(attn, "_diffusers_hook", None), "hooks", None):
+            return True
+        if getattr(attn, "_forward_hooks", None) or getattr(attn, "_forward_pre_hooks", None):
+            return True
+        if getattr(getattr(attn, "processor", None), "_parallel_config", None) is not None:
             return True
     return False
 
