@@ -1065,7 +1065,12 @@ class ApiMonitor:
                 if entry.shared or not self._attributed(entry, subject) or entry.status == "running"
             )
 
-    def remove(self, entry_id: str, *, subject: Optional[str] = None) -> str:
+    def remove(
+        self,
+        entry_id: str,
+        *,
+        subject: Optional[str] = None,
+    ) -> str:
         """One row of ``clear``: "removed", "running" (kept, as clear keeps it) or "missing"."""
         with self._lock:
             entry = self._find_locked(entry_id)
