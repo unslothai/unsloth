@@ -10,9 +10,7 @@ SOURCE = Path(__file__).parents[2] / "unsloth" / "kernels" / "utils.py"
 
 
 def load_function(name, namespace):
-    """`name` plus every module-level function of utils.py it calls, directly or through those, exec'd into
-    `namespace`. A helper the function starts calling comes along without a test edit; the namespace
-    supplies only the non-function globals (constants, flags) the test wants to fix."""
+    """Exec `name` and the utils.py functions it reaches into `namespace`, which supplies the other globals."""
     tree = ast.parse(SOURCE.read_text(encoding = "utf-8"))
     top = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     assert name in top, f"unsloth/kernels/utils.py no longer defines {name}"
