@@ -1097,6 +1097,7 @@ export const th = {
       "เมื่อสลับ ระบบจะเริ่มโหลดทันที และการตัดสินใจครั้งถัดไปจะใช้โมเดลนี้",
     decideGroupFineTunes: "ปรับแต่งแล้ว",
     decideOwnerOnly: "เฉพาะเจ้าของการติดตั้งเท่านั้นที่เปลี่ยนค่านี้ได้",
+    decideUnavailable: "ไม่พร้อมใช้งาน",
     decideSwitchFailed: "ไม่สามารถสลับโมเดลตัดสินใจได้",
     tabRecommended: "แนะนำ",
     searchPlaceholder: "ค้นหาโมเดลตัดสินใจ",

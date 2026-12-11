@@ -1044,6 +1044,7 @@ export const ru = {
     decideHint: "Переключение сразу начинает загрузку; следующее решение использует новую модель.",
     decideGroupFineTunes: "Дообученные",
     decideOwnerOnly: "Изменить это может только владелец установки",
+    decideUnavailable: "Недоступно",
     decideSwitchFailed: "Не удалось переключить модель решений",
     tabRecommended: "Рекомендуемые",
     searchPlaceholder: "Поиск моделей решений",

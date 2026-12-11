@@ -1042,6 +1042,7 @@ export const zhCN = {
     decideHint: "切换后立即开始加载，下一次判定就会使用它。",
     decideGroupFineTunes: "已微调",
     decideOwnerOnly: "只有安装所有者可以更改此项",
+    decideUnavailable: "不可用",
     decideSwitchFailed: "无法切换判定模型",
     tabRecommended: "推荐",
     searchPlaceholder: "搜索判定模型",

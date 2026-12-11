@@ -1086,6 +1086,7 @@ export const zhTW = {
     decideHint: "切換後會立即開始載入，下一次判斷就會使用它。",
     decideGroupFineTunes: "已微調",
     decideOwnerOnly: "只有安裝擁有者可以變更此項目",
+    decideUnavailable: "無法使用",
     decideSwitchFailed: "無法切換判斷模型",
     tabRecommended: "推薦",
     searchPlaceholder: "搜尋判斷模型",

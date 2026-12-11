@@ -1050,6 +1050,7 @@ export const en = {
     decideHint: "A switch starts loading now; the next decision uses it.",
     decideGroupFineTunes: "Fine-tuned",
     decideOwnerOnly: "Only the installation owner can change this",
+    decideUnavailable: "Unavailable",
     decideSwitchFailed: "Couldn't switch the decision model",
     tabRecommended: "Recommended",
     searchPlaceholder: "Search decision models",

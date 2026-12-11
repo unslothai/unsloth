@@ -1147,6 +1147,7 @@ export const vi = {
       "Khi chuyển, mô hình bắt đầu nạp ngay; quyết định tiếp theo sẽ dùng nó.",
     decideGroupFineTunes: "Đã tinh chỉnh",
     decideOwnerOnly: "Chỉ chủ sở hữu bản cài đặt mới có thể thay đổi mục này",
+    decideUnavailable: "Không khả dụng",
     decideSwitchFailed: "Không thể chuyển mô hình quyết định",
     tabRecommended: "Đề xuất",
     searchPlaceholder: "Tìm mô hình quyết định",

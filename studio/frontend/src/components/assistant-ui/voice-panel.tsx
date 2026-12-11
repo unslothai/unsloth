@@ -178,11 +178,18 @@ export const VoicePanel: FC<VoicePanelProps> = ({
       enabled: true,
     },
     decide: {
-      name: decision.failed ? t("voicePanel.decideOwnerOnly") : decideName,
+      name: decision.failed
+        ? t(
+            decision.failed.ownerOnly
+              ? "voicePanel.decideOwnerOnly"
+              : "voicePanel.decideUnavailable",
+          )
+        : decideName,
       state: decision.failed ? null : decision.state,
       enabled: !decision.failed && decision.status !== null,
-      title:
-        decision.state === "error" && decision.status?.error
+      title: decision.failed
+        ? decision.failed.detail
+        : decision.state === "error" && decision.status?.error
           ? `${decideName}: ${decision.status.error}`
           : undefined,
     },

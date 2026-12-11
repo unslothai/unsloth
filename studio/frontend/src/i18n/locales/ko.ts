@@ -1042,6 +1042,7 @@ export const ko = {
     decideHint: "전환하면 바로 로드를 시작하고 다음 판단부터 사용합니다.",
     decideGroupFineTunes: "파인튜닝됨",
     decideOwnerOnly: "설치 소유자만 변경할 수 있습니다",
+    decideUnavailable: "사용할 수 없음",
     decideSwitchFailed: "판단 모델을 전환하지 못했습니다",
     tabRecommended: "추천",
     searchPlaceholder: "판단 모델 검색",

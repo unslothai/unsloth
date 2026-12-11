@@ -1045,6 +1045,7 @@ export const de = {
     decideHint: "Ein Wechsel beginnt sofort zu laden; die nächste Entscheidung nutzt ihn.",
     decideGroupFineTunes: "Feinabgestimmt",
     decideOwnerOnly: "Nur der Besitzer der Installation kann das ändern",
+    decideUnavailable: "Nicht verfügbar",
     decideSwitchFailed: "Das Entscheidungsmodell konnte nicht gewechselt werden",
     tabRecommended: "Empfohlen",
     searchPlaceholder: "Entscheidungsmodelle suchen",

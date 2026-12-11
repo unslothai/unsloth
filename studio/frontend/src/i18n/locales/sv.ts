@@ -1096,6 +1096,7 @@ export const sv = {
     decideHint: "Ett byte börjar laddas direkt; nästa beslut använder det.",
     decideGroupFineTunes: "Finjusterade",
     decideOwnerOnly: "Bara installationens ägare kan ändra detta",
+    decideUnavailable: "Inte tillgänglig",
     decideSwitchFailed: "Det gick inte att byta beslutsmodell",
     tabRecommended: "Rekommenderade",
     searchPlaceholder: "Sök beslutsmodeller",

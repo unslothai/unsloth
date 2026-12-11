@@ -1155,6 +1155,7 @@ export const nl = {
       "Na het wisselen begint het laden meteen; de volgende beslissing gebruikt het.",
     decideGroupFineTunes: "Gefinetuned",
     decideOwnerOnly: "Alleen de eigenaar van de installatie kan dit wijzigen",
+    decideUnavailable: "Niet beschikbaar",
     decideSwitchFailed: "Kan het beslissingsmodel niet wisselen",
     tabRecommended: "Aanbevolen",
     searchPlaceholder: "Beslissingsmodellen zoeken",

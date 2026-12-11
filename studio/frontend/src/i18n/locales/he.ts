@@ -1079,6 +1079,7 @@ export const he = {
     decideHint: "מעבר מתחיל לטעון מיד; ההחלטה הבאה משתמשת בו.",
     decideGroupFineTunes: "מכווננים",
     decideOwnerOnly: "רק בעל ההתקנה יכול לשנות זאת",
+    decideUnavailable: "לא זמין",
     decideSwitchFailed: "לא ניתן היה להחליף את מודל ההחלטה",
     tabRecommended: "מומלצים",
     searchPlaceholder: "חיפוש מודלי החלטה",

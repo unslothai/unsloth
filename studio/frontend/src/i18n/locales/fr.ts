@@ -1045,6 +1045,7 @@ export const fr = {
     decideHint: "Un changement se charge tout de suite ; la prochaine décision l'utilise.",
     decideGroupFineTunes: "Affinés",
     decideOwnerOnly: "Seul le propriétaire de l'installation peut modifier ceci",
+    decideUnavailable: "Indisponible",
     decideSwitchFailed: "Impossible de changer le modèle de décision",
     tabRecommended: "Recommandés",
     searchPlaceholder: "Rechercher des modèles de décision",

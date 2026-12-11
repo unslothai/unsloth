@@ -27,13 +27,40 @@ export interface VoiceDecisionStatus {
 
 const URL = "/api/inference/voice/decision";
 
+export class VoiceDecisionError extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Only a 403 means "not the owner"; a 404 (an older backend), a 5xx or no response is the route being unavailable.
+export interface VoiceDecisionFailure {
+  ownerOnly: boolean;
+  detail: string;
+}
+
+export function decisionFailure(err: unknown): VoiceDecisionFailure {
+  const status = err instanceof VoiceDecisionError ? err.status : null;
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    ownerOnly: status === 403,
+    detail:
+      status !== null && !message.includes(String(status))
+        ? `HTTP ${status}: ${message}`
+        : message,
+  };
+}
+
 async function read(res: Response): Promise<VoiceDecisionStatus> {
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
       detail = ((await res.json()) as { detail?: string }).detail ?? detail;
     } catch {}
-    throw new Error(detail);
+    throw new VoiceDecisionError(detail, res.status);
   }
   return (await res.json()) as VoiceDecisionStatus;
 }
@@ -65,11 +92,11 @@ export function useVoiceDecision(refreshKey: unknown): {
   status: VoiceDecisionStatus | null;
   state: VoiceLoadState | null;
   switched: (s: VoiceDecisionStatus) => void;
-  failed: boolean;
+  failed: VoiceDecisionFailure | null;
   reload: () => void;
 } {
   const [status, setStatus] = useState<VoiceDecisionStatus | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<VoiceDecisionFailure | null>(null);
   // A switch answers before its load has started, so "not loaded" right after one is still pending.
   const [pending, setPending] = useState(false);
   const [reads, setReads] = useState(0);
@@ -91,11 +118,11 @@ export function useVoiceDecision(refreshKey: unknown): {
       .then((s) => {
         if (!cancelled) {
           setStatus(s);
-          setFailed(false);
+          setFailed(null);
         }
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+      .catch((err) => {
+        if (!cancelled) setFailed(decisionFailure(err));
       });
     return () => {
       cancelled = true;
