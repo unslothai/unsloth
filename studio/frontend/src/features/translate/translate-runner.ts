@@ -407,7 +407,10 @@ async function baseRequest(
       stream: true,
       max_tokens: TRANSLATE_MAX_TOKENS,
       ...sampling,
+      // As in buildTitleRequest: the flag alone is outranked by a hub's
+      // --enable-tools policy; the empty allowlist is what withdraws the catalog.
       enable_tools: false,
+      enabled_tools: [],
       enable_thinking: false,
     };
   }
