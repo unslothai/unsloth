@@ -13948,9 +13948,16 @@ class _AutoCheckpointSkip:
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
         return min(self._loop_limited(count, per_layer, s.get("cap")), s["eligible"])
 
+    def _call_ratio(self):
+        """Calls per layer relative to the least-called one: forwards repeated before planning (paired or no-grad
+        trainer forwards, micro-batches) call every layer alike, only a loop calls some more often."""
+        base = min((c for c in self.calls.values() if c > 0), default = 1)
+        return {i: c / base for i, c in self.calls.items() if c > 0}
+
     def _kept_calls(self, kept):
         """Activation sets the kept layers hold in one forward: one per call of each."""
-        return sum(max(1, self.calls.get(i, 1)) for i in kept)
+        ratio = self._call_ratio()
+        return sum(max(1.0, ratio.get(i, 1.0)) for i in kept)
 
     def _loop_limited(self, count, per_layer, cap):
         """`count` unless a looped model (layers called several times per forward, Inkling 2 Loop) would hold more
@@ -13960,7 +13967,7 @@ class _AutoCheckpointSkip:
             cap is None
             or count <= 0
             or per_layer <= 0
-            or not any(c > 1 for c in self.calls.values())
+            or not any(r > 1 for r in self._call_ratio().values())
         ):
             return count
         limit = cap

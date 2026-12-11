@@ -479,7 +479,7 @@ def _fake_looped_step(monkeypatch, model, rows, order):
 
 
 @pytest.mark.parametrize(
-    "looped, usable_gib, cap_gb, kept, note",
+    "looped, usable_gib, cap_gb, kept, note, repeat",
     [
         # No cap: the plan is the call-blind one, also when the 6 GB the looped layers hold passes the 5 GB budget
         # (fits the 7 GB of free VRAM minus the margin) or the 3.5 GB one (does not; _fit_to_peak re-plans).
@@ -489,6 +489,7 @@ def _fake_looped_step(monkeypatch, model, rows, order):
             None,
             [0, 1, 2, 3, 4, 5],
             "est. 6.0 GB held with looped layers counted per call; fits free VRAM",
+            1,
         ),
         (
             True,
@@ -496,9 +497,10 @@ def _fake_looped_step(monkeypatch, model, rows, order):
             None,
             [0, 1, 2, 3, 4, 5],
             "est. 6.0 GB held with looped layers counted per call; later steps",
+            1,
         ),
-        (False, 14, None, [0, 1, 2, 3, 4, 5], None),
-        (False, 12, None, [0, 1, 2, 3, 4, 5], None),
+        (False, 14, None, [0, 1, 2, 3, 4, 5], None, 1),
+        (False, 12, None, [0, 1, 2, 3, 4, 5], None, 1),
         # UNSLOTH_GC_KEEP_MAX_GB = 3: the cap holds counting every call.
         (
             True,
@@ -506,12 +508,23 @@ def _fake_looped_step(monkeypatch, model, rows, order):
             "3",
             [1, 3, 5],
             "est. 2.5 GB held with looped layers counted per call; within the cap",
+            1,
         ),
-        (False, 14, "3", [0, 1, 2, 3, 4, 5], None),
+        (False, 14, "3", [0, 1, 2, 3, 4, 5], None, 1),
+        # Two forwards before planning (paired or no-grad trainer forwards) call every layer twice: not a loop.
+        (False, 14, "3", [0, 1, 2, 3, 4, 5], None, 2),
+        (
+            True,
+            20,
+            "3",
+            [1, 3, 5],
+            "est. 2.5 GB held with looped layers counted per call; within the cap",
+            2,
+        ),
     ],
 )
 def test_auto_counts_every_call_of_a_looped_layer(
-    monkeypatch, capsys, looped, usable_gib, cap_gb, kept, note
+    monkeypatch, capsys, looped, usable_gib, cap_gb, kept, note, repeat
 ):
     """Layers 2..4 run three times per forward (Inkling 2 Loop): a kept one holds three sets of activations. The plan
     only changes when that would break an explicit UNSLOTH_GC_KEEP_MAX_GB cap."""
@@ -527,12 +540,12 @@ def test_auto_counts_every_call_of_a_looped_layer(
     model = _FakeModel([layer] * 6, memory)
     ns["skip_checkpointing"](model, "auto")
     planner = model._unsloth_auto_skip
-    order = [0, 1] + [2, 3, 4] * 3 + [5] if looped else list(range(6))
+    order = ([0, 1] + [2, 3, 4] * 3 + [5] if looped else list(range(6))) * repeat
     _fake_looped_step(monkeypatch, model, 16, order)
     model(torch.zeros(1, 16, 4))
     assert planner.kept == kept
     calls = {i: order.count(i) for i in range(6)}
-    held = sum(calls[i] for i in planner.kept) * layer
+    held = sum(calls[i] for i in planner.kept) * layer / repeat
     out = capsys.readouterr().out
     assert (note in out) if note else ("counted per call" not in out), out
     if cap_gb is not None and looped:
