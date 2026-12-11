@@ -15225,28 +15225,44 @@ def _promote_host_layers_at_step(trainer):
 
 def _demote_host_layers_before_eval(trainer):
     """Wrap evaluate / predict on this trainer instance: the class methods of generated trainers (UnslothSFTTrainer)
-    bind Trainer.evaluate / predict when the class is built, before any class-level patch here could apply."""
+    bind Trainer.evaluate / predict when the class is built, before any class-level patch here could apply. An
+    evaluate / predict already set on the instance (a user's override) is wrapped too, once."""
     ref = weakref.ref(trainer)
     for name in ("evaluate", "predict"):
-        method = getattr(type(trainer), name, None)
-        if method is None or name in trainer.__dict__:
-            continue
+        bound = trainer.__dict__.get(name)
+        if bound is not None:
+            if not callable(bound) or getattr(bound, "_unsloth_host_demote_wrapper", False):
+                continue
+            method = bound
+        else:
+            method = getattr(type(trainer), name, None)
+            if method is None:
+                continue
 
-        def _make(method):
+        def _make(method, bound, name):
             @functools.wraps(method)
             def wrapper(*args, **kwargs):
                 owner = ref()
                 try:
                     _demote_host_layers_for_eval(owner)
-                except Exception:
-                    pass
+                except Exception as e:
+                    # The copies stay on the card and the promotion stays pending: the next evaluate retries.
+                    print(
+                        f"Unsloth: offload_layers could not give its promoted layers back before {name} ({e})."
+                    )
+                if bound:
+                    return method(*args, **kwargs)
                 return method(owner, *args, **kwargs)
 
-            # Layer-major gradient accumulation keeps its batches with these instance wrappers in place.
-            wrapper._unsloth_layer_major_safe = True
+            wrapper._unsloth_host_demote_wrapper = True
+            # Layer-major gradient accumulation keeps its batches with these instance wrappers in place; a wrapped
+            # instance override keeps its own mark.
+            wrapper._unsloth_layer_major_safe = (
+                bool(getattr(method, "_unsloth_layer_major_safe", False)) if bound else True
+            )
             return wrapper
 
-        trainer.__dict__[name] = _make(method)
+        trainer.__dict__[name] = _make(method, bound is not None, name)
 
 
 def _demote_host_layers_for_eval(trainer):
@@ -15255,11 +15271,13 @@ def _demote_host_layers_for_eval(trainer):
     model, swapper = _host_promotion_swapper(trainer)
     if swapper is None or not swapper.__dict__.get("_unsloth_host_promoted_now", False):
         return 0
-    swapper.__dict__["_unsloth_host_promoted_now"] = False
     demote = getattr(swapper, "demote_host_promotions", None)
     if demote is None:
+        swapper.__dict__["_unsloth_host_promoted_now"] = False
         return 0
+    # Cleared only once the copies are given back: a failed drain keeps them and leaves the demotion pending.
     moved, _ = demote()
+    swapper.__dict__["_unsloth_host_promoted_now"] = False
     if moved:
         torch.cuda.empty_cache()
     return moved
