@@ -1637,6 +1637,21 @@ def _mlx_inference_patch(name):
     return getattr(patches, name, None)
 
 
+def _mlx_serve_inference_only(model, int8_prefill, ane_prefill):
+    """False under a Zoo that cannot keep a load's scopes entered between replies."""
+    serve = _mlx_inference_patch("serve_inference_only")
+    if serve is None:
+        return False
+    serve(model, int8_prefill = int8_prefill, ane_prefill = ane_prefill)
+    return True
+
+
+def _mlx_invalidate_inference_scopes(model):
+    invalidate = _mlx_inference_patch("invalidate_inference_scopes")
+    if invalidate is not None:
+        invalidate(model)
+
+
 @contextmanager
 def _mlx_optional_fusion(name, model, *args):
     """Hold an optional Zoo fusion scope, or yield the model unfused. Guard ENTRY only:
@@ -2226,11 +2241,15 @@ def _temporary_mlx_adapter_state(model, use_adapter):
 
     base_modules = tree_unflatten([(path, base) for path, _, base in adapters])
     adapter_modules = tree_unflatten([(path, wrapper) for path, wrapper, _ in adapters])
+    _mlx_invalidate_inference_scopes(model)
     try:
         model.update_modules(base_modules)
         yield
     finally:
-        model.update_modules(adapter_modules)
+        try:
+            _mlx_invalidate_inference_scopes(model)
+        finally:
+            model.update_modules(adapter_modules)
 
 
 def _mlx_vlm_model_config(model):
@@ -6569,6 +6588,7 @@ class MLXInferenceBackend:
         self._int8_prefill = _int8_prefill_status(False, None)
         self._ane_prefill = _ane_prefill_status(False, None)
         self._fast_verify = _fast_verify_status(False, None)
+        self._inference_only = False
         self._kv_cache_window = None
         self._kv_context_budget = None
         self._served_context = None
@@ -7078,7 +7098,9 @@ class MLXInferenceBackend:
     def _prefill_decision_scopes(self):
         """Outermost scopes of a generation, whose Int8 and Neural Engine Prefill decisions every Zoo
         scope nested in them inherits. Each is pinned off when inactive, so Zoo's full-precision NAX
-        routes still run and no scope reads either env switch."""
+        routes still run and no scope reads either env switch. An inference-only load pinned both in Zoo."""
+        if getattr(self, "_inference_only", False):
+            return ExitStack()
         with ExitStack() as stack:  # a scope that fails to enter unwinds the ones before it
             for status, zoo, name in (
                 (getattr(self, "_int8_prefill", None), _int8_prefill_zoo, "nax_quantized_linear"),
@@ -7090,6 +7112,13 @@ class MLXInferenceBackend:
                 elif zoo() is not None:
                     stack.enter_context(_mlx_optional_fusion(name, self._model, False))
             return stack.pop_all()
+
+    def _release_inference_only(self):
+        if getattr(self, "_inference_only", False):
+            release = _mlx_inference_patch("release_inference_only")
+            if release is not None:
+                release(self._model)
+        self._inference_only = False
 
     def _generation_scopes(self, *call):
         """Zoo's scopes for a generation of this load, under its Int8 Prefill decision. Nested in
@@ -7685,6 +7714,7 @@ class MLXInferenceBackend:
         load_kwargs.update(offload["kwargs"])
 
         # Freed before the replacement weights are allocated, for headroom.
+        self._release_inference_only()
         self._model_fusion.close()
         import gc
 
@@ -8103,6 +8133,10 @@ class MLXInferenceBackend:
                 _mlx_warm_inference(
                     model, self._int8_prefill["active"], self._fast_verify_decision()
                 )
+            # Before the batch warm-up, so the first reply keeps its scopes unless ANE calibration re-serves below.
+            self._inference_only = _mlx_serve_inference_only(
+                model, self._int8_prefill["active"], self._ane_prefill["active"]
+            )
             with mlx_rng_preserved():
                 self._warm_resident_batch()
             if self._ane_prefill["active"]:
@@ -8111,6 +8145,8 @@ class MLXInferenceBackend:
                     mlx_ane_prefill = self._ane_prefill["active"],
                     mlx_ane_prefill_reason = self._ane_prefill["reason"],
                 )
+                if self._inference_only and not self._ane_prefill["active"]:
+                    _mlx_serve_inference_only(model, self._int8_prefill["active"], False)
         self._media_splices = bool(use_vlm and is_vision and not is_distributed) and (
             self._measure_media_splice()
         )
@@ -8354,6 +8390,7 @@ class MLXInferenceBackend:
         import mlx.core as mx
         import gc
 
+        self._release_inference_only()
         self._model_fusion.close()
         if self._ane_prefill["active"] and self._model is not None:
             # The Neural Engine worker can hold its last request's program past the model; a failed release must not

@@ -399,6 +399,8 @@ def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
     monkeypatch.setattr(
         gc, "collect", lambda *a: events.append(("collect", backend._model)) or collect(*a)
     )
+    mlx_moe.serve_inference_only = lambda model, **pins: events.append(("serve", model))
+    mlx_moe.release_inference_only = lambda model: events.append(("release", model))
     config = SimpleNamespace(identifier = "fake/text", is_vision = False, is_lora = False)
     held = backend._model
     assert backend.load_model(config)
@@ -406,6 +408,10 @@ def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
     assert backend.load_model(config)
     second = backend._model
     assert backend.unload_model("fake/text")
+    # A load over a held model leaves its kept scopes first, as an unload does.
+    served = [e for e in events if e[0] in ("serve", "release")]
+    assert served == [("serve", first), ("release", first), ("serve", second), ("release", second)]
+    events[:] = [e for e in events if e not in served]
     assert [e for e in events if e[0] != "collect"] == [
         ("unfreeze", held),
         ("freeze", first),
@@ -421,7 +427,8 @@ def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
 
 
 @pytest.mark.parametrize(
-    "outcome", ["warmed", "int8", "ane", "failed", "dead_queue", "distributed"]
+    "outcome",
+    ["warmed", "int8", "ane", "ane_kept", "failed", "dead_queue", "distributed", "old_zoo"],
 )
 def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, outcome):
     from core.inference import mlx_inference
@@ -469,17 +476,29 @@ def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, o
         int8,
         warm,
     )
+    served = outcome not in ("old_zoo", "dead_queue")
+    mlx_moe.serve_inference_only = (
+        (lambda model, **pins: events.append(("serve", pins["int8_prefill"], pins["ane_prefill"])))
+        if served
+        else None
+    )
     monkeypatch.setattr(mlx_inference, "mlx_rng_preserved", rng)
-    if outcome == "int8":
+    if outcome in ("int8", "old_zoo"):
         status = {"requested": True, "active": True, "reason": "", "scope": int8}
         monkeypatch.setattr(mlx_inference, "_int8_prefill_status", lambda *_: status)
-    if outcome == "ane":
-        # Calibration in the warm-up's first prepare rejects the split the static check allowed.
+    if outcome in ("ane", "ane_kept"):
+        # Calibration in the warm-up's first prepare rejects the split the static check allowed, or keeps it.
         ane = lambda model, on: (events.append(("ane", on)), contextlib.nullcontext())[1]
+        kept = outcome == "ane_kept"
         reads = iter(
             [
                 {"requested": True, "active": True, "reason": "", "scope": ane},
-                {"requested": True, "active": False, "reason": "no_gain", "scope": None},
+                {
+                    "requested": True,
+                    "active": kept,
+                    "reason": "" if kept else "no_gain",
+                    "scope": ane if kept else None,
+                },
             ]
         )
         monkeypatch.setattr(mlx_inference, "_ane_prefill_status", lambda *_: next(reads))
@@ -494,19 +513,23 @@ def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, o
         else contextlib.nullcontext()
     ):
         assert backend.load_model(config, **kwargs) is True
-    active = outcome == "int8"
+    active = outcome in ("int8", "old_zoo")
     warmed = (
         []
         if outcome == "distributed"
         else [
             "rng",
             ("int8", active),
-            *[("ane", True)] * (outcome == "ane"),
+            *[("ane", True)] * (outcome in ("ane", "ane_kept")),
             ("warm", True, active),
             "/int8",
             "/rng",
+            # Zoo keeps the batch warm-up's scopes for the first reply, under the load's decisions.
+            *[("serve", active, outcome in ("ane", "ane_kept"))] * served,
             # The resident batch warms in its own block, unless the first warm-up lost the queue.
             *["rng", "/rng"] * (outcome != "dead_queue"),
+            # Calibration turned the Neural Engine off, so Zoo is told again.
+            *[("serve", False, False)] * (outcome == "ane"),
         ]
     )
     assert events == ["gate_up", *warmed]
@@ -1137,6 +1160,7 @@ class _AdapterTree:
 
 
 def test_temporary_mlx_adapter_state_bypasses_and_restores_wrappers(monkeypatch):
+    from core.inference import mlx_inference
     from core.inference.mlx_inference import _temporary_mlx_adapter_state
 
     _install_fake_mlx(monkeypatch)
@@ -1144,11 +1168,29 @@ def test_temporary_mlx_adapter_state_bypasses_and_restores_wrappers(monkeypatch)
     base = object()
     wrapper = SimpleNamespace(lora_a = object(), lora_b = object(), linear = base, m = object())
     model = _AdapterTree({"model.layers.0.proj": wrapper})
+    # Zoo's kept scopes are left before each swap, so no generation reuses them over other modules.
+    seen = []
+    monkeypatch.setattr(
+        mlx_inference,
+        "_mlx_invalidate_inference_scopes",
+        lambda m: seen.append(m.modules["model.layers.0.proj"]),
+    )
 
     with pytest.raises(RuntimeError, match = "generation failed"):
         with _temporary_mlx_adapter_state(model, False):
             assert model.modules["model.layers.0.proj"] is base
             raise RuntimeError("generation failed")
+    assert model.modules["model.layers.0.proj"] is wrapper
+    assert seen == [wrapper, base]
+
+    def leave(m):  # a kept scope that fails as it is left
+        if m.modules["model.layers.0.proj"] is base:
+            raise RuntimeError("scope exit failed")
+
+    monkeypatch.setattr(mlx_inference, "_mlx_invalidate_inference_scopes", leave)
+    with pytest.raises(RuntimeError, match = "scope exit failed"):
+        with _temporary_mlx_adapter_state(model, False):
+            pass
     assert model.modules["model.layers.0.proj"] is wrapper
 
 
@@ -6601,6 +6643,29 @@ def test_ane_prefill_is_pinned_inside_int8_released_on_unload_and_reloads_on_cha
         assert events == [("int8", False), ("int8_exit", False)]
     else:
         pytest.fail("the Neural Engine scope's error was swallowed")
+
+
+def test_an_inference_only_load_skips_the_outer_decision_scopes_and_releases_on_unload(
+    monkeypatch, mlx_inference_patches
+):
+    from core.inference import mlx_inference
+
+    _install_fake_mlx(monkeypatch)
+    events = _int8_zoo(mlx_inference_patches)
+    mlx_inference_patches.serve_inference_only = lambda model, **pins: events.append(
+        ("serve", pins)
+    )
+    mlx_inference_patches.release_inference_only = lambda model: events.append(("release", model))
+    backend = mlx_inference.MLXInferenceBackend()
+    model = backend._model = object()
+    backend.models["m"] = {}
+    backend._int8_prefill = mlx_inference._int8_prefill_status(True, model)
+    backend._inference_only = mlx_inference._mlx_serve_inference_only(model, True, False)
+    with backend._prefill_decision_scopes():  # Zoo holds both decisions
+        pass
+    backend.unload_model("m")
+    assert events == [("serve", {"int8_prefill": True, "ane_prefill": False}), ("release", model)]
+    assert not backend._inference_only
 
 
 def _fast_verify_zoo(module, *verdict):
