@@ -83,16 +83,24 @@ def _step_wrapper_code():
         return None
 
 
-def _inside_optimizer_step():
-    """True while an optimizer step's frame is live; else the count is stale (a step raised before its post hook)."""
+def _live_step_frames(frame):
+    """Optimizer step frames live on the stack from `frame` outwards, or None when the wrapper can't be found."""
     code = _step_wrapper_code()
     if code is None:
-        return True
-    frame = sys._getframe(1)
+        return None
+    live = 0
     while frame is not None:
         if frame.f_code is code:
-            return True
+            live += 1
         frame = frame.f_back
+    return live
+
+
+def _inside_optimizer_step():
+    """True while an optimizer step's frame is live; else the count is stale (a step raised before its post hook)."""
+    live = _live_step_frames(sys._getframe(1))
+    if live is None or live:
+        return True
     _STEPPING[0] = 0
     return False
 
@@ -124,6 +132,11 @@ def _install_hook():
             handle.remove()
         return False
     _HOOK.extend(handles)
+    # Installed by a read inside a step (a wrapper optimizer computing amax): that step's pre hook never ran, so
+    # count the steps already on the stack; their post hooks, now installed, take the count back down.
+    live = _live_step_frames(sys._getframe(1))
+    if live:
+        _STEPPING[0] = max(_STEPPING[0], live)
     return True
 
 

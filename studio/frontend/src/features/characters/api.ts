@@ -62,7 +62,7 @@ export async function createCharacter(draft: Partial<CharacterDraft> & { name: s
 }
 
 export type CharacterPatch = Partial<CharacterDraft> & {
-  clear?: ("depthPrompt" | "characterBook")[];
+  clear?: ("depthPrompt" | "characterBook" | "voice")[];
 };
 
 export async function updateCharacter(id: string, patch: CharacterPatch): Promise<Character> {
@@ -101,6 +101,20 @@ export async function importCharacterFile(file: Blob, filename: string): Promise
       headers: { "Content-Type": "application/octet-stream" },
     }),
     "Could not import the card",
+  );
+}
+
+export async function replaceCharacterFromFile(
+  id: string,
+  file: Blob,
+  filename: string,
+): Promise<{ character: Character; warnings: string[] }> {
+  return json(
+    await authFetch(
+      `${CHARACTERS_API}/${encodeURIComponent(id)}/replace?filename=${encodeURIComponent(filename.slice(0, 255))}`,
+      { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } },
+    ),
+    "Could not replace the character",
   );
 }
 

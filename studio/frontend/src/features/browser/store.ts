@@ -39,7 +39,7 @@ export type BrowserEntry =
       chatPage?: boolean;
     };
 
-export type InternalPage = "history" | "downloads" | "bookmarks";
+export type InternalPage = "history" | "downloads" | "bookmarks" | "editor";
 
 export type DeviceMode = "off" | "mobile" | "tablet";
 

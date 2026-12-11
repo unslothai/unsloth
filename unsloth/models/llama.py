@@ -29,6 +29,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -104,6 +105,8 @@ from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
 from .float8_training import (
     enable_fp8_lora,
     fp8_checkpoint_before_peft,
+    fp8_lora_attached,
+    reattach_fp8_lora_on_train,
     restore_fp8_lora_for_inference,
 )
 from ..utils.packing import (
@@ -3426,8 +3429,13 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
     from .gguf_packed import keep_gguf_int8_codes
 
+    fp8_lora_was_attached = (
+        not restore_training_mode and eval_modes is None and fp8_lora_attached(self)
+    )
     with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
         FastLlamaModel.for_inference(self)
+    if fp8_lora_was_attached and not fp8_lora_attached(self):
+        reattach_fp8_lora_on_train(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
     _maybe_encoding = kwargs.get("input_ids", None)
@@ -4840,7 +4848,7 @@ class FastLlamaModel:
                     dtype = dtype,
                 )
                 _prepare_compressed_tensors_model(model)
-                quantize_moe_experts_if_requested(model)
+                quantize_moe_experts_if_requested(model, load_in_fp8 = load_in_fp8)
             elif not fast_inference:
                 # Re-quantized packed checkpoint: use model_config (quant config dropped), not config.json.
                 from .compressed_tensors_bnb import UNSLOTH_COMPRESSED_TENSORS_ATTR
@@ -4945,7 +4953,7 @@ class FastLlamaModel:
                     dtype = dtype,
                 )
                 _prepare_compressed_tensors_model(model)
-                quantize_moe_experts_if_requested(model)
+                quantize_moe_experts_if_requested(model, load_in_fp8 = load_in_fp8)
                 if fsdp2_requested():
                     prepare_fsdp2_qlora(model, dtype)
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
@@ -5078,6 +5086,9 @@ class FastLlamaModel:
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
+        remember_offload_max_memory(
+            model, planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs)
+        )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
         attach_offload_layers(
@@ -5308,7 +5319,12 @@ class FastLlamaModel:
         if not is_classification and model.generate.__name__ != "unsloth_fast_generate":
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
-            model.generate = types.MethodType(unsloth_fast_generate, model)
+            model.generate = types.MethodType(
+                generate_with_decode_promote(
+                    unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                ),
+                model,
+            )
         from ..tokenizer_utils import zero_pad_embedding_rows
 
         zero_pad_embedding_rows(model, tokenizer)
@@ -6390,6 +6406,7 @@ class FastLlamaModel:
                 "Unsloth: I think you're passing a tokenizer, not the model to for_training!"
             )
         _tensor_parallel_for_training(model)
+        demote_for_training(model)
         _decode_graphs.release_for_training(model)
         # Mode last, as model.train() was: a custom train() keeps the final say over the chain below.
         checkpointing, apply_training_mode = switch_training_mode(model, True, defer = True)

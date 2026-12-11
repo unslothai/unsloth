@@ -6191,6 +6191,37 @@ def _placed_on(tensor: Any, device_type: str, is_torchao: Callable[[Any], bool])
     return tensor.device.type == device_type
 
 
+# "0" copies resident groups straight from their host tensors on ROCm too; "1" stages them on any host (tests).
+ROCM_RESIDENT_STAGE_ENV = "UNSLOTH_ROCM_RESIDENT_COPY_STAGE"
+
+
+def _resident_copy_staged() -> bool:
+    raw = (os.environ.get(ROCM_RESIDENT_STAGE_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    torch = sys.modules.get("torch")
+    return torch is not None and is_rocm_torch(torch)
+
+
+def _resident_device_copy(src: Any, device: Any) -> Any:
+    """``src.to(device)``; on ROCm a pageable source goes through a transient clone. ROCm keeps the host pages of a
+    pageable copy locked while their mapping lives, and resident groups keep their checkpoint-mapping host tensors,
+    so later ``pin_memory`` calls fail while MemAvailable still counts those pages (MADV_DONTNEED does not unlock)."""
+    import torch
+
+    if (
+        getattr(src, "device", None) is not None
+        and src.device.type == "cpu"
+        and type(src) in (torch.Tensor, torch.nn.Parameter)
+        and _resident_copy_staged()
+        and not src.is_pinned()
+    ):
+        return src.detach().clone().to(device)
+    return src.to(device)
+
+
 def _keep_groups_resident(
     module: Any,
     room_mib: int,
@@ -6327,7 +6358,7 @@ def _keep_groups_resident(
                 for t in members_tensors:
                     if id(t) in placed or _placed_on(t, onload.type, is_torchao):
                         continue
-                    moved = cpu.get(t, t).to(onload)
+                    moved = _resident_device_copy(cpu.get(t, t), onload)
                     if is_torchao(t):
                         go_compat.swap(t, moved, go)
                     else:

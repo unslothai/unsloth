@@ -137,9 +137,11 @@ const SOURCE_SETTING: Record<string, keyof LibrarySettings> = {
   model: "showFineTunes",
 };
 
-export function includedBySettings(itemId: string, settings: LibrarySettings): boolean {
-  const key = SOURCE_SETTING[itemId.slice(0, itemId.indexOf(":"))];
-  return !key || Boolean(settings[key]);
+export function includedBySettings(itemId: string, settings: LibrarySettings, fromChat = false): boolean {
+  const source = itemId.slice(0, itemId.indexOf(":"));
+  const key = SOURCE_SETTING[source];
+  if (!key || settings[key]) return true;
+  return fromChat && (source === "image" || source === "video") && settings.showChatToolFiles;
 }
 
 export type LibrarySortKey = "name" | "modified" | "size";

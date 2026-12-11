@@ -15,9 +15,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
+import { useCharacterPreferences } from "../../preferences-store";
 import { emptyLorebook, newLorebookEntry, parseKeyList } from "../../prompt/lorebook";
 import type { Lorebook, LorebookEntry, LorebookPosition } from "../../types";
 import { ClampedNumberInput } from "../clamped-number-input";
@@ -57,6 +59,8 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
   }
 
   const shown = value.entries.slice(0, limit);
+  // An unset limit shows the default it follows; typing a value sets the book's own.
+  const defaults = useCharacterPreferences();
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end gap-3">
@@ -66,7 +70,7 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
           <ClampedNumberInput
             min={1}
             max={100}
-            value={value.scan_depth}
+            value={value.scan_depth || defaults.loreScanDepth}
             className="h-8 w-24"
             onChange={(scan_depth) => onChange({ ...value, scan_depth })}
           />
@@ -76,7 +80,7 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
           <ClampedNumberInput
             min={64}
             step={64}
-            value={value.token_budget}
+            value={value.token_budget || defaults.loreBudget}
             className="h-8 w-28"
             onChange={(token_budget) => onChange({ ...value, token_budget })}
           />
@@ -147,14 +151,17 @@ function LorebookEntryRow({
           aria-expanded={expanded}
           onClick={onToggle}
         >
-          <HugeiconsIcon
-            icon={ArrowDown01Icon}
-            strokeWidth={1.75}
-            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !expanded && "-rotate-90")}
-          />
           <span className={cn("truncate text-ui-14 font-medium", !entry.enabled && "text-muted-foreground line-through")}>
             {label}
           </span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={1.75}
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform",
+              !expanded && "-rotate-90 rtl:rotate-90",
+            )}
+          />
           {entry.constant ? (
             <span className="shrink-0 rounded-full bg-primary/12 px-2 py-0.5 text-ui-11 font-semibold text-primary">
               {t("characters.lorebook.alwaysOn")}

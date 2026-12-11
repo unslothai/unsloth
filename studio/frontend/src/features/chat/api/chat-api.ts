@@ -435,6 +435,13 @@ export async function clearApiMonitor(): Promise<void> {
   await parseJsonOrThrow<{ cleared: boolean }>(response);
 }
 
+export async function deleteApiMonitorEntry(id: string): Promise<void> {
+  const response = await authFetch(`/api/inference/monitor/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  await parseJsonOrThrow<{ removed: boolean }>(response);
+}
+
 export interface ActiveGenerationsResponse {
   count: number;
   /** Conversations with a generation in flight. Shorter than `count` when a first turn started
@@ -767,8 +774,8 @@ export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight. */
-  phase: ModelLoadPhase | "starting" | "loading_weights" | "warming_up";
+   *  load is in flight; "downloading" has bytes while a managed engine downloads the model. */
+  phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
@@ -783,6 +790,7 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   display_name: string;
   path: string;

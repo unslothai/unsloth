@@ -5343,6 +5343,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "tasks": False,
     "translate": False,
     "characters": False,
+    "monitor": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5388,6 +5389,7 @@ SidebarNavItemId = Literal[
     "tasks",
     "translate",
     "characters",
+    "monitor",
 ]
 
 
@@ -5900,6 +5902,7 @@ class TranslateHistoryEntryPayload(BaseModel):
     model: Optional[Annotated[str, Field(max_length = 512)]] = None
     # The page's dedupe key: dropping it would keep every retranslation as a new row.
     settings: Optional[_TranslateText] = None
+    clipped: Optional[bool] = None
 
     model_config = ConfigDict(populate_by_name = True)
 

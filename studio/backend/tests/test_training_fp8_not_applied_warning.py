@@ -41,7 +41,7 @@ def _model(
         ({"quant_method": "gptq", "bits": 4}, "gptq"),
     ],
 )
-@pytest.mark.parametrize("precision", ["fp8", "fp8_block"])
+@pytest.mark.parametrize("precision", ["fp8", "fp8_block", "fp8_block_experts"])
 def test_prequantized_checkpoint_warns(precision, quant, described):
     counts = {"Mxfp4GptOssExperts": 24} if described == "mxfp4" else {}
     message = fp8_not_applied_warning(precision, _model(quant), counts)
