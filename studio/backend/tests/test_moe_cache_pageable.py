@@ -162,7 +162,9 @@ def _rocm_cache_env(_moe_cache_host, monkeypatch):
     return _child_env(monkeypatch)
 
 
-def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _rocm_cache_env, monkeypatch):
+@pytest.mark.parametrize("locked", [False, True], ids = ["mmap", "mlock"])
+def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _rocm_cache_env, monkeypatch, locked):
+    monkeypatch.setattr(lc, "_argv_locks_pages", lambda cmd: locked)
     peaks = {}
     for fits in (False, True):
         _copy_fits(monkeypatch, fits)
@@ -170,8 +172,42 @@ def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _rocm_cache_env, monke
         backend, _cmd = _spilled_qwen4(tmp_path / str(fits))
         peaks[fits] = backend._host_peak_estimate_bytes
     assert peaks[False] is not None
-    # _spilled_qwen4 scans 20 GiB of routed experts.
-    assert peaks[True] - peaks[False] == 20 * GIB, peaks
+    added = peaks[True] - peaks[False]
+    # _spilled_qwen4 scans 20 GiB of routed experts. Locked source pages can stay resident beside
+    # the copy; unlocked ones are released per tensor, so the experts the mapped peak already
+    # spills (33 GiB on a 24 GB card) are not paid twice.
+    if locked:
+        assert added == 20 * GIB, peaks
+    else:
+        assert 0 < added < 20 * GIB, peaks
+
+
+def test_the_copy_does_not_charge_the_spilled_experts_twice(tmp_path, _rocm_cache_env, monkeypatch):
+    # 50 GiB available when the copy is judged: the 31.7 GiB mapped peak plus all 20 GiB of experts
+    # and the 2 GiB margin would not fit, but the copy replaces the spilled experts' mapped pages
+    # (materialize_mapped releases each source tensor), so the copy is kept.
+    real = LlamaCppBackend._rocm_expert_copy_fits
+
+    def fits_in_50_gib(self, *a):
+        self._available_system_memory_mib = lambda: 50 * 1024
+        return real(self, *a)
+
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", fits_in_50_gib)
+    backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd)
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+    assert backend._host_peak_estimate_bytes + 2 * GIB <= 50 * GIB
+
+
+def test_argv_locks_pages_reads_the_last_load_mode():
+    locks = lc._argv_locks_pages
+    assert not locks(["-m", "x.gguf"])
+    assert locks(["--load-mode", "mmap+mlock"])
+    assert locks(["-lm", "mlock"])
+    assert locks(["--load-mode=mmap+mlock"])
+    assert locks(["--mlock"])
+    assert not locks(["--load-mode", "mmap+mlock", "--load-mode", "mmap"])
+    assert not locks(["-m", "mlock.gguf"])
 
 
 def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin(monkeypatch):
@@ -181,13 +217,13 @@ def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin(monkeypatch):
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail[0])
     )
     fits = backend._rocm_expert_copy_fits
-    # 20 GiB of experts keep a 2 GiB margin: 40 + 20 + 2 = 62 of 64 GiB fits, 43 + 20 + 2 does not.
-    assert fits(40 * GIB, 20 * GIB)
-    assert not fits(43 * GIB, 20 * GIB)
+    # The peak carries the copy. 20 GiB of experts keep a 2 GiB margin: 62 of 64 GiB fits, 63 does not.
+    assert fits(62 * GIB, 20 * GIB)
+    assert not fits(63 * GIB, 20 * GIB)
     # 48 GiB of experts keep 1/16 of them (3 GiB).
     avail[0] = 100 * 1024
-    assert fits(49 * GIB, 48 * GIB)
-    assert not fits(50 * GIB, 48 * GIB)
+    assert fits(97 * GIB, 48 * GIB)
+    assert not fits(98 * GIB, 48 * GIB)
     assert not fits(1 * GIB, 0)
     avail[0] = None
     assert not fits(1 * GIB, 1 * GIB)
@@ -222,6 +258,8 @@ def test_rocm_peak_prices_the_copy_allowed_by_the_launch_env(
             monkeypatch.setenv(name, value)
     base = None if base_peak_gib is None else base_peak_gib * GIB
     monkeypatch.setattr(LlamaCppBackend, "_host_peak_bytes", lambda *a: base)
+    # Page-locked: the whole copy is priced on top of the mapped peak.
+    monkeypatch.setattr(lc, "_argv_locks_pages", lambda cmd: True)
     backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd)
     assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == child_materialize
