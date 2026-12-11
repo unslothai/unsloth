@@ -780,6 +780,7 @@ def _qwen4_rocm_plan(
     memory = None,
     qwen4 = True,
     vendors = ("amd",),
+    apu_ids = (),
 ):
     import utils.llama_cpp_path_settings as path_settings
 
@@ -788,16 +789,23 @@ def _qwen4_rocm_plan(
         path_settings, "host_gpu_vendors", lambda **_k: None if vendors is None else set(vendors)
     )
     monkeypatch.delenv(_ROCM_F16_ENV, raising = False)
+    libs = frozenset({"hip"} if backend == "rocm" else {"cuda"})
     monkeypatch.setattr(
-        LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _binary = None: libs)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: False))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(apu_ids))
     )
     if qwen4:
         monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
-    return _plan(
-        tmp_path,
-        8,
-        backend_kwargs = dict(native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB),
-    )[1]
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    llama, gguf = _dense_backend(
+        tmp_path, weights_gib = 8, native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB
+    )
+    # The real check: with no indices any visible APU counts, as the host-wide backend probe asks.
+    del llama._amd_apu_wants_unified_memory
+    return placement._launch(llama, gguf, n_ctx = 0)["cmd"]
 
 
 def test_qwen4_on_rocm_keeps_a_resident_f16_plan_past_64k(tmp_path, monkeypatch):
@@ -856,5 +864,21 @@ def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
 def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendors):
     # A multi-backend build with HIP beside CUDA classifies as ROCm; only the host's cards can tell.
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, vendors = vendors)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_the_rocm_f16_floor_follows_the_planned_card_beside_an_igpu(tmp_path, monkeypatch):
+    # A Ryzen iGPU (total 0, host RAM) beside the card: Auto plans on the card alone.
+    cmd = _qwen4_rocm_plan(
+        tmp_path, monkeypatch, memory = [*_ROCM_32GB, (1, 8_000, 0)], apu_ids = (1,)
+    )
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+
+
+def test_the_rocm_f16_floor_skips_a_plan_on_an_apu(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, apu_ids = (0,))
 
     assert _kv(cmd) == ("q8_0", "q8_0"), cmd

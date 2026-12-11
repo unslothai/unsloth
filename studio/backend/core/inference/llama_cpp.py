@@ -5350,6 +5350,7 @@ def _kv_step_pick(
     resident_floor: int = 0,
     f16_enough: int = 0,
     f16_enough_resident: int = 0,
+    f16_resident_ok: Optional[Callable[[], bool]] = None,
     spill_mib_at: Optional[Callable[[Optional[str]], Optional[float]]] = None,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
     """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one.
@@ -5376,6 +5377,7 @@ def _kv_step_pick(
             kv_type is None
             and 0 < f16_enough_resident <= ctx
             and not (spills_at is not None and spills_at(None))
+            and (f16_resident_ok is None or f16_resident_ok())
         ):
             return None, reaches
         if ctx >= target_ctx:
@@ -13536,9 +13538,17 @@ class LlamaCppBackend:
             logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
             return False
 
-    def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str] = None) -> bool:
-        """ROCm launch on an AMD-only host: HIP shipped beside CUDA proves nothing about the card used."""
-        if self._mtp_draft_gpu_backend(binary) != "rocm":
+    def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str], gpu_indices) -> bool:
+        """ROCm plan on discrete cards of an AMD-only host: HIP beside CUDA proves nothing about the card,
+        and the planned GPUs, not the host's iGPU, decide unified memory."""
+        if (
+            not gpu_indices
+            or _metal_capable_host()
+            or self._is_vulkan_backend(binary)
+            or self._is_sycl_only_backend(binary)
+            or not ("hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm())
+            or self._amd_apu_wants_unified_memory(list(gpu_indices))
+        ):
             return False
         try:
             from utils.llama_cpp_path_settings import host_gpu_vendors
@@ -34146,6 +34156,7 @@ class LlamaCppBackend:
 
                             _kv_step_spilled: dict[Optional[str], bool] = {}
                             _kv_step_spill_mib: dict[Optional[str], Optional[float]] = {}
+                            _kv_step_gpu_ids: dict[Optional[str], list[int]] = {}
                             # Dense hybrid + NextN: a smaller KV that spills fewer layers lets the MTP head pay.
                             _kv_step_dense_mtp = bool(
                                 not explicit_ctx
@@ -34181,6 +34192,7 @@ class LlamaCppBackend:
                                     _kv_step_spill_mib[kv_type] = (
                                         _walk_floor_spill_mib if use_fit else 0.0
                                     )
+                                    _kv_step_gpu_ids[kv_type] = list(gpu_indices or ())
                                     return effective_ctx
                                 finally:
                                     (
@@ -34213,8 +34225,15 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and not _kv_step_cuda_q8
                                 and _moe_switch(_QWEN4_KV_ROCM_F16_ENV) != "off"
-                                and self._qwen4_kv_rocm_f16_applies(binary)
                             )
+
+                            @functools.cache
+                            def _kv_step_rocm_f16_applies() -> bool:
+                                # The f16 plan's GPUs: an iGPU elsewhere in the host must not veto a dGPU plan.
+                                return self._qwen4_kv_rocm_f16_applies(
+                                    binary, _kv_step_gpu_ids.get(None)
+                                )
+
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -34235,6 +34254,7 @@ class LlamaCppBackend:
                                 f16_enough_resident = (
                                     _QWEN4_KV_ROCM_F16_ENOUGH_CTX if _kv_step_rocm_f16 else 0
                                 ),
+                                f16_resident_ok = _kv_step_rocm_f16_applies,
                                 spill_mib_at = (
                                     (lambda _t: _kv_step_spill_mib.get(_t))
                                     if _kv_step_dense_mtp
@@ -34261,6 +34281,7 @@ class LlamaCppBackend:
                                 and _QWEN4_KV_ROCM_F16_ENOUGH_CTX
                                 <= _kv_step_reaches[0][1]
                                 < min(_QWEN4_KV_F16_ENOUGH_CTX, _kv_step_target)
+                                and _kv_step_rocm_f16_applies()
                             ):
                                 logger.info(
                                     f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens with the weights on "
