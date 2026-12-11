@@ -3568,7 +3568,6 @@ def _unsloth_wrap_vllm_generate_with_sleep(function):
     return patched
 
 
-# Older TRL mishandles special tokens: 0.19.0 passed skip_special_tokens = True where it should be False.
 def _unsloth_patch_grpo_constant_objectives(function):
     """normalize_then_sum (GDPO): zero each objective that is constant within its group before the weighted sum, so a
     float32 mean residue cannot become an advantage. Anchored on TRL's own line, which only that branch has: the
@@ -3585,6 +3584,7 @@ def _unsloth_patch_grpo_constant_objectives(function):
     )
 
 
+# Older TRL mishandles special tokens: 0.19.0 passed skip_special_tokens = True where it should be False.
 def grpo_trainer__generate_and_score_completions(function_name, function):
     if function_name != "_generate_and_score_completions":
         return function
