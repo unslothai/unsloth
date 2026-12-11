@@ -62,8 +62,7 @@ export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
 
 const cache = new WeakMap<readonly MessageLike[], Map<string, ModelSwitch>>();
 const stampOfMessage = new WeakMap<MessageLike, ModelStamp>();
-// Interned, so a rebuild on every streamed chunk hands each caption the object it already has
-// and no caption re-renders; a handful of entries, one per model and pair a chat has used.
+// Interned so per-chunk rebuilds return the same object and captions do not re-render.
 const internedStamps = new Map<string, ModelStamp>();
 const internedSwitches = new Map<string, ModelSwitch>();
 

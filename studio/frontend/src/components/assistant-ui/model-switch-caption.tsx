@@ -57,7 +57,6 @@ function stampDisplay(
   const providerType = external
     ? (provider?.providerType ?? stamp.providerType)
     : undefined;
-  // Unknown (built-in) types come back as their raw id.
   const typeName = customProviderDisplayName(providerType);
   return {
     label: quant ? `${name} ${quant}` : name,
