@@ -2931,12 +2931,41 @@ def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp)
     return param
 
 
+# Experts set this True if routing_weights are dense [tokens, E] by expert ID, False if [tokens, top_k] in slot order.
+_ROUTING_BY_EXPERT_ATTR = "_unsloth_routing_weights_by_expert"
+
+
+def _routing_weights_by_expert(leaf):
+    """None when widths decide; gpt-oss experts on transformers 4.x and zoo's are dense, taking E from the width."""
+    declared = getattr(leaf, _ROUTING_BY_EXPERT_ATTR, None)
+    if declared is not None:
+        return bool(declared)
+    cls = type(leaf)
+    if not cls.__name__.startswith("GptOssExperts"):
+        return None
+    if cls.__module__.startswith("unsloth_zoo."):
+        return True
+    import transformers
+
+    return True if int(transformers.__version__.split(".")[0]) < 5 else None
+
+
+def _dense_routing(shard, index, weights):
+    if weights.dim() != 2 or weights.shape[-1] != shard.experts:
+        return False
+    declared = getattr(shard, "by_expert", None)
+    if declared is not None:
+        return declared
+    return index.shape[-1] != shard.experts
+
+
 class _ExpertShard:
     """This rank owns global experts [lo, hi) as local 0 .. hi - lo."""
 
     def __init__(self, block, leaf, lo, hi, per_rank, experts, group):
         self.block, self.leaf, self.group = block, leaf, group
         self.lo, self.hi, self.per_rank, self.experts = lo, hi, per_rank, experts
+        self.by_expert = _routing_weights_by_expert(leaf)
         self.swaps = []
         self.full_attrs = []  # (module, attribute, one-GPU value): tp_replica restores these
         self.frozen = {}
@@ -3027,6 +3056,17 @@ def _rows_sum(rows, index, src):
 
 
 def _sharded_experts(shard, prior, hidden, index, weights):
+    dense = weights.dim() == 2
+    if dense:
+        rows = weights.shape[0]
+        width = (
+            -1 if rows else (index.shape[-1] if index.dim() > 1 else 1)
+        )  # -1 is ambiguous when rows is 0
+        slots = index.reshape(rows, width)
+        dense = _dense_routing(shard, slots, weights)
+    if dense:
+        # Slot order, so checkpoint replay pairs each weight with its own expert.
+        weights = weights.gather(1, slots)
     routing = _moe_checkpoint_routing()
     if routing is not None:
         # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
@@ -3042,11 +3082,6 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         weights = weights.new_zeros((1, weights.shape[-1] if weights.dim() > 1 else width))
     rows = x.shape[0]
     index = index.reshape(rows, -1)
-    dense = (
-        weights.dim() == 2
-        and weights.shape[-1] == shard.experts
-        and index.shape[-1] != shard.experts
-    )
     lo, hi = shard.lo, shard.hi
     local = (index >= lo) & (index < hi)
     token, slot = local.nonzero(as_tuple = True)
@@ -3058,13 +3093,12 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         weights = _experts_copy(weights, group)
     xc = _rows_gather(x, token)
     ic = index.new_zeros((1, 1)) if empty else (index[token, slot] - lo).unsqueeze(1)
-    if dense:
-        wc = _rows_gather(weights, token)[:, lo:hi]
-        wc = F.pad(wc, (0, shard.per_rank - wc.shape[1]))
-    else:
-        wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
+    wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
     if empty:
         wc = wc * 0
+    if dense:
+        # Dense experts read E from the weights' width: widen to the local experts.
+        wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
     with _expert_locals(shard):
         yc = prior(xc, ic, wc)
     y = _rows_sum(rows, token, yc)
