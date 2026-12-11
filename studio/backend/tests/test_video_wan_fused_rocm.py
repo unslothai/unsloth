@@ -2,8 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """video_wan_fused on ROCm: the gate (measured arch, Triton 3.6 / 3.8+, kill switch, NVIDIA unchanged), the per-call
-card / kill-switch guard, the ROCm kernel build (no PTX; multiply and add separately rounded on gfx1151, compiled
-offline with Triton's AMD backend) and the fused block against the stock block through the Triton interpreter."""
+card / kill-switch guard, the ROCm kernel build (no PTX; multiply and add separately rounded on gfx1151 and RDNA4,
+compiled offline with Triton's AMD backend) and the fused block against the stock block through the Triton
+interpreter."""
 
 import os
 import re
@@ -63,7 +64,34 @@ def test_rocm_gfx1151_installs(rocm):
     assert wf.install(torch.float16, "cuda:0") is True
 
 
-@pytest.mark.parametrize("arch", ["gfx1201", "gfx1100", "gfx942", "gfx90a", ""])
+# RDNA4, measured on discrete cards: self-check and per-block fused == stock bit for bit, Studio render faster
+MEASURED_RDNA = ["gfx1200", "gfx1201"]
+
+
+@pytest.mark.parametrize("arch", MEASURED_RDNA)
+def test_rocm_measured_rdna_archs_install(rocm, arch):
+    _cached(rocm, arch = arch)
+    assert wf.install(torch.bfloat16, "cuda") is True
+    wf.uninstall()
+    assert wf.install(torch.float16, "cuda:0") is True
+
+
+@pytest.mark.parametrize(
+    "arch",
+    [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1150",
+        "gfx1152",
+        "gfx942",
+        "gfx90a",
+        "",
+    ],
+)
 def test_rocm_other_archs_keep_stock(rocm, arch):
     _cached(rocm, arch = arch)
     stock = WanTransformerBlock.forward
@@ -146,7 +174,7 @@ def _x(index):
 
 
 def test_per_call_guard_card_and_kill_switch(rocm, monkeypatch):
-    monkeypatch.setattr(wf, "_gfx_arch", lambda index = None: "gfx1151" if index == 0 else "gfx1201")
+    monkeypatch.setattr(wf, "_gfx_arch", lambda index = None: "gfx1151" if index == 0 else "gfx1100")
     assert wf._rocm_call_ok(_x(0))
     assert not wf._rocm_call_ok(_x(1))  # a second, unmeasured card of a mixed host
     monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")  # set after load
@@ -211,8 +239,13 @@ def test_nvidia_eligibility_is_unchanged(monkeypatch):
         assert _reaches_later_checks(monkeypatch, _FakeX(ptr = 4096 + 2))
 
 
-def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
-    """amdgcn assembly of each fused kernel for gfx1151, built offline by Triton's AMD backend (own cache dir: the
+def _amd_compile(
+    rocm_variant: bool,
+    cache_dir,
+    monkeypatch,
+    arch = "gfx1151",
+):
+    """amdgcn assembly of each fused kernel for ``arch``, built offline by Triton's AMD backend (own cache dir: the
     two _mul_rn variants are closures, which Triton's on-disk cache key does not tell apart)."""
     monkeypatch.setenv("TRITON_CACHE_DIR", str(cache_dir))
     triton = pytest.importorskip("triton")
@@ -312,7 +345,7 @@ def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
         )
         compiled = triton.compile(
             ASTSource(jit, sig, cx),
-            target = GPUTarget("hip", "gfx1151", 32),
+            target = GPUTarget("hip", arch, 32),
             options = {"enable_fp_fusion": False, "num_warps": 4},
         )
         out[name] = compiled.asm["amdgcn"]
@@ -328,9 +361,10 @@ def _skip_without_amd_linker(exc):
         pytest.skip(f"no AMD linker for the offline build: {exc}")
 
 
-def test_rocm_kernels_build_for_gfx1151_without_fused_multiply_add(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arch", ["gfx1151", *MEASURED_RDNA])
+def test_rocm_kernels_build_without_fused_multiply_add(tmp_path, monkeypatch, arch):
     try:
-        asm = _amd_compile(True, tmp_path, monkeypatch)
+        asm = _amd_compile(True, tmp_path, monkeypatch, arch)
     except Exception as exc:  # noqa: BLE001
         _skip_without_amd_linker(exc)
         raise
