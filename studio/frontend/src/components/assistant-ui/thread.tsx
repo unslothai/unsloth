@@ -2612,8 +2612,13 @@ export const Thread: FC<{
 
           {!hideComposer && (
             <AuiIf
+              // isEmpty is false while the thread loads, so the welcome screen (isEmpty && !isLoading)
+              // must not hand its composer to the dock for that window: the dock composer then
+              // unmounts when the load ends, closing any menu opened on it and moving focus.
               condition={({ thread }) =>
-                hideWelcome || !thread.isEmpty || composerAtBottom
+                hideWelcome ||
+                composerAtBottom ||
+                (!thread.isEmpty && !thread.isLoading)
               }
             >
               <ThreadComposerDock

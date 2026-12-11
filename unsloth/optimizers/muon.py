@@ -590,7 +590,7 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
 # half-Gram card table): every product runs on m x m symmetric matrices through the half-Gram kernel, so a 5-step
 # 2048 x 6144 stack drops from ~25 m^3 to ~19 m^3 multiply-adds. float16 inside, restarted every
 # _GRAM_GPU_BLOCK steps (3-step blocks: ~16 m^3, but low-rank inputs lost up to ~5% accuracy to the a^3 gain on
-# float16 roundoff). Off by default; UNSLOTH_MUON_GRAM_NS=1 turns it on.
+# float16 roundoff). On by default; UNSLOTH_MUON_GRAM_NS=0 keeps the direct path.
 _GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
 _GRAM_GPU_MIN_ASPECT = 1.5
 _GRAM_GPU_BLOCK = 2
@@ -600,9 +600,10 @@ _GRAM_GPU_MAX_STEPS = 5
 
 
 def _gram_gpu_enabled():
-    """Opt-in (UNSLOTH_MUON_GRAM_NS=1): float16 inside, so gradients with rows many orders of magnitude below the
-    largest, or a step running out of memory after its first block, fare worse than on the default direct path."""
-    return os.environ.get(_GRAM_GPU_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
+    """On by default; UNSLOTH_MUON_GRAM_NS=0 keeps the direct path. float16 inside: each matrix is scaled to norm ~1
+    by its own power of two first (muon_half_gram._kappa), so rows many orders of magnitude below the largest and
+    near-zero momenta keep an fp64-oracle error at or below the direct bfloat16 path's."""
+    return os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 # Gated on stack work (count * m * m * n), not rows: a stack of MoE experts (512 / 768 x 2048) fills the card, a lone
@@ -724,32 +725,46 @@ def _gram_gpu_planned_rows(device):
 
 
 def _gram_gpu_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back) when the kernel fails before the input is consumed, as _half_gram_ns."""
+    """(result, 0), or (None, steps left) with the input or a partial iterate handed back in box for the direct path:
+    a failure before the input is consumed leaves every step, one in a later Gram block (GramPartial) the steps after
+    its completed blocks. Out of memory sends that matrix shape to the direct path from then on."""
+    kernel = _half_gram_kernel()
     shape = _half_gram_shape(box[0])
     try:
-        out = _half_gram_kernel().gram_newton_schulz_sym(
-            box, ns_coefficients, _gram_gpu_blocks(ns_steps)
-        )
+        out = kernel.gram_newton_schulz_sym(box, ns_coefficients, _gram_gpu_blocks(ns_steps))
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
-        _HALF_GRAM_OOM_SHAPES.add(shape)
-        if not _HALF_GRAM_OOM_SEEN:
-            _HALF_GRAM_OOM_SEEN.append(repr(exc))
-            print(
-                f"Unsloth: Muon Gram Newton-Schulz ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
-            )
-        return None
+        _gram_oom(shape, exc)
+        return None, ns_steps
     except Exception as exc:
         if not box:
             raise
-        _HALF_GRAM_BROKEN.append(repr(exc))
-        print(
-            f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on."
-        )
-        return None
+        partial = getattr(kernel, "GramPartial", None)
+        if partial is not None and isinstance(exc, partial):
+            if exc.oom:
+                _gram_oom(shape, exc)
+            else:
+                _gram_broken(exc)
+            return None, ns_steps - exc.steps_done
+        _gram_broken(exc)
+        return None, ns_steps
     _GRAM_GPU_CALLS["triton"] += 1
-    return out
+    return out, 0
+
+
+def _gram_oom(shape, exc):
+    _HALF_GRAM_OOM_SHAPES.add(shape)
+    if not _HALF_GRAM_OOM_SEEN:
+        _HALF_GRAM_OOM_SEEN.append(repr(exc))
+        print(
+            f"Unsloth: Muon Gram Newton-Schulz ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
+        )
+
+
+def _gram_broken(exc):
+    _HALF_GRAM_BROKEN.append(repr(exc))
+    print(f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on.")
 
 
 def _zeropower_2d(
@@ -780,7 +795,7 @@ def _zeropower_2d(
         if _use_gram_gpu(ortho_grad, dtype, ns_steps, ns_coefficients):
             box = [ortho_grad[None]]
             del ortho_grad
-            out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+            out, ns_steps = _gram_gpu_ns(box, ns_coefficients, ns_steps)
             if out is not None:
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
@@ -864,7 +879,7 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
     if _use_gram_gpu(Y, dtype, ns_steps, ns_coefficients):
         box = [Y]
         del Y
-        out = _gram_gpu_ns(box, ns_coefficients, ns_steps)
+        out, ns_steps = _gram_gpu_ns(box, ns_coefficients, ns_steps)
         if out is not None:
             return out.mT if transpose else out
         Y = box.pop()

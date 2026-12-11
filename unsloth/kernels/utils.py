@@ -526,7 +526,18 @@ def _fp8_lora_state(base_layer, W):
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is None or W.requires_grad:
         return None
+    if getattr(type(state), "_unsloth_int8_nf4", False):
+        # W is the state's proxy; the codes follow the packed 4-bit master.
+        return state.refresh(base_layer.weight)
     return state.refresh(W)
+
+
+def _int8_nf4_proxy(base_layer, W):
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
+        if state.refresh(base_layer.weight).wq is not None:
+            return state.proxy
+    return W
 
 
 def _is_packed_state(quant_state):
@@ -544,6 +555,8 @@ def get_lora_parameters(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None:
+        W = _int8_nf4_proxy(base_layer, W)
 
     # Optionally apply fake quantization to base layer weights for QAT.
     if hasattr(base_layer, "weight_fake_quantizer"):
@@ -623,6 +636,8 @@ def get_lora_parameters_bias(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None:
+        W = _int8_nf4_proxy(base_layer, W)
 
     W_quant = getattr(W, "quant_state", None)
     if W_quant is None:
