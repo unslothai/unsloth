@@ -5776,6 +5776,7 @@ export const en = {
       sampleUploading: "Saving sample…",
       sampleSaved: "Saved the voice {name}",
       sampleFailed: "Couldn't save the voice sample",
+      sampleNoTranscript: "Its words couldn't be transcribed. Models that need them won't use this voice until you add them in Audio › Text to Speech.",
       speed: "Speed",
       speedHint: "How fast this character speaks.",
       pitch: "Pitch",

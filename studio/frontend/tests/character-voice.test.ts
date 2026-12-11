@@ -90,6 +90,13 @@ test("a character's speed and pitch keep an explicit 1.00 and show the Settings 
   assert.doesNotMatch(editor, /Math\.abs\(value - 1\)/);
 });
 
+test("a voice sample is saved with its transcript, so models that need one can speak it", () => {
+  const editor = read("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /const transcript = await transcribeSample\(input\.id\)\.catch\(\(\) => ""\);/);
+  assert.match(editor, /transcript: transcript \|\| null,/);
+  assert.match(editor, /purpose: "reference",/);
+});
+
 test("a group round waits for the reply being read aloud before the next character starts", () => {
   const round = read("features/characters/chat/group-round-controller.tsx");
   assert.match(round, /const narrated = useVoiceSettingsStore\.getState\(\)\.autoReadAloud \|\| threadAutoReads\(threadId\);/);

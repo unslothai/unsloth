@@ -12,10 +12,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { uploadAudioInput } from "@/features/audio/api";
+import { transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
+import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { curateSystemVoices, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
 import { registerSpeechRouter } from "@/features/chat/voice/speech-routing";
+import { sttContextBody } from "@/features/settings/stores/stt-context";
+import { withSttVariant } from "@/features/settings/stores/stt-model-catalog";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { type TranslationKey, useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
@@ -52,6 +55,23 @@ function previewText(greeting: string, name: string): string {
   const cut = spoken.slice(0, 220);
   const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
   return (spoken.length > 220 && end > 60 ? cut.slice(0, end + 1) : cut).trim();
+}
+
+/** The clip's words, with the speech-to-text model from Voice settings, as the Audio page does for a reference. */
+async function transcribeSample(inputId: string): Promise<string> {
+  const voice = useVoiceSettingsStore.getState();
+  const engine = sttEngineFor(voice.sttModel);
+  const result = await transcribeAudioInput(
+    { input_id: inputId },
+    {
+      model: withSttVariant(voice.sttModel, voice.sttGgufVariant),
+      engine,
+      device: voice.sttDevice,
+      purpose: "reference",
+      ...sttContextBody(voice.sttModel, engine, voice.sttContextLength),
+    },
+  );
+  return result.text.trim();
 }
 
 function useSystemVoices(): SpeechSynthesisVoice[] {
@@ -101,12 +121,16 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
       void (async () => {
         try {
           const input = await uploadAudioInput(file, file.name);
+          // Some cloning models need the clip's words; without them the voice can't speak.
+          const transcript = await transcribeSample(input.id).catch(() => "");
           const saved = await useAudioVoicesStore.getState().save({
             source: { input_id: input.id },
             name: name.trim() || file.name.replace(/\.[^.]+$/, ""),
+            transcript: transcript || null,
           });
           update({ studioVoiceId: saved.id });
-          toast.success(t("characters.voice.sampleSaved", { name: saved.name }));
+          if (transcript) toast.success(t("characters.voice.sampleSaved", { name: saved.name }));
+          else toast.warning(t("characters.voice.sampleSaved", { name: saved.name }), { description: t("characters.voice.sampleNoTranscript") });
         } catch (error) {
           toast.error(t("characters.voice.sampleFailed"), { description: errorMessage(error) });
         } finally {
