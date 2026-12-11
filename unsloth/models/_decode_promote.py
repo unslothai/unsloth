@@ -48,7 +48,10 @@ def _swapper(model):
         or not hasattr(swapper, "demote_vram_promotions")
     ):
         return None
-    if not any(getattr(b, "disk", None) is not None for b in getattr(swapper, "blocks", ())):
+    # Layers an earlier generate moved keep the swap eligible: a larger generate may need them back on disk.
+    if not swapper.__dict__.get("_vram_demotable") and not any(
+        getattr(b, "disk", None) is not None for b in getattr(swapper, "blocks", ())
+    ):
         return None
     return swapper
 
@@ -132,6 +135,11 @@ def _working_set(model, key):
 def _promote(model, swapper, device, need):
     torch.cuda.empty_cache()
     free, _ = torch.cuda.mem_get_info(device)
+    if free < need and swapper.__dict__.get("_vram_demotable"):
+        # An earlier generate's layers leave this one too little room: back to disk first.
+        demote_for_training(model)
+        torch.cuda.empty_cache()
+        free, _ = torch.cuda.mem_get_info(device)
     budget = free - need
     if budget <= 0:
         return 0, 0, 0.0
@@ -169,8 +177,28 @@ def _demote_on_train(model):
     model.__dict__[_PROMOTED] = True
 
 
-def generate_with_decode_promote(generate):
-    """Wrap an Unsloth generate (keeps its name): no-op without disk-tier layers or with the kill switch."""
+def _checkpointing_mode():
+    from ._utils import generation_checkpointing_mode
+    return generation_checkpointing_mode
+
+
+def _training_state(model):
+    """What a generate's own restore puts back on success (training mode, checkpointing, module modes): a generate
+    that raises skips it, so the out-of-memory retry starts from it instead of the inference state left behind."""
+    mode = _checkpointing_mode()
+    training = getattr(model, "training", False) is True
+    checkpointing = mode(model)
+    if training and not checkpointing:
+        checkpointing = mode(model, refresh = True)
+    if not training and not checkpointing:
+        return None
+    return checkpointing, None if training else [(m, m.training) for m in model.modules()]
+
+
+def generate_with_decode_promote(generate, for_training = None):
+    """Wrap an Unsloth generate (keeps its name): no-op without disk-tier layers or with the kill switch.
+    `for_training(model, use_gradient_checkpointing = ...)`: restores the training state before an out-of-memory
+    retry, for a generate that does not restore it when it raises."""
 
     @functools.wraps(generate)
     def promoting(self, *args, **kwargs):
@@ -206,6 +234,11 @@ def generate_with_decode_promote(generate):
         def record(module, inputs, output):
             peak[0] = max(peak[0], torch.cuda.memory_allocated(device))
 
+        state = (
+            _training_state(self)
+            if for_training is not None and swapper.__dict__.get("_vram_demotable")
+            else None
+        )
         hook = self.register_forward_hook(record)
         out_of_memory = False
         try:
@@ -221,6 +254,11 @@ def generate_with_decode_promote(generate):
             demote_for_training(self)
             torch.cuda.empty_cache()
             _DISABLED[0] = True
+            if state is not None:
+                checkpointing, modes = state
+                for_training(self, use_gradient_checkpointing = checkpointing)
+                for m, mode in modes or ():
+                    m.training = mode
             print(
                 "Unsloth: generate ran out of memory beside disk layers moved into GPU memory: they are back on disk "
                 "and the generate runs again without them; generate leaves offload_layers disk layers on disk from "

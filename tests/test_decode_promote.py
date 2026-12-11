@@ -206,3 +206,59 @@ def test_demote_for_training_is_cheap_without_promotions(mod):
     model = _Model(sw)
     assert mod.demote_for_training(model) == (0, 0)
     assert mod.demote_for_training(_Model(None)) == (0, 0)
+
+
+def _inference_generate(log, fail = 0):
+    """A generate that leaves inference mode behind when it raises (it restores training only on success)."""
+    inner = _generate(log, fail)
+
+    def generate(self, *args, **kwargs):
+        was = self.training
+        self.eval()
+        output = inner(self, *args, **kwargs)
+        self.train(was)
+        return output
+
+    return generate
+
+
+def test_an_out_of_memory_retry_starts_from_the_training_state(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_checkpointing_mode", lambda: lambda model, refresh = False: "unsloth")
+    restored = []
+
+    def for_training(model, use_gradient_checkpointing = True):
+        restored.append((use_gradient_checkpointing, model.training))
+        model.train()
+
+    sw = _Swapper()
+    model = _Model(sw)
+    model.train()
+    log = []
+    gen = mod.generate_with_decode_promote(
+        _inference_generate(log, fail = 1), for_training = for_training
+    )
+    assert gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 32) == "tokens"
+    # The failed call left the model in eval: the retry ran after the training state (and checkpointing) came back.
+    assert log == [3, 0] and restored == [("unsloth", False)] and model.training
+
+
+def test_an_eval_loop_keeps_its_promotions_recoverable(mod):
+    sw = _Swapper()
+    model = _Model(sw)
+    model.eval()
+    log = []
+    gen = mod.generate_with_decode_promote(_generate(log, fail = 0))
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+    assert log == [3] and not any(b.disk is not None for b in sw.blocks)
+    # A larger generate in the same eval loop: too little room beside the kept layers, so they go back first.
+    mod.cuda.free = GIB // 4
+    assert gen(model, input_ids = torch.zeros(8, 10, dtype = torch.long), max_new_tokens = 32) == "tokens"
+    assert log == [3, 0] and all(b.disk is not None for b in sw.blocks)
+    # Every layer moved and the next generate runs out of memory anyway: still retried without them.
+    mod.cuda.free = 4 * GIB
+    gen = mod.generate_with_decode_promote(_generate(log, fail = 0))
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    gen = mod.generate_with_decode_promote(_generate(log, fail = 1))
+    assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+    assert log[-3:] == [3, 3, 0] and all(b.disk is not None for b in sw.blocks)

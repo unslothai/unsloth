@@ -5310,7 +5310,10 @@ class FastLlamaModel:
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
             model.generate = types.MethodType(
-                generate_with_decode_promote(unsloth_fast_generate), model
+                generate_with_decode_promote(
+                    unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                ),
+                model,
             )
         from ..tokenizer_utils import zero_pad_embedding_rows
 
