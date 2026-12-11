@@ -33,6 +33,7 @@ __all__ = [
     "inkling2_expert_format",
     "warn_if_inkling2_packed_experts_inert",
     "inkling2_vllm_training_copy_packed",
+    "convert_inkling2_packed_experts_to_nf4",
 ]
 
 INKLING2_PACKED_EXPERTS_ENV = "UNSLOTH_INKLING2_PACKED_EXPERTS"
@@ -255,19 +256,16 @@ def _read(parts, suffix, lo, hi, files):
     return piece[lo:hi]
 
 
-def _build(item, stack, cut, files, dtype, device):
-    pe = _zoo()
+def _read_stack(item, stack, cut, files):
+    """Host tensors of one packed stack (codes, scales and, for NVFP4, the global scale), still interleaved."""
     proj, fmt, parts = item["stacks"][stack]
     E = parts["weight"][0][0]
     lo, hi = (cut[0], cut[1]) if cut is not None else (None, None)
     n = E if cut is None else hi - lo
     codes = _read(parts, "weight", lo, hi, files).view(torch.uint8)
     scales = _read(parts, "weight_scale", lo, hi, files).view(torch.uint8)
-    if proj == "w13":
-        codes, scales = _deinterleave_rows(codes), _deinterleave_rows(scales)
-    codes, scales = codes.to(device).contiguous(), scales.to(device).contiguous()
     if fmt == "mxfp8":
-        return pe.Mxfp8ExpertParam(codes, packed_scales = scales, packed_dtype = dtype)
+        return proj, fmt, codes, scales, None
     amax = _read(parts, "weight_amax", lo, hi, files).float().reshape(n)
     denominator = (
         _read(parts, "weight_outer_scale_denominator", None, None, files).float().reshape(-1)
@@ -278,14 +276,29 @@ def _build(item, stack, cut, files, dtype, device):
         )
     if denominator.numel() == E and cut is not None:
         denominator = denominator[lo:hi]
-    glob = (amax / denominator).reshape(n, 1).to(device).contiguous()
+    return proj, fmt, codes, scales, (amax / denominator).reshape(n, 1)
+
+
+def _build_from(read, dtype, device):
+    pe = _zoo()
+    proj, fmt, codes, scales, glob = read
+    codes, scales = codes.to(device), scales.to(device)
+    if proj == "w13":  # a row permutation: on the device, where it is cheap
+        codes, scales = _deinterleave_rows(codes), _deinterleave_rows(scales)
+    codes, scales = codes.contiguous(), scales.contiguous()
+    if fmt == "mxfp8":
+        return pe.Mxfp8ExpertParam(codes, packed_scales = scales, packed_dtype = dtype)
     return pe.Nvfp4ExpertParam(
         codes,
         packed_scales = scales,
-        packed_global = glob,
+        packed_global = glob.to(device).contiguous(),
         packed_dtype = dtype,
         packed_global_mode = "multiply",
     )
+
+
+def _build(item, stack, cut, files, dtype, device):
+    return _build_from(_read_stack(item, stack, cut, files), dtype, device)
 
 
 def _ep_cut(model, module):
@@ -329,21 +342,51 @@ def _fill(
     plan,
     device_map = None,
 ):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
     from .packed_expert_loader import _mark_cut
-    files = {}
-    for item in plan:
-        module = item["module"]
-        device = _device_of(model, item["name"], device_map)
-        for stack in ("gate_up_proj", "down_proj"):
-            param = _build(item, stack, item["cut"], files, item["dtype"], device)
-            param._is_hf_initialized = (
-                True  # the checkpoint's bytes: transformers must not re-initialize them
-            )
-            module.__dict__.pop(stack, None)
-            module._parameters[stack] = param
-            if item["cut"] is not None:
-                _mark_cut(module, stack, param, item["cut"])
-        module._unsloth_packed_expert_format = "inkling2"
+
+    stacks = ("gate_up_proj", "down_proj")
+    local = threading.local()
+
+    def read(item):  # each reader thread keeps its own open shards
+        if not hasattr(local, "files"):
+            local.files = {}
+        return [_read_stack(item, stack, item["cut"], local.files) for stack in stacks]
+
+    nf4 = _nf4_converter() if _experts_only_load() else None
+    converted = kept = 0
+    # Reading the next layers from the shards overlaps the copies (and NF4 conversion) of this one.
+    with ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "unsloth-inkling2-read") as pool:
+        pending = [pool.submit(read, item) for item in plan[:2]]
+        for i, item in enumerate(plan):
+            reads = pending.pop(0).result()
+            if i + 2 < len(plan):
+                pending.append(pool.submit(read, plan[i + 2]))
+            module = item["module"]
+            device = _device_of(model, item["name"], device_map)
+            for stack, data in zip(stacks, reads):
+                param = _build_from(data, item["dtype"], device)
+                param._is_hf_initialized = (
+                    True  # the checkpoint's bytes: transformers must not re-initialize them
+                )
+                module.__dict__.pop(stack, None)
+                module._parameters[stack] = param
+                if item["cut"] is not None:
+                    _mark_cut(module, stack, param, item["cut"])
+            del reads
+            module._unsloth_packed_expert_format = "inkling2"
+            if nf4 is not None and item["cut"] is None:
+                done, left = _module_packed_to_nf4(module, nf4, item["dtype"])
+                converted += done
+                kept += left
+    return converted, kept
+
+
+def _experts_only_load() -> bool:
+    from .inkling2_default_load import inkling2_nf4_experts_only
+    return inkling2_nf4_experts_only()
 
 
 _INSTALLED = False
@@ -414,7 +457,9 @@ def install_inkling2_packed_expert_loading() -> bool:
         try:
             result = original(model, state_dict, checkpoint_files, load_config, *args, **kwargs)
             with torch.no_grad():
-                _fill(model, plan, getattr(load_config, "device_map", None))
+                nf4_converted, nf4_left = _fill(
+                    model, plan, getattr(load_config, "device_map", None)
+                )
             # transformers records the converters it used for save_pretrained's reverse mapping: the dropped
             # expert converters still describe this checkpoint's layout, so a save writes w13 / w2 as before.
             used = {id(c) for c in getattr(model, "_weight_conversions", None) or ()}
@@ -427,10 +472,13 @@ def install_inkling2_packed_expert_loading() -> bool:
                 module.__dict__.pop(stack, None)
                 module._parameters[stack] = param
             raise
-        print(
-            f"Unsloth: kept {2 * len(plan)} Inkling 2 routed-expert stacks packed as released (NVFP4 / MXFP8)"
-            + (", this rank's experts only." if plan[0]["cut"] is not None else ".")
-        )
+        if nf4_converted or nf4_left:
+            _print_nf4_conversion(nf4_converted, nf4_left)
+        else:
+            print(
+                f"Unsloth: kept {2 * len(plan)} Inkling 2 routed-expert stacks packed as released (NVFP4 / MXFP8)"
+                + (", this rank's experts only." if plan[0]["cut"] is not None else ".")
+            )
         return result
 
     _load_pretrained_model._unsloth_inkling2_packed = True
@@ -459,3 +507,80 @@ def inkling2_vllm_training_copy_packed(config):
         yield True
     finally:
         _VLLM_TRAINING_COPY.reset(token)
+
+
+def _nf4_converter():
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils_bnb4bit import (
+            _expert_forward_is_handled,
+            _make_expert_params4bit,
+        )
+    except Exception:
+        return None
+    return _expert_forward_is_handled, _make_expert_params4bit
+
+
+def _module_packed_to_nf4(
+    module,
+    nf4,
+    dtype = None,
+):
+    """(stacks converted, stacks kept packed) for one experts module: NF4 with the NF4 4bit copy's settings
+    (blocksize 64, double quant), from the packed stack decoded on its GPU.
+    Kept packed when the 4-bit forward is not routed for the module."""
+    pe = _zoo()
+    is_handled, make_params4bit = nf4
+    stacks = [(name, module._parameters.get(name)) for name in ("gate_up_proj", "down_proj")]
+    if not all(isinstance(p, pe._PackedExpertParam) and p.is_cuda for _, p in stacks):
+        return 0, 0
+    had_quant_state = "quant_state" in module.__dict__
+    marker = module.__dict__.pop("_unsloth_packed_expert_format", None)
+    with torch.no_grad():
+        for name, param in stacks:
+            dense = param.dequantize(dtype = dtype or param.packed_dtype).contiguous()
+            q = make_params4bit(
+                dense,
+                requires_grad = False,
+                blocksize = 64,
+                quant_type = "nf4",
+                compress_statistics = True,
+                quant_storage = torch.uint8,
+                module = module,
+            )
+            q._original_shape = dense.shape
+            q._is_hf_initialized = True
+            del dense
+            module._parameters[name] = q
+    if is_handled(module):
+        return len(stacks), 0
+    for name, param in stacks:
+        module._parameters[name] = param
+    if marker is not None:
+        module._unsloth_packed_expert_format = marker
+    if not had_quant_state:
+        module.__dict__.pop("quant_state", None)
+    return 0, len(stacks)
+
+
+def _print_nf4_conversion(converted, kept):
+    print(
+        f"Unsloth: converted {converted} packed NVFP4 / MXFP8 Inkling 2 expert stacks to NF4"
+        + (f"; {kept} stay packed (their 4-bit forward is not routed)." if kept else ".")
+    )
+
+
+def convert_inkling2_packed_experts_to_nf4(model, dtype = None) -> int:
+    """After an experts-only NF4 load: convert any expert stacks the packed loader left packed (the loader converts
+    each layer as it reads it). Returns the stacks converted here."""
+    nf4 = _nf4_converter()
+    if nf4 is None:
+        return 0
+    converted = kept = 0
+    for _, module in list(model.named_modules()):
+        done, left = _module_packed_to_nf4(module, nf4, dtype)
+        converted += done
+        kept += left
+    if converted or kept:
+        torch.cuda.empty_cache()
+        _print_nf4_conversion(converted, kept)
+    return converted

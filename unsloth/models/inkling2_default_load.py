@@ -18,6 +18,8 @@ __all__ = [
     "inkling2_default_load_device_map",
     "pick_inkling2_default_load",
     "resolve_inkling2_default_load",
+    "inkling2_nf4_experts_only",
+    "resolve_inkling2_nf4_experts_only",
 ]
 
 INKLING2_DEFAULT_LOAD_ENV = "UNSLOTH_INKLING2_DEFAULT_LOAD"
@@ -45,6 +47,23 @@ INKLING2_DEFAULT_LOAD_HEADROOM_BYTES = 24 * 1024**3
 _PICK = contextvars.ContextVar("unsloth_inkling2_default_load", default = None)
 _FIT_DEVICE = contextvars.ContextVar("unsloth_inkling2_default_load_device", default = None)
 
+# Opt-in (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1): NF4 of a released Inkling 2 repo quantizes only the routed experts when
+# the load fits. NF4 on the attention projections (1.4 GB in bf16, 1% of the weights) costs more than NF4 on the
+# experts (Mini, A100, KLD vs the packed NVFP4 release: NF4 4bit copy 0.025, attention-only NF4 0.0175, experts-only
+# NF4 0.0135). The 4bit copy stores attention in NF4, so the opt-in reads the released checkpoint with its experts
+# packed (as the "packed" pick does) and turns each stack into NF4 on the GPU, about 2 s more load on an A100; so it
+# stays off by default.
+_EXPERTS_ONLY = contextvars.ContextVar("unsloth_inkling2_nf4_experts_only", default = False)
+NF4_EXPERTS_ONLY_ENV = (
+    "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"  # Inkling 2: =1 opts in; unset or =0 keeps the 4bit copy
+)
+_HINTED = False
+# Weights on the GPU after an experts-only NF4 load (Mini, A100: 16.1 GiB; the NF4 4bit copy 14.5 GiB).
+_INKLING2_NF4_EXPERTS_ONLY_BYTES = {
+    "thinkingmachines/inkling-2-mini": int(16.1 * 1024**3),
+    "unsloth/inkling-2-mini": int(16.1 * 1024**3),
+}
+
 
 def inkling2_default_load_scope(fn):
     """Scope the pick to the outermost from_pretrained; nested delegations reuse it."""
@@ -55,9 +74,11 @@ def inkling2_default_load_scope(fn):
             return fn(*args, **kwargs)
         token = _PICK.set("")
         device_token = _FIT_DEVICE.set(None)
+        experts_token = _EXPERTS_ONLY.set(False)
         try:
             return fn(*args, **kwargs)
         finally:
+            _EXPERTS_ONLY.reset(experts_token)
             _FIT_DEVICE.reset(device_token)
             _PICK.reset(token)
 
@@ -327,3 +348,112 @@ def resolve_inkling2_default_load(
         )
         return False, False
     return load_in_4bit, load_in_16bit
+
+
+def inkling2_nf4_experts_only() -> bool:
+    """True inside a from_pretrained that decided to keep a released Inkling 2's attention in 16 bit under NF4."""
+    return _EXPERTS_ONLY.get()
+
+
+def _experts_only_fits(needed_bytes: int, free_bytes: Optional[int]) -> bool:
+    # The resident rule of the hybrid NF4 default: the weights plus max(2 GiB, 20%) activation room.
+    if free_bytes is None:
+        return False
+    return needed_bytes + max(2 * 1024**3, int(0.2 * free_bytes)) <= free_bytes
+
+
+def resolve_inkling2_nf4_experts_only(
+    model_name,
+    load_in_4bit,
+    load_in_16bit = False,
+    load_in_8bit = False,
+    load_in_fp8 = False,
+    full_finetuning = False,
+    fast_inference = False,
+    quantization_config = None,
+    llm_int8_skip_modules = None,
+    device_map = None,
+    local_files_only = False,
+    use_exact_model_name = False,
+    cache_dir = None,
+    max_memory = None,
+    free_bytes = None,
+    packed_supported = None,
+):
+    """(load_in_4bit, load_in_16bit) after the default pick. Opt-in with UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1: an NF4
+    load of a released Inkling 2 repo that fits one card reads its experts packed and turns them into NF4 on the GPU,
+    keeping attention in 16 bit. Unset (the default) or =0 loads the NF4 4bit copy as before; unset prints a one-line
+    hint when the opt-in would apply."""
+    unchanged = (load_in_4bit, load_in_16bit)
+    if _PICK.get() is None:
+        return unchanged
+    if _EXPERTS_ONLY.get():
+        return False, False  # decided by the outer from_pretrained this one delegates from
+    key = str(model_name).strip().rstrip("/").lower() if model_name is not None else ""
+    needed = _INKLING2_NF4_EXPERTS_ONLY_BYTES.get(key)
+    from .nf4_hybrid import nf4_hybrid_experts_only_mode
+
+    mode = nf4_hybrid_experts_only_mode()  # "off" (=0), "force" (=1), "auto" (unset)
+    if (
+        needed is None
+        or mode == "off"
+        or load_in_4bit is not True
+        or load_in_8bit
+        or load_in_16bit
+        or load_in_fp8 not in (False, None)
+        or full_finetuning
+        or fast_inference
+        or quantization_config is not None
+        or llm_int8_skip_modules is not None
+        or max_memory
+        or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
+        or _target_device(device_map) == _UNKNOWN_DEVICE
+    ):
+        return unchanged
+    if mode != "force":
+        # Default off: the conversion adds about 2 s to the load. Say what the opt-in buys, without probing anything.
+        global _HINTED
+        if not _HINTED:
+            _HINTED = True
+            print(
+                "Unsloth: Inkling 2 NF4 also stores attention in 4 bit. "
+                f"{NF4_EXPERTS_ONLY_ENV}=1 keeps it in 16 bit (Mini, A100: about 46% lower KLD and 13% faster "
+                "steps, for about 2 s longer load and 0.9 GB more GPU memory)."
+            )
+        return unchanged
+    if not _released_weights_reachable(
+        model_name, local_files_only, use_exact_model_name, cache_dir
+    ):
+        print(
+            f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1 needs the released `{model_name}` weights, which are not cached "
+            "offline; loading the NF4 4bit copy."
+        )
+        return unchanged
+    if packed_supported is None:
+        packed_supported = _packed_supported()
+    if not packed_supported:
+        print(
+            f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1 needs the packed Inkling 2 expert loader (transformers 5.x weight "
+            "converters and a newer unsloth_zoo); loading the NF4 4bit copy."
+        )
+        return unchanged
+    if free_bytes is None:
+        free_bytes = _device_free_bytes(_target_device(device_map))
+    if not _experts_only_fits(needed, free_bytes):
+        free = (
+            f"{free_bytes / 1024**3:.1f} GiB free"
+            if free_bytes is not None
+            else "free memory unknown"
+        )
+        print(
+            f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1: 16-bit attention for `{model_name}` would not fit this card "
+            f"({free}); loading the NF4 4bit copy."
+        )
+        return unchanged
+    _EXPERTS_ONLY.set(True)
+    _PICK.set("packed")  # the packed loader reads the released experts and turns them into NF4
+    print(
+        f"Unsloth: NF4 quantizes only the routed experts of `{model_name}` "
+        f"({free_bytes / 1024**3:.1f} GiB free); attention stays in 16 bit ({NF4_EXPERTS_ONLY_ENV}=1)."
+    )
+    return False, False
