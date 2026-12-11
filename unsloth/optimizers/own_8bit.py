@@ -532,6 +532,79 @@ def _embedding_get_config(original):
     return get_config
 
 
+# id(paged state tensor) -> (weakref to it, its CUDA alias): one alias per buffer, so verdicts and launch plans keyed
+# on the state tensor stay valid from step to step.
+_PAGED_ALIASES = {}
+
+
+class _ManagedMapping:
+    """__cuda_array_interface__ over bitsandbytes' managed (paged) memory: the device reads it at the same pointer."""
+
+    def __init__(self, t):
+        self.t = t  # keeps the managed buffer alive for the alias's lifetime
+        self.__cuda_array_interface__ = {
+            "shape": (t.numel() * t.element_size(),),
+            "typestr": "|u1",
+            "data": (t.data_ptr(), False),
+            "version": 3,
+            "strides": None,
+        }
+
+
+def _paged_alias(t, device):
+    """A CUDA tensor over paged state `t` (managed memory on a CPU-typed tensor) on `device`, or None."""
+    key = id(t)
+    seen = _PAGED_ALIASES.get(key)
+    if seen is not None and seen[0]() is t:
+        return seen[1]
+    if not t.is_contiguous() or t.numel() == 0:
+        return None
+    try:
+        with torch.cuda.device(device):
+            raw = torch.as_tensor(_ManagedMapping(t), device = device)
+    except Exception:
+        return None
+    if raw.data_ptr() != t.data_ptr() or raw.device != device:
+        return None
+    alias = raw.view(t.dtype).view(t.shape)
+
+    def drop(ref, key = key):
+        old = _PAGED_ALIASES.get(key)
+        if old is not None and old[0] is ref:
+            del _PAGED_ALIASES[key]
+
+    _PAGED_ALIASES[key] = (weakref.ref(t, drop), alias)
+    return alias
+
+
+def _paged_on_device(a):
+    """bitsandbytes steps paged state one weight at a time with its own kernel (a weight it steps alone: a
+    sharded FSDP2 / tensor parallel local shard, or a paged step the one-launch route declined). Hand Unsloth's
+    kernel the same managed memory through a CUDA alias on the weight's device, so it steps that weight in
+    place as bitsandbytes' kernel would (same pages, same prefetch and fences around it). Unchanged when the
+    state is not paged or cannot be aliased (then the kernel gate keeps bitsandbytes)."""
+    keys = [k for k in ("state1", "state2") if getattr(a.get(k), "is_paged", False)]
+    if not keys:
+        return a
+    p = a.get("p")
+    if type(p) not in _PLAIN or p.device.type != "cuda" or _tracing():
+        return a
+    stand_in = _stand_in()
+    paged_on = getattr(stand_in, "_paged_on", None)
+    concurrent = getattr(stand_in, "_concurrent_managed_access", None)
+    if paged_on is None or concurrent is None or not concurrent(p.device):
+        return a
+    out = dict(a)
+    for k in keys:
+        if not paged_on(a[k], p.device):
+            return a
+        alias = _paged_alias(a[k], p.device)
+        if alias is None:
+            return a
+        out[k] = alias
+    return out
+
+
 def _route_8bit_blockwise(original):
     bind = _binder(original)
 
@@ -540,7 +613,7 @@ def _route_8bit_blockwise(original):
         a = bind(args, kwargs)
         if a is not None and not a.get("skip_zeros", False):
             step, counter = _ROUTES_8BIT.get(a.get("optimizer_name"), (None, None))
-            if step is not None and step(a):
+            if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
@@ -569,7 +642,7 @@ def _route_32bit(original):
             and (a["g"].dtype is torch.float32 or _unit_scale(a.get("gnorm_scale", 1.0)))
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
-            if step is not None and step(a):
+            if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
         return original(*args, **kwargs)
