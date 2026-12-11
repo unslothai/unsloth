@@ -798,7 +798,9 @@ def test_s3_audio_rows_keep_their_clips_after_the_download_is_cleaned_up(monkeyp
 
     def download(s3_config, cancel_callback):
         return SimpleNamespace(
-            files = [str(copy / "rows.jsonl")], cleanup = lambda: [clip.unlink() for clip in clips]
+            files = [str(copy / "rows.jsonl")],
+            cleanup = lambda: [clip.unlink() for clip in clips],
+            audio_paths = frozenset(str(clip) for clip in clips),
         )
 
     monkeypatch.setattr(s3_dataset, "prepare_s3_dataset_download", download)
@@ -817,6 +819,45 @@ def test_s3_audio_rows_keep_their_clips_after_the_download_is_cleaned_up(monkeyp
     monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path.name) or read_bytes(path))
     loaded, _, _ = _load(s3_config = {"bucket": "b"}, dataset_slice_start = 1, dataset_slice_end = 1)
     assert [row["audio"][0]["bytes"] for row in loaded] == [b"RIFF\x01"] and read == ["b.wav"]
+
+
+def test_s3_rows_naming_files_outside_the_download_are_not_read(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from core.training import decision_trainer, s3_dataset
+
+    downloaded = tmp_path / "download" / "a.wav"
+    downloaded.parent.mkdir()
+    downloaded.write_bytes(b"RIFF\x00")
+    host_file = tmp_path / "owner_secret.wav"
+    host_file.write_bytes(b"SECRET")
+    share = r"\\attacker\share\x.wav"
+    rows = [
+        {**_row(0), "audio": str(downloaded)},
+        {**_row(1), "audio": str(host_file)},
+        {**_row(2), "audio": {"bytes": None, "path": str(host_file)}},
+        {**_row(3), "audio": [{"bytes": None, "path": share}, share]},
+    ]
+    manifest = tmp_path / "download" / "rows.jsonl"
+    manifest.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
+
+    def download(s3_config, cancel_callback):
+        return SimpleNamespace(
+            files = [str(manifest)], cleanup = lambda: None, audio_paths = frozenset({str(downloaded)})
+        )
+
+    probed = []
+    real_isfile = decision_trainer.os.path.isfile
+    monkeypatch.setattr(
+        decision_trainer.os.path, "isfile", lambda p: probed.append(str(p)) or real_isfile(p)
+    )
+    monkeypatch.setattr(s3_dataset, "prepare_s3_dataset_download", download)
+    loaded, _, _ = _load(s3_config = {"bucket": "b"})
+    assert loaded[0]["audio"]["bytes"] == b"RIFF\x00"
+    assert loaded[1]["audio"] == str(host_file)
+    assert loaded[2]["audio"]["bytes"] is None
+    assert not any("SECRET" in repr(row) for row in loaded)
+    assert share not in probed and str(host_file) not in probed
 
 
 def test_other_accounts_reach_only_the_configured_fine_tune(studio_home, client):

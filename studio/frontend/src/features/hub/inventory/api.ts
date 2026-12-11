@@ -36,6 +36,7 @@ export type BaseModelSource = "huggingface" | "local" | "unknown";
 
 export interface BackendModelCapabilities {
   can_train?: boolean;
+  train_block_reason?: string | null;
   can_chat?: boolean;
   can_delete?: boolean;
   can_download?: boolean;
@@ -98,6 +99,7 @@ export interface CachedInventoryResponse<Repo> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   inventory_id?: string | null;
   load_id?: string | null;
@@ -191,6 +193,7 @@ export interface ScanFolderInfo {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Opaque stand-in for `cache_path` under host-path redaction. */

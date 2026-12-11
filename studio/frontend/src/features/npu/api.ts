@@ -3,6 +3,11 @@
 
 import { authFetch } from "@/features/auth/api";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "@/lib/search-match";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type { NpuCompat } from "./compat";
 import { npuSearchText } from "./display-name";
@@ -68,6 +73,25 @@ export interface NpuModel {
   fits_memory?: boolean | null;
   /** A Q4NX folder converted on the Export page; absent from servers that predate them. */
   local?: NpuLocalModel | null;
+  /** The Lemonade recipe serving it: "flm" (FastFlowLM) or "ryzenai-llm" (ONNX Runtime GenAI). */
+  recipe?: string | null;
+  /** "hybrid" for an ONNX model that prefills on the NPU and decodes on the iGPU. */
+  execution?: "npu" | "hybrid" | null;
+}
+
+export const NPU_ONNX_RECIPE = "ryzenai-llm";
+
+/** Whether AMD's ONNX Runtime GenAI serves it, so FastFlowLM's settings do not apply. */
+export function isNpuOnnxModel(model: Pick<NpuModel, "recipe">): boolean {
+  return model.recipe === NPU_ONNX_RECIPE;
+}
+
+/** Where the model runs, as rows show it: "NPU", or "NPU + iGPU" for an ONNX hybrid model. */
+export function npuEngineLabel(
+  model: Pick<NpuModel, "recipe" | "execution">,
+): string {
+  if (!isNpuOnnxModel(model)) return "NPU";
+  return model.execution === "hybrid" ? "NPU + iGPU (ONNX)" : "NPU (ONNX)";
 }
 
 export interface NpuLocalModel {
@@ -87,15 +111,16 @@ export function npuRowsFor(
     query: string;
   },
 ): NpuModel[] {
-  const needle = query.trim().toLowerCase();
+  const terms = compactSearchTerms(query);
   return (models ?? [])
     .filter(
       (model) =>
         (!onDevice || model.downloaded) &&
-        (!needle ||
-          `${npuSearchText(model)} ${model.local?.folder ?? ""}`
-            .toLowerCase()
-            .includes(needle)),
+        (terms.length === 0 ||
+          compactHaystackHasTerms(
+            compactSearchHaystack(npuSearchText(model), model.local?.folder),
+            terms,
+          )),
     )
     .sort((a, b) => npuRank(a.checkpoint) - npuRank(b.checkpoint));
 }
@@ -177,7 +202,7 @@ export function npuResumeLabel(model: NpuModel): string | null {
 
 export function npuRowDetails(model: NpuModel): string[] {
   return [
-    "NPU",
+    npuEngineLabel(model),
     model.local ? "Converted" : null,
     npuSizeLabel(model.size_gb),
     npuMemoryTag(model),

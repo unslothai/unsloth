@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from loggers import get_logger
+from utils.download_capacity import download_free_bytes
 
 logger = get_logger(__name__)
 
@@ -383,7 +384,7 @@ def _free_bytes(path: Path) -> tuple[Optional[int], Optional[int]]:
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     try:
-        return shutil.disk_usage(probe).free, os.stat(probe).st_dev
+        return download_free_bytes(probe), os.stat(probe).st_dev
     except OSError:
         return None, None
 

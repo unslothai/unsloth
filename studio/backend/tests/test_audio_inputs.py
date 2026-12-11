@@ -183,6 +183,19 @@ def test_an_upload_with_a_damaged_frame_keeps_the_audio_after_it(client):
     assert response.json()["duration_s"] > 19
 
 
+@pytest.mark.parametrize("rate, layout", [(48000, "mono"), (44100, "stereo")])
+def test_an_mp3_that_changes_format_midstream_keeps_all_its_audio(client, rate, layout):
+    data = encode("mp3", "libmp3lame", 44100, "mono", 2.0) + encode(
+        "mp3", "libmp3lame", rate, layout, 2.0, freq = 880.0
+    )
+    response = _upload(client, data, "two-parts.mp3")
+    assert response.status_code == 201, response.text
+    assert response.json()["duration_s"] > 3.9
+    with wave.open(io.BytesIO(client.get(response.json()["url"]).content)) as w:
+        tail = np.frombuffer(w.readframes(w.getnframes()), dtype = np.int16)[-44100:]
+    assert abs(np.fft.rfftfreq(len(tail), 1 / 44100)[np.abs(np.fft.rfft(tail)).argmax()] - 880) < 5
+
+
 def test_an_oversize_body_is_refused_while_streaming():
     seen: list[int] = []
     with pytest.raises(audio_inputs.AudioInputError) as refused:
@@ -191,6 +204,57 @@ def test_an_oversize_body_is_refused_while_streaming():
     assert (refused.value.status, refused.value.detail) == (413, "Audio is too large.")
     assert len(seen) == 5
     assert not list(audio_inputs.inputs_dir().iterdir())
+
+
+def _two_tracks(default: int) -> bytes:
+    buf = io.BytesIO()
+    tracks = [(440, "mono", 1), (880, "stereo", 2)]
+    with av.open(buf, mode = "w", format = "mp4") as out:
+        streams = [out.add_stream("aac", rate = 16000, layout = layout) for _, layout, _ in tracks]
+        for index, stream in enumerate(streams):
+            stream.disposition = av.stream.Disposition.default.value if index == default else 0
+        for stream, (freq, layout, seconds) in zip(streams, tracks):
+            count = 16000 * seconds
+            t = np.arange(count) / 16000
+            tone = (0.3 * np.sin(2 * math.pi * freq * t) * 32767).astype(np.int16)
+            channels = 2 if layout == "stereo" else 1
+            packed = np.repeat(tone, channels).reshape(1, -1)
+            for start in range(0, count, 1024):
+                chunk = np.ascontiguousarray(
+                    packed[:, start * channels : (start + 1024) * channels]
+                )
+                frame = av.AudioFrame.from_ndarray(chunk, format = "s16", layout = layout)
+                frame.sample_rate, frame.pts = 16000, start
+                for packet in stream.encode(frame):
+                    out.mux(packet)
+            for packet in stream.encode(None):
+                out.mux(packet)
+    return buf.getvalue()
+
+
+def _pitch(samples, rate) -> int:
+    window = np.asarray(samples[rate // 4 : rate * 3 // 4], dtype = np.float64)
+    return round(np.fft.rfftfreq(len(window), 1 / rate)[np.abs(np.fft.rfft(window)).argmax()])
+
+
+@pytest.mark.parametrize("default, freq, channels, seconds", [(0, 440, 1, 1), (1, 880, 2, 2)])
+def test_every_audio_decode_takes_the_default_track(
+    client, tmp_path, default, freq, channels, seconds
+):
+    from core.inference import stt_sidecar
+    from routes.inference import _decode_audio_mono_with_av, _probe_audio_with_av
+
+    data = _two_tracks(default)
+    record = _upload(client, data, "film.mp4").json()
+    assert (record["channels"], round(record["duration_s"])) == (channels, seconds)
+    with wave.open(io.BytesIO(client.get(record["url"]).content)) as w:
+        saved = np.frombuffer(w.readframes(w.getnframes()), np.int16)[:: w.getnchannels()]
+        assert _pitch(saved, w.getframerate()) == freq
+    assert _pitch(*_decode_audio_mono_with_av(data)) == freq
+    assert _pitch(stt_sidecar._decode_audio_bounded(data), 16000) == freq
+    (path := tmp_path / "film.mp4").write_bytes(data)
+    probed_channels, probed_seconds, _ = _probe_audio_with_av(path)
+    assert (probed_channels, round(probed_seconds)) == (channels, seconds)
 
 
 @pytest.mark.parametrize(

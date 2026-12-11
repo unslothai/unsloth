@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/command";
 import { useIsAccountOwner } from "@/features/auth";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
+import { requestFind } from "@/features/find-in-page";
 import { DIALOG_SETTINGS_SEARCH_INDEX } from "@/features/settings/dialog-search-index";
 import {
   SETTINGS_TABS,
@@ -29,9 +30,11 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT, type TranslationKey } from "@/i18n";
+import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
+  ActivityIcon,
   Cancel01Icon,
   ChefHatIcon,
   DashboardCircleIcon,
@@ -46,6 +49,7 @@ import {
   TestTube01Icon,
   ApiIcon,
   Clock01Icon,
+  MaskTheater02Icon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
@@ -54,7 +58,14 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
-import { type ComponentProps, useEffect, useState } from "react";
+import { type ComponentProps, Suspense, lazy, useEffect, useState } from "react";
+import { scheduleAfterModalClose } from "./command-palette-helpers";
+
+const CommandPaletteSpotlight = lazy(() =>
+  import("./command-palette-spotlight").then((m) => ({
+    default: m.CommandPaletteSpotlight,
+  })),
+);
 
 // Surface, header and rows follow chat search (chat-search-dialog.tsx).
 const ROW_CLASS =
@@ -149,11 +160,14 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   appearance: "settings.tabs.appearance",
   resources: "settings.tabs.resources",
   chat: "settings.tabs.chat",
+  personalization: "settings.tabs.personalization",
   voice: "settings.tabs.voice",
   connections: "settings.tabs.connections",
   library: "shell.navigation.library",
   data: "settings.tabs.data",
+  "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
+  characters: "settings.tabs.characters",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",
@@ -232,19 +246,37 @@ function PaletteContent() {
   // Content stays mounted through the exit animation, so a quick reopen would keep the old filter.
   const isOpen = useCommandPaletteStore((s) => s.isOpen);
   const [wasOpen, setWasOpen] = useState(isOpen);
+  const [hasOpened, setHasOpened] = useState(isOpen);
   if (isOpen !== wasOpen) {
     setWasOpen(isOpen);
     if (isOpen) setQuery("");
+    if (isOpen && !hasOpened) setHasOpened(true);
   }
   const hasQuery = query.trim().length > 0;
   const newChatAvailable = useShortcutAvailable("newChat", false);
   const newChatLabel = useShortcutLabel("newChat");
+  const newTempChatAvailable = useShortcutAvailable("newTemporaryChat", false);
+  const newTempChatLabel = useShortcutLabel("newTemporaryChat");
+  const toggleSidebarLabel = useShortcutLabel("toggleSidebar");
+  const findInPageLabel = useShortcutLabel("findInPage");
   const searchLabel = useShortcutLabel("searchChats");
   const settingsLabel = useShortcutLabel("openSettings");
+  const shortcutsLabel = useShortcutLabel("openKeyboardShortcuts");
 
   const runAndClose = (action: () => void) => () => {
     close();
     action();
+  };
+
+  // Shortcut predicates refuse while a dialog is open; defer until it unmounts.
+  const runAfterClose = (action: () => void) => () => {
+    close();
+    scheduleAfterModalClose(
+      action,
+      () =>
+        typeof document !== "undefined" &&
+        document.querySelector('[data-slot="dialog-content"]') !== null,
+    );
   };
 
   const openSettings = (tab?: SettingsTab) =>
@@ -255,7 +287,7 @@ function PaletteContent() {
     });
 
   return (
-    <Command className="rounded-3xl p-0">
+    <Command className="rounded-3xl p-0" filter={paletteFilter}>
       <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
         <HugeiconsIcon
           icon={Search01Icon}
@@ -321,6 +353,20 @@ function PaletteContent() {
             <span>{t("shell.navigation.translate")}</span>
           </PaletteItem>
           <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/characters" }))}
+            keywords={["characters", "roleplay", "persona", "card", "group chat"]}
+          >
+            <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.characters")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}
+            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second", "usage"]}
+          >
+            <HugeiconsIcon icon={ActivityIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.monitor")}</span>
+          </PaletteItem>
+          <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}
             keywords={["api", "monitor", "requests"]}
           >
@@ -351,6 +397,20 @@ function PaletteContent() {
               )}
             </PaletteItem>
           )}
+          {newTempChatAvailable && (
+            <PaletteItem
+              onSelect={runAndClose(
+                () => void triggerShortcut("newTemporaryChat"),
+              )}
+              keywords={["temporary", "incognito", "private", "chat"]}
+            >
+              <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} />
+              <span>{t("shell.commandPalette.newTemporaryChat")}</span>
+              {newTempChatLabel && (
+                <PaletteShortcut>{newTempChatLabel}</PaletteShortcut>
+              )}
+            </PaletteItem>
+          )}
           <PaletteItem
             onSelect={runAndClose(() =>
               useChatSearchStore.getState().open({
@@ -361,6 +421,36 @@ function PaletteContent() {
             <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} />
             <span>{t("shell.commandPalette.searchChats")}</span>
             {searchLabel && <PaletteShortcut>{searchLabel}</PaletteShortcut>}
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAfterClose(() => requestFind(null))}
+            keywords={["find", "search", "page"]}
+          >
+            <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.findInPage")}</span>
+            {findInPageLabel && (
+              <PaletteShortcut>{findInPageLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAfterClose(() => void triggerShortcut("toggleSidebar"))}
+            keywords={["sidebar", "collapse", "expand", "panel"]}
+          >
+            <HugeiconsIcon icon={DashboardCircleIcon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.toggleSidebar")}</span>
+            {toggleSidebarLabel && (
+              <PaletteShortcut>{toggleSidebarLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
+          <PaletteItem
+            onSelect={openSettings("keyboard-shortcuts")}
+            keywords={["shortcuts", "hotkeys", "keybindings", "keyboard"]}
+          >
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.keyboardShortcuts")}</span>
+            {shortcutsLabel && (
+              <PaletteShortcut>{shortcutsLabel}</PaletteShortcut>
+            )}
           </PaletteItem>
           <PaletteItem
             ref={anchorRef as React.Ref<HTMLDivElement>}
@@ -383,6 +473,15 @@ function PaletteContent() {
             </span>
           </PaletteItem>
         </CommandGroup>
+        {hasOpened && (
+          <Suspense fallback={null}>
+            <CommandPaletteSpotlight
+              isOpen={isOpen}
+              runAndClose={runAndClose}
+              runAfterClose={runAfterClose}
+            />
+          </Suspense>
+        )}
         {hasQuery && (
           <>
             <CommandSeparator />

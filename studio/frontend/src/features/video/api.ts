@@ -66,6 +66,8 @@ export interface VideoGenerationDefaults {
   supports_audio_flow_shift?: boolean;
 }
 
+import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
+
 export interface VideoStatus {
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
@@ -107,8 +109,7 @@ export interface VideoStatus {
   has_audio: boolean;
   supports_cfg: boolean;
   supports_keyframes?: boolean;
-  // Per keyframe: every image-to-video family takes a first frame; only MiniMax-H3 a last one.
-  // Absent on older backends, which read supports_keyframes for both.
+  // First frame: all i2v families; last: MiniMax-H3 only; older backends: supports_keyframes.
   supports_first_frame?: boolean;
   supports_last_frame?: boolean;
   supports_references?: boolean;
@@ -125,6 +126,9 @@ export interface VideoStatus {
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   lora_refusal?: string | null;
+  lora_fuse?: string | null;
+  // Multi-card placement and why; null for a one-card load.
+  multi_gpu?: MultiGpuStatus | null;
 }
 
 export interface VideoGenerateProgress {
@@ -217,9 +221,8 @@ export interface VideoGenerateRequest {
   // Omitted = the server default (on).
   live_preview?: boolean;
   negative_prompt?: string;
-  // Width, height, num_frames and fps default per family; when sent they must match its rules:
-  // num_frames on the k times frame_step plus 1 lattice, and width and height a preset or on
-  // resolution_multiple within the custom_size bounds, else 422.
+  // Width, height, num_frames and fps default per family; if sent, num_frames is k times frame_step
+  // plus 1, width/height a preset or resolution_multiple in custom_size bounds, else 422.
   width?: number;
   height?: number;
   num_frames?: number;
@@ -230,7 +233,6 @@ export interface VideoGenerateRequest {
   // Omit both dimensions to match the source aspect.
   first_frame?: string;
   last_frame?: string;
-  // Grouped in the model's image, video, then audio order.
   reference_images?: string[];
   reference_videos?: VideoReferenceVideo[];
   reference_audios?: string[];
@@ -328,11 +330,23 @@ export async function getVideoLoadProgress(
   );
 }
 
+/** Adds `preview=1` only from a visible page: the server skips all live-preview work for a render
+ *  no visible page polls, and resumes at the next poll that asks. */
+function withPreviewWatch(url: string): string {
+  if (globalThis.document?.visibilityState !== "visible") return url;
+  return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
+}
+
 /** With `videoId`, a clip that already ended answers with its own outcome even after a
  *  successor took the progress record. */
-export async function getVideoGenerateProgress(videoId?: string): Promise<VideoGenerateProgress> {
+export async function getVideoGenerateProgress(
+  videoId?: string,
+  signal?: AbortSignal,
+): Promise<VideoGenerateProgress> {
   const query = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
-  return parseJson(await authFetch(`/api/inference/video/generate-progress${query}`));
+  return parseJson(
+    await authFetch(withPreviewWatch(`/api/inference/video/generate-progress${query}`), { signal }),
+  );
 }
 
 export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatus> {

@@ -5,16 +5,18 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
+from pathlib import Path
 from typing import Any, Optional
 
 from .family_profile import profile_table as _profile_table
 
 UNTILED_ENV = "UNSLOTH_VIDEO_VAE_UNTILED"
 
-# Untiled decode peak models per family (``FamilyProfile.untiled_vae`` on the video registry, measured on a B200; the
-# reasoning sits next to the data). Per latent pixel (h x w) + the (spatial, temporal) RGB output for a causal decoder
-# (Wan), or per output frame x latent pixel + the temporal scale for a decoder holding every frame (LTX-2 / 2.3 / 2.5).
+# Untiled peak per family: causal Wan costs per latent pixel plus RGB output; LTX-2 / 2.3 / 2.5 hold
+# every frame: per output frame x latent pixel plus temporal scale.
 _UNTILED = _profile_table("untiled_vae")
 _BYTES_PER_LATENT_PIXEL = {
     name: m.bytes_per_latent_pixel
@@ -62,9 +64,8 @@ def untiled_decode_bytes(
     return int(coef * itemsize / 2 * batch * height * width + output)
 
 
-# Wan's untiled decode runs two latent frames per decoder call (after the one-frame first call) when the second frame's
-# activations also fit: fewer, larger convs. Measured on the fused fp16 decode: A100 2.1-2.9% faster, T4 (sm75) 11%
-# slower, so NVIDIA sm80+ only. "0" = one frame per call everywhere; "force" = also off that range (CPU, ROCm, sm < 80).
+# Wan pairs two latent frames per decoder call when they fit, but only on NVIDIA sm80+ (T4 sm75 was
+# 11% slower); "0" disables it, "force" also pairs on CPU, ROCm, sm < 80.
 PAIR_FRAMES_ENV = "UNSLOTH_VIDEO_VAE_WAN_PAIR_FRAMES"
 _PAIR_LAYER = "wan_pair_frames"
 _PAIR_ATTR = "_unsloth_wan_pair_frames"
@@ -96,8 +97,7 @@ def pair_frames_extra_bytes(
     latent_shape: tuple,
     itemsize: int = 2,
 ) -> Optional[int]:
-    """Extra peak of decoding two latent frames per call instead of one: a second frame's decoder activations (the
-    per-latent-pixel term of the causal model). None for a family without one."""
+    """Second frame's extra peak per call: per-latent-pixel term; None if the family has none."""
     coef = _BYTES_PER_LATENT_PIXEL.get(family)
     if coef is None or len(latent_shape) != 5:
         return None
@@ -219,12 +219,50 @@ def wide_tile_plan(
     return tile_h * ratio, stride_h * ratio, tile_w * ratio, stride_w * ratio
 
 
+def wide_tile_bytes(
+    family: str,
+    latent_shape: tuple,
+    ratio: int,
+    plan: tuple,
+    itemsize: int = 2,
+) -> Optional[int]:
+    """``wide_tile_plan``'s estimate (no margin) of the decode peak at ``plan`` (min_h, stride_h, min_w, stride_w px)."""
+    coef = _BYTES_PER_LATENT_PIXEL.get(family)
+    if coef is None or len(latent_shape) != 5 or ratio <= 0 or len(plan) != 4:
+        return None
+    batch, _, latent_frames, height, width = (int(x) for x in latent_shape)
+    spatial, temporal = _OUTPUT_SCALE[family]
+    frames = (max(1, latent_frames) - 1) * temporal + 1
+    itemsize = max(2, itemsize)
+    out_bytes = 2 * max(1, batch) * 3 * frames * height * spatial * width * spatial * itemsize
+    tile_h, tile_w = min(height, plan[0] // ratio), min(width, plan[2] // ratio)
+    return int(coef * itemsize / 2 * max(1, batch) * tile_h * tile_w + out_bytes)
+
+
+# A decoder whose weights are stored narrower than they run (layerwise-cast hooks: LTX-2.5 low-RAM stores bf16 and
+# runs float32) is priced at the compute dtype. "0": the stored weight size, as before.
+COMPUTE_ITEMSIZE_ENV = "UNSLOTH_VIDEO_VAE_COMPUTE_ITEMSIZE"
+
+
 def _decoder_itemsize(vae: Any) -> int:
-    """Decoder weight element size; 4 if unreadable."""
+    """Decoder activation element size: the first float weight's, or a cast hook's compute dtype when wider; 4 if unreadable."""
     try:
+        size = None
         for param in vae.decoder.parameters():
             if param.is_floating_point():
-                return int(param.element_size())
+                size = int(param.element_size())
+                break
+        if size is None:
+            return 4
+        if os.environ.get(COMPUTE_ITEMSIZE_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+            return size
+        from .diffusion_vae_fused import cast_hook_dtypes  # noqa: PLC0415
+
+        for module in vae.decoder.modules():
+            dtypes = cast_hook_dtypes(module)
+            if dtypes is not None:
+                return max(size, int(dtypes[1].itemsize))
+        return size
     except Exception:  # noqa: BLE001
         pass
     return 4
@@ -344,6 +382,254 @@ def _decode_device(vae: Any, z: Any) -> Any:
     return device
 
 
+# A decode plan (untiled, two latent frames per call, wide tiles, stock tiles) changes the pixels, and the free memory
+# it is picked from depends on what earlier renders left resident (measured peaks, CUDA graph pools). A latent shape
+# keeps the largest plan it decoded with on this card, here and (stored) in later processes, so a seeded render
+# repeats; an out-of-memory fallback replaces it, and it is skipped when even its estimate without the safety margin
+# no longer fits. "0": pick from free memory on every decode, as before.
+STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
+# Tile latch (on by default, needs the sticky plan): a shape's first plan on a CUDA card is picked from a budget
+# fixed by the card and placement (total memory minus the VRAM Budget reserve, the resident weights and a context
+# allowance), never from a free-memory reading, which moves with the CUDA graph speed check, torch's cache and earlier
+# renders; off CUDA it comes from free memory. The plan is then fixed on this card: more free memory no longer
+# upgrades it, and a decode it does not fit falls back for that decode only (logged) without replacing it.
+# "0": the sticky plan as before (upgrades on more free memory, a shortfall replaces it).
+TILE_LATCH_ENV = "UNSLOTH_VIDEO_VAE_TILE_LATCH"
+# "0": keep plans in this process only; a path: store them in that file instead of the Studio cache root.
+PLAN_STORE_ENV = "UNSLOTH_VIDEO_VAE_PLAN_STORE"
+_PLAN_FILE = "video_vae_decode_plans.json"
+_PLAN_VERSION = (
+    2  # 2: latched plans (a v1 plan could be one an earlier decode picked under pressure)
+)
+_PLAN_MAX = 256
+_OFF_VALUES = ("0", "false", "no", "off")
+
+
+def _sticky_enabled() -> bool:
+    return os.environ.get(STICKY_PLAN_ENV, "").strip().lower() not in _OFF_VALUES
+
+
+def _latch_enabled() -> bool:
+    return (
+        _sticky_enabled() and os.environ.get(TILE_LATCH_ENV, "").strip().lower() not in _OFF_VALUES
+    )
+
+
+# The CUDA context, cuBLAS / cuDNN workspaces and allocator slack outside torch's weights: a fixed allowance, so the
+# card budget is a property of the card and the placement, never of a free-memory reading.
+_CONTEXT_BYTES = 1 * 2**30
+
+
+def _device_storages(tensor: Any, depth: int = 0) -> list:
+    """``(device, storage key or None, bytes)`` per allocation behind ``tensor``. A traceable subclass (torchao int8 /
+    fp8 weights) has no storage of its own and reports its logical bf16 size: count the packed inner tensors it
+    holds, so a quantized denoiser counts its int8 bytes, not twice them."""
+    flatten = getattr(type(tensor), "__tensor_flatten__", None)
+    if flatten is not None and depth < 4:
+        try:
+            names, _ctx = tensor.__tensor_flatten__()
+            inner = [getattr(tensor, name, None) for name in names]
+            if inner:
+                return [s for t in inner if t is not None for s in _device_storages(t, depth + 1)]
+        except Exception:  # noqa: BLE001 - the logical size below only over-counts
+            pass
+    dev = getattr(tensor, "device", None)
+    try:
+        storage = tensor.untyped_storage()
+        return [(dev, (storage.data_ptr(), getattr(dev, "index", None)), int(storage.nbytes()))]
+    except Exception:  # noqa: BLE001 - storage-less tensors: their own size
+        return [(dev, None, int(tensor.numel() * tensor.element_size()))]
+
+
+def _resident_weight_bytes(pipe: Any, device: Any) -> int:
+    """Parameter and buffer bytes of the pipe's modules that sit on ``device`` (the placement's resident set). A module
+    other than the VAE under an accelerate / diffusers offload hook is room: the model offload moves it off before the
+    decode (its stable arena can still report device tensors at the gate) and group offload streams it. Quantized
+    weights count the bytes their inner tensors hold."""
+    import torch
+
+    from .diffusion_vae_oom import _hooked  # noqa: PLC0415
+
+    seen: set = set()
+    total = 0
+    parts = getattr(pipe, "components", None)
+    modules = list(parts.values()) if isinstance(parts, dict) else []
+    for name in ("vae", "transformer", "transformer_2", "text_encoder", "image_encoder"):
+        mod = getattr(pipe, name, None)
+        if mod is not None and all(mod is not m for m in modules):
+            modules.append(mod)
+    index = getattr(device, "index", None)
+    vae = getattr(pipe, "vae", None)
+    for mod in modules:
+        if not isinstance(mod, torch.nn.Module):
+            continue
+        if mod is not vae and _hooked(mod):
+            continue
+        for t in (*mod.parameters(), *mod.buffers()):
+            for dev, key, nbytes in _device_storages(t):
+                if getattr(dev, "type", None) != "cuda" or (
+                    index is not None and dev.index != index
+                ):
+                    continue
+                if key is not None:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                total += nbytes
+    return total
+
+
+def _plan_budget(pipe: Any, device: Any) -> Optional[int]:
+    """Bytes a first decode plan is picked from on a CUDA card: total memory minus the VRAM Budget reserve, the
+    pipe's resident weights and a fixed context allowance. Idle CUDA graph pools, torch's cache and other residue
+    are not subtracted, so the same card and placement give the same plan whatever free memory reads; None off
+    CUDA or when unreadable (the plan then comes from free memory)."""
+    if getattr(device, "type", device) != "cuda" or pipe is None:
+        return None
+    try:
+        import torch
+
+        from .diffusion_memory import user_budget_reserve_bytes
+
+        total = int(torch.cuda.get_device_properties(device).total_memory)
+        resident = _resident_weight_bytes(pipe, device)
+        return max(0, total - user_budget_reserve_bytes(device, total) - resident - _CONTEXT_BYTES)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _graph_room(pipe: Any, device: Any) -> int:
+    """Bytes the pipe's CUDA graph pools hold on ``device`` (idle while the VAE decodes); 0 off CUDA or unreadable."""
+    if getattr(device, "type", device) != "cuda" or pipe is None:
+        return 0
+    handles = tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+    if not handles:
+        return 0
+    try:
+        from .diffusion_cuda_graph import releasable_pool_bytes  # noqa: PLC0415
+        index = getattr(device, "index", None)
+        return max(0, int(releasable_pool_bytes(handles, None if index is None else int(index))))
+    except Exception:  # noqa: BLE001 - unreadable: plan from free memory alone
+        return 0
+
+
+def _plan_store_path() -> Optional[Path]:
+    raw = os.environ.get(PLAN_STORE_ENV, "").strip()
+    if raw.lower() in _OFF_VALUES:
+        return None
+    if raw:
+        return Path(raw)
+    try:
+        from utils.paths.storage_roots import cache_root  # noqa: PLC0415
+        return Path(cache_root()) / _PLAN_FILE
+    except Exception:  # noqa: BLE001 - no resolvable root: this process only
+        return None
+
+
+def _plan_key(family: str, shape: tuple, itemsize: int, device: Any) -> Optional[str]:
+    """Card model and size, family, latent shape and decoder element size; None when the card is unreadable."""
+    if len(shape) != 5:
+        return None
+    card = "cpu"
+    if getattr(device, "type", device) == "cuda":
+        try:
+            import torch
+            props = torch.cuda.get_device_properties(device)
+            card = f"{props.name}:{int(props.total_memory) >> 20}"
+        except Exception:  # noqa: BLE001
+            return None
+    return (
+        f"v{_PLAN_VERSION}|{card}|{family}|{'x'.join(str(int(x)) for x in shape)}|{int(itemsize)}"
+    )
+
+
+def _read_plans(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding = "utf-8"))
+    except Exception:  # noqa: BLE001 - missing or corrupt: no stored plans
+        return {}
+    plans = data.get("plans") if isinstance(data, dict) else None
+    return plans if isinstance(plans, dict) else {}
+
+
+def _stored_plan(key: str) -> Optional[tuple]:
+    path = _plan_store_path()
+    if path is None:
+        return None
+    plan = _read_plans(path).get(key)
+    if isinstance(plan, list) and plan and plan[0] in ("untiled", "pair", "stock"):
+        return (plan[0],)
+    if isinstance(plan, list) and len(plan) == 5 and plan[0] == "wide":
+        try:
+            return ("wide", *(int(v) for v in plan[1:]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _store_plan(key: str, plan: tuple) -> None:
+    path = _plan_store_path()
+    if path is None:
+        return
+    try:
+        plans = _read_plans(path)
+        plans.pop(key, None)
+        plans[key] = list(plan)
+        while len(plans) > _PLAN_MAX:
+            plans.pop(next(iter(plans)))
+        path.parent.mkdir(parents = True, exist_ok = True)
+        fd, tmp = tempfile.mkstemp(prefix = ".vae_plans.", dir = str(path.parent))
+        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+            json.dump({"version": _PLAN_VERSION, "plans": plans}, handle, indent = 1)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - an unwritable store only loses the next process's reuse
+        pass
+
+
+def _plan_rank(plan: tuple) -> tuple:
+    """Two frames per call > untiled > wide tiles (larger first) > stock tiles: the order of their memory and speed."""
+    order = {"pair": 3, "untiled": 2, "wide": 1}
+    return (order.get(plan[0], 0), plan[1] * plan[3] if plan[0] == "wide" and len(plan) == 5 else 0)
+
+
+def _plan_usable(
+    plan: tuple,
+    need: Optional[int],
+    extra: Optional[int],
+    oom_need: list,
+    oom_pair: list,
+    oom_wide: list,
+    vae: Any,
+    free: Optional[int] = None,
+    wide_need: Optional[int] = None,
+) -> bool:
+    """A kept plan this process can still run: its route is on, it has not run out of memory at this size, and its
+    estimate without the safety margin (it already decoded once) fits the free memory."""
+    raw = {
+        "pair": None if need is None or extra is None else need + extra,
+        "untiled": need,
+        "wide": wide_need,
+    }
+    if free is not None and raw.get(plan[0]) is not None and raw[plan[0]] > free:
+        return False
+    if plan[0] == "pair":
+        return (
+            need is not None
+            and extra is not None
+            and not (oom_pair and need >= oom_pair[0])
+            and not (oom_need and need >= oom_need[0])
+        )
+    if plan[0] == "untiled":
+        return need is not None and not (oom_need and need >= oom_need[0])
+    if plan[0] == "wide":
+        return (
+            _wide_tiles_enabled()
+            and hasattr(vae, "tile_sample_min_height")
+            and not (oom_wide and need is not None and need >= oom_wide[0])
+        )
+    return plan[0] == "stock"
+
+
 def install_untiled_decode(
     pipe: Any,
     family: str,
@@ -366,63 +652,200 @@ def install_untiled_decode(
     oom_need: list = []
     oom_wide: list = []
     oom_pair: list = []
+    plans: dict = {}  # plan per _plan_key, this VAE in this process
     pair_ready = _install_pair_layer(vae)
+
+    latch_stats = {"latched": 0, "fallback": 0}
+    vae.__dict__["_unsloth_tile_latch_stats"] = latch_stats
+
+    def _natural(
+        shape: tuple, itemsize: int, device: Any, need: Optional[int], budget: Optional[int]
+    ) -> tuple[tuple, Optional[int]]:
+        """The plan ``budget`` free bytes allow (pair > untiled > wide > stock) and the pair's extra bytes."""
+        fits = (
+            need is not None
+            and budget is not None
+            and need * _MARGIN + _MARGIN_BYTES <= budget
+            and not (oom_need and need >= oom_need[0])
+        )
+        pairable = pair_ready and len(shape) == 5 and shape[2] >= 3 and _pair_frames_enabled(device)
+        extra = (
+            pair_frames_extra_bytes(family, shape, itemsize = itemsize)
+            if pairable and (fits or need is not None)
+            else None
+        )
+        pair = (
+            fits
+            and extra is not None
+            and (need + extra) * _MARGIN + _MARGIN_BYTES <= budget
+            and not (oom_pair and need >= oom_pair[0])
+        )
+        if pair:
+            return ("pair",), extra
+        if fits:
+            return ("untiled",), extra
+        natural: tuple = ("stock",)
+        if (
+            _wide_tiles_enabled()
+            and budget is not None
+            and hasattr(vae, "tile_sample_min_height")
+            and not (oom_wide and need is not None and need >= oom_wide[0])
+        ):
+            ratio = int(getattr(vae, "spatial_compression_ratio", 0) or 0)
+            wide = wide_tile_plan(family, shape, ratio, budget, itemsize = itemsize)
+            if wide is not None:
+                natural = ("wide", *wide)
+        return natural, extra
+
+    def _usable(
+        plan: tuple,
+        shape: tuple,
+        itemsize: int,
+        need: Optional[int],
+        extra: Optional[int],
+        free: Optional[int],
+    ) -> bool:
+        return _plan_usable(
+            plan,
+            need,
+            extra,
+            oom_need,
+            oom_pair,
+            oom_wide,
+            vae,
+            free,
+            wide_tile_bytes(
+                family,
+                shape,
+                int(getattr(vae, "spatial_compression_ratio", 0) or 0),
+                tuple(plan[1:]),
+                itemsize,
+            )
+            if plan[0] == "wide"
+            else None,
+        )
 
     def gated(z: Any, *args: Any, **kwargs: Any) -> Any:
         if not getattr(vae, "use_tiling", False):
             return decode(z, *args, **kwargs)
-        need = untiled_decode_bytes(
-            family, tuple(getattr(z, "shape", ())), itemsize = _decoder_itemsize(vae)
-        )
-        free = _free_bytes(_decode_device(vae, z))
-        fits = (
-            need is not None
-            and free is not None
-            and need * _MARGIN + _MARGIN_BYTES <= free
-            and not (oom_need and need >= oom_need[0])
-        )
         shape = tuple(getattr(z, "shape", ()))
-        extra = (
-            pair_frames_extra_bytes(family, shape, itemsize = _decoder_itemsize(vae))
-            if fits
-            and pair_ready
-            and len(shape) == 5
-            and shape[2] >= 3
-            and _pair_frames_enabled(_decode_device(vae, z))
-            else None
-        )
-        pair = (
-            extra is not None
-            and (need + extra) * _MARGIN + _MARGIN_BYTES <= free
-            and not (oom_pair and need >= oom_pair[0])
-        )
+        itemsize = _decoder_itemsize(vae)
+        device = _decode_device(vae, z)
+        need = untiled_decode_bytes(family, shape, itemsize = itemsize)
+        free = _free_bytes(device)
+        latching = _latch_enabled()
+        key = _plan_key(family, shape, itemsize, device) if _sticky_enabled() else None
+        known = None
+        if key is not None:
+            known = plans.get(key) or _stored_plan(key)
+        kept = None
+        latch_new = None
+        if latching and key is not None:
+            if known is None and free is not None:
+                # the first plan for this shape on this card: CUDA graph pools count as room, so the graph decision
+                # of the process that first decodes the shape does not pick the tiles every later decode keeps
+                budget = _plan_budget(pipe, device)
+                source = "card budget"
+                if budget is None:
+                    budget, source = free + _graph_room(pipe, device), "free memory + graph pools"
+                latch_new, extra = _natural(shape, itemsize, device, need, budget)
+                if logger is not None:
+                    logger.info(
+                        "video.vae_untiled: first plan for %s: %s, from a %d MiB %s"
+                        " (graph pools %d MiB, %d MiB free now)",
+                        "x".join(str(int(v)) for v in shape),
+                        "x".join(str(v) for v in latch_new),
+                        budget >> 20,
+                        source,
+                        _graph_room(pipe, device) >> 20,
+                        free >> 20,
+                    )
+                known = latch_new
+            else:
+                extra = None
+            if known is not None:
+                if extra is None:
+                    extra = (
+                        pair_frames_extra_bytes(family, shape, itemsize = itemsize)
+                        if known[0] == "pair"
+                        else None
+                    )
+                if _usable(known, shape, itemsize, need, extra, free):
+                    kept = known
+            if kept is not None:
+                natural = kept
+                if latch_new is None:
+                    latch_stats["latched"] += 1
+            else:
+                natural, extra = _natural(shape, itemsize, device, need, free)
+                if known is not None and natural != known:
+                    latch_stats["fallback"] += 1
+                    if logger is not None:
+                        logger.warning(
+                            "video.vae_untiled: the %s plan this shape keeps on this card does not fit %s MiB free;"
+                            " decoding %s this time (the frames can differ from the kept plan's)",
+                            "x".join(str(v) for v in known),
+                            "?" if free is None else int(free / 2**20),
+                            "x".join(str(v) for v in natural),
+                        )
+            plan = natural
+            if latch_new is not None:
+                kept = None  # first decode of the shape: not "the plan it decoded with before"
+        else:
+            natural, extra = _natural(shape, itemsize, device, need, free)
+            # free memory only ever upgrades a kept plan; a dip below it (more of the denoiser resident) keeps it
+            kept = (
+                known
+                if known is not None
+                and _plan_rank(known) > _plan_rank(natural)
+                and _usable(known, shape, itemsize, need, extra, free)
+                else None
+            )
+            plan = kept or natural
+        pair, fits = plan[0] == "pair", plan[0] in ("pair", "untiled")
+        if pair and extra is None:
+            extra = pair_frames_extra_bytes(family, shape, itemsize = itemsize)
         if logger is not None:
             logger.info(
-                "video.vae_untiled: decode %s (untiled needs ~%s MiB with margin, %s MiB free)",
+                "video.vae_untiled: decode %s (untiled needs ~%s MiB with margin, %s MiB free)%s",
                 ("untiled, 2 latent frames per call" if pair else "untiled") if fits else "tiled",
                 "?"
                 if need is None
-                else int(((need + (extra if pair else 0)) * _MARGIN + _MARGIN_BYTES) / 2**20),
+                else int(
+                    ((need + (extra if pair and extra else 0)) * _MARGIN + _MARGIN_BYTES) / 2**20
+                ),
                 "?" if free is None else int(free / 2**20),
+                ", the plan this shape decoded with before" if kept is not None else "",
             )
-        if not fits:
+        used: list = []
+        try:
+            return _run(z, args, kwargs, plan, need, used)
+        finally:
+            if key is not None and used:
+                if not latching:
+                    plans[key] = used[-1]
+                    if used[-1] != known:
+                        _store_plan(key, used[-1])
+                elif plan == known:
+                    # the kept (or newly latched) plan ran; an out-of-memory fallback inside it replaces it
+                    plans[key] = used[-1]
+                    if used[-1] != known or latch_new is not None:
+                        _store_plan(key, used[-1])
+                elif latch_new is not None:
+                    # the new latch did not fit this decode: keep it for the decodes it does fit
+                    plans[key] = latch_new
+                    _store_plan(key, latch_new)
+
+    def _run(
+        z: Any, args: tuple, kwargs: dict, plan: tuple, need: Optional[int], used: list
+    ) -> Any:
+        if plan[0] in ("wide", "stock"):
             stats["tiled"] += 1
-            wide = None
-            ratio = int(getattr(vae, "spatial_compression_ratio", 0) or 0)
-            if (
-                _wide_tiles_enabled()
-                and free is not None
-                and hasattr(vae, "tile_sample_min_height")
-            ):
-                wide = wide_tile_plan(
-                    family,
-                    tuple(getattr(z, "shape", ())),
-                    ratio,
-                    free,
-                    itemsize = _decoder_itemsize(vae),
-                )
-            if wide is None or (oom_wide and need is not None and need >= oom_wide[0]):
-                return decode(z, *args, **kwargs)
+            if plan[0] == "stock":
+                out = decode(z, *args, **kwargs)
+                used.append(("stock",))
+                return out
+            wide = tuple(plan[1:])
             stock = (
                 vae.tile_sample_min_height,
                 vae.tile_sample_stride_height,
@@ -450,6 +873,7 @@ def install_untiled_decode(
             try:
                 out = decode(z, *args, **kwargs)
                 stats["wide"] += 1
+                used.append(("wide", *wide))
                 return out
             except Exception as exc:  # noqa: BLE001
                 if not _is_oom(exc):
@@ -471,12 +895,15 @@ def install_untiled_decode(
                 logger.warning(
                     "video.vae_untiled: wide tiles ran out of memory; decoding at the stock tile size"
                 )
-            return decode(z, *args, **kwargs)
+            out = decode(z, *args, **kwargs)
+            used.append(("stock",))
+            return out
         import torch
 
-        if pair:
+        if plan[0] == "pair":
             out = _paired(z, args, kwargs)
             if out is not _OOM:
+                used.append(("pair",))
                 return out
             # pair OOM: never again at this size; retry one frame per call
             oom_pair[:] = [min([need, *oom_pair])]
@@ -492,6 +919,7 @@ def install_untiled_decode(
         try:
             out = decode(z, *args, **kwargs)
             stats["untiled"] += 1
+            used.append(("untiled",))
             return out
         except Exception as exc:  # noqa: BLE001
             if not _is_oom(exc):
@@ -509,7 +937,9 @@ def install_untiled_decode(
         torch.cuda.empty_cache()
         if logger is not None:
             logger.warning("video.vae_untiled: untiled decode ran out of memory; decoding tiled")
-        return decode(z, *args, **kwargs)
+        out = decode(z, *args, **kwargs)
+        used.append(("stock",))
+        return out
 
     def _paired(z: Any, args: tuple, kwargs: dict) -> Any:
         vae.use_tiling = False

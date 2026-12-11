@@ -34,3 +34,14 @@ def test_two_level_gguf_export_skips_companions():
     assert [(name, path, kind) for name, path, kind, _base in exported] == [
         ("with-main / checkpoint-1", str(kept / "model.Q4_K_M.gguf"), "gguf"),
     ]
+
+
+def test_scan_exported_models_skips_hidden_staging_dirs():
+    kept = _checkpoint("visible-run", "config.json", "model.safetensors")
+    _checkpoint(".unsloth-compressed-abc123", "config.json", "model.safetensors")
+
+    exported = run_as(OWNER, model_config.scan_exported_models)
+
+    assert [(name, path, kind) for name, path, kind, _base in exported] == [
+        ("visible-run / checkpoint-1", str(kept), "merged"),
+    ]

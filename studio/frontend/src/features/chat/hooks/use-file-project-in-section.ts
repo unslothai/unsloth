@@ -23,7 +23,10 @@ export function useFileProjectInSection(): (
       organization.setProjectsSection([project.id], sectionId);
       if (sectionId) {
         const pins = usePinnedProjectsStore.getState();
-        if (pins.pinnedIds.includes(project.id)) pins.unpin(project.id);
+        if (pins.pinnedIds.includes(project.id)) {
+          pins.unpin(project.id);
+          organization.recordUnpinFilings("project", sectionId, [project.id]);
+        }
         organization.setSectionHidden(sectionId, false);
       }
       toast.success(

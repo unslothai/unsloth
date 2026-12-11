@@ -185,6 +185,7 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   {
     id: folder("VibeVoice-1.5B-GGUF"),
     task: "tts",
+    workflows: ["speak", "clone"],
     keywords: ["multi-speaker", "multiple speakers", "dialogue", "conversation", "podcast"],
   },
   { id: folder("VoxCPM1-GGUF"), task: "tts", workflows: ["speak", "clone"] },
@@ -357,7 +358,8 @@ export function isCloneOnlyFamilyId(id: string | null | undefined): boolean {
   return CLONE_ONLY_FAMILY_HINT.test(id ?? "");
 }
 
-const SPEAK_AND_CLONE_FAMILY_HINT = /fish-?(audio|speech)|openaudio/i;
+const SPEAK_AND_CLONE_FAMILY_HINT =
+  /fish-?(audio|speech)|openaudio|vibevoice(?!-?asr)/i;
 
 export function isSpeakAndCloneFamilyId(id: string | null | undefined): boolean {
   return SPEAK_AND_CLONE_FAMILY_HINT.test(id ?? "");
@@ -510,8 +512,3 @@ export function audioCppModelSpeaks(id: string | null | undefined): boolean {
 /** Music length the backend clamps to, whatever max_tokens asks for. */
 export const AUDIO_CPP_MUSIC_MIN_SECONDS = 5;
 export const AUDIO_CPP_MUSIC_MAX_SECONDS = 240;
-
-export function audioCppSizeLabel(sizeBytes: number): string {
-  const mb = sizeBytes / MB;
-  return mb < 1000 ? `${Math.round(mb)} MB` : `${(mb / 1024).toFixed(1)} GB`;
-}

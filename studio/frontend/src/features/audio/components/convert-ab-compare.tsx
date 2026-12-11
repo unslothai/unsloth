@@ -6,7 +6,7 @@ import { PillTabs } from "@/features/model-picker/components/model-selector/pill
 import { PauseIcon } from "@/lib/media-control-icons";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { type Ref, useCallback, useEffect, useRef, useState } from "react";
 import { useClipPeaks } from "./ab-compare";
 import { CLIP_ICON_COLUMN, CLIP_PLAY_BUTTON, CLIPS_TITLE_INSET } from "./clips-card";

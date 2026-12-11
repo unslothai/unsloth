@@ -69,7 +69,7 @@ import {
   isExternalModelId,
   parseExternalModelId,
 } from "@/features/chat/external-providers";
-import { useDeviceInventorySources } from "@/features/hub";
+import { useDeviceInventorySources, useInventoryVersion } from "@/features/hub";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import type {
   LoraModelOption,
@@ -96,6 +96,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { SwapArrowsIcon } from "@/lib/swap-arrows-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -145,6 +146,7 @@ import {
   translateLanguageLabel,
   translateLanguagesFor,
   translateSpeechTag,
+  translateTranscriptionTag,
   translatesLanguage,
 } from "./languages";
 import {
@@ -170,6 +172,7 @@ import {
 } from "./models";
 import {
   type TranslatePhase,
+  sharedCachedModelsListing,
   translateModelDownloaded,
 } from "./translate-runner";
 import {
@@ -759,6 +762,7 @@ function OtherModelPicker({
         updatedAt: lora.updatedAt,
         source: lora.source,
         exportType: lora.exportType,
+        ggufBase: lora.ggufBase,
       })),
       ...chatLocalModelOptions(localRows),
     ],
@@ -1190,13 +1194,15 @@ function OptionRow({
 
 function OptionsPopover() {
   const t = useT();
-  const { autoTranslate, saveHistory, showPrompt } = useTranslateStore(
-    useShallow((state) => ({
-      autoTranslate: state.prefs.autoTranslate,
-      saveHistory: state.prefs.saveHistory,
-      showPrompt: state.prefs.showPrompt,
-    })),
-  );
+  const { autoTranslate, saveHistory, showPrompt, keepNames } =
+    useTranslateStore(
+      useShallow((state) => ({
+        autoTranslate: state.prefs.autoTranslate,
+        saveHistory: state.prefs.saveHistory,
+        showPrompt: state.prefs.showPrompt,
+        keepNames: state.prefs.keepNames,
+      })),
+    );
   const setPrefs = useTranslateStore((state) => state.setPrefs);
   return (
     <Popover>
@@ -1251,6 +1257,18 @@ function OptionsPopover() {
             />
           )}
         </OptionRow>
+        <OptionRow
+          label={t("translate.options.keepNames")}
+          description={t("translate.options.keepNamesDescription")}
+        >
+          {(id) => (
+            <Switch
+              id={id}
+              checked={keepNames}
+              onCheckedChange={(checked) => setPrefs({ keepNames: checked })}
+            />
+          )}
+        </OptionRow>
       </PopoverContent>
     </Popover>
   );
@@ -1272,6 +1290,10 @@ function useRunStatusText(phase: TranslatePhase | null, model: string) {
   return t("translate.status.preparing");
 }
 
+function selectsAll(box: HTMLTextAreaElement): boolean {
+  return box.selectionStart === 0 && box.selectionEnd === box.value.length;
+}
+
 export function TranslatePage() {
   const t = useT();
   const locale = useLocale();
@@ -1289,6 +1311,7 @@ export function TranslatePage() {
     );
   const attempt = useTranslateStore((state) => state.attempt);
   const historyUnsaved = useTranslateStore((state) => state.historyUnsaved);
+  const clipped = useTranslateStore((state) => state.clipped);
   const {
     setSource,
     setPrefs,
@@ -1313,6 +1336,21 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
   const gpu = useGpuInfo();
   const offeredModels = useMemo(
     () => offeredTranslateModels(gpu.checkpointQuantFormats),
@@ -1345,6 +1383,17 @@ export function TranslatePage() {
     (ImageOverlaySource & { text: string }) | null
   >(null);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const overflowingPaste = useRef(false);
+  const wholeSelected = useRef(false);
+  const trackSelection = useCallback((box: HTMLTextAreaElement | null) => {
+    if (!box) return;
+    const capture = (event: InputEvent) => {
+      wholeSelected.current =
+        event.inputType !== "insertFromDrop" && selectsAll(box);
+    };
+    box.addEventListener("beforeinput", capture);
+    return () => box.removeEventListener("beforeinput", capture);
+  }, []);
   const fileInput = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const sourceScrollRef = useRef<HTMLDivElement>(null);
@@ -1368,23 +1417,24 @@ export function TranslatePage() {
   const stale = translationIsStale({ result, source, prefs });
   const subtitleFormat = useMemo(
     () =>
-      result && !stale && !busy
+      result && !stale && !busy && !result.clipped && !clipped
         ? (parseSubtitles(output)?.format ?? null)
         : null,
-    [result, stale, busy, output],
+    [result, stale, busy, clipped, output],
   );
-  const downloadSubtitles = () => {
+  const downloadSubtitles = async () => {
     if (!result || !subtitleFormat) return;
-    const url = URL.createObjectURL(
-      new Blob([output], {
-        type: subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
-      }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = subtitleFileName(sourceFile, result.target, subtitleFormat);
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    try {
+      await downloadFile(
+        output,
+        subtitleFileName(sourceFile, result.target, subtitleFormat),
+        subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
+      );
+    } catch (error) {
+      if (!isDownloadCancelled(error)) {
+        toast.error(t("linkMenu.saveFailed"));
+      }
+    }
   };
   const modelKey = translateModelKey(prefs.modelId, prefs.customModel);
   const dedicated = dedicatedTranslateModel(prefs.modelId);
@@ -1407,20 +1457,25 @@ export function TranslatePage() {
   useEffect(() => {
     downloadedRef.current = downloaded;
   }, [downloaded]);
+  // A download finished or a model deleted elsewhere (Hub page, another tab) changes the disk.
+  const inventoryVersion = useInventoryVersion();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `inventoryVersion` is the trigger, not an input.
   useEffect(() => {
     if (busy) return;
     const abort = new AbortController();
+    const cachedModels = sharedCachedModelsListing(abort.signal);
     for (const model of offeredModels) {
       // After every run: the disk shows a finished download, so the Hub is asked only before it is known missing.
       void translateModelDownloaded(model, abort.signal, {
         remote: downloadedRef.current[model.id] !== false,
+        cachedModels,
       }).then((onDisk) => {
         if (onDisk === null || abort.signal.aborted) return;
         setDownloaded((prev) => ({ ...prev, [model.id]: onDisk }));
       });
     }
     return () => abort.abort();
-  }, [busy, offeredModels]);
+  }, [busy, offeredModels, inventoryVersion]);
 
   useEffect(() => {
     if (!prefs.autoTranslate || busy || !canTranslate) return;
@@ -1429,10 +1484,12 @@ export function TranslatePage() {
     if (
       attempt &&
       attempt.source === source &&
+      attempt.clipped === clipped &&
       attempt.from === prefs.from &&
       attempt.target === prefs.target &&
       attempt.mode === prefs.mode &&
       attempt.tone === prefs.tone &&
+      attempt.keepNames === prefs.keepNames &&
       attempt.custom === customPromptOf(prefs) &&
       attempt.modelKey === modelKey
     ) {
@@ -1451,6 +1508,7 @@ export function TranslatePage() {
     readyModels,
     attempt,
     source,
+    clipped,
     translate,
   ]);
 
@@ -1478,7 +1536,7 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text);
+    setSource(text, true);
     setSourceFile(fileName);
   };
 
@@ -1489,11 +1547,15 @@ export function TranslatePage() {
     const controller = new AbortController();
     audioAbort.current = controller;
     setReadingFile(file.name);
-    const before = useTranslateStore.getState().source;
+    const { source: before, prefs: importPrefs } = useTranslateStore.getState();
     // A video's transcript becomes subtitles when the model times its segments.
     const video = !isAudioAttachmentFile(file);
     try {
-      const text = await transcribeAudioFile(file, controller.signal, t, video);
+      const language =
+        importPrefs.from === AUTO_SOURCE
+          ? ""
+          : translateTranscriptionTag(importPrefs.from);
+      const text = await transcribeAudioFile(file, controller.signal, t, language, video);
       if (text && useTranslateStore.getState().source === before) {
         loadText(text, video ? file.name : null);
       }
@@ -1768,8 +1830,43 @@ export function TranslatePage() {
                 }}
               >
                 <Textarea
+                  ref={trackSelection}
                   value={source}
-                  onChange={(event) => setSource(event.target.value)}
+                  onChange={(event) => {
+                    const inputType = (event.nativeEvent as InputEvent)
+                      .inputType;
+                    setSource(
+                      event.target.value,
+                      false,
+                      inputType,
+                      overflowingPaste.current,
+                      wholeSelected.current,
+                    );
+                    overflowingPaste.current = false;
+                    wholeSelected.current = false;
+                  }}
+                  onPaste={(event) => {
+                    const box = event.currentTarget;
+                    const before = box.value;
+                    const pasted = event.clipboardData
+                      .getData("text")
+                      .replace(/\r\n?/g, "\n");
+                    const kept =
+                      before.length -
+                      (box.selectionEnd - box.selectionStart) +
+                      pasted.length;
+                    if (kept <= TRANSLATE_SOURCE_MAX_CHARS) return;
+                    toast.info(
+                      t("translate.truncated", {
+                        max: TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale),
+                      }),
+                    );
+                    // The browser applies maxlength before dispatching the input event.
+                    overflowingPaste.current = true;
+                    window.setTimeout(() => {
+                      overflowingPaste.current = false;
+                    });
+                  }}
                   onKeyDown={(event) => {
                     if (
                       event.key === "Enter" &&

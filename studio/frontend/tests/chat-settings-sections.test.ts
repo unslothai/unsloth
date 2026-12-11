@@ -31,14 +31,18 @@ const composerBody = (name: string): string => {
 };
 const composerLabels = labels;
 
-test("Chat defaults holds the minor composer rows, Rich text paste last", () => {
+test("Chat defaults holds the minor composer rows, Share drafts and Plain text composer last", () => {
   const defaults = section("settings.general.chatDefaults");
   assert.deepEqual(labels(defaults), [
     "settings.chat.pastedTextThreshold",
     "settings.appearance.custom.sentAttachments.label",
   ]);
   assert.match(defaults, /<ContextWindowUsageRow \/>/);
-  assert.match(defaults, /<RichTextPasteRow \/>\s*$/, "Rich text paste is the last row");
+  assert.match(
+    defaults,
+    /<RichTextPasteRow \/>\s*<ShareDraftRow \/>\s*<ComposerFormatRows \/>\s*$/,
+    "Share drafts then Plain text composer close the section",
+  );
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
 });
 
@@ -55,10 +59,12 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
+  ]);
+  assert.deepEqual(composerLabels(composerBody("ShareDraftRow")), [
     "composerSettings.shareDraft",
   ]);
   assert.deepEqual(composerLabels(composerBody("ComposerFormatRows")), [
-    "composerSettings.plainText",
+    "composerSettings.draftPreview",
   ]);
   assert.deepEqual(composerLabels(composerBody("RichTextPasteRow")), [
     "composerSettings.richPaste",
@@ -67,7 +73,7 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
     composerBody("ContextWindowUsageRow"),
     /<SettingsRow label=\{t\("composerSettings\.showContext"\)\}>/,
   );
-  assert.match(settings, /<ComposerFormatRows \/>/);
+  assert.doesNotMatch(settings, /<ComposerFormatRows \/>|<ShareDraftRow \/>/);
   assert.doesNotMatch(settings, /<ContextWindowUsageRow \/>/);
   assert.doesNotMatch(
     section("settings.chat.modelSelection.title"),
@@ -126,7 +132,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
   ]);
 });
 
-test("sections run composer, defaults, memory, conversations, replies, thinking and tools, display", () => {
+test("sections run composer, defaults, conversations, replies, thinking and tools, display", () => {
   const [composer, defaults, conversations, replies, thinkingTools, display, models] =
     sectionOrder([
       "composerSettings.title",
@@ -137,11 +143,9 @@ test("sections run composer, defaults, memory, conversations, replies, thinking 
       "settings.chat.groups.display.title",
       "settings.chat.modelSelection.title",
     ]);
-  const memory = tab.indexOf("<ChatMemorySection />");
   assert.ok(
     composer < defaults &&
-      defaults < memory &&
-      memory < conversations &&
+      defaults < conversations &&
       conversations < replies &&
       replies < thinkingTools &&
       thinkingTools < display &&
@@ -218,4 +222,10 @@ test("section-level resets use the Appearance reset: an outline small button, gr
     );
     assert.match(button, /variant="outline"/, `${key} is an outline button`);
   }
+});
+
+test("the draft preview switch reads as the preview it turns on, over the stored plain-text preference", () => {
+  const rows = composerBody("ComposerFormatRows");
+  assert.match(rows, /checked=\{!prefs\.plainTextComposer\}/);
+  assert.match(rows, /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/);
 });

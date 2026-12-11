@@ -3,6 +3,7 @@
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   Dialog,
   DialogContent,
@@ -83,7 +84,8 @@ import {
 import { isModEnter, modEnterLabel } from "../lib/keyboard-shortcuts";
 import type { ExampleOs } from "./api-example-parts";
 import { buildDecisionCurl } from "./decision-api-snippets";
-import { type LucideIcon, PlayIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SHORTCUT = modEnterLabel();
 
@@ -1288,9 +1290,9 @@ export function DecisionTryDialog({
                   <PlayIcon strokeWidth={1.75} className="size-4" />
                 )}
                 {t("decisions.run")}
-                <kbd className="rounded-full bg-background/20 px-1.5 py-0.5 font-mono text-ui-10 text-background/90">
+                <ShortcutKbd className="bg-background/20 text-background/90">
                   {SHORTCUT}
-                </kbd>
+                </ShortcutKbd>
               </Button>
             </div>
           </div>

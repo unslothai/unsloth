@@ -86,6 +86,7 @@ __all__ = [
     "RESIDUAL_INIT_LORA_WEIGHTS",
     "snapshot_residual_lora_init",
     "lora_relative_to_original_base",
+    "lora_saved_relative_to_original_base",
     "freeze_peft_variant_weights",
     "RaiseUninitialized",
     "fast_inference_setup",
@@ -98,10 +99,13 @@ __all__ = [
     "_get_inference_mode_context_manager",
     "hf_login",
     "maybe_prefetch_hf_snapshot",
+    "gguf_dequantize_kwargs",
+    "gguf_drop_bitsandbytes",
     "resolve_vllm_model_path",
     "is_moe_model",
     "install_block_swap",
     "offload_embedding_if_tight",
+    "embedding_tight_at_load",
     "usable_cuda_bytes",
     "skip_checkpointing",
     "refuse_block_swap_load",
@@ -115,6 +119,7 @@ __all__ = [
     "trim_config_for_block_swap",
     "attach_offload_layers",
     "mark_auto_offload_for_ddp",
+    "remember_offload_max_memory",
     "skip_swapped_checkpoint_keys",
     "get_moe_target_parameters",
     "get_moe_target_modules",
@@ -136,6 +141,7 @@ __all__ = [
     "_resolve_ensure_weight_tying",
     "_vllm_unmovable_embedding_modules",
     "_drop_tied_output_module",
+    "_cover_untied_new_token_rows",
     "_raise_if_fast_inference_modules_to_save",
     "make_fast_generate_wrapper",
     "_mark_unsloth_disable_data_parallel",
@@ -156,6 +162,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 import functools
+import weakref
 import threading
 import textwrap
 import logging
@@ -216,6 +223,18 @@ try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
+try:
+    from unsloth_zoo.block_swap import host_offload_budget_bytes
+except ImportError:
+    host_offload_budget_bytes = None
+try:
+    from unsloth_zoo.block_swap import _swappable as _block_swap_swappable
+except ImportError:
+    _block_swap_swappable = None
+try:
+    from unsloth_zoo.block_swap_disk import disk_tier_reason
+except ImportError:
+    disk_tier_reason = None
 from unsloth_zoo.gradient_checkpointing import (
     Unsloth_Offloaded_Gradient_Checkpointer,
     unsloth_offloaded_gradient_checkpoint,
@@ -244,6 +263,29 @@ from unsloth_zoo.compiler import (
 from unsloth_zoo.training_utils import (
     prepare_model_for_training,
 )
+
+
+def _set_generate_param(
+    kwargs,
+    name,
+    value,
+    overwrite = True,
+    force = False,
+):
+    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts): set ours on
+    # a copy (TRL reuses the config). A caller's own kwarg stays a kwarg unless force: the model-default merge would
+    # refill a default-valued one (None, False) on the config. overwrite = False keeps the config's value.
+    config = kwargs.get("generation_config")
+    if config is None:
+        kwargs[name] = value
+        return
+    if name in kwargs:
+        if not force:
+            return
+        kwargs.pop(name)
+    config = kwargs["generation_config"] = copy.copy(config)
+    if overwrite or getattr(config, name, None) is None:
+        setattr(config, name, value)
 
 
 def _iter_wrapped_models(model):
@@ -438,6 +480,183 @@ def _unsloth_non_blocking_batches(self):
     return True
 
 
+_DATA_PROGRESS_NAME = "UnslothDataProgress"
+_DATA_PROGRESS_CLASS = None
+# id(trainer.args) -> weakref(trainer): a rebuilt callback gets no ctor args; a ref on args breaks pickling.
+_DATA_PROGRESS_TRAINERS = {}
+
+
+def _updates_per_epoch(
+    args,
+    trainer = None,
+    dataloader = None,
+):
+    try:
+        n = len(dataloader)
+    except Exception:
+        return None
+    if not n:
+        return None
+    get_sp = getattr(trainer, "get_sp_size", None)
+    if callable(get_sp):
+        try:
+            n *= max(1, int(get_sp()))
+        except Exception:
+            pass
+    accumulation = int(args.gradient_accumulation_steps)
+    return max(n // accumulation + int(n % accumulation > 0), 1)
+
+
+def _batch_layout(
+    args,
+    trainer = None,
+    dataloader = None,
+):
+    """Samples per optimizer step from the Trainer's total: effective batch, data-parallel ranks only."""
+    try:
+        per_device = int(getattr(trainer, "_train_batch_size", None) or args.train_batch_size)
+        accumulation = int(args.gradient_accumulation_steps)
+        total = None
+        get_total = getattr(trainer, "get_total_train_batch_size", None)
+        if callable(get_total):
+            try:
+                total = int(get_total(args))
+            except Exception:
+                total = None
+        if not total:
+            total = per_device * accumulation * max(1, int(args.world_size))
+        # split_batches: ranks share one batch, so the step size does not grow with world size.
+        split = getattr(getattr(trainer, "accelerator", None), "split_batches", None)
+        if split is None:
+            split = getattr(getattr(args, "accelerator_config", None), "split_batches", False)
+        if split is True:
+            total = per_device * accumulation
+        return {
+            "rows_per_step": total,
+            "per_device_train_batch_size": per_device,
+            "gradient_accumulation_steps": accumulation,
+            "data_parallel_size": max(1, total // max(1, per_device * accumulation)),
+            "updates_per_epoch": _updates_per_epoch(args, trainer, dataloader),
+        }
+    except Exception:
+        return None
+
+
+def _data_progress_callback():
+    global _DATA_PROGRESS_CLASS
+    if _DATA_PROGRESS_CLASS is not None:
+        return _DATA_PROGRESS_CLASS
+    from transformers import TrainerCallback
+    from transformers.trainer_callback import ExportableState
+
+    class UnslothDataProgress(TrainerCallback, ExportableState):
+        def __init__(self):
+            self.layout = None
+            self.last_warning = None
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            # Runs after the checkpoint's TrainerState is restored and the effective batch is set.
+            callbacks = getattr(state, "stateful_callbacks", None)
+            saved = callbacks.get(_DATA_PROGRESS_NAME) if isinstance(callbacks, dict) else None
+            if isinstance(saved, list):
+                saved = saved[0] if saved else None
+            saved = (saved or {}).get("attributes") if isinstance(saved, dict) else None
+            ref = _DATA_PROGRESS_TRAINERS.get(id(args))
+            trainer = ref() if ref is not None else None
+            if trainer is not None and getattr(trainer, "args", None) is not args:
+                trainer = None
+            self.layout = _batch_layout(args, trainer, kwargs.get("train_dataloader"))
+            self.last_warning = None
+            if state.global_step and not getattr(args, "ignore_data_skip", False):
+                self.last_warning = _resume_data_skip_mismatch(
+                    (saved or {}).get("layout"), self.layout, state.global_step
+                )
+                if self.last_warning is not None:
+                    logger.warning(self.last_warning)
+            # A checkpoint from before this callback has no entry, and the Trainer's save indexes it.
+            if isinstance(callbacks, dict):
+                callbacks.setdefault(_DATA_PROGRESS_NAME, self.state())
+
+        def state(self):
+            return {"args": {}, "attributes": {"layout": self.layout}}
+
+    UnslothDataProgress.__qualname__ = _DATA_PROGRESS_NAME
+    _DATA_PROGRESS_CLASS = UnslothDataProgress
+    return UnslothDataProgress
+
+
+def _data_position(layout, global_step):
+    rows, per_epoch = layout.get("rows_per_step"), layout.get("updates_per_epoch")
+    if per_epoch:
+        return global_step // per_epoch, (global_step % per_epoch) * rows
+    return 0, global_step * rows
+
+
+def _resume_data_skip_mismatch(saved, current, global_step):
+    if not isinstance(saved, dict) or not isinstance(current, dict) or not global_step:
+        return None
+    old, new = saved.get("rows_per_step"), current.get("rows_per_step")
+    if not old or not new:
+        return None
+    (old_epoch, old_at), (new_epoch, new_at) = (
+        _data_position(saved, global_step),
+        _data_position(current, global_step),
+    )
+    if (old_epoch, old_at) == (new_epoch, new_at):
+        return None
+
+    def split(layout):
+        return (
+            f"per-device {layout.get('per_device_train_batch_size')} x accumulation "
+            f"{layout.get('gradient_accumulation_steps')} x {layout.get('data_parallel_size')} "
+            "data-parallel processes"
+        )
+
+    if old_epoch == new_epoch:
+        what = "skips" if new_at > old_at else "replays"
+        effect = (
+            f"this resume {what} {abs(new_at - old_at)} samples (it starts at sample {new_at} of "
+            f"epoch {new_epoch + 1}, the checkpoint stopped at sample {old_at})"
+        )
+    else:
+        effect = (
+            f"this resume starts at sample {new_at} of epoch {new_epoch + 1}, but the checkpoint "
+            f"stopped at sample {old_at} of epoch {old_epoch + 1}"
+        )
+    if old == new:
+        return (
+            f"Unsloth: resuming at step {global_step} with {saved.get('updates_per_epoch')} "
+            f"optimizer steps per epoch in the checkpoint but {current.get('updates_per_epoch')} now "
+            f"({split(current)}; the dataset size or dataloader_drop_last changed), so {effect}."
+        )
+    return (
+        f"Unsloth: resuming at step {global_step} with {new} samples per optimizer step "
+        f"({split(current)}), but the checkpoint was trained with {old} ({split(saved)}). "
+        f"The data skip counts optimizer steps, so {effect}. Keep per-device batch size x "
+        f"gradient accumulation x data-parallel processes at {old} to resume on the exact next "
+        "sample."
+    )
+
+
+def _unsloth_resume_data_guard(self, resume_from_checkpoint = None):
+    import weakref
+
+    callbacks = getattr(getattr(self, "callback_handler", None), "callbacks", None)
+    if callbacks is None:
+        return None
+    args = getattr(self, "args", None)
+    if args is not None:
+        for key in [k for k, ref in _DATA_PROGRESS_TRAINERS.items() if ref() is None]:
+            _DATA_PROGRESS_TRAINERS.pop(key, None)
+        _DATA_PROGRESS_TRAINERS[id(args)] = weakref.ref(self)
+    for cb in callbacks:
+        if type(cb).__name__ == _DATA_PROGRESS_NAME:
+            return cb
+    cb = _data_progress_callback()()
+    self.add_callback(cb)
+    return cb
+
+
 def _unsloth_reset_stray_compile_cache(self):
     # A manual forward/backward under torch.compile BEFORE trainer.train() caches a forward plus AOTAutograd backward graph in a one-off context, and reusing it poisons training with NaN/zero gradients, so drop the cache. Module-level, so the SFT auto-packing wrapper and the plain-Trainer loop can run it too.
     import os
@@ -537,6 +756,8 @@ def apply_unsloth_gradient_checkpointing(use_gradient_checkpointing, max_seq_len
 # Models that break with flex_attention as the global attention implementation: GPT-OSS inference (wrong decode outputs), Mllama (BlockMask Q_LEN != KV_LEN on decode), NemotronH (hybrid Mamba-2), Gemma3N (timm vision wrappers), ModernBERT (CUDA illegal access on B200).
 _FLEX_EXCLUDED_MODELS = ("gpt_oss", "mllama", "nemotron_h", "modernbert")
 _FLEX_PREFERRED_MODELS = ("gemma3", "gemma3_text", "shieldgemma2")
+# Interface-based but leave _supports_flex_attn unset; verified to train under flex.
+_FLEX_EXPLICIT_OPT_IN_MODELS = ("qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text")
 _SDPA_EXCLUDED_MODELS = ("gpt_oss", "deepseek_v4")
 # The loader forces supports_sdpa=False for these, whose bundled SDPA modules are wrong; kept here so _is_sdpa_excluded can honor them without a loader -> _utils cycle. Matched as substrings of a comma-joined string, so "gemma3," matches gemma3 but not gemma3n.
 DISABLE_SDPA_MODEL_NAMES = [
@@ -597,13 +818,8 @@ def _is_hip_build():
 
 
 def _triton_probe(index):
-    import triton
-    import triton.language as tl
-
-    @triton.jit
-    def _add_one(X, N, BLOCK: tl.constexpr):  # BLOCK: 16, a fixed probe size
-        offsets = tl.arange(0, BLOCK)
-        tl.store(X + offsets, tl.load(X + offsets, offsets < N) + 1, offsets < N)
+    # Module-level kernel: Triton < 3.4 cannot see a function-local `tl` (NameError, FlexAttention off).
+    from ._triton_probe_kernel import _add_one
 
     x = torch.zeros(16, device = f"cuda:{index}", dtype = torch.float32)
     with torch.cuda.device(index):
@@ -629,6 +845,12 @@ def triton_runs_on_device(index = 0):
         try:
             ok = _triton_probe(index)
         except Exception as error:
+            oom = getattr(torch, "OutOfMemoryError", None)
+            if (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
+                error
+            ).lower():
+                # A full card says nothing about the toolchain: no Triton for this call, probe again next time.
+                return False
             ok = False
             logger.info(
                 f"Unsloth: Triton cannot run on ROCm device {index} ({type(error).__name__}: "
@@ -795,10 +1017,31 @@ _PACKED_VARLEN_OVER_FLEX_ENV_VAR = "UNSLOTH_PACKED_VARLEN_OVER_FLEX"
 _EXPLICIT_FLEX_ATTR = "_unsloth_explicit_flex_attention"
 
 
+def _decoder_requests_flex(requested_attn_implementation, config):
+    """True when an explicit request puts the decoder (not only a vision tower) on flex_attention."""
+    requested = requested_attn_implementation
+    if requested == "flex_attention":
+        return True
+    if not isinstance(requested, dict):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is not None:
+        for field_name, child_config in _config_items(config):
+            if (
+                isinstance(field_name, str)
+                and field_name.endswith("_config")
+                and _is_same_config(child_config, text_config)
+                and field_name in requested
+            ):
+                return requests_flex_attention(requested[field_name])
+    return requests_flex_attention(requested.get(""))
+
+
 def requests_flex_attention(requested_attn_implementation):
     requested = requested_attn_implementation
     return requested == "flex_attention" or (
-        isinstance(requested, dict) and "flex_attention" in requested.values()
+        isinstance(requested, dict)
+        and any(requests_flex_attention(value) for value in requested.values())
     )
 
 
@@ -1247,6 +1490,74 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 _CAUSAL_BLOCK_MASKS = {}
+_CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
+
+
+def _causal_mask_mod(b, h, q_idx, kv_idx):
+    return q_idx >= kv_idx
+
+
+@functools.lru_cache(maxsize = None)
+def _from_kv_blocks_skips_q_blocks():
+    import inspect
+    from torch.nn.attention.flex_attention import BlockMask
+    try:
+        return "compute_q_blocks" in inspect.signature(BlockMask.from_kv_blocks).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _ordered_tiles(tiles):
+    tiles = tiles.to(torch.int32)
+    before = tiles.cumsum(dim = -1, dtype = torch.int32)
+    count = before[..., -1:]
+    cols = torch.arange(tiles.shape[-1], device = tiles.device, dtype = torch.int32).expand(tiles.shape)
+    slot = torch.where(tiles.bool(), before - 1, count + cols - before)
+    # Contiguous int32 like create_block_mask: flex compiles per index stride.
+    order = torch.empty(tiles.shape, device = tiles.device, dtype = torch.int32)
+    order.scatter_(-1, slot.to(torch.int64), cols)
+    return count[..., 0].contiguous(), order
+
+
+def _causal_block_mask_from_tiles(q_len, kv_len, device):
+    from torch.nn.attention.flex_attention import BlockMask
+
+    tile = _CAUSAL_BLOCK_SIZE
+    q_tile = torch.arange(-(-q_len // tile), device = device, dtype = torch.int64)[:, None]
+    kv_tile = torch.arange(-(-kv_len // tile), device = device, dtype = torch.int64)[None, :]
+    q_start, kv_start = q_tile * tile, kv_tile * tile
+    visible = torch.clamp(q_start + tile, max = q_len) > kv_start
+    full = (
+        (q_start + tile <= q_len) & (kv_start + tile <= kv_len) & (q_start >= kv_start + tile - 1)
+    )
+    grids = torch.stack((visible & ~full, full))[:, None, None]
+    kv_num, kv_ids = _ordered_tiles(grids)
+    # from_kv_blocks would rebuild the q lists through a dense scatter per list; the grid is already here.
+    q_num, q_ids = _ordered_tiles(grids.transpose(-2, -1))
+    mask = BlockMask.from_kv_blocks(
+        kv_num[0],
+        kv_ids[0],
+        kv_num[1],
+        kv_ids[1],
+        BLOCK_SIZE = tile,
+        mask_mod = _causal_mask_mod,
+        seq_lengths = (q_len, kv_len),
+        compute_q_blocks = False,
+    )
+    mask.q_num_blocks, mask.q_indices = q_num[0], q_ids[0]
+    mask.full_q_num_blocks, mask.full_q_indices = q_num[1], q_ids[1]
+    return mask
+
+
+def _build_causal_block_mask(q_len, kv_len, device):
+    if _from_kv_blocks_skips_q_blocks():
+        return _causal_block_mask_from_tiles(q_len, kv_len, device)
+    from torch.nn.attention.flex_attention import create_block_mask
+
+    # Uncompiled builds materialize Q x KV.
+    return create_block_mask(
+        _causal_mask_mod, None, None, q_len, kv_len, device = device, _compile = True
+    )
 
 
 def _causal_block_mask(query, key):
@@ -1254,19 +1565,9 @@ def _causal_block_mask(query, key):
     cache_key = (query.shape[2], key.shape[2], query.device)
     block_mask = _CAUSAL_BLOCK_MASKS.get(cache_key)
     if block_mask is None:
-        from torch.nn.attention.flex_attention import create_block_mask
-
-        # Uncompiled builds materialize Q x KV; inference tensors break a later backward.
+        # Inference tensors break a later backward.
         with torch.inference_mode(False):
-            block_mask = create_block_mask(
-                lambda b, h, q_idx, kv_idx: q_idx >= kv_idx,
-                None,
-                None,
-                query.shape[2],
-                key.shape[2],
-                device = query.device,
-                _compile = True,
-            )
+            block_mask = _build_causal_block_mask(query.shape[2], key.shape[2], query.device)
         if len(_CAUSAL_BLOCK_MASKS) >= 8:
             _CAUSAL_BLOCK_MASKS.pop(next(iter(_CAUSAL_BLOCK_MASKS)))
         _CAUSAL_BLOCK_MASKS[cache_key] = block_mask
@@ -1863,10 +2164,11 @@ def _supports_flex_attention(
     model_type,
     dtype = None,
     automatic = True,
+    assume_flag = False,
 ):
     if os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") == "0":
         return False
-    if not getattr(model_class, "_supports_flex_attn", False):
+    if not assume_flag and not getattr(model_class, "_supports_flex_attn", False):
         return False
     if _is_flex_excluded(model_type):
         return False
@@ -2635,9 +2937,21 @@ def _get_text_only_config(model_config, model_name):
         pass
     # Carry over quantization_config; copy first, since get_text_config() shares the parent's object.
     qc = getattr(model_config, "quantization_config", None)
+    copied = False
     if qc is not None and getattr(text_config, "quantization_config", None) is None:
         text_config = copy.copy(text_config)
+        copied = True
         text_config.quantization_config = _remap_text_only_skip_modules(qc)
+    # FP8 tables recorded by a saved ModelOpt MIXED_PRECISION load (modelopt_nvfp4); names are remapped there.
+    tables = getattr(model_config, "unsloth_fp8_embedding_tables", None)
+    if (
+        isinstance(tables, (list, tuple))
+        and tables
+        and getattr(text_config, "unsloth_fp8_embedding_tables", None) is None
+    ):
+        if not copied:
+            text_config = copy.copy(text_config)
+        text_config.unsloth_fp8_embedding_tables = list(tables)
     return text_config
 
 
@@ -3364,7 +3678,46 @@ def resolve_attention_implementation(
     )
     # Before the ladder, since every branch below reads supports_flex_attention.
     prefers_flex_for_head_dim = _prefers_flex_for_head_dim(config)
-    if prefers_flex_for_head_dim and not supports_flex_attention:
+    # qwen3_5 leaves the flag unset, so transformers refused an explicit request on cards where the
+    # head dim alone does not pick flex. Allowlisted: the flag outlives a failed load (GIT decoders
+    # carry the interface markers yet only take eager).
+    explicit_flex_opt_in = False
+    explicit_flex_refused = False
+    if not automatic_flex and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS:
+        flex_enabled = (
+            os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+            and _flex_attention_gpu_is_supported()
+        )
+        reason = None
+        if not flex_enabled:
+            reason = "a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0"
+        elif _decoder_requests_flex(requested_attn_implementation, config):
+            # Vision-only flex skips these: the decoder's dropout and head_dim 256 kernel do not apply.
+            if not _supports_flex_attention(
+                model_class, config, model_type, dtype, automatic = False, assume_flag = True
+            ):
+                reason = "attention dropout, or a PyTorch build without flex_attention"
+            elif not _flex_preferred_fits(config, dtype):
+                # Below that shared memory the head_dim 256 flex backward is wrong (#14439).
+                reason = (
+                    "this GPU lacks the shared memory for its head_dim flex kernel in this dtype"
+                )
+        explicit_flex_opt_in = reason is None
+        explicit_flex_refused = reason is not None
+        if explicit_flex_refused:
+            message = (
+                f"Unsloth: {model_type_name} cannot use flex_attention here ({reason}). "
+                'Use attn_implementation = "sdpa".'
+            )
+            # An earlier load's class flag would let transformers accept this one; refuse at load as it would.
+            if getattr(model_class, "_supports_flex_attn", False):
+                raise ValueError(message)
+            print(message)
+    if (
+        (prefers_flex_for_head_dim or explicit_flex_opt_in)
+        and not explicit_flex_refused
+        and not supports_flex_attention
+    ):
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
@@ -3945,6 +4298,69 @@ def _prefetch_ignore_patterns(
     return ignore_patterns
 
 
+def gguf_dequantize_kwargs(kwargs):
+    """Load a `gguf_file` as an ordinary dense, trainable model.
+
+    From transformers 5.17 a GGUF load goes through `GgufHfQuantizer`. Left at its default it either keeps
+    Qwen3.5 / LFM2 weights packed (forward only, wherever the ggml kernel resolves, today Apple MPS), or, for
+    every other architecture, dequantizes them but leaves the quantizer attached with `is_trainable = False`,
+    so Trainer refuses LoRA and full finetuning alike. `GgufConfig(dequantize = True)` unpacks every weight and
+    drops the quantizer, which is what a GGUF load did before 5.17. A `quantization_config` the caller passed
+    is left alone."""
+    if kwargs.pop("gguf_packed", None) and kwargs.get("gguf_file"):
+        # Keep the GGUF blocks packed (unsloth/models/gguf_packed.py); checked in the loader's entry point.
+        from .gguf_packed import gguf_packed_quantization_config
+        kwargs["quantization_config"] = gguf_packed_quantization_config()
+        return kwargs
+    if not kwargs.get("gguf_file") or kwargs.get("quantization_config") is not None:
+        return kwargs
+    try:
+        from transformers import GgufConfig
+    except ImportError:  # transformers < 5.17 has no GGUF quantizer and always dequantizes
+        return kwargs
+    if "dequantize" not in inspect.signature(GgufConfig.__init__).parameters:
+        return kwargs
+    kwargs["quantization_config"] = GgufConfig(dequantize = True)
+    return kwargs
+
+
+_GGUF_DENSE_NOTES = contextvars.ContextVar("_unsloth_gguf_dense_notes", default = None)
+
+
+def flush_gguf_dense_notes():
+    """Print the held dense-load notes (once)."""
+    pending = _GGUF_DENSE_NOTES.get()
+    while pending:
+        print(pending.pop(0))
+
+
+def gguf_drop_bitsandbytes(
+    gguf_file,
+    load_in_4bit,
+    load_in_8bit,
+    gguf_packed = False,
+):
+    """A `gguf_file` is unpacked to dense weights at load, and transformers refuses a bitsandbytes config
+    beside it. So `load_in_4bit` (the default) and `load_in_8bit` are dropped for GGUF loads, with a notice.
+    Returns the new `(load_in_4bit, load_in_8bit)`."""
+    if not gguf_file or not (load_in_4bit or load_in_8bit):
+        return load_in_4bit, load_in_8bit
+    if gguf_packed:
+        # The GGUF's own blocks are the quantization: nothing for bitsandbytes to add.
+        return False, False
+    note = (
+        "Unsloth: `gguf_file` weights are dequantized at load, so load_in_4bit / load_in_8bit is ignored "
+        "and the model loads in 16bit."
+    )
+    pending = _GGUF_DENSE_NOTES.get()
+    if pending is None:
+        print(note)
+    else:
+        # gguf_packed_config_scope prints it once the GGUF's config loads; a load retried packed never does.
+        pending.append(note)
+    return False, False
+
+
 def maybe_prefetch_hf_snapshot(
     model_name,
     token = None,
@@ -4066,6 +4482,10 @@ def maybe_prefetch_hf_snapshot(
             else gguf_file
         )
         allow_patterns = [_gguf_path, *_ROOT_AUX_PREFETCH_PATTERNS]
+        # A llama.cpp split GGUF (name-00001-of-00003.gguf) is read whole: warm every sibling shard too.
+        _split = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", _gguf_path)
+        if _split is not None:
+            allow_patterns.insert(1, f"{_split.group(1)}-*-of-{_split.group(2)}.gguf")
     elif tokenizer_only:
         # A distinct tokenizer repo: warm only tokenizer / config / vocab files, never its weights.
         allow_patterns = list(_ROOT_AUX_PREFETCH_PATTERNS)
@@ -4409,7 +4829,8 @@ except:
 from transformers.modeling_utils import logger as transformers_logger
 
 
-# Windows, transformers 5.0 - 5.16: read shards with pread, not a copy-on-write mmap charged to commit (os error 1455).
+# Read CPU shard opens with pread, not mmap: Windows with transformers 5.0 - 5.16 (mmap is charged to commit, os error
+# 1455) and CUDA unified-memory GPUs (GB10 / DGX Spark: mmap -> GPU copies are many times slower), decided per open.
 from ._windows_safetensors import patch_windows_safetensors_pread
 
 patch_windows_safetensors_pread()
@@ -6325,6 +6746,22 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_attach_accelerator_scaler(self, model)
+    # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
+    _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
+        getattr(model, "module", None), "_unsloth_qat_distill", None
+    )
+    if (
+        _qad is not None
+        and _qad["coef"] > 0
+        and getattr(model, "training", False)
+        and torch.is_grad_enabled()
+        and "labels" in inputs
+    ):
+        from ._qat_distill import qat_distill_compute_loss
+        return_outputs = kwargs.get("return_outputs", args[0] if args else False)
+        return qat_distill_compute_loss(
+            self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
+        )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
 
@@ -6563,6 +7000,108 @@ def _unsloth_cache_reuses_one_config(cache):
         return False
 
 
+# Measured full-autotune picks on gfx1151 (Qwen3.5 gated-delta-rule shapes, K = V = 128); gfx115x only.
+_FLA_ROCM_CONFIGS = {
+    "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64": ({"BV": 32}, 4, 1),
+    "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": ({"BV": 32}, 2, 1),
+    "chunk_bwd_kernel_dqkwg": ({}, 4, 2),
+    "chunk_bwd_kernel_dv_local": ({}, 4, 2),
+    "chunk_fwd_kernel_o": ({"BK": 32, "BV": 32}, 2, 3),
+    "chunk_gated_delta_rule_fwd_kkt_solve_kernel": ({"BK": 32}, 2, 3),
+    "prepare_wy_repr_bwd_kernel": ({}, 2, 2),
+    "recompute_w_u_fwd_kernel": ({}, 8, 3),
+    "chunk_local_cumsum_scalar_kernel": ({}, 4, 3),
+    "l2norm_fwd_kernel": ({"BT": 32}, 4, 3),
+    "l2norm_bwd_kernel": ({"BT": 16}, 4, 3),
+}
+
+
+def _fla_rocm_preferred(autotuner, configs):
+    want = _FLA_ROCM_CONFIGS.get(getattr(autotuner, "kernel_name", None))
+    if want is None:
+        return None
+    kwargs, num_warps, num_stages = want
+    for config in configs:
+        if (
+            config.kwargs == kwargs
+            and config.num_warps == num_warps
+            and config.num_stages == num_stages
+            and config.pre_hook is None
+        ):
+            return config
+    return None
+
+
+_FLA_ROCM_ARCH_MEASURED = {}
+
+
+def _fla_rocm_device_measured(index):
+    if index is None:
+        index = torch.cuda.current_device()
+    measured = _FLA_ROCM_ARCH_MEASURED.get(index)
+    if measured is None:
+        try:
+            arch = str(torch.cuda.get_device_properties(index).gcnArchName)
+        except Exception:
+            arch = ""
+        measured = _FLA_ROCM_ARCH_MEASURED[index] = arch.startswith("gfx115")
+    return measured
+
+
+def _fla_rocm_configs_measured_here():
+    try:
+        count = torch.cuda.device_count()
+    except Exception:
+        return False
+    return any(_fla_rocm_device_measured(index) for index in range(count))
+
+
+def _fla_rocm_launch_device(args, kwargs):
+    for value in (*args, *kwargs.values()):
+        values = value.values() if isinstance(value, dict) else (value,)
+        for item in values:
+            device = getattr(item, "device", None)
+            if isinstance(device, torch.device) and device.type == "cuda":
+                return device.index
+    return None
+
+
+def patch_fla_rocm_autotune():
+    if DEVICE_TYPE != "hip" or os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
+        return
+    if not _fla_rocm_configs_measured_here():
+        return
+    try:
+        import fla.ops.utils.cache as fla_cache
+    except Exception:
+        return
+    CachedAutotuner = getattr(fla_cache, "CachedAutotuner", None)
+    prune_configs = getattr(CachedAutotuner, "prune_configs", None)
+    if prune_configs is None or getattr(prune_configs, "_unsloth_rocm_narrow", False):
+        return
+
+    @functools.wraps(prune_configs)
+    def narrowed_prune_configs(self, *args, **kwargs):
+        # fla's early_config_prune runs first: a config it rejects for this shape is never forced.
+        configs = prune_configs(self, *args, **kwargs)
+        if len(configs) > 1:
+            # Measured on gfx115x only: a mixed host decides per launch device, not device 0.
+            try:
+                measured = _fla_rocm_device_measured(_fla_rocm_launch_device(args, kwargs))
+            except Exception:
+                measured = False
+            preferred = _fla_rocm_preferred(self, configs) if measured else None
+            if preferred is not None:
+                # zoo precompiles its pruned list too; narrow it, or every candidate still compiles.
+                if "_unsloth_to_compile" in self.__dict__:
+                    self._unsloth_to_compile = [preferred]
+                return [preferred]
+        return configs
+
+    narrowed_prune_configs._unsloth_rocm_narrow = True
+    CachedAutotuner.prune_configs = narrowed_prune_configs
+
+
 def patch_fla_autotuner_fast_path():
     """unsloth_zoo's `compile_fla_no_autotune` makes every fla Triton autotuner reuse its first
     tuned config for every key (`_ReuseBestCache`). After that, fla's `CachedAutotuner.run` still
@@ -6572,6 +7111,7 @@ def patch_fla_autotuner_fast_path():
     step. Once the config is settled, launch the kernel with it directly: same config, same kernel,
     same numerics.
     """
+    patch_fla_rocm_autotune()
     try:
         import fla.ops.utils.cache as fla_cache
     except Exception:
@@ -6598,8 +7138,9 @@ def patch_fla_autotuner_fast_path():
                 return original_run(self, *args, **kwargs)
             if cfg.pre_hook is not None:
                 return original_run(self, *args, **kwargs)
-            self._unsloth_fixed_config = cfg
+            # kwargs first: a thread that sees the config set must also see its kwargs.
             self._unsloth_fixed_kwargs = cfg.all_kwargs()
+            self._unsloth_fixed_config = cfg
         self.best_config = cfg
         return self.fn.run(*args, **kwargs, **self._unsloth_fixed_kwargs)
 
@@ -6910,6 +7451,29 @@ def patch_gradient_accumulation_fix(Trainer):
             Trainer.training_step = _unsloth_training_step_settling_fallbacks
             Trainer._unsloth_settles_eager_fallbacks = True
 
+    # The automatic int8 LoRA base decides at the first step: a micro-batch too small to win goes back to bf16.
+    if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
+        _training_step_before_int8_auto = Trainer.training_step
+
+        @functools.wraps(_training_step_before_int8_auto)
+        def _unsloth_training_step_settling_int8_auto(self, *args, **kwargs):
+            if not self.__dict__.get("_unsloth_int8_lora_auto_settled", False):
+                self.__dict__["_unsloth_int8_lora_auto_settled"] = True
+                inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+                try:
+                    from .float8_training import settle_int8_lora_auto
+                    settle_int8_lora_auto(getattr(self, "model", None), inputs)
+                except torch.cuda.OutOfMemoryError:
+                    # Not swallowed: training must not continue on a half-switched base.
+                    raise
+                except Exception as error:
+                    if type(error).__name__ == "Int8LoRAConversionError":
+                        raise
+            return _training_step_before_int8_auto(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_settling_int8_auto
+        Trainer._unsloth_settles_int8_lora_auto = True
+
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
         _original_trainer_init = Trainer.__init__
@@ -6931,9 +7495,17 @@ def patch_gradient_accumulation_fix(Trainer):
             if os.environ.get("UNSLOTH_PARALLEL", "").strip().lower() == "auto":
                 # No Unsloth from_pretrained chose DDP / FSDP2 yet: size the model handed in (once).
                 from ..parallel_auto import resolve_for_trainer
+
+                from .fsdp2_native import native_fsdp2_trainer_init_arguments
+
+                bound = native_fsdp2_trainer_init_arguments(_original_trainer_init, args, kwargs)
+                supplied = (bound.get("optimizers") or (None,))[0]
+                if supplied is None:
+                    supplied = bound.get("optimizer_cls_and_kwargs")  # (class, kwargs)
                 resolve_for_trainer(
                     model,
                     kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    supplied,
                 )
             # Unsloth tensor parallel model (apply_tensor_parallel): no DDP over the tp ranks, dataloader
             # sharded over dp only, tp-aware clipping (tp_native.tp_trainer_setup). Dict lookups otherwise.
@@ -6946,17 +7518,23 @@ def patch_gradient_accumulation_fix(Trainer):
             # UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE (unmodified scripts): the pipeline split, then tensor parallel,
             # before native FSDP2 shards the dp dimension.
             _refuse_expert_parallel_env_model_init(_original_trainer_init, args, kwargs)
+            _tensor_parallel_env_prebuilt_optimizer_refusal(
+                self, _original_trainer_init, args, kwargs, model
+            )
             tp_env = _tensor_parallel_env_trainer_pre(model)
             if tp_env is None and model is not None:
                 from .ep_native import ep_env_apply, ep_refuse_prebuilt_optimizer
-                ep_refuse_prebuilt_optimizer(
-                    model,
-                    _prebuilt_optimizer(self, _original_trainer_init, args, kwargs),
-                    _optimizer_kwargs_hold_params(self, _original_trainer_init, args, kwargs),
+
+                optimizer = _prebuilt_optimizer(self, _original_trainer_init, args, kwargs)
+                kwargs_params = _optimizer_kwargs_hold_params(
+                    self, _original_trainer_init, args, kwargs
                 )
+                # UNSLOTH_EP_SIZE: a model get_peft_model did not shard (full finetuning). The optimizer
+                # refusal runs inside the plan vote: a rank it refuses still votes, so its peers raise too.
                 ep_env_apply(
-                    model
-                )  # UNSLOTH_EP_SIZE: a model get_peft_model did not shard (full finetuning)
+                    model,
+                    preflight = lambda: ep_refuse_prebuilt_optimizer(model, optimizer, kwargs_params),
+                )
             if (
                 tp_env is not None
             ):  # model_init alone, or beside model (4.x: train() rebuilds from it)
@@ -7015,6 +7593,21 @@ def patch_gradient_accumulation_fix(Trainer):
                     )
                 except Exception:
                     pass
+            if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE"):
+                from ._global_batch import apply_global_batch_size
+
+                layout = tp_env
+                if layout is None and _is_unsloth_tensor_parallel(model):
+                    # apply_tensor_parallel without UNSLOTH_TP_SIZE: tp peers read the same rows.
+                    import types
+                    from .tp_native import _tp_meshes
+
+                    dp_mesh = _tp_meshes(model)[1]
+                    layout = types.SimpleNamespace(dp = dp_mesh.size() if dp_mesh is not None else 1)
+                apply_global_batch_size(
+                    kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    layout,
+                )
             # After native FSDP2's shard over mesh['dp']: the tp Trainer setup checks the (dp, tp) world.
             tensor_parallel = _tensor_parallel_trainer_pre(model)
             _original_trainer_init(self, *args, **kwargs)
@@ -7073,6 +7666,11 @@ def patch_gradient_accumulation_fix(Trainer):
             from ._ddp_defaults import install_unsloth_ddp_comm_defaults
 
             install_unsloth_ddp_comm_defaults(self)
+            try:
+                from ._ddp_defaults import install_layer_skip_scaler_guard
+                install_layer_skip_scaler_guard(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: float16 layer-skip step guard skipped ({e})")
             from .ep_native import ep_trainer_setup
 
             ep_trainer_setup(self)  # expert parallel: clipping, fp16 skip sync, 1-GPU adapter saves
@@ -7088,6 +7686,11 @@ def patch_gradient_accumulation_fix(Trainer):
                 install_jit_checkpoint_agreement(self)
             except Exception as e:
                 logger.warning_once(f"Unsloth: rank-agreed JIT checkpoint skipped ({e})")
+            try:
+                from ._async_checkpoint import install_async_checkpoint
+                install_async_checkpoint(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: background checkpoint writes not installed ({e})")
             # Same parse as state_offload.optimizer_state_offload_enabled (not imported here: the
             # optimizers package pulls in unsloth_zoo).
             offload = os.environ.get("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", "0")
@@ -7100,6 +7703,25 @@ def patch_gradient_accumulation_fix(Trainer):
                     install_flat_adamw8bit_hook(self)
                 except Exception as e:
                     logger.warning_once(f"Unsloth: fused 8-bit AdamW step not installed ({e})")
+            # The auto-fit installer always runs: its AdaLomo 3-D repair is the fallback when the CPU step declines.
+            if os.environ.get("UNSLOTH_CPU_OPTIMIZER_STEP", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            ):
+                try:
+                    from ..optimizers.cpu_offload_step import install_cpu_optimizer_step
+                    install_cpu_optimizer_step(self)
+                except Exception as e:
+                    logger.warning_once(f"Unsloth: CPU optimizer step not installed ({e})")
+            try:
+                # Full finetuning predicted to run out of memory: step the optimizer inside backward
+                # (UNSLOTH_AUTO_FIT_OPTIMIZER); also repairs AdaLomo's state for 3-D weights.
+                from ..optimizers.auto_fit import install_auto_fit_optimizer
+                install_auto_fit_optimizer(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: auto-fit optimizer not installed ({e})")
 
         _unsloth_trainer_init.__wrapped__ = _original_trainer_init
         Trainer.__init__ = _unsloth_trainer_init
@@ -7115,6 +7737,8 @@ def patch_gradient_accumulation_fix(Trainer):
             # model_init rebuilds the model when training starts: the new instance needs the same
             # DDP exclusions as the one __init__ marked.
             model = _original_call_model_init(self, *args, **kwargs)
+            # A new model (hyperparameter_search trial) gets its own automatic int8 decision at its first step.
+            self.__dict__.pop("_unsloth_int8_lora_auto_settled", None)
             _refuse_tensor_parallel_for_trainer(model)
             if _is_unsloth_expert_parallel(model):
                 from .ep_native import _MODEL_INIT_REFUSAL
@@ -7132,6 +7756,30 @@ def patch_gradient_accumulation_fix(Trainer):
 
     # Idempotent: already installed at import unless Trainer was reloaded since.
     _patch_trainer_train_gc_scope(Trainer)
+
+    # offload_layers: run a step's micro-batches layer by layer (outermost, over the GA fix above).
+    try:
+        from ._layer_major_ga import patch_layer_major_gradient_accumulation
+        patch_layer_major_gradient_accumulation(Trainer)
+    except Exception as e:
+        logger.warning_once(f"Unsloth: layer-major gradient accumulation not installed ({e})")
+
+    # Outermost, over layer-major accumulation: a step its window runs never reaches the wrappers inside it.
+    if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
+        _training_step_before_host_promotion = Trainer.training_step
+
+        @functools.wraps(_training_step_before_host_promotion)
+        def _unsloth_training_step_promoting_host_layers(self, *args, **kwargs):
+            try:
+                _promote_host_layers_at_step(
+                    self, args[1] if len(args) > 1 else kwargs.get("inputs")
+                )
+            except Exception:
+                pass
+            return _training_step_before_host_promotion(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_promoting_host_layers
+        Trainer._unsloth_host_promotion_wrapped = True
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -7367,12 +8015,13 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     tp_env_set = os.environ.get("UNSLOTH_TP_SIZE", "").strip() not in ("", "1")
     if native_fsdp2 or tp_env_set:
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
-        from ..parallel_capabilities import refuse_shard_unaware_optimizer
+        from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
-            optim = getattr(_trainer_init_args(trainer, init, args, kwargs), "optim", None)
-            optimizer = str(getattr(optim, "value", optim) or "")  # its name only
+            optimizer = _optimizer_name(
+                _trainer_init_args(trainer, init, args, kwargs)
+            )  # its name only
         for what, on in (("fsdp2", native_fsdp2), ("tp", tp_env_set)):
             if on:
                 refuse_shard_unaware_optimizer(optimizer, what)
@@ -7412,6 +8061,16 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
     check_layout(layout, type(trainer), model, training_args, cp_backend = backend)
+    from ..parallel_capabilities import refuse_ep_shard_unaware_optimizer
+
+    # A prebuilt Muon / Adafactor would step this rank's expert slices as whole parameters.
+    refuse_ep_shard_unaware_optimizer(
+        layout,
+        type(trainer),
+        model,
+        training_args,
+        _prebuilt_optimizer(trainer, init, args, kwargs),
+    )
 
 
 def _pipeline_parallel_env_refusals(
@@ -7468,6 +8127,35 @@ def _pipeline_parallel_env_refusals(
         train_dataset = train_dataset,
         eval_dataset = eval_dataset,
         data_collator = data_collator,
+    )
+
+
+def _tensor_parallel_env_prebuilt_optimizer_refusal(trainer, init, args, kwargs, model):
+    """UNSLOTH_TP_SIZE alone on a model get_peft_model did not shard (PEFT's own get_peft_model, full finetuning):
+    the tensor parallel split in Trainer.__init__ replaces the trainable parameters, so an optimizer built before
+    it would step the old ones and the model would never update. Under UNSLOTH_PP_SIZE the pipeline refusals
+    check this."""
+    if not os.environ.get("UNSLOTH_TP_SIZE") or not isinstance(model, torch.nn.Module):
+        return
+    from .tp_env import env_layout
+
+    layout = env_layout()
+    if layout is None or layout.tp <= 1 or layout.pp > 1:
+        return
+    from .tp_native import is_tensor_parallel
+
+    if is_tensor_parallel(model):
+        return  # already split (Unsloth's get_peft_model): the optimizer holds the parameters that train
+    if _prebuilt_optimizer(
+        trainer, init, args, kwargs
+    ) is None and not _optimizer_kwargs_hold_params(trainer, init, args, kwargs):
+        return
+    raise NotImplementedError(
+        f"Unsloth: UNSLOTH_TP_SIZE={layout.tp} (tensor parallel) splits this model in Trainer.__init__, which "
+        "replaces its trainable parameters, but Trainer(optimizers = (optimizer, ...)) or optimizer_cls_and_kwargs "
+        "= (cls, {'params': ...}) already holds them, so the model would never update. Let the Trainer build the "
+        "optimizer (TrainingArguments optim / learning_rate), override create_optimizer, or build the optimizer "
+        "after Unsloth's get_peft_model (which splits first)."
     )
 
 
@@ -7548,16 +8236,57 @@ def _tensor_parallel_trainer_pre(model):
     return tp_trainer_setup(model, phase = "pre")
 
 
-def _unsloth_tp_skip_dpo_ref_adapter(model):
-    """Under tp, a fresh adapter equals the disabled-adapter reference: True skips TRL's "ref" copy, False off tp; raises if trained."""
-    tp = _is_unsloth_tensor_parallel(model)
-    if not tp:
-        try:
-            tp = int(os.environ.get("UNSLOTH_TP_SIZE", "1") or 1) > 1
-        except ValueError:
-            tp = False
-    if not tp:
+def _unsloth_env_size(name):
+    try:
+        return int(os.environ.get(name, "1") or 1)
+    except ValueError:
+        return 1
+
+
+def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
+    """A fresh adapter equals the disabled-adapter reference: True skips TRL's "ref" adapter copy (DPOTrainer,
+    KTOTrainer). Under tp a trained adapter raises (tp DTensor shards cannot seed a "ref" copy); off tp it keeps
+    the copy (_unsloth_fresh_adapter_is_reference). Expert parallel keeps the copy: its expert LoRA rows are plain
+    local parameters, so the copy is exact."""
+    if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
+        return _unsloth_fresh_adapter_is_reference(model, trainer)
+    nonzero = _unsloth_adapter_departures(model)
+    if nonzero:
+        raise ValueError(
+            f"Unsloth: {trainer} with ref_model = None on a tensor parallel PEFT model whose adapter is already "
+            'trained (non-zero lora_B or a changed saved module) is not supported: TRL\'s frozen "ref" copy of the adapter cannot be built '
+            f"from tensor parallel shards. Start {trainer.replace('Trainer', '')} from a fresh adapter (the base model is then the reference), "
+            "pass an explicit ref_model, or unset UNSLOTH_TP_SIZE."
+        )
+    return True
+
+
+def _unsloth_fresh_adapter_is_reference(model, trainer = "DPOTrainer"):
+    """Off tp: True when the "default" adapter is still untrained (zero lora_B, no DoRA magnitudes, trainable
+    tokens or changed saved modules). Its frozen "ref" copy then scores base + 0 * LoRA, which is what the
+    disabled-adapter forward TRL falls back to computes, bit for bit, without the LoRA launches in every
+    reference forward or the copy's memory. UNSLOTH_DPO_REF_ADAPTER_COPY=1 keeps TRL's copy."""
+    if os.environ.get("UNSLOTH_DPO_REF_ADAPTER_COPY", "0") == "1":
         return False
+    try:
+        if "ref" in getattr(model, "peft_config", {}) or "default" not in model.peft_config:
+            return False
+        # ZeRO-3 partitions parameters at load: the local tensors are empty, so a trained adapter reads as zero.
+        if any(hasattr(p, "ds_id") for p in model.parameters()):
+            return False
+        fresh = _unsloth_adapter_departures(model) == 0
+    except Exception:
+        return False
+    if fresh:
+        logger.info(
+            f"Unsloth: {trainer} reference = the base model (the adapter is untrained), so TRL's frozen "
+            '"ref" adapter copy is skipped. Set UNSLOTH_DPO_REF_ADAPTER_COPY=1 to keep it.'
+        )
+    return fresh
+
+
+def _unsloth_adapter_departures(model):
+    """How many places the "default" adapter departs from its zero init (agreed across ranks)."""
     nonzero, device = 0, torch.device("cpu")
     params = dict(model.named_parameters(remove_duplicate = False))
     with torch.no_grad():
@@ -7601,14 +8330,12 @@ def _unsloth_tp_skip_dpo_ref_adapter(model):
         flag = torch.tensor([float(nonzero)], device = device)
         dist.all_reduce(flag)
         nonzero = int(flag.item())
-    if nonzero:
-        raise ValueError(
-            "Unsloth: DPOTrainer with ref_model = None on a tensor parallel PEFT model whose adapter is already "
-            'trained (non-zero lora_B or a changed saved module) is not supported: TRL\'s frozen "ref" copy of the adapter cannot be built '
-            "from tensor parallel shards. Start DPO from a fresh adapter (the base model is then the reference), "
-            "pass an explicit ref_model, or unset UNSLOTH_TP_SIZE."
-        )
-    return True
+    return nonzero
+
+
+def _unsloth_tp_skip_dpo_ref_adapter(model):
+    """The name trainer caches compiled before KTO was covered import."""
+    return _unsloth_tp_skip_ref_adapter(model, "DPOTrainer")
 
 
 def _refuse_model_parallel_export(model, method):
@@ -8944,6 +9671,8 @@ def unsloth_compile_transformers(
         )
         _finish_layernorm_check(model_type, prior_high_precision)
     _run_temporary_patches("post_compile")
+    # Before the model's first fla launch (zoo's compile above imports fla).
+    patch_fla_rocm_autotune()
     return model_types, supports_sdpa[0]
 
 
@@ -9212,6 +9941,58 @@ def snapshot_residual_lora_init(model, init_lora_weights):
 CONVERT_ON_SAVE_LORA_WEIGHTS = ("lora_ga",)
 
 
+_RESIDUAL_LOAD = threading.local()
+_RESIDUAL_LOAD_HOOK = {"lock": threading.Lock(), "users": 0, "original": None}
+
+
+@contextlib.contextmanager
+def snapshot_residual_lora_load(config):
+    """Wrap PeftModel.from_pretrained: PEFT re-runs a residual init there, then overwrites its factors with the saved
+    weights. Snapshot them in between, or a merged save adds the adapter to the original, unrewritten weight."""
+    init = getattr(config, "init_lora_weights", None)
+    # LoRA-GA cannot be re-run at load time: its adapters are saved relative to the original base instead.
+    if (
+        not isinstance(init, str)
+        or init.split("_niter_")[0] not in RESIDUAL_INIT_LORA_WEIGHTS
+        or init in CONVERT_ON_SAVE_LORA_WEIGHTS
+    ):
+        yield
+        return
+    from peft import PeftModel
+
+    hook = _RESIDUAL_LOAD_HOOK
+    with hook["lock"]:
+        if hook["users"] == 0:
+            original = hook["original"] = PeftModel.load_adapter
+
+            @functools.wraps(original)
+            def load_adapter(model, *args, **kwargs):
+                # Only this thread's from_pretrained, and only its first load: later ones bring trained factors.
+                pending = getattr(_RESIDUAL_LOAD, "init", None)
+                if pending is not None:
+                    _RESIDUAL_LOAD.init = None
+                    snapshot_residual_lora_init(model, pending)
+                return original(model, *args, **kwargs)
+
+            PeftModel.load_adapter = load_adapter
+        hook["users"] += 1
+    _RESIDUAL_LOAD.init = init
+    try:
+        yield
+    finally:
+        _RESIDUAL_LOAD.init = None
+        with hook["lock"]:
+            hook["users"] -= 1
+            if hook["users"] == 0:
+                PeftModel.load_adapter = hook["original"]
+
+
+def _configured_scaling(model, module, k):
+    # What a reload computes from the saved r and alpha; the live scale moves with set_scale / scale_layer.
+    r, alpha = module.r[k], module.lora_alpha[k]
+    return alpha / (math.sqrt(r) if getattr(model.peft_config.get(k), "use_rslora", False) else r)
+
+
 def _residual_lora_rows(model, adapters):
     from transformers.pytorch_utils import Conv1D
     for name, module in model.named_modules():
@@ -9256,8 +10037,9 @@ def _convertible_adapters(model, selected):
 
 def save_lora_relative_to_original_base(model):
     """Saves (and pushes) write PEFT's `path_initial_model_for_weight_conversion` form: a plain rank-2r LoRA on the
-    original base, `s0 * [B * s / s0, -B0] @ [A; A0]`, loadable anywhere. `load_adapter` into this live model, as
-    Trainer resume and load_best_model_at_end do, slices it back to rank r."""
+    original base, `c * [B * s / c, -B0 * s0 / c] @ [A; A0]` with c the configured scale, which doubling r and alpha
+    keeps, s the live one and s0 the initial one (1 for LoftQ), loadable anywhere.
+    `load_adapter` into this live model, as Trainer resume and load_best_model_at_end do, slices it back to rank r."""
     import inspect
     import json
     import os
@@ -9274,11 +10056,14 @@ def save_lora_relative_to_original_base(model):
         for module, k, name in rows:
             key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
             A0, B0, scaling0 = module._unsloth_initial_lora[k]
-            if key_A not in state_dict or key_B not in state_dict or not scaling0:
+            configured = _configured_scaling(model, module, k)
+            if key_A not in state_dict or key_B not in state_dict or not scaling0 or not configured:
                 return None
             A, B = state_dict[key_A].detach(), state_dict[key_B].detach()
             state_dict[key_A] = torch.cat([A, A0.to(A)], 0)
-            state_dict[key_B] = torch.cat([B * (module.scaling[k] / scaling0), -B0.to(B)], 1)
+            state_dict[key_B] = torch.cat(
+                [B * (module.scaling[k] / configured), -B0.to(B) * (scaling0 / configured)], 1
+            )
         return state_dict
 
     @functools.wraps(original_save)
@@ -9348,6 +10133,28 @@ def save_lora_relative_to_original_base(model):
     model.load_adapter = load_adapter
 
 
+@contextlib.contextmanager
+def lora_saved_relative_to_original_base(model):
+    """For an export that applies the adapter without PEFT re-running its init, such as a GGUF LoRA: inside,
+    `model.save_pretrained` writes the plain LoRA on the original base. Yields False if nothing needs converting."""
+    # A LoRA-GA model saves in that form already.
+    if getattr(model, "_unsloth_residual_save", False) or not any(
+        getattr(module, "_unsloth_initial_lora", None) for module in model.modules()
+    ):
+        yield False
+        return
+    wrapped = ("save_pretrained", "load_adapter", "_unsloth_residual_save")
+    before = {name: vars(model)[name] for name in wrapped if name in vars(model)}
+    save_lora_relative_to_original_base(model)
+    try:
+        yield True
+    finally:
+        for name in wrapped:
+            delattr(model, name)
+        for name, value in before.items():
+            setattr(model, name, value)
+
+
 @torch.no_grad()
 def _native_from_converted(model, adapter_name, folder):
     """Rank-r weights of a converted adapter for the live residual model, or None if `folder` is not one.
@@ -9376,9 +10183,10 @@ def _native_from_converted(model, adapter_name, folder):
     for module, k, key_A, key_B, r in plan:
         A, B = weights[key_A], weights[key_B]
         A0_live, B0_live, scaling0 = module._unsloth_initial_lora[k]
-        A0, B0 = A[r:].to(A0_live), -B[:, r:].to(B0_live)
+        configured = _configured_scaling(model, module, k)
+        A0, B0 = A[r:].to(A0_live), (-B[:, r:] * (configured / scaling0)).to(B0_live)
         weights[key_A] = A[:r].contiguous()
-        weights[key_B] = (B[:, :r] * (scaling0 / module.scaling[k])).contiguous()
+        weights[key_B] = (B[:, :r] * (configured / module.scaling[k])).contiguous()
         if not (torch.equal(A0, A0_live) and torch.equal(B0, B0_live)):
             base = module.get_base_layer().weight
             delta = scaling0 * (B0_live.float() @ A0_live.float() - B0.float() @ A0.float())
@@ -9460,10 +10268,7 @@ def validate_loftq_config(
         )
 
     if bias != "none":
-        logger.warning_once(
-            f"Unsloth: bias = `none` is supported for fast patching. You are using bias = {bias}.\n"
-            f"Unsloth will patch all other layers, except LoRA matrices, causing a performance hit."
-        )
+        logger.warning_once(f"Unsloth: bias = {bias} also trains the base layers' existing biases.")
 
     validate_init_lora_weights(init_lora_weights, model, r)
 
@@ -9533,6 +10338,12 @@ def save_lora_adapter(model, save_directory, *args, **kwargs):
             }
         return model.save_pretrained(save_directory, *args, **kwargs)
 
+    if _is_unsloth_pipeline_parallel(model):
+        # Each stage holds only its own layers' LoRA: a local state_dict would make every stage write its part
+        # into the same directory. Gather every stage's adapter and write the 1-GPU adapter from rank 0
+        # (collective), as save_pretrained does on a pipeline parallel model.
+        from .pp_env import pp_save_adapter
+        return pp_save_adapter(model, (save_directory, *args), kwargs, cast_lora = True)
     if _is_unsloth_tensor_parallel(model):
         # A state_dict built here would hold the sharded DTensors (safetensors cannot read their storage) and
         # bypass the tensor parallel save: build it on rank 0 from the gathered adapter instead.
@@ -9562,6 +10373,24 @@ def save_lora_adapter(model, save_directory, *args, **kwargs):
             return model.save_pretrained(save_directory, *args, **kwargs)
 
         return _agree_write(ep_write)
+    # By class name (fully_shard subclasses each unit from FSDPModule): an unsharded model imports nothing here.
+    if any(c.__name__ == "FSDPModule" for m in model.modules() for c in type(m).__mro__):
+        from .fsdp2_save import fsdp2_gather_active, fsdp2_units
+        sharded = not fsdp2_gather_active() and bool(fsdp2_units(model))
+    else:
+        sharded = False
+    if sharded:
+        # FSDP2 shards: a local state_dict holds DTensors and the save_pretrained decorator passes a given
+        # state_dict through, so every rank would write its shards. Gather the adapter (and the frozen weights
+        # PEFT still writes) onto rank 0, which writes; every rank enters and learns whether the write failed.
+        from ..save import _fsdp2_peft_saved_frozen
+        from .fsdp2_save import fsdp2_gathered
+
+        include = _fsdp2_peft_saved_frozen(model, kwargs)
+        with fsdp2_gathered(model, trainable_only = True, include = include) as writer:
+            if writer is False:
+                return None
+            return write()
     return write()
 
 
@@ -10168,10 +10997,12 @@ def _merged_torchao_config_for_peft_qat(model):
     from torchao.quantization import ModuleFqnToConfig
     from torchao.quantization.quant_api import _is_linear
 
+    from ._qat_lora_merged import export_matched_config
+
     _merged_name = _peft_merged_module_name
 
     configs = [
-        (base_config, _guard_grouped_filter(model, filter_fn))
+        (export_matched_config(model, base_config), _guard_grouped_filter(model, filter_fn))
         for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
     ]
     if len(configs) == 1:
@@ -10235,8 +11066,27 @@ def _merged_torchao_config_for_peft_qat(model):
     return TorchAoConfig(quant_type = ModuleFqnToConfig(module_to_fqn_dict), **kwargs)
 
 
-# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device).
-_TORCHAO_CONVERT_DEVICE = []
+class _ThreadStack(threading.local):
+    """A per-thread list (append / pop / [-1] / truth): one export's setting never reaches another thread's."""
+
+    def __init__(self):
+        self.items = []
+
+    def append(self, item):
+        self.items.append(item)
+
+    def pop(self):
+        return self.items.pop()
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+    def __len__(self):
+        return len(self.items)
+
+
+# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device), per thread.
+_TORCHAO_CONVERT_DEVICE = _ThreadStack()
 
 
 def _convert_module_by_module(model, base_config, filter_fn, device):
@@ -10302,6 +11152,43 @@ def _restore_tensor_devices(module, homes, default):
                     store[key] = torch.nn.Parameter(moved, requires_grad = tensor.requires_grad)
 
 
+def _finite_float8_zero_scales(model):
+    """Float8Tensor.from_hp gives an all-zero block scale amax / 448 = 0 and NaN codes; write zeros with scale 1,
+    as QAT trained it (_qat_fp8_ste._nonzero_scale). Returns the number of blocks fixed."""
+    fp8 = tuple(
+        getattr(torch, name) for name in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, name)
+    )
+    fixed = 0
+    for module in model.modules():
+        for weight in module._parameters.values():
+            qdata = getattr(weight, "qdata", None)
+            scale = getattr(weight, "scale", None)
+            if not (
+                isinstance(qdata, torch.Tensor)
+                and isinstance(scale, torch.Tensor)
+                and qdata.dtype in fp8
+                and scale.is_floating_point()
+                and not qdata.is_meta  # device_map offload: no data to read here
+            ):
+                continue
+            zero = scale == 0
+            if not bool(zero.any()):
+                continue
+            try:
+                from torchao.quantization.quant_primitives import (
+                    _maybe_expand_scale_to_tensor_shape,
+                )
+                mask = _maybe_expand_scale_to_tensor_shape(zero, qdata.shape)
+                mask = mask.expand(qdata.shape)
+            except Exception:
+                mask = zero.expand(qdata.shape)
+            with torch.no_grad():
+                qdata.view(torch.uint8).masked_fill_(mask, 0)  # +0.0 in both float8 formats
+                scale.masked_fill_(zero, 1.0)
+            fixed += int(zero.sum())
+    return fixed
+
+
 def _convert_torchao_model(model):
     from transformers import TorchAoConfig
     from torchao.quantization import quantize_, ModuleFqnToConfig
@@ -10309,6 +11196,11 @@ def _convert_torchao_model(model):
     from torchao.utils import TorchAOBaseTensor
 
     _materialize_offloaded_fake_quantized_embeddings(model)
+    from .qat_expert_stacks import bake_trainable_expert_stacks
+
+    bake_trainable_expert_stacks(
+        model
+    )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
     for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:
@@ -10319,6 +11211,7 @@ def _convert_torchao_model(model):
             quantize_(model, QATConfig(base_config, step = "convert"), filter_fn = filter_fn)
             # The QAT notebook's manual QATConfig(step = "convert") leaves plain, unquantized modules.
             quantize_(model, base_config, filter_fn = _unquantized_filter(filter_fn))
+        _finite_float8_zero_scales(model)
 
         if filter_fn is None:
             if "_default" in module_to_fqn_dict:
@@ -10638,16 +11531,29 @@ def _trainable_bias(module, fqn = "") -> bool:
     return bias.requires_grad or _is_lora_adapter_name(fqn)
 
 
-def _mx_autocast_forward(self, x):
+def _mx_autocast_forward(
+    self,
+    x,
+    weight = None,
+):
     # torchao's MX QAT matmul returns bfloat16 under autocast and asserts it matches x, whatever the weight dtype.
     from torchao.prototype.qat import MXFakeQuantizedLinear
+
+    if getattr(self, "_unsloth_qat_teacher", False):  # QAT distillation teacher: the 16-bit weight
+        return torch.nn.functional.linear(x, self.weight, self.bias)
 
     if x.dtype != torch.bfloat16 and torch.is_autocast_enabled(x.device.type):
         x = x.to(torch.bfloat16)
     # torchao flattens the input with .view, which raises on a strided (e.g. transposed) activation.
     if not x.is_contiguous():
         x = x.contiguous()
-    out = MXFakeQuantizedLinear.forward(self, x)
+    if weight is None:
+        out = MXFakeQuantizedLinear.forward(self, x)
+    else:  # merged QAT-LoRA (_qat_lora_merged.py): the same MX forward on W + s * B @ A
+        from torchao.prototype.qat.mx import _MXQuantizedForwardFakeQuantizedBackward
+        out = _MXQuantizedForwardFakeQuantizedBackward.apply(
+            x, weight, self.bias, self.activation_config, self.weight_config
+        )
     # Its backward flattens grad_output with .view too; a later transpose hands it a strided gradient.
     return _ContiguousGrad.apply(out) if out.requires_grad else out
 
@@ -10681,12 +11587,30 @@ def _nvfp4_qat_linear_op():
     )
     from torchao.prototype.mx_formats.utils import hp_data_dims_to_swizzled_scale_dims_nvfp4
 
-    def quantize(t, per_tensor, swizzled):
-        scale = per_tensor_amax_to_scale(torch.max(torch.abs(t))) if per_tensor else None
+    from ..kernels.nvfp4_fused_quant import nvfp4_amax, nvfp4_dequantize_fused, to_nvfp4_fused
+
+    from ..kernels.nvfp4_amax_cache import cached_weight_amax
+
+    def quantize(
+        t,
+        per_tensor,
+        swizzled,
+        weight = False,
+    ):
+        scale = None
+        if per_tensor:
+            from .qat_expert_stacks import nvfp4_nonzero_per_tensor_scale
+
+            # A trainable weight's amax is reused until optimizer.step() (micro batches, recomputes).
+            amax = cached_weight_amax(t, nvfp4_amax) if weight else nvfp4_amax(t)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
+        fused = to_nvfp4_fused(t, scale, swizzled)
+        if fused is not None:
+            return fused
         return NVFP4Tensor.to_nvfp4(t, per_tensor_scale = scale, is_swizzled_scales = swizzled)
 
     def quantize_weight(weight, per_tensor, swizzled, triton):
-        weight = quantize(weight, per_tensor, swizzled)
+        weight = quantize(weight, per_tensor, swizzled, weight = True)
         weight.use_triton_kernel = triton
         return weight
 
@@ -10707,6 +11631,11 @@ def _nvfp4_qat_linear_op():
     def per_tensor(t, like):
         scale = t.per_tensor_scale
         return like.new_ones((), dtype = torch.float32) if scale is None else scale.float()
+
+    def dequantize(qdata, scale, per_tensor_scale, has_per_tensor, swizzled, dtype):
+        return nvfp4_dequantize_fused(
+            qdata, scale, per_tensor_scale if has_per_tensor else None, dtype, swizzled
+        )
 
     @torch.library.custom_op(name, mutates_args = (), schema = forward_schema)
     def forward(x, weight, bias, act_per_tensor, w_per_tensor, w_swizzled, w_triton, mm_dtype):
@@ -10766,6 +11695,8 @@ def _nvfp4_qat_linear_op():
         # GEMM output or dense weight is live while the activation dequantizes (full fine-tuning peak).
         x_dq = w_dq = None
         if need_w:
+            x_dq = dequantize(x_qdata, x_scale, x_per_tensor_scale, act_per_tensor, False, x_dtype)
+        if need_w and x_dq is None:
             x_dq = NVFP4Tensor(
                 x_qdata,
                 x_scale,
@@ -10774,6 +11705,10 @@ def _nvfp4_qat_linear_op():
                 per_tensor_scale = x_per_tensor_scale if act_per_tensor else None,
             ).dequantize(x_dtype)
         if need_x:
+            w_dq = dequantize(
+                w_qdata, w_scale, w_per_tensor_scale, w_per_tensor, w_swizzled, w_dtype
+            )
+        if need_x and w_dq is None:
             # Positional: the swizzle flag is `_is_swizzled_scales` in torchao 0.15, `is_swizzled_scales` later.
             w_dq = NVFP4Tensor(
                 w_qdata,
@@ -10918,10 +11853,16 @@ def _register_nvfp4_qat_linear_v1(forward_v2, backward_v2, forward_schema):
     return forward
 
 
-def _nvfp4_qat_linear(self, x):
+def _nvfp4_qat_linear(
+    self,
+    x,
+    weight_tensor = None,
+):
     from torchao.prototype.qat import NVFP4FakeQuantizedLinear
 
     act, weight = self.activation_config, self.weight_config
+    if weight_tensor is None:
+        weight_tensor = self.weight
     op = None
     # The custom op covers torchao's CUDA kernel path with its QAT config (unswizzled, plain activation
     # quantizer); anything else, or a torchao without these internals, keeps torchao's own forward.
@@ -10931,11 +11872,16 @@ def _nvfp4_qat_linear(self, x):
         except Exception:
             op = None
     if op is None:
-        return NVFP4FakeQuantizedLinear.forward(self, x)
+        if weight_tensor is self.weight:
+            return NVFP4FakeQuantizedLinear.forward(self, x)
+        from torchao.prototype.qat.nvfp4 import _NVFP4QuantizedForwardFakeQuantizedBackward
+        return _NVFP4QuantizedForwardFakeQuantizedBackward.apply(
+            x, weight_tensor, self.bias, act, weight
+        )
     mm_dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else None
     return op(
         x,
-        self.weight,
+        weight_tensor,
         self.bias,
         act.use_per_tensor_scale,
         weight.use_per_tensor_scale,
@@ -10945,9 +11891,15 @@ def _nvfp4_qat_linear(self, x):
     )[0]
 
 
-def _nvfp4_any_rank_forward(self, x):
+def _nvfp4_any_rank_forward(
+    self,
+    x,
+    weight = None,
+):
     # torchao's NVFP4FakeQuantizedLinear flattens only rank-3 inputs (vision layers see rank 4+), and
     # its quantizer asserts contiguous bfloat16 / float32 activations (nvfp4_quantize).
+    if getattr(self, "_unsloth_qat_teacher", False):  # QAT distillation teacher: the 16-bit weight
+        return torch.nn.functional.linear(x, self.weight, self.bias)
     out_dtype = None
     # float16 autocast hands over float16 activations (an earlier Linear / SDPA); prepare only
     # admits bfloat16 / float32 weights, so quantize from the weight dtype and return what an
@@ -10958,7 +11910,8 @@ def _nvfp4_any_rank_forward(self, x):
     x2 = x if x.dim() == 2 else x.reshape(-1, x.shape[-1])
     if not x2.is_contiguous():
         x2 = x2.contiguous()
-    out = _nvfp4_qat_linear(self, x2)
+    # weight: merged QAT-LoRA (_qat_lora_merged.py) passes W + s * B @ A.
+    out = _nvfp4_qat_linear(self, x2, weight)
     if x.dim() != 2:
         out = out.view(*x.shape[:-1], out.shape[-1])
     return out if out_dtype is None or out.dtype == out_dtype else out.to(out_dtype)
@@ -11014,7 +11967,11 @@ def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
 
 
 def _prepare_model_for_qat(
-    model: torch.nn.Module, qat_scheme: Union[str, TorchAOConfig]
+    model: torch.nn.Module,
+    qat_scheme: Union[str, TorchAOConfig],
+    lora_mode: Optional[str] = None,
+    lora_default: str = "base",
+    lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
     try:
@@ -11252,13 +12209,70 @@ def _prepare_model_for_qat(
     _reinstall_input_require_grads(require_grads_owners)
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
+    # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
+    from ._qat_fp8_ste import install_float8_fake_quant_ste
+
+    install_float8_fake_quant_ste(model)
+    # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
+    from .qat_expert_stacks import prepare_expert_stacks_for_qat
+    from ._qat_lora_merged import (
+        install_qat_lora_merged,
+        qat_lora_mode_from_legacy,
+        resolve_qat_lora_mode,
+    )
+
+    # get_peft_model defaults to "auto" (merged); direct callers keep base-only QAT unless they ask.
+    lora_mode = qat_lora_mode_from_legacy(lora_mode, lora_merged)
+    lora_mode = resolve_qat_lora_mode(lora_mode, default = lora_default)
+    if lora_mode == "auto":
+        from .qat_expert_stacks import merged_expert_stacks_refusal
+
+        # "auto" falls back to base-only QAT where merged training cannot apply; "merged" raises below.
+        refusal = merged_expert_stacks_refusal(model, torchao_config)
+        if refusal is not None:
+            warnings.warn(
+                "Unsloth: QAT trains the base only (qat_lora_mode = 'base'), since merged QAT-LoRA cannot "
+                f"train this model's MoE expert stacks: {refusal}.",
+                stacklevel = 2,
+            )
+            lora_mode = "base"
+    # Merged QAT-LoRA: LoRA-adapted frozen stacks train on Q(W + delta) (models/_qat_lora_merged_experts.py).
+    # A distilling model's teacher is its 16-bit base: refuse before the in-place rounding of frozen stacks.
+    expert_stacks = prepare_expert_stacks_for_qat(
+        model,
+        torchao_config,
+        lora_merged = lora_mode != "base",
+        refuse_rounding = "qat_distill"
+        if getattr(model, "_unsloth_qat_distill", None) is not None
+        else None,
+    )
+    if lora_mode != "base":
+        # Before the memo and the in-place rounding: both treat the base weight as the quantized one.
+        from ._qat_lora_merged_experts import lora_merged_expert_stack_count
+        merged = install_qat_lora_merged(
+            model, strict = lora_mode == "merged"
+        ) + lora_merged_expert_stack_count(model)
+        if merged:
+            print(
+                f"Unsloth: QAT trains the merged weight Q(W + s * B @ A) on {merged} LoRA layers, so the "
+                "quantized merged export is the trained model. qat_lora_mode = 'base' fake quantizes the "
+                "frozen base only (quantized base + 16-bit adapter serving)."
+            )
+        elif lora_mode == "merged":
+            warnings.warn(
+                "Unsloth: qat_lora_mode = 'merged' found no LoRA layer over a fake quantized base; "
+                "QAT trains the base only.",
+                stacklevel = 2,
+            )
     from ._qat_weight_memo import install_qat_weight_memo
 
     install_qat_weight_memo(model)
-    _record_qat_engagement(model, torchao_config)
+    _record_qat_engagement(model, torchao_config, expert_stacks)
     from ._qat_round import round_frozen_qat_weights
 
-    round_frozen_qat_weights(model)
+    # A distilling model's teacher is its 16-bit base: keep the base weights off the QAT grid.
+    if getattr(model, "_unsloth_qat_distill", None) is None:
+        round_frozen_qat_weights(model)
 
     return model
 
@@ -11300,14 +12314,19 @@ def _qat_grouped_linear_guard(model, torchao_config):
         )
 
 
-def _record_qat_engagement(model, torchao_config):
-    """Store how many layers QAT fake-quantizes on the model (unsloth.precision.engaged); under
-    UNSLOTH_STRICT_ENGAGE=1 a scheme that wrapped nothing raises instead of training unquantized."""
+def _record_qat_engagement(
+    model,
+    torchao_config,
+    expert_stacks = 0,
+):
+    """Store how many layers (plus packed MoE expert stacks) QAT fake-quantizes on the model
+    (unsloth.precision.engaged); under UNSLOTH_STRICT_ENGAGE=1 a scheme that wrapped nothing raises instead of
+    training unquantized."""
     from ..precision import record, require
 
     scheme = getattr(torchao_config, "qat_scheme", None)
     name = "qat:" + (scheme if isinstance(scheme, str) else "custom")
-    count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__)
+    count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__) + expert_stacks
     record(model, name, count)
     require(name, count, "no Linear / Embedding layer matched the scheme's filters")
 
@@ -11344,6 +12363,7 @@ patch_hf_quantizer()
 
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
+from ..kernels.dequant_cache import vllm_engine_loaded as _vllm_engine_loaded
 
 patch_peft_dora_factored_norm()
 
@@ -11625,8 +12645,42 @@ def begin_block_swap_load(
     if not offload_layers and not embeddings:
         return contextlib.nullcontext()
     if embeddings:
-        return load_layers_to_host(offload_layers, placement = "spread", embeddings = True)
-    return load_layers_to_host(offload_layers, placement = "spread")
+        context = load_layers_to_host(offload_layers, placement = "spread", embeddings = True)
+    else:
+        context = load_layers_to_host(offload_layers, placement = "spread")
+    if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
+        return _hold_host_layers_through_dispatch(context)
+    return context
+
+
+@contextlib.contextmanager
+def _hold_host_layers_through_dispatch(context):
+    """A map over several cards is dispatched by accelerate after the load, and its AlignDevicesHook.init_hook would
+    move the layers already in host RAM back onto their mapped card (the swap's home card). Skip only that move: the
+    hook still routes their inputs to that card, where the swap streams the weights."""
+    with context as state:
+        try:
+            from accelerate.hooks import AlignDevicesHook
+        except ImportError:
+            yield state
+            return
+        original = AlignDevicesHook.init_hook
+
+        @functools.wraps(original)
+        def init_hook(self, module):
+            layers = getattr(state, "layers", None)
+            if not self.offload and layers is not None:
+                held = [layers[i] for i in getattr(state, "done", ())]
+                held += list(getattr(state, "embeddings", None) or ())
+                if any(module is sub for owner in held for sub in owner.modules()):
+                    return module
+            return original(self, module)
+
+        AlignDevicesHook.init_hook = init_hook
+        try:
+            yield state
+        finally:
+            AlignDevicesHook.init_hook = original
 
 
 def auto_plan_depth(prefetch_depth):
@@ -11643,6 +12697,23 @@ def planned_prefetch_depth(device_map_planner_kwargs):
     return depth if depth == "auto" else int(depth)
 
 
+def _block_swap_targets(model, lora_config, swapped):
+    if lora_config is None:
+        return True
+    from copy import copy
+    from peft.tuners.tuners_utils import (
+        _maybe_include_all_linear_layers,
+        check_target_module_exists,
+    )
+
+    config = _maybe_include_all_linear_layers(copy(lora_config), model)
+    return any(
+        check_target_module_exists(config, name)
+        and any(id(param) in swapped for param in module.parameters())
+        for name, module in model.named_modules()
+    )
+
+
 def block_swap_shaped(
     model,
     init_lora_weights = True,
@@ -11655,6 +12726,26 @@ def block_swap_shaped(
     use_dora = getattr(lora_config, "use_dora", use_dora)
     modules_to_save = getattr(lora_config, "modules_to_save", modules_to_save)
     use_kasa = getattr(lora_config, "kasa_config", None) is not None
+    init = init_lora_weights.lower() if isinstance(init_lora_weights, str) else None
+    # A swapped block's next fetch undoes base rewrites; MiCA reads the base, which an evicted placeholder can't serve.
+    rewrites = init is not None and (
+        init.split("_niter_")[0] in RESIDUAL_INIT_LORA_WEIGHTS or init.startswith("astra")
+    )
+    if swapper is not None and (rewrites or init == "mica"):
+        swapped = {
+            id(param)
+            for block in getattr(swapper, "blocks", ())
+            if rewrites or not block.resident
+            for param in block.params
+        }
+        if swapped and _block_swap_targets(model, lora_config, swapped):
+            raise ValueError(
+                f"Unsloth: `init_lora_weights = {init_lora_weights!r}` "
+                + ("rewrites" if rewrites else "reads")
+                + " the base weights of its target layers, but from_pretrained(offload_layers = ...) "
+                "moved them to host memory. Load without offload_layers and pass "
+                "get_peft_model(offload_layers = ...) instead, which swaps the layers after the init."
+            )
     if use_dora or use_kasa or modules_to_save:
         evicted = {
             id(param)
@@ -11663,21 +12754,7 @@ def block_swap_shaped(
             for param in block.params
         }
         if evicted and (use_dora or use_kasa):
-            targeted = True
-            if lora_config is not None:
-                from copy import copy
-                from peft.tuners.tuners_utils import (
-                    _maybe_include_all_linear_layers,
-                    check_target_module_exists,
-                )
-
-                config = _maybe_include_all_linear_layers(copy(lora_config), model)
-                targeted = any(
-                    check_target_module_exists(config, name)
-                    and any(id(param) in evicted for param in module.parameters())
-                    for name, module in model.named_modules()
-                )
-            if targeted:
+            if _block_swap_targets(model, lora_config, evicted):
                 variant = "DoRA" if use_dora else "KaSA"
                 raise ValueError(
                     f"Unsloth: {variant} needs real base weights to initialize, "
@@ -11724,9 +12801,11 @@ def finish_block_swap_load(
     model,
     state,
     prefetch_depth = 2,
+    auto = False,
 ):
     """Install the swap over the layers `begin_block_swap_load` moved, once the loader is done
-    patching (their host copies are what the slot pool streams)."""
+    patching (their host copies are what the slot pool streams). `auto`: the count came from
+    offload_layers = "auto", so get_peft_model may re-plan it once the adapters are known."""
     if state is None or getattr(state, "layers", None) is None or not state.indices:
         return None
     head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
@@ -11752,6 +12831,8 @@ def finish_block_swap_load(
     )
     state.layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if auto and swapper is not None:
+        model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
 
 
@@ -11773,18 +12854,96 @@ def _offload_embedding_for_room(model, require_frozen = True):
 _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
+def _optimizer_state_bytes_per_param(optim):
+    """Optimizer state bytes per trainable parameter, grad excluded; paged 32-bit states are charged as resident."""
+    name = str(getattr(optim, "value", optim) or "").lower()
+    if "8bit" in name or "8_bit" in name:
+        return 3 if "ademamix" in name else 2
+    if "4bit" in name:
+        return 1
+    if "fp8" in name:
+        return 2
+    if "galore" in name or "apollo" in name:
+        return 12
+    if "paged" in name:
+        return 12 if "ademamix" in name else 4 if "lion" in name else 8
+    if "ademamix" in name:
+        return 16
+    if "lomo" in name or "adafactor" in name:
+        return 4
+    if any(k in name for k in ("muon", "sgd", "rmsprop", "adagrad", "lion")):
+        return 8
+    return 12
+
+
+def _state_size_module():
+    from ..optimizers import state_size
+    return state_size
+
+
+def _optimizer_state_bytes(
+    params,
+    optim,
+    model = None,
+    args = None,
+    options = None,
+):
+    """4-bit / fp8 AdamW and Muon are priced per tensor by state_size: small or unaligned tensors keep fp32 state."""
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    muon = name in ("muon", "muon_8bit")
+    if "4bit" in name or "fp8" in name or muon:
+        try:
+            state_size = _state_size_module()
+            kw = dict(model = model, args = args, options = options)
+            total = state_size.total_state_bytes("muon" if muon else name, params, **kw)
+            if total is not None and muon:
+                total += state_size.muon_workspace_bytes(params, **kw)
+        except Exception:
+            total = None
+        if total is not None:
+            return int(total)
+    per = _optimizer_state_bytes_per_param(name)
+    if "rmsprop" in name and per == 8 and options:
+        # torch RMSprop: momentum_buffer with momentum > 0, grad_avg when centered (fp32 each).
+        per += 4 * bool(options.get("momentum", 0)) + 4 * bool(options.get("centered", False))
+    return sum(p.numel() for p in params) * per
+
+
+def _load_plan_left_out_expert_lora(model):
+    """True when the load found no count that fits expert-stack LoRA, so it priced only dense-linear adapters."""
+    return any(getattr(m, EXPERT_LORA_NOTE_ATTR, None) for m in _wrapper_chain(model))
+
+
+def _optimizer_outgrows_load_plan(
+    model,
+    optim,
+    args = None,
+    options = None,
+):
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    if not name:
+        return False
+    params = [p for p in model.parameters() if p.requires_grad]
+    return _optimizer_state_bytes(params, name, model, args, options) > _optimizer_state_bytes(
+        params, "adamw_8bit"
+    )
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
     trainable = True,
     batch_size = None,
+    optim = None,
+    args = None,
+    options = None,
 ):
-    # Grads, AdamW's two fp32 moments and the foreach temp; before get_peft_model every param still says requires_grad.
+    # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
-        extra = sum(
-            p.numel() * (p.element_size() + 12) for p in model.parameters() if p.requires_grad
-        )
+        params = [p for p in model.parameters() if p.requires_grad]
+        extra = sum(p.numel() * p.element_size() for p in params)
+        extra += _optimizer_state_bytes(params, optim, model, args, options)
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
     reserve = estimate_training_reserve_bytes(
         model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra
@@ -11813,6 +12972,24 @@ def _gc_keep_layers_env():
         return 0
 
 
+def _gc_keep_max_bytes(device = None):
+    """Byte cap on "auto"'s kept activations: GB, or "N%" of the card's memory. Explicit counts are not capped."""
+    value = os.environ.get("UNSLOTH_GC_KEEP_MAX_GB", "").strip().lower()
+    if value == "":
+        return None
+    try:
+        if value.endswith("%"):
+            share = float(value[:-1]) / 100.0
+            total = int(torch.cuda.get_device_properties(device).total_memory)
+            return max(0, int(total * share))
+        return max(0, int(float(value) * 2**30))
+    except Exception:
+        logger.warning(
+            f"Unsloth: UNSLOTH_GC_KEEP_MAX_GB = {value!r} is not a number of GB or a percentage; ignored."
+        )
+        return None
+
+
 def _local_numel(t):
     """Elements this rank holds: an FSDP2 DTensor's numel() is the global size, its shard is local."""
     local = getattr(t, "_local_tensor", None)
@@ -11828,25 +13005,29 @@ def _foreign_cuda_bytes(device):
         return 0
 
 
-def _default_checkpoint_skip_allowed():
+def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
-    vLLM engine sharing the card (its standby mode hands memory back and takes it again)."""
-    import sys
-
+    vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
+    under torchrun, with plain DDP, tensor parallel, pipeline parallel, FSDP2 or expert parallel
+    (_AutoCheckpointSkip._default_layout). UNSLOTH_GC_KEEP_LAYERS_DDP = 0 turns off all distributed defaults;
+    _TP / _PP / _FSDP2 / _EP = 0 turn off one layout."""
     if not torch.cuda.is_available():
         return False
-    if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+    if _vllm_engine_loaded():
         return False
+    if distributed_ok and os.environ.get("UNSLOTH_GC_KEEP_LAYERS_DDP", "1").strip() == "0":
+        distributed_ok = False
     for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE"):
         try:
-            if int(os.environ.get(key, "1")) > 1:
+            if int(os.environ.get(key, "1")) > 1 and not distributed_ok:
                 return False
         except ValueError:
             return False
     dist = getattr(torch, "distributed", None)
     try:
         if (
-            dist is not None
+            not distributed_ok
+            and dist is not None
             and dist.is_available()
             and dist.is_initialized()
             and dist.get_world_size() > 1
@@ -11857,11 +13038,31 @@ def _default_checkpoint_skip_allowed():
     return True
 
 
+def _pipeline_stand_in(layer):
+    """A pipeline parallel pass-through for a decoder layer another stage owns (never checkpointed, no weights)."""
+    return bool(getattr(layer, "_unsloth_pipeline_stand_in", False))
+
+
+def _fsdp2_sharded(model):
+    try:
+        from torch.distributed.fsdp import FSDPModule
+    except ImportError:
+        try:
+            from torch.distributed._composable.fsdp import FSDPModule
+        except ImportError:
+            return False
+    try:
+        return any(isinstance(module, FSDPModule) for module in model.modules())
+    except Exception:
+        return False
+
+
 class _AutoCheckpointSkip:
     """Plan checkpoint skips from measured memory, using the smallest count across ranks.
     One process: each training forward re-sizes the count for its batch shape within the same budget.
     quiet (the unset default): refusals print nothing; stands down if vLLM or a process group appears.
-    Multimodal inputs must stay within max_seq_length; tensor/pipeline parallel models are excluded.
+    Multimodal inputs must stay within max_seq_length. Pipeline stages each size their own layers, after the first
+    optimizer step.
     """
 
     MARGIN = 1 << 30
@@ -11892,8 +13093,13 @@ class _AutoCheckpointSkip:
         self.handles = []
         self.started = None
         self.no_grad_forward = False
+        self.unchecked = (
+            set()
+        )  # layers run unchecked in the first forward under non-reentrant checkpointing
+        self.non_reentrant = False
         self.before = None
         self.measured = set()
+        self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
         self.layer_rows = 1
         self.layer_batch = 1
@@ -11906,6 +13112,7 @@ class _AutoCheckpointSkip:
         self.fresh_grads = None
         self.grad_bytes = None
         self.fsdp_params = {}
+        self.pp_multi = None
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -11941,7 +13148,9 @@ class _AutoCheckpointSkip:
         eligible = [
             i
             for i, layer in enumerate(layers)
-            if i not in swapped and hasattr(layer, "gradient_checkpointing")
+            if i not in swapped
+            and hasattr(layer, "gradient_checkpointing")
+            and not _pipeline_stand_in(layer)
         ]
         if not eligible:
             return None
@@ -12070,19 +13279,53 @@ class _AutoCheckpointSkip:
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
             return
+        if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
+            # A whole step with no recompute to measure (checkpointing off, or another checkpoint): nothing to plan.
+            self._recheck_probes()
+            self.remove()
+            return
         if self.layer_bytes is not None:
+            if not self.stepped and self._pp_stage() is not None:
+                # Wait for the first step's peak: a stage holds several micro-batches before its first backward.
+                return
             self.plan(device)
 
     def _probe_pre_hook(self, index, module, args):
         if torch.compiler.is_compiling():
             return
+        if (
+            self.started is not None
+            and self.kept is None
+            and module.training
+            and (
+                not torch.is_grad_enabled()
+                or (not self.no_grad_forward and torch._C._current_graph_task_id() == -1)
+            )
+        ):
+            # A looped model (Inkling 2 Loop) runs some layers several times per forward; a kept layer then holds
+            # one set of activations per call. Forward calls are the reentrant checkpoint's no-grad pass, or grad
+            # calls outside backward under non-reentrant checkpointing; recomputes are neither.
+            self.calls[index] = self.calls.get(index, 0) + 1
         if self.started is None or index in self.measured or not module.training:
             return
         if not torch.is_grad_enabled():
             # The reentrant checkpoint's own forward: the next grad-mode call is its recompute.
             self.no_grad_forward = True
             return
-        if not self.no_grad_forward:
+        if (
+            not self.non_reentrant
+            and not self.no_grad_forward
+            and getattr(module, "gradient_checkpointing", False)
+            and torch._C._current_graph_task_id() == -1
+        ):
+            self.non_reentrant = True
+            self._uncheck_probes(after = index)
+        if self.non_reentrant:
+            # Only the layers left unchecked in the first forward keep their activations (and are measured);
+            # checkpointed forwards and their recomputes inside backward are not.
+            if index not in self.unchecked or torch._C._current_graph_task_id() != -1:
+                return
+        elif not self.no_grad_forward:
             if not self.quiet:
                 print(
                     'Unsloth: checkpoint_skip_layers = "auto" needs reentrant gradient checkpointing; unchanged.'
@@ -12093,7 +13336,50 @@ class _AutoCheckpointSkip:
         if hidden is not None and hidden.is_cuda:
             self.layer_rows = hidden.shape[-2] if hidden.dim() >= 3 else hidden.shape[0]
             self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
-            self.before = (index, torch.cuda.memory_allocated(hidden.device), hidden.device)
+            self.before = (
+                index,
+                torch.cuda.memory_allocated(hidden.device),
+                hidden.device,
+                self._recompute_kept_bytes(hidden.device),
+            )
+
+    @staticmethod
+    def _recompute_kept_bytes(device):
+        # A packed GGUF Linear's recompute keeps its decoded weight for its backward; a kept layer never does.
+        # None with a warm dequant cache: a cached weight was allocated before the measurement, so subtract nothing.
+        import sys
+
+        kept = getattr(sys.modules.get("unsloth.models.gguf_packed"), "recompute_kept_bytes", None)
+        if kept is None:
+            return 0
+        cached = getattr(sys.modules.get("unsloth.kernels.dequant_cache"), "cached_count", None)
+        return None if cached is not None and cached() else kept(device)
+
+    def _uncheck_probes(self, after):
+        """A checkpointed layer called in grad mode outside backward: non-reentrant checkpointing (Unsloth's under
+        torchrun DDP), or transformers >= 5.23 calling the hooks outside the checkpoint. Neither shows what a kept
+        layer holds (the non-reentrant forward keeps nothing, its recompute is inside backward and not a module
+        call on 5.23+). So the rest of this first training forward runs one later eligible layer of each kind
+        unchecked, and its forward is measured as the reentrant recompute is."""
+        kinds = {}
+        for i in self._eligible():
+            if i > after:
+                layer = self.layers[i]
+                kinds[(type(layer).__name__, getattr(layer, "attention_type", None))] = i
+        self.unchecked = set(kinds.values())
+        for i in self.unchecked:
+            layer = self.layers[i]
+            current = layer.__dict__.pop("gradient_checkpointing", None)
+            _skip_aware_flag(type(layer))
+            if current is not None:
+                layer.__dict__["_unsloth_gc_flag"] = current
+            layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    def _recheck_probes(self):
+        for i in self.unchecked:
+            if 0 <= i < len(self.layers):
+                self.layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+        self.unchecked = set()
 
     def _probe_hook(self, index, module, args, output):
         if torch.compiler.is_compiling():
@@ -12101,11 +13387,18 @@ class _AutoCheckpointSkip:
         if self.before is None or self.before[0] != index or index in self.measured:
             return
         device = self.before[2]
-        cost = max(0, torch.cuda.memory_allocated(device) - self.before[1])
+        cost = torch.cuda.memory_allocated(device) - self.before[1]
+        kept = self._recompute_kept_bytes(device)
+        if kept is not None and self.before[3] is not None:
+            cost -= kept - self.before[3]
+        cost = max(0, cost)
         self.measured.add(index)
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
         self.before = None
+        if index in self.unchecked:
+            module.__dict__.pop("_unsloth_skip_checkpoint", None)
+            self.unchecked.discard(index)
 
     def _seq_exponent(self):
         """Activation growth with sequence length: 1 for SDPA / flash / flex, 2 for anything that
@@ -12167,18 +13460,10 @@ class _AutoCheckpointSkip:
         initialized = dist is not None and dist.is_available() and dist.is_initialized()
         if not distributed and not (initialized and dist.get_world_size() > 1):
             return count
-        try:
-            from .tp_native import is_tensor_parallel
-            from .pp_native import is_pipeline_parallel
-            sharded = is_tensor_parallel(self.model) or is_pipeline_parallel(self.model)
-        except Exception:
-            sharded = False
-        if sharded:
-            # Stages / shards hold different layers and memory: one K does not fit all ranks.
-            print(
-                'Unsloth: checkpoint_skip_layers = "auto" does not plan tensor / pipeline parallel models; every layer stays checkpointed.'
-            )
-            return 0
+        if self._distributed_layout() == "pp":
+            # Stages plan apart: a world collective would deadlock the schedule. A stage's tp peers and dp
+            # replicas must agree: a recompute re-runs tp collectives.
+            return self._agree_within_stage(count, device) if initialized else 0
         if not initialized:
             print(
                 'Unsloth: checkpoint_skip_layers = "auto" under torchrun needs the process group before the second step; every layer stays checkpointed.'
@@ -12204,12 +13489,33 @@ class _AutoCheckpointSkip:
 
     def plan(self, device):
         self.remove()
+        self._recheck_probes()
+        single = self._single_process()
+        layout = None if single else self._distributed_layout()
+        # Every DDP / TP / FSDP2 rank still votes (0 if none kept), or the others hang in the agreement collective.
+        vote_only = False
         if self.quiet and (
-            not _default_checkpoint_skip_allowed()
+            not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
+            or (not single and not self._default_layout(layout))
         ):
-            self.kept = []
-            return self.kept
+            if single or not self._default_layout(layout) or layout == "pp":
+                self.kept = []
+                return self.kept
+            vote_only = True
+        in_flight, microbatches, multi = 1, 1, None
+        if layout == "pp":
+            multi = self._pp_multi_stage()
+            if multi is False:
+                self.kept = []
+                return self.kept
+            if multi is not None:
+                microbatches = max(1, int(multi["microbatches"]))
+            else:
+                in_flight, microbatches = self._pp_in_flight()
+                if in_flight is None:
+                    self.kept = []
+                    return self.kept
         allocated_start = self.started
         peak = (
             self.step_peak
@@ -12219,7 +13525,11 @@ class _AutoCheckpointSkip:
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
         max_seq = max(rows, self.target_seq or getattr(self.model, "max_seq_length", None) or rows)
-        batch = max(self.target_batch or 0, self.layer_batch)
+        target = self.target_batch or 0
+        if layout == "pp" and target:
+            # Trainer batch split into micro-batches (ceil).
+            target = -(-target // max(1, microbatches))
+        batch = max(target, self.layer_batch)
         tokens = max(1.0, batch * max_seq / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
@@ -12245,16 +13555,41 @@ class _AutoCheckpointSkip:
         self.optimizers = []
         self.fsdp_params.clear()
         usable = usable_cuda_bytes(device)
+        margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
-        budget = headroom * self.FRACTION - self.MARGIN
-        per_layer = self.layer_bytes * scale
-        count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        single = self._single_process()
-        count = count if single else self._agree_across_ranks(count, device)
-        self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
+        # Under torchrun the ranks agree: MIN over the world (DDP / TP / FSDP2), over each stage (PP).
+        # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
+        budget = headroom * self.FRACTION - margin
+        free_budget = budget
+        cap = _gc_keep_max_bytes(device)
+        if cap is not None:
+            budget = min(budget, cap)
+        per_layer = self.layer_bytes * scale * in_flight
+        if multi is not None:
+            counts = self._stage_counts(
+                [len(eligible) for eligible in self._stage_eligible(multi)],
+                multi["profile"],
+                budget,
+                self.layer_bytes * scale,
+            )
+            counts = self._agree_within_stage(counts, device)
+            self.kept = self._mark_stage_layers(multi, counts)
+            self.pp_multi = (multi, counts)
+        else:
+            count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+            count = self._loop_limited(count, per_layer, cap)
+            if vote_only:
+                count = 0
+            count = count if single else self._agree_across_ranks(count, device)
+            self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
         if self.kept:
             self._recount_offload()
         self.applied = self.planned = self.forward_count = len(self.kept)
+        if layout == "pp" and self.kept:
+            # Rows each kept layer was sized for. A step holding more (a GPipe fallback) keeps proportionally fewer
+            # layers for that step only, decided from its own shape so a stage's ranks stay on the same layers.
+            self.pp_rows = in_flight * batch
+            self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
             self.sizing = dict(
                 usable = usable,
@@ -12265,23 +13600,59 @@ class _AutoCheckpointSkip:
                 batch = self.layer_batch,
                 exponent = self._seq_exponent(),
                 eligible = len(self._eligible()),
+                margin = margin,
+                cap = cap,
+                target = (batch, max_seq),
             )
+            self.peak_seen = self._reserved_peak(device)
+            # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
+            self.last_forward = ((self.layer_batch, rows), len(self.kept))
             self.handles.append(
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
             self._install_step_hooks(device)
             self.model._unsloth_auto_skip = self
+        capped = cap is not None and cap < free_budget
+        spent = len(self.kept) * per_layer / 2**30
+        held = self._kept_calls(self.kept) * per_layer / 2**30
+        budgeted = f"{spent:.2f} GB of a {max(0, budget) / 2**30:.2f} GB budget" + (
+            f" (capped by UNSLOTH_GC_KEEP_MAX_GB; free VRAM allowed {max(0, free_budget) / 2**30:.2f} GB)"
+            if capped
+            else " taken from free VRAM"
+        )
+        if held > spent:
+            # Looped layers (Inkling 2 Loop) hold one set of activations per call.
+            budgeted += f" (est. {held:.1f} GB held with looped layers counted per call" + (
+                "; within the cap)"
+                if capped
+                else (
+                    "; fits free VRAM)"
+                    if held * 2**30 <= max(0, headroom - margin)
+                    else "; later steps re-plan from the measured peak)"
+                )
+            )
+        hint = (
+            "Cap it with UNSLOTH_GC_KEEP_MAX_GB = N (GB, or N% of the card), "
+            "or recompute every layer with UNSLOTH_GC_KEEP_LAYERS = 0."
+        )
         if not self.quiet:
             print(
                 f'Unsloth: checkpoint_skip_layers = "auto" keeps {len(self.kept)} of {len(self.layers)} '
                 f"decoder layers un-checkpointed ({per_layer / 2**30:.2f} GB each, "
-                f"{max(0, headroom) / 2**30:.1f} GB headroom)"
-                + ("; shorter batches keep more." if self.sizing is not None else ".")
+                f"{max(0, headroom) / 2**30:.1f} GB headroom; {budgeted})"
+                + ("; shorter batches keep more. " if self.sizing is not None else ". ")
+                + hint
             )
-        elif self.kept or (self.sizing is not None and self.count_for(self.layer_batch, rows) > 0):
+        elif (
+            self.kept
+            or cap is not None
+            or (self.sizing is not None and self.count_for(self.layer_batch, rows) > 0)
+        ):
             print(
-                "Unsloth: gradient checkpointing skips the recompute of decoder layers whose activations fit in "
-                "free VRAM (UNSLOTH_GC_KEEP_LAYERS = 0 turns this off)."
+                f"Unsloth: gradient checkpointing keeps {len(self.kept)} of {len(self.layers)} decoder layers' "
+                f"activations instead of recomputing them, using {budgeted}"
+                + ("; shorter batches keep more. " if self.sizing is not None else ". ")
+                + hint
             )
         return self.kept
 
@@ -12344,6 +13715,76 @@ class _AutoCheckpointSkip:
         self.handles.append(handle)
         weakref.finalize(self, handle.remove)
 
+    @staticmethod
+    def _fraction_limit(device, total):
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+        try:
+            fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
+        except Exception:
+            fraction = 1.0
+        return int(total * fraction) if fraction < 1.0 else int(total)
+
+    def _card_margin(self, device):
+        """5% of usable memory (card minus others, under any fraction cap), at least MARGIN; not 5% of the card."""
+        try:
+            total = int(torch.cuda.get_device_properties(device).total_memory)
+        except Exception:
+            return self.MARGIN
+        capacity = min(total - _foreign_cuda_bytes(device), self._fraction_limit(device, total))
+        return max(self.MARGIN, max(0, capacity) // 20)
+
+    @staticmethod
+    def _reserved_peak(device):
+        try:
+            return int(torch.cuda.max_memory_reserved(device))
+        except Exception:
+            return None
+
+    def _fit_to_peak(self):
+        """Cut the budget on a new peak leaving under the margin free; peaks are never reset, so only new ones count."""
+        s = self.sizing
+        device = getattr(self, "device", None)
+        seen = getattr(self, "peak_seen", None)
+        if s is None or device is None or seen is None:
+            return
+        peak = self._reserved_peak(device)
+        if peak is None or peak <= seen:
+            return
+        self.peak_seen = peak
+        try:
+            free, total = torch.cuda.mem_get_info(device)
+            other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
+        except Exception:
+            return
+        limit = min(int(total) - other, self._fraction_limit(device, int(total)))
+        shortfall = s["margin"] - (limit - peak)
+        if shortfall <= 0:
+            return
+        usable = s["usable"] - shortfall / self.FRACTION
+        last = getattr(self, "last_forward", None)
+        if last is not None:
+            # The forward that peaked must give back the shortfall, even when it kept every eligible layer.
+            shape, kept = last
+            activation_peak, per_layer = self._terms(*shape)
+            if per_layer > 0:
+                fit = max(0, kept - int(math.ceil(shortfall / per_layer)))
+                cap = (
+                    ((fit + 1) * per_layer + s["margin"]) / self.FRACTION
+                    + activation_peak
+                    + s["optimizer"]
+                    - 1
+                )
+                usable = min(usable, cap)
+        s["usable"] = max(0, int(usable))
+        planned = self.count_for(*s["target"])
+        if planned < self.planned:
+            self.planned = planned
+            if not self.quiet:
+                print(
+                    f'Unsloth: checkpoint_skip_layers = "auto": training peaked {shortfall / 2**30:.2f} GB inside the '
+                    f"{s['margin'] / 2**30:.1f} GB margin, so it now keeps at most {planned} layers."
+                )
+
     def _apply(self, count):
         self.unmark()
         self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
@@ -12361,8 +13802,288 @@ class _AutoCheckpointSkip:
         return [
             i
             for i, layer in enumerate(self.layers)
-            if i not in swapped and hasattr(layer, "gradient_checkpointing")
+            if i not in swapped
+            and hasattr(layer, "gradient_checkpointing")
+            and not _pipeline_stand_in(layer)
         ]
+
+    def _pp_step_rows(self):
+        """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
+        stage = self._pp_stage()
+        shapes = getattr(stage, "_shapes", None)
+        if not shapes:
+            return None
+        try:
+            key = next(reversed(shapes))
+            if not (isinstance(key, tuple) and len(key) >= 5 and key[3]):
+                return None
+            mb, m, schedule = int(key[0]), int(key[2]), str(key[4]).lower()
+            if getattr(self, "pp_multi", None) is not None:
+                # Several stages: the profile already counts in-flight micro-batches, so only rows per micro-batch grow.
+                return mb
+            stages, index = int(stage.num_stages), int(stage.stage_index)
+            held = min(m, stages - index) if schedule == "1f1b" and m >= stages else m
+            return held * mb
+        except Exception:
+            return None
+
+    def _pp_step_pre_hook(self, module, args):
+        if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
+            return
+        rows = self._pp_step_rows()
+        planned_rows = getattr(self, "pp_rows", None)
+        if rows is None or not planned_rows:
+            return
+        multi = getattr(self, "pp_multi", None)
+        if multi is not None:
+            profile, counts = multi
+            if rows > planned_rows:
+                counts = [int(c * planned_rows // rows) for c in counts]
+            if sum(counts) != self.applied:
+                self.unmark()
+                self.kept = self._mark_stage_layers(profile, counts)
+                self.applied = len(self.kept)
+                self._recount_offload()
+            return
+        count = self.planned if rows <= planned_rows else int(self.planned * planned_rows // rows)
+        if count != self.applied:
+            self._apply(count)
+            self._recount_offload()
+
+    def _pp_stage(self):
+        try:
+            from .pp_native import pipeline_stage_of
+            return pipeline_stage_of(self.model)
+        except Exception:
+            return None
+
+    def _pp_multi_stage(self):
+        """None: one stage per rank. False: layers stay checkpointed (opt-out or unsized). Else in_flight_profile()."""
+        stage = self._pp_stage()
+        if stage is None or int(getattr(stage, "stages_per_rank", 1) or 1) == 1:
+            return None
+        if os.environ.get("UNSLOTH_GC_KEEP_LAYERS_PP_MULTI", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        try:
+            multi = stage.in_flight_profile()
+        except Exception:
+            multi = None
+        if not multi or not multi.get("profile"):
+            return False
+        if not getattr(stage, "owned_layers", None):
+            return False
+        return multi
+
+    @staticmethod
+    def _stage_counts(limits, profile, budget, per_layer):
+        """Greedy kept count per local stage (capped at its limit) so the profile's joint peak stays within budget."""
+        counts = [0] * len(limits)
+        if per_layer <= 0 or budget <= 0 or not profile:
+            return counts
+
+        def peak(c):
+            return max(sum(k * h for k, h in zip(c, held)) for held in profile) * per_layer
+
+        while True:
+            best = None
+            for s in range(len(counts)):
+                if counts[s] >= limits[s]:
+                    continue
+                counts[s] += 1
+                cost = peak(counts)
+                counts[s] -= 1
+                if cost <= budget and (best is None or cost < best[0]):
+                    best = (cost, s)
+            if best is None:
+                return counts
+            counts[best[1]] += 1
+
+    def _mark_stage_layers(self, multi, counts):
+        real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
+        chosen = []
+        for eligible, count in zip(self._stage_eligible(multi), counts):
+            count = max(0, min(int(count), len(eligible)))
+            if count:
+                chosen += [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)]
+        for i in chosen:
+            _mark_layer_kept(real[i])
+        return chosen
+
+    def _stage_eligible(self, multi):
+        real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
+        swapper = getattr(self.model, "_unsloth_block_swap", None)
+        swapped = set(getattr(swapper, "indices", None) or ())
+        return [
+            [
+                i
+                for i in indices
+                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+            ]
+            for _, indices in multi["stages"]
+        ]
+
+    def _layer(self, index):
+        """The real module of decoder layer `index` (a pipeline rank with several stages swaps some out)."""
+        real = getattr(self._pp_stage(), "owned_layers", None)
+        if real and index in real:
+            return real[index]
+        return self.layers[index] if 0 <= index < len(self.layers) else None
+
+    def _pp_in_flight(self):
+        """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
+        1F1B holds min(m, stages - index) (its warm-up depth), GPipe holds m. (None, None): not sized here."""
+        stage = self._pp_stage()
+        if stage is None:
+            return None, None
+        try:
+            if int(getattr(stage, "stages_per_rank", 1) or 1) != 1:
+                return (
+                    None,
+                    None,
+                )  # several stages per rank: layers swap in and out per forward
+            stages, index = int(stage.num_stages), int(stage.stage_index)
+            # Step keys (micro-batch, seq, m, train, schedule) set by PipelineParallel.
+            ran = [
+                (int(key[2]), str(key[4]).lower())
+                for key in (getattr(stage, "_shapes", None) or {})
+                if isinstance(key, tuple) and len(key) >= 5 and key[3]
+            ]
+            if not ran:
+                ran = [(int(stage.n_microbatches), str(getattr(stage, "schedule", "")).lower())]
+            held, most = 1, 1
+            for m, schedule in ran:
+                # 1F1B with m < stages runs as GPipe.
+                one_f_one_b = schedule == "1f1b" and m >= stages
+                held = max(held, min(m, stages - index) if one_f_one_b else m)
+                most = max(most, m)
+            return held, most
+        except Exception:
+            return None, None
+
+    def _agree_within_stage(self, count, device):
+        """MIN over this stage's ranks: one all-reduce per tp / dp mesh, entered only by this stage's ranks.
+        0 per count (no collective) when the meshes do not cover the stage's ranks."""
+        if isinstance(count, (list, tuple)):
+            counts = [int(c) for c in count]
+            agreed = self._agree_within_stage_values(counts, device)
+            return [0] * len(counts) if agreed is None else agreed
+        agreed = self._agree_within_stage_values([int(count)], device)
+        return 0 if agreed is None else agreed[0]
+
+    def _agree_within_stage_values(self, values, device):
+        dist = torch.distributed
+        stage = self._pp_stage()
+        if stage is None:
+            return None
+        if not bool(getattr(stage, "composed", False)):
+            return values
+        groups = []
+        for mesh in (
+            getattr(stage, "tp_mesh", None),
+            getattr(stage, "dp_mesh", None) or getattr(stage, "ddp_mesh", None),
+        ):
+            if mesh is None:
+                continue
+            try:
+                groups.append(mesh.get_group())
+            except Exception:
+                return None
+        covered = 1
+        for group in groups:
+            covered *= dist.get_world_size(group)
+        if covered * int(stage.num_stages) != dist.get_world_size():
+            return None
+        for group in groups:
+            backend = str(dist.get_backend(group))
+            on = device if "nccl" in backend and device is not None else torch.device("cpu")
+            agreed = torch.tensor(values, dtype = torch.int64, device = on)
+            dist.all_reduce(agreed, op = dist.ReduceOp.MIN, group = group)
+            values = [int(v) for v in agreed.tolist()]
+        return values
+
+    def _distributed_layout(self):
+        """'tp', 'pp', 'fsdp2', 'ep' or 'ddp'; None for cp, ep composed with another layout, DDP.join(), FSDP1
+        or no wrapper. Same on every rank."""
+        try:
+            from ..parallel_env import layout_signature
+            env = layout_signature()
+        except Exception:
+            env = None
+        if env is not None and env.get("cp", 1) != 1:
+            return None
+        try:
+            from .ep_native import is_expert_parallel
+            expert_parallel = is_expert_parallel(self.model)
+        except Exception:
+            expert_parallel = False
+        if expert_parallel or (env is not None and env.get("ep", 1) != 1):
+            # EP dispatch / combine are per-layer collectives: every rank keeps the same layers (MIN agreement).
+            if not expert_parallel or (
+                env is not None and any(env.get(key, 1) != 1 for key in ("tp", "pp"))
+            ):
+                return None
+            if _fsdp2_sharded(self.model):
+                return None
+            return "ep"
+        try:
+            from .pp_native import is_pipeline_parallel
+            if is_pipeline_parallel(self.model):
+                return "pp"
+        except Exception:
+            pass
+        try:
+            from .tp_native import is_tensor_parallel
+            if is_tensor_parallel(self.model):
+                return "tp"
+        except Exception:
+            pass
+        if env is not None and env.get("pp", 1) != 1:
+            return None  # pipeline launch, unsplit model: not sized here
+        if _fsdp2_sharded(self.model):
+            return "fsdp2"
+        if self._plain_ddp():
+            return "ddp"
+        return None
+
+    @staticmethod
+    def _default_layout(layout):
+        if layout == "ddp":
+            return True
+        if layout not in ("tp", "pp", "fsdp2", "ep"):
+            return False
+        key = "UNSLOTH_GC_KEEP_LAYERS_" + layout.upper()
+        return os.environ.get(key, "1").strip().lower() not in ("0", "false", "no", "off")
+
+    def _plain_ddp(self):
+        """Inside the forward of a DistributedDataParallel wrapping this model, with no tensor / pipeline / context /
+        expert parallel layout: every rank holds the same layers and the same batch shape. Every rank answers the
+        same (one launch, one layout), so it decides whether the ranks meet in the agreement collective."""
+        try:
+            from torch.nn.parallel import DistributedDataParallel
+            ddp = DistributedDataParallel._get_active_ddp_module()
+        except Exception:
+            return False
+        if (
+            ddp is None
+            or getattr(ddp, "_join_config", None) is not None
+            and ddp._join_config.enable
+        ):
+            return False
+        if not any(module is self.model for module in ddp.module.modules()):
+            return False
+        try:
+            from ..parallel_env import layout_signature
+            layout = layout_signature()
+            if any(layout.get(key, 1) != 1 for key in ("tp", "pp", "cp", "ep")):
+                return False
+        except Exception:
+            return False
+        return True
 
     @staticmethod
     def _single_process():
@@ -12393,18 +14114,56 @@ class _AutoCheckpointSkip:
         except Exception:
             pass
 
-    def count_for(self, batch, seq):
-        """Layers that fit for a training forward of batch x seq tokens (never sized below the measured shape)."""
+    def _terms(self, batch, seq):
         s = self.sizing
         rows, measured_batch = s["rows"], s["batch"]
         seq = max(rows, int(seq))
         batch = max(measured_batch, int(batch))
         scale = batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)
-        activation_peak = s["step"] * scale + s["persistent"]
-        budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - self.MARGIN
-        per_layer = self.layer_bytes * scale
+        return s["step"] * scale + s["persistent"], self.layer_bytes * scale
+
+    def count_for(self, batch, seq):
+        """Layers that fit a batch x seq training forward (never sized below the measured shape)."""
+        s = self.sizing
+        activation_peak, per_layer = self._terms(batch, seq)
+        budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - s.get(
+            "margin", self.MARGIN
+        )
+        if s.get("cap") is not None:
+            budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        return min(count, s["eligible"])
+        return min(self._loop_limited(count, per_layer, s.get("cap")), s["eligible"])
+
+    def _call_ratio(self):
+        """Calls per layer relative to the least-called one: forwards repeated before planning (paired or no-grad
+        trainer forwards, micro-batches) call every layer alike, only a loop calls some more often."""
+        base = min((c for c in self.calls.values() if c > 0), default = 1)
+        return {i: c / base for i, c in self.calls.items() if c > 0}
+
+    def _kept_calls(self, kept):
+        """Activation sets the kept layers hold in one forward: one per call of each."""
+        ratio = self._call_ratio()
+        return sum(max(1.0, ratio.get(i, 1.0)) for i in kept)
+
+    def _loop_limited(self, count, per_layer, cap):
+        """`count` unless a looped model (layers called several times per forward, Inkling 2 Loop) would hold more
+        than an explicit UNSLOTH_GC_KEEP_MAX_GB cap; then the most layers within it. Without a cap the plan is
+        unchanged: the peak-margin re-plan (_fit_to_peak) already trims a plan that comes close to the card."""
+        if (
+            cap is None
+            or count <= 0
+            or per_layer <= 0
+            or not any(r > 1 for r in self._call_ratio().values())
+        ):
+            return count
+        limit = cap
+        eligible = self._eligible()
+        n = len(eligible)
+        for fit in range(min(count, n), 0, -1):
+            chosen = [eligible[(k + 1) * n // fit - 1] for k in range(fit)]
+            if self._kept_calls(chosen) * per_layer <= limit:
+                return fit
+        return 0
 
     @property
     def pending(self):
@@ -12418,8 +14177,9 @@ class _AutoCheckpointSkip:
         if self.kept is None:
             return
         for i in self.kept:
-            if 0 <= i < len(self.layers):
-                self.layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+            layer = self._layer(i)
+            if layer is not None:
+                layer.__dict__.pop("_unsloth_skip_checkpoint", None)
         self.kept = []
 
     def _resize_pre_hook(self, module, args, kwargs):
@@ -12433,6 +14193,7 @@ class _AutoCheckpointSkip:
             return
         self.backward_seen = False
         self.forwards += 1
+        self._fit_to_peak()
         shape = None
         for key in ("input_ids", "inputs_embeds"):
             value = kwargs.get(key)
@@ -12442,6 +14203,10 @@ class _AutoCheckpointSkip:
         if shape is None and args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
             shape = args[0].shape
         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
+        self.last_forward = (
+            (self.sizing["target"] if shape is None else (shape[0], shape[1])),
+            count,
+        )
         if count != self.applied:
             self._apply(count)
         if count != self.forward_count:
@@ -12463,15 +14228,14 @@ def checkpoint_skip_pending():
 def skip_checkpointing(model, layers = 0):
     """get_peft_model(checkpoint_skip_layers = K | "max"): K decoder layers (evenly spaced; "max" =
     all) keep their activations instead of recomputing them in backward. Faster, at the cost of
-    each layer's activations on the card. Block-swapped layers keep checkpointing. "auto" (or
-    UNSLOTH_GC_KEEP_LAYERS when 0): _AutoCheckpointSkip. Left at 0 with UNSLOTH_GC_KEEP_LAYERS unset, "auto"
-    is the default on one process / one CUDA GPU without vLLM or block swap; UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
+    each layer's activations on the card. "auto" is the default with layers 0 and UNSLOTH_GC_KEEP_LAYERS unset
+    (one GPU, or torchrun with DDP, TP, PP, FSDP2 or EP; no vLLM or block swap). UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
     quiet = False
     if not layers:
         layers = _gc_keep_layers_env()
         if layers is None:
             quiet = (
-                _default_checkpoint_skip_allowed()
+                _default_checkpoint_skip_allowed(distributed_ok = True)
                 and getattr(model, "_unsloth_block_swap", None) is None
             )
             layers = "auto" if quiet else 0
@@ -12497,7 +14261,9 @@ def _mark_checkpoint_skips(model, layers):
     eligible = [
         i
         for i, layer in enumerate(layer_list)
-        if i not in swapped and hasattr(layer, "gradient_checkpointing")
+        if i not in swapped
+        and hasattr(layer, "gradient_checkpointing")
+        and not _pipeline_stand_in(layer)
     ]
     if layers == "max":
         chosen = eligible
@@ -12507,15 +14273,19 @@ def _mark_checkpoint_skips(model, layers):
             [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)] if count else []
         )
     for i in chosen:
-        layer = layer_list[i]
-        if not hasattr(layer, "gradient_checkpointing"):
-            continue
-        current = layer.__dict__.pop("gradient_checkpointing", None)
-        _skip_aware_flag(type(layer))
-        if current is not None:
-            layer.__dict__["_unsloth_gc_flag"] = current
-        layer.__dict__["_unsloth_skip_checkpoint"] = True
+        _mark_layer_kept(layer_list[i])
     return chosen
+
+
+def _mark_layer_kept(layer):
+    """One decoder layer keeps its activations (its gradient checkpointing flag reads False while marked)."""
+    if not hasattr(layer, "gradient_checkpointing"):
+        return
+    current = layer.__dict__.pop("gradient_checkpointing", None)
+    _skip_aware_flag(type(layer))
+    if current is not None:
+        layer.__dict__["_unsloth_gc_flag"] = current
+    layer.__dict__["_unsloth_skip_checkpoint"] = True
 
 
 from .._gc_kwargs import patch_gradient_checkpointing_enable_kwargs
@@ -12529,14 +14299,79 @@ def usable_cuda_bytes(device):
     free, total = torch.cuda.mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
-    try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
-    except Exception:
-        fraction = 1.0
+    fraction = _memory_fraction(device)
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)
     return max(0, int(usable))
+
+
+def remember_offload_max_memory(model, planner_kwargs):
+    """Keep the per-GPU `max_memory` the load was given on the model, so the offload_layers re-plans after the load
+    (get_peft_model, the trainer) stay inside the same budget instead of filling the card. Nothing is recorded
+    without a cap."""
+    budget = (planner_kwargs or {}).get("max_memory") if isinstance(planner_kwargs, dict) else None
+    if not isinstance(budget, dict) or model is None:
+        return None
+    from .loader_utils import _as_bytes
+
+    caps = {}
+    for key, value in budget.items():
+        if isinstance(key, bool) or not isinstance(key, int):
+            continue
+        size = _as_bytes(value)
+        if size is not None:
+            caps[key] = size
+    if caps:
+        model.__dict__["_unsloth_offload_max_memory"] = caps
+    return caps or None
+
+
+def _offload_device_caps(model):
+    for m in _wrapper_chain(model):
+        caps = m.__dict__.get("_unsloth_offload_max_memory") if hasattr(m, "__dict__") else None
+        if caps:
+            return caps
+    return None
+
+
+def _capped_usable_bytes(device, caps):
+    """usable_cuda_bytes, held under the load's `max_memory` for that card: the cap less what this process holds.
+    Negative when the process already holds more than the cap, so the planners reclaim the overage too."""
+    usable = usable_cuda_bytes(device)
+    if not caps:
+        return usable
+    index = device if isinstance(device, int) else getattr(torch.device(device), "index", None)
+    if index is None:
+        index = torch.cuda.current_device()
+    cap = caps.get(index)
+    if cap is None:
+        return usable
+    return min(usable, int(cap) - torch.cuda.memory_allocated(device))
+
+
+def _offload_free_bytes(model, devices):
+    """Bytes each of `devices` can give the offload plan: usable memory, under the load's max_memory if it set one."""
+    caps = _offload_device_caps(model)
+    return {device: _capped_usable_bytes(device, caps) for device in devices}
+
+
+def _memory_fraction(device):
+    """set_per_process_memory_fraction for `device` (1.0 when unset); torch < 2.6 has no getter, so the value
+    recorded when it was set."""
+    try:
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+        if get_fraction is not None:
+            return float(get_fraction(device))
+        from ..kernels.dequant_cache import _fraction
+
+        if device is not None:
+            device = (
+                torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
+            )
+        index = getattr(device, "index", None)
+        return _fraction(index if index is not None else torch.cuda.current_device())
+    except Exception:
+        return 1.0
 
 
 def offload_embedding_if_tight(
@@ -12558,9 +14393,71 @@ def offload_embedding_if_tight(
     if weight is None or weight.device.type != "cuda":
         return False
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
-    if usable_cuda_bytes(weight.device) >= reserve:
+    if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
+
+
+def embedding_tight_at_load(
+    model,
+    nbytes,
+    device,
+    seq_len = None,
+):
+    """Whether an embedding of `nbytes` placed on `device` leaves less than a step's reserve; None if unmeasurable."""
+    if estimate_training_reserve_bytes is None or not torch.cuda.is_available():
+        return None
+    try:
+        reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
+        return usable_cuda_bytes(device) - nbytes < reserve
+    except Exception:
+        return None
+
+
+def _gguf_planner_view(model):
+    try:
+        from .gguf_packed import gguf_offload_planner_view
+    except ImportError:
+        return contextlib.nullcontext()
+    return gguf_offload_planner_view(model)
+
+
+def _auto_offload_host_bytes(layers, indices):
+    """Host RAM the swapped layers take: only what BlockSwap moves (frozen, non-LoRA weights)."""
+    total = 0
+    for i in indices:
+        if _block_swap_swappable is not None:
+            params = [p for _, p in _block_swap_swappable(layers[i])]
+        else:
+            params = [
+                p
+                for n, p in layers[i].named_parameters()
+                if not p.requires_grad and "lora_" not in n
+            ]
+        total += sum(p.nbytes for p in params if p.device.type == "cuda")
+    return total
+
+
+def _reserve_is_measured():
+    """Older unsloth_zoo summed the loss and backward peaks, so its reserve ran high enough to refuse runs that fit."""
+    try:
+        return "flash_attention" in inspect.signature(estimate_training_reserve_bytes).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+class AutoOffloadDoesNotFit(RuntimeError):
+    """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
+
+
+def _auto_offload_too_big_message(batch_size, seq_len, reserve, free, swapped, n_layers):
+    return (
+        f"Unsloth: offload_layers = 'auto' cannot fit per_device_train_batch_size = {batch_size} at "
+        f"{seq_len} tokens: a training step needs about {reserve / 2**30:.2f} GiB of GPU memory, but only "
+        f"{max(0, free) / 2**30:.2f} GiB is free even with {swapped} of {n_layers} decoder layers in host RAM. "
+        "Lower per_device_train_batch_size (raise gradient_accumulation_steps to keep the effective batch) "
+        "or max_seq_length."
+    )
 
 
 def _auto_block_swap_indices(
@@ -12568,21 +14465,55 @@ def _auto_block_swap_indices(
     prefetch_depth,
     batch_size = None,
     seq_len = None,
+    strict = False,
+    optim = None,
+    args = None,
+    options = None,
 ):
-    """Layers to swap so each GPU keeps a training step's reserve free; [] when it already does."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
             "Run `pip install --upgrade unsloth_zoo`."
         )
     layers = find_decoder_layers(model)
+    strict = strict and _reserve_is_measured()
+    rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
     reserve, seq_len = _training_reserve_bytes(
-        model, seq_len, batch_size = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
+        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
-    indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+
+    def capped_free():
+        # Without a load-time max_memory the planner measures the cards itself, as before.
+        if _offload_device_caps(model) is None:
+            return {}
+        return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
+
+    with _gguf_planner_view(model):
+        indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+        with _gguf_planner_view(model):
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+    if (
+        indices
+        and host_offload_budget_bytes is not None
+        and (disk_tier_reason is None or disk_tier_reason() is not None)
+    ):
+        budget = host_offload_budget_bytes()
+        need = _auto_offload_host_bytes(layers, indices)
+        if budget is not None and need > budget:
+            message = (
+                f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
+                f"{budget / 2**30:.2f} GiB is free after the system reserve"
+            )
+            if strict:
+                raise AutoOffloadDoesNotFit(
+                    message
+                    + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
+                    "or set UNSLOTH_OFFLOAD_HOST_LIMIT."
+                )
+            print(message + ", so nothing is swapped.")
+            return []
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -12594,11 +14525,173 @@ def _auto_block_swap_indices(
             f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
+        if strict:
+            raise AutoOffloadDoesNotFit(
+                _auto_offload_too_big_message(
+                    rows, seq_len, reserve, reserve - left, len(indices), len(layers)
+                )
+            )
         print(
             f"Unsloth: offload_layers = 'auto' is still {left / 2**30:.2f} GiB short; "
             "lower max_seq_length, or load with from_pretrained(offload_layers = 'auto')."
         )
     return indices
+
+
+def _wrapper_chain(model):
+    """`model` and the models it wraps (PeftModel -> LoraModel -> the HF model), outermost first."""
+    chain, seen = [], set()
+    while model is not None and id(model) not in seen and hasattr(model, "__dict__"):
+        chain.append(model)
+        seen.add(id(model))
+        inner = model.__dict__.get("base_model")
+        if inner is None:
+            inner = model.__dict__.get("_modules", {}).get("base_model")
+        if inner is None:
+            inner = model.__dict__.get("_modules", {}).get("model")
+        model = inner
+    return chain
+
+
+EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
+
+
+def raise_if_expert_lora_shortfall(model, error):
+    """get_peft_model ran out of GPU memory on a model whose offload_layers = 'auto' plan found no layer count that
+    leaves room for LoRA on the expert stacks: raise the plan's reason and the way out instead of a bare OOM."""
+    note = next(
+        (
+            getattr(m, EXPERT_LORA_NOTE_ATTR)
+            for m in _wrapper_chain(model)
+            if getattr(m, EXPERT_LORA_NOTE_ATTR, None)
+        ),
+        None,
+    )
+    if note is None:
+        return
+    # Same exception type, so callers that catch out-of-memory errors still do.
+    raise torch.OutOfMemoryError(
+        "Unsloth: get_peft_model ran out of memory on the GPU creating the adapters. offload_layers = 'auto' "
+        f"warned at load: {note} Pass target_modules = "
+        '["q_proj", "k_proj", "v_proj", "o_proj"] (or other non-expert linears), lower the rank, or use a GPU with '
+        "more memory."
+    ) from error
+
+
+def _promote_disk_layers_to_spare_vram(
+    swapper,
+    reserve,
+    free,
+    margin = 2 * 1024**3,
+    caps = None,
+):
+    # UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps all spare memory free (disk and host RAM layers alike).
+    if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
+    keep = reserve + max(margin, reserve // 4)
+    # Host RAM layers are copied at the first training step (_promote_host_layers_at_step), measured as free then:
+    # a teacher placed after the constructor is counted, and memory freed after it is used.
+    if getattr(swapper, "promote_host_to_vram", None) is not None:
+        swapper.__dict__["_unsloth_host_promotion_keep"] = keep
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    moved = 0
+    promote = getattr(swapper, "promote_disk_to_vram", None)
+    if promote is not None:
+        try:
+            moved, _ = promote(budgets)
+        except Exception as e:
+            print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
+            return 0
+        if moved:
+            free = {device: _capped_usable_bytes(device, caps) for device in budgets}
+            budgets = {device: f - keep for device, f in free.items() if f > keep}
+    return moved
+
+
+def _replan_load_auto_offload_for_adapters(model, swapper):
+    """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
+    every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
+    only), bring back to the GPU the layers the smaller reserve no longer needs. Never moves more layers out, and
+    keeps the load-time plan when the restore does not fit or nothing would come back."""
+    # The load marked the HF model; get_peft_model hands its PEFT wrapper. Clear the mark wherever it lives.
+    chain = _wrapper_chain(model)
+    depth = next(
+        (
+            m.__dict__["_unsloth_offload_layers_load_auto"]
+            for m in chain
+            if "_unsloth_offload_layers_load_auto" in m.__dict__
+        ),
+        None,
+    )
+    for m in chain:
+        m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
+        # The load priced adamw_8bit: the trainer re-plans for a heavier optimizer or for adapters the load left out.
+        model._unsloth_offload_layers_optim = depth
+    if (
+        depth is None
+        # Under DDP each rank keeps its load-time plan (the ignore list follows the request).
+        or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
+        or getattr(model, "peft_config", None) is None
+        or auto_swap_indices is None
+        or estimate_training_reserve_bytes is None
+        or not torch.cuda.is_available()
+    ):
+        return swapper
+    old = list(getattr(swapper, "indices", None) or ())
+    if not old:
+        return swapper
+    layers = find_decoder_layers(model)
+    plan_depth = auto_plan_depth(depth)
+    reserve, _ = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)
+    restore = _offload_restore_bytes(swapper)
+    free = _offload_free_bytes(model, _layer_devices(layers))
+    if not free or any(need > free.get(device, 0) for device, need in restore.items()):
+        # Keep the load-time plan; _promote_disk_layers_for_trainer spends the room the real batch leaves.
+        model._unsloth_offload_disk_to_vram = True
+        return swapper
+    # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
+    per_layer = max(1, swapper.host_bytes() // len(old))
+    short = max(reserve - (f - restore.get(device, 0)) for device, f in free.items())
+    want = 0 if short <= 0 else -(-short // per_layer) + int(plan_depth)
+    if want > len(old) - 2:
+        return swapper
+
+    def point_at(swap):
+        # Every wrapper level that named the old swapper names the new one, so none keeps a removed swap.
+        layers._unsloth_block_swap = swap
+        for m in chain:
+            if m is model or "_unsloth_block_swap" in m.__dict__:
+                m._unsloth_block_swap = swap
+        return swap
+
+    swapper.remove()
+    point_at(None)
+    del swapper
+    try:
+        indices = _auto_block_swap_indices(model, plan_depth)
+        indices = old if len(indices) >= len(old) else indices
+        swapper = point_at(_attach_block_swap(model, indices, depth) if indices else None)
+    except Exception as e:
+        # remove() brought every layer back: put the load-time plan back.
+        print(f"Unsloth: offload_layers = 'auto' kept the load-time plan ({e}).")
+        return point_at(_attach_block_swap(model, old, depth))
+    new = len(getattr(swapper, "indices", None) or ())
+    if new < len(old):
+        # The trainer may still move more out for its real batch (re-planned layers are an "auto" plan).
+        model._unsloth_offload_layers_auto = depth
+        print(
+            f"Unsloth: offload_layers = 'auto' re-planned for the LoRA adapters: {len(old)} -> {new} of "
+            f"{len(layers)} decoder layers in host RAM."
+        )
+    return swapper
 
 
 def install_block_swap(
@@ -12613,6 +14706,10 @@ def install_block_swap(
     if existing is None and (
         not offload_layers or (offload_layers != "auto" and offload_layers <= 0)
     ):
+        if not use_gradient_checkpointing:
+            # A zero-layer "auto" load must not let the trainer swap layers without checkpointing.
+            for m in _wrapper_chain(model):
+                m.__dict__.pop("_unsloth_offload_layers_auto", None)
         return None
     if not use_gradient_checkpointing:
         raise ValueError(
@@ -12621,6 +14718,11 @@ def install_block_swap(
             "nothing to save and the slot pool runs dry mid-forward."
         )
     if existing is not None:
+        # get_peft_model passes 0 when the caller named no count.
+        if offload_layers in (None, "auto") or (
+            offload_layers == 0 and not isinstance(offload_layers, bool)
+        ):
+            return _replan_load_auto_offload_for_adapters(model, existing)
         return existing
     if getattr(model, "vllm_engine", None) is not None:
         raise ValueError(
@@ -12646,15 +14748,90 @@ def _layer_devices(layers):
     devices = set()
     for layer in layers:
         p = next(layer.parameters(), None)
-        if p is not None and p.device.type == "cuda":
-            devices.add(p.device)
+        device = None if p is None else p.device
+        if device is not None and device.type != "cuda":
+            # GGUF blocks held in host RAM next to their int8 codes: the layer still lives on their GPU.
+            device = next(
+                (
+                    m.__dict__["_unsloth_gguf_packed_home"]
+                    for m in layer.modules()
+                    if "_unsloth_gguf_packed_home" in m.__dict__
+                ),
+                device,
+            )
+        if device is not None and device.type == "cuda":
+            devices.add(device)
     return devices
 
 
-def _attach_block_swap(model, offload_layers, prefetch_depth):
+def _attach_block_swap(
+    model,
+    offload_layers,
+    prefetch_depth,
+    device = None,
+):
     layers = find_decoder_layers(model)
+    # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
+    # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
+    restored = []
+    try:
+        from .gguf_packed import (
+            _GGUF_OFFLOADED_LAYERS,
+            _drop_gguf_int8,
+            restore_offloaded_gguf_packed,
+        )
+        if not _GGUF_OFFLOADED_LAYERS:
+            pass
+        elif isinstance(offload_layers, (list, tuple)):
+            for i in offload_layers:
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        else:
+            restored = restore_offloaded_gguf_packed(model)
+    except ImportError:
+        pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
-    swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    try:
+        extra = {} if device is None else {"device": device}
+        swapper = _new_block_swap(
+            layers, offload_layers, prefetch_depth, placement = "spread", **extra
+        )
+    except BaseException:
+        if restored:
+            # No swap after all (host RAM, a bad index): the restored blocks go back to host RAM.
+            from .gguf_packed import offload_prepared_gguf_packed
+            offload_prepared_gguf_packed(restored)
+        raise
+    if swapper is not None:
+        from ._qat_lora_merged_experts import place_masters_for_offload
+        try:
+            place_masters_for_offload(model)
+        except Exception:
+            swapper.remove()
+            raise
+    if swapper is not None:
+        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
+        try:
+            from .gguf_packed import _drop_gguf_int8
+            for i in getattr(swapper, "indices", ()):
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        except ImportError:
+            pass
+    if restored:
+        # Layers left resident keep their codes: their blocks go back to host RAM.
+        from .gguf_packed import offload_prepared_gguf_packed
+        offload_prepared_gguf_packed(restored)
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
@@ -12777,7 +14954,12 @@ _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDP
 def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
     try:
-        return replan_auto_offload_for_trainer(trainer)
+        swapper = replan_auto_offload_for_trainer(trainer)
+        _promote_disk_layers_for_trainer(trainer)
+        _arm_measured_host_promotion(trainer)
+        return swapper
+    except AutoOffloadDoesNotFit:
+        raise
     except Exception as e:
         if not _REPLAN_FAILED_PRINTED:
             _REPLAN_FAILED_PRINTED = True
@@ -12967,12 +15149,23 @@ def _size_auto_checkpoint_skip_for_trainer(trainer):
         planner.target_seq = max(seq_len, getattr(model, "max_seq_length", None) or 0)
 
 
-def replan_auto_offload_for_trainer(trainer):
-    """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
+def _offload_restore_bytes(swapper):
+    restore = {}
+    for block in swapper.blocks:
+        if not getattr(block, "resident", False):
+            home = getattr(block, "home", None) or swapper.device
+            restore[home] = restore.get(home, 0) + block.nbytes()
+    for slots in getattr(swapper, "free", {}).values():
+        for slot in slots:
+            bufs = slot if isinstance(slot, dict) else slot[0]
+            for device, buf in bufs.items():
+                restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
+    return restore
+
+
+def _trainer_batch(trainer):
+    """(per_device_train_batch_size, rows per forward, seq_len, optim) the trainer runs with."""
     model = getattr(trainer, "model", None)
-    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
-        return None
     args = getattr(trainer, "args", None)
     batch_size = getattr(args, "per_device_train_batch_size", None) or _AUTO_OFFLOAD_BATCH_SIZE
     seq_len = (
@@ -12982,28 +15175,652 @@ def replan_auto_offload_for_trainer(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    rows = batch_size * (2 if pairs else 1)
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, _trainer_optim_name(trainer)
+
+
+def _trainer_optim_name(trainer):
+    args = getattr(trainer, "args", None)
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and pair and pair[0] is not None:
+        cls = pair[0]
+        module = str(getattr(cls, "__module__", "")).lower()
+        cls_name = str(getattr(cls, "__name__", "")).lower()
+        if getattr(cls, "_unsloth_muon_sr", False):
+            return "muon"
+        if module.startswith("unsloth.optimizers.adamw_4bit") and cls_name.startswith("adamw4bit"):
+            return "adamw_4bit_unsloth"
+        if module.startswith("torchao."):
+            try:
+                layout = _state_size_module().torchao_layout_name(cls)
+            except Exception:
+                layout = None
+            if layout:
+                return layout
+        return f"{module}.{cls_name}"
+    optim = getattr(args, "optim", None)
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    optim_args = "," + str(getattr(args, "optim_args", None) or "").replace(" ", "").lower()
+    if name in ("adamw_torch", "adamw_torch_fused"):
+        if ",unsloth_muon=" in optim_args:
+            return "muon"
+        # adamw_4bit.is_adamw_4bit_marked: the fused placeholder counts only on the CPU backend.
+        if ",unsloth_adamw_4bit=" in optim_args and (
+            name == "adamw_torch" or getattr(args, "use_cpu", False) is True
+        ):
+            return "adamw_4bit_unsloth"
+    return name
+
+
+def _trainer_optim_options(trainer):
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and len(pair) > 1 and isinstance(pair[1], dict):
+        return pair[1]
+    return None
+
+
+def _promote_disk_layers_for_trainer(trainer):
+    """Disk-tier layers get the room the real batch leaves; generating trainers skip it (generation isn't reserved)."""
+    model = getattr(trainer, "model", None)
+    if model is not None:
+        # Generate-promoted layers go back to disk first, so the training plan starts without them.
+        from ._decode_promote import demote_for_training
+        demote_for_training(model)
+    if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
+        return 0
+    for m in _wrapper_chain(model):
+        m.__dict__.pop("_unsloth_offload_disk_to_vram", None)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    if (
+        swapper is None
+        or _trainer_offload_replan_skip(trainer) not in (None, "optimizer")
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    ):
+        return 0
+    batch, rows, seq_len, optim = _trainer_batch(trainer)
+    args = getattr(trainer, "args", None)
+    strategy = getattr(args, "eval_strategy", None)
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and str(getattr(strategy, "value", strategy) or "no") != "no"
+    ):
+        # Eval keeps no grads, but its larger batch must still fit beside the promoted layers.
+        eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
+        rows = max(rows, eval_batch * (rows // batch))
+    # Floor at get_peft_model's batch-2 pricing: a shorter trainer seq_len must not overfill the card.
+    reserve = max(
+        _training_reserve_bytes(
+            model,
+            seq_len,
+            batch_size = rows,
+            optim = optim,
+            args = args,
+            options = _trainer_optim_options(trainer),
+        )[0],
+        _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
+    )
+    free = _offload_free_bytes(model, _layer_devices(find_decoder_layers(model)))
+    return _promote_disk_layers_to_spare_vram(
+        swapper, reserve, free, caps = _offload_device_caps(model)
+    )
+
+
+def _trainer_generates_or_teaches(trainer):
+    """A trainer that places a second model or generates during training (GKD / GOLD teachers, on-policy rollouts,
+    vLLM): read from its attributes and arguments, since such trainers also subclass SFTTrainer."""
+    if any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__):
+        return True
+    args = getattr(trainer, "args", None)
+    for owner in (trainer, args):
+        if owner is None:
+            continue
+        for name in (
+            "teacher_model",
+            "teacher_model_name_or_path",
+            "ref_model",
+            "reward_model",
+            "value_model",
+        ):
+            if getattr(owner, name, None) is not None:
+                return True
+        if (
+            getattr(owner, "use_vllm", False)
+            or getattr(owner, "generation_config", None) is not None
+        ):
+            return True
+    return False
+
+
+def _host_promotion_swapper(trainer):
+    model = getattr(trainer, "model", None)
+    swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
+    if swapper is None or getattr(swapper, "promote_host_to_vram", None) is None:
+        return None, None
+    return model, swapper
+
+
+def _promote_host_layers_at_step(trainer, inputs = None):
+    """First training step (and the first after an evaluate / predict): copy host RAM layers into the room the trainer
+    measured at its constructor (_promote_disk_layers_to_spare_vram's reserve plus margin), as free now. Once a whole
+    optimizer step has run, the room it left unused takes more (_promote_host_layers_measured)."""
+    model, swapper = _host_promotion_swapper(trainer)
+    if swapper is None:
+        return 0
+    moved = _promote_host_layers_by_estimate(trainer, model, swapper)
+    return moved + _promote_host_layers_measured(trainer, model, swapper, inputs)
+
+
+def _promote_host_layers_by_estimate(trainer, model, swapper):
+    keep = swapper.__dict__.get("_unsloth_host_promotion_keep")
+    if keep is None or swapper.__dict__.get("_unsloth_host_promoted_now", False):
+        return 0
+    # Tried once per train() run (each builds a new TrainerState): a later run whose card has room promotes then.
+    run = _host_promotion_run(trainer)
+    if run is not None and swapper.__dict__.get("_unsloth_host_promotion_run") is run:
+        return 0
+    swapper.__dict__["_unsloth_host_promotion_run"] = run
+    if _trainer_generates_or_teaches(trainer):
+        swapper.__dict__.pop("_unsloth_host_promotion_keep", None)
+        return 0
+    if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
+    # Same budget as the constructor's plan.
+    free = _offload_free_bytes(model, _layer_devices(find_decoder_layers(model)))
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    try:
+        moved, _ = swapper.promote_host_to_vram(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+        return 0
+    if moved:
+        swapper.__dict__["_unsloth_host_promoted_now"] = True
+        _demote_host_layers_before_eval(trainer)
+    return moved
+
+
+# The step's own peak can hide (a callback resets the peak counters, an empty_cache drops the cached blocks): the
+# estimate's share below which the measured need is never taken, and the room always left beside the measured step.
+_MEASURED_PROMOTION_FLOOR = 3
+_MEASURED_PROMOTION_MARGIN = 1536 * 1024**2
+_MEASURED_PROMOTION_MARGIN_SHARE = 16
+
+
+def _arm_measured_host_promotion(trainer):
+    """An offload_layers = "auto" plan streams layers it priced with the reserve estimate, which runs high (the fused
+    loss chunks its logits, the allocator slack is charged on everything): after the second optimizer step the room
+    that step left unused takes more host RAM layers (_promote_host_layers_measured). Same trainers as the promotion
+    the constructor prices; UNSLOTH_OFFLOAD_MEASURED_PROMOTION=0 turns it off."""
+    model = getattr(trainer, "model", None)
+    swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
+    if (
+        swapper is None
+        or getattr(swapper, "promote_host_to_vram", None) is None
+        or not getattr(swapper, "indices", None)
+        or (
+            getattr(model, "_unsloth_offload_layers_auto", None) is None
+            and getattr(model, "_unsloth_offload_layers_optim", None) is None
+        )
+        or _trainer_offload_replan_skip(trainer) not in (None, "optimizer")
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    ):
+        return None
+    batch, rows, seq_len, optim = _trainer_batch(trainer)
+    args = getattr(trainer, "args", None)
+    seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
+    reserve = _training_reserve_bytes(
+        model,
+        seq_len,
+        batch_size = rows,
+        optim = optim,
+        args = args,
+        options = _trainer_optim_options(trainer),
+    )[0]
+    if "_unsloth_host_promotion_keep" not in swapper.__dict__:
+        # Only a plan too big to re-plan priced the first-step copy (_promote_disk_layers_for_trainer): one that
+        # re-planned (for example on a card capped by max_memory) gets the same estimate-priced copy.
+        floor = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0]
+        keep = max(reserve, floor)
+        swapper.__dict__["_unsloth_host_promotion_keep"] = keep + max(2 * 1024**3, keep // 4)
+    if os.environ.get("UNSLOTH_OFFLOAD_MEASURED_PROMOTION", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    # "after" is set from the first step this run sees: a run resumed from a checkpoint starts past step 1.
+    plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": None}
+    swapper.__dict__["_unsloth_measured_promotion"] = plan
+    return plan
+
+
+def _input_tokens(inputs):
+    # Mapping, not dict: transformers' BatchEncoding (DataCollatorWithPadding) is a UserDict.
+    mapping = isinstance(inputs, collections.abc.Mapping)
+    ids = inputs.get("input_ids") if mapping else None
+    if ids is None and mapping:
+        ids = inputs.get("inputs_embeds")
+        if ids is not None and getattr(ids, "dim", lambda: 0)() >= 2:
+            return int(ids.shape[0]) * int(ids.shape[1])
+    try:
+        return int(ids.numel())
+    except Exception:
+        return 0
+
+
+def _activation_growth_bytes(model, seen, tokens):
+    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one);
+    an unknown measured length (seen 0) is charged the growth from one token."""
+    seen = max(int(seen), 1)
+    if seen >= tokens or estimate_training_reserve_bytes is None:
+        return 0
+    try:
+        grow = estimate_training_reserve_bytes(model.config, tokens, batch_size = 1)
+        have = estimate_training_reserve_bytes(model.config, seen, batch_size = 1)
+        return max(0, int(grow) - int(have))
+    except Exception:
+        return 0
+
+
+def _promote_host_layers_measured(
+    trainer,
+    model,
+    swapper,
+    inputs = None,
+):
+    """After two optimizer steps of this run (and one after an evaluate / predict gave the copies back): copy more host
+    RAM layers into what that step left unused, measured per card as the usable bytes less the step's own peak above
+    what it holds between steps (the larger of the peak and the allocator's cached blocks, never below a third of the
+    estimate), less a margin and the growth to the longest batch the trainer can send."""
+    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    if plan is None or plan.get("done"):
+        return 0
+    state = getattr(trainer, "state", None)
+    step = int(getattr(state, "global_step", 0) or 0)
+    if plan.get("after") is None:
+        # Two optimizer steps: the first allocates lazily created optimizer state after its own peak, so only the
+        # second step's peak holds that state and the activations together.
+        plan["after"] = step + 2
+    if step < plan["after"]:
+        tokens = _input_tokens(inputs)
+        # One micro-batch of unknown length makes the measured step's length unknown.
+        plan["seen"] = (
+            -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
+        )
+        return 0
+    plan["done"] = True
+    if _trainer_generates_or_teaches(trainer) or os.environ.get(
+        "UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1"
+    ).strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    caps = _offload_device_caps(model)
+    growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0))
+    budgets = {}
+    for device in _layer_devices(find_decoder_layers(model)):
+        try:
+            usable = _capped_usable_bytes(device, caps)
+            held = torch.cuda.memory_allocated(device)
+            # The peak counter covers the step (an earlier, higher peak only makes this safer).
+            step_need = max(
+                torch.cuda.max_memory_allocated(device) - held,
+                torch.cuda.memory_reserved(device) - held,
+                plan["reserve"] // _MEASURED_PROMOTION_FLOOR,
+            )
+            # What this process can address (held plus usable), not the card: other tenants' memory is not ours.
+            total = held + usable
+        except Exception:
+            continue
+        margin = max(_MEASURED_PROMOTION_MARGIN, total // _MEASURED_PROMOTION_MARGIN_SHARE)
+        room = usable - step_need - growth - margin
+        if room > 0:
+            budgets[device] = room
+    if not budgets:
+        return 0
+    try:
+        moved, _ = swapper.promote_host_to_vram(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+        return 0
+    if moved:
+        swapper.__dict__["_unsloth_host_promoted_now"] = True
+        _demote_host_layers_before_eval(trainer)
+    return moved
+
+
+def _host_promotion_run(trainer):
+    state = getattr(trainer, "state", None)
+    try:
+        return state.__dict__.setdefault("_unsloth_host_promotion_run", object())
+    except (AttributeError, TypeError):
+        return None
+
+
+def _demote_host_layers_before_eval(trainer):
+    """Wrap evaluate / predict on this trainer instance: the class methods of generated trainers (UnslothSFTTrainer)
+    bind Trainer.evaluate / predict when the class is built, before any class-level patch here could apply. An
+    evaluate / predict already set on the instance (a user's override) is wrapped too, once."""
+    ref = weakref.ref(trainer)
+    for name in ("evaluate", "predict"):
+        bound = trainer.__dict__.get(name)
+        if bound is not None:
+            if not callable(bound) or getattr(bound, "_unsloth_host_demote_wrapper", False):
+                continue
+            method = bound
+        else:
+            method = getattr(type(trainer), name, None)
+            if method is None:
+                continue
+
+        def _make(method, bound, name):
+            @functools.wraps(method)
+            def wrapper(*args, **kwargs):
+                owner = ref()
+                try:
+                    _demote_host_layers_for_eval(owner)
+                except Exception as e:
+                    # The copies stay on the card and the promotion stays pending: the next evaluate retries.
+                    print(
+                        f"Unsloth: offload_layers could not give its promoted layers back before {name} ({e})."
+                    )
+                if bound:
+                    return method(*args, **kwargs)
+                return method(owner, *args, **kwargs)
+
+            wrapper._unsloth_host_demote_wrapper = True
+            # Layer-major gradient accumulation keeps its batches with these instance wrappers in place; a wrapped
+            # instance override keeps its own mark.
+            wrapper._unsloth_layer_major_safe = (
+                bool(getattr(method, "_unsloth_layer_major_safe", False)) if bound else True
+            )
+            return wrapper
+
+        trainer.__dict__[name] = _make(method, bound is not None, name)
+
+
+def _demote_host_layers_for_eval(trainer):
+    """evaluate / predict run batches the step reserve never priced (per_device_eval_batch_size): give the card copies
+    back first; the next training step copies them again."""
+    model, swapper = _host_promotion_swapper(trainer)
+    if swapper is None or not swapper.__dict__.get("_unsloth_host_promoted_now", False):
+        return 0
+    demote = getattr(swapper, "demote_host_promotions", None)
+    if demote is None:
+        swapper.__dict__["_unsloth_host_promoted_now"] = False
+        return 0
+    # Cleared only once the copies are given back: a failed drain keeps them and leaves the demotion pending.
+    moved, _ = demote()
+    swapper.__dict__["_unsloth_host_promoted_now"] = False
+    # The next training step copies them again, and the step after it measures again.
+    swapper.__dict__.pop("_unsloth_host_promotion_run", None)
+    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    if plan is not None and plan.get("done"):
+        state = getattr(trainer, "state", None)
+        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1)
+    if moved:
+        torch.cuda.empty_cache()
+    return moved
+
+
+def generation_checkpointing_mode(model, refresh = False):
+    """The gradient checkpointing mode set on `model`'s modules (e.g. "unsloth" or True), else False. generate() reads
+    it on every call, so the modules that carry the flag are found once and kept on the model (the object generate is
+    bound to) with their paths: later calls check each path still leads to the same module (a few dictionary lookups;
+    a block replaced by offload or by hand is noticed) and read those few flags instead of walking every module (pure
+    inference loops call generate many times). `refresh` walks regardless (a training model whose holders show none:
+    a module may have gained the flag elsewhere)."""
+    cached = None if refresh else model.__dict__.get("_unsloth_checkpointing_holders")
+    if cached is not None:
+        try:
+            current = all(model.get_submodule(path) is module for path, module in cached)
+        except AttributeError:
+            current = False
+        if not current:
+            cached = None
+    if cached is None:
+        cached = [
+            (path, m) for path, m in model.named_modules() if hasattr(m, "gradient_checkpointing")
+        ]
+        model.__dict__["_unsloth_checkpointing_holders"] = cached
+    return next((m.gradient_checkpointing for _, m in cached if m.gradient_checkpointing), False)
+
+
+def _shared_layer_param_ids(layers):
+    """ids of frozen weights more than one decoder layer holds: BlockSwap leaves those on the card."""
+    owners = {}
+    for li, layer in enumerate(layers):
+        for p in _host_first_params(layer):
+            owners.setdefault(id(p), set()).add(li)
+    return {pid for pid, o in owners.items() if len(o) > 1}
+
+
+def _host_first_params(layer, shared = frozenset()):
+    if _block_swap_swappable is not None:
+        params = [p for _, p in _block_swap_swappable(layer)]
+    else:
+        params = [
+            p for n, p in layer.named_parameters() if not p.requires_grad and "lora_" not in n
+        ]
+    return [p for p in params if id(p) not in shared]
+
+
+def _layer_offload_home_bytes(layer, shared = frozenset()):
+    on_card = [p for p in _host_first_params(layer, shared) if p.device.type == "cuda"]
+    if not on_card:
+        return None, 0
+    return on_card[0].device, sum(p.nbytes for p in on_card)
+
+
+def _move_layers_to_host(layers, picks):
+    """{layer index: [(param, its card)]} of the weights moved, so an undo touches only those."""
+    homes = {}
+    shared = _shared_layer_param_ids(layers)
+    with torch.no_grad():
+        for i in picks:
+            for p in _host_first_params(layers[i], shared):
+                if p.device.type == "cuda":
+                    device = p.device
+                    try:
+                        p.data = p.data.to("cpu")
+                    except BaseException:
+                        # A failed copy midway: the moves so far go back, or the old swapper misses them.
+                        _move_layers_back(layers, homes)
+                        raise
+                    homes.setdefault(i, []).append((p, device))
+    return homes
+
+
+def _move_layers_back(layers, homes):
+    with torch.no_grad():
+        for moved in homes.values():
+            for p, device in moved:
+                if p.device.type == "cpu":
+                    p.data = p.data.to(device)
+
+
+_HOST_FIRST_MARGIN = 256 * 1024**2
+
+
+def _host_first_picks(
+    layers,
+    old,
+    restore,
+    free,
+    reserve,
+    margin = None,
+    home = None,
+    max_bytes = None,
+):
+    """Resident layers to move to host RAM so the restore and the reserve fit each card, keeping one layer per card.
+    None if no such set exists. `home`: host-RAM weights get the swapper's card, so only that card may be short.
+    `max_bytes`: the largest swapped block; a bigger pick would grow the slot pool past what was priced."""
+    if margin is None:
+        margin = globals().get("_HOST_FIRST_MARGIN", 256 * 1024**2)
+    shared = _shared_layer_param_ids(layers)
+    sizes = {
+        i: _layer_offload_home_bytes(layers[i], shared = shared)
+        for i in range(len(layers))
+        if i not in set(old)
+    }
+    sizes = {i: (str(d), b) for i, (d, b) in sizes.items() if d is not None and b > 0}
+    need = {}
+    for device, f in free.items():
+        need[str(device)] = max(restore.get(device, 0) - f, reserve - f, 0)
+    need = {d: n + margin for d, n in need.items() if n > 0}
+    if not need or home is None or set(need) != {str(home)}:
+        return None
+    swapped, picks = set(old), []
+    while need:
+        device = max(need, key = need.get)
+        resident = [i for i, (d, _) in sizes.items() if d == device and i not in swapped]
+        candidates = [i for i in resident if max_bytes is None or sizes[i][1] <= max_bytes]
+        if len(resident) <= 1 or not candidates:
+            return None
+        # Spread: the candidate farthest from every swapped layer.
+        i = max(
+            candidates, key = lambda c: (min((abs(c - j) for j in swapped), default = len(layers)), c)
+        )
+        swapped.add(i)
+        picks.append(i)
+        need[device] -= sizes[i][1]
+        if need[device] <= 0:
+            del need[device]
+    return sorted(picks)
+
+
+def eval_generate_state(model):
+    """Before an eval-mode generate() on a model that checkpoints (an eval callback): what for_inference will change
+    and training needs back, read cheaply (the cached flag holders, the tokenizers on the wrapper chain), or None when
+    only the full for_training can restore it (tensor / pipeline parallel, fp8 LoRA bases)."""
+    if _is_unsloth_pipeline_parallel(model) or _is_unsloth_tensor_parallel(model):
+        return None
+    try:
+        from .float8_training import _fp8_lora_owner
+        owner = _fp8_lora_owner(model).__dict__
+        if any(
+            owner.get(key)
+            for key in (
+                "_unsloth_fp8_lora_bases",
+                "_unsloth_fp8_lora_kernel_forwards",
+                "_unsloth_fp8_lora_loss_forwards",
+            )
+        ):
+            return None
+    except Exception:
+        return None
+    generation_checkpointing_mode(model)
+    holders = [
+        (m, m.gradient_checkpointing) for _, m in model.__dict__["_unsloth_checkpointing_holders"]
+    ]
+    chain, m = [], model
+    while m is not None and m not in [c for c, _ in chain]:
+        tokenizer = m.__dict__.get("_saved_temp_tokenizer")
+        chain.append((m, getattr(tokenizer, "padding_side", None)))
+        m = getattr(m, "model", None)
+    # for_inference sets every module to eval: children still training under an eval root (dropout on for sampling)
+    # get their mode back.
+    training = [m for m in model.modules() if m.training]
+    from .gguf_packed import _GGUF_INT8_MARKED, _gguf_int8_roots
+
+    # GGUF int8 layers: for_inference brings their offloaded packed blocks back beside the kept codes.
+    gguf = any(root.__dict__.get(_GGUF_INT8_MARKED) for root in _gguf_int8_roots(model))
+    return holders, chain, training, gguf
+
+
+def restore_eval_generate_state(
+    model,
+    state,
+    release_decode = True,
+):
+    """After that generate(): checkpointing flags, module modes, use_cache off, tokenizer padding side and no
+    generation flag, as before it; nothing else for_inference touched needs undoing for training (the GGUF int8
+    codes stay through keep_gguf_int8_codes; their packed blocks are offloaded again). `release_decode`: free the
+    decode graphs and buffers for training; a caller that knows the generate left none skips its module walks."""
+    holders, chain, training, gguf = state
+    for module, flag in holders:
+        module.gradient_checkpointing = flag
+    for module in training:
+        module.training = True
+    for m, side in chain:
+        m.__dict__.pop("_flag_for_generation", None)
+        tokenizer = m.__dict__.get("_saved_temp_tokenizer")
+        if side is not None and tokenizer is not None:
+            tokenizer.padding_side = side
+    try:
+        from unsloth_zoo.training_utils import disable_use_cache
+        disable_use_cache(model)
+    except ImportError:
+        pass
+    if gguf:
+        # As for_training: offload the blocks again (and prepare codes an out-of-memory decode freed).
+        from .gguf_packed import prepare_gguf_int8
+        prepare_gguf_int8(model)
+    if release_decode:
+        # Decode buffers and graphs make way for training, as for_training does (each call walks the modules).
+        from . import _decode_graphs
+        _decode_graphs.release_for_training(model)
+
+
+def replan_auto_offload_for_trainer(trainer):
+    model = getattr(trainer, "model", None)
+    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    optim_only = False
+    if prefetch_depth is None:
+        prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
+        optim_only = prefetch_depth is not None
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+        return None
+    batch_size, rows, seq_len, optim = _trainer_batch(trainer)
+    args = getattr(trainer, "args", None)
+    options = _trainer_optim_options(trainer)
+    if optim_only and not (
+        _optimizer_outgrows_load_plan(model, optim, args, options)
+        or _load_plan_left_out_expert_lora(model)
+    ):
+        return getattr(model, "_unsloth_block_swap", None)
+    reserve, seq_len = _training_reserve_bytes(
+        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
+    )
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
+    picks = home = None
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
-        free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+        free = _offload_free_bytes(model, _layer_devices(layers))
         short = max(reserve - f for f in free.values())
         if short <= 0:
             return swapper
-        # remove() copies back only the non-resident blocks, after dropping the idle slots.
-        restore = {}
-        for block in swapper.blocks:
-            if not getattr(block, "resident", False):
-                home = getattr(block, "home", None) or swapper.device
-                restore[home] = restore.get(home, 0) + block.nbytes()
-        for slots in getattr(swapper, "free", {}).values():
-            for bufs, _ in slots:
-                for device, buf in bufs.items():
-                    restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
+        # Let remove() reclaim the idle buffers before restoring weights.
+        restore = _offload_restore_bytes(swapper)
         if any(need > free.get(device, 0) for device, need in restore.items()):
+            home = getattr(swapper, "device", None)
+            picks = (
+                _host_first_picks(
+                    layers,
+                    old,
+                    restore,
+                    free,
+                    reserve,
+                    home = home,
+                    max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
+                )
+                if optim_only
+                else None
+            )
+            budget = (
+                host_offload_budget_bytes()
+                if picks and host_offload_budget_bytes is not None
+                else None
+            )
+            if budget is not None and _auto_offload_host_bytes(layers, picks) > budget:
+                picks = None
+        if picks is None and any(need > free.get(device, 0) for device, need in restore.items()):
             per_layer = max(1, swapper.host_bytes() // len(old))
             want = min(len(layers) - 1, len(old) + -(-short // per_layer))
             print(
@@ -13014,35 +15831,60 @@ def replan_auto_offload_for_trainer(trainer):
                 f"get_peft_model(offload_layers = {want}) or lower per_device_train_batch_size."
             )
             return swapper
-    elif not auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]:
-        return swapper
+    else:
+        with _gguf_planner_view(model):
+            capped = (
+                {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
+                if _offload_device_caps(model) is not None
+                else {}
+            )
+            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth), **capped)[
+                0
+            ]
+        if not planned:
+            return swapper
+    homes = _move_layers_to_host(layers, picks) if picks else {}
     if swapper is not None:
         swapper.remove()
         layers._unsloth_block_swap = None
         model._unsloth_block_swap = None
     try:
-        indices = _auto_block_swap_indices(
-            model,
-            auto_plan_depth(prefetch_depth),
-            batch_size = rows,
-            seq_len = seq_len,
-        )
-        # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
-        indices = sorted(set(old) | set(indices))
+        if picks:
+            indices = sorted(set(old) | set(picks))
+        else:
+            indices = _auto_block_swap_indices(
+                model,
+                auto_plan_depth(prefetch_depth),
+                batch_size = rows,
+                seq_len = seq_len,
+                # The load-time plan never refused: a re-plan shortfall only warns.
+                strict = not optim_only,
+                optim = optim,
+                args = args,
+                options = options,
+            )
+            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
+            indices = sorted(set(old) | set(indices))
         if not indices:
             return None
-        swapper = _attach_block_swap(model, indices, prefetch_depth)
+        # Picks in host RAM take the swapper's card as home: the card they left.
+        extra = {"device": home} if picks else {}
+        swapper = _attach_block_swap(model, indices, prefetch_depth, **extra)
     except Exception:
-        # remove() already brought the old plan's layers back: put that plan back before failing.
+        # Re-attach the old plan first: it takes its layers off the card again, so the picks fit back.
         if old:
             _attach_block_swap(model, old, prefetch_depth)
+        if homes:
+            _move_layers_back(layers, homes)
         raise
     # A swapped layer must recompute in backward, else its weights stay on the card.
     for i in swapper.indices:
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
     print(
         f"Unsloth: offload_layers = 'auto' re-planned for per_device_train_batch_size = "
-        f"{batch_size}: {len(old)} -> {len(indices)} decoder layers in host RAM."
+        f"{batch_size}"
+        + (f" and optim = '{optim}'" if optim_only else "")
+        + f": {len(old)} -> {len(indices)} decoder layers in host RAM."
     )
     return swapper
 
@@ -13199,6 +16041,9 @@ def attach_offload_layers(
             ref = reference.get(name)
             if ref is None:
                 continue
+            # pre_patch's gate runs Unsloth's forward only on marked modules: copy the mark to tail layers.
+            if getattr(ref, "_unsloth_fast_path", False):
+                module._unsloth_fast_path = True
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
@@ -13278,7 +16123,55 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
-def _moe_target_set_from_string(target_modules: str) -> set[str]:
+# Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.
+_MOE_FALLBACK_EXPERT_PATHS = tuple(
+    f"{base}{index}.mlp.experts."
+    for base in ("model.layers.", "model.language_model.layers.", "language_model.model.layers.")
+    for index in (0, 1)
+)
+# <stack>layers.<i>.<block>experts. with "experts" a whole segment, so shared_experts is not a routed path.
+_MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
+
+
+def _moe_expert_paths(model) -> tuple:
+    """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
+    decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
+    stacks = {}
+    for name in (_moe_parameter_names(model) if model is not None else None) or ():
+        matched = _MOE_EXPERT_PATH.match(name)
+        if matched is not None:
+            stacks.setdefault(matched.group(1), set()).add(
+                f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
+            )
+    if not stacks:
+        return _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(sorted(max(stacks.values(), key = len)))
+
+
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> frozenset:
+    """Leaves the regex fullmatches, as PEFT would, on EVERY routed expert path of this model.
+    Expert target_parameters reach all layers, so a regex scoped to some layers, to another
+    model's paths or away from the expert block (``(?!.*mixer)``) must not widen to them."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return frozenset()
+    return frozenset(
+        leaf
+        for leaf in _MOE_BROAD_MLP_TARGETS
+        if all(pattern.fullmatch(path + leaf) for path in expert_paths)
+    )
+
+
+def _moe_regex_names_mlp_leaf(target_modules) -> bool:
+    return isinstance(target_modules, str) and any(
+        re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
+        for leaf in _MOE_BROAD_MLP_TARGETS
+    )
+
+
+def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -13287,8 +16180,11 @@ def _moe_target_set_from_string(target_modules: str) -> set[str]:
     targets_mlp_path = any(
         tag in target_modules for tag in ("mlp", "ffn", "feed_forward", "experts")
     )
-    if not is_regex or not targets_mlp_path:
+    if not is_regex:
         return set()
+    if not targets_mlp_path:
+        # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
+        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
         return named
@@ -13333,7 +16229,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -13390,6 +16286,19 @@ def get_moe_target_parameters(
         )
         return moe_params
 
+    # A regex naming gate/up/down_proj that resolved no MLP leaf: say so instead of silently training no experts.
+    if (
+        not target_set
+        and _moe_regex_names_mlp_leaf(target_modules)
+        and target_modules not in _MOE_BROAD_MLP_TARGETS
+        # transformers 4.x per-expert Linears: PEFT itself fullmatches the regex against them.
+        and not _moe_experts_reachable_by_module_name(model, target_set, target_modules)
+    ):
+        logger.warning(
+            f"Unsloth: MoE model regex {target_modules = } names MLP projections but does not match "
+            "them in every decoder layer, so the routed expert weights will NOT be trained. Pass a "
+            "list of leaf names (with layers_to_transform to pick layers) to train them."
+        )
     # Warn only when no route reaches the experts: the silent no-experts-trained case.
     if target_set & _MOE_BROAD_MLP_TARGETS:
         if moe_module_targets is None:
@@ -13474,7 +16383,7 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     if target_modules is None:
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -13553,7 +16462,7 @@ def get_moe_expert_submodule_leaves(model, target_modules = None) -> List[str]:
     if target_modules is None or not hasattr(model, "named_modules"):
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -13899,6 +16808,45 @@ def _effective_weight_tying(model, modules_to_save, requested):
     return "embed_tokens" in _embedding_leaves(modules_to_save)
 
 
+def _peft_targets(target_modules, name):
+    if isinstance(target_modules, str):
+        return target_modules != "all-linear" and re.fullmatch(target_modules, name) is not None
+    return any(name == t or name.endswith("." + t) for t in target_modules or ())
+
+
+def _cover_untied_new_token_rows(
+    model,
+    trainable_token_indices,
+    modules_to_save = None,
+    target_modules = None,
+):
+    if isinstance(trainable_token_indices, dict):
+        return trainable_token_indices
+    input_embeddings = model.get_input_embeddings()
+    output_embeddings = model.get_output_embeddings()
+    if (
+        output_embeddings is None
+        or getattr(output_embeddings, "weight", None) is input_embeddings.weight
+    ):
+        return trainable_token_indices
+    names = {id(m): n for n, m in model.named_modules()}
+    input_name, output_name = names.get(id(input_embeddings)), names.get(id(output_embeddings))
+    if input_name is None or output_name is None:
+        return trainable_token_indices
+    full = [modules_to_save] if isinstance(modules_to_save, str) else list(modules_to_save or ())
+    # A LoRA head cannot also take a TrainableTokensWrapper in PEFT.
+    if (
+        output_name in full
+        or _embedding_leaf(output_name) in _embedding_leaves(full)
+        or _peft_targets(target_modules, output_name)
+    ):
+        return trainable_token_indices
+    print(
+        f"Unsloth: You added new tokens, so `{output_name}` also trains the rows in `trainable_token_indices`."
+    )
+    return {input_name: trainable_token_indices, output_name: trainable_token_indices}
+
+
 def _drop_tied_output_module(model, modules_to_save, ensure_weight_tying):
     """Keep the input embedding and leave the tied output for PEFT to reconstruct: peft 0.18 ties only `tied_weight_keys - modules_to_save`, so naming both there ties nothing and trains two diverging copies, on 0.18.1 and 0.20.0 alike. Gated on the model, not the flag, since `ensure_weight_tying` can be passed explicitly on an untied model where PEFT has no counterpart to rebuild and dropping lm_head would leave the head the caller asked to train frozen."""
     if (
@@ -13937,10 +16885,13 @@ def _select_moe_detection_targets(
     scoped_target_modules,
     finetune_mlp_modules = True,
     finetune_language_layers = True,
+    auto_regex = False,
 ):
-    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request is not pushed into the experts by get_peft_regex's ``mlp|feed_forward|ffn|dense`` component block. But only when the MLP and language families are BOTH still in scope: if the caller scoped either OFF the scoped regex already drops the MoE experts, and reusing the original list would wrongly re-introduce them."""
+    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL leaf list over the scoped regex (get_peft_regex's ``mlp|feed_forward|ffn|dense`` block would push an attention-only request into the experts), but only while MLP and language are both in scope. *auto_regex*: a get_peft_regex regex with either scoped OFF is not read either: its ``experts`` lookahead and shared-expert gate/up/down leaves read as an MLP request."""
     if original_target_modules is not None and finetune_mlp_modules and finetune_language_layers:
         return original_target_modules
+    if auto_regex and not (finetune_mlp_modules and finetune_language_layers):
+        return None
     return scoped_target_modules
 
 

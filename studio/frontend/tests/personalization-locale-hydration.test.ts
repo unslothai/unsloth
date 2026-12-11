@@ -185,7 +185,8 @@ function setup(
   localeResult: "superseded" | "cancelled" | "stalled",
   options: {
     localCustomization?: Record<string, unknown>;
-    remote?: ReturnType<typeof remotePersonalization> & {
+    remote?: Omit<ReturnType<typeof remotePersonalization>, "saved"> & {
+      saved: boolean;
       chatWidthSaved?: boolean;
       sentAttachmentsSaved?: boolean;
       greetingCustomSaved?: boolean;
@@ -193,6 +194,7 @@ function setup(
     localProfile?: Partial<Profile>;
     // Holds the personalization GET open until it resolves.
     remoteGate?: Promise<void>;
+    saveGate?: () => Promise<void>;
   } = {},
 ) {
   const runTimers = installWindow();
@@ -200,15 +202,16 @@ function setup(
   const saves: SavedPayload[] = [];
   const localeCalls: unknown[] = [];
   let customization = sanitizeCustomization(options.localCustomization);
+  let replacedRevision = 0;
+  let palette = "standard";
+  const replaceAll = (next: unknown) => {
+    customization = sanitizeCustomization(next);
+    replacedRevision += 1;
+  };
   const appearanceStore = Object.assign(
     (select: (state: unknown) => unknown) => select({ customization }),
     {
-      getState: () => ({
-        customization,
-        replaceAll: (next: unknown) => {
-          customization = sanitizeCustomization(next);
-        },
-      }),
+      getState: () => ({ customization, replacedRevision, replaceAll }),
     },
   );
   let profile: Profile = {
@@ -238,7 +241,8 @@ function setup(
   // The hook imports these from the settings store, theme store and personalization API modules.
   const settings = {
     isDefaultCustomization: (value: unknown) =>
-      Object.keys(value as object).length === 0,
+      JSON.stringify(sanitizeCustomization(value)) ===
+      JSON.stringify(sanitizeCustomization({})),
     isPalette: (value: unknown) => typeof value === "string",
     loadPersonalization: async () => {
       await options.remoteGate;
@@ -249,12 +253,14 @@ function setup(
     sanitizeCustomization,
     savePersonalization: (data: SavedPayload) => {
       saves.push(data);
-      return Promise.resolve();
+      return options.saveGate?.() ?? Promise.resolve();
     },
-    setPalette: () => undefined,
+    setPalette: (next: string) => {
+      palette = next;
+    },
     setTheme: () => undefined,
     useAppearanceCustomStore: appearanceStore,
-    usePalette: () => ({ palette: "standard" }),
+    usePalette: () => ({ palette }),
     useTheme: () => ({ theme: "system" }),
   };
   const { usePersonalizationSync } = loadWithStubs<{
@@ -303,6 +309,17 @@ function setup(
     // What a settings control does: a new customization object in the store.
     edit(next: Record<string, unknown>) {
       customization = sanitizeCustomization({ ...customization, ...next });
+    },
+    reset() {
+      customization = sanitizeCustomization({});
+    },
+    // What a theme import does: replace the whole customization and set the palette.
+    importTheme(next: Record<string, unknown>, nextPalette: string) {
+      replaceAll(next);
+      palette = nextPalette;
+    },
+    setGreeting(next: Partial<Profile>) {
+      profile = { ...profile, ...next };
     },
     rename(displayName: string) {
       profile = { ...profile, displayName };
@@ -596,5 +613,386 @@ test("a saved server greeting wins over the local one", async () => {
   app.runTimers();
   await settle();
   assert.equal(app.saves.length, 0);
+  app.host.unmount();
+});
+
+test("an appearance edit uploads only that change, keeping newer values from other devices", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      profile: { ...remote.profile, displayName: "Ada", nickname: "Ada" },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.saves[0], {
+    version: 6,
+    appearance: {
+      customization: { uiFont: "Arial", headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
+  });
+  app.host.unmount();
+});
+
+test("an edit queued behind a pending save is diffed against what that save stored", async () => {
+  const remote = remotePersonalization("auto");
+  let releaseSave!: () => void;
+  let gated = true;
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6 },
+    saveGate: () =>
+      gated
+        ? new Promise<void>((resolve) => {
+            gated = false;
+            releaseSave = resolve;
+          })
+        : Promise.resolve(),
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  app.edit({ uiFont: null, codeLineNumbers: true });
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 1);
+
+  releaseSave();
+  await settle();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    appearance: {
+      customization: { uiFont: null, codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
+  });
+  app.host.unmount();
+});
+
+test("a failed save is re-sent as a delta with the next edit, not as a full snapshot", async () => {
+  const remote = remotePersonalization("auto");
+  let failNext = true;
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      profile: { ...remote.profile, displayName: "Ada", nickname: "Ada" },
+    },
+    saveGate: () => {
+      if (!failNext) return Promise.resolve();
+      failNext = false;
+      return Promise.reject(new Error("offline"));
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  app.edit({ codeLineNumbers: true });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    appearance: {
+      customization: { uiFont: "Arial", codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
+  });
+  app.host.unmount();
+});
+
+test("a failed save that may have committed is re-sent even when the edit restores the baseline", async () => {
+  const remote = remotePersonalization("auto");
+  let failNext = true;
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6 },
+    saveGate: () => {
+      if (!failNext) return Promise.resolve();
+      failNext = false;
+      return Promise.reject(new Error("response lost"));
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  app.edit({ uiFont: null, codeLineNumbers: true });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    appearance: {
+      customization: { uiFont: null, codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
+  });
+  app.host.unmount();
+});
+
+test("the first save of a never-saved record uploads every field", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, saved: false },
+  });
+  app.render();
+  await settle();
+  app.render();
+  assert.equal(app.saves.length, 0);
+
+  app.rename("Ada");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.equal(app.saves[0].profile.displayName, "Ada");
+  assert.equal(
+    app.saves[0].profile.greetingStyle,
+    greeting.DEFAULT_GREETING.greetingStyle,
+  );
+  assert.ok(app.saves[0].appearance.customization);
+  app.host.unmount();
+});
+
+test("the first save over a legacy record uploads every field so its saved markers persist", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: false },
+  });
+  app.render();
+  await settle();
+  app.render();
+  assert.equal(app.saves.length, 0);
+
+  app.rename("Ada");
+  app.render();
+  app.runTimers();
+  await settle();
+  app.rename("Ada L");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.equal(
+    app.saves[0].profile.greetingStyle,
+    greeting.DEFAULT_GREETING.greetingStyle,
+  );
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    profile: { displayName: "Ada L" },
+  });
+  app.host.unmount();
+});
+
+test("a font choice also uploads the imported font list it depends on", async () => {
+  const remote = remotePersonalization("auto");
+  const font = { name: "Inter Local", dataUrl: "data:font/woff2;base64,AAAA" };
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      appearance: { ...remote.appearance, customization: { importedFonts: [font] } },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ codeFont: "Inter Local" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  const saved = app.saves[0].appearance.customization;
+  assert.equal(saved.codeFont, "Inter Local");
+  assert.equal((saved.importedFonts as unknown[]).length, 1);
+  assert.deepEqual(saved.importedFonts, app.customization().importedFonts);
+  assert.equal(saved.codeLineNumbers, undefined);
+  app.host.unmount();
+});
+
+test("resetting customization uploads every default so another device's edits are cleared", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      appearance: { ...remote.appearance, customization: { uiFont: "Arial" } },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.reset();
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(
+    app.saves[0].appearance.customization,
+    sanitizeCustomization({}),
+  );
+  app.host.unmount();
+});
+
+test("choosing a greeting mode also uploads the visibility flag it sets", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.setGreeting({ showGreetingSloth: true, greetingStyle: "image" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.equal(app.saves[0].profile.greetingStyle, "image");
+  assert.equal(app.saves[0].profile.showGreetingSloth, true);
+  assert.equal(app.saves[0].profile.displayName, undefined);
+  app.host.unmount();
+});
+
+test("turning the greeting off also uploads the custom greeting it hides", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.setGreeting({ showGreetingSloth: false });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.equal(app.saves[0].profile.showGreetingSloth, false);
+  assert.equal(
+    app.saves[0].profile.greetingStyle,
+    greeting.DEFAULT_GREETING.greetingStyle,
+  );
+  app.host.unmount();
+});
+
+test("importing a theme uploads its whole look, including values equal to the baseline", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.importTheme({ codeLineNumbers: false, uiFont: "Arial" }, "standard");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(
+    app.saves[0].appearance.customization,
+    app.customization(),
+  );
+  assert.equal(app.saves[0].appearance.palette, "standard");
+  assert.equal(app.saves[0].profile, undefined);
+
+  app.edit({ chatFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.equal(app.saves[1].appearance.palette, undefined);
+  assert.equal(app.saves[1].appearance.customization.codeLineNumbers, undefined);
+  app.host.unmount();
+});
+
+test("importing a theme identical to the baseline still uploads it", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.importTheme(app.customization(), "standard");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.saves[0].appearance.customization, app.customization());
+
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 1);
+  app.host.unmount();
+});
+
+test("hydrating the server customization is not treated as a theme import", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      greetingCustomSaved: true,
+      appearance: { ...remote.appearance, customization: { uiFont: "Arial" } },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 0);
+
+  app.rename("Ada");
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.deepEqual(app.saves[0], { version: 6, profile: { displayName: "Ada" } });
   app.host.unmount();
 });

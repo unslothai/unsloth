@@ -49,8 +49,7 @@ _ENABLED = _ENV_ENABLED and TORCH_SUPPORTS_PREFIX_GROUPER
 _OFF_LOGGED = False
 _VERIFY_ON = env_on("UNSLOTH_GRPO_PREFIX_GROUPER_VERIFY", "1")
 _TOKR_THRESHOLD = float(os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_TOKR", "1.3"))
-# Cost gate on saved prompt tokens per call: measured L4 LoRA break-even ~670 (Qwen3-0.6B) and
-# ~560 (Qwen2.5-1.5B) saved tokens, so 1024 keeps a margin.
+# L4 LoRA break-even ~670 (Qwen3-0.6B), ~560 (Qwen2.5-1.5B) saved tokens; 1024 keeps a margin.
 _MIN_SAVED = int(float(os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_MIN_SAVED", "1024")))
 _TOL_OK = float(os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_TOL", "0.7"))
 
@@ -291,11 +290,12 @@ def _build_group_layout_reference(
     *,
     apply_tokr_gate = True,
     max_segment_cap = None,
+    real_mask = None,
 ):
     """Token-level GroupLayout fallback for build_group_layout; prompts left-, completions right-padded."""
     device = input_ids.device
     total_rows, L = input_ids.shape
-    keep = input_ids != pad_id
+    keep = _keep_mask(input_ids, pad_id, real_mask)
     # Completion start column per row, matching create_completion_attention_mask / _pk_cstart.
     cstart = ((L - logits_to_keep) - left_pad_tokens_per_prompt).to(device = device, dtype = torch.long)
     # GRPO rows are one contiguous real run; the O(B*L) scan is only a fallback.
@@ -311,6 +311,7 @@ def _build_group_layout_reference(
             first.to(torch.long),
             n_real.to(torch.long),
             contiguous.to(torch.long).reshape(1),
+            keep.reshape(-1).to(torch.long),
         ]
     ).tolist()
     n_ids = total_rows * L
@@ -318,12 +319,11 @@ def _build_group_layout_reference(
     cstart_cpu = host[n_ids : n_ids + total_rows]
     first_cpu = host[n_ids + total_rows : n_ids + 2 * total_rows]
     n_real_cpu = host[n_ids + 2 * total_rows : n_ids + 3 * total_rows]
-    if host[-1]:
+    keep_cpu = host[n_ids + 3 * total_rows + 1 :]
+    if host[n_ids + 3 * total_rows]:
         real_cols_cpu = [list(range(f, f + n)) for f, n in zip(first_cpu, n_real_cpu)]
     else:
-        real_cols_cpu = [
-            [c for c in range(L) if ids_cpu[r][c] != pad_id] for r in range(total_rows)
-        ]
+        real_cols_cpu = [[c for c in range(L) if keep_cpu[r * L + c]] for r in range(total_rows)]
 
     groups = _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows)
     if groups is None:
@@ -414,6 +414,14 @@ def _is_int(x) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _keep_mask(input_ids, pad_id, real_mask):
+    if real_mask is None:
+        return input_ids != pad_id
+    if not (isinstance(real_mask, torch.Tensor) and real_mask.shape == input_ids.shape):
+        raise ValueError("PrefixGrouper: real_mask must match input_ids' shape.")
+    return real_mask.to(device = input_ids.device, dtype = torch.bool)
+
+
 def build_group_layout(
     input_ids,
     logits_to_keep,
@@ -423,11 +431,14 @@ def build_group_layout(
     *,
     apply_tokr_gate = True,
     max_segment_cap = None,
+    real_mask = None,
 ):
     """Shared-prefix GroupLayout, or None to fall back to the packed path; input_ids [B, L] with
-    left-padded prompts and right-padded completions; same result as the reference."""
+    left-padded prompts and right-padded completions; real_mask: TRL's attention mask; a real token may equal pad_id."""
     args = (input_ids, logits_to_keep, pad_id, num_generations, left_pad_tokens_per_prompt)
-    kwargs = dict(apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap)
+    kwargs = dict(
+        apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap, real_mask = real_mask
+    )
     lp = left_pad_tokens_per_prompt
     if not (
         isinstance(input_ids, torch.Tensor)
@@ -451,11 +462,17 @@ def build_group_layout(
     # Completion start column per row, matching create_completion_attention_mask / _pk_cstart.
     cstart = ((L - logits_to_keep) - lp).to(torch.long)
     host = torch.cat(
-        [input_ids.to(torch.long), cstart.unsqueeze(1), lp.to(torch.long).unsqueeze(1)], dim = 1
+        [
+            input_ids.to(torch.long),
+            cstart.unsqueeze(1),
+            lp.to(torch.long).unsqueeze(1),
+            _keep_mask(input_ids, pad_id, real_mask).to(torch.long),
+        ],
+        dim = 1,
     ).cpu()
     ids = host[:, :L]
     cs = host[:, L]
-    keep = ids != pad_id
+    keep = host[:, L + 2 :].bool()
     n_real = keep.sum(dim = 1)
     first = torch.argmax(keep.to(torch.int8), dim = 1)
     ar = torch.arange(L, device = "cpu")
@@ -601,6 +618,10 @@ def build_group_layout(
         signature = sig,
         group_sizes = exact,
     )
+
+
+# unsloth_zoo checks this flag before passing real_mask.
+build_group_layout._unsloth_real_mask = True
 
 
 __all__ = [

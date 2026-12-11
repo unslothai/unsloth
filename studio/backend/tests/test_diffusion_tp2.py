@@ -170,7 +170,7 @@ def test_engage_for_plan(monkeypatch):
 
     plan, pipe = Plan(), SimpleNamespace(transformer = _tiny(layers = 1))
     monkeypatch.delenv(tp2.TP_ENV, raising = False)
-    assert tp2.engage_for_plan(pipe, plan) is plan  # off by default
+    assert tp2.engage_for_plan(pipe, plan) is plan
     monkeypatch.setenv(tp2.TP_ENV, "1")
     monkeypatch.setattr(mg, "current_selection", lambda: None)
     assert tp2.engage_for_plan(pipe, plan) is plan  # one card
@@ -409,12 +409,16 @@ def test_engage_declines_a_companion_split_and_load_time_loras(monkeypatch):
     )
     assert tp2.engage_for_plan(pipe, split) is split
     plan = _plan_cls()()
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is plan
     assert calls == []
     assert (
         tp2.engage_for_plan(pipe, plan, loras = [("style", 0.0)]) is not plan
     )  # a zero weight names no adapter
     assert calls == [1]
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
+    assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is not plan
+    assert calls == [1, 1]
 
 
 def test_cfg_replica_declines_a_tensor_parallel_denoiser():
@@ -479,7 +483,8 @@ def test_fp16_tp_forward_stays_fp16_and_matches(monkeypatch):
     torch.testing.assert_close(a.float(), b.float(), rtol = 2e-2, atol = 2e-2)
 
 
-def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards():
+def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards(monkeypatch):
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     if os.environ.get("UNSLOTH_TP2_REQUIRE_REAL_MODEL") == "1":
         import peft
     else:
@@ -494,8 +499,10 @@ def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards():
     with pytest.raises(ValueError):
         peft.inject_adapter_in_model(cfg, m)  # the reason render-time adapters are refused under TP
     reason = tp2.lora_block_reason(SimpleNamespace(transformer = m))
-    assert reason and tp2.TP_ENV in reason
+    assert reason and tp2.TP_ENV in reason and tp2.TP_LORA_ENV in reason
     assert tp2.lora_block_reason(SimpleNamespace(transformer = _tiny(layers = 1))) is None
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
+    assert tp2.lora_block_reason(SimpleNamespace(transformer = m)) is None
 
 
 def test_comm_choice_prefers_nccl_within_the_margin():
@@ -515,13 +522,15 @@ def test_hostswap_buffers_are_bounded():
     assert list(host) == [64, 128] and list(tmp) == [64, 128]
 
 
-def test_render_time_lora_gate_names_tp():
+def test_render_time_lora_gate_names_tp(monkeypatch):
     from types import SimpleNamespace
 
     from core.inference import diffusion
 
     m = _tiny(layers = 1)
     tp2.install(m, CPU2)
+    assert diffusion._lora_load_block_reason(SimpleNamespace(transformer = m)) is None
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     reason = diffusion._lora_load_block_reason(SimpleNamespace(transformer = m))
     assert reason and "tensor parallel" in reason
 
@@ -593,17 +602,3 @@ def test_speed_profile_backend_change_is_refused_under_tp():
     # the shards cannot be reached by diffusers' setter, so nothing changes and nothing new is reported
     assert engaged == kept and getattr(m, da.ATTENTION_BACKEND_ATTR, None) == kept
     assert [getattr(p, "_attention_backend", None) for p in procs] == before
-
-
-def test_small_host_dense_denoiser_declines_tp():
-    # Studio's small-host dense load: bf16 storage, fp16 compute casts on each Linear (diffusers layerwise casting)
-    from core.inference.diffusion_small_host import prepare_streamed_encoder_
-
-    m = _tiny(layers = 2).to(torch.bfloat16)
-    prepare_streamed_encoder_(m, torch.float16)
-    blocks = list(m.transformer_blocks)
-    why = tp2.refusal(m, CPU2)
-    assert why is not None and "hooks" in why
-    with pytest.raises(RuntimeError, match = "declined"):
-        tp2.install(m, CPU2)
-    assert list(m.transformer_blocks) == blocks

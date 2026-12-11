@@ -14,6 +14,7 @@ import sqlite3
 import struct
 import sys
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -68,10 +69,61 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced scripts
+# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) and kana voicing marks stay split: CJK becomes bigrams.
+_UNSPACED_OR_SELECTOR = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
+    "\uaa60-\uaadf\ufe00-\ufe0f]"
+)
+
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
+
+
+def _class(chars) -> str:
+    # Ranges, not ~2000 literals: sre scans a literal list per non-word character.
+    runs = []
+    for c in sorted(map(ord, chars)):
+        if runs and runs[-1][1] == c - 1:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    return "".join(re.escape(chr(a)) + ("-" + re.escape(chr(b)) if b > a else "") for a, b in runs)
+
+
+_MARKS = [
+    c
+    for c in map(chr, range(0x20000))
+    if unicodedata.category(c) in ("Mn", "Mc")
+    and not _UNSPACED_OR_SELECTOR.match(c)
+    and not _CJK_RUN.match(c)
+]
+_TOKEN = re.compile(f"\\w[\\w{_class(_MARKS)}]*", re.UNICODE)
+_NON_LATIN_MARK = re.compile("[%s]" % _class(c for c in _MARKS if not "\u0300" <= c <= "\u036f"))
+# NFC leaves these decomposed (e.g. nukta letters), so an index may hold either spelling.
+_EXCLUDED = {
+    unicodedata.normalize("NFD", c): c
+    for c in map(chr, range(0x20000))
+    if len(unicodedata.normalize("NFC", c)) > 1
+}
+_EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
+_FRAGMENT = re.compile(r"[^\W_]+")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
+
+
+def _spellings(word: str) -> list[str]:
+    if word.isascii():
+        return [word]
+    nfd = unicodedata.normalize("NFD", word)
+    if not _NON_LATIN_MARK.search(nfd):
+        return [word]
+    composed = _EXCLUDED_RE.sub(lambda m: _EXCLUDED[m.group()], nfd)
+    # unicode61 splits at marks, so spellings with one fragment sequence are one phrase; a repeat doubles its bm25.
+    # Its Unicode 6.1 tables keep newer astral marks inside tokens, so those words keep every spelling.
+    by_fragments = {}
+    for s in (word, unicodedata.normalize("NFC", word), nfd, composed):
+        by_fragments.setdefault(tuple(_FRAGMENT.findall(s)) if max(s) <= "\uffff" else s, s)
+    return list(by_fragments.values())
 
 
 def _terms(token: str) -> list[str]:
@@ -80,7 +132,7 @@ def _terms(token: str) -> list[str]:
         if i % 2:
             terms.extend(" ".join(part[j : j + 2]) for j in range(max(1, len(part) - 1)))
         elif part:
-            terms.append(part)
+            terms.extend(_spellings(part))
     return terms
 
 
@@ -123,7 +175,7 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     if _HAS_DIGIT.search(token):
         # A bare number needs LENGTH to be a name, else "answer in 2 sentences" filters the archive on "2".
         return bool(_HAS_LETTER.search(token)) or len(token) >= 3
-    return len(token) >= 3 and token.upper() in raw_tokens
+    return len(token) >= 3 and token.upper() != token and token.upper() in raw_tokens
 
 
 def conversation_match_queries(query: str) -> list[str]:
@@ -144,7 +196,9 @@ def conversation_match_queries(query: str) -> list[str]:
     permissive = _or_terms(content)
     if not identifiers:
         return [permissive]
-    focused = " OR ".join('"' + " ".join(rag_db.fts_text(t).split()) + '"' for t in identifiers)
+    focused = " OR ".join(
+        '"' + " ".join(rag_db.fts_text(s).split()) + '"' for t in identifiers for s in _spellings(t)
+    )
     return [focused] if focused == permissive else [focused, permissive]
 
 
@@ -294,9 +348,11 @@ def set_document_embedding_model(
     conn: sqlite3.Connection, document_id: str, embedding_model: str
 ) -> None:
     """Record which embedder actually produced this document's vectors. Written after
-    the encode, because the process can swap backends part way through a job."""
+    the encode, because the process can swap backends part way through a job. Same value is skipped:
+    the rag_vec_epoch trigger fires on any SET and would drop the warm vec cache."""
     conn.execute(
-        "UPDATE documents SET embedding_model=? WHERE id=?", (embedding_model, document_id)
+        "UPDATE documents SET embedding_model=? WHERE id=? AND embedding_model IS NOT ?",
+        (embedding_model, document_id, embedding_model),
     )
     conn.commit()
 
@@ -531,13 +587,17 @@ def replace_document_vectors(
     vectors,
     identity: str,
     model_name: str,
+    known_rowids: dict[str, list[int]] | None = None,
 ) -> bool:
     """Swap a document's vectors in place and stamp ``identity``, keeping its id and chunk ids.
 
     Writes only while the row is still the one that was encoded: present, still under
     ``stale_model``, with the same chunks, and ``model_name`` still the configured model on the same
     connection server. A delete, a re-upload, another re-embed, a model switch or a connection moved
-    to another server in between wins, and False is returned."""
+    to another server in between wins, and False is returned.
+
+    ``known_rowids`` (vec_rowids_by_document) spares the partition scan when its entry still holds
+    exactly this document's vectors, and takes the new rowids on a swap."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
@@ -563,14 +623,22 @@ def replace_document_vectors(
             return False
         scope = row["scope"]
         rag_db.ensure_vec(conn, len(vectors[0]), document_id)
-        # One partition scan for the document's rows ('; sorts right after ':'), then delete by rowid.
-        stale_rowids = [
-            r["rowid"]
-            for r in conn.execute(
-                "SELECT rowid FROM chunks_vec WHERE scope=? AND chunk_id > ? AND chunk_id < ?",
-                (scope, f"{document_id}:", f"{document_id};"),
+        if stale_model and stale_model.startswith(rag_db.VECTORS_DROPPED):
+            # ensure_vec marks only documents whose rows went with the old table.
+            stale_rowids = []
+        else:
+            stale_rowids = _verified_vec_rowids(
+                conn, scope, current, (known_rowids or {}).get(document_id)
             )
-        ]
+        if stale_rowids is None:
+            # One partition scan for the document's rows ('; sorts right after ':').
+            stale_rowids = [
+                r["rowid"]
+                for r in conn.execute(
+                    "SELECT rowid FROM chunks_vec WHERE scope=? AND chunk_id > ? AND chunk_id < ?",
+                    (scope, f"{document_id}:", f"{document_id};"),
+                )
+            ]
         for start in range(0, len(stale_rowids), _ID_BATCH):
             batch = stale_rowids[start : start + _ID_BATCH]
             conn.execute(
@@ -589,7 +657,34 @@ def replace_document_vectors(
         conn.rollback()
         raise
     _remember_vec_rowids(conn, document_id, rowids)
+    if known_rowids is not None:
+        known_rowids[document_id] = rowids
     return True
+
+
+def vec_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, list[int]]:
+    """Every document's chunks_vec rowids in ``scope``, from one partition scan."""
+    by_document: dict[str, list[int]] = {}
+    if not rag_db.vec_table_exists(conn):
+        return by_document
+    for r in conn.execute("SELECT rowid, chunk_id FROM chunks_vec WHERE scope=?", (scope,)):
+        by_document.setdefault(r["chunk_id"].rpartition(":")[0], []).append(r["rowid"])
+    return by_document
+
+
+def _verified_vec_rowids(conn, scope: str, chunk_ids: list[str], rowids) -> list[int] | None:
+    """``rowids`` if they are exactly the vectors of ``chunk_ids`` in ``scope``, else None."""
+    if not rowids or len(rowids) != len(chunk_ids):
+        return None
+    rows = []
+    for start in range(0, len(rowids), _ID_BATCH):
+        batch = rowids[start : start + _ID_BATCH]
+        rows += conn.execute(
+            f"SELECT scope, chunk_id FROM chunks_vec WHERE rowid IN ({','.join('?' * len(batch))})",
+            batch,
+        ).fetchall()
+    found = sorted(r["chunk_id"] for r in rows if r["scope"] == scope)
+    return list(rowids) if found == sorted(chunk_ids) else None
 
 
 def delete_document(
@@ -833,6 +928,7 @@ def search_lexical(
     k: int,
     *,
     match_query: str | None = None,
+    document_id: str | None = None,
     newest_first: bool = False,
     oldest_first: bool = False,
 ):
@@ -853,6 +949,11 @@ def search_lexical(
         scope_filter, scope_params = _lexical_scope_filter(conn, scopes, placeholders)
         if scope_filter is None:
             return []
+        if document_id is not None:
+            scope_filter += (
+                " AND chunks_fts.chunk_id IN (SELECT id FROM chunks WHERE document_id=?)"
+            )
+            scope_params = [*scope_params, document_id]
         # Subqueries run before LIMIT; skip them unless a folder is linked (linked_folder_rows_exist).
         if oldest_first:
             # Mirrors _conversation_order; uses document rowid since re-embeds rewrite chunk rows.

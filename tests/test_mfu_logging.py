@@ -207,6 +207,153 @@ def test_moe_experts_scaled_by_routed_share():
     assert parts["forward"] == 2 * gate
 
 
+class _Router(torch.nn.Module):
+    """A router that keeps a raw weight and calls F.linear on it (Qwen3-MoE, gpt-oss, DeepSeek)."""
+
+    def __init__(
+        self,
+        experts = 4,
+        hidden = 8,
+        top_k = 2,
+    ):
+        super().__init__()
+        self.top_k = top_k
+        self.weight = torch.nn.Parameter(torch.zeros(experts, hidden))
+
+
+class _FusedExperts(torch.nn.Module):
+    def __init__(
+        self,
+        experts = 4,
+        hidden = 8,
+        intermediate = 16,
+        dtype = torch.float32,
+    ):
+        super().__init__()
+        self.num_experts = experts
+        self.gate_up_proj = torch.nn.Parameter(
+            torch.zeros(experts, 2 * intermediate, hidden, dtype = dtype),
+            requires_grad = dtype.is_floating_point,
+        )
+        self.down_proj = torch.nn.Parameter(
+            torch.zeros(experts, hidden, intermediate, dtype = dtype),
+            requires_grad = dtype.is_floating_point,
+        )
+
+
+class _SharedStack(torch.nn.Module):
+    """Shared experts as one 3-D stack each token runs whole (Inkling)."""
+
+    def __init__(
+        self,
+        shared = 1,
+        hidden = 8,
+        intermediate = 16,
+    ):
+        super().__init__()
+        self.n_shared_experts = shared
+        self.gate_proj = torch.nn.Parameter(torch.zeros(shared, intermediate, hidden))
+        self.down_proj = torch.nn.Parameter(torch.zeros(shared, hidden, intermediate))
+
+
+class _FusedMoE(torch.nn.Module):
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.gate = _Router()
+        self.experts = _FusedExperts(**kwargs)
+
+
+# Per token: router 8 -> 4, then top_k = 2 experts of gate_up 8 -> 32 and down 16 -> 8.
+ROUTER = 4 * 8
+ROUTED = 2 * (32 * 8 + 8 * 16)
+
+
+def test_fused_experts_and_router_are_counted_per_routed_expert():
+    total, parts = mfu.count_linear_flops_per_token(_FusedMoE())
+    n = ROUTER + ROUTED
+    assert parts == {"forward": 2 * n, "input_grad": 2 * n, "weight_grad": 2 * n, "recompute": 0}
+    total, parts = mfu.count_linear_flops_per_token(_FusedMoE(), gradient_checkpointing = True)
+    assert parts["recompute"] == 2 * n
+
+
+def test_frozen_fused_experts_skip_their_weight_grads():
+    model = _FusedMoE()
+    model.experts.requires_grad_(False)
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == parts["input_grad"] == 2 * (ROUTER + ROUTED)
+    assert parts["weight_grad"] == 2 * ROUTER
+
+
+def test_routed_top_k_falls_back_to_the_config():
+    model = _FusedMoE()
+    del model.gate.top_k
+    model.config = type("Config", (), {"num_experts_per_tok": 1})()
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == 2 * (ROUTED // 2)
+    # Gemma 4 spells the routed count top_k_experts.
+    model.config = type("Config", (), {"top_k_experts": 2})()
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == 2 * ROUTED
+
+
+def test_shared_stack_runs_whole_and_packed_stack_is_skipped():
+    total, parts = mfu.count_linear_flops_per_token(_SharedStack())
+    assert parts["forward"] == 2 * (16 * 8 + 8 * 16)
+    model = _FusedMoE(dtype = torch.uint8)
+    total, parts = mfu.count_linear_flops_per_token(model)
+    assert parts["forward"] == 2 * ROUTER
+
+
+@pytest.mark.parametrize("family", ["qwen3_moe", "olmoe", "mixtral", "qwen4_exp_text"])
+def test_fused_moe_block_matches_measured_matmul_flops(family):
+    """The forward count of a real transformers MoE block equals the matmul FLOPs it runs."""
+    from torch.utils.flop_counter import FlopCounterMode
+    import transformers
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    try:
+        config = AutoConfig.for_model(family)
+    except (KeyError, ValueError):
+        pytest.skip(reason = f"transformers {transformers.__version__} has no {family} config")
+    tiny = dict(
+        hidden_size = 32,
+        num_hidden_layers = 1,
+        vocab_size = 64,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 16,
+        intermediate_size = 64,
+        moe_intermediate_size = 16,
+        shared_expert_intermediate_size = 16,
+        num_experts = 8,
+        num_local_experts = 8,
+        num_experts_per_tok = 2,
+        decoder_sparse_step = 1,
+        mlp_only_layers = [],
+        linear_num_value_heads = 2,
+        linear_num_key_heads = 1,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+    )
+    fields = config.to_dict()
+    for key, value in tiny.items():
+        if key in fields:
+            setattr(config, key, value)
+    if getattr(config, "layer_types", None):
+        config.layer_types = list(config.layer_types[:1])
+    config._experts_implementation = "eager"
+    torch.manual_seed(0)
+    model = AutoModelForCausalLM.from_config(config).float().train()
+    block = next(
+        m for m in model.modules() if isinstance(getattr(m, "experts", None), torch.nn.Module)
+    )
+    tokens = 64
+    with FlopCounterMode(display = False) as counter:
+        block(torch.randn(1, tokens, 32))
+    total, parts = mfu.count_linear_flops_per_token(block)
+    assert parts["forward"] * tokens == counter.get_total_flops()
+
+
 class _State:
     def __init__(self):
         self.log_history = []

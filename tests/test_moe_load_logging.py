@@ -229,3 +229,151 @@ def test_trainer_logs_every_n_steps_beside_the_loss(tmp_path):
 def test_unsloth_trainer_init_wires_the_env_flag():
     source = (ROOT / "unsloth" / "trainer.py").read_text(encoding = "utf-8")
     assert "UNSLOTH_LOG_MOE_LOAD" in source and "add_moe_load_callback" in source
+
+
+class _Block(torch.nn.Module):
+    def __init__(self, hidden, experts, top_k):
+        super().__init__()
+        self.gate = torch.nn.Linear(hidden, experts, bias = False)
+        self.experts = torch.nn.ModuleList(torch.nn.Identity() for _ in range(experts))
+        self.top_k = top_k
+
+
+class _RaggedMoE(torch.nn.Module):
+    """Two MoE layers with different expert counts and top-k (no shared [layers, experts] shape)."""
+
+    def __init__(self):
+        super().__init__()
+        torch.manual_seed(0)
+        self.layers = torch.nn.ModuleList([_Block(8, 4, 2), _Block(8, 6, 1)])
+        self.config = None
+
+    def forward(
+        self,
+        hidden,
+        attention_mask = None,
+    ):
+        logits = tuple(layer.gate(hidden) for layer in self.layers)
+        return {"router_logits": logits, "loss": sum(x.sum() for x in logits)}
+
+
+def test_layers_with_different_expert_counts_are_counted_per_layer():
+    model = _RaggedMoE()
+    counter = moe_load.MoERoutingLoad(model)
+    assert counter.attach()
+    hidden = torch.randn(2, 5, 8, generator = torch.Generator().manual_seed(3))
+    counter.start()
+    model(hidden)
+    model(hidden)
+    counter.stop()
+    assert [h.shape[0] for h in counter.hard] == [4, 6]
+    # Each layer routes with its own top-k: 10 tokens x k slots per forward.
+    assert [int(h.sum()) for h in counter.hard] == [2 * 10 * 2, 2 * 10 * 1]
+    for layer, block in enumerate(model.layers):
+        index = block.gate(hidden.reshape(-1, 8)).topk(block.top_k, dim = -1).indices
+        expected = 2 * torch.bincount(index.reshape(-1), minlength = block.gate.out_features)
+        assert torch.equal(counter.hard[layer], expected)
+    stats = counter.stats()
+    assert stats["moe_load_assignments"] == 60 and stats["moe_load_tokens"] == 20
+    assert set(k for k in stats if k.startswith("moe_load_max_mean/")) == {
+        "moe_load_max_mean/layer_0",
+        "moe_load_max_mean/layer_1",
+    }
+    assert all(v == v and v >= 0 for v in stats.values())
+    counter.detach()
+
+
+class _Fixed(torch.nn.Module):
+    """Router logits that pick fixed experts: per layer, token t goes to expert targets[layer][t] (top-1)."""
+
+    def __init__(self, experts, targets):
+        super().__init__()
+        self.layers = torch.nn.ModuleList(_Block(4, e, 1) for e in experts)
+        self.experts, self.targets = experts, targets
+        self.config = None
+
+    def forward(
+        self,
+        hidden,
+        attention_mask = None,
+    ):
+        logits = []
+        for e, target in zip(self.experts, self.targets):
+            x = torch.zeros(len(target), e) + hidden.sum() * 0
+            x[torch.arange(len(target)), torch.tensor(target)] = 1.0
+            logits.append(x)
+        return {"router_logits": tuple(logits)}
+
+
+def _fixed_stats(experts, targets):
+    model = _Fixed(experts, targets)
+    counter = moe_load.MoERoutingLoad(model)
+    assert counter.attach()
+    counter.start()
+    model(torch.zeros(1, requires_grad = True))
+    counter.stop()
+    stats = counter.stats()
+    counter.detach()
+    return counter, stats
+
+
+def test_expert_parallel_rank_loads_and_dead_experts():
+    # Layer 0, 8 experts, counts [4, 4, 0, 0, 2, 1, 1, 0]: contiguous ep=2 ranks 8 / 4, ep=4 ranks 8 / 0 / 3 / 1.
+    counts = [4, 4, 0, 0, 2, 1, 1, 0]
+    target = [e for e, c in enumerate(counts) for _ in range(c)]
+    counter, stats = _fixed_stats([8], [target])
+    assert counter.host_hard == [counts]
+    assert stats["moe_ep2_rank_max_mean"] == pytest.approx(8 / 6)
+    assert stats["moe_ep4_rank_max_mean"] == pytest.approx(8 / 3)
+    assert stats["moe_ep8_rank_max_mean"] == pytest.approx(4 / 1.5)
+    # Greedy, 4 experts per rank: 4 + 2 + 0 + 0 | 4 + 1 + 1 + 0 = 6 | 6; 2 per rank: 4 | 4 | 2 + 0 | 1 + 1.
+    assert stats["moe_ep2_lpt_rank_max_mean"] == pytest.approx(1.0)
+    assert stats["moe_ep4_lpt_rank_max_mean"] == pytest.approx(4 / 3)
+    assert stats["moe_dead_experts"] == 3
+    # Old keys unchanged.
+    assert stats["moe_load_max_mean"] == pytest.approx(4 / 1.5)
+    assert stats["moe_load_assignments"] == 12 and stats["moe_load_tokens"] == 12
+
+
+def test_expert_parallel_stats_skip_sizes_that_do_not_divide_each_layer():
+    # Layer 0: 4 experts (ep 2, 4); layer 1: 6 experts (ep 2 only, ep 4 / 8 do not divide 6).
+    counter, stats = _fixed_stats([4, 6], [[0, 0, 1, 2, 3, 3], [0, 1, 2, 3, 4, 5]])
+    assert counter.host_hard == [[2, 1, 1, 2], [1, 1, 1, 1, 1, 1]]
+    assert stats["moe_ep2_rank_max_mean"] == pytest.approx(1.0)
+    assert stats["moe_ep2_rank_max_mean_avg"] == pytest.approx(1.0)
+    assert stats["moe_ep4_rank_max_mean"] == pytest.approx(2 / 1.5)
+    assert stats["moe_ep4_rank_max_mean_avg"] == pytest.approx(2 / 1.5)  # layer 0 only
+    assert "moe_ep8_rank_max_mean" not in stats and "moe_ep8_lpt_rank_max_mean" not in stats
+    assert stats["moe_dead_experts"] == 0
+
+
+def test_dump_appends_one_json_line_per_logged_window(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "moe.jsonl"
+    monkeypatch.setenv("UNSLOTH_LOG_MOE_LOAD_DUMP", str(path))
+    callback = moe_load.UnslothMoELoadCallback(every = 1)
+    model = _Fixed([4], [[0, 0, 3]])
+
+    class State:
+        global_step = 0
+        log_history = []
+
+    state = State()
+    callback.on_train_begin(None, state, None, model = model)
+    for step in (1, 2):
+        callback.on_step_begin(None, state, None)
+        model(torch.zeros(1, requires_grad = True))
+        callback.on_step_end(None, state, None)
+        state.global_step = step
+        logs = {"loss": 1.0}
+        callback.on_log(None, state, None, logs = logs)
+        assert logs["moe_dead_experts"] == 2
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert lines == [
+        {"step": 1, "layers": [0], "hard": [[2, 0, 0, 1]]},
+        {"step": 2, "layers": [0], "hard": [[2, 0, 0, 1]]},
+    ]
+    callback.on_train_end(None, state, None)
+    monkeypatch.delenv("UNSLOTH_LOG_MOE_LOAD_DUMP")
+    assert moe_load.UnslothMoELoadCallback(every = 1).dump is None

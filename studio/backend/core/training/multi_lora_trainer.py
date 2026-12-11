@@ -10,6 +10,7 @@ import copy
 import math
 import os
 import queue
+import shutil
 import time
 import traceback
 import types
@@ -57,6 +58,9 @@ class _Member:
     scheduler: Any = None
     params: list = field(default_factory = list)
     done: bool = False
+    row_bound: Optional[int] = None
+    # Share of the dataset the bound kept: epoch counts passes over the whole dataset, as alone.
+    kept_row_fraction: float = 1.0
 
 
 def _send(
@@ -92,13 +96,45 @@ def _detect_model(trainer, config: dict, hf_token) -> None:
     )
 
 
-def _format_dataset(trainer, config: dict, hf_token):
+def _member_row_bound(trainer, config: dict) -> Optional[int]:
+    """The single job's max_steps row bound, from the probed branch as worker.py derives it."""
+    from core.training.dataset_bounds import max_train_rows_for_config
+
+    raw_text = (
+        config.get("training_type") == "Continued Pretraining" or config.get("format_type") == "raw"
+    )
+    never_packs = bool(getattr(trainer, "_audio_type", None)) or (
+        bool(getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False))
+        and not raw_text
+    )
+    # The batched route admits one GPU and no data-parallel launch.
+    return max_train_rows_for_config(config, branch_never_packs = never_packs, world_size = 1)
+
+
+def _record_row_bound(member: _Member) -> bool:
+    from core.training.dataset_bounds import record_row_bound
+    try:
+        os.makedirs(member.output_dir, exist_ok = True)
+    except OSError:
+        return False
+    return record_row_bound(
+        member.output_dir, member.row_bound, member.config.get("random_seed", 3407)
+    )
+
+
+def _format_dataset(
+    trainer,
+    config: dict,
+    hf_token,
+    max_train_rows: Optional[int] = None,
+):
     from core.training import worker
 
     hf_dataset = config.get("hf_dataset", "")
     result = trainer.load_and_format_dataset(
         dataset_source = hf_dataset if hf_dataset and hf_dataset.strip() else None,
         format_type = config.get("format_type", ""),
+        prefer_native_alpaca = config.get("prefer_native_alpaca", False),
         local_datasets = config.get("local_datasets") or None,
         custom_format_mapping = config.get("custom_format_mapping"),
         subset = config.get("subset"),
@@ -110,6 +146,7 @@ def _format_dataset(trainer, config: dict, hf_token):
         dataset_local_path = config.get("dataset_snapshot_path"),
         dataset_revision = config.get("dataset_revision"),
         hf_token = hf_token,
+        max_train_rows = max_train_rows,
         max_train_rows_seed = config.get("random_seed", 3407),
     )
     if result is None:
@@ -157,9 +194,13 @@ def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
             actual_model_repo_id = config.get("actual_model_repo_id"),
             model_revision = None if local_only else config.get("model_revision"),
             use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-            offload_layers = config.get("offload_layers", 0),
+            offload_layers = config.get("offload_layers") or 0,
             prefetch_depth = config.get("prefetch_depth", 2),
-            offload_plan_shape = worker._offload_plan_shape(config),
+            offload_plan_shape = (
+                _batched_offload_plan_shape(config)
+                if config.get("_batched_offload_plan")
+                else worker._offload_plan_shape(config)
+            ),
         )
     finally:
         watchdog.set()
@@ -185,21 +226,41 @@ def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
     return load_in_4bit
 
 
-def _is_moe(model) -> bool:
-    """unsloth.models._utils.is_moe_model, without importing unsloth's package root."""
-    config = getattr(model, "config", None)
-    for cfg in (config, getattr(config, "text_config", None)):
-        count = next(
-            (
-                getattr(cfg, k)
-                for k in ("num_experts", "n_routed_experts", "num_local_experts")
-                if getattr(cfg, k, None) is not None
-            ),
-            None,
-        )
-        if count is not None:
-            return isinstance(count, int) and count > 0
+MOE_COUNT_KEYS = (
+    "num_experts",
+    "n_routed_experts",
+    "num_local_experts",
+    "moe_num_experts",
+    "num_routed_experts",
+)
+_MOE_SUB_CONFIGS = ("text_config", "ffn_config")
+
+
+def _config_field(config, key):
+    return config.get(key) if isinstance(config, dict) else getattr(config, key, None)
+
+
+def _has_experts(count) -> bool:
+    if isinstance(count, (list, tuple)):
+        return any(_has_experts(c) for c in count)
+    return isinstance(count, int) and not isinstance(count, bool) and count > 0
+
+
+def moe_config(config) -> bool:
+    stack, seen = [config], set()
+    while stack:
+        cfg = stack.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        if any(_has_experts(_config_field(cfg, k)) for k in MOE_COUNT_KEYS):
+            return True
+        stack.extend(_config_field(cfg, k) for k in _MOE_SUB_CONFIGS)
     return False
+
+
+def _is_moe(model) -> bool:
+    return moe_config(getattr(model, "config", None))
 
 
 # Fused-expert families checked batched vs alone; other MoE layouts train alone.
@@ -243,6 +304,14 @@ def _has_ssm_mixer(model) -> bool:
     )
 
 
+def _has_conv1d(model) -> bool:
+    """transformers' Conv1D (GPT-2, GPT-1, ImageGPT): weight is (in, out) and there is no in_features."""
+    return any(
+        type(module).__name__ == "Conv1D" and hasattr(module, "nf") and hasattr(module, "nx")
+        for module in model.modules()
+    )
+
+
 def _lone_target_modules(target_modules):
     """What the lone job's prepare_model_for_training hands get_peft_model as target_modules."""
     if isinstance(target_modules, str):
@@ -273,6 +342,18 @@ def _resolve_targets(model, target_modules) -> list[str]:
         and not list(module.children())
     }
     return sorted(names)
+
+
+def _export_targets(model, injected: list) -> list[str]:
+    """Leaf names (PEFT matches by suffix), unless a leaf also names an unwrapped layer; then full paths."""
+    wrapped = set(injected)
+    leaves = {name.rsplit(".", 1)[-1] for name in wrapped}
+    for name, _ in model.named_modules():
+        if name in wrapped or name.rsplit(".", 1)[-1] not in leaves:
+            continue
+        if not any(name.startswith(w + ".") for w in wrapped):
+            return sorted(wrapped)
+    return sorted(leaves)
 
 
 def _multi_lora_layers(model):
@@ -391,6 +472,29 @@ def _is_raw_text(final_format: str, config: dict) -> bool:
     return final_format == "raw_text" or config.get("format_type") == "raw"
 
 
+def _token_rows(rows) -> list:
+    """One int32 array per row, not a list of Python ints (9x the host RAM)."""
+    import numpy as np
+    return [np.asarray(x, dtype = np.int32) for x in rows]
+
+
+def _column_rows(dataset, name: str) -> list:
+    """A token column as int32 rows sliced from one buffer, never as Python ints."""
+    import numpy as np
+    import pyarrow as pa
+
+    column = dataset.with_format("arrow")[name]
+    if isinstance(column, pa.ChunkedArray):
+        column = column.combine_chunks() if column.num_chunks else pa.array([], column.type)
+    if not hasattr(column, "offsets"):
+        return _token_rows(column.to_pylist())
+    column = column.cast(pa.list_(pa.int32()))
+    # A sliced ListArray keeps its offsets into the whole child array.
+    offsets = column.offsets.to_numpy()
+    values = column.values.to_numpy(zero_copy_only = False)
+    return [values[a:b] for a, b in zip(offsets[:-1].tolist(), offsets[1:].tolist())]
+
+
 def _tokenize_member(
     dataset_info,
     tokenizer,
@@ -431,17 +535,22 @@ def _tokenize_member(
         dataset = prepare_pretokenized_dataset(
             dataset, max_seq_length = max_length, vocab_size = vocab_size
         )
-        masks = dataset["assistant_masks"] if "assistant_masks" in dataset.column_names else None
-        input_ids = [list(x)[:max_length] for x in dataset["input_ids"]]
+        masks = "assistant_masks" in dataset.column_names
+        input_ids = [x[:max_length] for x in _column_rows(dataset, "input_ids")]
         if "labels" in dataset.column_names:
-            labels = [list(x)[:max_length] for x in dataset["labels"]]
+            labels = [x[:max_length] for x in _column_rows(dataset, "labels")]
             if not _collator_masks_user_labels():
-                masks = None
-        if masks is not None:
+                masks = False
+        if masks:
+            import numpy as np
+
             # TRL's collator trains only the assistant tokens, on top of user labels before TRL 1.7.
             labels = [
-                [t if m else -100 for t, m in zip(row, mask)]
-                for row, mask in zip(labels if labels is not None else input_ids, masks)
+                np.where(mask[: len(row)] != 0, row[: len(mask)], -100).astype(np.int32)
+                for row, mask in zip(
+                    labels if labels is not None else input_ids,
+                    _column_rows(dataset, "assistant_masks"),
+                )
             ]
     else:
         add_special_tokens = resolve_add_special_tokens(
@@ -454,7 +563,8 @@ def _tokenize_member(
         else:
             encode = build_tokenizing_transform(member_tok, "text", max_length, add_special_tokens)
             encoded = encode({"text": texts})
-        input_ids = [list(x) for x in encoded["input_ids"]]
+        input_ids = _token_rows(encoded["input_ids"])
+        del encoded, texts
     raw = _is_raw_text(final_format, config)
     if labels is None and config.get("train_on_completions") and not raw:
 
@@ -476,12 +586,16 @@ def _tokenize_member(
             ),
             model_name,
             build_masker,
-            notify = lambda level, message: logger.info(message),
-            dataset_template = "alpaca" if final_format == "alpaca" else None,
+            notify = lambda level, message: (logger.info if level == "info" else logger.warning)(
+                message
+            ),
+            dataset_template = dataset_info.get("dataset_template")
+            if isinstance(dataset_info, dict)
+            else None,
         )
         if applied:
-            labels = [list(x) for x in holder.train_dataset["labels"]]
-            kept = [i for i, row in enumerate(labels) if any(t != -100 for t in row[1:])]
+            labels = _column_rows(holder.train_dataset, "labels")
+            kept = [i for i, row in enumerate(labels) if (row[1:] != -100).any()]
             dropped = len(labels) - len(kept)
             drop_pct = round(100 * dropped / len(labels), 1) if labels else 0
             if not kept or drop_pct > 30:
@@ -499,7 +613,8 @@ def _tokenize_member(
             input_ids = [input_ids[i] for i in kept]
             labels = [labels[i] for i in kept]
     if labels is None:
-        labels = [list(x) for x in input_ids]
+        # Nothing writes to a row, so labels equal to the ids share their array.
+        labels = input_ids
     rows = [(ids, lab) for ids, lab in zip(input_ids, labels) if len(ids) > 1]
     if not rows:
         raise ValueError("The dataset has no rows to train on after tokenization.")
@@ -615,6 +730,27 @@ class _MemberLossScale:
         return finite
 
 
+def _hidden_state_head(model):
+    try:
+        from unsloth.models._fused_rl_logprobs import fused_head
+        head, transforms, reason = fused_head(model)
+    except Exception as exc:
+        head, reason = None, exc
+    if head is None:
+        logger.info("Batched training: loss from full logits (%s)", reason)
+        return None
+    return head, transforms
+
+
+def _returns_hidden_states(model, out, head) -> bool:
+    """Whether ``out`` is hidden states; a forward that ignores UNSLOTH_RETURN_HIDDEN_STATES returns logits."""
+    try:
+        from unsloth.models.rl_replacements import _unsloth_pref_returns_hidden_states
+        return bool(_unsloth_pref_returns_hidden_states(model, out, head.weight))
+    except Exception:
+        return False
+
+
 def _fp16_loss_scale(fp16: bool, members: int) -> Optional[_MemberLossScale]:
     return _MemberLossScale(members) if fp16 else None
 
@@ -639,6 +775,13 @@ def _packs(model) -> bool:
             return False
         mark_allow_overlength(model)
         _enable_hf_packed_attention()
+        try:
+            # Probe the mask packed rows train with: OPT / XGLM / BioGPT build theirs without position_ids.
+            from unsloth.utils.packing import _install_packed_mask_position_ids
+        except ImportError:
+            pass
+        else:
+            _install_packed_mask_position_ids(model)
         if not _packed_forward_isolated(model):
             # Members share a row, so a leak here would mix jobs, not just one job's documents.
             logger.warning(
@@ -733,23 +876,24 @@ def _pack_rows(
         )
     else:
         packed = pack_dataset(dataset, max_length, map_kwargs = {"num_proc": num_proc})
-    ids = [list(x) for x in packed["input_ids"]]
+    ids = _column_rows(packed, "input_ids")
     # Wrapped packing (also TRL < 0.20's only strategy) keeps no boundaries: one sequence per row, as the single job trains it.
     lengths = (
         [list(n) for n in packed["seq_lengths"]]
         if "seq_lengths" in packed.column_names
         else [[len(x)] for x in ids]
     )
-    return [(x, list(lab)) for x, lab in zip(ids, packed["labels"])], lengths
+    return list(zip(ids, _column_rows(packed, "labels"))), lengths
 
 
 def _collate_packed(rows: list, slots: list, lengths: list) -> dict:
     """One padding-free row as the single job packs it, each token routed to its member, no label across packed sequences."""
+    import numpy as np
     import torch
 
     seq = [n for row in lengths for n in row]
-    input_ids = torch.tensor([t for ids, _ in rows for t in ids], dtype = torch.long)
-    labels = torch.tensor([t for _, lab in rows for t in lab], dtype = torch.long)
+    input_ids = torch.tensor(np.concatenate([ids for ids, _ in rows]), dtype = torch.long)
+    labels = torch.tensor(np.concatenate([lab for _, lab in rows]), dtype = torch.long)
     sizes = torch.tensor(seq, dtype = torch.long)
     starts = torch.cumsum(sizes, 0) - sizes
     labels[starts[1:]] = -100
@@ -783,6 +927,18 @@ def _collate(rows: list, slots: list, pad_id: int) -> dict:
         "labels": labels,
         "adapter_ids": torch.tensor(slots, dtype = torch.long),
     }
+
+
+def _prune_checkpoints(output_dir: str, limit) -> None:
+    if not limit or limit <= 0:
+        return
+    steps = sorted(
+        int(p.name.removeprefix("checkpoint-"))
+        for p in Path(output_dir).glob("checkpoint-*")
+        if p.is_dir() and not p.is_symlink() and p.name.removeprefix("checkpoint-").isdigit()
+    )
+    for step in steps[:-limit]:
+        shutil.rmtree(os.path.join(output_dir, f"checkpoint-{step}"), ignore_errors = True)
 
 
 def _unique_output_dir(config: dict, model_name: str, taken: set) -> str:
@@ -900,17 +1056,119 @@ def run_multi_lora_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     members = [
         _Member(slot = -1, run_id = m["run_id"], config = m["config"]) for m in config["batch_members"]
     ]
+    session: dict = {}
+    attempt_config = config
+    for attempt in range(2):
+        retry = False
+        try:
+            _run(event_queue, stop_queue, attempt_config, members, session)
+            return
+        except Exception as exc:
+            retry = attempt == 0 and _retries_with_batched_offload_plan(
+                exc, config, members, session
+            )
+            if not retry:
+                message = _oom_message(exc) or str(exc)
+                stack = traceback.format_exc(limit = 20)
+                logger.error("Batched training failed: %s", exc)
+                for member in members:
+                    if not member.done:
+                        member.done = True
+                        _send(event_queue, "error", member, error = message, stack = stack)
+                event_queue.put(
+                    {"type": "error", "error": message, "stack": stack, "ts": time.time()}
+                )
+                return
+        # Outside the except block, so the failed attempt's frames (model, optimizer, activations) are gone.
+        members = _restart_after_first_step_oom(event_queue, config, members, session)
+        attempt_config = {**config, "_batched_offload_plan": True}
+
+
+def _retries_with_batched_offload_plan(exc, config: dict, members: list, session: dict) -> bool:
+    """A first-step OOM under offload_layers = "auto" whose load-time plan sized for one adapter under
+    adamw_8bit: the batch holds every member's adapter and optimizer state, so reload with room for them."""
+    if not _oom_message(exc) or config.get("offload_layers") != "auto":
+        return False
+    trainer = session.get("trainer")
+    if trainer is None or getattr(trainer, "should_stop", False):
+        return False
+    if any(m.step > 0 for m in members):
+        return False
+    from core.training import worker
+
+    single = {k: v for k, v in worker._offload_plan_shape(config).items() if v}
+    return _batched_offload_plan_shape(config) != {
+        "batch_size": max(int(single.get("batch_size", 2) or 1), 1),
+        "lora_rank": max(int(single.get("lora_rank", 16) or 16), 1),
+    }
+
+
+def _restart_after_first_step_oom(event_queue, config: dict, members: list, session: dict) -> list:
+    import gc
+
+    from core.training.worker import _send_status
+
+    trainer = session["trainer"]
+    trainer.model = None
+    trainer.tokenizer = None
+    gc.collect()
     try:
-        _run(event_queue, stop_queue, config, members)
+        from utils.hardware import clear_gpu_cache
+        clear_gpu_cache()
     except Exception as exc:
-        message = _oom_message(exc) or str(exc)
-        stack = traceback.format_exc(limit = 20)
-        logger.error("Batched training failed: %s", exc)
-        for member in members:
-            if not member.done:
-                member.done = True
-                _send(event_queue, "error", member, error = message, stack = stack)
-        event_queue.put({"type": "error", "error": message, "stack": stack, "ts": time.time()})
+        logger.debug("clear_gpu_cache failed: %s", exc)
+    shape = _batched_offload_plan_shape(config)
+    message = (
+        f"The first batched step ran out of GPU memory with an offload plan sized for one adapter; "
+        f"reloading with room for all {sum(not m.done for m in members)} adapters under "
+        f"{config.get('optim', 'adamw_8bit') or 'adamw_8bit'} (plan rank {shape['lora_rank']}, "
+        f"batch {shape['batch_size']})."
+    )
+    logger.warning(message)
+    event_queue.put({"type": "warning", "message": message, "ts": time.time()})
+    _send_status(event_queue, "Reloading the model with more layers in system RAM...")
+    # Same output folders; a member whose dataset already failed stays failed.
+    return [
+        m if m.done else _Member(slot = -1, run_id = m.run_id, config = m.config, output_dir = m.output_dir)
+        for m in members
+    ]
+
+
+# Optimizer state bytes per trainable param for the optimizers create_optimizer builds, as Core prices them
+# (_optimizer_state_bytes_per_param): 8-bit moments 2, AdamW4bit 1, Muon 8, torch AdamW two fp32 moments 8 plus a
+# foreach temporary of 4. The temporary lives for one param group at a time, and the batch has one group per member.
+_BATCH_OPTIM_STATE_BYTES = {
+    "adamw_8bit": (2, 0),
+    "adamw_bnb_8bit": (2, 0),
+    "adamw_4bit_unsloth": (1, 0),
+    "muon": (8, 0),
+    "adamw_torch": (8, 4),
+    "adamw_torch_fused": (8, 4),
+}
+# Core's load-time Auto plan prices one rank-r adapter at an fp32 weight + fp32 grad + adamw_8bit state per param.
+_PLAN_BYTES_PER_PARAM = 8 + 2 + 1 / 32
+
+
+def _batched_offload_plan_shape(config: dict) -> dict:
+    """The batch and rank an Auto offload plan sizes its training reserve for. Core's load-time plan prices one
+    adapter of the given rank under adamw_8bit, but a batched step holds every member's adapter and optimizer
+    state at once: give it the rank whose adamw_8bit cost matches all of them under the real optimizer (LoRA
+    params grow linearly in rank). Rows stay the largest member's batch: measured on a T4, Core's per-row
+    activation estimate already over-covers a batched step. Used only to reload after a first-step OOM, so a batch
+    that fits keeps the single-job plan."""
+    configs = [m.get("config") or {} for m in config.get("batch_members") or []] or [config]
+    rows = max(max(int(c.get("batch_size", 2) or 1), 1) for c in configs)
+    ranks = [max(int(c.get("lora_r", 16) or 16), 1) for c in configs]
+    optim = str(config.get("optim", "adamw_8bit") or "adamw_8bit")
+    state, per_group = _BATCH_OPTIM_STATE_BYTES.get(optim, (8, 4))
+    cost = sum(ranks) * (8 + state) + max(ranks) * per_group
+    # Never below the single-job shape this used to pass, so no batch reserves less than before.
+    base_rows = max(int(config.get("batch_size", 2) or 1), 1)
+    base_rank = max(int(config.get("lora_r", 16) or 16), 1)
+    return {
+        "batch_size": max(rows, base_rows),
+        "lora_rank": max(math.ceil(cost / _PLAN_BYTES_PER_PARAM), base_rank),
+    }
 
 
 def _finish_stopped(event_queue, members, save: bool, export) -> None:
@@ -935,7 +1193,13 @@ def _finish_stopped(event_queue, members, save: bool, export) -> None:
         )
 
 
-def _run(event_queue, stop_queue, config: dict, members: list) -> None:
+def _run(
+    event_queue,
+    stop_queue,
+    config: dict,
+    members: list,
+    session: Optional[dict] = None,
+) -> None:
     embedding = embedding_targets(config.get("target_modules"))
     if embedding:
         raise ValueError(
@@ -951,11 +1215,17 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
     from core.training.worker import _send_status, _worker_hf_token
     from unsloth.kernels.multi_lora import inject_multi_lora
 
-    trainer = _new_trainer()
-    if hasattr(trainer, "add_progress_callback"):
-        trainer.add_progress_callback(_status_forwarder(event_queue))
-    inbox: queue.Queue = queue.Queue()
-    _start_stop_reader(stop_queue, inbox, trainer)
+    session = {} if session is None else session
+    if "trainer" in session:
+        # A retry reuses the trainer and the stop reader, which keeps a reference to both.
+        trainer, inbox = session["trainer"], session["inbox"]
+    else:
+        trainer = _new_trainer()
+        if hasattr(trainer, "add_progress_callback"):
+            trainer.add_progress_callback(_status_forwarder(event_queue))
+        inbox: queue.Queue = queue.Queue()
+        _start_stop_reader(stop_queue, inbox, trainer)
+        session["trainer"], session["inbox"] = trainer, inbox
 
     def stopped_early() -> bool:
         if not trainer.should_stop:
@@ -973,9 +1243,16 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
 
     datasets = {}
     for i, member in enumerate(members):
+        if member.done:
+            # A retry keeps a member whose dataset already failed as failed.
+            continue
         _send_status(event_queue, f"Loading and formatting dataset {i + 1}/{len(members)}...")
         try:
-            datasets[member.run_id] = _format_dataset(trainer, member.config, hf_token)
+            member.row_bound = _member_row_bound(trainer, member.config)
+            datasets[member.run_id] = _format_dataset(
+                trainer, member.config, hf_token, member.row_bound
+            )
+            member.kept_row_fraction = getattr(trainer, "_kept_row_fraction", 1.0)
         except Exception as exc:
             member.done = True
             _send(
@@ -1000,6 +1277,10 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
     if _has_ssm_mixer(trainer.model):
         raise RuntimeError(
             "Batched training does not support state-space (Mamba-style) models; train these jobs one at a time."
+        )
+    if _has_conv1d(trainer.model):
+        raise RuntimeError(
+            "Batched training does not support GPT-2 style Conv1D layers; train these jobs one at a time."
         )
     if getattr(trainer.model, "peft_config", None):
         # A saved LoRA loads as a PeftModel; the multi-LoRA layers would train fresh adapters and drop its weights.
@@ -1085,7 +1366,7 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
         if not expert_targets or "No linear layers named" not in str(exc):
             raise
         injected = []
-    targets = sorted({name.rsplit(".", 1)[-1] for name in injected}) if injected else targets
+    targets = _export_targets(model, injected) if injected else targets
     if expert_targets:
         from unsloth.kernels.multi_lora import inject_multi_lora_experts
         inject_multi_lora_experts(
@@ -1126,8 +1407,18 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
         member.params = [
             p for _, layer in layers for p in (layer.lora_A[member.slot], layer.lora_B[member.slot])
         ]
-        member.output_dir = _unique_output_dir(cfg, model_name, taken)
+        if member.output_dir:
+            taken.add(member.output_dir)
+        else:
+            member.output_dir = _unique_output_dir(cfg, model_name, taken)
         _send(event_queue, "output_dir", member, output_dir = member.output_dir)
+        # As the single job: a later resume of this run reads the same rows back (no marker reads as unbounded).
+        if member.row_bound and not _record_row_bound(member):
+            logger.warning(
+                "Could not record the max_steps row bound in %s: resuming this run later "
+                "will read it as unbounded",
+                member.output_dir,
+            )
 
     def export(member: _Member, path: str = "") -> None:
         _export(model, member, trainer, targets, use_rslora, path, expert_targets)
@@ -1205,7 +1496,8 @@ def _build_sft_trainer(
     from transformers import TrainerCallback
     from trl import SFTConfig, SFTTrainer
 
-    from core.training.resume import session_eta_seconds
+    from core.training.resume import SessionEta
+    from unsloth.models._fused_rl_logprobs import hidden_states_forward
     from core.training.training import apply_save_strategy
     from unsloth.kernels.multi_lora import (
         adapter_token_counts,
@@ -1245,7 +1537,7 @@ def _build_sft_trainer(
         "dataset_kwargs": {"skip_prepare_dataset": True},
         "dataloader_num_workers": 0,
     }
-    apply_save_strategy(args, config.get("save_steps", 0))
+    apply_save_strategy(args, config.get("save_steps", 0), config.get("save_total_limit", 2))
     micro_total = total * grad_accum
 
     class _Steps(TrainerCallback):
@@ -1279,6 +1571,7 @@ def _build_sft_trainer(
                 self.accelerator.scaler = None
             self.step_lrs = [float(m.config.get("learning_rate", 2e-4)) for m in live]
             self.start = time.time()
+            self.loss_head = _hidden_state_head(model)
 
         def get_train_dataloader(self):
             return DataLoader(range(micro_total), batch_size = 1)
@@ -1294,12 +1587,24 @@ def _build_sft_trainer(
                     for m in live
                 ]
                 optim = config.get("optim", "adamw_8bit") or "adamw_8bit"
-                if optim == "adamw_8bit":
+                # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
+                if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
                     self.optimizer = bnb.optim.AdamW8bit(groups)
+                elif optim == "adamw_4bit_unsloth":
+                    from unsloth.optimizers.adamw_4bit import AdamW4bit
+                    self.optimizer = AdamW4bit(groups)
                 elif optim in ("adamw_torch", "adamw_torch_fused"):
                     fused = optim == "adamw_torch_fused" and device.type == "cuda"
                     self.optimizer = torch.optim.AdamW(groups, fused = fused)
+                elif optim == "muon":
+                    from unsloth.optimizers.muon import UnslothMuon
+
+                    # Adapters are 2-D (3-D for experts); one group per member keeps
+                    # _PerMemberLR's group-to-member map.
+                    for group in groups:
+                        group["use_muon"] = True
+                    self.optimizer = UnslothMuon(groups)
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")
             return self.optimizer
@@ -1369,21 +1674,33 @@ def _build_sft_trainer(
             if "multi_lora_empty" in inputs:
                 return torch.zeros((), device = self.args.device, requires_grad = True)
             ids = inputs["adapter_ids"]
-            if "position_ids" in inputs:
-                set_multi_lora_batch(self.model, ids)
-                logits = model(
-                    input_ids = inputs["input_ids"],
-                    position_ids = inputs["position_ids"],
-                    packed_seq_lengths = inputs["packed_seq_lengths"],
-                    use_cache = False,
-                ).logits
-            else:
-                set_multi_lora_batch(self.model, ids, seq_len = inputs["input_ids"].shape[1])
-                logits = model(
-                    input_ids = inputs["input_ids"],
-                    attention_mask = inputs["attention_mask"],
-                    use_cache = False,
-                ).logits
+            loss_head = self.loss_head
+            with hidden_states_forward(loss_head is not None):
+                if "position_ids" in inputs:
+                    set_multi_lora_batch(self.model, ids)
+                    logits = model(
+                        input_ids = inputs["input_ids"],
+                        position_ids = inputs["position_ids"],
+                        packed_seq_lengths = inputs["packed_seq_lengths"],
+                        use_cache = False,
+                    ).logits
+                else:
+                    set_multi_lora_batch(self.model, ids, seq_len = inputs["input_ids"].shape[1])
+                    logits = model(
+                        input_ids = inputs["input_ids"],
+                        attention_mask = inputs["attention_mask"],
+                        use_cache = False,
+                    ).logits
+            head = None
+            if loss_head is not None:
+                lm_head, transforms = loss_head
+                if _returns_hidden_states(self.model, logits, lm_head):
+                    head = (lm_head.weight, lm_head.bias, transforms)
+                else:
+                    logger.info(
+                        "Batched training: the forward returned logits; loss from full logits"
+                    )
+                    self.loss_head = None
             loss, per = per_adapter_loss(
                 logits,
                 inputs["labels"],
@@ -1394,6 +1711,7 @@ def _build_sft_trainer(
                 grad_scale = None
                 if self.loss_scale is None
                 else self.loss_scale.grad_scale(ids, logits.device),
+                head = head,
             )
             self.round_losses += per.detach().float().cpu()
             return loss
@@ -1423,6 +1741,11 @@ def _build_sft_trainer(
             name = f"checkpoint-{self.state.global_step}"
             for member in self.round:
                 export(member, os.path.join(member.output_dir, name))
+                _prune_checkpoints(member.output_dir, self.args.save_total_limit)
+
+        def _member_eta(self, member):
+            etas = self.__dict__.setdefault("_unsloth_member_etas", {})
+            return etas.setdefault(id(member), SessionEta())
 
         def progress(self, member, loss, grad_norm, elapsed, lr) -> None:
             _send(
@@ -1430,12 +1753,12 @@ def _build_sft_trainer(
                 "progress",
                 member,
                 step = member.step,
-                epoch = round(member.step / member.steps_per_epoch, 2),
+                epoch = round(member.step / member.steps_per_epoch * member.kept_row_fraction, 2),
                 loss = loss,
                 learning_rate = lr,
                 total_steps = member.total_steps,
                 elapsed_seconds = elapsed,
-                eta_seconds = session_eta_seconds(elapsed, member.step, 0, member.total_steps),
+                eta_seconds = self._member_eta(member)(elapsed, member.step, 0, member.total_steps),
                 session_start_step = 0,
                 grad_norm = grad_norm,
                 num_tokens = member.num_tokens,

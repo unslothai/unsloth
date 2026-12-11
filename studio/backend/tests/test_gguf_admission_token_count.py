@@ -792,3 +792,60 @@ def test_a_compacting_chat_prices_and_replays_every_tool_picture():
     )
     _messages, capped = inference._openai_llama_admission_messages_for_estimate(history)
     assert (uncapped, capped) == (12, inference._MCP_MAX_TOTAL_MODEL_IMAGES)
+
+
+@pytest.mark.parametrize(
+    ("gguf_name", "stream", "framed"),
+    [
+        ("Marco DeepResearch 8B", True, True),
+        ("Marco DeepResearch 8B", False, False),
+        ("Qwen3 8B", True, False),
+    ],
+    ids = ["marco-stream", "marco-json", "other-stream"],
+)
+def test_streamed_marco_admission_prices_the_answer_frame(gguf_name, stream, framed):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.marco_reasoning import _ANSWER_INSTRUCTION
+
+    backend = _backend(30)
+    backend._request_reasoning_kwargs = Mock(return_value = {"enable_thinking": True})
+    backend._gguf_name = gguf_name
+    backend._repair_marco_reasoning = lambda body: LlamaCppBackend._repair_marco_reasoning(
+        backend, body
+    )
+    payload = _payload()
+    payload.stream = stream
+
+    inference._count_gguf_admission_prompt(backend, payload, payload.messages)
+
+    counted = backend.count_chat_tokens.call_args.args[0]
+    assert any(_ANSWER_INSTRUCTION in str(m.get("content")) for m in counted) is framed
+
+
+def test_an_overlong_history_is_priced_from_a_newest_window(monkeypatch):
+    # A window counted past the pool reserves what the whole count would, without rendering it (#21257).
+    sizes = []
+
+    def count(messages, **_kwargs):
+        sizes.append(len(messages))
+        return sum(len(str(m.get("content", ""))) // 4 for m in messages)
+
+    backend = _backend(0)
+    backend.count_chat_tokens = Mock(side_effect = count)
+    payload = _payload()
+    history = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": f"t{index} " + "x" * 4000}
+        for index in range(201)
+    ]
+    fast = inference._count_gguf_admission_prompt(backend, payload, history, prove_over_budget = True)
+    assert fast > backend.context_length
+    assert sizes and max(sizes) < len(history)
+    sizes.clear()
+    full = inference._count_gguf_admission_prompt(backend, payload, history)
+    assert sizes == [len(history)] and full > backend.context_length
+    budget = backend.context_length
+    assert inference._openai_llama_admission_tokens(
+        payload, budget = budget, capacity = 3, counted_prompt_tokens = fast
+    ) == inference._openai_llama_admission_tokens(
+        payload, budget = budget, capacity = 3, counted_prompt_tokens = full
+    )

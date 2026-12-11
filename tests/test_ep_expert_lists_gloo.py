@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sh
 
 from test_ep_moe_families_gloo import FAMILIES, _local_config, _rows, _sum_loss  # noqa: E402
 
+_SHARED = ("shared_expert", "shared_experts", "shared_mlp")
+SHARED_FAMILIES = ("qwen2_moe", "glm4_moe", "deepseek_v3", "qwen3_next", "hunyuan_v1_moe")
+
 LIST_FAMILIES = (
     "mixtral",
     "olmoe",
@@ -81,6 +84,8 @@ def _case_list_family(
     experts = None,
     gc = False,
     experts_and_router_only = False,
+    warm = False,
+    shared_dropout = False,
 ):
     import torch.distributed as dist
     from peft import get_peft_model_state_dict
@@ -89,6 +94,33 @@ def _case_list_family(
 
     build, tpn, epn = _modules()
     lists = epn._lists()
+    shared_calls = {"ref": 0, "ep": 0}
+
+    def count_shared(model, key):
+        # `warm`: one no-grad forward first so pass 1 learns which children it may skip.
+        if not warm:
+            return
+        with torch.no_grad():
+            model(input_ids = rows[rank][0], use_cache = False)
+        if (
+            shared_dropout
+        ):  # after the warm forward, as PEFT set_adapter to an adapter with LoRA dropout would
+            for block in tpn.moe_blocks_with_experts(model):
+                for name in _SHARED:
+                    for m in getattr(block, name, torch.nn.Module()).modules():
+                        for adapter in list(getattr(m, "lora_dropout", {}).keys()):
+                            m.lora_dropout[adapter] = torch.nn.Dropout(0.0).train()
+                            m.lora_dropout[
+                                adapter
+                            ].p = 1e-9  # active, draws randomness, numerically a no-op
+        for block in tpn.moe_blocks_with_experts(model):
+            for name in _SHARED:
+                child = block._modules.get(name)
+                if child is not None:
+                    child.register_forward_hook(
+                        lambda *a: shared_calls.__setitem__(key, shared_calls[key] + 1)
+                    )
+
     if config is not None:
         repo = _local_config(tmp, rank, config)
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
@@ -101,8 +133,10 @@ def _case_list_family(
     vocab = tpn._text_config(ref).vocab_size
     rows = [_rows(vocab, r) for r in range(world)]
     n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    count_shared(ref, "ref")
     for ids, lab in rows:
         (_sum_loss(ref, ids, lab) / n).backward()
+    ref_calls = shared_calls["ref"]
     want = {k: p.grad.detach().clone() for k, p in ref.named_parameters() if p.grad is not None}
     want_loss = sum(float(_sum_loss(ref, i, lab).detach()) for i, lab in rows) / n
     want_norm = float(
@@ -111,12 +145,25 @@ def _case_list_family(
     want_adapter = {k: v.detach().clone() for k, v in get_peft_model_state_dict(ref).items()}
 
     model = _build(build, repo, overrides, gc, experts_and_router_only)
-    epn.apply_expert_parallel(model, mesh)
+    import contextlib
+    import io
+
+    printed, device_bytes = io.StringIO(), epn._device_total_bytes
+    epn._device_total_bytes = (
+        lambda: 2**40
+    )  # a GPU the tiny model fits: the rank-0 hint toward data parallel
+    try:
+        with contextlib.redirect_stdout(printed):
+            epn.apply_expert_parallel(model, mesh)
+    finally:
+        epn._device_total_bytes = device_bytes
     listed = lists.list_blocks(model)
     group = epn._mesh(model).get_group()
+    count_shared(model, "ep")
     ddp = DistributedDataParallel(model)
     loss = _sum_loss(ddp, *rows[rank]) * world / n
     loss.backward()
+    ep_calls = shared_calls["ep"]
     epn.ep_sync_expert_grads(model)
     value = loss.detach() / world
     dist.all_reduce(value)
@@ -164,6 +211,9 @@ def _case_list_family(
         "held": held,
         "range": (shard.lo, shard.hi, shard.experts),
         "calls": shard.calls,
+        "shared_calls": (ep_calls, ref_calls / world),
+        "pass1_skips": {k: [n for n, _ in v] for k, v in getattr(shard, "skip", {}).items()},
+        "hint": "transformers 4.x per-expert modules" in printed.getvalue(),
     }
 
 
@@ -297,10 +347,14 @@ def _case_random_router(rank, world, tmp):
     block = model[0]
     torch.manual_seed(10 + rank)
     same = []
-    for _ in range(3):
+    for step in range(3):
         block.draws.clear()
         model(torch.randn(6, 8)).sum().backward()
-        same.append(len(block.draws) == 2 and torch.equal(block.draws[0], block.draws[1]))
+        # Step 0 adds one no-grad pass 1 (skip learning).
+        same.append(
+            len(block.draws) == (3 if step == 0 else 2)
+            and all(torch.equal(block.draws[0], d) for d in block.draws)
+        )
     return {"same": same}
 
 
@@ -480,6 +534,113 @@ def _case_fused_lists(
     }
 
 
+def _case_fused_lists_idle_rank(
+    rank,
+    world,
+    tmp,
+    wide_out = False,
+    experts_only = False,
+):
+    """Rank 1's experts (2, 3) are never routed: AdamW must skip them. wide_out: experts return a wider dtype than the input.
+    experts_only: only expert LoRA trains, so the exchanged rows carry no grad."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, tpn, epn = _modules()
+    lists = epn._lists()
+    if wide_out:
+        import functools
+
+        os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+        os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
+        from unsloth_zoo.temporary_patches.gpt_oss import GptOssExpertsBnb4bit
+
+        stock = GptOssExpertsBnb4bit.forward
+
+        @functools.wraps(stock)
+        def forward(self, *args, **kwargs):
+            out = stock(self, *args, **kwargs)
+            return out.double() if self.training else out
+
+        GptOssExpertsBnb4bit.forward = forward
+
+    def build():
+        model, why = _gpt_oss_linear_lists()
+        if model is None:
+            return None, why
+        with torch.no_grad():
+            for layer in model.base_model.model.model.layers:
+                layer.mlp.router.bias[2:] = -1e4
+                if wide_out:  # the real block's residual keeps the model dtype
+                    layer.mlp.register_forward_hook(
+                        lambda m, args, out: (out[0].to(args[0].dtype), *out[1:])
+                        if isinstance(out, tuple)
+                        else out.to(args[0].dtype)
+                    )
+        if experts_only:
+            for k, p in model.named_parameters():
+                p.requires_grad_("lora_" in k and ".experts." in k)
+        return model, None
+
+    def idle_factors(model):
+        return {
+            k: p.detach().clone()
+            for k, p in model.named_parameters()
+            if "lora_" in k and any(f"_projs.{e}." in k for e in (2, 3))
+        }
+
+    def step(model, rows, scale):
+        opt = torch.optim.AdamW(
+            [p for p in model.parameters() if p.requires_grad], lr = 1e-2, weight_decay = 0.1
+        )
+        for _ in range(3):
+            opt.zero_grad(set_to_none = True)
+            for ids, lab in rows:
+                (_sum_loss(model, ids, lab) * scale).backward()
+            opt.step()
+        return opt
+
+    ref, why = build()
+    if ref is None:
+        return {"skip": why}
+    rows = [_rows(128, r) for r in range(world)]
+    n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    before = idle_factors(ref)
+    with torch.no_grad():
+        ref_loss = [float(_sum_loss(ref, ids, lab)) for ids, lab in rows]
+    step(ref, rows, 1 / n)
+    ref_moved = max(float((p - before[k]).abs().max()) for k, p in idle_factors(ref).items())
+
+    model, _ = build()
+    epn.ep_refuse_per_expert_lists(model)
+    epn.apply_expert_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    )
+    mine_before = idle_factors(model)
+    with torch.no_grad():
+        loss = float(_sum_loss(model, *rows[rank]))
+    opt = step(model, [rows[rank]], 1 / n)
+    moved = max(
+        (float((p - mine_before[k]).abs().max()) for k, p in idle_factors(model).items()),
+        default = 0.0,
+    )
+    exchange = lists.list_blocks(model)[0].__dict__["_unsloth_tp_expert_shard"]
+    stepped = sum(
+        int(opt.state[p]["step"]) if p in opt.state else 0
+        for k, p in model.named_parameters()
+        if "lora_" in k and any(f"_projs.{e}." in k for e in (2, 3))
+    )
+    return {
+        "ref_moved": ref_moved,
+        "moved": moved,
+        "idle_held": len(idle_factors(model)),
+        "stepped": stepped,
+        "idle_skips": getattr(exchange, "idle_skips", None),
+        "range": (exchange.lo, exchange.hi),
+        "loss": (loss, ref_loss[rank]),
+    }
+
+
 def _case_refuse_stacked_read(rank, world, tmp, repo):
     """A block forward that reads an expert's weights instead of calling it is refused on every rank."""
     from torch.distributed.device_mesh import init_device_mesh
@@ -530,6 +691,123 @@ def _worker(rank, world, tmp, case, kwargs):
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
     dist.destroy_process_group()
+
+
+class _FixedRouterMoE(torch.nn.Module):
+    def __init__(
+        self,
+        active,
+        E = 16,
+        H = 8,
+    ):
+        super().__init__()
+        self.gate = torch.nn.Linear(H, E)
+        self.experts = torch.nn.ModuleList(
+            torch.nn.Sequential(
+                torch.nn.Linear(H, 2 * H), torch.nn.SiLU(), torch.nn.Linear(2 * H, H)
+            )
+            for _ in range(E)
+        )
+        self.active = list(active)
+
+    def forward(self, x):
+        t = torch.arange(x.shape[0])
+        second = 8 + (t * 3) % 8
+        if self.active:
+            first = torch.tensor(self.active)[t % len(self.active)]
+        else:
+            first = 8 + (t * 5 + 1) % 8  # odd vs even offset: never the second expert
+        ids = torch.stack((first, second), 1)
+        w = self.gate(x).softmax(-1).gather(1, ids)
+        out = torch.zeros_like(x)
+        for e in range(len(self.experts)):
+            token, slot = torch.where(ids == e)
+            if token.numel():
+                out = out.index_add(0, token, self.experts[e](x[token]) * w[token, slot, None])
+        return out
+
+
+class _CountOps:
+    def __init__(self, op):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        counter = self
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                if func is op:
+                    counter.n += 1
+                return func(*args, **(kwargs or {}))
+
+        self.n, self.mode = 0, Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
+def _case_active_experts(rank, world, tmp, active):
+    import copy
+
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, _, epn = _modules()
+    lists = epn._lists()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(_FixedRouterMoE(active)).train()
+    ref = copy.deepcopy(model)
+    xs = [
+        torch.randn(12, 8, generator = torch.Generator().manual_seed(100 + r)) for r in range(world)
+    ]
+    proj = torch.randn(12, 8, generator = torch.Generator().manual_seed(7))
+    ref_x = [x.clone().requires_grad_() for x in xs]
+    ref_out = [ref(x) for x in ref_x]
+    sum((y * proj).sum() for y in ref_out).backward()
+    epn.apply_expert_parallel(model, mesh)
+    block = model[0]
+    shard = block.__dict__[lists._SHARD]
+    worst = {"out": 0.0, "x": 0.0, "experts": 0.0}
+    gathers = []
+    for step in range(2):
+        for p in model.parameters():
+            p.grad = None
+        x = xs[rank].clone().requires_grad_()
+        with _CountOps(torch.ops.aten.index_select.default) as count:
+            out = model(x)
+        gathers.append(count.n)
+        (out * proj).sum().backward()
+        worst["out"] = max(worst["out"], float((out - ref_out[rank]).detach().abs().max()))
+        worst["x"] = max(worst["x"], float((x.grad - ref_x[rank].grad).abs().max()))
+    routed, grads = [], []
+    for e in range(shard.lo, shard.hi):
+        mine = block.experts._modules[str(e)]
+        want = ref[0].experts[e]
+        for p, q in zip(mine.parameters(), want.parameters()):
+            assert (p.grad is None) == (q.grad is None), (e, p.grad is None, q.grad is None)
+            if q.grad is not None:
+                # The ep exchange averages expert grads over ranks, as DDP does for all grads.
+                worst["experts"] = max(
+                    worst["experts"], float((p.grad - q.grad / world).abs().max())
+                )
+        if want[0].weight.grad is not None:
+            routed.append(e)
+    return {
+        "worst": worst,
+        "routed": routed,
+        "list_calls": getattr(shard, "list_calls", 0),
+        "range": (shard.lo, shard.hi),
+        "gathers": gathers,
+    }
 
 
 def _spawn(
@@ -586,12 +864,86 @@ def _check(results, world):
 
 @pytest.mark.parametrize("family", LIST_FAMILIES)
 def test_ep_expert_lists_match_one_process(family):
-    _check(_spawn("_case_list_family", **_spec(family)), 2)
+    results = _spawn("_case_list_family", **_spec(family))
+    _check(results, 2)
+    # rank 0 alone points a model that fits one GPU to data parallel / transformers 5
+    assert [r["hint"] for r in results] == [True, False], [r["hint"] for r in results]
+
+
+def test_list_exchange_hint_only_when_the_whole_model_fits_one_gpu(monkeypatch):
+    _, _, epn = _modules()
+    model = torch.nn.Linear(4, 4)  # 80 bytes of fp32 parameters
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: 1000)
+    hint = epn._list_exchange_hint(model, 2, 2)
+    assert "2 mixture-of-experts blocks" in hint and "UNSLOTH_EP_SIZE" in hint, hint
+    assert (
+        epn._list_exchange_hint(model, 0, 2) is None
+    )  # fused experts only: no per-expert exchange
+    setattr(
+        model.weight, epn._EP, ("list", 4, 2)
+    )  # a sharded expert tensor counts ep times: 64 * 8 + 16 bytes
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: 800)
+    assert epn._list_exchange_hint(model, 2, 8) is None
+    assert epn._list_exchange_hint(model, 2, 2) is not None
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: None)  # no GPU to compare with
+    assert epn._list_exchange_hint(model, 2, 2) is None
+
+
+def test_list_exchange_hint_survives_an_unreadable_current_device(monkeypatch):
+    # gfx1151 Windows: a CPU-mesh rank whose current device is not a real card raised "Invalid device id" out of
+    # apply_expert_parallel; the advisory hint must give none instead.
+    _, _, epn = _modules()
+
+    def _invalid(*args, **kwargs):
+        raise AssertionError("Invalid device id")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", _invalid)
+    assert epn._device_total_bytes() is None
+    assert epn._list_exchange_hint(torch.nn.Linear(4, 4), 2, 2) is None
 
 
 @pytest.mark.parametrize("family", ("mixtral", "qwen2_moe"))
 def test_ep_expert_lists_with_checkpointing_match_one_process(family):
     _check(_spawn("_case_list_family", gc = True, **_spec(family)), 2)
+
+
+@pytest.mark.parametrize("family", SHARED_FAMILIES)
+@pytest.mark.parametrize("gc", (False, True))
+def test_ep_expert_lists_run_the_shared_expert_once(family, gc):
+    """After the first forward, pass 1 skips the shared expert: calls and results match one process."""
+    if gc and family not in ("qwen2_moe", "deepseek_v3"):
+        pytest.skip("checkpointing: two families are enough")
+    results = _spawn("_case_list_family", gc = gc, warm = True, **_spec(family))
+    _check(results, 2)
+    for r in results:
+        got, want = r["shared_calls"]
+        assert want > 0 and got == want, r["shared_calls"]
+        assert any(r["pass1_skips"].values()), r["pass1_skips"]
+
+
+def test_ep_expert_lists_run_the_shared_expert_in_pass1_while_its_dropout_draws():
+    """A shared expert dropout enabled after warmup still runs in pass 1, keeping the RNG in sync."""
+    results = _spawn("_case_list_family", warm = True, shared_dropout = True, **_spec("qwen2_moe"))
+    _check(results, 2)
+    for r in results:
+        got, want = r["shared_calls"]
+        assert want > 0 and got == 2 * want, r["shared_calls"]
+
+
+def test_ep_expert_lists_watch_only_shared_expert_children():
+    """A router as wide as the hidden size is H to H too, but only the shared expert children are candidates."""
+    from unsloth.models import ep_expert_lists as lists
+
+    block = torch.nn.Module()
+    block.gate = torch.nn.Linear(4, 4)
+    block.shared_expert = torch.nn.Linear(4, 4)
+    block.experts = torch.nn.ModuleList([torch.nn.Linear(4, 4)])
+    with lists._watch_shapes(block) as found:
+        x = torch.randn(3, 4)
+        block.gate(x), block.shared_expert(x), block.experts[0](x)
+    assert found == {"shared_expert": torch.float32}, found
 
 
 def test_ep_expert_lists_three_ranks_one_without_experts():
@@ -627,6 +979,24 @@ def test_ep_gpt_oss_linear_lists_match_one_process(gc):
     _check(_spawn("_case_fused_lists", gc = gc), 2)
 
 
+@pytest.mark.parametrize("wide_out, experts_only", [(False, False), (True, False), (False, True)])
+def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw(wide_out, experts_only):
+    results = _spawn("_case_fused_lists_idle_rank", wide_out = wide_out, experts_only = experts_only)
+    assert all(r is not None and "error" not in r for r in results), results
+    if any("skip" in r for r in results):
+        pytest.skip(f"gpt-oss list experts unavailable: {results[0]['skip']}")
+    assert results[0]["ref_moved"] == 0.0
+    idle = results[1]
+    assert idle["range"] == (2, 4) and idle["idle_held"] > 0
+    assert idle["moved"] == 0.0, idle["moved"]
+    assert idle["stepped"] == 0, idle["stepped"]
+    assert idle["idle_skips"] >= 1
+    for r in results:
+        assert r["moved"] == 0.0
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-6), r["loss"]
+
+
 def test_ep_expert_lists_portable_resume_matches_one_process():
     results = _spawn("_case_portable", **_spec("mixtral"))
     assert all(r is not None and "error" not in r for r in results), results
@@ -645,6 +1015,22 @@ def test_ep_expert_lists_both_passes_draw_the_same_router_randomness():
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["same"] == [True, True, True], r
+
+
+@pytest.mark.parametrize("active", ((), (3,), tuple(range(8))), ids = ("0", "1", "8"))
+def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
+    results = _spawn("_case_active_experts", active = active)
+    assert all(r is not None and "error" not in r for r in results), results
+    assert [r["range"] for r in results] == [(0, 8), (8, 16)], results
+    assert results[0]["routed"] == list(active), results[0]
+    assert results[1]["routed"] == list(range(8, 16)), results[1]
+    assert (results[0]["list_calls"] > 0) == bool(active), results[0]
+    assert results[1]["list_calls"] > 0, results[1]
+    assert results[0]["gathers"] == [1 if active else 0] * 2, results[0]
+    assert results[1]["gathers"] == [1, 1], results[1]
+    for r in results:
+        for what, worst in r["worst"].items():
+            assert worst <= 1e-6, (what, r)
 
 
 def _case_zoo_fast_paths(rank, world, tmp, repo):
@@ -694,3 +1080,115 @@ def test_ep_env_load_keeps_the_zoo_per_expert_paths(monkeypatch):
     assert epn.ep_env_load(lambda: "loaded", (), {}, False) == "loaded"
     assert os.environ["UNSLOTH_MOE_STACKED_LORA"] == "0"
     assert os.environ["UNSLOTH_MOE_GROUPED"] == "1"
+
+
+def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
+    """The grouped local experts take only the 4.x expert MLPs whose forward is down(act(gate(x)) * up(x)), untouched;
+    off the GPU (or fp32) every block keeps the per-expert loop and says why."""
+    import types
+
+    import transformers.models.qwen3_moe.modeling_qwen3_moe as qwen3_moe
+    from transformers import Qwen3MoeConfig
+    from unsloth.models import ep_expert_lists as lists
+
+    config = Qwen3MoeConfig(hidden_size = 16, moe_intermediate_size = 8, intermediate_size = 8)
+    lst = torch.nn.Module()
+    for e in range(4):
+        lst.add_module(str(e), qwen3_moe.Qwen3MoeMLP(config, intermediate_size = 8))
+    saved = os.environ.pop(lists._GROUPED_ENV, None)  # the caller's kill switch must not leak in
+    try:
+        shard = types.SimpleNamespace(lo = 2, hi = 4)
+        experts, names = lists._grouped_spec(shard, lst, [3, 1])
+        assert list(experts) == [lst._modules["2"], lst._modules["3"]]
+        assert names == ("gate_proj", "up_proj", "down_proj")
+        assert lists._grouped_spec(shard, lst, [3, 1])[0] is experts  # the ModuleList is reused
+        # Only experts that received rows: one with none keeps unset gradients, as in the loop.
+        assert list(lists._grouped_spec(shard, lst, [0, 2])[0]) == [lst._modules["3"]]
+        rows = torch.randn(3, 16)
+        assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
+        assert shard.grouped_declined == "cpu torch.float32 rows", shard.grouped_declined
+        assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
+        assert lists._grouped_locals(shard, lst, rows[:0], torch.arange(0), [0, 0]) is None
+        assert shard.grouped_declines == {"cpu torch.float32 rows": 2}, shard.grouped_declines
+        handle = lst._modules["3"].register_full_backward_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = lst._modules["2"].register_full_backward_pre_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = lst._modules["3"].up_proj.register_full_backward_hook(lambda *a: None)
+        assert "projections" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = torch.nn.modules.module.register_module_full_backward_hook(lambda *a: None)
+        try:
+            assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        finally:
+            handle.remove()
+        assert not isinstance(lists._grouped_spec(shard, lst, [3, 1]), str)
+        lst._modules["3"].register_forward_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        lst._modules["0"].forward = lambda x: x
+        assert "hooks" in lists._grouped_spec(types.SimpleNamespace(lo = 0, hi = 2), lst, [1, 1])
+        fresh = torch.nn.Module()
+        for e in range(2):
+            fresh.add_module(str(e), qwen3_moe.Qwen3MoeMLP(config, intermediate_size = 8))
+        fresh._modules["1"].down_proj.weight_fake_quantizer = torch.nn.Identity()
+        assert "QAT" in lists._grouped_spec(types.SimpleNamespace(lo = 0, hi = 2), fresh, [1, 1])
+        del fresh._modules["1"].down_proj.weight_fake_quantizer
+        fresh._modules["1"].down_proj.register_forward_hook(lambda m, a, out: out * 2)
+        assert "projections" in lists._grouped_spec(
+            types.SimpleNamespace(lo = 0, hi = 2), fresh, [1, 1]
+        )
+        os.environ[lists._GROUPED_ENV] = "0"
+        assert (
+            lists._grouped_spec(types.SimpleNamespace(lo = 2, hi = 4), lst, [1, 1])
+            == f"{lists._GROUPED_ENV}=0"
+        )
+    finally:
+        os.environ.pop(lists._GROUPED_ENV, None)
+        if saved is not None:
+            os.environ[lists._GROUPED_ENV] = saved
+
+
+def test_ep_grouped_expert_mlps_have_the_grouped_forward():
+    import importlib
+    import inspect
+    import re
+
+    from unsloth.models import ep_expert_lists as lists
+
+    modules = {
+        "Qwen3MoeMLP": "qwen3_moe",
+        "Qwen2MoeMLP": "qwen2_moe",
+        "OlmoeMLP": "olmoe",
+        "MixtralBlockSparseTop2MLP": "mixtral",
+        "DeepseekV3MLP": "deepseek_v3",
+        "Glm4MoeMLP": "glm4_moe",
+        "Qwen3NextMLP": "qwen3_next",
+        "HunYuanMoEV1MLP": "hunyuan_v1_moe",
+    }
+    assert set(modules) == set(lists._GROUPED_MLPS)
+    checked = 0
+    for name, (gate, up, down) in lists._GROUPED_MLPS.items():
+        try:
+            mod = importlib.import_module(
+                f"transformers.models.{modules[name]}.modeling_{modules[name]}"
+            )
+        except ImportError:
+            continue
+        kind = getattr(mod, name, None)
+        if kind is None:  # transformers 5.x fused the experts: nothing to group per module
+            continue
+        body = "".join(inspect.getsource(kind.forward).split("\n", 1)[1].split())
+        arg = "hidden_states" if "(hidden_states)" in body else "x"
+        g, u, d = (re.escape(f"self.{p}") for p in (gate, up, down))
+        act = rf"self\.act_fn\({g}\({arg}\)\)\*{u}\({arg}\)"
+        one = rf"{d}\({act}\)"
+        two = rf"(?P<y>\w+)={act}(?P=y)={d}\((?P=y)\)return(?P=y)"
+        ok = re.fullmatch(rf"return{one}|(?P<v>\w+)={one}return(?P=v)|{two}", body)
+        assert ok, (name, body)
+        checked += 1
+    assert checked or not hasattr(
+        importlib.import_module("transformers.models.mixtral.modeling_mixtral"),
+        "MixtralBlockSparseTop2MLP",
+    ), checked

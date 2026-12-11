@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,12 +38,27 @@ _HELP = (
 )
 
 
+def _names_a_file(path: str) -> bool:
+    # Not Path.exists: it raises on names over 255 bytes, ending the chat.
+    return os.path.exists(os.path.expanduser(path))
+
+
 def _image_path(argument: str) -> str:
     # A path dragged into a terminal arrives quoted when it has spaces.
     argument = argument.strip()
-    if len(argument) >= 2 and argument[0] == argument[-1] and argument[0] in "\"'":
-        argument = argument[1:-1]
-    return argument
+    path = argument
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1]
+    if _names_a_file(path):
+        return path
+    # Or shell-escaped (Terminal.app / iTerm2 `\ `, GNOME `'\''`), which input() leaves in place.
+    try:
+        words = shlex.split(argument)
+    except ValueError:
+        return path
+    if len(words) == 1 and _names_a_file(words[0]):
+        return words[0]
+    return path
 
 
 def _you_prompt(colors: bool) -> str:
@@ -142,37 +159,8 @@ def _drain_available_stdin() -> None:
 
 def _pick_model(console) -> str:
     ensure_studio_backend_path()
-    from unsloth_cli._model_catalog import list_chat_models
-
-    entries = list_chat_models()
-    if not entries:
-        typer.echo(
-            "No local models found. Pass a model id or path: `unsloth chat <model>`.",
-            err = True,
-        )
-        raise typer.Exit(code = 1)
-
-    console.print("Your models", style = "bold")
-    width = max(len(e.name) for e in entries)
-    group = None
-    for i, entry in enumerate(entries, 1):
-        if entry.group != group:
-            group = entry.group
-            console.print(f"\n  {group}", style = "bright_black")
-        line = f"  {i:>2}. {entry.name:<{width}}   {entry.detail}".rstrip()
-        console.print(line, markup = False, highlight = False, soft_wrap = True)
-    console.print()
-
-    while True:
-        try:
-            raw = input(f"Chat with [1-{len(entries)}, Enter = 1]: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            raise typer.Exit(code = 1)
-        if not raw:
-            return entries[0].model
-        if raw.isdigit() and 1 <= int(raw) <= len(entries):
-            return entries[int(raw) - 1].model
-        console.print(f"Pick a number between 1 and {len(entries)}.", style = "yellow")
+    from unsloth_cli._model_picker import pick_model_entry
+    return pick_model_entry(console).model
 
 
 def chat(
@@ -275,6 +263,11 @@ def chat(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help = "Show backend and llama-server logs."
     ),
+    image_generator: Optional[str] = typer.Option(
+        None,
+        "--image-generator",
+        help = "Let chat swap to this local text-to-image model for image requests, then restore the text model.",
+    ),
     no_server: bool = typer.Option(
         False,
         "--no-server",
@@ -293,6 +286,11 @@ def chat(
     err = Console(stderr = True)
     is_mlx_distributed, rank, _world_size = mlx_distributed_info()
     should_print = rank == 0
+    image_swap_requirement = (
+        "--image-generator requires a local Unsloth server and a single GGUF or Transformers chat."
+    )
+    if image_generator and (compare or no_server or is_mlx_distributed):
+        raise typer.BadParameter(image_swap_requirement)
 
     if is_mlx_distributed and mlx_distributed_uses_mpi():
         if should_print:
@@ -330,12 +328,20 @@ def chat(
                 )
             raise typer.Exit(code = 1)
         model = _pick_model(console)
+    from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
+
+    target = ollama_load_target(model)
+    if target != model and not system_prompt:
+        system_prompt = ollama_system_prompt(target)
+    model = target
 
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
     npu_path = npu_model_path(model)
     if npu_path:
+        if image_generator:
+            raise typer.BadParameter(image_swap_requirement)
         model = npu_path
         model_config = SimpleNamespace(
             display_name = npu_path.split(":", 1)[1],
@@ -386,7 +392,11 @@ def chat(
     chat_backend = (
         None
         if (no_server or is_mlx_distributed)
-        else connect_studio_server(model, **server_load_opts(ctx, load_opts))
+        else connect_studio_server(
+            model,
+            **server_load_opts(ctx, load_opts),
+            **({"image_generator": image_generator} if image_generator else {}),
+        )
     )
     server_mode = chat_backend is not None
     if npu_path and not server_mode:
@@ -397,6 +407,10 @@ def chat(
                 markup = False,
             )
         raise typer.Exit(code = 1)
+    if image_generator:
+        if not server_mode:
+            raise typer.BadParameter(image_swap_requirement)
+        compare_blocked = "image swapping needs the model slot for one text model"
     if server_mode and should_print:
         console.print(
             "(Unsloth server connected — model stays warm after /exit)",
@@ -493,7 +507,7 @@ def chat(
         while True:
             if should_print:
                 try:
-                    user = input(you_prompt).strip()
+                    user = input(you_prompt)
                 except (EOFError, KeyboardInterrupt):
                     if should_print:
                         console.print()
@@ -517,7 +531,8 @@ def chat(
                     raise typer.Exit(code = 1)
             if not turn:
                 continue
-            user = str(turn.get("text", "")).strip()
+            text = str(turn.get("text", ""))
+            user = text.strip()
 
             if not user:
                 continue
@@ -579,7 +594,7 @@ def chat(
                     console.print(_HELP, style = "bright_black")
                 continue
 
-            messages.append(user_turn(user, pending_images))
+            messages.append(user_turn(text, pending_images))
             sent_images, pending_images = pending_images, []
 
             try:

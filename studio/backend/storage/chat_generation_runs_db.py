@@ -15,7 +15,7 @@ import time
 import weakref
 from functools import partial
 from pathlib import Path
-from typing import Any, Iterable, Union
+from typing import Any, Iterable, Optional, Union
 
 from storage.studio_db import get_connection, insert_server_chat_message, on_wal_keeper_closed
 from utils.account_context import current_account_id
@@ -332,6 +332,7 @@ def canonical_request(
     user_message_id: str,
     assistant_message_id: str,
     request_payload: dict[str, Any],
+    roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
     request_json = json.dumps(
         request_payload,
@@ -339,17 +340,21 @@ def canonical_request(
         separators = (",", ":"),
         ensure_ascii = False,
     )
-    identity = json.dumps(
-        {
-            "threadId": thread_id,
-            "userMessageId": user_message_id,
-            "assistantMessageId": assistant_message_id,
-            "requestPayload": {
-                key: value
-                for key, value in request_payload.items()
-                if key not in (TIMEZONE_HEADERS_FIELD, API_MONITOR_ORIGIN_FIELD)
-            },
+    identity = {
+        "threadId": thread_id,
+        "userMessageId": user_message_id,
+        "assistantMessageId": assistant_message_id,
+        "requestPayload": {
+            key: value
+            for key, value in request_payload.items()
+            if key not in (TIMEZONE_HEADERS_FIELD, API_MONITOR_ORIGIN_FIELD)
         },
+    }
+    # Omitted when unset, so requests without it hash as before.
+    if roleplay:
+        identity["replyMetadata"] = {"roleplay": roleplay}
+    identity = json.dumps(
+        identity,
         sort_keys = True,
         separators = (",", ":"),
         ensure_ascii = False,
@@ -398,6 +403,45 @@ def _run_json_from_row(row: sqlite3.Row) -> str:
     return f'{head[:-1]},"requestPayload":{row["request_json"]},{tail[1:]}'
 
 
+def _apply_anthropic_workspace_event(
+    conn: sqlite3.Connection, run_id: str, event: dict[str, Any]
+) -> None:
+    kind = event.get("type")
+    container = event.get("container_id")
+    if kind == "container_invalidated":
+        container = None
+    elif kind != "container_ready" or not isinstance(container, str) or not container:
+        return
+
+    run = conn.execute(
+        "SELECT thread_id, request_json, anthropic_workspace_applied FROM chat_generation_runs WHERE id=?",
+        (run_id,),
+    ).fetchone()
+    request = _loads(run["request_json"], {})
+    # Saved connections can omit provider_type. The server tags the event after routing.
+    if not isinstance(request, dict) or not (
+        request.get("provider_id") or request.get("provider_type") == "anthropic"
+    ):
+        return
+    applied = run["anthropic_workspace_applied"]
+    # SQL NULL means no write from this run. The JSON value null records a cleared workspace.
+    expected = (
+        request.get("anthropic_code_exec_container_id")
+        if applied is None
+        else _loads(applied, None)
+    )
+    changed = conn.execute(
+        """UPDATE chat_threads SET anthropic_code_exec_container_id = ?
+           WHERE id = ? AND anthropic_code_exec_container_id IS ?""",
+        (container, run["thread_id"], expected),
+    )
+    if changed.rowcount:
+        conn.execute(
+            "UPDATE chat_generation_runs SET anthropic_workspace_applied=? WHERE id=?",
+            (json.dumps(container), run_id),
+        )
+
+
 def _append_events_locked(
     conn: sqlite3.Connection, run_id: str, events: Iterable[ChatGenerationEventInput]
 ) -> list[int]:
@@ -428,6 +472,9 @@ def _append_events_locked(
             ),
         )
         sequences.append(seq)
+        tool_event = payload.get("_toolEvent") if event_type == "chunk" else None
+        if isinstance(tool_event, dict) and tool_event.get("provider_type") == "anthropic":
+            _apply_anthropic_workspace_event(conn, run_id, tool_event)
     if sequences:
         conn.execute(
             "UPDATE chat_generation_runs SET last_event_seq=?, updated_at=? WHERE id=?",
@@ -532,12 +579,15 @@ def create_run(
     user_message_id: str,
     assistant_message_id: str,
     request_payload: dict[str, Any],
+    roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[dict[str, Any], bool]:
+    """``roleplay`` is the character turn stored on the reply's ``metadata.roleplay``."""
     request_json, request_hash = canonical_request(
         thread_id = thread_id,
         user_message_id = user_message_id,
         assistant_message_id = assistant_message_id,
         request_payload = request_payload,
+        roleplay = roleplay,
     )
     created = now_ms()
     worker_token = secrets.token_hex(16)
@@ -585,6 +635,7 @@ def create_run(
             raise ChatGenerationConflictError("This thread already has an active generation")
 
         metadata = {
+            **({"roleplay": roleplay} if roleplay else {}),
             "generationRunId": run_id,
             "generationSeq": 0,
             "generationStatus": "queued",
@@ -633,6 +684,9 @@ def create_run(
             merged_metadata = (
                 dict(assistant_metadata) if isinstance(assistant_metadata, dict) else {}
             )
+            if not roleplay:
+                # A speaker left on the row by an earlier attempt is not this run's.
+                merged_metadata.pop("roleplay", None)
             merged_metadata.update(metadata)
             conn.execute(
                 "UPDATE chat_messages SET metadata_json=? WHERE id=?",

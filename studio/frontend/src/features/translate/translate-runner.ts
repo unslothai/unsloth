@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type CachedModelRepo,
   getInferenceStatus,
   listCachedModels,
   listGgufVariants,
@@ -35,6 +36,7 @@ import {
   isTranslationHeldSlot,
   isTranslationOnlyRepo,
 } from "@/lib/translation-models";
+import { detectTranslateLanguage } from "./detect-language";
 import {
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
@@ -49,12 +51,24 @@ import {
 } from "./models";
 import { quantOnDisk } from "./quant-on-disk";
 import {
+  type NameSpelling,
+  annotateNames,
+  findNames,
+  nameInsideName,
+  nameSpelling,
+  namesAreCapitalised,
+  spellingWithin,
+  stripTags,
+} from "./translate-names";
+import {
   parseSubtitles,
   translateSubtitles,
   translateTextList,
 } from "./translate-subtitles";
 import {
+  type TranslateChunk,
   type TranslatePromptOptions,
+  joinPassage,
   restoreChunkWhitespace,
   splitForTranslation,
   stripLeadingReasoning,
@@ -127,13 +141,23 @@ type LocalModel = {
   fp8?: true;
 };
 
+type CachedModelsListing = () => Promise<readonly CachedModelRepo[]>;
+
+/** One /api/hub/cached-models read shared by every row of a probe pass, fetched on first use. */
+export function sharedCachedModelsListing(
+  signal?: AbortSignal,
+): CachedModelsListing {
+  let listing: Promise<readonly CachedModelRepo[]> | null = null;
+  return () => (listing ??= listCachedModels(undefined, signal));
+}
+
 async function repoOnDisk(
   repo: string,
-  signal?: AbortSignal,
+  list: CachedModelsListing,
 ): Promise<boolean | null> {
   try {
     const wanted = repo.toLowerCase();
-    const row = (await listCachedModels(undefined, signal)).find(
+    const row = (await list()).find(
       (entry) => entry.repo_id.toLowerCase() === wanted,
     );
     return row !== undefined && row.partial !== true;
@@ -146,10 +170,16 @@ async function repoOnDisk(
 export async function translateModelDownloaded(
   model: LocalModel,
   signal?: AbortSignal,
-  options?: { remote?: boolean },
+  options?: { remote?: boolean; cachedModels?: CachedModelsListing },
 ): Promise<boolean | null> {
   const quant = model.variant?.toLowerCase();
-  if (!quant) return model.fp8 ? repoOnDisk(model.repo, signal) : null;
+  if (!quant)
+    return model.fp8
+      ? repoOnDisk(
+          model.repo,
+          options?.cachedModels ?? (() => listCachedModels(undefined, signal)),
+        )
+      : null;
   return quantOnDisk(
     quant,
     async (localOnly) =>
@@ -392,11 +422,14 @@ async function baseRequest(
 
 type TranslateSetup = Omit<TranslateRunOptions, "text" | "onOutput">;
 
+type Complete = (
+  source: string,
+  onText?: (text: string) => void,
+  names?: readonly NameSpelling[],
+) => Promise<string>;
+
 async function prepareTranslation(options: TranslateSetup): Promise<{
-  complete: (
-    source: string,
-    onText?: (text: string) => void,
-  ) => Promise<string>;
+  complete: Complete;
   model: string;
 }> {
   const { prompt, modelId, signal, onPhase } = options;
@@ -425,16 +458,13 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
       : null);
   const base = await baseRequest(sampling, requestModel);
 
-  const complete = async (
-    source: string,
-    onText?: (text: string) => void,
-  ): Promise<string> => {
+  const complete: Complete = async (source, onText, names) => {
     let raw = "";
     let finishReason: string | null = null;
     const stream = streamChatCompletions(
       {
         ...base,
-        messages: translateMessages(promptModel, source, prompt),
+        messages: translateMessages(promptModel, source, { ...prompt, names }),
       },
       signal,
     );
@@ -442,7 +472,7 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
       const choice = event.choices?.[0];
       // A later usage chunk has no finish reason; it must not erase this one.
       finishReason = choice?.finish_reason ?? finishReason;
-      const delta = deltaText(choice?.delta?.content);
+      const delta = deltaText(choice?.delta?.content || choice?.delta?.refusal);
       if (!delta) continue;
       raw += delta;
       onText?.(stripLeadingReasoning(raw).trimStart());
@@ -459,23 +489,134 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
   };
 }
 
+const probeCache = new WeakMap<
+  Map<string, string | null>,
+  Map<string, string | null>
+>();
+
+async function spellNames(
+  text: string,
+  complete: Complete,
+  known: Map<string, string | null>,
+  signal: AbortSignal,
+): Promise<{ names: NameSpelling[]; unused: Map<string, string> }> {
+  const found = findNames(text);
+  // Full names first, so a surname in the same passage is checked against them.
+  const ordered = [
+    ...found.filter((name) => !found.some((o) => nameInsideName(name, o))),
+    ...found.filter((name) => found.some((o) => nameInsideName(name, o))),
+  ];
+  const names: NameSpelling[] = [];
+  // Spellings of names left out of the guide: they still claim their mentions.
+  const unused = new Map<string, string>();
+  // Unaccepted answers live here, so a rejected one never becomes a longer name.
+  let probes = probeCache.get(known);
+  if (!probes) {
+    probes = new Map();
+    probeCache.set(known, probes);
+  }
+  const ask = async (source: string): Promise<string | null> => {
+    if (known.has(source)) return known.get(source) ?? null;
+    if (!probes.has(source)) {
+      let target: string | null = null;
+      try {
+        target = nameSpelling(source, await complete(source));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof TranslateRunError)) throw error;
+      }
+      probes.set(source, target);
+    }
+    return probes.get(source) ?? null;
+  };
+  for (const source of ordered) {
+    // Any spelled longer name counts, from this passage or an earlier one.
+    const longer = [...known].flatMap(([other, target]) =>
+      target && nameInsideName(source, other) ? [target] : [],
+    );
+    const spelled = await ask(source);
+    if (longer.length === 0) {
+      known.set(source, spelled);
+    } else if (!spelled) {
+      continue;
+    } else if (!longer.some((target) => spellingWithin(spelled, target))) {
+      // A different answer may be a misreading (Way as a common word) or
+      // another referent (Jordan beside Michael Jordan): the passage decides.
+      unused.set(source, spelled);
+      continue;
+    } else {
+      known.set(source, spelled);
+    }
+    if (spelled) names.push({ source, target: spelled });
+  }
+  return { names, unused };
+}
+
 export async function runTranslation(
   options: TranslateRunOptions,
 ): Promise<{ output: string; model: string }> {
   const { text, signal, onPhase, onOutput } = options;
   const { complete, model } = await prepareTranslation(options);
   const subtitles = parseSubtitles(text);
+  const keepNames =
+    options.prompt.keepNames === true &&
+    namesAreCapitalised(
+      options.prompt.sourceCode ??
+        detectTranslateLanguage(
+          subtitles
+            ? subtitles.cues.map((cue) => stripTags(cue.text)).join("\n")
+            : text,
+        ),
+    );
+  const spellings = new Map<string, string | null>();
+  // Cues are annotated right after their batch, so its rejections apply.
+  let leftOut = new Map<string, string>();
+  const annotated = new Set<string>();
   let output = "";
   if (subtitles) {
-    output = await translateSubtitles(subtitles, complete, {
-      signal,
-      onPhase,
-      onOutput,
-    });
+    output = await translateSubtitles(
+      subtitles,
+      async (source) =>
+        complete(
+          source,
+          undefined,
+          keepNames
+            ? await spellNames(source, complete, spellings, signal).then(
+                ({ names, unused }) => {
+                  leftOut = unused;
+                  return names;
+                },
+              )
+            : [],
+        ),
+      {
+        signal,
+        onPhase,
+        onOutput,
+        annotate: keepNames
+          ? (cue, source) =>
+              annotateNames(
+                cue,
+                findNames(source).flatMap((name) => {
+                  const target = spellings.get(name);
+                  return target && !leftOut.has(name)
+                    ? [{ source: name, target }]
+                    : [];
+                }),
+                annotated,
+                findNames(source).flatMap((name) => {
+                  const target = leftOut.get(name);
+                  return target ? [target] : [];
+                }),
+              )
+          : undefined,
+      },
+    );
   } else {
     const chunks = splitForTranslation(text);
     const parts = chunks.filter((chunk) => chunk.text).length;
     let part = 0;
+    let previous: TranslateChunk | undefined;
     for (const chunk of chunks) {
       signal.throwIfAborted();
       if (!chunk.text) {
@@ -485,10 +626,26 @@ export async function runTranslation(
       }
       part += 1;
       onPhase({ kind: "translating", part, parts });
-      const translated = await complete(chunk.text, (partial) =>
-        onOutput(output + partial),
+      const { names, unused } = keepNames
+        ? await spellNames(chunk.text, complete, spellings, signal)
+        : { names: [], unused: new Map<string, string>() };
+      const translated = annotateNames(
+        await complete(
+          chunk.text,
+          (partial) => onOutput(joinPassage(output, partial, previous, chunk)),
+          names,
+        ),
+        names,
+        annotated,
+        [...unused.values()],
       );
-      output += restoreChunkWhitespace(chunk, translated);
+      output = joinPassage(
+        output,
+        restoreChunkWhitespace(chunk, translated),
+        previous,
+        chunk,
+      );
+      previous = chunk;
       onOutput(output);
     }
   }

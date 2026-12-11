@@ -14,6 +14,11 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+try:
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
+
 from core.training import decision_trainer as decision
 from utils.account_context import AccountContext, bind_account, current_account_id, reset_account
 
@@ -131,6 +136,7 @@ def fake_decision_runtime(monkeypatch):
     unsloth.FastDecisionModel = model
     unsloth.is_bfloat16_supported = lambda: False
     monkeypatch.setitem(sys.modules, "unsloth", unsloth)
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     transformers = ModuleType("transformers")
     transformers.TrainingArguments = object
@@ -270,6 +276,55 @@ def test_unusable_hub_rows_end_a_model_download_in_progress(fake_decision_runtim
         release.set()
         while decision._abandoned_downloads:
             decision._abandoned_downloads.pop().join(3)
+
+
+# Expected = transformers 5.22.1 TrainingArguments.get_warmup_steps.
+@pytest.mark.parametrize(
+    "ratio, max_steps, expected",
+    [(0.05, 10, 1), (0.03, 15, 1), (0.1, 25, 3), (0.1, 45, 5), (0.15, 30, 5)],
+)
+def test_warmup_ratio_rounds_up_like_transformers(
+    fake_decision_runtime, monkeypatch, ratio, max_steps, expected
+):
+    model_api, _ = fake_decision_runtime
+    seen = {}
+
+    class ReachedArguments(Exception):
+        pass
+
+    def training_arguments(**arguments):
+        seen.update(arguments)
+        raise ReachedArguments
+
+    monkeypatch.setattr(sys.modules["transformers"], "TrainingArguments", training_arguments)
+    torch_cuda = SimpleNamespace(is_available = lambda: False)
+    monkeypatch.setattr(sys.modules["torch"], "cuda", torch_cuda, raising = False)
+    monkeypatch.setattr(decision, "_load_rows", lambda *_a: ([{"state": "row"}], None))
+    monkeypatch.setattr(decision, "_is_mlx", lambda: False)
+    model_api.from_pretrained = lambda *_a, **_kw: (object(), object())
+    model_api.build_dataset = lambda *_a: (
+        [{"state": "row"}],
+        {"total": 1, "skipped": 0, "reason": None, "json_text_states": 0},
+    )
+    model_api.split_holdout = lambda items, seed: (items, [])
+    config = _decision_config(
+        batch_size = 1,
+        gradient_accumulation_steps = 1,
+        max_steps = max_steps,
+        num_epochs = 1,
+        learning_rate = 1e-4,
+        weight_decay = 0.0,
+        lr_scheduler_type = "linear",
+        optim = "adamw_torch",
+        warmup_steps = None,
+        warmup_ratio = ratio,
+        max_grad_norm = None,
+        eval_steps = None,
+        enable_wandb = False,
+    )
+    with pytest.raises(ReachedArguments):
+        decision._run(Queue(), Queue(), config, "unused-output")
+    assert seen["warmup_steps"] == expected
 
 
 def test_json_text_states_warn_before_no_decisions(fake_decision_runtime, monkeypatch):

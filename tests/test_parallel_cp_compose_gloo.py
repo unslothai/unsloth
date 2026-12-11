@@ -20,6 +20,7 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import dataclasses  # noqa: E402
+import importlib.metadata  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import types  # noqa: E402
@@ -51,6 +52,16 @@ _ENV_KEYS = (
 _ADAM_EPS = 1e-4  # as test_tp_env_gloo
 SEQ = 16
 N_LAYERS = 4
+
+
+def _shared_card_backend(device):
+    """Process-group backend when every rank shares one card: gloo takes CUDA tensors but not XPU ones."""
+    import torch.distributed as dist
+
+    override = os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND")
+    if override:
+        return override
+    return "gloo" if device == "cuda" else dist.get_default_backend_for_device(device)
 
 
 _LINEAR_HYBRID = dict(
@@ -242,7 +253,9 @@ def _padded_rows(batch, kind, rows):
 def _packed_oracle(model, batch):
     """The one-process reference itself keeps documents apart: each document's logits in the packed row equal
     the same document alone (eager, so no compiled graph is added to the reference's counters)."""
-    ids, lengths = batch["input_ids"], batch["packed_seq_lengths"].tolist()
+    lengths = batch["packed_seq_lengths"].tolist()
+    batch = {k: v.to(next(model.parameters()).device) for k, v in batch.items()}
+    ids = batch["input_ids"]
     was = model.training
     model.eval()
     with torch.no_grad(), torch.compiler.set_stance("force_eager"):
@@ -266,6 +279,18 @@ def _packed_oracle(model, batch):
 def _full(t):
     from torch.distributed.tensor import DTensor
     return (t.full_tensor() if isinstance(t, DTensor) else t).detach().float().cpu().clone()
+
+
+def _disable_use_cache(model):
+    try:
+        from unsloth_zoo.training_utils import disable_use_cache
+    except ImportError:
+        for module in model.modules():
+            config = getattr(module, "config", None)
+            if getattr(config, "use_cache", None):
+                config.use_cache = False
+        return
+    disable_use_cache(model)
 
 
 def _block_compile_on_cpu(model):
@@ -484,6 +509,10 @@ def _case_train(
     eval_no_grad = False,
     padding = None,
     hf_loss = False,
+    dtype = "float32",
+    optim = "adamw_torch",
+    lr = 1e-2,
+    weights_changed = False,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -502,15 +531,15 @@ def _case_train(
     cpm.patch_sft_trainer()
     if device == "cpu":
         cpm.DEVICE_TYPE_TORCH = "cpu"
-    else:  # NCCL ranks under torchrun (scripts/local_correctness.py): one GPU each
-        if torch.cuda.device_count() < world:
+    else:  # UNSLOTH_TEST_RANKS_ON_GPU=1: NCCL / XCCL ranks, one card each
+        if torch.get_device_module(device).device_count() < world:
             # Correctness only: every rank shares the one card (a one-GPU cloud VM). NCCL >= 2.32 takes that with
-            # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors.
+            # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors; XCCL on XPU.
             os.environ["LOCAL_RANK"], os.environ["LOCAL_WORLD_SIZE"] = "0", "1"
             import torch.distributed as dist
             if world > 1 and not dist.is_initialized():
-                dist.init_process_group(os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", "gloo"))
-        torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+                dist.init_process_group(_shared_card_backend(device))
+        torch.get_device_module(device).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         # fp32 like the CPU reference: no TF32 matmuls / convolutions (Unsloth may have allowed them).
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
@@ -553,10 +582,10 @@ def _case_train(
                     bnb_4bit_quant_type = "nf4",
                     bnb_4bit_compute_dtype = torch.float32,
                 ),
-                device_map = {"": torch.cuda.current_device()},
+                device_map = {"": torch.get_device_module(device).current_device()},
             )
         return AutoModelForCausalLM.from_pretrained(
-            model_name, torch_dtype = torch.float32, attn_implementation = attn, **extra
+            model_name, torch_dtype = getattr(torch, dtype), attn_implementation = attn, **extra
         )
 
     def peft(model):
@@ -577,6 +606,9 @@ def _case_train(
     load = tp_env.tensor_parallel_env_load(load)
     peft = tp_env.tensor_parallel_env_peft(peft)
     model = load(ckpt, load_in_4bit = False)
+    # As for_training / get_peft_model: transformers 4.x builds a KV cache from the config's use_cache = True,
+    # and block compile runs a layer handed a cache eager (the one-process reference compiled nothing).
+    _disable_use_cache(model)
     cpu_chunked_ce = False
     if eval_only:
         from unsloth_zoo.cpu.ops import patch_chunked_causal_lm_loss
@@ -603,6 +635,9 @@ def _case_train(
         model = peft(model)
     else:
         model.train()
+        if dtype == "bfloat16":
+            # What every Unsloth full finetuning load stamps: the trainer turns bfloat16 stochastic rounding on.
+            model._unsloth_full_finetuning = True
     count = device != "cpu" or os.environ.get("UNSLOTH_TEST_COUNT_MOE") == "1"
     moe_calls = _count_moe_backend_calls() if count else None
     if router_aux:
@@ -682,8 +717,8 @@ def _case_train(
         per_device_train_batch_size = bs,
         gradient_accumulation_steps = ga,
         max_steps = steps,
-        learning_rate = 1e-2,
-        optim = "adamw_torch",
+        learning_rate = lr,
+        optim = optim,
         adam_epsilon = _ADAM_EPS,
         lr_scheduler_type = "constant",
         warmup_steps = 0,
@@ -706,8 +741,8 @@ def _case_train(
         # What the registry reads for a packed run (query_from): SFTConfig.padding_free; the rows come from the
         # collator above, so TRL's own padding-free collator is not involved.
         args.padding_free = True
-    if device != "cpu" and torch.cuda.device_count() < world:
-        args.ddp_backend = os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", "gloo")
+    if device != "cpu" and torch.get_device_module(device).device_count() < world:
+        args.ddp_backend = _shared_card_backend(device)
     if hasattr(args, "router_aux_loss_coef"):
         # TRL turns the MoE load balancing loss on from the architecture's coefficient unless this is 0.0
         # (it then sets output_router_logits on the config itself): aux off unless the case asks for it.
@@ -814,7 +849,7 @@ def _case_train(
     autocast_seen = (
         set()
     )  # autocast state inside every training forward (pure fp32 cells: {False} only)
-    autocast_device = "cpu" if device == "cpu" else "cuda"
+    autocast_device = device
     embed.register_forward_pre_hook(
         lambda m, a: autocast_seen.add(bool(torch.is_autocast_enabled(autocast_device)))
     )
@@ -862,7 +897,7 @@ def _case_train(
         from torch.profiler import ProfilerActivity, profile
         with profile(activities = [ProfilerActivity.CPU]) as prof:
             trainer.train()
-        exchanges = sum(1 for e in prof.events() if e.name == "gloo:all_to_all")
+        exchanges = sum(1 for e in prof.events() if e.name.endswith(":all_to_all"))
     else:
         trainer.train()
     compile_used = compile_counters.since(before)
@@ -905,6 +940,18 @@ def _case_train(
         "is_tp": is_tp,
         "is_ep": is_ep,
         "stage": None if stage is None else int(stage.stage_index),
+        "pp_schedules": None
+        if stage is None
+        # A schedule dropped from the built cache (pp_native._DroppedSchedule) keeps the name of the one that ran.
+        else sorted(
+            {
+                getattr(s, "schedule_name", type(s).__name__)
+                for s in getattr(stage, "_shapes", {}).values()
+            }
+        ),
+        "carried_aux_steps": None
+        if stage is None
+        else int(getattr(stage, "carried_router_aux_steps", 0)),
         "seen_lengths": sorted(seen_lengths),
         "autocast_seen": sorted(autocast_seen),
         "ulysses_calls": None if compile else len(ulysses_calls),
@@ -914,6 +961,10 @@ def _case_train(
         "dataset_rows": len(data),
         "ga": ga,
         "compiled_classes": [getattr(c, "__name__", c) for c in compiled],
+        # Layers whose compiled region ran (a layer handed a KV cache stays eager).
+        "blocks_compiled": sum(
+            1 for m in trainer.model.modules() if m.__dict__.get("_unsloth_block_checked")
+        ),
         "native_fsdp2": __import__("unsloth.models.fsdp2_native", fromlist = ["x"]).is_native_fsdp2(
             trainer.model
         ),
@@ -922,7 +973,9 @@ def _case_train(
         "compile": compile_used,
         "moe_calls": None if moe_calls is None else dict(moe_calls),
         "moe_backend": _selected_moe_backend(),
-        "device_name": torch.cuda.get_device_name() if device != "cpu" else "cpu",
+        "device_name": torch.get_device_module(device).get_device_name()
+        if device != "cpu"
+        else "cpu",
         "dist_backend": dist.get_backend() if dist.is_initialized() else None,
         "gc": dict(gc_stats),
         "memory": __import__("unsloth.parallel_capabilities", fromlist = ["x"])._memory(
@@ -945,9 +998,49 @@ def _case_train(
         else None,
         "router_aux_scale": getattr(manager, "router_aux_scale", None),
     }
+    if weights_changed:
+        res.update(_weights_changed(trainer, ckpt, dtype))
     if dist.is_initialized():
         dist.barrier()
     return res
+
+
+def _weights_changed(trainer, ckpt, dtype):
+    """Per trained weight (n changed, n elements) against the checkpoint, and the optimizer's stochastic rounding
+    counters. Collective under FSDP2 / TP (full_tensor), so every rank calls it."""
+    import glob
+
+    from safetensors.torch import load_file
+
+    init = {}
+    for path in sorted(glob.glob(os.path.join(ckpt, "*.safetensors"))):
+        init.update(load_file(path))
+    changed = {}
+    for name, p in trainer.model.named_parameters():
+        if not p.requires_grad:
+            continue
+        key = name.replace("module.", "").replace("_orig_mod.", "")
+        full = _full(p.detach())
+        if key in init:
+            want = init[key].to(getattr(torch, dtype))
+            changed[key] = (int((full != want).sum()), full.numel())
+    opt = trainer.optimizer
+    while hasattr(opt, "optimizer") and opt.optimizer is not opt:
+        opt = opt.optimizer
+    from unsloth.optimizers import bf16_stochastic_rounding as sr
+
+    counters = {
+        k: v for k, v in vars(opt).items() if k.startswith("_unsloth_sr_") and isinstance(v, int)
+    }
+    return {
+        "changed": changed,
+        "sr_covered": getattr(opt, sr._MARK, None),
+        "sr_counters": counters,
+        "optimizer": type(opt).__module__ + "." + type(opt).__name__,
+        "param_dtypes": sorted(
+            {str(p.dtype) for p in trainer.model.parameters() if p.requires_grad}
+        ),
+    }
 
 
 CASES = {"train": _case_train}
@@ -989,6 +1082,11 @@ def _spawn(
     env = None,
     **kwargs,
 ):
+    if (
+        os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") == "1"
+        and os.environ.get("UNSLOTH_FORCE_CPU") != "1"
+    ):
+        kwargs.setdefault("device", getattr(torch.accelerator.current_accelerator(), "type", "cpu"))
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
@@ -1220,15 +1318,18 @@ def test_block_compile_composes_like_one_process(world, flag, ref_bs):
     assert (
         single["compiled_classes"] == ["LlamaDecoderLayer"]
         and single["compile"]["unique_graphs"] > 0
-    )
+        and single["blocks_compiled"] == N_LAYERS
+    ), single["blocks_compiled"]
     _close(single, eager, what = "one process compiled")
     for rank, res in enumerate(
         _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, compile = True)
     ):
         assert "error" not in res, (rank, res.get("trace"))
         assert (
-            res["compiled_classes"] == ["LlamaDecoderLayer"] and res["compile"]["unique_graphs"] > 0
-        )
+            res["compiled_classes"] == ["LlamaDecoderLayer"]
+            and res["compile"]["unique_graphs"] > 0
+            and res["blocks_compiled"] == N_LAYERS
+        ), (rank, res["blocks_compiled"])
         assert res["cp_backend"] == "ulysses" and res["seen_lengths"] == [SEQ // 2], res[
             "seen_lengths"
         ]
@@ -1378,15 +1479,25 @@ def test_dense_qwen3_under_cp_matches_one_process():
         _close(res, ref, what = ("qwen3", rank))
 
 
+# transformers 4.x builds Qwen3-MoE experts as per-expert modules: the cp model check refuses them (only routed
+# experts run, so unused ones would stall the gradient reduction). test_moe_with_router_aux_loss_under_cp_is_refused
+# checks that refusal; the MoE x cp parity / compile cells need the fused expert stacks of transformers >= 5.
+_TRANSFORMERS_MAJOR = int(importlib.metadata.version("transformers").split(".")[0])
+_cp_moe_needs_fused_experts = pytest.mark.skipif(
+    _TRANSFORMERS_MAJOR < 5,
+    reason = "Ulysses cp refuses per-expert MoE modules (transformers 4.x); fused experts need transformers >= 5",
+)
+
+
 @pytest.mark.parametrize(
     "mode, world, env, cp",
     [
         ("lora", 2, {}, 1),
         ("lora", 2, {"UNSLOTH_FSDP2": "1"}, 1),
-        ("lora", 2, {}, 2),
-        ("lora", 4, {"UNSLOTH_FSDP2": "1"}, 2),
+        pytest.param("lora", 2, {}, 2, marks = _cp_moe_needs_fused_experts),
+        pytest.param("lora", 4, {"UNSLOTH_FSDP2": "1"}, 2, marks = _cp_moe_needs_fused_experts),
         ("full", 2, {"UNSLOTH_FSDP2": "1"}, 1),
-        ("full", 2, {}, 2),
+        pytest.param("full", 2, {}, 2, marks = _cp_moe_needs_fused_experts),
     ],
     ids = ["lora-ddp", "lora-fsdp2", "lora-cp2", "lora-fsdp2_cp2", "full-fsdp2", "full-cp2"],
 )
@@ -1434,6 +1545,7 @@ def test_moe_with_router_aux_loss_under_ddp_matches_per_micro_batch(env):
 # ParametrizedQwen3MoeTopKRouter type guards recompile more than one process once the router capture hooks are
 # installed before the first block compiles.
 @needs_block_compile_torch
+@_cp_moe_needs_fused_experts
 @pytest.mark.parametrize("mode", ["full"])
 def test_moe_block_compile_under_cp_is_compile_clean(mode):
     from unsloth.utils.compile_counters import not_above
@@ -1456,7 +1568,8 @@ def test_moe_block_compile_under_cp_is_compile_clean(mode):
     "config_flag", [True, False], ids = ["output_router_logits", "trl_default_coef"]
 )
 def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
-    """UNSLOTH_CP_ROUTER_AUX=0: refused before the split, also via TRL's default router_aux_loss_coef."""
+    """UNSLOTH_CP_ROUTER_AUX=0: refused before the split, also via TRL's default router_aux_loss_coef. On
+    transformers 4.x the per-expert modules are refused first when the config itself keeps the aux loss off."""
     for res in _spawn(
         "train",
         2,
@@ -1468,6 +1581,11 @@ def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
         trl_aux = True,
     ):
         error = res.get("error") or ""
+        if _TRANSFORMERS_MAJOR < 5 and not config_flag:
+            assert "does not support sparse MoE layers with per-expert modules" in error, (
+                error or res["losses"]
+            )
+            continue
         assert "MoE x pp / cp" in error and "router_aux_loss_coef = 0.0" in error, (
             error or res["losses"]
         )
@@ -1524,7 +1642,9 @@ def test_block_compile_with_unsloth_checkpointing_composes_like_one_process(
     # The baseline runs under 1-rank DDP, which refuses reentrant checkpointing ("marked ready twice"), so
     # path A is compared to the compiled run without checkpointing.
     single = _ref(ref_bs, compile = True, gc = "none" if gc == "unsloth" else gc)
-    assert single["compile"]["unique_graphs"] > 0
+    assert single["compile"]["unique_graphs"] > 0 and single["blocks_compiled"] == N_LAYERS, single[
+        "blocks_compiled"
+    ]
     if gc != "unsloth":
         _checkpoint_engaged(single, gc)
     _close(single, eager, what = ("one process compiled", gc))
@@ -1536,6 +1656,7 @@ def test_block_compile_with_unsloth_checkpointing_composes_like_one_process(
         assert res["compiled_classes"] == ["LlamaDecoderLayer"] and res["seen_lengths"] == [
             SEQ // 2
         ]
+        assert res["blocks_compiled"] == N_LAYERS, (rank, res["blocks_compiled"])
         _checkpoint_engaged(res, gc)
         assert not not_above(res["compile"], single["compile"]), (
             rank,
@@ -1564,6 +1685,7 @@ def test_cp_with_native_fsdp2_and_unsloth_checkpointing_matches_one_process(env,
         _close(res, ref, what = (env, gc, rank))
 
 
+@_cp_moe_needs_fused_experts
 @_UNSLOTH_GC
 @pytest.mark.parametrize(
     "mode, world, env",
@@ -1587,6 +1709,7 @@ def test_moe_under_cp_with_unsloth_checkpointing_matches_one_process(mode, world
 
 
 @needs_block_compile_torch
+@_cp_moe_needs_fused_experts
 @_UNSLOTH_GC
 def test_moe_block_compile_under_cp_with_unsloth_checkpointing_is_compile_clean(gc):
     from unsloth.utils.compile_counters import not_above

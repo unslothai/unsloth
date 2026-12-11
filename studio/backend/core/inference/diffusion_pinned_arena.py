@@ -35,13 +35,41 @@ def _alloc_slab(nbytes: int) -> Any:
     return torch.empty(nbytes, dtype = torch.uint8, pin_memory = True)
 
 
+def _alloc_exact(nbytes: int) -> Any:
+    """One registered slab of exactly ``nbytes`` (page granular), else None: torch's pinned allocator would round it."""
+    from .diffusion_memory import registered_pinned_empty
+    return registered_pinned_empty(nbytes)
+
+
+EXACT_SLAB_BYTES = 256 << 20
+
+
+def exact_slabs(sizes: Any, cap: Optional[int] = None) -> list[int]:
+    cap = EXACT_SLAB_BYTES if cap is None else int(cap)
+    slabs: list[int] = []
+    used = 0
+    for n in sizes:
+        n = int(n)
+        if n <= 0:
+            continue
+        start = (used + _ALIGN - 1) // _ALIGN * _ALIGN
+        if used and start + n <= cap:
+            used = start + n
+            continue
+        if used:
+            slabs.append(used)
+        used = n
+    if used:
+        slabs.append(used)
+    return slabs
+
+
 def _pow2_ceil(n: int) -> int:
     return 1 << max(0, (int(n) - 1).bit_length())
 
 
 def _slab_size(nbytes: int, slab_bytes: int, remaining: Optional[int]) -> int:
-    """A new slab for an ``nbytes`` tensor. With ``remaining`` (bytes still to place, this tensor included) known, the
-    tail slabs halve with what is left (largest power of two not above it) instead of a whole slab per small module."""
+    """Tail slabs take the largest power of two not above remaining, not one slab per module."""
     size = slab_bytes
     if remaining is not None and remaining < slab_bytes:
         size = 1 << (max(int(remaining), 1).bit_length() - 1)
@@ -74,15 +102,17 @@ class PinnedArena:
     """First-fit bump allocator over pinned uint8 slabs. Views keep their slab alive, so dropping the
     last tensor that points into a slab returns it to torch's host cache like any pinned tensor.
 
-    ``expected_bytes`` (the packable bytes about to be pinned) shrinks the tail slabs to what is left."""
+    ``exact_slabs``: registered slabs of exactly the sizes ``exact_slabs()`` returns."""
 
     def __init__(
         self,
         slab_bytes: int = DEFAULT_SLAB_BYTES,
         expected_bytes: Optional[int] = None,
+        exact_slabs: Optional[list[int]] = None,
     ) -> None:
         self.slab_bytes = _pow2_ceil(slab_bytes)
         self.expected_bytes = expected_bytes
+        self.exact_slabs = list(exact_slabs or ())
         self._slabs: list[list[Any]] = []  # [slab tensor, used bytes]
         self.payload_bytes = 0
 
@@ -95,6 +125,13 @@ class PinnedArena:
         if hit is not None:
             slab, start = self._slabs[hit[0]][0], hit[1]
             return slab[start : start + nbytes]
+        if self.exact_slabs and nbytes <= self.exact_slabs[0]:
+            slab = _alloc_exact(self.exact_slabs.pop(0))
+            if slab is None:
+                self.exact_slabs = []  # no registered memory: power-of-two slabs from here
+            else:
+                self._slabs.append([slab, nbytes])
+                return slab[:nbytes]
         remaining = (
             None
             if self.expected_bytes is None
@@ -105,8 +142,6 @@ class PinnedArena:
         return slab[:nbytes]
 
     def pin_plain(self, tensor: Any) -> Any:
-        """A pinned copy of a plain CPU tensor, as a view into a slab. Falls back to ``pin_memory()``
-        for anything the packing cannot represent exactly."""
         if tensor.device.type != "cpu" or not _packable(tensor):
             return tensor.pin_memory()
         nbytes = tensor.numel() * tensor.element_size()
@@ -116,8 +151,7 @@ class PinnedArena:
         return dst
 
     def pin(self, tensor: Any) -> Any:
-        """Pinned copy of ``tensor``. A traceable wrapper subclass (torchao Int8Tensor and friends) is
-        rebuilt from pinned inner tensors, which is what its own ``pin_memory()`` produces."""
+        """Wrapper subclasses are rebuilt from pinned inner tensors, as its pin_memory() does."""
         from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
         if is_traceable_wrapper_subclass(tensor):
@@ -148,8 +182,7 @@ def packable_bytes(tensors: Any) -> int:
 
 
 def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> int:
-    """Pinned bytes an arena sized by ``packable_bytes(tensors)`` reserves for them: its packing replayed in order, and
-    a tensor it hands back to ``pin_memory()`` priced at the host allocator's power-of-two rounding."""
+    """Reserved bytes: packing replayed in order; pin_memory() tensors priced at pow2 rounding."""
     tensors = list(tensors)
     slab_bytes = _pow2_ceil(slab_bytes)
     expected = packable_bytes(tensors)
@@ -172,8 +205,7 @@ def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> 
 
 
 def _repoint(param: Any, pinned: Any) -> None:
-    """Make ``param`` read the pinned copy now, so its pageable storage is freed during setup.
-    Group offloading's own offload does exactly this after every forward."""
+    """Repoint param at its pinned copy, freeing pageable storage; group offload does likewise."""
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
     if is_traceable_wrapper_subclass(param):
         names, _ = pinned.__tensor_flatten__()
