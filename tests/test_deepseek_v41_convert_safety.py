@@ -336,3 +336,8 @@ def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, 
     assert asked == []
     assert convert._source_dir("deepseek-ai/DeepSeek-V4.1-Flash-1017") == str(tmp_path / "hub")
     assert asked == ["deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+    # A repo-id shaped name that happens to be a local file still goes to the Hub, as before.
+    (tmp_path / "ns").mkdir()
+    (tmp_path / "ns" / "repo").write_text("")
+    assert convert._source_dir("ns/repo") == str(tmp_path / "hub")
+    assert asked[-1] == "ns/repo"

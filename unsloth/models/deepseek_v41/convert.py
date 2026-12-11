@@ -221,8 +221,8 @@ def released_needs_conversion():
 
 
 def _looks_local(path):
-    """True for strings that cannot be a Hub repo id: absolute, ~ / . prefixed, more than one separator, a file."""
-    if os.path.isabs(path) or path.startswith((".", "~")) or os.path.exists(path):
+    """True for strings that cannot be a Hub repo id: absolute, ~ / . prefixed, a backslash, more than one "/"."""
+    if os.path.isabs(path) or path.startswith((".", "~")):
         return True
     return "\\" in path or path.count("/") > 1
 
