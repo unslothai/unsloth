@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = 'auto' on an MoE model where LoRA rank 16 on the expert stacks fits no layer count but a lower
-rank does: the load plans for that rank, carries it to the model, and get_peft_model trains the expert stacks at it
-(alpha scaled to the same update scale) instead of running out of memory creating rank-16 expert adapters."""
-
 import ast
 import os
 from types import SimpleNamespace
@@ -93,12 +89,10 @@ def test_get_peft_model_caps_only_the_expert_stacks(capsys):
     # alpha / r stays 2, so the expert updates keep their scale.
     assert set(alpha.values()) == {16}
     out = capsys.readouterr().out
-    # One line: the requested rank, the rank used, and how to keep the requested one.
     line = [l for l in out.splitlines() if "requested" in l]
     assert len(line) == 1
     assert "LoRA rank 16 requested" in line[0] and "train at rank 8" in line[0]
     assert "fixed offload_layers count" in line[0]
-    # rsLoRA scales by alpha / sqrt(r).
     _, alpha = utils_mod.cap_expert_lora_rank(_capped(4), 16, 16, _TARGETS, use_rslora = True)
     assert set(alpha.values()) == {8}
 
@@ -110,10 +104,10 @@ def test_get_peft_model_caps_only_the_expert_stacks(capsys):
             _capped(None),
             16,
             _TARGETS,
-        ),  # no cap: dense models, plans with room for rank 16 on the experts
-        (_capped(8), 8, _TARGETS),  # already at or below the cap
+        ),
+        (_capped(8), 8, _TARGETS),
         (_capped(8), 4, _TARGETS),
-        (_capped(8), 16, None),  # no expert adapters
+        (_capped(8), 16, None),
         (_capped(8), 16, []),
     ],
 )
@@ -126,7 +120,6 @@ def test_callers_expert_patterns_are_kept():
     mine = {"experts": 2}
     rank, alpha = utils_mod.cap_expert_lora_rank(_capped(8), 16, 16, _TARGETS, mine, {"experts": 7})
     assert (rank, alpha) == (mine, {"experts": 7})
-    # A pattern for other modules stays, the expert stacks are added beside it.
     rank, _ = utils_mod.cap_expert_lora_rank(_capped(8), 16, 16, _TARGETS, {"q_proj": 4})
     assert rank["q_proj"] == 4 and sorted(rank.values()) == [4, 8, 8]
 
@@ -208,7 +201,6 @@ def test_peft_builds_the_capped_rank_on_the_expert_parameters():
     q = {k: v for k, v in ranks.items() if k.endswith("q_proj")}
     experts = {k: v for k, v in ranks.items() if "experts" in k}
     assert q and all(v == (16, 1.0) for v in q.values())
-    # Both stacks of both layers at rank 4, same scale as the rank-16 adapters.
     assert len(experts) == 4 and all(v == (4, 1.0) for v in experts.values()), experts
 
 
@@ -224,12 +216,10 @@ def test_from_pretrained_carries_the_cap_and_get_peft_model_applies_it(path):
     assert "setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)" in load
     peft_src = "\n".join(ast.unparse(fn) for fn in _functions(path, "get_peft_model"))
     assert "cap_expert_lora_rank(" in peft_src
-    # Applied before PEFT builds the adapters.
     assert peft_src.index("cap_expert_lora_rank(") < peft_src.index("_get_peft_model(")
 
 
 def test_only_expert_stacks_are_capped(capsys):
-    # A caller's non-expert parameter target keeps the requested rank.
     rank, alpha = utils_mod.cap_expert_lora_rank(
         _capped(8), 16, 16, _TARGETS + ["self_attn.q_proj.weight"]
     )
@@ -261,8 +251,7 @@ def test_no_collective_without_the_opt_in(monkeypatch):
     assert set(rank.values()) == {8}
 
 
-# The child runs only the agreement function (from source: a fresh `import unsloth` needs a usable GPU) over a
-# real two-process gloo group.
+# The child execs only the agreement function from source (`import unsloth` needs a GPU) over real gloo.
 _DDP_RANK = """
 import ast, sys
 import torch
@@ -282,7 +271,7 @@ dist.destroy_process_group()
 
 @pytest.mark.parametrize("caps, expect", [((8, 4), "4"), ((0, 8), "8"), ((0, 0), "None")])
 def test_ddp_ranks_agree_on_the_lowest_expert_rank(caps, expect):
-    # Each rank plans its own card; adapter shapes must still match across ranks or DDP refuses the model.
+    # Each rank plans its own card, but DDP needs the same adapter shapes on every rank.
     import socket
     import subprocess
     import sys
@@ -325,7 +314,7 @@ def test_get_peft_model_applies_the_agreed_rank_under_ddp(monkeypatch):
         return 4
 
     monkeypatch.setattr(utils_mod, "_agree_on_expert_lora_rank", _agree)
-    # A rank with room for rank 16 still joins the agreement and builds the peers' rank.
+    # A rank with room for rank 16 still joins the agreement.
     rank, _ = utils_mod.cap_expert_lora_rank(_capped(0), 16, 16, _TARGETS)
     assert seen == [None] and set(rank.values()) == {4}
 

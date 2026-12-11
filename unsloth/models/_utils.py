@@ -14554,13 +14554,11 @@ def _wrapper_chain(model):
 
 
 EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
-# The highest LoRA rank offload_layers = 'auto' planned room for on the expert stacks (rank 16 there fit no count).
 EXPERT_LORA_RANK_ATTR = "_unsloth_auto_offload_expert_lora_rank"
 
 
 def _expert_rank_pattern_key(name):
-    """rank_pattern / alpha_pattern key for one target_parameters entry. PEFT matches a parameter adapter by the
-    parameter's path on newer releases and by its module's path on older ones: the key takes either."""
+    """Pattern key for a target parameter: matches its path (newer PEFT) or its module's path (older PEFT)."""
     module, _, param = str(name).rpartition(".")
     if not module:
         return re.escape(str(name))
@@ -14568,21 +14566,18 @@ def _expert_rank_pattern_key(name):
 
 
 def _pattern_names(patterns, name):
-    """Whether a rank_pattern / alpha_pattern key covers target parameter `name` under PEFT's get_pattern_key rule (a
-    key matches a dotted suffix), keyed by the parameter's path or by its module's (PEFT releases differ)."""
+    """Whether a rank / alpha pattern key covers target parameter `name` by its path or its module's (dotted suffix)."""
     name = str(name)
     paths = (name, name.rpartition(".")[0]) if "." in name else (name,)
     return any(re.match(rf"(.*\.)?({key})$", path) for key in (patterns or {}) for path in paths)
 
 
 def _names_an_expert_stack(name):
-    """The planner's lower rank covers the expert stacks only: a target_parameters entry under an `experts` module."""
     return any("expert" in part.lower() for part in str(name).split(".")[:-1])
 
 
 def _expert_stack_targets(model, target_parameters):
-    """The expert-stack entries of target_parameters; a bare suffix (`gate_up_proj`) becomes the expert parameter
-    paths it names, as PEFT suffix-matches it, so other parameters it may also name keep the requested rank."""
+    """Expert-stack entries of target_parameters; a bare suffix expands only to the expert params it names."""
     out, params = [], None
     for target in map(str, target_parameters):
         if _names_an_expert_stack(target):
@@ -14608,15 +14603,14 @@ def _expert_lora_lower_rank_opted_in():
 
 
 def _agree_on_expert_lora_rank(model, cap, r):
-    """DDP needs the same adapter shapes on every rank, but each rank planned its own card: train the expert stacks
-    at the lowest rank any rank found room for (None when every rank fits `r`)."""
+    """Lowest expert-stack rank any DDP rank has room for, so adapter shapes match (None when all fit `r`)."""
     import torch.distributed as dist
 
     if not dist.is_available():
         return cap
     device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     if not dist.is_initialized():
-        # What the Trainer's accelerate state would create; it reuses an existing group.
+        # The group the Trainer's accelerate state would create; the Trainer reuses it.
         from ..nccl_env import init_default_process_group
         init_default_process_group("nccl" if device is not None else "gloo", device = device)
     if "nccl" not in str(dist.get_backend()).lower():
@@ -14638,12 +14632,7 @@ def cap_expert_lora_rank(
     alpha_pattern = None,
     use_rslora = False,
 ):
-    """offload_layers = 'auto' found room for LoRA on the expert stacks only below rank `r`: train them at the
-    planned rank instead of running out of memory (or dropping them). The expert stacks get rank_pattern /
-    alpha_pattern entries at that rank, with alpha scaled so their update scale (alpha / r, or alpha / sqrt(r) under
-    rsLoRA) stays what `r` and `lora_alpha` give. Entries the caller already set for the expert stacks are kept.
-    Returns (rank_pattern, alpha_pattern), unchanged when nothing is capped."""
-    # 0 = the 'auto' plan ran and capped nothing; absent = no 'auto' plan.
+    # 0 = the 'auto' plan ran and capped nothing (it still joins the DDP agreement); absent = no 'auto' plan.
     planned = [
         getattr(m, EXPERT_LORA_RANK_ATTR)
         for m in _wrapper_chain(model)
@@ -14658,7 +14647,7 @@ def cap_expert_lora_rank(
     ):
         return rank_pattern, alpha_pattern
     cap = next((c for c in planned if c), None)
-    # Every condition above and here is the same on every rank, so either all ranks reach the collective or none.
+    # Same on every rank, so either all ranks reach the collective or none do.
     if _expert_lora_lower_rank_opted_in():
         from .loader_utils import is_distributed
         if is_distributed():
@@ -14675,8 +14664,7 @@ def cap_expert_lora_rank(
     callers_alpha = dict(alpha_pattern or {})
     rank_pattern = dict(rank_pattern or {})
     alpha_pattern = dict(alpha_pattern or {})
-    # PEFT takes the first matching key: pin lora_alpha on the caller's own rank keys ahead of the expert keys, so a
-    # layer-specific caller rank keeps its scale.
+    # First matching key wins in PEFT: pin the caller's rank keys to lora_alpha ahead of the expert keys.
     for key in rank_pattern:
         alpha_pattern.setdefault(key, lora_alpha)
     alpha = lora_alpha * ((cap / r) ** 0.5 if use_rslora else cap / r)

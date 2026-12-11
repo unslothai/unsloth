@@ -1225,14 +1225,11 @@ def auto_plan_expert_lora_note():
 
 
 def expert_lora_rank_cap(plan):
-    """The lower LoRA rank the plan's reserve fits on the expert stacks (rank 16 there fit no layer count, a lower one
-    did), or None (the plan covers rank 16 there, plans for the dense linears only, or this zoo cannot say)."""
     rank = getattr(plan, "expert_lora_rank", None)
     return rank if isinstance(rank, int) and not isinstance(rank, bool) and rank > 0 else None
 
 
 def auto_plan_expert_lora_rank():
-    """The expert-stack rank cap of the last resolve_auto_block_swap, or None."""
     return _LAST_AUTO_PLAN["expert_lora_rank"]
 
 
