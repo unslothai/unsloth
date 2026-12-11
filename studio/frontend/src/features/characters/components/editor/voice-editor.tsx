@@ -135,6 +135,8 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   const [previewing, setPreviewing] = useState(false);
   const preview = useRef<SpeechSynthesisAdapter.Utterance | null>(null);
   const current = voice ?? {};
+  const latestVoice = useRef(current);
+  latestVoice.current = current;
   const engine = current.engine ?? settingsEngine;
   const recipes = useSpeechModelLoadsStore((s) => s.recipes);
   const speechModels = useSpeechModels(engine === "studio", current.studioModel);
@@ -145,7 +147,8 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   }, []);
 
   const update = (patch: Partial<CharacterVoice>) => {
-    const next: CharacterVoice = { ...current, ...patch };
+    // Merges into the newest voice: a sample upload finishes after edits made meanwhile.
+    const next: CharacterVoice = { ...latestVoice.current, ...patch };
     for (const key of Object.keys(next) as (keyof CharacterVoice)[]) {
       if (next[key] === undefined || next[key] === "") delete next[key];
     }

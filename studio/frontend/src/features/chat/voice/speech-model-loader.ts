@@ -64,6 +64,8 @@ async function loadedSpeechModels(signal?: AbortSignal): Promise<string[]> {
     .map((m) => m.id);
 }
 
+const GGUF_PATH = /(?:^|[-/])gguf(?:$|[-/])|\.gguf$/i;
+
 function recipeFor(modelPath: string, variant: string | undefined): LoadRecipe {
   const saved =
     useSpeechModelLoadsStore.getState().recipes[modelPath.toLowerCase()];
@@ -82,6 +84,10 @@ function recipeFor(modelPath: string, variant: string | undefined): LoadRecipe {
     trust_remote_code: false,
     alongside: true,
     audio_device: cpu ? "cpu" : "auto",
+    // GGUF ignores audio_device: CPU placement is zero GPU layers, as the Audio page sends it.
+    ...(cpu && (variant || GGUF_PATH.test(modelPath))
+      ? { gpu_memory_mode: "manual" as const, gpu_layers: 0, speculative_type: "off" as const }
+      : {}),
   };
 }
 

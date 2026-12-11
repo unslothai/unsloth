@@ -213,3 +213,25 @@ test("auto read marks only its own speak call as automatic", () => {
     /speakAutomatically\(\(\) => thread\.message\(\{ id: decision\.messageId \}\)\.speak\(\)\);/,
   );
 });
+
+test("a GGUF speech model on CPU loads with no GPU layers", async () => {
+  const store = globalThis as { localStorage?: unknown };
+  store.localStorage = { getItem: (key: string) => (key === "k" ? "cpu" : null) };
+  try {
+    const { loader, loads } = loadLoader([]);
+    await loader.ensureSpeechModel("audio-cpp/audio.cpp-gguf/Piper-TTS-GGUF", undefined, { automatic: false });
+    await loader.ensureSpeechModel("org/Some-TTS", undefined, { automatic: false });
+    assert.equal(loads[0].audio_device, "cpu");
+    assert.equal(loads[0].gpu_layers, 0);
+    assert.equal(loads[0].gpu_memory_mode, "manual");
+    assert.equal(loads[1].gpu_layers, undefined);
+  } finally {
+    delete store.localStorage;
+  }
+});
+
+test("a voice sample saved after other edits keeps those edits", () => {
+  const editor = read("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /const next: CharacterVoice = \{ \.\.\.latestVoice\.current, \.\.\.patch \};/);
+  assert.match(editor, /latestVoice\.current = current;/);
+});
