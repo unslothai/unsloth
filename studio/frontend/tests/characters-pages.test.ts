@@ -20,6 +20,8 @@ import {
   groupTags,
   liveSelection,
   sortCharacters,
+  subscribeSort,
+  writeSort,
 } from "../src/features/characters/library-filters.ts";
 import { emptyLorebook, newLorebookEntry } from "../src/features/characters/prompt/lorebook.ts";
 import type { Character } from "../src/features/characters/types.ts";
@@ -63,7 +65,7 @@ test("the save body clears an empty note and book and drops blank alternate gree
   assert.equal(fields.name, "Mara");
   assert.deepEqual(fields.alternateGreetings, ["hi"]);
   assert.equal("depthPrompt" in fields, false);
-  assert.deepEqual(clear, ["depthPrompt", "characterBook"]);
+  assert.deepEqual(clear, ["depthPrompt", "characterBook", "voice"]);
 });
 
 test("the token estimate counts every field sent each turn", () => {
@@ -177,4 +179,14 @@ test("scene writes from a previous account are not applied", () => {
   const store = read("features/characters/store.ts");
   const patch = store.slice(store.indexOf("patchScene: (threadId, patch) =>"));
   assert.match(patch, /const started = epoch;\s*const scene = await updateChatScene\(threadId, patch\);\s*if \(started !== epoch\) return scene;/);
+});
+
+test("a sort chosen in Settings reaches the mounted library", () => {
+  const seen: string[] = [];
+  const stop = subscribeSort((sort) => seen.push(sort));
+  writeSort("name");
+  stop();
+  writeSort("recent");
+  assert.deepEqual(seen, ["name"]);
+  assert.match(read("features/characters/components/characters-library.tsx"), /useEffect\(\(\) => subscribeSort\(setSort\), \[\]\);/);
 });

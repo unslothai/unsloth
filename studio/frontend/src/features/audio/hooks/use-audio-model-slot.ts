@@ -28,6 +28,7 @@ import {
   sttEngineStatusFor,
 } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { shouldRestorePreviousModel } from "@/features/chat/lib/restore-previous-model";
+import { useSpeechModelLoadsStore } from "@/features/chat/voice/speech-model-loader";
 import type { LoadModelRequest } from "@/features/chat/types/api";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
@@ -467,6 +468,7 @@ export function useAudioModelSlot({
           // Only on success: a failed attempt leaves the previous model resident.
           lastTtsLoad.current = retryLoad;
           lastTtsLoadRequest.current = request;
+          useSpeechModelLoadsStore.getState().record(request);
           const loadedWorkflow = workflowForLoadedModel({
             current: useAudioWorkspaceStore.getState().workflow,
             audioWorkflows: res.audio_workflows,

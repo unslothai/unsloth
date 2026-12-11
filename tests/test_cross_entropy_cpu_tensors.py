@@ -40,11 +40,17 @@ def test_cpu_logits_match_torch_cross_entropy(scaling, softcap, n_items, label_d
     assert torch.isfinite(got)
 
 
-def test_patched_causal_lm_loss_runs_on_cpu_logits():
+def test_patched_causal_lm_loss_runs_on_cpu_logits(monkeypatch):
     import transformers.loss.loss_utils as lu
+    import transformers.modeling_utils as mu
 
     from unsloth.kernels.cross_entropy_loss import patch_loss_functions
 
+    # The patch rewrites LOSS_MAPPING and PreTrainedModel.loss_function for the whole process; undo both after
+    # this test, or every later test in the worker trains with Unsloth's loss (0, not NaN, on no labelled tokens).
+    for key, fn in list(lu.LOSS_MAPPING.items()):
+        monkeypatch.setitem(lu.LOSS_MAPPING, key, fn)
+    monkeypatch.setattr(mu.PreTrainedModel, "loss_function", mu.PreTrainedModel.loss_function)
     patch_loss_functions(torch_compile = False)
     loss_fn = lu.LOSS_MAPPING["ForCausalLM"]
     torch.manual_seed(1)

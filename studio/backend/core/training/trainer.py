@@ -63,6 +63,8 @@ from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     fp8_lora_gemm_summary,
+    fp8_not_applied_warning,
+    lora_base_precision_env,
     low_precision_module_counts,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
@@ -237,6 +239,14 @@ _TRAINER_SUMMARY_KEYS = (
 )
 # structlog fills these itself; a metric of the same name would collide.
 _RESERVED_LOG_KEYS = frozenset({"event", "level", "timestamp", "logger"})
+
+
+def _resume_layout_warning(trainer) -> Optional[str]:
+    for callback in getattr(getattr(trainer, "callback_handler", None), "callbacks", None) or ():
+        if type(callback).__name__ == "UnslothDataProgress":
+            message = getattr(callback, "last_warning", None)
+            return message if isinstance(message, str) and message else None
+    return None
 
 
 def _drop_hf_stdout_callbacks(trainer) -> None:
@@ -1093,6 +1103,8 @@ class UnslothTrainer:
                     f"lora_base_precision '{precision}' is a frozen base for LoRA, not for Full Finetuning."
                 )
             kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
+            # Read by Core during the load; the worker is a fresh process per job, so it ends with the job.
+            os.environ.update(lora_base_precision_env(precision))
         if self.qat_scheme and full_finetuning:
             kwargs["qat_scheme"] = self.qat_scheme
         full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
@@ -1114,7 +1126,11 @@ class UnslothTrainer:
         counts = low_precision_module_counts(self.model)
         summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
         logger.info(f"{chosen}: low-precision layers {summary}")
-        if not counts:
+        fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
+        if fp8_warning:
+            # Core prints this only to the log; the run panel would otherwise still read FP8.
+            self._record_warning(fp8_warning)
+        elif not counts:
             logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
 
     def _report_fp8_lora_gemms(self) -> None:
@@ -1234,6 +1250,7 @@ class UnslothTrainer:
 
             def on_train_begin(self, args, state, control, **kwargs):
                 restore_substep_hook(self)
+                self._layout_checked = False
                 trainer_ref.session_start_step = state.global_step
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
@@ -1242,7 +1259,19 @@ class UnslothTrainer:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
 
+            def _check_resume_layout(self):
+                # Core's UnslothDataProgress sets last_warning in its own on_train_begin, which runs after this callback's.
+                if getattr(self, "_layout_checked", True):
+                    return
+                self._layout_checked = True
+                if message := _resume_layout_warning(getattr(trainer_ref, "trainer", None)):
+                    trainer_ref._record_warning(message)
+
+            def on_train_end(self, args, state, control, **kwargs):
+                self._check_resume_layout()
+
             def on_step_begin(self, args, state, control, **kwargs):
+                self._check_resume_layout()
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
                     trainer_ref._update_progress(status_message = message)
 
@@ -1421,18 +1450,6 @@ class UnslothTrainer:
         )
         return steps_per_epoch * num_epochs
 
-    def _apply_muon_scale(self, config: dict, training_args: dict) -> None:
-        from utils.models.training_defaults import is_adapter_model, muon_optim_args
-
-        adapter = is_adapter_model(getattr(self, "model", None)) and not training_args.get(
-            "is_cpt", False
-        )
-        optim_args = muon_optim_args(
-            config.get("optim"), adapter = adapter, optim_args = config.get("optim_args")
-        )
-        if optim_args:
-            config["optim_args"] = optim_args
-
     def _build_audio_training_args(
         self,
         training_args,
@@ -1485,7 +1502,6 @@ class UnslothTrainer:
         )
         if extra_args:
             config.update(extra_args)
-        self._apply_muon_scale(config, training_args)
 
         return config
 
@@ -4770,12 +4786,8 @@ class UnslothTrainer:
         try:
             loader = self.trainer.get_train_dataloader()
             iterator = iter(loader)
+            # Pull one batch only: train()'s reset drains in-flight batches, and step 1 tokenizes those rows again.
             batch = next(iterator)
-            for _ in range(max(0, prewarm - 1)):
-                try:
-                    next(iterator)
-                except StopIteration:
-                    break
             # Drop the local names: on the eager path that tears the loader down, while on the online path the memo
             # still holds it so the workers survive.
             del iterator, loader
@@ -5387,8 +5399,6 @@ class UnslothTrainer:
                     logger.info(
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
-
-            self._apply_muon_scale(config_args, training_args)
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":

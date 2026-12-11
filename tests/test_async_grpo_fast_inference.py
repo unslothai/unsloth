@@ -1742,6 +1742,83 @@ def test_host_snapshot_is_one_copy_per_dtype_and_keeps_order():
     assert again["a"].untyped_storage().data_ptr() != out["a"].untyped_storage().data_ptr()
 
 
+def _snapshot_reference(tensors, dtype = None):
+    import torch
+
+    out = {}
+    for name, tensor in tensors.items():
+        tensor = tensor.detach()
+        if dtype is not None and tensor.is_floating_point():
+            tensor = tensor.to(dtype)
+        out[name] = tensor.reshape(-1).to("cpu", copy = True).view(tensor.shape)
+    return out
+
+
+def _snapshot_inputs(torch, device):
+    generator = torch.Generator(device = "cpu").manual_seed(0)
+
+    def rand(*shape, dtype = torch.float32):
+        return torch.randn(*shape, generator = generator).to(dtype).to(device)
+
+    return {
+        "q.lora_A": rand(8, 64),
+        "q.lora_B": rand(64, 8).t(),
+        "empty": rand(0, 4),
+        "big.lora_A": rand(16, 300),
+        "half.lora_A": rand(8, 32, dtype = torch.bfloat16),
+        "ids": torch.arange(50, device = device),
+        "k.lora_A": rand(8, 64),
+        "k.lora_B": rand(3, 8),
+        "tail_empty": rand(0),
+    }
+
+
+@pytest.mark.parametrize("dtype", [None, "bfloat16"])
+def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
+    torch = pytest.importorskip("torch")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = getattr(torch, dtype) if dtype else None
+    tensors = _snapshot_inputs(torch, device)
+    expected = _snapshot_reference(tensors, dtype)
+    monkeypatch.setattr(server_module, "_SNAPSHOT_PACK_BYTES", 1024, raising = False)
+    out = server_module._host_snapshot(tensors, dtype)
+    assert list(out) == list(tensors)
+    for name, value in out.items():
+        assert value.device.type == "cpu"
+        assert value.dtype == expected[name].dtype and value.shape == expected[name].shape
+        assert torch.equal(
+            value.view(torch.uint8), expected[name].contiguous().view(torch.uint8)
+        ), name
+    # One flat host buffer per dtype, independent of the live weights.
+    assert (
+        out["q.lora_A"].untyped_storage().data_ptr() == out["k.lora_B"].untyped_storage().data_ptr()
+    )
+    tensors["q.lora_A"].add_(1)
+    assert torch.equal(out["q.lora_A"], expected["q.lora_A"])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [None, "bfloat16"])
+def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.fail("needs a CUDA device")
+    dtype = getattr(torch, dtype) if dtype else None
+    tensors = {f"layer{i}.lora_A": torch.randn(1024, 1024, device = "cuda") for i in range(64)}
+    expected = _snapshot_reference(tensors, dtype)
+    pack = 16 << 20
+    monkeypatch.setattr(server_module, "_SNAPSHOT_PACK_BYTES", pack, raising = False)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    out = server_module._host_snapshot(tensors, dtype)
+    torch.cuda.synchronize()
+    staging = torch.cuda.max_memory_allocated() - before
+    for name, value in out.items():
+        assert torch.equal(value, expected[name])
+    assert staging <= pack, f"device staging peak {staging / 2**20:.1f} MiB"
+
+
 def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
     # TRL's own `_sync_weight_lora` under rl.py's sync scope, with rl.py's wrapper around TRL's
     # `save_lora_adapter`: no adapter files are written, and the load serves the snapshot taken at the save.

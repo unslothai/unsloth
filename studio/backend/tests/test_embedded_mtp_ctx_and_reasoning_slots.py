@@ -34,7 +34,10 @@ def test_the_embedded_head_context_bound():
     assert not pays(98816, 82944)
     assert not pays(8192, 4096)
     assert pays(floor + 4096, floor)
-    assert not pays(floor + 4096, floor - 256)
+    assert pays(floor + 4096, floor - 256)
+    trim_floor = lc._DRAFTER_TRIM_CTX_FLOOR
+    assert pays(trim_floor + 4096, trim_floor)
+    assert not pays(trim_floor + 4096, trim_floor - 256)
     assert not pays(8192, 7168)
     assert pays(8192, 8192)
     assert not pays(8192, 0)
@@ -462,7 +465,11 @@ def test_the_drafter_file_context_floor():
     floor = lc._FAST_MTP_MIN_CTX
     assert pays(171008, 108288)
     assert pays(floor + 4096, floor)
-    assert not pays(floor + 4096, floor - 256)
+    assert pays(floor + 4096, floor - 256)
+    assert not pays(floor + 4096, int(floor * 0.8))
+    trim_floor = lc._DRAFTER_TRIM_CTX_FLOOR
+    assert pays(trim_floor + 4096, trim_floor)
+    assert not pays(trim_floor + 4096, trim_floor - 256)
     assert pays(8192, 8192) and not pays(8192, 7168)
     assert not pays(8192, 0)
 

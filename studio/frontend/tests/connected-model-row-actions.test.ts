@@ -203,7 +203,7 @@ test("the row menu carries the connected actions", () => {
 });
 
 test("the name sort flattens the list without dropping a model", () => {
-  assert.match(pickers, /if \(connectedSort !== "name"\) return groups;/);
+  assert.match(pickers, /if \(connectedSort === "provider"\) return groups;/);
   assert.match(
     pickers,
     /for \(const model of connectedMatches\) \{\s*if \(pinnedConnectedSet\.has\(model\.id\)\) continue;/,
@@ -254,7 +254,11 @@ test("the gear opens the model's own settings", () => {
 test("the connected sort and modality filter drive the list", () => {
   assert.match(pickers, /CONNECTED_SORT_OPTIONS/);
   assert.match(pickers, /CONNECTED_MODALITY_OPTIONS/);
-  assert.match(pickers, /if \(connectedSort !== "name"\) return groups;/);
+  assert.match(pickers, /if \(connectedSort === "provider"\) return groups;/);
+  assert.match(
+    pickers,
+    /connectedSort === "recent"\s*\? loadedAt\(loadTimes, b\.id\) - loadedAt\(loadTimes, a\.id\)/,
+  );
 });
 
 test("per-model prompt and cap reuse the memory Chat already keeps", () => {

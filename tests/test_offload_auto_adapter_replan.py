@@ -30,6 +30,9 @@ NAMES = (
     "install_block_swap",
     "finish_block_swap_load",
     "_wrapper_chain",
+    "_offload_device_caps",
+    "_capped_usable_bytes",
+    "_offload_free_bytes",
     "_replan_load_auto_offload_for_adapters",
     "_promote_disk_layers_to_spare_vram",
     "_promote_disk_layers_for_trainer",
@@ -37,6 +40,22 @@ NAMES = (
     "_trainer_offload_replan_skip",
     "replan_auto_offload_for_trainer",
     "_replan_auto_offload_safely",
+    "_trainer_optim_name",
+    "_trainer_optim_options",
+    "_optimizer_outgrows_load_plan",
+    "_optimizer_state_bytes",
+    "_load_plan_left_out_expert_lora",
+    "_host_first_picks",
+    "_layer_offload_home_bytes",
+    "_shared_layer_param_ids",
+    "_host_first_params",
+    "_move_layers_to_host",
+    "_move_layers_back",
+    "_trainer_generates_or_teaches",
+    "_host_promotion_swapper",
+    "_promote_host_layers_at_step",
+    "_demote_host_layers_for_eval",
+    "_demote_host_layers_before_eval",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6
@@ -100,7 +119,15 @@ def _harness(layer_bytes, free_after_load):
     }
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
-    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [], promoted = [])
+    state = types.SimpleNamespace(
+        free = free_after_load,
+        swaps = [],
+        removed = [],
+        promoted = [],
+        host_promoted = [],
+        host_demoted = 0,
+        demote_failures = 0,
+    )
 
     def estimate(
         config,
@@ -147,13 +174,31 @@ def _harness(layer_bytes, free_after_load):
             state.promoted.append(dict(budgets))
             return 0, 0
 
+        def demote_host_promotions(self):
+            if state.demote_failures:
+                # A failed stream drain: Zoo raises and keeps every card copy.
+                state.demote_failures -= 1
+                raise RuntimeError("drain failed")
+            state.host_demoted += 1
+            return 1, 1
+
+        def promote_host_to_vram(self, budgets):
+            state.host_promoted.append(dict(budgets))
+            return 1, 1
+
         def remove(self):
             state.removed.append(self)
             state.free -= self.host_bytes()
             self.indices = []
 
-    def attach(model, indices, depth):
-        swapper = FakeSwap(None, indices, depth)
+    def attach(
+        model,
+        indices,
+        depth,
+        device = None,
+    ):
+        swapper = FakeSwap(None, indices, depth, device = device)
+        swapper.attach_device = device
         _layers(model)._unsloth_block_swap = swapper
         model._unsloth_block_swap = swapper
         return swapper
@@ -179,12 +224,17 @@ def _harness(layer_bytes, free_after_load):
         "_block_swap_swappable": None,
         "disk_tier_reason": None,
         "inspect": __import__("inspect"),
+        "functools": __import__("functools"),
+        "weakref": __import__("weakref"),
         "os": os,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
         "_PAIRED_FORWARD_TRAINERS": ("DPOTrainer", "ORPOTrainer", "CPOTrainer"),
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "torch": types.SimpleNamespace(
-            cuda = types.SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
+            cuda = types.SimpleNamespace(
+                is_available = lambda: True, current_device = lambda: 0, empty_cache = lambda: None
+            ),
             device = torch.device,
         ),
     }
@@ -352,7 +402,7 @@ def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "0")
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
-    assert state.promoted == []
+    assert state.promoted == [] and state.host_promoted == []
     monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM")
     ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
@@ -380,3 +430,189 @@ def test_replanned_load_does_not_promote():
     assert not getattr(model, "_unsloth_offload_disk_to_vram", False)
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
     assert state.promoted == []
+
+
+def test_spare_vram_also_serves_host_ram_layers(monkeypatch):
+    """The load priced LoRA on every expert stack; with attention adapters the room left after the real batch's
+    reserve also takes host RAM layers. They are copied at the first training step, not in the trainer constructor
+    (GKD / GOLD place their teacher after it), and given back before evaluate / predict."""
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, batch_size = 2)
+    ns["_replan_auto_offload_safely"](trainer)
+    keep = _reserve(ns, model, 2) + 2 * GiB
+    assert state.promoted == [{"cuda:0": 10 * GiB - keep}] and state.host_promoted == []
+    # The first step measures free memory then: a teacher placed after the constructor is already counted.
+    state.free = 9 * GiB
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == [{"cuda:0": 9 * GiB - keep}]
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    # evaluate / predict give the card copies back; the next training step copies them again.
+    assert ns["_demote_host_layers_for_eval"](trainer) == 1 and state.host_demoted == 1
+    assert ns["_demote_host_layers_for_eval"](trainer) == 0
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+
+
+def test_host_promotion_at_step_stays_under_the_load_max_memory(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    keep = _reserve(ns, model, 2) + 2 * GiB
+    allocated = GiB
+    cap = keep + allocated + GiB
+    ns["torch"].cuda.memory_allocated = lambda device = None: allocated
+    model.base_model.model.__dict__["_unsloth_offload_max_memory"] = {0: cap}
+    trainer = _trainer(model, batch_size = 2)
+    ns["_replan_auto_offload_safely"](trainer)
+    assert state.promoted == [{"cuda:0": GiB}]
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == [{"cuda:0": GiB}]
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["torch"].cuda.memory_allocated = lambda device = None: allocated
+    model.base_model.model.__dict__["_unsloth_offload_max_memory"] = {0: allocated}
+    trainer = _trainer(model, batch_size = 2)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.promoted == [] and state.host_promoted == []
+
+
+class GKDTrainer(SFTTrainer):
+    pass
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda m: _trainer(m, cls = GRPOTrainer),
+        # A distillation trainer is an SFTTrainer: its teacher, not its class name, rules it out.
+        lambda m: _trainer(m, cls = GKDTrainer, teacher_model = object()),
+        lambda m: _trainer(m, generation_config = object()),
+        lambda m: _trainer(m, use_vllm = True),
+    ],
+)
+def test_host_promotion_skips_teachers_and_generation(monkeypatch, make):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = make(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == []
+
+
+def test_host_promotion_needs_room_and_the_zoo_method(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
+    trainer = _trainer(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == []
+    # Room that only appears after the constructor (memory freed before train()) is used at the first step.
+    ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
+    trainer = _trainer(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    assert state.promoted == []
+    state.free = 10 * GiB
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == [{"cuda:0": 10 * GiB - _reserve(ns, model, 2) - 2 * GiB}]
+    # Without a trainer step nothing moves: a standalone predict() runs with every host layer still in host RAM.
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["_replan_auto_offload_safely"](_trainer(model))
+    assert state.host_promoted == []
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    model._unsloth_block_swap.__class__.promote_host_to_vram = None
+    try:
+        trainer = _trainer(model)
+        ns["_replan_auto_offload_safely"](trainer)
+        ns["_promote_host_layers_at_step"](trainer)
+    finally:
+        del model._unsloth_block_swap.__class__.promote_host_to_vram
+    assert len(state.promoted) == 1 and state.host_promoted == []
+
+
+class EvalTrainer(SFTTrainer):
+    # Stands in for UnslothSFTTrainer, whose evaluate / predict were bound before any class-level patch.
+    def evaluate(self, *args, **kwargs):
+        self.calls.append(("evaluate", self.state.host_demoted))
+        return "metrics"
+
+    def predict(self, test_dataset, **kwargs):
+        self.calls.append(("predict", self.state.host_demoted))
+        return test_dataset
+
+
+def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+    ns["_replan_auto_offload_safely"](trainer)
+    # Nothing promoted yet: the class methods stay as they are.
+    assert "predict" not in trainer.__dict__
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    # Marked so layer-major gradient accumulation still accepts the trainer.
+    assert (
+        trainer.__dict__["predict"]._unsloth_layer_major_safe
+        and trainer.__dict__["evaluate"]._unsloth_layer_major_safe
+    )
+    assert trainer.predict("ds") == "ds" and trainer.calls[-1] == ("predict", 1)
+    # Already given back: a second call demotes nothing more.
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 2)
+    assert EvalTrainer.__dict__["predict"].__name__ == "predict"
+
+
+def test_failed_demotion_stays_pending_and_retries(monkeypatch, capsys):
+    """A failed drain keeps the card copies: the promotion stays pending, evaluate still runs (with a warning), and
+    the next evaluate gives the copies back; the step after that promotes again."""
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    state.demote_failures = 1
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 0)
+    assert model._unsloth_block_swap.__dict__["_unsloth_host_promoted_now"]
+    assert "could not give its promoted layers back before evaluate" in capsys.readouterr().out
+    # Still promoted: a training step in between copies nothing more.
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)
+    assert not model._unsloth_block_swap.__dict__["_unsloth_host_promoted_now"]
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+
+
+def test_instance_evaluate_override_is_wrapped_once(monkeypatch):
+    """An evaluate / predict set on the trainer instance still gives the promoted layers back first, keeps its own
+    behaviour and layer-major mark, and repeated promotions do not stack wrappers."""
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+
+    def evaluate(*args, **kwargs):
+        trainer.calls.append(("override", state.host_demoted))
+        return "own metrics"
+
+    trainer.evaluate = evaluate
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    wrapped = trainer.__dict__["evaluate"]
+    assert wrapped is not evaluate and wrapped._unsloth_host_demote_wrapper
+    # Unmarked override: layer-major gradient accumulation still sees an unknown instance method.
+    assert not wrapped._unsloth_layer_major_safe
+    assert trainer.__dict__["predict"]._unsloth_layer_major_safe
+    assert trainer.evaluate() == "own metrics" and trainer.calls[-1] == ("override", 1)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+    # Re-installed on the second promotion: the same wrappers, each demoting once per call.
+    assert trainer.__dict__["evaluate"] is wrapped
+    assert trainer.evaluate() == "own metrics" and trainer.calls[-1] == ("override", 2)
+    predict = trainer.__dict__["predict"]
+    ns["_demote_host_layers_before_eval"](trainer)
+    assert trainer.__dict__["predict"] is predict and trainer.__dict__["evaluate"] is wrapped
+    # A marked override keeps its mark.
+    marked = lambda *a, **k: "marked"
+    marked._unsloth_layer_major_safe = True
+    trainer2 = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+    trainer2.evaluate = marked
+    ns["_demote_host_layers_before_eval"](trainer2)
+    assert (
+        trainer2.__dict__["evaluate"]._unsloth_layer_major_safe and trainer2.evaluate() == "marked"
+    )

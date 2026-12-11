@@ -379,6 +379,7 @@ const CHAT_ONLY_ALLOWED = new Set([
   "/change-password",
   "/export",
   "/api-monitor",
+  "/monitor",
 ]);
 
 // Wait for measured admission: redirecting on an initial guess strands healthy hosts on /chat.

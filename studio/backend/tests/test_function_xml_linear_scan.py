@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import time
 
 import pytest
@@ -69,6 +70,12 @@ class _HelperIndex:
 
     def inside(self, pos):
         return tool_healing._inside_open_parameter(self._content, pos, **self._kwargs)
+
+    def param_tags(self):
+        content = self._content
+        closes = [m.start() for m in re.finditer(re.escape(tool_healing._PARAM_CLOSE_TAG), content)]
+        opens = [m.start() for m in tool_healing._TC_PARAM_START_RE.finditer(content)]
+        return closes, opens
 
 
 def test_the_index_answers_like_the_shared_helper_at_every_offset(monkeypatch):

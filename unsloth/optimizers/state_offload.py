@@ -196,10 +196,15 @@ def _bnb_tileable(optimizer):
         return False
     if (getattr(args, "max_unorm", 0.0) or 0.0) > 0.0:
         return False
-    if (getattr(args, "percentile_clipping", 100) or 100) < 100:
+    # percentile_clipping 0 clips at the history's minimum: only None / 100 mean off
+    if _clipping_on(getattr(args, "percentile_clipping", 100)):
         return False
     # AdEMAMix keeps a double-sized state1, not weight-shaped.
     return "ademamix" not in type(optimizer).__name__.lower() and not _pages_state(optimizer)
+
+
+def _clipping_on(percentile):
+    return percentile is not None and percentile < 100
 
 
 def _bnb_32bit_keys(optimizer, param, config):
@@ -207,7 +212,7 @@ def _bnb_32bit_keys(optimizer, param, config):
     # Per-weight overrides can turn on whole-weight norms the optimizer-wide check did not see.
     if (config.get("max_unorm", 0.0) or 0.0) > 0.0:
         return None
-    if (config.get("percentile_clipping", 100) or 100) < 100:
+    if _clipping_on(config.get("percentile_clipping", 100)):
         return None
     if config.get("optim_bits") != 32 and param.numel() >= config.get("min_8bit_size", 4096):
         return None
@@ -358,9 +363,12 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    # torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart: accelerate swaps the
-    # instance's step under a GradScaler, and the class step would skip theirs.
-    for name in ("_unsloth_torchao_fast_8bit_step", "_unsloth_torchao_chunked_step_fn"):
+    # unhooked steps live in the instance dict: accelerate swaps the instance step, and the class step would skip them.
+    for name in (
+        "_unsloth_torchao_fast_4bit_step",
+        "_unsloth_torchao_fast_8bit_step",
+        "_unsloth_torchao_chunked_step_fn",
+    ):
         own = vars(optimizer).get(name)
         if own is not None:
             return own
@@ -1490,6 +1498,10 @@ class _StateOffloader:
                 self.restore(params)
                 self.last_params = params
             return
+        # Each chunk's step sees only its own grads: check every weight's overrides once, before any chunk steps.
+        preflight = getattr(optimizer, "_unsloth_preflight_overrides", None)
+        if preflight is not None:
+            preflight()
         # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
         step = _unhooked_step(optimizer)
         if _group_replay_step(optimizer):
@@ -1524,9 +1536,10 @@ class _StateOffloader:
             raise
         finally:
             self.inside = False
-            # torchao_fast_8bit's launch plans point at this step's staged state (its qmaps keep the ring
+            # torchao_fast_8bit / 4bit launch plans point at this step's staged state (its qmaps keep the ring
             # buffer alive); every chunk rebuilds them anyway.
             optimizer.__dict__.pop("_unsloth_torchao_fast_8bit_plans", None)
+            optimizer.__dict__.pop("_unsloth_torchao_fast_4bit_plans", None)
         for p in params:
             p.grad = None
         self.hidden = (params, grads)

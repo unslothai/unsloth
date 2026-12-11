@@ -99,6 +99,7 @@ export interface LocalInventoryRow {
   partialTransport?: string | null;
   partialResumable?: boolean;
   downloading?: boolean;
+  isStrataPle?: boolean;
   companionPrefetch?: boolean;
   activeCache?: boolean | null;
   pipelineTag?: string | null;

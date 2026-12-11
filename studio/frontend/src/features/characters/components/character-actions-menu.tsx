@@ -7,20 +7,43 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
-import { Copy01Icon, Download01Icon, Edit03Icon } from "@hugeicons/core-free-icons";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { toast } from "@/lib/toast";
+import {
+  BubbleChatIcon,
+  Copy01Icon,
+  Download01Icon,
+  Edit03Icon,
+  FileSyncIcon,
+  StarIcon,
+  StarOffIcon,
+  TextIcon,
+  UserSwitchIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState, type ReactElement } from "react";
-import { deleteCharacter, duplicateCharacter, exportCharacter } from "../actions";
+import {
+  deleteCharacter,
+  duplicateCharacter,
+  exportCharacter,
+  makePersonaFromCharacter,
+  pickReplacementCard,
+  toggleFavorite,
+} from "../actions";
 import type { Character } from "../types";
 
 type CharacterActionsMenuProps = {
   character: Character;
   trigger: ReactElement;
   align?: "start" | "end";
+  onChat?: () => void;
   onEdit?: () => void;
   onDuplicated?: (copy: Character) => void;
   onDeleted?: () => void;
@@ -30,23 +53,44 @@ export function CharacterActionsMenu({
   character,
   trigger,
   align = "end",
+  onChat,
   onEdit,
   onDuplicated,
   onDeleted,
 }: CharacterActionsMenuProps) {
   const t = useT();
   const [deleting, setDeleting] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const copyName = () =>
+    void copyToClipboard(character.name).then((copied) =>
+      copied ? toast.success(t("characters.actions.nameCopied")) : toast.error(t("characters.actions.copyFailed")),
+    );
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild={true}>{trigger}</DropdownMenuTrigger>
         <DropdownMenuContent align={align} className="min-w-52">
+          {onChat ? (
+            <DropdownMenuItem onSelect={onChat}>
+              <HugeiconsIcon icon={BubbleChatIcon} strokeWidth={1.75} />
+              {t("characters.actions.chat")}
+            </DropdownMenuItem>
+          ) : null}
           {onEdit ? (
             <DropdownMenuItem onSelect={onEdit}>
               <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} />
               {t("characters.actions.edit")}
             </DropdownMenuItem>
           ) : null}
+          {onChat || onEdit ? <DropdownMenuSeparator /> : null}
+          <DropdownMenuItem onSelect={() => void toggleFavorite(character)}>
+            <HugeiconsIcon icon={character.favorite ? StarOffIcon : StarIcon} strokeWidth={1.75} />
+            {character.favorite ? t("characters.unfavorite") : t("characters.favorite")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={copyName}>
+            <HugeiconsIcon icon={TextIcon} strokeWidth={1.75} />
+            {t("characters.actions.copyName")}
+          </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() =>
               void duplicateCharacter(character, t).then((copy) => {
@@ -57,13 +101,28 @@ export function CharacterActionsMenu({
             <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} />
             {t("common.duplicate")}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void exportCharacter(character, "png", t)}>
-            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
-            {t("characters.actions.exportPng")}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
+              {t("characters.actions.export")}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-44">
+              <DropdownMenuItem onSelect={() => void exportCharacter(character, "png", t)}>
+                {t("characters.actions.exportPng")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void exportCharacter(character, "json", t)}>
+                {t("characters.actions.exportJson")}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => void makePersonaFromCharacter(character, t)}>
+            <HugeiconsIcon icon={UserSwitchIcon} strokeWidth={1.75} />
+            {t("characters.actions.useAsPersona")}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void exportCharacter(character, "json", t)}>
-            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
-            {t("characters.actions.exportJson")}
+          <DropdownMenuItem onSelect={() => setReplacing(true)}>
+            <HugeiconsIcon icon={FileSyncIcon} strokeWidth={1.75} />
+            {t("characters.actions.replace")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
@@ -72,6 +131,18 @@ export function CharacterActionsMenu({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <ConfirmDestructiveDialog
+        open={replacing}
+        title={t("characters.replaceTitle", { name: character.name })}
+        description={t("characters.replaceBody", { name: character.name })}
+        confirmLabel={t("characters.replaceConfirm")}
+        onOpenChange={setReplacing}
+        onConfirm={() => {
+          setReplacing(false);
+          // Still inside the confirm click, so the browser allows the file chooser.
+          pickReplacementCard(character, t);
+        }}
+      />
       <ConfirmDestructiveDialog
         open={deleting}
         title={t("characters.deleteTitle", { name: character.name })}

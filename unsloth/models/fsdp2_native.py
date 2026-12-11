@@ -136,6 +136,8 @@ class FSDP2Config:
     wrap_generate: bool = True
     # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
     optim: Optional[str] = None
+    # args.optim_args for that plan (AdamW4bit embedding_bits / min_4bit_numel, Muon momentum_8bit).
+    optim_args: Optional[str] = None
 
     @classmethod
     def from_env(cls):
@@ -2595,6 +2597,7 @@ def _auto_cpu_offload_units(
     prefetch = (0, 0),
     on_cpu = (),
     optim = None,
+    optim_args = None,
 ):
     from .fsdp2_perf import auto_cpu_offload_units, optimizer_state_bytes
 
@@ -2621,6 +2624,7 @@ def _auto_cpu_offload_units(
         prefetch,
         on_cpu,
         optim,
+        optim_args,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
@@ -3301,6 +3305,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
                 on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
                 optim = config.optim,
+                optim_args = config.optim_args,
             )
         wrapped = shard_model_layout(
             model,
@@ -5142,6 +5147,87 @@ def _mixed_device_optimizer_state(root, optimizer):
     return local if len(_tensor_devices(values)) > 1 else None
 
 
+def _local_slice_of(value, like):
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:
+        from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
+    from ..optimizers import muon as _muon
+
+    local = like.to_local()
+    shape, offset = compute_local_shape_and_global_offset(
+        like.shape, like.device_mesh, like.placements
+    )
+    if tuple(shape) != tuple(local.shape):
+        return None
+    index = tuple(slice(o, o + n) for o, n in zip(offset, shape))
+    piece = value[index].to(device = local.device, dtype = like.dtype).contiguous()
+    return _muon._dtensor_from_local(
+        piece, like.device_mesh, like.placements, like.shape, like.stride()
+    )
+
+
+def _place_full_momentum(inner):
+    """Drop the zero 8-bit codes torch's full-state load keeps beside the momentum, or the step restarts at zero."""
+    if not hasattr(inner, "momentum_8bit"):
+        return
+    from ..optimizers import muon as _muon
+
+    for param, entry in inner.state.items():
+        full = entry.get("momentum_buffer") if isinstance(entry, dict) else None
+        if full is None:
+            continue
+        for key in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index"):
+            entry.pop(key, None)
+        if (
+            type(full) is torch.Tensor
+            and _muon._is_dtensor(param)
+            and tuple(full.shape) == tuple(param.shape)
+        ):
+            placed = _local_slice_of(full, param)
+            if placed is not None:
+                entry["momentum_buffer"] = placed
+
+
+def _q8_full_momentum_for_targets(root, inner, state):
+    """Decode whole-saved 8-bit momentum for full-momentum targets; torch's full-state load can't place the codes."""
+    if not hasattr(inner, "momentum_8bit"):
+        return state
+    from ..optimizers import muon as _muon
+    from ..optimizers.muon_8bit import q8_dequantize
+
+    eight = bool(inner.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel()
+    sr = inner.__dict__.get("_unsloth_sr_muon")
+    params = _model_tensors_by_fqn(root)
+    changed = {}
+    for fqn, entry in (state.get("state") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        codes, absmax, param = (
+            entry.get("momentum_q"),
+            entry.get("momentum_absmax"),
+            params.get(fqn),
+        )
+        if type(codes) is not torch.Tensor or type(absmax) is not torch.Tensor or param is None:
+            continue
+        if tuple(codes.shape) != tuple(param.shape):
+            continue
+        if eight and _muon._q8_eligible(param, floor, sr):
+            continue
+        entry = {
+            k: v
+            for k, v in entry.items()
+            if k
+            not in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index")
+        }
+        entry["momentum_buffer"] = q8_dequantize(codes, absmax, param.dtype)
+        changed[fqn] = entry
+    if not changed:
+        return state
+    return {**state, "state": {**state["state"], **changed}}
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5169,6 +5255,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
 
         # Muon 8-bit momentum saved before row-blocked absmax: the shards need one absmax row per weight row.
         state = q8_row_absmax_state(state)
+        state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
@@ -5222,6 +5309,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
+    _place_full_momentum(inner)
     from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
 
     if _torchao_low_bit(inner):
@@ -5368,6 +5456,18 @@ def _all_ranks_agree(flags, group):
     dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
     out = [bool(v) for v in t.tolist()]
     return out[0] if single else out
+
+
+def _raise_agreed_failure(error, group, what):
+    import torch.distributed as dist
+
+    summary = None if error is None else f"{type(error).__name__}: {error}"[:1000]
+    summaries = [None] * dist.get_world_size(group)
+    dist.all_gather_object(summaries, (dist.get_rank(), summary), group = group)
+    if error is not None:
+        raise error
+    rank, message = next(((r, m) for r, m in summaries if m is not None), (None, "unknown error"))
+    raise RuntimeError(f"{what}: rank {rank} failed ({message}).")
 
 
 def _dcp_siblings(directory):
@@ -5575,6 +5675,114 @@ def native_save_optimizer_sharded(
     return state
 
 
+def _q8_sharded_load_targets(root, optimizer, state, directory):
+    """Without this, a weight with no fresh codes reads its absmax as a plain tensor and momentum
+    restarts at zero."""
+    if not hasattr(optimizer, "momentum_8bit"):
+        return []
+    from ..optimizers import muon as _muon
+    from ..optimizers.muon_8bit import BLOCK, q8_blocks
+
+    metadata = _read_dcp_metadata(directory)
+    params = {_clean_fqn(n): p for n, p in root.named_parameters()}
+    eight = bool(optimizer.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel()
+    sr = optimizer.__dict__.get("_unsloth_sr_muon")
+    decode = []
+    for fqn, entry in (state.get("state") or {}).items():
+        param = params.get(fqn)
+        codes_md = metadata.get(f"state.{fqn}.momentum_q")
+        absmax_md = metadata.get(f"state.{fqn}.momentum_absmax")
+        if (
+            not isinstance(entry, dict)
+            or not _muon._is_dtensor(param)
+            or getattr(codes_md, "size", None) is None
+            or getattr(absmax_md, "size", None) is None
+            or tuple(codes_md.size) != tuple(param.shape)
+            or len(absmax_md.size) != 2
+            or absmax_md.size[0] not in (1, param.shape[0])
+        ):
+            continue
+        absmax_shape = tuple(absmax_md.size)
+        if eight and _muon._q8_eligible(param, floor, sr):
+            nb = (
+                q8_blocks(param.shape[-2] * param.shape[-1])
+                if param.ndim == 3
+                else param.shape[1] // BLOCK
+            )
+            if absmax_shape == (param.shape[0], nb):
+                local = param.to_local()
+                entry["momentum_q"] = torch.empty_like(param, dtype = torch.int8)
+                entry["momentum_absmax"] = _muon._dtensor_from_local(
+                    torch.empty((local.shape[0], nb), dtype = torch.float32, device = local.device),
+                    param.device_mesh,
+                    param.placements,
+                    torch.Size((param.shape[0], nb)),
+                    (nb, 1),
+                )
+                continue
+        entry["momentum_q"] = torch.empty_like(param, dtype = torch.int8)
+        entry["momentum_absmax"] = torch.empty(absmax_shape, dtype = torch.float32)
+        decode.append((entry, param))
+    return decode
+
+
+def _q8_local_dequantize(codes, absmax, dtype):
+    """Dequantize this rank's codes against the whole absmax (k, blocks): k is per row/matrix or 1 (whole tensor)."""
+    from torch.distributed.tensor import DTensor
+
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:
+        from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
+    from ..optimizers.muon_8bit import _LEVELS, BLOCK
+
+    local = codes.to_local()
+    shape = tuple(codes.shape)
+    local_shape, offset = compute_local_shape_and_global_offset(
+        codes.shape, codes.device_mesh, codes.placements
+    )
+    if tuple(local_shape) != tuple(local.shape):
+        raise RuntimeError(
+            "Unsloth: cannot place this rank's 8-bit Muon momentum shard "
+            f"(local {tuple(local.shape)}, expected {tuple(local_shape)})."
+        )
+    if not local.numel():
+        return torch.zeros(local.shape, dtype = dtype, device = local.device)
+    absmax = absmax.to(local.device)
+    per_row = absmax.shape[0] == shape[0] and absmax.shape[0] != 1
+    first = 1 if per_row else 0
+    inner = torch.zeros((), dtype = torch.long, device = local.device)
+    stride = 1
+    for d in range(len(shape) - 1, first - 1, -1):
+        index = torch.arange(local.shape[d], device = local.device) + offset[d]
+        inner = inner + (index * stride).view(*([-1] + [1] * (len(shape) - 1 - d)))
+        stride *= shape[d]
+    blocks = inner // BLOCK
+    if per_row:
+        rows = (torch.arange(local.shape[0], device = local.device) + offset[0]).view(
+            -1, *([1] * (len(shape) - 1))
+        )
+        scale = absmax[rows, blocks]
+    else:
+        scale = absmax[0][blocks]
+    return (local.to(torch.float32) * (scale / _LEVELS)).to(dtype)
+
+
+def _q8_sharded_decode(state, decode):
+    if not decode:
+        return
+    from ..optimizers import muon as _muon
+    for entry, param in decode:
+        codes, absmax = entry.pop("momentum_q"), entry.pop("momentum_absmax")
+        for key in ("momentum_8bit_step", "momentum_8bit_index"):
+            entry.pop(key, None)
+        values = _q8_local_dequantize(codes, absmax, param.dtype)
+        entry["momentum_buffer"] = _muon._dtensor_from_local(
+            values, param.device_mesh, param.placements, param.shape, param.stride()
+        )
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -5593,12 +5801,22 @@ def native_load_optimizer_sharded(model, optimizer, directory):
             "spanning the model's mesh."
         )
     options = StateDictOptions(full_state_dict = False)
-    # The target layout: this rank's shards (empty optimizer state is initialised first).
-    state = get_optimizer_state_dict(root, optimizer, options = options)
-    unstepped = _match_saved_optimizer_keys(state, directory, root)
-    # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
-    unsaved = _drop_unsaved_group_keys(state, directory)
+    error = None
+    try:
+        state = get_optimizer_state_dict(root, optimizer, options = options)
+        unstepped = _match_saved_optimizer_keys(state, directory, root)
+        # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
+        unsaved = _drop_unsaved_group_keys(state, directory)
+        decode = _q8_sharded_load_targets(root, optimizer, state, directory)
+    except Exception as exc:
+        error = exc
+    # Vote before dcp.load (its planning is collective): a rank that failed would otherwise stall its peers.
+    if not _all_ranks_agree(error is None, group):
+        _raise_agreed_failure(
+            error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"
+        )
     dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
+    _q8_sharded_decode(state, decode)
     for index, key, value in unsaved:
         state["param_groups"][index].setdefault(key, value)
     if unstepped:
@@ -5670,12 +5888,28 @@ def _match_saved_optimizer_keys(
       state, or the parameter (same sharding), when the global shape matches, else a plain tensor
       read whole.
     Returns the parameters left without state."""
+    from .fsdp2_bnb_optim import _AUX_KEYS
+
     metadata = _read_dcp_metadata(directory)
     per_param = state.setdefault("state", {})
     unstepped = []
+    # History is one vector per rank: saved at another world size it can't be resharded, so it's dropped.
+    resized = set()
+    for fqn, entry in per_param.items():
+        for name in _AUX_KEYS:
+            value, md = entry.get(name), metadata.get(f"state.{fqn}.{name}")
+            size = getattr(md, "size", None)
+            if (
+                isinstance(value, torch.Tensor)
+                and size is not None
+                and tuple(value.shape) != tuple(size)
+            ):
+                resized.add(f"state.{fqn}.{name}")
     for fqn in list(per_param):
         entry = per_param[fqn]
-        for name in [n for n in entry if f"state.{fqn}.{n}" not in metadata]:
+        for name in [
+            n for n in entry if f"state.{fqn}.{n}" not in metadata or f"state.{fqn}.{n}" in resized
+        ]:
             del entry[name]
         for name, value in list(entry.items()):
             # Torch AdamW tensor steps are read as tensors; the rename converts them to int.
@@ -5701,7 +5935,7 @@ def _match_saved_optimizer_keys(
             params.get(fqn),
         )
         for key, md in metadata.items():
-            if not key.startswith(prefix):
+            if not key.startswith(prefix) or key in resized:
                 continue
             name = key[len(prefix) :]
             size = getattr(md, "size", None)
@@ -6806,10 +7040,24 @@ def _native_optimizer(optimizer):
 
 
 # bitsandbytes optimizers (transformers' OptimizerNames) step plain tensors through custom ops with no
-# DTensor sharding strategy. Adam / AdamW step each DTensor's local shard (fsdp2_bnb_optim), keeping
-# their 8-bit state as on one GPU; the others with a torch equivalent are switched to it (as are Adam /
-# AdamW with UNSLOTH_FSDP2_BNB_LOCAL=0); the rest are refused.
-_BNB_LOCAL_SHARD_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit", "paged_adamw_32bit")
+# DTensor sharding strategy. Adam / AdamW, Lion and AdEMAMix (elementwise updates) step each DTensor's
+# local shard (fsdp2_bnb_optim), keeping their 8-bit state as on one GPU; the others with a torch
+# equivalent are switched to it (as are Adam / AdamW with UNSLOTH_FSDP2_BNB_LOCAL=0); the rest are refused
+# (Lion / AdEMAMix too when the local shards cannot be stepped).
+_BNB_LOCAL_SHARD_OPTIMS = (
+    "adamw_8bit",
+    "adamw_bnb_8bit",
+    "paged_adamw_8bit",
+    "paged_adamw_32bit",
+    "lion_8bit",
+    "lion_32bit",
+    "paged_lion_8bit",
+    "paged_lion_32bit",
+    "ademamix",
+    "ademamix_8bit",
+    "paged_ademamix_32bit",
+    "paged_ademamix_8bit",
+)
 _BNB_OPTIMS = {
     "adamw_8bit": "adamw_torch_fused",
     "adamw_bnb_8bit": "adamw_torch_fused",
@@ -6833,32 +7081,35 @@ _BNB_UNSUPPORTED = (
 
 def _swap_bnb_optimizer(training_args, cpu_shards = False):
     """bitsandbytes' optimizers step plain CUDA tensors; native FSDP2 parameters are DTensors. Adam /
-    AdamW step the local shards instead, unless the shards sit on the CPU (CPU offload, a CPU mesh)
-    and this bitsandbytes cannot step CPU tensors: then the switch to torch's AdamW stays. CPU-offloaded
+    AdamW, Lion and AdEMAMix step the local shards instead, unless UNSLOTH_FSDP2_BNB_LOCAL=0 or the shards
+    sit on the CPU (CPU offload, a CPU mesh) and this bitsandbytes cannot step CPU tensors: then Adam /
+    AdamW switch to torch's AdamW and Lion / AdEMAMix are refused. CPU-offloaded
     shards also get their step's thread count sized (_install_offload_step_threads)."""
     _install_offload_step_threads(training_args, cpu_shards)
     optim = getattr(training_args, "optim", None)
     if optim is None:
         return False
     name = str(getattr(optim, "value", optim)).strip().lower()
-    if name in _BNB_UNSUPPORTED:
+    local = name in _BNB_LOCAL_SHARD_OPTIMS and _bnb_local_shards_available(cpu_shards)
+    if name in _BNB_UNSUPPORTED and not local:
         raise ValueError(
-            f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (optim = '{name}'), and torch has no equivalent to switch to. Use optim = "
+            f"Unsloth: native FSDP2 shards parameters as DTensors, and bitsandbytes cannot step this "
+            f"run's local shards (optim = '{name}'; UNSLOTH_FSDP2_BNB_LOCAL=0, or CPU shards this "
+            f"bitsandbytes cannot step), and torch has no equivalent to switch to. Use optim = "
             f"'adamw_torch' (or 'adamw_torch_fused'), or build a DTensor-compatible optimizer after "
             f"`unsloth.models.fsdp2_native.shard_model(model)` and pass it to the Trainer."
         )
     if cpu_shards and _fused_cpu_adamw(training_args, name):
         return True
-    target = _BNB_OPTIMS.get(name)
-    if target is None:
-        return False
-    if name in _BNB_LOCAL_SHARD_OPTIMS and _bnb_local_shards_available(cpu_shards):
+    if local:
+        off = "torch's AdamW" if name in _BNB_OPTIMS else "refusing this optim"
         _print_rank0(
             f"Unsloth: native FSDP2 keeps optim = '{name}': bitsandbytes steps each rank's local shard "
-            "of the DTensor parameters (8-bit state per shard; UNSLOTH_FSDP2_BNB_LOCAL=0 switches to "
-            "torch's AdamW)."
+            f"of the DTensor parameters (8-bit state per shard; UNSLOTH_FSDP2_BNB_LOCAL=0 switches to {off})."
         )
+        return False
+    target = _BNB_OPTIMS.get(name)
+    if target is None:
         return False
     # Fused AdamW steps CPU shards fine; a non-CUDA accelerator mesh keeps adamw_torch.
     if target == "adamw_torch_fused" and not torch.cuda.is_available() and not cpu_shards:
@@ -7218,7 +7469,8 @@ def _refuse_bnb_optimizer_instance(optimizer):
     if _is_bnb_optimizer_class(type(inner)):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW step local shards). "
+            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step "
+            "local shards). "
             "Build a torch optimizer (torch.optim.AdamW over "
             "`unsloth.models.fsdp2_native.split_param_groups(...)`), or let the Trainer build it with "
             "optim = 'adamw_8bit'."
@@ -7243,7 +7495,13 @@ def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
     optim = getattr(training_args, "optim", None)
     if optim is None or optimizer_cls_and_kwargs:
         return None
-    return str(getattr(optim, "value", optim))
+    try:
+        from .fsdp2_perf import _state_size_module
+
+        # The placeholder + optim_args marker optimizers (adamw_4bit_unsloth, muon) by the name the Trainer builds.
+        return _state_size_module().resolve_optim_name(training_args)
+    except Exception:
+        return str(getattr(optim, "value", optim))
 
 
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
@@ -7261,7 +7519,7 @@ def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
             f"step (optimizer_cls_and_kwargs = ({getattr(cls, '__name__', cls)}, ...)). Pass a torch "
-            "optimizer class (torch.optim.AdamW) or a bitsandbytes Adam / AdamW, or drop "
+            "optimizer class (torch.optim.AdamW) or a bitsandbytes Adam / AdamW, Lion or AdEMAMix, or drop "
             "optimizer_cls_and_kwargs and set optim = 'adamw_8bit' / 'paged_adamw_8bit'."
         )
 
@@ -7785,6 +8043,7 @@ def native_fsdp2_trainer_setup(
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
         config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
+        config.optim_args = getattr(training_args, "optim_args", None) if config.optim else None
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)
