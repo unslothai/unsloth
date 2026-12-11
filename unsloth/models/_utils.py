@@ -15207,9 +15207,8 @@ def _promote_host_layers_at_step(trainer):
         "off",
     ):
         return 0
-    free = {
-        device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
-    }
+    # Same budget as the constructor's plan: usable memory, under the load's per-GPU max_memory if it set one.
+    free = _offload_free_bytes(model, _layer_devices(find_decoder_layers(model)))
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
         return 0
