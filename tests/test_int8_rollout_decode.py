@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""UNSLOTH_INT8_ROLLOUT_DECODE=1: an RL rollout keeps the int8 LoRA base attached and its one-token decode reads the
+int8 codes (kernels/int8_decode.py) instead of the 16-bit master. Off by default: the rollout detaches as before."""
+
+import math
+import types
+
+import pytest
+import torch
+
+cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+
+
+def _int8_lora():
+    from unsloth.kernels import int8_lora
+
+    why = int8_lora.int8_lora_supported(torch.device("cuda"))
+    if why is not None:
+        pytest.skip(reason = f"the int8 LoRA base kernels do not run on this GPU: {why}")
+    return int8_lora
+
+
+def _reference(
+    X,
+    wq,
+    ws,
+    A = None,
+    B = None,
+    scale = 1.0,
+):
+    from unsloth.kernels import int8_lora
+
+    W = int8_lora.dequantize_weight(wq, ws, torch.float32, torch_only = True)
+    y = X.float() @ W.t()
+    if A is not None:
+        y += scale * (X.float() @ A.float().t()) @ B.float().t()
+    return y
+
+
+@cuda
+@pytest.mark.parametrize("rows", [1, 8, 16, 33])
+@pytest.mark.parametrize("shape", [(1024, 2560), (2560, 9728), (9728, 2560)])
+@pytest.mark.parametrize("lora", [False, True])
+@pytest.mark.parametrize("split", [None, (64, 4, 1, 3), (64, 4, 4, 3)])
+def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split):
+    int8_lora = _int8_lora()
+    from unsloth.kernels import int8_decode
+
+    torch.manual_seed(0)
+    N, K = shape
+    W = torch.randn(N, K, device = "cuda", dtype = torch.bfloat16) * 0.02
+    wq, ws = int8_lora.quantize_weight(W)
+    X = torch.randn(rows, K, device = "cuda", dtype = torch.bfloat16)
+    A = B = None
+    if lora:
+        A = torch.randn(32, K, device = "cuda", dtype = torch.bfloat16) * 0.02
+        B = torch.randn(N, 32, device = "cuda", dtype = torch.bfloat16) * 0.02
+    y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = split).float()
+    ref = _reference(X, wq, ws, A, B, 2.0)
+    # bf16 output rounding plus TF32 products: well under the int8 weight rounding itself (~1e-2).
+    assert ((y - ref).norm() / ref.norm()).item() < 4e-3
+    full = (X.float() @ W.float().t()) + (
+        2.0 * (X.float() @ A.float().t()) @ B.float().t() if lora else 0
+    )
+    assert ((y - full).norm() / full.norm()).item() < 3e-2
+
+
+@cuda
+def test_decode_linear_for_state_writes_out_and_rejects():
+    int8_lora = _int8_lora()
+    from unsloth.kernels import int8_decode
+
+    layer = torch.nn.Linear(2560, 1024, bias = False, device = "cuda", dtype = torch.bfloat16)
+    layer.weight.requires_grad_(False)
+    state = int8_lora.attach_int8_lora_base(layer, offload = True)
+    X = torch.randn(8, 1, 2560, device = "cuda", dtype = torch.bfloat16)
+    out = torch.empty(8, 1, 1024, device = "cuda", dtype = torch.bfloat16)
+    got = int8_decode.decode_linear_for_state(state, X, None, None, 1.0, out)
+    assert got is out
+    ref = _reference(X.view(8, 2560), state.wq, state.ws)
+    assert ((out.view(8, 1024).float() - ref).norm() / ref.norm()).item() < 4e-3
+    # Prefill (q_len > 1) and fp32 activations keep the existing paths.
+    assert (
+        int8_decode.decode_linear_for_state(state, X.view(1, 8, 2560), None, None, 1.0, None)
+        is None
+    )
+    assert int8_decode.decode_linear_for_state(state, X.float(), None, None, 1.0, None) is None
+
+
+class _FakeState:
+    pass
+
+
+def test_rollout_decode_gate(monkeypatch):
+    """Off unless asked; on only when every base is a plain int8 LoRA base with a host master and GPU codes."""
+    from unsloth.kernels import int8_decode, int8_lora
+    from unsloth.models import float8_training
+
+    class _Module(torch.nn.Module):
+        pass
+
+    def base(state):
+        m = _Module()
+        m.__dict__["_unsloth_fp8_lora"] = state
+        return m
+
+    state = int8_lora.Int8LoRABaseState.__new__(int8_lora.Int8LoRABaseState)
+    state.offloaded = True
+    state.wq = types.SimpleNamespace(is_cuda = True)
+    monkeypatch.setattr(int8_decode, "triton", object())
+    monkeypatch.delenv("UNSLOTH_INT8_ROLLOUT_DECODE", raising = False)
+    assert not int8_decode.enabled()
+    assert not float8_training._int8_rollout_decode((base(state),))
+    monkeypatch.setenv("UNSLOTH_INT8_ROLLOUT_DECODE", "1")
+    assert int8_decode.enabled()
+    assert float8_training._int8_rollout_decode((base(state),))
+    assert not float8_training._int8_rollout_decode(())
+    # fp8 / NF4 / other states, or a master still on the GPU, keep the detach.
+    assert not float8_training._int8_rollout_decode((base(state), base(_FakeState())))
+    state.offloaded = False
+    assert not float8_training._int8_rollout_decode((base(state),))
+    state.offloaded = True
+    state.wq = None
+    assert not float8_training._int8_rollout_decode((base(state),))
+
+
+def test_hadamard_matches_int8_lora():
+    from unsloth.kernels import int8_decode, int8_lora
+
+    h = int8_decode._hadamard(torch.device("cpu"), torch.float32)
+    assert torch.equal(h, int8_lora._hadamard_pm1(torch.device("cpu"), torch.float32))
+    assert torch.allclose(h @ h.t(), torch.eye(128) * 128)
+    assert math.isclose(int8_decode.GROUP, int8_lora.GROUP)

@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Weight-only int8 decode linear on the rotated int8 LoRA base codes (int8_lora.Int8LoRABaseState).
+
+The int8 LoRA base stores Q = int8 codes of W @ H (H: +-1 Walsh-Hadamard of order 128 along the input dim, scaled
+by 1 / sqrt(128)) with one fp32 scale s per output row, so W ~= (Q * s) @ H^T and
+    X @ W^T = ((X @ H) @ Q^T) * s / sqrt(128).
+One launch per projection: each program rotates its 128-wide input blocks in registers (a 16 x 128 x 128 product
+against the +-1 matrix, exact up to fp32 accumulation), multiplies them with the int8 codes widened to fp32
+(TF32 tensor cores; the codes are exact), applies the row scales and adds the LoRA term scale * (X @ A^T) @ B^T
+in fp32. Activations stay 16 bit (no activation quantization), so the only change from the 16-bit decode is the
+int8 rounding of the weight: half the bytes the 16-bit weight streams per decode step.
+
+Opt-in: UNSLOTH_INT8_ROLLOUT_DECODE=1 keeps the int8 base attached through a GRPO / RL rollout
+(float8_training.restore_fp8_lora_for_inference), and fast_linear_forward sends its one-token decode calls here.
+"""
+
+import os
+
+import torch
+
+try:
+    import triton
+    import triton.language as tl
+    if getattr(triton, "__name__", None) != "triton":
+        triton = None
+except Exception:
+    triton = None
+
+__all__ = [
+    "enabled",
+    "int8_decode_linear",
+    "decode_linear_for_state",
+    "STATS",
+]
+
+GROUP = 128
+MAX_ROWS = 64
+STATS = {"calls": 0, "rejected": 0}
+_INT32 = 2**31
+
+
+def enabled() -> bool:
+    return os.environ.get("UNSLOTH_INT8_ROLLOUT_DECODE", "0") == "1"
+
+
+if triton is not None:
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_decode_kernel(
+        X,
+        H,
+        Q,
+        S,
+        A,
+        B,
+        Y,
+        P,
+        M,
+        N,
+        K,
+        R,
+        stride_xm,
+        stride_qn,
+        stride_ar,
+        stride_bn,
+        stride_ym,
+        stride_yn,
+        k_per_split,
+        scale,
+        inv_norm,
+        HAS_LORA: tl.constexpr,
+        SPLIT_K: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_R: tl.constexpr,
+        GROUP_K: tl.constexpr,
+    ):
+        pid_n = tl.program_id(0)
+        pid_k = tl.program_id(1)
+        rm = tl.arange(0, BLOCK_M)
+        rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        rg = tl.arange(0, GROUP_K)
+        m_mask = rm < M
+        n_mask = rn < N
+        h = tl.load(H + rg[:, None] * GROUP_K + rg[None, :])
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
+        rr = tl.arange(0, BLOCK_R)
+        r_mask = rr < R
+        xa = tl.zeros((BLOCK_M, BLOCK_R), dtype = tl.float32)
+        k_start = pid_k * k_per_split
+        k_end = tl.minimum(k_start + k_per_split, K)
+        for k0 in range(k_start, k_end, GROUP_K):
+            rk = k0 + rg
+            x = tl.load(X + rm[:, None] * stride_xm + rk[None, :], mask = m_mask[:, None], other = 0.0)
+            q = tl.load(Q + rn[None, :] * stride_qn + rk[:, None], mask = n_mask[None, :], other = 0)
+            xr = tl.dot(x, h, out_dtype = tl.float32)  # +-1 entries: the 16-bit products are exact
+            acc = tl.dot(xr, q.to(tl.float32), acc)
+            if HAS_LORA:
+                a = tl.load(
+                    A + rr[None, :] * stride_ar + rk[:, None], mask = r_mask[None, :], other = 0.0
+                )
+                xa = tl.dot(x, a, xa)
+        if SPLIT_K == 1:
+            s = tl.load(S + rn, mask = n_mask, other = 0.0)
+            out = acc * (s * inv_norm)[None, :]
+            if HAS_LORA:
+                b = tl.load(
+                    B + rn[None, :] * stride_bn + rr[:, None],
+                    mask = n_mask[None, :] & r_mask[:, None],
+                    other = 0.0,
+                )
+                out += scale * tl.dot(xa, b.to(tl.float32), input_precision = "ieee")
+            tl.store(
+                Y + rm[:, None] * stride_ym + rn[None, :] * stride_yn,
+                out.to(Y.dtype.element_ty),
+                mask = m_mask[:, None] & n_mask[None, :],
+            )
+        else:
+            tl.store(
+                P + pid_k * (BLOCK_M * N) + rm[:, None] * N + rn[None, :],
+                acc,
+                mask = n_mask[None, :] & (rm[:, None] < BLOCK_M),
+            )
+            if HAS_LORA:
+                # Every N tile computes the same X @ A^T slice: the first stores it after the base partials.
+                tl.store(
+                    P
+                    + SPLIT_K * (BLOCK_M * N)
+                    + pid_k * (BLOCK_M * BLOCK_R)
+                    + rm[:, None] * BLOCK_R
+                    + rr[None, :],
+                    xa,
+                    mask = (rm[:, None] + pid_n * BLOCK_M < BLOCK_M) & (rr[None, :] < BLOCK_R),
+                )
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_decode_reduce_kernel(
+        P,
+        S,
+        B,
+        Y,
+        M,
+        N,
+        R,
+        stride_bn,
+        stride_ym,
+        stride_yn,
+        scale,
+        inv_norm,
+        HAS_LORA: tl.constexpr,
+        SPLIT_K: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_R: tl.constexpr,
+    ):
+        pid_n = tl.program_id(0)
+        rm = tl.arange(0, BLOCK_M)
+        rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = rn < N
+        offs = rm[:, None] * N + rn[None, :]
+        mask = (rm[:, None] < BLOCK_M) & n_mask[None, :]
+        acc = tl.load(P + offs, mask = mask, other = 0.0)
+        for s in tl.static_range(1, SPLIT_K):
+            acc += tl.load(P + s * (BLOCK_M * N) + offs, mask = mask, other = 0.0)
+        sc = tl.load(S + rn, mask = n_mask, other = 0.0)
+        acc = acc * (sc * inv_norm)[None, :]
+        if HAS_LORA:
+            rr = tl.arange(0, BLOCK_R)
+            xa_ptr = P + SPLIT_K * (BLOCK_M * N) + rm[:, None] * BLOCK_R + rr[None, :]
+            xa = tl.load(xa_ptr)
+            for s in tl.static_range(1, SPLIT_K):
+                xa += tl.load(xa_ptr + s * (BLOCK_M * BLOCK_R))
+            b = tl.load(
+                B + rn[None, :] * stride_bn + rr[:, None],
+                mask = n_mask[None, :] & (rr[:, None] < R),
+                other = 0.0,
+            )
+            acc += scale * tl.dot(xa, b.to(tl.float32), input_precision = "ieee")
+        tl.store(
+            Y + rm[:, None] * stride_ym + rn[None, :] * stride_yn,
+            acc.to(Y.dtype.element_ty),
+            mask = (rm[:, None] < M) & n_mask[None, :],
+        )
+
+
+_H = {}
+_CONFIG_ENV = os.environ.get("UNSLOTH_INT8_DECODE_CONFIG", "")
+
+
+def _hadamard(device, dtype):
+    key = (device, dtype)
+    h = _H.get(key)
+    if h is None:
+        m = torch.ones((1, 1), dtype = torch.float32)
+        while m.shape[0] < GROUP:
+            m = torch.cat([torch.cat([m, m], 1), torch.cat([m, -m], 1)], 0)
+        h = _H[key] = m.to(device = device, dtype = dtype).contiguous()
+    return h
+
+
+def pick_config(N, K):
+    """(BLOCK_N, num_warps, SPLIT_K, num_stages)."""
+    if _CONFIG_ENV:
+        try:
+            v = tuple(int(x) for x in _CONFIG_ENV.split(","))
+            if len(v) == 4:
+                return v
+        except Exception:
+            pass
+    sms = 58
+    try:
+        sms = torch.cuda.get_device_properties(torch.cuda.current_device()).multi_processor_count
+    except Exception:
+        pass
+    bn = 64
+    tiles = -(-N // bn)
+    split = 1
+    groups = K // GROUP
+    # Enough programs to fill every SM about twice over, each keeping at least 4 input blocks.
+    while tiles * split < 2 * sms and groups // (split * 2) >= 4:
+        split *= 2
+    return bn, 4, split, 3
+
+
+def int8_decode_linear(
+    X,
+    Q,
+    S,
+    A = None,
+    B = None,
+    scale = 1.0,
+    out = None,
+    config = None,
+):
+    """X [M, K] (16 bit, M <= MAX_ROWS) @ dequant(Q [N, K] int8, S [N] fp32)^T (+ scale * (X @ A^T) @ B^T) -> [M, N]."""
+    M, K = X.shape
+    N = Q.shape[0]
+    if out is None:
+        out = torch.empty((M, N), dtype = X.dtype, device = X.device)
+    bn, warps, sk, stages = config or pick_config(N, K)
+    has_lora = A is not None
+    R = A.shape[0] if has_lora else 0
+    block_r = max(16, triton.next_power_of_2(R)) if has_lora else 16
+    block_m = max(16, triton.next_power_of_2(M))
+    if not has_lora:
+        A = B = X
+    groups = K // GROUP
+    k_per_split = -(-groups // sk) * GROUP
+    sk = -(-K // k_per_split)
+    partials = (
+        torch.empty(
+            sk * block_m * (N + (block_r if has_lora else 0)), dtype = torch.float32, device = X.device
+        )
+        if sk > 1
+        else out
+    )
+    h = _hadamard(X.device, X.dtype)
+    inv_norm = 1.0 / (GROUP**0.5)
+    _int8_decode_kernel[(triton.cdiv(N, bn), sk)](
+        X,
+        h,
+        Q,
+        S,
+        A,
+        B,
+        out,
+        partials,
+        M,
+        N,
+        K,
+        R,
+        X.stride(0),
+        Q.stride(0),
+        A.stride(0),
+        B.stride(0),
+        out.stride(0),
+        out.stride(1),
+        k_per_split,
+        float(scale),
+        inv_norm,
+        HAS_LORA = has_lora,
+        SPLIT_K = sk,
+        BLOCK_M = block_m,
+        BLOCK_N = bn,
+        BLOCK_R = block_r,
+        GROUP_K = GROUP,
+        num_warps = warps,
+        num_stages = stages,
+    )
+    if sk > 1:
+        _int8_decode_reduce_kernel[(triton.cdiv(N, bn),)](
+            partials,
+            S,
+            B,
+            out,
+            M,
+            N,
+            R,
+            B.stride(0),
+            out.stride(0),
+            out.stride(1),
+            float(scale),
+            inv_norm,
+            HAS_LORA = has_lora,
+            SPLIT_K = sk,
+            BLOCK_M = block_m,
+            BLOCK_N = bn,
+            BLOCK_R = block_r,
+            num_warps = 4,
+        )
+    STATS["calls"] += 1
+    return out
+
+
+def _plain(t):
+    return type(t) is torch.Tensor and t.layout == torch.strided and not t.is_neg()
+
+
+def decode_linear_for_state(state, X, A, B, scale, out):
+    """fast_linear_forward's one-token decode (X [bsz, 1, K]) on an attached Int8LoRABaseState, or None."""
+    if triton is None or X.dim() != 3 or X.shape[1] != 1 or not _plain(X):
+        return None
+    bsz, _, K = X.shape
+    wq, ws = state.wq, state.ws
+    if (
+        wq is None
+        or not (1 <= bsz <= MAX_ROWS)
+        or X.dtype not in (torch.bfloat16, torch.float16)
+        or not X.is_cuda
+        or wq.device != X.device
+        or wq.shape[1] != K
+        or K % GROUP
+        or wq.stride(1) != 1
+    ):
+        STATS["rejected"] += 1
+        return None
+    if torch.is_grad_enabled() and X.requires_grad:
+        STATS["rejected"] += 1
+        return None
+    N = wq.shape[0]
+    if (N + 128) * MAX_ROWS * 64 >= _INT32:
+        STATS["rejected"] += 1
+        return None
+    X2 = X.view(bsz, K) if X.is_contiguous() else X.reshape(bsz, K).contiguous()
+    if A is not None:
+        if A.stride(1) != 1 or B.stride(1) != 1 or A.dtype != X.dtype or B.dtype != X.dtype:
+            A, B = A.to(X.dtype).contiguous(), B.to(X.dtype).contiguous()
+    o2 = None
+    if out is not None:
+        o2 = out.view(bsz, N) if out.is_contiguous() else None
+    result = int8_decode_linear(X2, wq, ws, A, B, scale, o2)
+    if out is not None and o2 is None:
+        out.view(-1, N).copy_(result) if out.is_contiguous() else out.copy_(result.view(bsz, 1, N))
+        return out
+    return result.view(bsz, 1, N) if out is None else out

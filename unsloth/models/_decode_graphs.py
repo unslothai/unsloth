@@ -1186,7 +1186,13 @@ def _fingerprint(
 
     items = []
     devices = set()
+    # UNSLOTH_INT8_ROLLOUT_DECODE=1: an attached int8 LoRA base decodes from its GPU codes; its 16-bit master
+    # stays in host RAM and is never read by the captured step (the codes' addresses are fingerprinted below).
+    host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
     for p in model.parameters():
+        if p.device.type == "cpu" and id(p) in host_masters:
+            items.append((p.data_ptr(), p.dtype, p.shape))
+            continue
         devices.add(p.device)
         items.append((p.data_ptr(), p.dtype, p.shape))
     if len(devices) != 1 or next(iter(devices)).type != "cuda":
@@ -1225,6 +1231,8 @@ def _fingerprint(
                         None if cast is None else (cast[1].data_ptr(), cast[2].data_ptr()),
                     )
                 )
+                if id(W) in host_masters:
+                    items.append((W_quant.wq.data_ptr(), W_quant.ws.data_ptr()))
         rope = getattr(attn, "rotary_emb", None)
         if rope is not None and id(rope) not in seen_rope:
             seen_rope.add(id(rope))
@@ -1240,6 +1248,21 @@ def _fingerprint(
     # Graphs read weights by address; no version counter; in-place edits replay after refresh.
     items.append(WEIGHTS_EPOCH)
     return tuple(items)
+
+
+def _int8_decode_masters(model, K):
+    """ids of host-RAM 16-bit masters whose int8 LoRA base is attached with GPU codes (decoded from the codes)."""
+    out = set()
+    for module in model.modules():
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if (
+            type(state) is K._Int8LoRABaseState
+            and state.offloaded
+            and state.wq is not None
+            and state.wq.is_cuda
+        ):
+            out.add(id(module.weight))
+    return out
 
 
 def _adapter_state(model):

@@ -2496,6 +2496,38 @@ def _rollout_room_for_codes(bases, masters) -> bool:
     return free - masters >= max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION))
 
 
+def _in_rollout() -> bool:
+    if getattr(_ROLLOUT_PARK, "on", False):
+        return True
+    try:
+        from ._decode_graphs import rl_generating
+        return rl_generating()
+    except Exception:
+        return False
+
+
+def _int8_rollout_decode(bases) -> bool:
+    """Opt-in (UNSLOTH_INT8_ROLLOUT_DECODE=1): every base is a plain int8 LoRA base with its master in host
+    RAM and its codes on a CUDA GPU, so the rollout can decode from the codes instead of detaching."""
+    import os
+
+    if os.environ.get("UNSLOTH_INT8_ROLLOUT_DECODE", "0") != "1":
+        return False
+    try:
+        from ..kernels import int8_decode, int8_lora
+    except Exception:
+        return False
+    if int8_decode.triton is None:
+        return False
+    for module in bases:
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if type(state) is not int8_lora.Int8LoRABaseState or not state.offloaded:
+            return False
+        if state.wq is None or not state.wq.is_cuda:
+            return False
+    return bool(bases)
+
+
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
     try:
@@ -2520,6 +2552,11 @@ def restore_fp8_lora_for_inference(model):
     if not bases:
         return
     kernels = _load_fp8_lora_kernels()
+    if _in_rollout() and _int8_rollout_decode(bases):
+        # UNSLOTH_INT8_ROLLOUT_DECODE=1: the rollout decodes from the int8 codes (kernels/int8_decode.py), so
+        # the base stays attached (masters stay in host RAM, nothing to re-quantize on for_training). The RL
+        # generate() calls for_inference() again inside its rl_generation scope: that call keeps it attached too.
+        return
     mode = kernels.rollout_park_mode() if getattr(_ROLLOUT_PARK, "on", False) else None
     codes_to = None
     if mode is not None:
