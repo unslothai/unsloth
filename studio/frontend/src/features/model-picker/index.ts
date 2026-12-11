@@ -105,6 +105,7 @@ export {
   presetLoadSettingNames,
   resolveInitialConfig,
   resolveResidentInitialConfig,
+  failedLoadInitialConfig,
 } from "./model-config/per-model-config";
 export {
   SharedRunConfigLinkHandler,

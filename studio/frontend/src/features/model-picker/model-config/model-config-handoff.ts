@@ -32,6 +32,9 @@ export interface ModelConfigHandoffRequest {
   target?: ModelPickTarget;
   /** Replaces the picker's load: reloading the resident model needs its load id and native path token. */
   onRun?: (config: PerModelConfig, isDiffusion?: boolean) => void;
+  /** Seeds the page as the sidebar did: a diffusion flag, and a failed load's legacy-keyed settings. */
+  isDiffusion?: boolean;
+  initialConfig?: PerModelConfig | null;
 }
 
 export type ModelConfigFocus = "advanced" | "parallelSlots";

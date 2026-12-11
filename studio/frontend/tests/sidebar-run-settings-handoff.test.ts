@@ -15,9 +15,16 @@ test("the sidebar links to the picker's Run settings instead of embedding them",
   assert.match(page, /<SidebarRunSettingsRow[\s\S]*?onEdit=\{editResidentRunSettings\}/);
   assert.match(page, /<SidebarRunSettingsRow[\s\S]*?failed=\{true\}[\s\S]*?onEdit=\{editFailedRunSettings\}/);
   // Same target and reload path the embedded page used, so saved settings keep their keys.
-  assert.match(page, /handOffRunSettings\(residentRunSettingsTarget, handleReloadActiveModel\)/);
-  assert.match(page, /handOffRunSettings\(failedRunSettingsTarget, handleLoadFailedModel\)/);
-  assert.match(page, /setOwnedConfigRequest\(\{[\s\S]*?target,\s*onRun,\s*\}\)/);
+  assert.match(
+    page,
+    /handOffRunSettings\(residentRunSettingsTarget, handleReloadActiveModel, \{\s*isDiffusion: activeModelIsDiffusion,/,
+  );
+  // A failed load keeps its diffusion flag and the legacy-keyed settings the embedded page seeded.
+  assert.match(
+    page,
+    /handOffRunSettings\(failedRunSettingsTarget, handleLoadFailedModel, \{\s*isDiffusion: failedModelLoad\?\.meta\.isDiffusion,\s*initialConfig: failedModelLoad\s*\?\s*failedLoadInitialConfig\(/,
+  );
+  assert.match(page, /setOwnedConfigRequest\(\{[\s\S]*?target,\s*onRun,\s*\.\.\.seed,\s*\}\)/);
 });
 
 test("the picker adopts a handoff's own target and load callback", () => {
@@ -30,7 +37,10 @@ test("the picker adopts a handoff's own target and load callback", () => {
     picker,
     /if \(configRun\) \{\s*configRun\(config, isDiffusion\);\s*onOpenChange\(false\);\s*return;/,
   );
-  // A plain open or a row's gear must not inherit a previous handoff's loader.
+  assert.match(picker, /isDiffusion=\{configSeed\?\.isDiffusion\}/);
+  assert.match(picker, /initialConfig=\{\s*configSeed\?\.initialConfig \?\?/);
+  // A plain open or a row's gear must not inherit a previous handoff's loader or seed.
+  assert.ok((picker.match(/setConfigSeed\(null\)/g) ?? []).length >= 2);
   const resets = picker.match(/setConfigRun\(null\)/g) ?? [];
   assert.ok(resets.length >= 2);
 });

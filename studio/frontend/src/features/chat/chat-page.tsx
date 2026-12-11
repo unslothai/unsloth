@@ -21,6 +21,7 @@ import {
   resolveInitialConfig,
   resolvePickConfig,
   resolveResidentInitialConfig,
+  failedLoadInitialConfig,
   SidebarRunSettingsRow,
   type ModelPickTarget,
   createModelConfigHandoffRequestId,
@@ -4802,6 +4803,7 @@ export function ChatPage({
     (
       target: ModelPickTarget,
       onRun: (config: PerModelConfig, isDiffusion?: boolean) => void,
+      seed: { isDiffusion?: boolean; initialConfig?: PerModelConfig | null },
     ) => {
       setOwnedConfigRequest({
         requestId: createModelConfigHandoffRequestId(),
@@ -4811,6 +4813,7 @@ export function ChatPage({
         standalone: true,
         target,
         onRun,
+        ...seed,
       });
       setSettingsOpen(false);
       setModelSelectorLocked(false);
@@ -4820,14 +4823,34 @@ export function ChatPage({
   );
   const editResidentRunSettings = useCallback(() => {
     if (residentRunSettingsTarget) {
-      handOffRunSettings(residentRunSettingsTarget, handleReloadActiveModel);
+      handOffRunSettings(residentRunSettingsTarget, handleReloadActiveModel, {
+        isDiffusion: activeModelIsDiffusion,
+      });
     }
-  }, [handOffRunSettings, residentRunSettingsTarget, handleReloadActiveModel]);
+  }, [
+    handOffRunSettings,
+    residentRunSettingsTarget,
+    handleReloadActiveModel,
+    activeModelIsDiffusion,
+  ]);
   const editFailedRunSettings = useCallback(() => {
     if (failedRunSettingsTarget) {
-      handOffRunSettings(failedRunSettingsTarget, handleLoadFailedModel);
+      handOffRunSettings(failedRunSettingsTarget, handleLoadFailedModel, {
+        isDiffusion: failedModelLoad?.meta.isDiffusion,
+        initialConfig: failedModelLoad
+          ? failedLoadInitialConfig(
+              failedModelLoad.id,
+              failedModelLoad.meta.ggufVariant,
+            )
+          : null,
+      });
     }
-  }, [handOffRunSettings, failedRunSettingsTarget, handleLoadFailedModel]);
+  }, [
+    handOffRunSettings,
+    failedRunSettingsTarget,
+    handleLoadFailedModel,
+    failedModelLoad,
+  ]);
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
