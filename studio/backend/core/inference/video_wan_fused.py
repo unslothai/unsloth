@@ -481,7 +481,7 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     # outputs carry no autograd graph, so a trainable attn / ffn child would lose its gradient), and a row start off
     # 16 bytes (an offset view can take PyTorch's rowwise HIP layer norm instead of the vectorized one checked).
     if is_rocm_torch(torch) and (
-        not _rocm_call_ok(x) or torch.is_grad_enabled() or x.data_ptr() % 16
+        _traced(x) or not _rocm_call_ok(x) or torch.is_grad_enabled() or x.data_ptr() % 16
     ):
         return False
     if torch.is_grad_enabled() and (
@@ -527,6 +527,19 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     ):
         return False
     return True
+
+
+def _traced(x: Any) -> bool:
+    """Compiling or a fake tensor (make_fx, export): no real pointer to check, and the self-check must not cache a verdict."""
+    import torch
+
+    if torch.compiler.is_compiling():
+        return True
+    try:
+        from torch._subclasses.fake_tensor import is_fake
+        return bool(is_fake(x))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _rocm_affine_ok(norm: Any, x: Any) -> bool:

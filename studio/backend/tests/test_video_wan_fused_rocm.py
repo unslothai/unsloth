@@ -283,13 +283,16 @@ def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
     real_is_rocm = wf.is_rocm_torch
     wf._kernels.cache_clear()
     # the closure publisher leaves the first build's _mul_rn as a module global; drop it so each build hashes its own
-    monkeypatch.delitem(wf.__dict__, "_mul_rn", raising = False)
+    wf.__dict__.pop("_mul_rn", None)
     wf.is_rocm_torch = lambda *_a, **_k: rocm_variant
     try:
         k = wf._kernels()
     finally:
         wf.is_rocm_torch = real_is_rocm
         wf._kernels.cache_clear()
+        wf.__dict__.pop(
+            "_mul_rn", None
+        )  # the cache is cleared too: the next build republishes its own
     out = {}
     for name, (sig, cx) in sigs.items():
         jit = next(
@@ -509,3 +512,16 @@ def test_gfx_arch_reads_the_fallback_property_names(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
     assert wf._gfx_arch() == "gfx1151"
     assert wf._gfx_arch(0) == "gfx1151"
+
+
+def test_rocm_fake_tensors_keep_stock_without_reading_a_pointer(rocm, monkeypatch):
+    # make_fx / export hand fake tensors: no data_ptr() read, no self-check verdict cached from a fake call
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode():
+        x = torch.empty(1, 8, 64, dtype = torch.bfloat16, device = "cuda")
+    monkeypatch.setattr(
+        type(x), "data_ptr", lambda *_a: pytest.fail("data_ptr read on a fake tensor")
+    )
+    with torch.no_grad():
+        assert wf._eligible(torch.nn.Module(), x, None, None) is False
