@@ -8432,7 +8432,6 @@ def tp_trainer_setup(
 
 
 def _tp_localize_bnb(optimizer):
-    """bnb Adam / AdamW step the tp local shards; torchao low-bit AdamW gets native FSDP2's DTensor state fixes."""
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _localize_bnb_optimizer
     from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
 

@@ -78,7 +78,6 @@ def _case(rank, world):
                 for w, pl in zip(weights, placements)
             ]
             opt = cls(params, lr = 1e-2, weight_decay = 0.01)
-            # The Trainer's AcceleratedOptimizer wraps it: the hook unwraps.
             tpn._tp_localize_bnb(types.SimpleNamespace(optimizer = opt))
             for step in range(_STEPS):
                 for i, p in enumerate(params):
@@ -100,8 +99,7 @@ def _case(rank, world):
                 "mean_update": min(
                     (f - w.float()).abs().mean().item() for f, w in zip(full_ref, weights)
                 ),
-                "ulp": 2.0
-                ** (math.floor(math.log2(top)) - 7),  # bf16 spacing at the largest weight
+                "ulp": 2.0 ** (math.floor(math.log2(top)) - 7),
                 "moved": moved,
                 "finite": all(bool(torch.isfinite(t).all()) for t in got_full),
             }
