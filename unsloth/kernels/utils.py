@@ -796,6 +796,15 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
+_INT8_DECODE = False
+try:
+    from . import int8_decode as _int8_decode_mod
+    if _int8_decode_mod.enabled() and _int8_decode_mod.triton is not None:
+        from .int8_lora import Int8LoRABaseState as _Int8LoRABaseState
+        _int8_decode_for_state = _int8_decode_mod.decode_linear_for_state
+        _INT8_DECODE = True
+except Exception:
+    pass
 _current_device = torch.cuda.current_device
 if (
     DEVICE_TYPE in ("cuda", "hip")
@@ -2355,6 +2364,24 @@ def fast_linear_forward(
         return result
 
     lora_cast = None
+    if (
+        _INT8_DECODE
+        and temp_lora is None
+        and type(W_quant) is _Int8LoRABaseState
+        and not _is_compiling()
+        and (lora_A is None or lora_B is not None)
+        and not (
+            torch.is_grad_enabled()
+            and lora_A is not None
+            and (lora_A.requires_grad or lora_B.requires_grad)
+        )
+    ):
+        A, B = _fast_lora_weights(lora_A, lora_B, X.dtype) if lora_A is not None else (None, None)
+        fused = _int8_decode_for_state(W_quant, X, A, B, lora_S, out)
+        if fused is not None:
+            if bias is not None:
+                fused += bias
+            return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow
         # there). Decided before the LoRA cast: other devices cast once below, and trainable adapters under grad
