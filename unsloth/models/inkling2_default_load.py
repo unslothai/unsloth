@@ -47,18 +47,10 @@ INKLING2_DEFAULT_LOAD_HEADROOM_BYTES = 24 * 1024**3
 _PICK = contextvars.ContextVar("unsloth_inkling2_default_load", default = None)
 _FIT_DEVICE = contextvars.ContextVar("unsloth_inkling2_default_load_device", default = None)
 
-# Opt-in (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1): NF4 of a released Inkling 2 repo quantizes only the routed experts when
-# the load fits. NF4 on the attention projections (1.4 GB in bf16, 1% of the weights) costs more than NF4 on the
-# experts (Mini, A100, KLD vs the packed NVFP4 release: NF4 4bit copy 0.025, attention-only NF4 0.0175, experts-only
-# NF4 0.0135). The 4bit copy stores attention in NF4, so the opt-in reads the released checkpoint with its experts
-# packed (as the "packed" pick does) and turns each stack into NF4 on the GPU, about 2 s more load on an A100; so it
-# stays off by default.
+# Opt-in (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1): NF4 on routed experts only, attention 16 bit (better KLD, ~2 s more load).
 _EXPERTS_ONLY = contextvars.ContextVar("unsloth_inkling2_nf4_experts_only", default = False)
-NF4_EXPERTS_ONLY_ENV = (
-    "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"  # Inkling 2: =1 opts in; unset or =0 keeps the 4bit copy
-)
+NF4_EXPERTS_ONLY_ENV = "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"
 _HINTED = False
-# Weights on the GPU after an experts-only NF4 load (Mini, A100: 16.1 GiB; the NF4 4bit copy 14.5 GiB).
 _INKLING2_NF4_EXPERTS_ONLY_BYTES = {
     "thinkingmachines/inkling-2-mini": int(16.1 * 1024**3),
     "unsloth/inkling-2-mini": int(16.1 * 1024**3),
@@ -351,12 +343,10 @@ def resolve_inkling2_default_load(
 
 
 def inkling2_nf4_experts_only() -> bool:
-    """True inside a from_pretrained that decided to keep a released Inkling 2's attention in 16 bit under NF4."""
     return _EXPERTS_ONLY.get()
 
 
 def _experts_only_fits(needed_bytes: int, free_bytes: Optional[int]) -> bool:
-    # The resident rule of the hybrid NF4 default: the weights plus max(2 GiB, 20%) activation room.
     if free_bytes is None:
         return False
     return needed_bytes + max(2 * 1024**3, int(0.2 * free_bytes)) <= free_bytes
@@ -381,20 +371,17 @@ def resolve_inkling2_nf4_experts_only(
     packed_supported = None,
     dtype = None,
 ):
-    """(load_in_4bit, load_in_16bit) after the default pick. Opt-in with UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1: an NF4
-    load of a released Inkling 2 repo that fits one card reads its experts packed and turns them into NF4 on the GPU,
-    keeping attention in 16 bit. Unset (the default) or =0 loads the NF4 4bit copy as before; unset prints a one-line
-    hint when the opt-in would apply."""
+    """(load_in_4bit, load_in_16bit) after the default pick; UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 opts into experts-only NF4."""
     unchanged = (load_in_4bit, load_in_16bit)
     if _PICK.get() is None:
         return unchanged
     if _EXPERTS_ONLY.get():
-        return False, False  # decided by the outer from_pretrained this one delegates from
+        return False, False  # the outer from_pretrained already decided
     key = str(model_name).strip().rstrip("/").lower() if model_name is not None else ""
     needed = _INKLING2_NF4_EXPERTS_ONLY_BYTES.get(key)
     from .nf4_hybrid import nf4_hybrid_experts_only_mode
 
-    mode = nf4_hybrid_experts_only_mode()  # "off" (=0), "force" (=1), "auto" (unset)
+    mode = nf4_hybrid_experts_only_mode()
     if (
         needed is None
         or mode == "off"
@@ -413,7 +400,6 @@ def resolve_inkling2_nf4_experts_only(
     ):
         return unchanged
     if mode != "force":
-        # Default off: the conversion adds about 2 s to the load. Say what the opt-in buys, without probing anything.
         global _HINTED
         if not _HINTED:
             _HINTED = True
@@ -453,7 +439,7 @@ def resolve_inkling2_nf4_experts_only(
         )
         return unchanged
     _EXPERTS_ONLY.set(True)
-    _PICK.set("packed")  # the packed loader reads the released experts and turns them into NF4
+    _PICK.set("packed")
     print(
         f"Unsloth: NF4 quantizes only the routed experts of `{model_name}` "
         f"({free_bytes / 1024**3:.1f} GiB free); attention stays in 16 bit ({NF4_EXPERTS_ONLY_ENV}=1)."

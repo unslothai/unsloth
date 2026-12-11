@@ -449,9 +449,6 @@ def test_caller_memory_budget_keeps_nf4(max_memory):
     assert _load() == ((True, False), "auto")
 
 
-# Opt-in (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1): NF4 of a released Inkling 2 repo keeps attention in 16 bit when the
-# larger load fits one card; the experts load packed and become NF4 on the GPU. Unset or =0 keeps the 4bit copy.
-
 EXPERTS_ONLY = idl._INKLING2_NF4_EXPERTS_ONLY_BYTES[MINI.lower()]
 ENV = idl.NF4_EXPERTS_ONLY_ENV
 
@@ -503,12 +500,11 @@ def test_experts_only_is_off_by_default(monkeypatch, _hint_once, value, capsys):
     else:
         monkeypatch.setenv(ENV, value)
     seen = _experts_only(free = 80 * GiB)
-    assert seen["flags"] == (True, False)  # the NF4 4bit copy, as before
+    assert seen["flags"] == (True, False)
     assert seen["active"] is False and seen["packed"] is False
     out = capsys.readouterr().out
     hinted = value not in ("0", "off")
     assert (f"{ENV}=1 keeps it in 16 bit" in out) is hinted
-    # one line per process
     _experts_only(free = 80 * GiB)
     assert f"{ENV}=1 keeps it in 16 bit" not in capsys.readouterr().out
 
@@ -538,9 +534,9 @@ def test_default_does_not_probe_the_card(monkeypatch, _hint_once):
 def test_experts_only_opt_in_by_free_memory(_opted_in, free_gib, expected, capsys):
     seen = _experts_only(free = None if free_gib is None else int(free_gib * GiB))
     assert seen["decided"] is expected and seen["active"] is expected
-    assert seen["packed"] is expected  # the packed loader reads the released experts
+    assert seen["packed"] is expected
     assert seen["flags"] == ((False, False) if expected else (True, False))
-    assert seen["after"] is False  # scoped to the load
+    assert seen["after"] is False
     out = capsys.readouterr().out
     assert ("attention stays in 16 bit" in out) is expected
     assert ("would not fit this card" in out) is (not expected)
@@ -600,7 +596,7 @@ def test_experts_only_outside_a_load_is_a_no_op(monkeypatch):
         ({"load_in_4bit": True}, 39, None, (True, False)),
         ({"load_in_4bit": True}, 39, "0", (True, False)),
         ({"load_in_4bit": True}, 15, "1", (True, False)),
-        ({}, 30, "1", (False, True)),  # the default NF4 pick
+        ({}, 30, "1", (False, True)),
         ({}, 30, None, (True, False)),
         ({"load_in_16bit": True, "load_in_4bit": False}, 30, "1", (False, False)),
     ],
@@ -638,7 +634,7 @@ def test_experts_only_survives_the_nested_from_pretrained(_opted_in):
         seen["outer"] = idl.resolve_inkling2_nf4_experts_only(
             MINI, True, False, free_bytes = 40 * GiB, packed_supported = True
         )
-        # FastLanguageModel delegates to FastModel, which resolves again with the flags the outer call returned.
+        # the nested FastModel call resolves again with the flags the outer call returned.
         seen["inner"] = idl.inkling2_default_load_scope(
             lambda: idl.resolve_inkling2_nf4_experts_only(MINI, False, False, free_bytes = 40 * GiB)
         )()
@@ -649,8 +645,6 @@ def test_experts_only_survives_the_nested_from_pretrained(_opted_in):
 
 
 def test_experts_only_conversion_keeps_expert_parallel_cut_stacks_packed(monkeypatch):
-    # A stack cut to this rank's experts carries expert parallel's mark and is sharded from the packed stack later;
-    # converting it would drop the mark and its whole-model logical shape.
     from unsloth.models.packed_expert_loader import _EXPERT_PRELOAD
 
     pe = inkling2_packed._zoo()

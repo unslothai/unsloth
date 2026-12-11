@@ -283,7 +283,7 @@ def _build_from(read, dtype, device):
     pe = _zoo()
     proj, fmt, codes, scales, glob = read
     codes, scales = codes.to(device), scales.to(device)
-    if proj == "w13":  # a row permutation: on the device, where it is cheap
+    if proj == "w13":
         codes, scales = _deinterleave_rows(codes), _deinterleave_rows(scales)
     codes, scales = codes.contiguous(), scales.contiguous()
     if fmt == "mxfp8":
@@ -357,7 +357,6 @@ def _fill(
 
     nf4 = _nf4_converter() if _experts_only_load() else None
     converted = kept = 0
-    # Reading the next layers from the shards overlaps the copies (and NF4 conversion) of this one.
     with ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "unsloth-inkling2-read") as pool:
         pending = [pool.submit(read, item) for item in plan[:2]]
         for i, item in enumerate(plan):
@@ -525,9 +524,7 @@ def _module_packed_to_nf4(
     nf4,
     dtype = None,
 ):
-    """(stacks converted, stacks kept packed) for one experts module: NF4 with the NF4 4bit copy's settings
-    (blocksize 64, double quant), from the packed stack decoded on its GPU.
-    Kept packed when the 4-bit forward is not routed for the module."""
+    """(converted, kept packed) for one experts module; stacks stay packed unless its 4-bit forward is routed."""
     pe = _zoo()
     is_handled, make_params4bit = nf4
     stacks = [(name, module._parameters.get(name)) for name in ("gate_up_proj", "down_proj")]
@@ -574,8 +571,7 @@ def _print_nf4_conversion(converted, kept):
 
 
 def convert_inkling2_packed_experts_to_nf4(model, dtype = None) -> int:
-    """After an experts-only NF4 load: convert any expert stacks the packed loader left packed (the loader converts
-    each layer as it reads it). Returns the stacks converted here."""
+    """After an experts-only NF4 load, convert the expert stacks still packed; returns how many were converted."""
     nf4 = _nf4_converter()
     if nf4 is None:
         return 0
