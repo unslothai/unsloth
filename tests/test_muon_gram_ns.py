@@ -1162,6 +1162,24 @@ def test_gram_cap_8bit_out_of_memory_after_the_fill_reads_the_momentum_back(monk
         torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
 
 
+def test_gram_cap_8bit_fill_out_of_memory_is_not_retried(monkeypatch):
+    """An 8-bit fill that raises may have advanced part of its momentum (the PyTorch fallback writes codes block by
+    block): the step re-raises instead of retrying, which would advance it a second time."""
+    M = _load_pkg()
+    update, calls = M._q8_update, []
+
+    def partial(*a, **k):
+        update(*a, **k)
+        calls.append(1)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("injected")
+
+    monkeypatch.setattr(M, "_q8_update", partial)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        _oom_run(monkeypatch, M, 16, lambda name, size: False, steps = 1, eight = True)
+    assert calls == [1]
+
+
 def test_unsplittable_out_of_memory_is_not_retried(monkeypatch):
     """One matrix over the usual cap (the cap rounds up to a whole matrix) cannot shrink: its out of memory raises
     after one attempt instead of repeating the same allocation."""
@@ -1242,6 +1260,37 @@ def test_rounded_stacks_out_of_memory_retries_on_the_usual_cap(monkeypatch):
     assert faults
     torch.testing.assert_close(out_b, ref_b, rtol = 0, atol = 0)
     torch.testing.assert_close(out_w, ref_w, rtol = 0, atol = 1e-6)
+
+
+def test_rounded_stacks_free_each_output_before_the_next_stack(monkeypatch):
+    """The FSDP2 rounded path holds one stack's Newton-Schulz output at a time: the previous one is freed before the
+    next stack's Newton-Schulz runs."""
+    import weakref
+
+    m, n, usual = 32, 48, 4
+    M = _load()
+    monkeypatch.setattr(M, "_stack_bytes", lambda device: usual * m * n * 2)
+    monkeypatch.setattr(M, "_per_matrix_device", lambda device: False)
+    monkeypatch.setattr(M, "_gram_stack_bytes", lambda *a, **k: 0)
+    monkeypatch.setattr(M, "_ns_dtype", lambda device, ns_dtype: torch.bfloat16)
+    ns, alive, calls = M.zeropower_via_newtonschulz, [], []
+
+    def tracked(*a, **k):
+        calls.append(sum(r() is not None for r in alive))
+        out = ns(*a, **k)
+        alive.append(weakref.ref(out))
+        return out
+
+    monkeypatch.setattr(M, "zeropower_via_newtonschulz", tracked)
+    torch.manual_seed(0)
+    w, g, buf = torch.randn(13, m, n), torch.randn(13, m, n), torch.randn(13, m, n)
+    opt = M.UnslothMuon([torch.nn.Parameter(torch.zeros(1, 1))], lr = 0.02)
+    opt.__dict__["_unsloth_sr_muon"] = _Rounding()
+    p = _Sharded(w)
+    opt._rounded_stacks(
+        dict(opt.param_groups[0]), [(p, _Sharded(g), _Sharded(buf), (_Mesh(), 0))], 0.02, {id(p): 1}
+    )
+    assert calls == [0, 0, 0, 0]
 
 
 @pytest.mark.parametrize(

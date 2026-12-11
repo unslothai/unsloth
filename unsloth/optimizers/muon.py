@@ -1866,11 +1866,11 @@ class UnslothMuon(torch.optim.Optimizer):
         Nesterov temporary, Newton-Schulz) retries on the usual cap's smaller stacks, as without the Gram-space path.
         The momentum already advanced (8-bit: in the fill) is read back, never advanced twice. A stack that cannot
         split re-raises: the same allocation would fail again."""
-        filled = [0]
+        filled = [0, False]
         try:
             O = self._ns_chunk(c, ns, filled = filled)
         except torch.cuda.OutOfMemoryError:
-            parts = _oom_parts(c, filled[0])
+            parts = _oom_parts(c, *filled)
             if parts is None:
                 raise
             O = None
@@ -1879,7 +1879,7 @@ class UnslothMuon(torch.optim.Optimizer):
             return
         # Out of the except block: its traceback no longer holds the failed stack.
         torch.cuda.empty_cache()
-        advanced = filled[0] > 0
+        advanced = filled[1]
         for part in parts:
             self._ns_apply(part, self._ns_chunk(part, ns, advanced = advanced), apply)
 
@@ -2045,19 +2045,24 @@ class UnslothMuon(torch.optim.Optimizer):
                 # The momentum advanced above: a Gram-cap stack out of memory before its weights change retries
                 # on the usual cap's stacks, which read it again.
                 try:
-                    updates = [(e, k, ns(e, k))]
+                    update = ns(e, k)
                 except torch.cuda.OutOfMemoryError:
                     if k <= usual:
                         raise
-                    updates = None
-                if updates is None:
-                    torch.cuda.empty_cache()
-                    updates = ((j, min(usual, e + k - j), None) for j in range(e, e + k, usual))
-                for j, kj, update in updates:
-                    if update is None:
-                        update = ns(j, kj)
+                    update = None
+                if update is not None:
                     sr.update_(
-                        self, p, lp[j : j + kj], update, (start + j) * m * n, decay, alpha,
+                        self, p, lp[e : e + k], update, (start + e) * m * n, decay, alpha,
+                        sr_steps[id(p)],
+                    )  # fmt: skip
+                    # Not alive through the next stack's Newton-Schulz.
+                    del update
+                    continue
+                torch.cuda.empty_cache()
+                for j in range(e, e + k, usual):
+                    kj = min(usual, e + k - j)
+                    sr.update_(
+                        self, p, lp[j : j + kj], ns(j, kj), (start + j) * m * n, decay, alpha,
                         sr_steps[id(p)],
                     )  # fmt: skip
 
@@ -2354,7 +2359,7 @@ class UnslothMuon(torch.optim.Optimizer):
         filled = None,
         advanced = False,
     ):
-        """filled[0] counts the 8-bit momenta advanced so far; advanced: they already were (an out of memory retry)."""
+        """filled: [8-bit fills started, all of them finished]; advanced: they already were (an out of memory retry)."""
         chunk, count, m, n, device, dtype, stack_dtype, _ = c
         coefficients, ns_steps, eps, momentum, nesterov, fp16_acc = ns
         X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
@@ -2370,9 +2375,13 @@ class UnslothMuon(torch.optim.Optimizer):
                 if advanced:
                     _q8_read(g, buf, momentum, nesterov, view)
                     continue
-                _q8_update(g, buf, momentum, nesterov, out = view)
                 if filled is not None:
+                    # Counted before the call: the PyTorch fallback writes codes block by block, so a fill that
+                    # raises may have advanced part of its momentum.
                     filled[0] += 1
+                _q8_update(g, buf, momentum, nesterov, out = view)
+            if filled is not None:
+                filled[1] = True
         elif not nesterov:
             torch._foreach_copy_(views, chunk_bufs)
         elif all(g.dtype == stack_dtype for g in chunk_grads):
@@ -3120,11 +3129,15 @@ def _static_shapes_traced():
     return bool(getattr(config, "assume_static_by_default", True))
 
 
-def _oom_parts(c, filled):
+def _oom_parts(
+    c,
+    started = 0,
+    done = False,
+):
     """The usual cap's stacks for a chunk that ran out of memory, or None: it is no bigger (the same allocations
-    would fail again), or only some of its 8-bit momenta advanced."""
+    would fail again), or its 8-bit fill stopped partway (some momenta may have advanced)."""
     chunk, count, m, n, device, dtype, stack_dtype, _ = c
-    if filled and filled != len(chunk):
+    if started and not done:
         return None
     per = _per_stack(device, m, n, dtype, stack_dtype, gram = False)
     if count <= per:
