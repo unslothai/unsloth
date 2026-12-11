@@ -174,8 +174,16 @@ H2D_ENV = "UNSLOTH_H3_IMAGE_H2D_GIBS"
 DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
+TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
+
+
+def te_mapped_for(te_scheme: Optional[str], *, supplied: bool, local_encoder: bool) -> bool:
+    """Whether a per-prompt encoder streams from its file mapping: the hosted int8 file, unless TE_MAPPED_ENV is off."""
+    return (
+        te_scheme == "int8" and not supplied and not local_encoder and not _env_off(TE_MAPPED_ENV)
+    )
 
 
 def ref_cache_enabled() -> bool:
@@ -1635,6 +1643,7 @@ class H3ImagePlan:
     te_resident_layers: Optional[int] = None
     # False: the encoder is loaded for each encode and freed after (host RAM cannot hold it beside the DiT)
     te_kept_on_host: bool = True
+    te_mapped: bool = False
     reasons: list = field(default_factory = list)
     # host GB held once placed (host DiT blocks + encoder + 4 GB); None without a host budget
     host_need_gb: Optional[float] = None
@@ -1665,6 +1674,7 @@ class H3ImagePlan:
             "dit_resident_blocks": self.dit_resident_blocks,
             "te_resident_layers": self.te_resident_layers,
             "te_kept_on_host": self.te_kept_on_host,
+            "te_mapped": self.te_mapped,
             "reasons": list(self.reasons),
         }
 
@@ -1875,6 +1885,14 @@ TE_TOP_GB = 3.0
 # Parkable once-per-phase pieces (measured: refiner + context embedder 1.49 GiB, vision tower 1.11 GiB).
 DIT_REFINER_GB = 1.6
 TE_VISION_GB = 1.2
+# Per-prompt int8 encoder streamed from its file mapping: only its dense pieces count (int8 layers are reclaimable).
+TE_MAPPED_HOST_GB = TE_TOP_GB
+
+
+def plan_te_host_gb(plan: "H3ImagePlan") -> float:
+    return TE_MAPPED_HOST_GB if plan.te_mapped else float(plan.te_gb)
+
+
 # Least parked first; a parked VAE decodes without tile graphs (they record the weights' addresses).
 LAYOUT_TODAY = "today"
 LAYOUT_PARKED = "parked"
@@ -2004,6 +2022,7 @@ def plan_placement(
     block_tops: Optional[float] = None,
     steps: int = H3_IMAGE_STEPS,
     park: Optional[bool] = None,
+    te_mapped: bool = False,
 ) -> H3ImagePlan:
     """Pure: VRAM and host budgets (GB, None = unknown/CPU) -> placement, best first:
 
@@ -2163,17 +2182,30 @@ def plan_placement(
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
         plan.te_kept_on_host = host_gb >= need
+        plan.te_mapped = bool(te_mapped and not plan.te_kept_on_host)
+        te_host = plan_te_host_gb(plan)
+        if plan.te_mapped:
+            plan.host_need_gb = dit_host + te_host + 4.0
         # Loading per prompt only frees the encoder between prompts: each load still holds it whole beside the
         # host-side DiT blocks, so a host below that peak would be OOM-killed on the first prompt.
-        peak = dit_host + te_gb + 1.0
+        peak = dit_host + te_host + 1.0
         if host_gb < peak:
+            held = (
+                f"{te_host:.1f} GB of the text encoder's dense pieces (its int8 layers stream from the file)"
+                if plan.te_mapped
+                else f"the {te_gb:.1f} GB text encoder while it loads"
+            )
             raise RuntimeError(
                 f"MiniMax-H3-Image needs about {peak:.1f} GB of free system memory on this GPU "
-                f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus the {te_gb:.1f} GB "
-                f"text encoder while it loads), and {host_gb:.1f} GB is available. Close other applications or "
-                f"use a machine with more memory."
+                f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus {held}), and "
+                f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory."
             )
-        if not plan.te_kept_on_host:
+        if plan.te_mapped:
+            reasons.append(
+                f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the int8 encoder streams "
+                f"from its file mapping each prompt ({te_host:.1f} GB of it counted, its layers are page cache)"
+            )
+        elif not plan.te_kept_on_host:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the encoder loads per prompt"
             )
@@ -2191,7 +2223,8 @@ def replan_for_encoder(
     int8 encoder, a local text_encoder/ folder); the plan unchanged otherwise. Raises when no tier fits."""
     if te_gb <= plan.te_gb + slack_gb:
         return plan
-    new = plan_placement(te_gb = te_gb, **plan_args)
+    # another encoder than the hosted int8 file: never the mapped accounting
+    new = plan_placement(**dict(plan_args, te_gb = te_gb, te_mapped = False))
     vram = plan_args.get("vram_gb")
     if vram is not None and new.placement == PLACE_STREAM and not plan_args.get("forced"):
         floor = activation_gb(plan_args.get("width", 2048), plan_args.get("height", 2048), 0) + 1.5
@@ -4588,11 +4621,7 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     if os.environ.get(HOST_BUDGET_ENV):
         host = float(os.environ[HOST_BUDGET_ENV])
     else:
-        try:
-            import psutil
-            host = psutil.virtual_memory().available / 1e9
-        except Exception:  # noqa: BLE001 - psutil missing
-            host = None
+        host = _host_available_gb()
     return vram, host
 
 
@@ -5747,6 +5776,48 @@ def load_h3_image_text_encoder(
     return encoder, None
 
 
+def file_mapped_bytes(module: Any, maps_path: str = "/proc/self/maps") -> tuple[int, int]:
+    import bisect
+
+    from .video_minimax_h3_te import _file_mappings
+
+    maps = _file_mappings(maps_path)
+    starts = [m[0] for m in maps]
+    mapped = total = 0
+    seen = set()
+    for tensor in list(module.parameters()) + list(module.buffers()):
+        if tensor is None or tensor.device.type != "cpu" or not tensor.numel():
+            continue
+        ptr = int(tensor.data_ptr())
+        if ptr in seen:
+            continue
+        seen.add(ptr)
+        size = int(tensor.numel()) * int(tensor.element_size())
+        total += size
+        i = bisect.bisect_right(starts, ptr) - 1
+        if i >= 0 and maps[i][0] <= ptr and ptr + size <= maps[i][1]:
+            mapped += size
+    return mapped, total
+
+
+def _log_te_mapped_share(encoder: Any) -> None:
+    try:
+        mapped, total = file_mapped_bytes(encoder)
+    except Exception as exc:  # noqa: BLE001 - diagnostics only
+        logger.debug("diffusion.minimax_h3_image: encoder mapping unreadable: %r", exc)
+        return
+    held = (total - mapped) / 1e9
+    log = logger.warning if held > TE_MAPPED_HOST_GB + 0.5 else logger.info
+    log(
+        "diffusion.minimax_h3_image: text encoder %.1f of %.1f GB mapped from its file (page cache), %.2f GB in "
+        "memory (%.1f GB counted)",
+        mapped / 1e9,
+        total / 1e9,
+        held,
+        TE_MAPPED_HOST_GB,
+    )
+
+
 def pin_room_bytes(plan: H3ImagePlan, pinned: Sequence[Any] = ()) -> Optional[int]:
     """Host bytes left for pins, net of ``pinned`` locks that did not replace counted host copies. None without a budget."""
     if plan.host_gb is None or plan.host_need_gb is None:
@@ -5761,8 +5832,11 @@ def pin_room_bytes(plan: H3ImagePlan, pinned: Sequence[Any] = ()) -> Optional[in
 
 
 def pins_replace_counted(plan: H3ImagePlan) -> bool:
-    """Pins may replace counted host copies only where the plan keeps every host copy (the encoder too)."""
-    return bool(plan.host_gb is not None and plan.host_need_gb is not None and plan.te_kept_on_host)
+    return bool(
+        plan.host_gb is not None
+        and plan.host_need_gb is not None
+        and (plan.te_kept_on_host or plan.te_mapped)
+    )
 
 
 def make_list_streamer(
@@ -6029,11 +6103,21 @@ def _place_streamed_dit(
 
 
 def _host_available_gb() -> Optional[float]:
+    """Available host RAM in GB, capped by an enforcing cgroup's headroom: a container's limit, not the host's free RAM.
+    The headroom credits clean mapped page cache as the pin budget does, so the plan and its pins read alike."""
     try:
         import psutil
-        return psutil.virtual_memory().available / 1e9
+        available = int(psutil.virtual_memory().available)
     except Exception:  # noqa: BLE001 - psutil missing: the plan's own budget still applies
         return None
+    try:
+        from utils import host_memory
+        headroom_mib = host_memory.credited_cgroup_headroom_mib()
+        if headroom_mib is not None:
+            available = min(available, int(headroom_mib) << 20)
+    except Exception:  # noqa: BLE001 - no readable limit is the same answer as none
+        pass
+    return available / 1e9
 
 
 def demotion_host_refusal(
@@ -6046,24 +6130,26 @@ def demotion_host_refusal(
     if extra <= 0:
         return None
     if plan.host_gb is not None and plan.host_need_gb is not None:
-        dit_host = float(plan.host_need_gb) - float(plan.te_gb) - 4.0
+        te_host = plan_te_host_gb(plan)
+        dit_host = float(plan.host_need_gb) - te_host - 4.0
         # as ``plan_placement`` budgets: kept encoder + 4 GB, per-prompt encoder + 1 GB load peak
-        need = dit_host + extra + float(plan.te_gb) + (4.0 if plan.te_kept_on_host else 1.0)
+        need = dit_host + extra + te_host + (4.0 if plan.te_kept_on_host else 1.0)
         if need > float(plan.host_gb):
             return (
                 f"{extra:.1f} GB more of DiT blocks in system memory would need {need:.1f} GB beside the "
-                f"{plan.te_gb:.1f} GB text encoder, over the {plan.host_gb:.1f} GB this load planned with"
+                f"{te_host:.1f} GB text encoder, over the {plan.host_gb:.1f} GB this load planned with"
             )
     available = _host_available_gb()
     if available is not None:
-        want = extra + (0.0 if encoder_loaded else float(plan.te_gb)) + 1.0
+        te_host = plan_te_host_gb(plan)
+        want = extra + (0.0 if encoder_loaded else te_host) + 1.0
         if want > available:
             return (
                 f"{extra:.1f} GB more of DiT blocks in system memory"
                 + (
                     ""
                     if encoder_loaded
-                    else f" plus the {plan.te_gb:.1f} GB text encoder it loads per prompt"
+                    else f" plus the {te_host:.1f} GB text encoder it loads per prompt"
                 )
                 + f" would need {want:.1f} GB, and {available:.1f} GB is free"
             )
@@ -6103,6 +6189,11 @@ def demote_dit_blocks(
     from .diffusion_minimax_h3_image_speed import speed_levers
 
     gemm = any(str(name).startswith("h3_int8_gemm") for name in speed_levers(pipe) or ())
+    if gemm:
+        from .diffusion_int8_gemm import fused_gemm_state
+
+        # Rotation-only swaps need no pinned streaming: they take the pageable fallback, as with no int8 GEMM lever.
+        gemm = fused_gemm_state(transformer) is not False
     pageable = isinstance(old, ModuleListStreamer)
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:
         old.remove()
@@ -6847,6 +6938,12 @@ def load_minimax_h3_image_pipeline(
         "h2d_gib_s": h2d,
         "block_tops": block_tops,
         "park": park_setting(),
+        "te_mapped": te_mapped_for(
+            te_scheme,
+            supplied = text_encoder is not None,
+            local_encoder = os.path.isdir(str(repo_id))
+            and (root / "text_encoder" / "config.json").is_file(),
+        ),
     }
     plan = plan_placement(
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
@@ -7119,6 +7216,8 @@ def load_minimax_h3_image_pipeline(
                     "for each prompt because host memory is short). Check the network or the Hugging Face cache "
                     "and load the model again."
                 )
+            if plan.te_mapped:
+                _log_te_mapped_share(encoder)
             return _place_text_encoder(pipe, encoder, plan, device, per_prompt = True)
 
         pipe._unsloth_h3_te_loader = _te_loader

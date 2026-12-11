@@ -7,6 +7,14 @@ import importlib.util
 import pytest
 import torch
 
+
+@pytest.fixture(autouse = True)
+def _roomy_host(monkeypatch):
+    # The runner's own free RAM must not decide placement here; see tests/_roomy_host.py.
+    from tests._roomy_host import pin_roomy_host
+    pin_roomy_host(monkeypatch)
+
+
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("torchao") is None or importlib.util.find_spec("peft") is None,
     reason = "require torchao and peft",

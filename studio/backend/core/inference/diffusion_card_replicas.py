@@ -185,7 +185,7 @@ def _store_path() -> Path:
 def read_verdict(key: str) -> Optional[Verdict]:
     try:
         with _STORE_LOCK:
-            data = json.loads(_store_path().read_text())
+            data = json.loads(_store_path().read_text(encoding = "utf-8"))
         entry = data.get(key)
         if not isinstance(entry, dict):
             return None
@@ -206,14 +206,14 @@ def write_verdict(key: str, verdict: Verdict) -> None:
         with _STORE_LOCK:
             path.parent.mkdir(parents = True, exist_ok = True)
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding = "utf-8"))
                 if not isinstance(data, dict):
                     data = {}
             except Exception:  # noqa: BLE001
                 data = {}
             data[key] = {**verdict.as_dict(), "measured_at": time.time()}
             tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(data, indent = 1, sort_keys = True))
+            tmp.write_text(json.dumps(data, indent = 1, sort_keys = True), encoding = "utf-8")
             os.replace(tmp, path)
     except Exception as exc:  # noqa: BLE001 -- a lost verdict only means another measured load
         logger.debug("%s: verdict not stored (%s)", LOG_NAME, exc)
@@ -256,6 +256,9 @@ def plan_for_load(
         return None, None, None
     if not getattr(selection, "automatic", False):
         return None, None, None
+    if _rocm() and os.environ.get("GPU_DEVICE_ORDINAL", "").strip():
+        # It renumbers HIP devices after the masks, so no one mask entry names a card for the child.
+        return None, None, "one pipeline: GPU_DEVICE_ORDINAL renumbers the ROCm cards"
     if kept_loaded:
         return None, None, "one pipeline: Keep multiple models loaded shares the other cards"
     cards = tuple(int(o) for o in same_model(selection))
@@ -408,6 +411,58 @@ def backend_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _rocm() -> bool:
+    try:
+        from .diffusion_multigpu import _rocm_torch
+        return bool(_rocm_torch())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def card_mask_env(ordinal: int) -> dict[str, str]:
+    """The visibility variables that pin a replica child to the parent's torch ordinal ``ordinal``.
+
+    CUDA: the parent's CUDA_VISIBLE_DEVICES entry. ROCm: HIP reads HIP_VISIBLE_DEVICES ahead of CUDA_VISIBLE_DEVICES,
+    so an inherited HIP mask would win over a narrowed CUDA one and every child would land on the parent's first card;
+    both are set to the entry of the mask HIP applies (HIP_VISIBLE_DEVICES, else CUDA_VISIBLE_DEVICES). Those index the
+    agents ROCR_VISIBLE_DEVICES leaves, which the child inherits unchanged (narrowing ROCr too hides the device)."""
+    if not _rocm():
+        return {"CUDA_VISIBLE_DEVICES": cuda_mask_entry(ordinal)}
+    hip = os.environ.get("HIP_VISIBLE_DEVICES")
+    # An empty HIP mask does not shadow CUDA's; clr keeps the first of a repeated entry (sd_cpp_backend._physical_index_of).
+    layer = hip if (hip or "").strip() else os.environ.get("CUDA_VISIBLE_DEVICES")
+    entries = list(dict.fromkeys(e.strip() for e in (layer or "").split(",") if e.strip()))
+    o = int(ordinal)
+    entry = entries[o] if 0 <= o < len(entries) else str(o)
+    return {"HIP_VISIBLE_DEVICES": entry, "CUDA_VISIBLE_DEVICES": entry}
+
+
+def replica_card_limit_mib(ordinal: int) -> Optional[int]:
+    """Free MiB of ``ordinal`` after the card reserve, without a context on it: nvidia-smi's rows, or on ROCm (which
+    nvidia-smi does not cover) the amdgpu DRM sysfs reading matched to the card by PCI address. None when unreadable
+    (Windows ROCm, a partitioned card), which keeps the load on one pipeline."""
+    from .sd_cpp_multigpu import CARD_RESERVE_MIB, card_limit_mib
+
+    limit = card_limit_mib(int(ordinal))
+    if limit is not None or not _rocm():
+        return limit
+    try:
+        import torch
+
+        from utils.hardware.hardware import rocm_linux_kernel_free_mib
+
+        from .diffusion_memory import _user_budget_reserve_mib
+
+        total = int(torch.cuda.get_device_properties(int(ordinal)).total_memory)
+        free = rocm_linux_kernel_free_mib(int(ordinal), total_bytes = total)
+        if free is None:
+            return None
+        reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total >> 20) or 0))
+        return max(0, int(free) - reserve)
+    except Exception:  # noqa: BLE001 -- unreadable: one pipeline
+        return None
+
+
 class ReplicaFailure(RuntimeError):
     """The replica itself failed (process exit, out of memory, a crash in its render): retried on another server."""
 
@@ -433,7 +488,7 @@ class ReplicaProcess:
             env = get_hf_cache_paths().child_env()
         except Exception:  # noqa: BLE001 -- the parent's environment
             env = dict(os.environ)
-        env["CUDA_VISIBLE_DEVICES"] = cuda_mask_entry(self.ordinal)
+        env.update(card_mask_env(self.ordinal))
         env[REPLICAS_ENV] = MODE_OFF
         env[WORKER_ADDRESS_ENV] = f"{address[0]}:{address[1]}"
         env[WORKER_KEY_ENV] = key.hex()
@@ -463,6 +518,10 @@ class ReplicaProcess:
                 popen_kwargs = child_popen_kwargs()
             except Exception:  # noqa: BLE001
                 popen_kwargs, spawn_on_lifetime_thread = {}, None
+            try:
+                from utils.process_lifetime import adopt_pid, forget_pid, is_process_shutting_down
+            except Exception:  # noqa: BLE001
+                adopt_pid, forget_pid, is_process_shutting_down = None, None, lambda: False
 
             def _spawn() -> subprocess.Popen:
                 return subprocess.Popen(
@@ -477,14 +536,27 @@ class ReplicaProcess:
             with self._spawn_lock:
                 if self._stopped.is_set():
                     raise ReplicaFailure("the replica was stopped")
+                # The shutdown sweep reaps adopted children only; a replica started after it began is never reaped.
+                if is_process_shutting_down():
+                    raise ReplicaFailure("Unsloth is shutting down; not starting an image replica")
                 self.process = (
                     spawn_on_lifetime_thread(_spawn) if spawn_on_lifetime_thread else _spawn()
                 )
             try:
-                from utils.process_lifetime import adopt_pid
-                adopt_pid(self.process.pid)
+                if adopt_pid is not None:
+                    adopt_pid(self.process.pid)
             except Exception:  # noqa: BLE001 -- PDEATHSIG still ends it with Studio
                 pass
+            # Recheck after adopting: covers a shutdown that began between the gate and adopt_pid.
+            if is_process_shutting_down():
+                try:
+                    self.process.kill()
+                    self.process.wait(timeout = 5)
+                    if forget_pid is not None and self.process.poll() is not None:
+                        forget_pid(self.process.pid)
+                except Exception:  # noqa: BLE001 -- the reap is best-effort; PDEATHSIG backs it up
+                    pass
+                raise ReplicaFailure("Unsloth began shutting down while an image replica started")
             accepted: dict[str, Any] = {}
 
             def _accept() -> None:
@@ -677,8 +749,7 @@ class _PrimaryOwner:
                 )
         need = pool.plan.need_mib
         if need is not None:
-            from .sd_cpp_multigpu import card_limit_mib
-            limit = card_limit_mib(lane.ordinal)
+            limit = replica_card_limit_mib(lane.ordinal)
             if limit is None or int(need) > int(limit):
                 raise RuntimeError(
                     f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
@@ -799,12 +870,10 @@ class ImageReplicaPool(ReplicaPool):
         return server is not None and not server.is_alive()
 
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
-        from .sd_cpp_multigpu import card_limit_mib
-
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib
         # The card may still hold Automatic's companions; its memory is checked once they left (_start_replica).
-        if need is not None and card_limit_mib(lane.ordinal) is None:
+        if need is not None and replica_card_limit_mib(lane.ordinal) is None:
             return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")
         if host_room is not None and host_room < REPLICA_HOST_MIB:
             return ReplicaPrice(

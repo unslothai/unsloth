@@ -1349,6 +1349,8 @@ def _tiny_esrgan_state(seed = 0):
 def test_a_torchscript_drop_in_is_refused_before_its_code_runs(tmp_path, monkeypatch, suffix):
     torch = pytest.importorskip("torch")
     pytest.importorskip("spandrel")
+    if not hasattr(torch.jit, "script"):
+        pytest.skip(reason = "torch 2.16 removed torch.jit.script and torch.jit.save")
     from typing import Tuple
 
     from PIL import Image
@@ -1395,9 +1397,16 @@ def test_a_state_dict_drop_in_loads_from_every_container(tmp_path, monkeypatch):
     save_file(state, str(tmp_path / "plain.safetensors"))
     monkeypatch.setattr(ups, "models_dir", lambda: tmp_path)
     img = Image.fromarray((torch.rand(32, 32, 3) * 255).to(torch.uint8).numpy())
+    stems = ["zip", "legacy", "wrapped", "plain"]
+    try:
+        torch.load(tmp_path / "legacy.pth", map_location = "cpu", weights_only = True)
+    except Exception:  # noqa: BLE001 - torch 2.16 refuses the pre-1.6 format under weights_only
+        stems.remove("legacy")
+        with pytest.raises(Exception):
+            ups.upscale_with_model(img, "local:legacy", (128, 128), device = "cpu")
     pixels = [
         np.asarray(ups.upscale_with_model(img, "local:" + stem, (128, 128), device = "cpu").image)
-        for stem in ("zip", "legacy", "wrapped", "plain")
+        for stem in stems
     ]
     assert pixels[0].shape == (128, 128, 3)
     assert all(np.array_equal(pixels[0], other) for other in pixels[1:])

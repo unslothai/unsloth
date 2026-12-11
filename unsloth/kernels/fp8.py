@@ -3219,6 +3219,9 @@ if FP8Linear is not None:
 # the checkpoint no-grad forward and its recompute match.
 if FP8GroupedLinear is not None:
     _fp8_grouped_forward_orig = FP8GroupedLinear.forward
+    _assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or (
+        torch._dynamo.assume_constant_result
+    )
 
     def _fp8_to_local(t):
         dt = getattr(getattr(torch, "distributed", None), "tensor", None)
@@ -3272,7 +3275,7 @@ if FP8GroupedLinear is not None:
             return grad_x, None, None, None, None, grad_bias
 
     def _fp8_grouped_eval_kernel_ok():
-        """Whether transformers' grouped fp8 eval kernel is usable; newer releases need the optional `kernels` package."""
+        """Whether the grouped fp8 eval kernel loads; newer transformers fetch it from the Hub, which fails offline."""
         try:
             import transformers.integrations.finegrained_fp8 as _ff8
 
@@ -3280,12 +3283,25 @@ if FP8GroupedLinear is not None:
                 return True
             from transformers.integrations.hub_kernels import is_kernels_available
 
-            return bool(is_kernels_available())
-        except Exception:
+            if not is_kernels_available():
+                return False
+            load_kernel = getattr(_ff8, "load_finegrained_fp8_kernel", None)
+            return load_kernel is None or load_kernel() is not None
+        except Exception as e:
+            logger.info(
+                f"Unsloth: grouped FP8 eval uses the dequant path, its kernel did not load: {e}"
+            )
             return False
 
-    # Read once at import: inspect.getsource inside the forward cannot be traced (fullgraph compiles fail).
-    _FP8_GROUPED_EVAL_KERNEL_OK = _fp8_grouped_eval_kernel_ok()
+    _FP8_GROUPED_EVAL_KERNEL_OK = None
+
+    # Dynamo runs this eagerly while tracing and bakes in the result, so the Hub load never lands in a graph.
+    @_assume_constant_result
+    def _fp8_grouped_eval_kernel_ready():
+        global _FP8_GROUPED_EVAL_KERNEL_OK
+        if _FP8_GROUPED_EVAL_KERNEL_OK is None:
+            _FP8_GROUPED_EVAL_KERNEL_OK = _fp8_grouped_eval_kernel_ok()
+        return _FP8_GROUPED_EVAL_KERNEL_OK
 
     def _fp8_grouped_forward(self, x):
         # The upstream eval path runs its own fp8e4nv kernels (Hub kernels on newer transformers), so pre-sm89 and
@@ -3293,7 +3309,7 @@ if FP8GroupedLinear is not None:
         if self.weight.element_size() > 1 or (
             not self.training
             and not _fp8_kernel_unsupported(self.weight, torch.float8_e4m3fn)
-            and _FP8_GROUPED_EVAL_KERNEL_OK
+            and _fp8_grouped_eval_kernel_ready()
         ):
             return _fp8_grouped_forward_orig(self, x)
         bias = self.bias if self.has_bias else None

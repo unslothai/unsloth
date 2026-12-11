@@ -296,6 +296,8 @@ def test_rope_matches_the_rotation_formula():
 def test_bf16_tracing_needs_native_bf16_on_every_gpu(monkeypatch):
     """A pre-Ampere GPU anywhere in the process keeps bf16 untraced (a layer can land on it)."""
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm wheel also says so in its version tag (is_rocm_torch reads both): drop the tag too.
+    monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0])
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     for caps, expected in (({0: (8, 0), 1: (8, 9)}, True), ({0: (8, 0), 1: (7, 5)}, False)):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i, caps = caps: caps[i])

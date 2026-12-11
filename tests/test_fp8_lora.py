@@ -202,7 +202,8 @@ def test_linear_fallback_counts_its_input_gradient_once():
     assert xi.is_inference() and xi.requires_grad
     lin(xi).float().sum().backward()
     assert xi.grad is not None
-    torch.jit.trace(lin, x.detach().requires_grad_())
+    if hasattr(torch.jit, "trace"):
+        torch.jit.trace(lin, x.detach().requires_grad_())
 
 
 def test_fused_lora_16bit_fallbacks_are_counted(monkeypatch):

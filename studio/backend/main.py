@@ -534,6 +534,12 @@ from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
 from routes.preview import router as preview_router
+from routes.editor_preview import (
+    FRAME_UPLOAD_PATH,
+    MAX_FRAME as EDITOR_PREVIEW_MAX_FRAME,
+    adapter_upload_allowed,
+    router as editor_preview_router,
+)
 from hub.routes import (
     inventory_router as hub_inventory_router,
     datasets_router as hub_datasets_router,
@@ -552,6 +558,9 @@ from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
 from routes.prompts import router as prompts_router
 from routes.scheduled_tasks import router as scheduled_tasks_router
+from routes.characters import chats_router as character_chats_router
+from routes.characters import personas_router
+from routes.characters import router as characters_router
 from routes.library import router as library_router
 from routes.profile_stats import router as profile_stats_router
 from auth import policy as auth_policy, storage
@@ -1857,6 +1866,8 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
 
 
 def _get_request_body_max_bytes(path: str) -> int:
+    if FRAME_UPLOAD_PATH.fullmatch(path):
+        return EDITOR_PREVIEW_MAX_FRAME
     if path.startswith("/api/inference/audio/transcribe/raw"):
         return STT_AUDIO_RAW_MAX_BYTES
     if path.startswith("/api/inference/audio/transcribe"):
@@ -2208,6 +2219,15 @@ from core.inference.llama_keepwarm import LlamaKeepWarmMiddleware  # noqa: E402
 
 app.add_middleware(LlamaKeepWarmMiddleware)
 
+
+async def _large_body_caller_allowed(scope, path: str) -> bool:
+    frame_upload = FRAME_UPLOAD_PATH.fullmatch(path)
+    if frame_upload is not None and scope["method"] == "POST":
+        # This route accepts the paired adapter's credential instead of a Studio login.
+        return adapter_upload_allowed(Request(scope), *frame_upload.groups())
+    return await caller_may_send_large_body_async(scope, path)
+
+
 app.add_middleware(
     MaxBodyMiddleware,
     max_bytes_getter = default_request_body_limit_bytes,
@@ -2219,7 +2239,7 @@ app.add_middleware(
     chunked_upload_exact_paths = _CHUNKED_UPLOAD_EXACT_PATHS,
     upload_passthrough_pattern = _UPLOAD_PASSTHROUGH_RE,
     preauth_max_bytes = PREAUTH_BODY_MAX_BYTES,
-    large_body_caller_check = caller_may_send_large_body_async,
+    large_body_caller_check = _large_body_caller_allowed,
 )
 
 
@@ -2389,10 +2409,15 @@ app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = [
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
 app.include_router(prompts_router, prefix = "/api/prompts", tags = ["prompts"])
 app.include_router(scheduled_tasks_router, prefix = "/api/scheduled-tasks", tags = ["scheduled-tasks"])
+# Before characters_router, whose /{character_id} would otherwise match "personas" and "chats".
+app.include_router(personas_router, prefix = "/api/characters/personas", tags = ["characters"])
+app.include_router(character_chats_router, prefix = "/api/characters/chats", tags = ["characters"])
+app.include_router(characters_router, prefix = "/api/characters", tags = ["characters"])
 app.include_router(library_router, prefix = "/api/library", tags = ["library"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
@@ -2711,6 +2736,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     platform_map = {"darwin": "mac", "win32": "windows", "linux": "linux"}
     device_type = platform_map.get(sys.platform, sys.platform)
     # Separate from device_type: Intel Macs spill to system RAM; Apple Silicon has one pool.
+    from state.tool_policy import tool_calls_paused
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2722,6 +2748,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "cloudflare_url": getattr(request.app.state, "cloudflare_url", None),
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
+        "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
     }
     if snapshot is not None:
         # Why chat_only is set; fingerprints the host, so keep it authed. One snapshot for all three.
@@ -2869,6 +2896,26 @@ def _schedule_shutdown(request: Request) -> dict:
     return {"status": "shutting_down"}
 
 
+def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
+    """Flags ROCm rows the llama.cpp prebuilt has no kernels for (the GGUF load's own gate); fails open."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        archs = LlamaCppBackend._installed_llama_gfx_archs()
+        if archs is None:
+            return
+        arch_by_id = LlamaCppBackend._rocm_arch_by_physical_id()
+    except Exception as e:
+        logger.debug(f"Could not read llama.cpp GPU arch coverage: {e}")
+        return
+    for dev in devices:
+        if dev.get("index_kind") != "physical":
+            continue
+        arch = arch_by_id.get(dev.get("index"))
+        if arch and arch not in archs:
+            dev["no_llama_kernels"] = True
+
+
 _SYSTEM_GPU_MIN_AGE_SECONDS = 1.0
 # Slow probes (about 1.5 s on Windows ROCm) space fast polls out.
 _SYSTEM_GPU_PROBE_SPACING = 4.0
@@ -3011,6 +3058,8 @@ def _get_cached_system_gpu_info(
         } == {d.get("index") for d in enriched_devices}
 
         llama_uses_vulkan, gpu_ids_supported = _gguf_pin_support(logger, refresh = not within_window)
+        if not llama_uses_vulkan and visibility_backend == "rocm":
+            _flag_rocm_gpus_without_llama_kernels(enriched_devices)
         # physical_devices and mismatch hold GPUs the OS sees but PyTorch cannot open; devices is usable.
         gpu_info = {
             **visibility_info,
@@ -3665,6 +3714,13 @@ def get_hardware_info(
             }
             for d in sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
         ]
+        try:
+            from utils.hardware.nvidia import get_row_remap_health
+
+            # Diagnostics only: spawns nvidia-smi, so keep it off the default path.
+            body["gpu_health"] = get_row_remap_health() if get_device() == DeviceType.CUDA else None
+        except Exception:
+            body["gpu_health"] = None
         body["llama_cpp"] = get_installed_llama_version()
         body["audio_cpp"] = get_installed_audio_cpp_version()
     return body

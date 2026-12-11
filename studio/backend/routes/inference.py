@@ -193,6 +193,7 @@ from core.inference import model_slots
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
+    _auto_dflash_enabled,
     _drop_promoted_thought_echo,
     _extra_args_set_any_flag,
     _llama_chunk_has_generated_output,
@@ -9832,7 +9833,10 @@ def _active_gguf_intent(
             strip_load_mode_aliases = "load_mode" in request_fields_set,
         )
         # a strip that changed the list is an override, so the dedupe compares the stripped one
-        batch_overrides_inherit = batch_stripped_extra != effective_extra
+        batch_overrides_inherit = (
+            batch_stripped_extra != effective_extra
+            or _inherited_cache_flags_stripped(request, backend_extra)
+        )
         effective_extra = batch_stripped_extra
     else:
         effective_extra = request.llama_extra_args
@@ -11131,15 +11135,6 @@ def _check_switch_precondition(fastapi_request) -> None:
         check()
 
 
-_LOAD_ALONGSIDE_SCOPE_KEY = "unsloth.load_alongside"
-
-
-def load_alongside_for_request(scope) -> None:
-    """Under Keep multiple models loaded, let this in-process request's switch load beside the loaded model, as Chat's picker does."""
-    if isinstance(scope, dict):
-        scope[_LOAD_ALONGSIDE_SCOPE_KEY] = True
-
-
 def _request_alias(fastapi_request) -> Optional[dict[str, Any]]:
     from utils.model_aliases import ALIAS_SCOPE_KEY
 
@@ -11160,6 +11155,7 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
     from core.inference.llama_cpp import (
         _canonicalize_spec_mode,
         _extra_args_set_spec_type,
+        _kv_step_user_owned,
         _planned_main_cache_types,
     )
 
@@ -11169,7 +11165,7 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
     launched = {
         # The ask, not a crash reload's pinned served context.
         "max_seq_length": getattr(backend, "asked_n_ctx", intent.n_ctx),
-        "kv_cache_dtype": intent.cache_type_kv or "f16",
+        "kv_cache_dtype": (intent.cache_type_kv or "").strip().lower() or None,
         # None when extra arguments own --spec-type, which no alias mode matches.
         "speculative_type": requested_mode and _canonicalize_spec_mode(requested_mode),
     }
@@ -11191,7 +11187,7 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
     # Blank alias fields mean the saved setting, else the loader default, as a cold load would.
     wanted = {
         "max_seq_length": 0,
-        "kv_cache_dtype": "f16",
+        "kv_cache_dtype": None,
         "speculative_type": None
         if _extra_args_set_spec_type(extras if load_extras is None else load_extras)
         else "auto",
@@ -11209,11 +11205,22 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
     wanted |= named
     wanted["speculative_type"] = _canonicalize_spec_mode(wanted["speculative_type"])
     # Launch flags may run another cache or context; a named setting strips them, so must match.
+    resident_pair = tuple(
+        getattr(backend, "_requested_cache_types", None)
+        or _planned_main_cache_types(intent.cache_type_kv, extras)
+    )
+    # Auto plans the same pair as a pinned f16 but may step to q8_0, so it serves no named type.
+    resident_pinned = _kv_step_user_owned(intent.cache_type_kv, extras)
     if "kv_cache_dtype" in named:
-        k_type, v_type = getattr(
-            backend, "_requested_cache_types", None
-        ) or _planned_main_cache_types(intent.cache_type_kv, extras)
-        launched["kv_cache_dtype"] = k_type if k_type == v_type else None
+        k_type, v_type = resident_pair
+        launched["kv_cache_dtype"] = k_type if resident_pinned and k_type == v_type else None
+    else:
+        reload_extras = extras if load_extras is None else load_extras
+        if (
+            _kv_step_user_owned(None, reload_extras) != resident_pinned
+            or tuple(_planned_main_cache_types(None, reload_extras)) != resident_pair
+        ):
+            return False
     if (
         "max_seq_length" in named
         and extras
@@ -11362,11 +11369,6 @@ def _alias_row_for_its_launch(row: dict) -> dict:
     return _with_openai_residency({**{k: row[k] for k in shared if k in row}, "loaded": False})
 
 
-def _load_alongside_for_request(fastapi_request) -> bool:
-    scope = getattr(fastapi_request, "scope", None)
-    return isinstance(scope, dict) and bool(scope.get(_LOAD_ALONGSIDE_SCOPE_KEY))
-
-
 # (kind, model) an auto-switch is loading, for the refusal a beside-only load may need.
 _SWITCH_TARGET_SCOPE_KEY = "unsloth.switch_target"
 
@@ -11484,7 +11486,7 @@ def _format_available_models(ids: list[str]) -> str:
 
 
 async def _unavailable_model_message(requested_model: str) -> str:
-    """A named model usually fails because it is not downloaded here, which /inference/load cannot fix."""
+    """A named model usually fails because it is not downloaded here, which POST /models/load cannot fix."""
     from core.inference.local_model_resolver import (
         MISS_VARIANT_NOT_FOUND,
         describe_local_miss,
@@ -11803,7 +11805,7 @@ def _loaded_satisfies(requested: str) -> bool:
         return (getattr(llama_backend, "hf_variant", None) or "").lower() == variant.lower()
     backend = get_inference_backend()
     active = getattr(backend, "active_model_name", None)
-    if not active:
+    if not active or not _managed_engine_alive(backend):
         return False
     matches = _matches_any(
         base, [active, public_model_id(active), getattr(backend, "_openai_advertised_id", None)]
@@ -11814,9 +11816,9 @@ def _loaded_satisfies(requested: str) -> bool:
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
     if not matches:
         return False
-    # Only llama.cpp carries a quant identity, so this backend can only match on the repo.
     if looks_like_quant(variant):
-        return False
+        served = _managed_engine_gguf_variant(backend)
+        return bool(served) and served.lower() == variant.lower()
     if variant:
         from core.inference.local_model_resolver import (
             local_gguf_pinned_variant,
@@ -12589,22 +12591,6 @@ def _refuse_unless_any_load(kind: str, model: Optional[str], fastapi_request) ->
     )
 
 
-def _switch_loads_beside(target_speaks: Callable[[], bool]) -> bool:
-    """Under Keep multiple models loaded, a speech model loads beside a text one (or the reverse); the same kind replaces."""
-    from utils.multi_model_settings import get_multi_model_enabled
-
-    if not get_multi_model_enabled():
-        return False
-    if _llama_cpp_backend.is_active:
-        return target_speaks() != bool(getattr(_llama_cpp_backend, "_is_audio", False))
-    orchestrator = _peek_inference_backend()
-    active = getattr(orchestrator, "active_model_name", None)
-    if not active or getattr(orchestrator, "_managed_engine", None) is not None:
-        return False
-    info = orchestrator.models.get(active, {})
-    return target_speaks() != bool(info.get("is_audio") and info.get("audio_type") != "whisper")
-
-
 async def _npu_path_for_display_name(
     requested_model: Optional[str],
     fastapi_request: Request,
@@ -12713,6 +12699,7 @@ async def _maybe_auto_switch_model(
     serves_npu: bool = False,
     npu_request_check: Optional[Callable[[Any], None]] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
+    managed_engine_ok: bool = True,
 ) -> None:
     """Load a downloaded local model named by an OpenAI request when auto-switch is on.
 
@@ -12923,6 +12910,10 @@ async def _maybe_auto_switch_model(
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
         and not _alias_reload_due(fastapi_request)
+        and not (
+            not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
+            and _managed_engine_gguf_entry(_peek_inference_backend()) is not None
+        )
     ):
         await _refuse_foreign_resident()
         warm_index_soon()
@@ -13124,6 +13115,53 @@ async def _maybe_auto_switch_model(
             else True
         )
 
+        def _managed_engine_serves_target() -> bool:
+            if (
+                not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
+                or ollama_target
+                or _alias_reload_due(fastapi_request)
+            ):
+                return False
+            orchestrator = _peek_inference_backend()
+            entry = _managed_engine_gguf_entry(orchestrator)
+            if entry is None:
+                return False
+            loaded_keys = [
+                orchestrator.active_model_name,
+                getattr(orchestrator, "_openai_advertised_id", None),
+                entry.get("gguf_hf_repo"),
+            ]
+            if not _matches_any(target_id, loaded_keys):
+                # A shared alias cannot vouch for a different path.
+                # A path-named request reloads, so the path is what the resident then answers to.
+                if _looks_like_local_path(target_id) and (
+                    _looks_like_local_path(orchestrator.active_model_name)
+                    or _looks_like_local_path(requested_model)
+                ):
+                    return False
+                if not _matches_any(override_id, loaded_keys):
+                    return False
+            # Validation afterwards reads these names (override_id becomes the advertised id).
+            requested_base = split_model_ref(requested_model)[0]
+            active = orchestrator.active_model_name
+            if not _matches_any(requested_base, [active, public_model_id(active), override_id]):
+                return False
+            if bare or not variant:
+                return True
+            # A pinned build alias (local/model:beta-F16) only matches a llama.cpp resident: load it.
+            if not looks_like_quant(_requested_variant):
+                return False
+            # The raw suffix too: validation compares it, not the canonical variant.
+            served = (entry.get("gguf_variant") or "").lower()
+            return served == variant.lower() == _requested_variant.lower()
+
+        def _serving_backend():
+            if target_is_gguf and not getattr(target_backend, "is_loaded", False):
+                orchestrator = _peek_inference_backend()
+                if _managed_engine_gguf_entry(orchestrator) is not None:
+                    return orchestrator
+            return target_backend
+
         def _already_serving() -> bool:
             # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
@@ -13139,7 +13177,7 @@ async def _maybe_auto_switch_model(
                     return False
                 return _matches_any(override_id, loaded_keys)
             if not backend.is_loaded or not backend.model_identifier:
-                return False
+                return _managed_engine_serves_target()
             if _alias_reload_due(fastapi_request):
                 return False
             loaded_keys = {backend.model_identifier.lower()}
@@ -13173,8 +13211,9 @@ async def _maybe_auto_switch_model(
             # Record the alias as public id, resolver branch only (a stash override_id can be a bare path). Lock-free: the busy guard blocks concurrent swaps.
             if resolved is None or not override_id:
                 return
-            if getattr(target_backend, "_openai_advertised_id", None) != override_id:
-                target_backend._openai_advertised_id = override_id
+            serving = _serving_backend()
+            if getattr(serving, "_openai_advertised_id", None) != override_id:
+                serving._openai_advertised_id = override_id
 
         if _already_serving():
             # Claiming it stops a later preview swapping it out from under an active OpenAI caller.
@@ -13386,27 +13425,9 @@ async def _maybe_auto_switch_model(
                     from utils.multi_model_settings import get_multi_model_enabled
 
                     from core.inference.ensure_model import ensure_load
-                    from core.inference.load_policy import LoadPolicy, current_load_policy
 
                     # Beside: load_model_gated takes the load gate itself; the primary keeps serving.
-                    beside = await asyncio.to_thread(
-                        _switch_loads_beside,
-                        # Chat serves a TTS model too, so the target decides, not the endpoint.
-                        lambda: require_speech
-                        or (
-                            resolved is not None
-                            and _target_speech_audio_type(target_id, target_is_gguf, variant)
-                            is not None
-                        ),
-                    ) or (
-                        # The load itself still replaces the loaded model when it does not fit
-                        # beside it; for a beside-only caller it refuses there instead.
-                        (
-                            _load_alongside_for_request(fastapi_request)
-                            or current_load_policy() is LoadPolicy.BESIDE_ONLY
-                        )
-                        and await asyncio.to_thread(get_multi_model_enabled)
-                    )
+                    beside = await asyncio.to_thread(get_multi_model_enabled)
                     async with AsyncExitStack() as swap_gates:
                         if not beside:
                             await swap_gates.enter_async_context(model_load_gate())
@@ -13614,8 +13635,9 @@ async def _maybe_auto_switch_model(
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
-                            target_backend._openai_advertised_id = override_id
-                            target_backend._loaded_by_user_action = False
+                            serving_backend = _serving_backend()
+                            serving_backend._openai_advertised_id = override_id
+                            serving_backend._loaded_by_user_action = False
                             _raise_if_generation_cancelled()
                         finally:
                             if not claim_resident:
@@ -13669,6 +13691,7 @@ async def _auto_switch_from_request_body(
     gguf_only_reason: Optional[str] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
     audio_cpp_ok: bool = True,
+    managed_engine_ok: bool = True,
 ):
     """A malformed body yields no model, so an unloaded backend still 503s rather than 500."""
     try:
@@ -13694,6 +13717,7 @@ async def _auto_switch_from_request_body(
         gguf_only_reason = gguf_only_reason,
         gguf_target_check = gguf_target_check,
         audio_cpp_ok = audio_cpp_ok,
+        managed_engine_ok = managed_engine_ok,
     )
     return body
 
@@ -15264,8 +15288,10 @@ def _estimate_gguf_required_gb(
             and not _draft_pinned_to_cpu
         )
         # Auto skips DFlash when extras own --spec-type or name their own drafter; the loader uses that one.
+        # Auto only prices DFlash under the loader's UNSLOTH_AUTO_DFLASH opt-in; otherwise it launches MTP.
         _auto_dflash = (
             _spec_mode == "auto"
+            and _auto_dflash_enabled()
             and not _extra_args_own_spec
             and not _extras_own_drafter
             and not _draft_pinned_to_cpu
@@ -18758,6 +18784,25 @@ async def _preflight_native_audio_placement(
     )
 
 
+def _inherited_cache_flags_stripped(request, stored_args) -> bool:
+    """A set cache_type_kv strips inherited -ctk/-ctv on a fresh load, so the dedupe must compare the stripped list."""
+    if getattr(request, "llama_extra_args", None) is not None:
+        return False
+    if "cache_type_kv" not in getattr(request, "model_fields_set", set()):
+        return False
+    stored = list(stored_args or ())
+    return (
+        strip_shadowing_flags(
+            stored,
+            strip_context = False,
+            strip_spec = False,
+            strip_template = False,
+            strip_split_mode = False,
+        )
+        != stored
+    )
+
+
 def _inherited_batch_flags_stripped(request) -> bool:
     """Inherited -b/-ub superseded by a set field are stripped, else an Apply reports already_loaded."""
     if getattr(request, "llama_extra_args", None) is not None:
@@ -18871,6 +18916,7 @@ def _resolve_gguf_load_intent(
             getattr(request, "llama_extra_args", None) is None
             # a strip that changed the list is an override, so the dedupe compares it
             and not _inherited_batch_flags_stripped(request)
+            and not _inherited_cache_flags_stripped(request, get_llama_cpp_backend().extra_args)
         ),
     )
 
@@ -18988,8 +19034,16 @@ def _guard_chat_load_against_training(
     ):
         vulkan_gpu_memory = LlamaCppBackend._get_gpu_memory(binary)
         if not requested_gpu_ids:
-            # automatic placement prefers the discrete cards, like the loader's fit
-            vulkan_gpu_memory = LlamaCppBackend._vulkan_auto_gpu_memory(vulkan_gpu_memory)
+            auto_model = (
+                getattr(config, "gguf_file", None)
+                if diffusion_kind is False
+                and not _guard_tensor_parallel
+                and not getattr(request, "n_cpu_moe", 0)
+                else None
+            )
+            vulkan_gpu_memory = get_llama_cpp_backend()._vulkan_auto_gpu_memory(
+                vulkan_gpu_memory, auto_model, llama_extra_args, binary
+            )
 
     guard_tensor_parallel = _effective_tensor_parallel(
         llama_extra_args, _guard_tensor_parallel
@@ -20383,6 +20437,7 @@ async def load_model_gated(
         start = len(evicted_slots)
         note_evictions(reports)
         keyed.update(range(start, len(evicted_slots)))
+        _record_unloads(reports, "evicted")
 
     sink_token = None
     attempt = _begin_load_attempt(request, current_subject)
@@ -20896,9 +20951,9 @@ async def _retire_kept_models(request: LoadRequest) -> None:
         lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
     )
     await asyncio.to_thread(model_slots.unload_extra_models, strict = True)
-    note_evictions(
-        [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
-    )
+    retired = [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
+    note_evictions(retired)
+    _record_unloads(retired, "evicted")
 
 
 def _unload_primary() -> None:
@@ -20958,7 +21013,12 @@ def _orchestrator_chat_report(backend, account) -> Optional[dict]:
         return None
     entry = (getattr(backend, "models", None) or {}).get(name) or {}
     kind = "audio" if entry.get("audio_type") in NATIVE_AUDIO_TYPES else "chat"
-    return {"kind": kind, "model": _orchestrator_public_model_id(backend) or "", "account": account}
+    return {
+        "kind": kind,
+        "model": _orchestrator_public_model_id(backend) or "",
+        "account": account,
+        "identity": ("orchestrator", name),
+    }
 
 
 def _primary_chat_reports() -> list[dict]:
@@ -20971,7 +21031,13 @@ def _primary_chat_reports() -> list[dict]:
     llama = get_llama_cpp_backend()
     if getattr(llama, "is_loaded", False):
         found.append(
-            {"kind": "chat", "model": _llama_status_model_ids(llama)[0] or "", "account": account}
+            {
+                "kind": "chat",
+                "model": _llama_status_model_ids(llama)[0] or "",
+                "account": account,
+                "variant": getattr(llama, "hf_variant", None),
+                "identity": _llama_report_identity(llama),
+            }
         )
     report = _orchestrator_chat_report(_peek_inference_backend(), account)
     if report is not None:
@@ -20979,8 +21045,19 @@ def _primary_chat_reports() -> list[dict]:
     npu = peek_npu_backend()
     npu_model = npu.loaded_model if npu is not None else None
     if npu_model is not None:
-        found.append({"kind": "chat", "model": npu_model.id or "", "account": account})
+        found.append(
+            {
+                "kind": "chat",
+                "model": npu_model.id or "",
+                "account": account,
+                "identity": ("npu", getattr(npu_model, "model_path", None) or npu_model.id),
+            }
+        )
     return found
+
+
+def _llama_report_identity(llama) -> tuple:
+    return ("llama", getattr(llama, "model_identifier", None), getattr(llama, "hf_variant", None))
 
 
 def _kept_slot_reports(slot) -> list[dict]:
@@ -20990,7 +21067,15 @@ def _kept_slot_reports(slot) -> list[dict]:
         found = []
         if getattr(slot.llama, "is_loaded", False):
             model = _llama_public_model_id(slot.llama) or ""
-            found.append({"kind": "chat", "model": model, "account": slot.account})
+            found.append(
+                {
+                    "kind": "chat",
+                    "model": model,
+                    "account": slot.account,
+                    "variant": getattr(slot.llama, "hf_variant", None),
+                    "identity": _llama_report_identity(slot.llama),
+                }
+            )
         report = _orchestrator_chat_report(slot.orchestrator, slot.account)
         if report is not None:
             found.append(report)
@@ -21001,6 +21086,49 @@ def _kept_slot_reports(slot) -> list[dict]:
     except Exception as exc:  # noqa: BLE001 - a report never blocks an eviction
         logger.warning("Could not list a model kept alongside: %s", exc)
         return []
+
+
+def _record_unloads(reports, reason: str) -> None:
+    from core.inference.gpu_arbiter import public_slots
+    labels = dict.fromkeys(
+        _lifecycle_model_label(shown["model"], report.get("variant"))
+        for report, shown in zip(reports, public_slots(reports))
+        if shown["model"]
+    )
+    for label in labels:
+        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason)
+
+
+_replaced_unloads: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "replaced_unloads", default = None
+)
+
+
+def _record_replaced_unloads(replaced: list[dict], slot) -> None:
+    try:
+        current = model_slots.in_slot(None, _primary_chat_reports)
+        if slot is not None and slot in model_slots.slots:
+            current += _kept_slot_reports(slot)
+        still = {report.get("identity") for report in current}
+        _record_unloads([r for r in replaced if r.get("identity") not in still], "replaced")
+    except Exception as exc:  # noqa: BLE001 - a monitor row never fails a load
+        logger.debug("Could not record the replaced model's unload: %s", exc)
+
+
+def _records_replaced_unloads(load):
+    @functools.wraps(load)
+    async def run(*args, **kwargs):
+        slot = routed_slot.get()
+        replaced = await asyncio.to_thread(_kept_slot_reports, slot) if slot is not None else []
+        token = _replaced_unloads.set(replaced)
+        try:
+            return await load(*args, **kwargs)
+        finally:
+            _replaced_unloads.reset(token)
+            if replaced:
+                await asyncio.to_thread(_record_replaced_unloads, replaced, slot)
+
+    return run
 
 
 def chat_eviction_reports() -> list[dict]:
@@ -21045,8 +21173,6 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
 
     always = await asyncio.to_thread(get_multi_model_mode) == "always"
     sink = _replaced_primary_sink.get()
-    if not always and sink is None:
-        return
     if always and request.engine != "auto":
         for slot in list(model_slots.slots):
             if model_slots.in_use(slot):
@@ -21069,6 +21195,9 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
     candidates = dict.fromkeys(
         ref for name in names if name for ref in (split_model_ref(name)[0], name) if ref
     )
+    replaced = _replaced_unloads.get()
+    if replaced is not None:
+        replaced.extend(reports)
     for ref in candidates:
         if await asyncio.to_thread(
             model_slots.in_slot, None, functools.partial(_loaded_satisfies, ref)
@@ -21076,7 +21205,8 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
             return
     if always:
         raise refusal_for(reports)
-    sink.extend(public_slots(reports))
+    if sink is not None:
+        sink.extend(public_slots(reports))
 
 
 def _primary_respawning() -> bool:
@@ -21134,9 +21264,11 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
                 lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
             )
             await asyncio.to_thread(model_slots.unload_idle)
-            note_evictions(
-                [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
-            )
+            unloaded = [
+                r for slot, found in kept.items() if slot not in model_slots.slots for r in found
+            ]
+            note_evictions(unloaded)
+            _record_unloads(unloaded, "evicted")
         return None
     if not request.alongside:
         return None
@@ -21538,6 +21670,7 @@ async def _load_npu_model(
     return _npu_load_response(resident, "loaded", resident.flm_args)
 
 
+@_records_replaced_unloads
 async def _load_model_impl(
     request: LoadRequest,
     fastapi_request: Request,
@@ -25144,7 +25277,7 @@ async def generate_stream(
             )
         raise HTTPException(
             status_code = 400,
-            detail = "No model loaded. Call POST /inference/load first.",
+            detail = "No model loaded. Call POST /models/load first.",
             headers = problem_headers("not_loaded", kind = "llm"),
         )
     # Decode image if provided (vision models)
@@ -25847,6 +25980,15 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
         backend = loading[0].orchestrator if loading else _peek_inference_backend()
         managed = getattr(backend, "_managed_engine", None)
         if managed is not None and backend.loading_models:
+            figures = getattr(managed, "download_bytes", None)
+            if managed.phase == "downloading" and figures:
+                done, total = figures
+                return LoadProgressResponse(
+                    phase = "downloading",
+                    bytes_loaded = done,
+                    bytes_total = total,
+                    fraction = min(1.0, done / total),
+                )
             return LoadProgressResponse(phase = managed.phase)
         llama_backend = loading[0].llama if loading else get_llama_cpp_backend()
         progress = llama_backend.load_progress()
@@ -33356,8 +33498,13 @@ async def _proxy_to_external_provider(
                             if not bucket:
                                 _CANCEL_REGISTRY.pop(key, None)
 
+        _codex_body = _codex_stream()
+        _codex_stops = _normalize_stop_sequences(payload.stop)
+        if _codex_stops:
+            # Codex is not sent stop sequences either, so the cut is made here as for other providers.
+            _codex_body = _sse_frames_with_stops(_codex_body, _codex_stops, model)
         return StreamingResponse(
-            _codex_stream(),
+            _codex_body,
             media_type = "text/event-stream",
             headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -33434,6 +33581,8 @@ async def _proxy_to_external_provider(
         and not _memory_tool_requested(payload)
         and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
         and not payload.compact_context
+        # The peer never sees a scheduled task's MCP server scope, so its catalog would replace it.
+        and getattr(payload, "_scheduled_mcp_server_ids", None) is None
         # The peer authenticates as the owner: a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
         and not payload.bypass_permissions
@@ -34225,6 +34374,15 @@ async def _proxy_to_external_provider(
         # Stops FastFlowLM for a waiting swap; a durable run has no client disconnect, so this is its only Stop.
         if managed is not None or getattr(cancel_event, "durable", False):
             gen = _stop_on_cancel(gen, cancel_event)
+        _stop = _normalize_stop_sequences(payload.stop)
+        # Providers are not sent stop sequences, so the cut is made here (connection-model routes relay their own).
+        if (
+            _stop
+            and payload.stream
+            and not _non_stream_custom_responses
+            and _connection_model_ref(payload.model) is None
+        ):
+            gen = _enforce_stop_sequences(gen, _stop, model)
         disconnect_task = asyncio.create_task(_watch_disconnect()) if run_studio_tool_loop else None
 
         def _managed_cut_short() -> bool:
@@ -36102,6 +36260,8 @@ async def produce_openai_chat_completions(
 
     _npu = peek_npu_backend()
     _using_npu = _npu is not None and _npu.is_loaded and routed_slot.get() is None
+    if payload._scheduled_seed is not None and not _using_npu:
+        payload.seed = payload._scheduled_seed
     # Auto-switching also selects kept slots: budget facts against the serving model.
     _messages_before_memory = payload.messages
     apply_to_request(
@@ -36210,7 +36370,7 @@ async def produce_openai_chat_completions(
         backend = await asyncio.to_thread(get_inference_backend)
         if not backend.active_model_name:
             await _raise_no_model_loaded(
-                "No model loaded. Call POST /inference/load first.",
+                "No model loaded. Call POST /models/load first.",
                 _switch_model_for_payload(payload),
                 request,
                 status = 400,
@@ -42821,6 +42981,44 @@ def _active_mlx_backend():
     return None
 
 
+def _managed_engine_reuse_ok(managed_engine_ok: bool, fastapi_request) -> bool:
+    """A server engine resident answers only an endpoint that relays to it, and no alias whose
+    launch settings it was not started with."""
+    return managed_engine_ok and _request_alias(fastapi_request) is None
+
+
+def _managed_engine_alive(backend) -> bool:
+    engine = getattr(backend, "_managed_engine", None)
+    if engine is None:
+        return True
+    try:
+        return bool(engine.alive())
+    except Exception:
+        return False
+
+
+def _managed_engine_gguf_entry(backend) -> Optional[dict]:
+    name = getattr(backend, "active_model_name", None)
+    models = getattr(backend, "models", None)
+    if (
+        not name
+        or not isinstance(models, dict)
+        or getattr(backend, "_managed_engine", None) is None
+    ):
+        return None
+    entry = models.get(name) or {}
+    if not is_managed_engine(entry.get("engine")):
+        return None
+    if not (entry.get("gguf_variant") or entry.get("gguf_hf_repo")):
+        return None
+    return entry if _managed_engine_alive(backend) else None
+
+
+def _managed_engine_gguf_variant(backend) -> Optional[str]:
+    entry = _managed_engine_gguf_entry(backend)
+    return (entry or {}).get("gguf_variant") or None
+
+
 def _active_managed_engine_backend():
     backend = _peek_inference_backend()
     name = getattr(backend, "active_model_name", None)
@@ -44214,7 +44412,9 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         default_body = await _default_embeddings_request_body(request)
         if default_body is not None and not await asyncio.to_thread(_stashed_gguf_embeds):
             return await _studio_embeddings(request, default_body, current_subject)
-    body = await _auto_switch_from_request_body(request, current_subject, gguf_only = True)
+    body = await _auto_switch_from_request_body(
+        request, current_subject, gguf_only = True, managed_engine_ok = False
+    )
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded:
         # With the slot empty, refuse a decisive repo:QUANT rather than answer from another space.
@@ -48966,6 +49166,157 @@ class _StopSequenceFilter:
         return out
 
 
+class _ThinkAwareStops:
+    """Stops for visible text only: the provider proxy relays thinking as <think>...</think> in
+    content, and a speaker label quoted in reasoning must not end the reply."""
+
+    _MARKERS = {False: "<think>", True: "</think>"}
+
+    def __init__(self, stops: Any) -> None:
+        self.stop = _StopSequenceFilter(stops)
+        self.thinking = False
+        self.tag = ""  # a possible marker split across chunks
+
+    @property
+    def hit(self) -> Optional[str]:
+        return self.stop.hit
+
+    @property
+    def held(self) -> str:
+        return self.stop.held + self.tag
+
+    def feed(self, text: str) -> str:
+        text, self.tag, out = self.tag + text, "", []
+        while text and self.stop.hit is None:
+            marker = self._MARKERS[self.thinking]
+            index = text.find(marker)
+            if index < 0:
+                keep = next(
+                    (
+                        n
+                        for n in range(min(len(marker) - 1, len(text)), 0, -1)
+                        if marker.startswith(text[-n:])
+                    ),
+                    0,
+                )
+                body, self.tag = text[: len(text) - keep], text[len(text) - keep :]
+                out.append(body if self.thinking else self.stop.feed(body))
+                break
+            body, text = text[:index], text[index + len(marker) :]
+            if self.thinking:
+                out.append(body + marker)
+            else:
+                out.append(self.stop.feed(body))
+                if self.stop.hit is not None:
+                    break
+                out.append(self.stop.flush() + marker)
+            self.thinking = not self.thinking
+        return "".join(out)
+
+    def flush(self) -> str:
+        out, self.tag = self.stop.flush() + self.tag, ""
+        return out
+
+
+async def _enforce_stop_sequences(gen, stops: list[str], model: str):
+    """Applies ``stops`` to the OpenAI SSE lines of a provider that was not sent them."""
+    stop = _ThinkAwareStops(stops)
+    last_id = None
+
+    def text_chunk(text: str) -> str:
+        return "data: " + json.dumps(
+            {
+                "id": last_id or f"chatcmpl-{uuid.uuid4().hex}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model,
+                "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}],
+            }
+        )
+
+    def held_chunk() -> Optional[str]:
+        held = stop.flush()
+        return text_chunk(held) if held else None
+
+    try:
+        async for line in gen:
+            if _is_openai_sse_done(line):
+                held = held_chunk()
+                if held:
+                    yield held
+                yield line
+                return
+            chunk = None
+            if line.startswith("data:"):
+                try:
+                    chunk = json.loads(line[5:].strip())
+                except ValueError:
+                    chunk = None
+            choices = chunk.get("choices") if isinstance(chunk, dict) else None
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                if isinstance(chunk, dict) and chunk.get("error") is not None:
+                    # The client stops reading at an error, so the reply keeps only what came before it.
+                    held = held_chunk()
+                    if held:
+                        yield held
+                yield line
+                continue
+            last_id = chunk.get("id") or last_id
+            choice = choices[0]
+            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else None
+            if delta is not None and isinstance(delta.get("content"), str):
+                delta["content"] = stop.feed(delta["content"])
+            tool_boundary = chunk.get("_toolEvent") is not None or bool(
+                (delta or {}).get("tool_calls")
+            )
+            if tool_boundary and stop.held and stop.hit is None:
+                # Text before a tool goes out before it: the chat records where in the reply each call came.
+                yield text_chunk(((delta or {}).pop("content", None) or "") + stop.flush())
+            if choice.get("finish_reason") is not None and stop.held:
+                # The reply ended partway into a stop sequence, so what was held back is text.
+                choice["delta"] = {
+                    **(delta or {}),
+                    "content": ((delta or {}).get("content") or "") + stop.flush(),
+                }
+            if stop.hit is not None:
+                choice["finish_reason"] = None
+                yield "data: " + json.dumps(chunk)
+                choice["delta"] = {}
+                choice["finish_reason"] = "stop"
+                yield "data: " + json.dumps(chunk)
+                yield "data: [DONE]"
+                return
+            yield "data: " + json.dumps(chunk)
+        # A provider that closes without [DONE] still gets the text held back as a possible stop.
+        held = held_chunk()
+        if held:
+            yield held
+    except Exception:
+        # The error reported after this ends the reply, so the held text goes out first.
+        held = held_chunk()
+        if held:
+            yield held
+        raise
+    finally:
+        # Ends the provider request once the stop is seen.
+        await gen.aclose()
+
+
+async def _sse_frames_with_stops(frames, stops: list[str], model: str):
+    """``_enforce_stop_sequences`` over framed SSE events, each ending in a blank line."""
+
+    async def lines():
+        async for frame in frames:
+            yield frame.rstrip("\n")
+
+    try:
+        async for line in _enforce_stop_sequences(lines(), stops, model):
+            yield f"{line}\n\n"
+    finally:
+        # Closing the line view does not close the stream under it: end the provider request too.
+        await frames.aclose()
+
+
 def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -> dict:
     """Native thinking arrives as <think> markup in content (the Studio chat's form): hand it to the
     emitter as reasoning_content, and apply the stop sequences to what remains visible."""
@@ -49255,7 +49606,7 @@ async def _anthropic_messages_via_connection(
         "tools": anthropic_tools_to_openai(payload.tools or []) or None,
         "tool_choice": anthropic_tool_choice_to_openai(payload.tool_choice),
         "max_tokens": payload.max_tokens,
-        "stop": _normalize_stop_sequences(payload.stop_sequences),
+        # No stop here: _anthropic_events_from_openai_sse cuts at it and reports which sequence hit.
         "temperature": payload.temperature,
         "top_p": payload.top_p,
         "top_k": payload.top_k,
@@ -49377,6 +49728,8 @@ async def anthropic_count_tokens(
             _in_process_refusal is not None or await asyncio.to_thread(get_device) != DeviceType.MLX
         ),
         gguf_only_reason = _in_process_refusal,
+        # The Messages count refuses a server engine resident (_refuse_resident_count).
+        managed_engine_ok = False,
     )
 
     llama_backend = get_llama_cpp_backend()
@@ -50139,6 +50492,7 @@ async def anthropic_messages(
         claim_resident = False,
         gguf_only = _in_process_refusal is not None,
         gguf_only_reason = _in_process_refusal,
+        managed_engine_ok = _in_process_refusal is None,
         image_preflight = _anthropic_image_preflight,
     )
     llama_backend = get_llama_cpp_backend()
@@ -57603,7 +57957,8 @@ async def diffusion_status(
     from core.inference.diffusion_engine_router import annotate_status, get_active_diffusion_engine
     from hub.utils.host_paths import redact_host_paths
 
-    engine = get_active_diffusion_engine()
+    # Off the loop: the first poll imports and builds the backend, which under host-memory pressure takes seconds.
+    engine = await asyncio.to_thread(get_active_diffusion_engine)
     # What active_status() answers, with the load id of the same state, so an unload can name
     # exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
@@ -57721,6 +58076,18 @@ async def diffusion_load_progress(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
+    # Off the loop: load_progress() walks the Hub cache (a stat per blob) and the first call builds the
+    # backend; on a busy disk or under host-memory pressure either takes seconds and would stall every request.
+    answer = await asyncio.to_thread(_diffusion_load_progress_answer)
+    if not isinstance(answer, dict):
+        return answer
+    from hub.utils.host_paths import redact_load_progress
+
+    return DiffusionLoadProgressResponse(**redact_load_progress(answer, via_api_key = via_api_key))
+
+
+def _diffusion_load_progress_answer():
+    """A ready response (saving, preparing, hidden), or the engine's raw progress dict for the route to redact."""
     from core.inference.chat_swap_kv import saving_progress
 
     saving = saving_progress("image")
@@ -57739,9 +58106,7 @@ async def diffusion_load_progress(
         return account_access.hidden_resident_response()
     progress = get_active_diffusion_engine().load_progress()
     log_media_load_progress("image", progress.get("phase"), progress.get("fraction"))
-    from hub.utils.host_paths import redact_load_progress
-
-    return DiffusionLoadProgressResponse(**redact_load_progress(progress, via_api_key = via_api_key))
+    return progress
 
 
 @studio_router.get("/images/generate-progress", response_model = DiffusionGenerateProgressResponse)

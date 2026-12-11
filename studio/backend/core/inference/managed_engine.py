@@ -796,6 +796,7 @@ class ManagedEngine:
         self.model = None
         self.context = 0
         self.phase = "starting"
+        self.download_bytes = None
         self._cancel = threading.Event()
         self._lock = threading.RLock()
         self._lease = None
@@ -1406,8 +1407,15 @@ class ManagedEngine:
                 # Data-parallel ranks each report their own count; the tightest binds all.
                 self._mamba_blocks = min(int(limit.group(2)), self._mamba_blocks or 1 << 30)
             stage = (self.server or self.adapter).progress(line)
+            # Downloads come before the weights load: a later "x of y GB" line is the engine's own log.
+            if stage == "downloading" and self.phase not in ("starting", "downloading"):
+                stage = None
             if stage and self.phase != "ready":
                 self.phase = stage
+                if stage == "downloading" and self.server is not None:
+                    self.download_bytes = self.server.download(line) or self.download_bytes
+                else:
+                    self.download_bytes = None
             try:
                 clean = self._redact_output(line, exact_secrets)
             except Exception:
@@ -1731,14 +1739,28 @@ class ManagedEngine:
         if continuing:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
+        from .external_provider import StudioTimingClock
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
 
         thinking = False
+        clock = StudioTimingClock()
+        engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
-            if event.get("usage") and stats_holder is not None:
-                stats_holder.setdefault("stats", {})["usage"] = event["usage"]
+            if stats_holder is not None:
+                if isinstance(event.get("timings"), dict):
+                    engine_timed = True
+                    stats_holder.setdefault("stats", {})["timings"] = event["timings"]
+                clock.observe(event)
+                if event.get("usage"):
+                    stats = stats_holder.setdefault("stats", {})
+                    stats["usage"] = event["usage"]
+                    # vLLM and SGLang report none; the last usage update covers the whole reply.
+                    if not engine_timed:
+                        measured = clock.timings(event["usage"])
+                        if measured is not None:
+                            stats["timings"] = measured
             if event.get("error"):
                 error = event["error"] if isinstance(event["error"], dict) else {}
                 constrained = payload.get("response_format", {"type": "text"}) != {"type": "text"}

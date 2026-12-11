@@ -461,10 +461,12 @@ jobs:
               tests/diffusion
               tests/kaggle
               tests/test_cpu*.py
+              tests/test_dp*.py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_ge*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
+              tests/test_sh*.py
               tests/test_to*.py
               tests/test_w*.py
               tests/test_y*.py
@@ -472,11 +474,16 @@ jobs:
               --deselect tests/test_model_registry.py::test_all_model_registration
           # Gloo files starting with d, i, m, s or u run here or in rest-3, not in distributed-cpu-ci.yml;
           # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
+          # Collection order is the order xdist hands tests out. The multi-process gloo files (Muon
+          # DDP / FSDP2, Ulysses, DDP) go first, so the light files fill the other workers while they
+          # run; listed last they ran nearly alone for 7-11 minutes and pushed the shard past 2100 s.
           - shard: rest-2
             selection: >-
-              tests/security
-              tests/test_[disu]*.py
               tests/test_mu*.py
+              tests/test_[iu]*.py
+              tests/test_d[!p]*.py
+              tests/security
+              tests/test_s[!h]*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -496,7 +503,7 @@ jobs:
             studio/backend/requirements/*.txt
 
       # node and uv are optional; dependent suites self-skip without them.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 

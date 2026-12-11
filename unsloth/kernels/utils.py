@@ -526,7 +526,18 @@ def _fp8_lora_state(base_layer, W):
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is None or W.requires_grad:
         return None
+    if getattr(type(state), "_unsloth_int8_nf4", False):
+        # W is the state's proxy; the codes follow the packed 4-bit master.
+        return state.refresh(base_layer.weight)
     return state.refresh(W)
+
+
+def _int8_nf4_proxy(base_layer, W):
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
+        if state.refresh(base_layer.weight).wq is not None:
+            return state.proxy
+    return W
 
 
 def _is_packed_state(quant_state):
@@ -544,6 +555,8 @@ def get_lora_parameters(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None:
+        W = _int8_nf4_proxy(base_layer, W)
 
     # Optionally apply fake quantization to base layer weights for QAT.
     if hasattr(base_layer, "weight_fake_quantizer"):
@@ -623,6 +636,8 @@ def get_lora_parameters_bias(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None:
+        W = _int8_nf4_proxy(base_layer, W)
 
     W_quant = getattr(W, "quant_state", None)
     if W_quant is None:
@@ -672,6 +687,21 @@ def get_lora_parameters_bias(proj):
         proj.scaling[adapter],
         base_layer.bias,
     )
+
+
+def get_lora_master_parameters_bias(proj):
+    base_layer = getattr(proj, "base_layer", proj)
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not getattr(type(state), "_unsloth_int8_nf4", False):
+        return get_lora_parameters_bias(proj)
+    del base_layer.__dict__["_unsloth_fp8_lora"]
+    try:
+        W, W_quant, A, B, s, bias = get_lora_parameters_bias(proj)
+    finally:
+        base_layer.__dict__["_unsloth_fp8_lora"] = state
+    if W.device != state.device:
+        W = W.data.to(state.device)
+    return W, W_quant, A, B, s, bias
 
 
 def _unpack_quant_state(quant_state):
@@ -2752,7 +2782,7 @@ def matmul_lora(
 
     if X.dim() == 3:
         batch, seq_len, d = X.shape
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, X.shape[-1])
         reshape = True
     else:
         reshape = False

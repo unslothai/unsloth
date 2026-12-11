@@ -26,6 +26,7 @@ _STATE_KEYS = ("state1", "state2")
 # Per-parameter history vectors bitsandbytes keeps next to the moments: gnorm_vec (percentile_clipping
 # < 100: the last 100 squared gradient norms, of this rank's shard) and unorm_vec (max_unorm > 0).
 _AUX_KEYS = {"gnorm_vec": 100, "unorm_vec": 1}
+_GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
 _TORCH_ADAM_KEYS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
@@ -301,6 +302,9 @@ class _LocalShardMixin:
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
+        preflight = getattr(self, "_unsloth_preflight_overrides", None)
+        if preflight is not None:
+            preflight()
         paged = bool(getattr(self, "is_paged", False))
         fence = paged or _off_default_stream(self)
         p = None
@@ -323,6 +327,17 @@ class _LocalShardMixin:
 
     @torch.no_grad()
     def update_step(self, group, p, gindex, pindex):
+        state = self.state.get(p)
+        if state and state.pop(_GNORM_UNSEEDED, False):
+            # bitsandbytes fills the history only on step 1; a resumed step would clip against zeros.
+            gnorm_vec = state.get("gnorm_vec")
+            if gnorm_vec is not None and state.get("step", 0) >= 1 and p.grad is not None:
+                grad = _local_grad(p.grad, _dtensor_class())
+                gnorm_vec.copy_(
+                    torch.linalg.vector_norm(grad, dtype = torch.float32)
+                    .square()
+                    .expand_as(gnorm_vec)
+                )
         return self._shard_call("update_step", group, p, gindex, pindex, with_grad = True)
 
     def prefetch_state(self, p):
@@ -435,12 +450,19 @@ class _LocalShardMixin:
             else:
                 target.copy_(value.to(device = target.device, dtype = target.dtype))
         for key in _AUX_KEYS:
-            value = saved.get(key)
-            if value is None or key not in raw:
+            if key not in raw:
                 continue
-            value = _local_grad(value, DTensor)
-            if value.numel() == raw[key].numel():  # another world size: the vector starts fresh
+            value = saved.get(key)
+            if value is not None:
+                value = _local_grad(value, DTensor)
+            if value is not None and value.numel() == raw[key].numel():
                 raw[key].copy_(value.reshape(raw[key].shape).to(raw[key].device, raw[key].dtype))
+                restored = key != "gnorm_vec" or bool(raw[key].any())
+            else:
+                restored = False
+            # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
+            if key == "gnorm_vec" and not restored:
+                raw[_GNORM_UNSEEDED] = True
 
     def load_state_dict(self, state_dict, *args, **kwargs):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
