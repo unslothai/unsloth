@@ -574,16 +574,25 @@ def _paged_fits(optimizer, paged, fresh_bytes, device):
     except Exception:
         optimizer.__dict__[_PAGED_RESIDENT] = None
         return False
+    margin = _paged_margin(total)
+    if need + margin > total:
+        # never all on the card with the margin free; creating it may have evicted its own first buffers
+        optimizer.__dict__[_PAGED_RESIDENT] = None
+        return False
     key = tuple(map(id, paged))
     last = optimizer.__dict__.get(_PAGED_RESIDENT)
+    credited = 0
     if last is not None and last[0] == key:
         missing = min(need, abs(free - last[1] + reserved - last[2]))
     else:
-        missing = max(0, need - fresh_bytes)
+        credited = min(need, fresh_bytes)
+        missing = need - credited
+    fits = free >= missing + margin
     # Either step (this launch or bitsandbytes' per weight) leaves all of it on the card when the missing part fits.
-    fits_now = free >= missing
+    # Creation credit holds only with the margin still free: a card it filled may have evicted earlier buffers.
+    fits_now = free >= missing and (fits or not credited)
     optimizer.__dict__[_PAGED_RESIDENT] = (key, free - missing, reserved) if fits_now else None
-    return free >= missing + _paged_margin(total)
+    return fits
 
 
 def _prefetch(paged):

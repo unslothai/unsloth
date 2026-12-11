@@ -92,6 +92,11 @@ assert fits(opt, [eight], 13 * GB) and not fits(opt, [eight], 3 * GB)
 assert fits(new(), [eight], 2 * GB, fresh = 8 * GB)
 assert not fits(new(), [eight], GB, fresh = 8 * GB)
 assert not fits(new(), [eight], 2 * GB, fresh = 4 * GB)  # 4 GiB of it not known to be on the card
+# fresh state that cannot sit on the card with the margin free is never credited (its creation may have evicted
+# its own first buffers), nor is a declined creation remembered as resident
+assert not fits(new(), [huge := torch.zeros(1, dtype = torch.uint8).expand(20 * GB)], 2 * GB, fresh = 20 * GB)
+opt = new()
+assert not fits(opt, [eight], GB, fresh = 8 * GB) and not fits(opt, [eight], 3 * GB)
 # a state larger than the card is never admitted, however free memory moves afterwards
 huge = torch.zeros(1, dtype = torch.uint8).expand(20 * GB)
 opt = new()
