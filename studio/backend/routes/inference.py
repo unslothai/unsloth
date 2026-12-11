@@ -12165,6 +12165,7 @@ async def _reject_unservable_model(
         # answers a bare "load a model first".
         await asyncio.to_thread(_refuse_audio_cpp_asr, requested_model)
         from core.inference.ensure_model import not_resident_with_switch_off
+
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
         raise not_resident_with_switch_off("audio", requested_model).http_exception(path)
 
@@ -12414,7 +12415,6 @@ def _names_audio_cpp_model(requested_model: Optional[str]) -> bool:
 
 def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
     from core.inference.audio_cpp_models import asr_refusal
-
     message = asr_refusal(requested_model)
     if message:
         raise HTTPException(status_code = 400, detail = message)

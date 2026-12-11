@@ -337,7 +337,9 @@ def test_a_speech_to_text_model_refused_from_the_main_slot_names_where_it_runs(h
     for place in ("Transcribe page", "/v1/audio/transcriptions", "Settings > Voice"):
         assert place in message
     tts = "someone/Kokoro-GGUF"
-    _put(_snapshot(hub, tts), "kokoro-q8_0.gguf", _gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC))
+    _put(
+        _snapshot(hub, tts), "kokoro-q8_0.gguf", _gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC)
+    )
     assert acm.asr_refusal(tts) is None
     assert acm.asr_refusal("unsloth/Qwen3-0.6B-GGUF") is None
 

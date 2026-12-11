@@ -1176,7 +1176,9 @@ def test_management_load_refuses_a_speech_to_text_model_before_llama_server(
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
     acm.forget()
-    gguf = _put(_snapshot(tmp_path, asr), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime"))
+    gguf = _put(
+        _snapshot(tmp_path, asr), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
     monkeypatch.setattr(
         _no_local_gguf, "resolve_local_gguf", lambda *a, **k: (str(gguf), "Q8_0", asr)
     )

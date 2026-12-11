@@ -821,7 +821,9 @@ def _asr_gguf(tmp_path, monkeypatch):
     monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
     acm.forget()
     repo = "someone/AudioCPP-Voxtral-GGUF"
-    gguf = _put(_snapshot(tmp_path, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime"))
+    gguf = _put(
+        _snapshot(tmp_path, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
     assert acm.resolve(repo, network = False).task == "asr"
     yield repo, str(gguf)
     acm.forget()
