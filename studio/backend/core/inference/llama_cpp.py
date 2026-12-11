@@ -13540,14 +13540,14 @@ class LlamaCppBackend:
 
     def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str], gpu_indices) -> bool:
         """ROCm plan on discrete cards of an AMD-only host: HIP beside CUDA proves nothing about the card,
-        the planned GPUs (not the host's iGPU) decide unified memory, and an unclassified GPU keeps the step."""
+        the planned GPUs (not the host's iGPU) decide unified memory, and an unreadable GPU keeps the step."""
         if (
             not gpu_indices
             or _metal_capable_host()
             or self._is_vulkan_backend(binary)
             or self._is_sycl_only_backend(binary)
             or not ("hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm())
-            or not set(gpu_indices) <= (self._rocm_classified_gpu_ids() or set())
+            or not self._rocm_classification_answered()
             or self._amd_apu_wants_unified_memory(list(gpu_indices))
         ):
             return False
@@ -15920,22 +15920,6 @@ class LlamaCppBackend:
             return True
         except Exception:
             return False
-
-    @staticmethod
-    def _rocm_classified_gpu_ids() -> Optional[set[int]]:
-        """PHYSICAL ids ROCm torch can tell apart as APU or discrete; None when it can't (no ROCm torch or device)."""
-        try:
-            import torch
-
-            if not LlamaCppBackend._torch_is_rocm(torch) or not torch.cuda.is_available():
-                return None
-            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
-            return {
-                physical_ids[o] if physical_ids is not None and o < len(physical_ids) else o
-                for o in range(torch.cuda.device_count())
-            }
-        except Exception:
-            return None
 
     @staticmethod
     def _rocm_unified_memory_gpu_ids() -> set[int]:
