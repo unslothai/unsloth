@@ -1065,9 +1065,6 @@ def _write_merged_tensor(
     resident = None,
     owner = None,
 ):
-    """Merge one target into `dst` and return its byte count. Model-order tensors stream in row tiles: each
-    tile's source bytes are compared with the loaded blocks, merged, requantized and written, so no whole-tensor
-    copy of the source or the result is held. q / k (rows possibly permuted) take the whole-tensor path."""
     nbytes = _tensor_nbytes(info)
     if info["name"].endswith(_ROTARY_TENSORS):
         payload = _merged_tensor_bytes(src, info, layer, adapters, config, resident, owner)

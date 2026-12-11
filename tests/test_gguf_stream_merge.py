@@ -57,9 +57,7 @@ def _legacy_q4_edge_input():
     return torch.from_numpy(x)
 
 
-# ggml's quantize_row_q4_0_ref / quantize_row_q4_1_ref sha256s for `_legacy_q4_edge_input()`: all-zero and
-# signed-zero blocks, constants, +/- extremum ties in both orders, codes on the .5 rounding edge, large and tiny
-# scales, float32 subnormals.
+# ggml's quantize_row_q4_0_ref / quantize_row_q4_1_ref sha256s for `_legacy_q4_edge_input()`.
 _GGML_LEGACY_Q4_EDGES = {
     2: "8240b34df1514b5d3b56b24e838883b5db4eac5fe4d2a7088bb7100d1e9939ed",
     3: "7779710230bb0e8ef3cc0fb28fa6f6bb965d057a6b1a786b2d536cfc0c804ccc",
@@ -327,7 +325,6 @@ def test_legacy_q4_targets_merge_directly(tmp_path, method, type_name):
             layer, list(layer.active_adapters), "cpu"
         )
         blocks = rq.quantize_rows(expected, base.ggml_type)
-        # llama.cpp stores q / k rows permuted: put the requantized model rows in the file's order.
         packed = gp._resident_packed(base)
         source = torch.from_numpy(np.ascontiguousarray(tensor.data)).reshape(packed.shape)
         order = sm._row_order(packed, source, packed.shape[0], plan["config"], name)
@@ -710,8 +707,6 @@ def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
 
 
 class _RecordedFile:
-    """A file whose write / readinto sizes outside `_copy_range` are recorded (the rest is the real file's)."""
-
     def __init__(self, handle, sizes, copying):
         self._handle, self._sizes, self._copying = handle, sizes, copying
 
@@ -759,8 +754,6 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
     )
     monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
     assert _write(plan, tmp_path / "tiled.gguf") == whole
-    # q / k keep the whole-tensor path (their rows may be permuted); every other target is read and written a
-    # row tile at a time, never as one whole payload.
     rotary = ("attn_q.weight", "attn_k.weight")
     tiled = [info for info, *_ in plan["targets"] if not info["name"].endswith(rotary)]
     assert tiled
@@ -772,7 +765,6 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
         assert nbytes not in sizes, info["name"]
         assert sizes.count(tile) >= 2, info["name"]
 
-    # A mismatch in the last row of a tiled target is still caught.
     info, _, layer, _ = next(t for t in plan["targets"] if t[0]["name"].endswith("ffn_down.weight"))
     with torch.no_grad():
         gp._resident_packed(layer.get_base_layer())[-1, 0] ^= 1

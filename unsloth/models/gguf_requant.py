@@ -241,10 +241,9 @@ def _pack_q4_legacy(
     bias,
     minimum = None,
 ):
-    """ggml's legacy 4-bit block: fp16 d [, fp16 m], then x[j] | x[j + 16] << 4 from (int8_t)(x * id + bias)."""
+    """ggml's legacy 4-bit codes: (int8_t)(x * id + bias), with the bias supplying the rounding."""
     inverse = torch.where(d != 0, _rdiv(1.0, torch.where(d != 0, d, 1.0)), 0.0)
     shifted = x if minimum is None else x - minimum[:, None]
-    # Separate multiply and add (no fused rounding), then truncate toward zero and cap at 15, as the C casts do.
     # A float32-subnormal d makes id infinite; x86's float to int conversion then yields 0, so keep 0 there.
     scaled = shifted * inverse[:, None] + bias
     scaled = torch.where(torch.isfinite(scaled), scaled, 0.0)
@@ -254,17 +253,14 @@ def _pack_q4_legacy(
 
 
 def _quantize_q4_0(x):
-    # ggml keeps the first value of largest magnitude (strict >, from +0): argmax returns the first tie.
+    # First max |x| wins ties (ggml's strict >); an all-zero block gives d = +0 / -8 = -0 for any zero signs.
     index = x.abs().argmax(dim = -1, keepdim = True)
     extremum = torch.gather(x, -1, index).squeeze(-1)
-    # An all-zero block keeps max = +0, so d = +0 / -8 = -0 whatever the zeros' signs.
     extremum = torch.where(extremum != 0, extremum, 0.0)
     return _pack_q4_legacy(x, extremum / -8, 8.5)
 
 
 def _quantize_q4_1(x):
-    # ggml keeps the first minimum and maximum (strict < / >): argmin / argmax return the first tie, so signed
-    # zeros keep the sign of the first zero in the block.
     minimum = torch.gather(x, -1, x.argmin(dim = -1, keepdim = True)).squeeze(-1)
     maximum = torch.gather(x, -1, x.argmax(dim = -1, keepdim = True)).squeeze(-1)
     return _pack_q4_legacy(x, (maximum - minimum) / 15, 0.5, minimum)
