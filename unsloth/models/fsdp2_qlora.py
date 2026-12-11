@@ -188,9 +188,9 @@ def fsdp2_quant_storage_dtype(dtype):
 
 
 def _quantize_4bit_underallocates():
-    """bitsandbytes sizes float packed storage as (n + 1) // (2 * itemsize) elements, so a weight whose
-    ceil(n / 2) bytes do not fill the last element gets a short buffer. Probed on the meta device;
-    builds without the op (0.45) count as affected."""
+    """bitsandbytes <= 0.50 sizes float packed storage as (n + 1) // (2 * itemsize) elements, so a weight whose
+    ceil(n / 2) bytes do not fill the last element gets a short buffer (0.51 rounds up, and is left unwrapped).
+    Probed on the meta device; builds without the op (0.45) count as affected."""
     try:
         import bitsandbytes  # noqa: F401
         packed = torch.ops.bitsandbytes.quantize_4bit(
