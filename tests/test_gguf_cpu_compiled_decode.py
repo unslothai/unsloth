@@ -172,3 +172,51 @@ def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
         fast = ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16, fast_cpu = True)
     assert fast.device.type == "cpu"
     assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16))
+
+
+def test_compiled_decoder_writes_into_the_output_slice(fresh):
+    # The compiled graph takes the destination slice: decode, cast and store fuse, no float32 tile per slice.
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            calls.append(tuple(a.dtype for a in args))
+            return fn(*args)
+
+        return run
+
+    fresh.setattr(torch, "compile", fake_compile)
+    name = "Q4_K"
+    t = ref.GGML_TYPE_IDS[name]
+    rows, cols = 64, 512
+    packed = _blocks(name, rows, cols)
+    for dtype in (torch.bfloat16, torch.float32):
+        calls.clear()
+        fast = ref.dequantize_gguf(packed, t, (rows, cols), dtype, fast_cpu = True)
+        assert torch.equal(fast, ref.dequantize_gguf(packed, t, (rows, cols), dtype))
+        assert calls and all(c == (torch.uint8, dtype) for c in calls), calls
+
+
+def test_each_type_compiles_its_own_code_object():
+    # Dynamo keeps graphs per code object: one shared writer for every type hit the recompile limit (8) and sent
+    # later types back to eager decode.
+    fn = ref._DEQUANT[ref.GGML_TYPE_IDS["Q4_K"]]
+    codes = {ref._writer(fn, t).__code__ for t in ref._DEQUANT}
+    assert len(codes) == len(ref._DEQUANT)
+
+
+def test_many_types_and_dtypes_stay_compiled(fresh):
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    for name in sorted(_F16_FIELDS):
+        t = ref.GGML_TYPE_IDS[name]
+        packed = _blocks(name, 64, 512)
+        for dtype in (torch.bfloat16, torch.float32, torch.float16):
+            fast = ref.dequantize_gguf(packed, t, (64, 512), dtype, fast_cpu = True)
+            assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 512), dtype)), (
+                name,
+                dtype,
+            )
+        assert callable(ref._CPU_DECODERS[t][1]), name
