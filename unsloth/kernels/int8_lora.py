@@ -1368,6 +1368,19 @@ def _is_bnb_4bit_weight(weight) -> bool:
     )
 
 
+def _quant_state_on(quant_state, device):
+    """A 4-bit quant state (absmax, code, nested state) on `device`, in place: a weight loaded into host RAM brings
+    host scales, and the CUDA decoder reads the scales where the packed bytes are."""
+    absmax = getattr(quant_state, "absmax", None)
+    if (
+        isinstance(absmax, torch.Tensor)
+        and absmax.device != device
+        and callable(getattr(quant_state, "to", None))
+    ):
+        quant_state.to(device)
+    return quant_state
+
+
 def _nf4_dense(weight, quant_state, device):
     from .utils import fast_dequantize
     packed = weight if weight.device == device else weight.to(device)
@@ -1408,11 +1421,13 @@ class Int8NF4BaseState(Int8LoRABaseState):
             self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
                 (N, K), (0, 1)
             )
-        if self.device.type != "cuda":
+        if self.device.type != "cuda" or getattr(self.quant_state, "quant_type", "nf4") != "nf4":
+            # Off the GPU, or a loaded FP4 weight (the int8 base was measured on NF4 only): the 4-bit kernels.
             self.wq = self.ws = self.wqt = None
             self._key = key
             return self
         with torch.inference_mode(False), torch.no_grad():
+            _quant_state_on(self.quant_state, self.device)
             dense = _nf4_dense(weight.detach(), self.quant_state, self.device)
             self.wq, self.ws = quantize_weight(dense)
             del dense
@@ -1498,6 +1513,23 @@ def nf4_eligible_base(module) -> Optional[str]:
     return None
 
 
+def _nf4_requantize_after_load(module, incompatible_keys):
+    """Re-quantize only when the load changed the packed weight (a new tensor or an in-place copy): PyTorch runs
+    this hook on every load that visits the module, adapter-only loads (strict=False) included."""
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None:
+        return
+    weight = module.weight
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is not None and getattr(quant_state, "quant_type", "nf4") != "nf4":
+        # A loaded FP4 weight: the int8 base was measured on NF4 only, so the layer goes back to its 4-bit kernels
+        # (its weight and scales on the GPU the int8 base ran on).
+        _quant_state_on(quant_state, state.device)
+        _fp8.detach_fp8_lora_base(module)
+        return
+    state.refresh(weight)
+
+
 def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
     import types
 
@@ -1512,7 +1544,7 @@ def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
         module._apply = types.MethodType(_fp8_base_apply, module)
         # A compiled forward skips refresh(): a loaded weight re-quantizes here, as for a 16-bit base.
         module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
-            _fp8_requantize_after_load
+            _nf4_requantize_after_load
         )
     if offload:
         state.offload(module)

@@ -774,9 +774,14 @@ class Fp8LoRABaseState:
 
     @staticmethod
     def _weight_key(weight):
+        try:
+            version = weight._version
+        except RuntimeError:
+            # An inference tensor has no version counter (and cannot change in place): its storage identifies it.
+            version = None
         return (
             weight.data_ptr(),
-            weight._version,
+            version,
             weight.device,
             weight.dtype,
             tuple(weight.shape),
