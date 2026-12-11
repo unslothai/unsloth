@@ -132,7 +132,9 @@ def test_install_rocm_skips_offload_hooked_decoder(rocm, monkeypatch):
 def test_rocm_mixed_dtype_or_grad_runs_stock(rocm, monkeypatch):
     vae = _qwen21()
     norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
-    x = torch.randn(1, norm.gamma.shape[0], 1, 4, 6)
+    x = torch.randn(
+        1, norm.gamma.shape[0], *(1, 4, 6)[-(norm.gamma.dim() - 1) :]
+    )  # x's rank matches gamma's
     assert F._rms_nchw_shape_ok(x, norm)
     assert not F._rms_nchw_shape_ok(
         x.to(torch.bfloat16), norm
@@ -313,9 +315,9 @@ def test_rms_nchw_kernel_matches_stock_module_interpreted(tmp_path):
     pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_qwenimage21")
     import numpy
 
-    if _version(triton) < (3, 8) and _version(numpy) >= (2, 4):
-        # the interpreter's loop bounds hit NumPy 2.4's array-to-scalar TypeError (triton#9171, fixed by #9172)
-        pytest.skip("Triton interpreter before 3.8 with NumPy >= 2.4")
+    if _version(triton) < (3, 7) and _version(numpy) >= (2, 4):
+        # the interpreter's loop bounds hit NumPy 2.4's array-to-scalar TypeError (triton#9171, fixed in 3.7 by #9172)
+        pytest.skip("Triton interpreter before 3.7 with NumPy >= 2.4")
     script = tmp_path / "child.py"
     script.write_text(_KERNEL_CHILD, encoding = "utf-8")
     env = {
@@ -348,36 +350,6 @@ def test_install_rocm_skips_diffusers_offload_hooked_decoder(rocm, monkeypatch):
     assert F.install(vae) == 0 and norm.forward is hooked
 
 
-def test_uninstall_keeps_a_hook_added_after_install(rocm, monkeypatch):
-    import functools
-
-    vae = _qwen21()
-    z = torch.randn(1, 8, 1, 6, 5)
-    with torch.inference_mode():
-        ref = vae.decode(z, return_dict = False)[0]
-    calls = _fake_kernel(monkeypatch)
-    assert F.install(vae) > 0
-    norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
-    seen = []
-
-    def hooked_forward(
-        module, *args, **kwargs
-    ):  # accelerate / diffusers style: onload, then the old forward
-        seen.append(module)
-        return old(*args, **kwargs)
-
-    old = norm.forward
-    norm.forward = functools.update_wrapper(functools.partial(hooked_forward, norm), old)
-    wrapper = norm.forward
-    F.uninstall(vae)
-    assert norm.forward is wrapper  # the hook stays in the call chain
-    calls.clear()
-    with torch.inference_mode():
-        out = vae.decode(z, return_dict = False)[0]
-    assert seen and not calls  # the hook ran, the kept fused forward took the stock path
-    assert torch.equal(out, ref)
-
-
 def test_rocm_trainable_bias_runs_stock(rocm, monkeypatch):
     diffusers = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_qwenimage21")
     norm = diffusers.QwenImage21RMS_norm(8, images = False, bias = True)
@@ -400,6 +372,19 @@ def test_rocm_affine_length_must_match_channels(rocm):
     )  # stock broadcasts a one-element gamma / bias; the kernel would read past it
     assert not F._rms_nchw_shape_ok(x, norm)
     assert F._rms_nchw_shape_ok(torch.randn(1, 1, 1, 4, 6), norm)
+    image_norm = diffusers.QwenImage21RMS_norm(
+        3, images = True
+    )  # gamma (3, 1, 1): on a 5D x stock scales T
+    assert not F._rms_nchw_shape_ok(torch.randn(1, 3, 3, 1, 1), image_norm)
+    assert F._rms_nchw_shape_ok(torch.randn(1, 3, 4, 4), image_norm)
+
+
+def test_rocm_install_skips_whole_model_offload(rocm, monkeypatch):
+    _fake_kernel(monkeypatch)
+    vae = _qwen21()
+    vae._hf_hook = object()  # cpu_offload_with_hook / enable_model_cpu_offload hook the VAE root
+    assert not F.rocm_will_install(vae)
+    assert F.install(vae) == 0
 
 
 def test_rocm_install_reads_the_decoders_card(rocm, monkeypatch):

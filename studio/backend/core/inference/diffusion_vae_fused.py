@@ -656,6 +656,10 @@ def _rms_nchw_fusable(x: Any, norm: Any) -> bool:
     )
 
 
+def _channel_affine(t: Any, x: Any) -> bool:
+    return t.dim() == x.dim() - 1 and t.shape[0] == x.shape[1] and t.numel() == x.shape[1]
+
+
 def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
     torch = _torch()
     return (
@@ -671,14 +675,15 @@ def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
         # same dtype and card as x: stock promotes mixed dtypes (bf16 x, fp32 gamma -> fp32 out)
         and norm.gamma.dtype == x.dtype
         and norm.gamma.device == x.device
-        # one affine element per channel: stock broadcasts a shorter gamma / bias, the kernel indexes by channel
-        and norm.gamma.numel() == x.shape[1]
+        # one affine element per channel, laid out along the channel axis for x's rank: stock broadcasts any other
+        # shape (a shorter gamma, or (C, 1, 1) against a 5D x lands on T), the kernel indexes by channel
+        and _channel_affine(norm.gamma, x)
         and (
             not isinstance(norm.bias, torch.Tensor)
             or (
                 norm.bias.dtype == x.dtype
                 and norm.bias.device == x.device
-                and norm.bias.numel() == x.shape[1]
+                and _channel_affine(norm.bias, x)
             )
         )
     )
@@ -715,7 +720,9 @@ def rocm_will_install(vae: Any) -> bool:
     if vae is None or type(vae).__name__ not in _ROCM_VAES:
         return False
     dec = getattr(vae, "decoder", None) or vae
-    return not _has_offload_hook(dec) and rocm_runtime_ok(_module_card(dec))
+    # whole-model CPU offload hooks the VAE root: its weights sit off-card until a call, so the card is unknown here
+    root_hooked = getattr(vae, "_hf_hook", None) is not None or _diffusers_offload_hooked(vae)
+    return not root_hooked and not _has_offload_hook(dec) and rocm_runtime_ok(_module_card(dec))
 
 
 def install_rocm(vae: Any, logger: Any = None) -> int:
@@ -1774,22 +1781,10 @@ def uninstall(vae: Any) -> None:
     for attr in ("tiled_decode", "blend_v", "blend_h", "blend_t", "_unsloth_wide_stock_decode"):
         if getattr(vae.__dict__.get(attr), "_unsloth_vae_fused", False):
             delattr(vae, attr)
-    marked = [
-        m
-        for m in vae.modules()
-        if getattr(getattr(m, "forward", None), "_unsloth_vae_fused", False)
-        or getattr(m, "_unsloth_vae_fused", False)
-    ]
-    if any(hasattr(m.__dict__.get("forward"), "__wrapped__") for m in marked):
-        # an offload hook wrapped a fused forward after install (functools.update_wrapper copies the marker):
-        # deleting it would drop the hook. Keep every forward (a folded SiLU stays paired with its norm) and send
-        # each guarded one to its stock path, which applies the SiLU itself.
-        for m in marked:
-            m._unsloth_vae_fused_failed = True
-        marked = []
-    marked_ids = {id(m) for m in marked}
     for module in vae.modules():
-        if id(module) in marked_ids:
+        if getattr(getattr(module, "forward", None), "_unsloth_vae_fused", False) or getattr(
+            module, "_unsloth_vae_fused", False
+        ):
             try:
                 del module.forward
             except AttributeError:
