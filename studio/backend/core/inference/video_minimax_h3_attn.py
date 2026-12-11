@@ -1078,6 +1078,10 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         for name in ("to_q", "to_k", "to_v"):
             delattr(module, name)
         fused += 1
+        # hand this block's freed projections back now: kept as allocator cache they cannot hold the next, 3x larger
+        # fused weight, so the load's reserved peak grew by a whole QKV copy (+3.5 GB at 32 GB free)
+        spec = to_q = to_k = to_v = linear = None
+        _empty_cuda_cache()
     if fused:
         # The freed per-projection blocks are fragments the larger fused weights cannot reuse (~5.8 GB on G4).
         _empty_cuda_cache()

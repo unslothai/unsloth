@@ -506,3 +506,12 @@ def test_a_block_left_unfused_keeps_its_row_pads(monkeypatch):
         pad = getattr(first, n)
         assert type(pad).__name__ == "H3ImageRowPad" and "inner" in pad._modules
     assert second.fused_projections and type(second.to_qkv).__name__ == "H3ImageRowPad"
+
+
+def test_int8_qkv_fusion_returns_each_blocks_cache(monkeypatch):
+    model = _quantized_padded(_model())
+    calls = []
+    monkeypatch.setattr(A, "_empty_cuda_cache", lambda: calls.append(1))
+    assert S._fuse_qkv(model, None) == 2
+    # once per fused block, then once at the end of the pass
+    assert len(calls) == 3
