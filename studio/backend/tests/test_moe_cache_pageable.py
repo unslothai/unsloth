@@ -124,21 +124,67 @@ def _lists(monkeypatch, *gpus):
     )
 
 
+def _copy_fits(monkeypatch, fits):
+    """Whether RAM holds llama.cpp's copy of the routed experts beside the planned peak."""
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", lambda self, *a, **k: fits)
+
+
 @pytest.mark.parametrize("signal", ["hip_lib", "rocm_marker", "amd_host"])
-def test_rocm_mapped_cache_skips_the_fallback_copy_of_the_experts(
-    tmp_path, _moe_cache_host, monkeypatch, signal
+@pytest.mark.parametrize("fits", [False, True], ids = ["no_room", "room"])
+def test_rocm_mapped_cache_keeps_the_experts_copy_only_where_ram_holds_it(
+    tmp_path, _moe_cache_host, monkeypatch, signal, fits
 ):
     # A 6900 XT could not register the read-only file mapping, so llama.cpp's materialize_mapped
-    # made an anonymous host copy of every routed expert (20.9 GB) after Studio refused the pin.
+    # copied every routed expert into RAM (20.9 GB). The copy runs the GPU lookups (2.3x decode on
+    # an R9700), so it is skipped only when RAM cannot hold it, and priced when it is kept.
     monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
     _refuse_pin(monkeypatch)
     _rocm_without_torch(monkeypatch, signal)
     _reuse_build(monkeypatch, True)
     _lists(monkeypatch, "ROCm0")
+    _copy_fits(monkeypatch, fits)
     env = _child_env(monkeypatch)
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd), cmd
-    assert env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0", env.get(lc._MOE_CACHE_MATERIALIZE_ENV)
+    assert env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == (None if fits else "0"), env.get(
+        lc._MOE_CACHE_MATERIALIZE_ENV
+    )
+
+
+def test_a_kept_copy_is_priced_in_the_host_peak(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
+    _refuse_pin(monkeypatch)
+    _rocm_without_torch(monkeypatch, "hip_lib")
+    _reuse_build(monkeypatch, True)
+    _lists(monkeypatch, "ROCm0")
+    peaks = {}
+    for fits in (False, True):
+        _copy_fits(monkeypatch, fits)
+        (tmp_path / str(fits)).mkdir()
+        backend, _cmd = _spilled_qwen4(tmp_path / str(fits))
+        peaks[fits] = backend._host_peak_estimate_bytes
+    assert peaks[False] is not None
+    # _spilled_qwen4 scans 20 GiB of routed experts.
+    assert peaks[True] - peaks[False] == 20 * GIB, peaks
+
+
+def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin(monkeypatch):
+    backend = LlamaCppBackend()
+    avail = [64 * 1024]
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail[0])
+    )
+    fits = backend._rocm_expert_copy_fits
+    # 20 GiB of experts keep a 2 GiB margin: 40 + 20 + 2 = 62 of 64 GiB fits, 43 + 20 + 2 does not.
+    assert fits(40 * GIB, 20 * GIB)
+    assert not fits(43 * GIB, 20 * GIB)
+    # 48 GiB of experts keep 1/16 of them (3 GiB).
+    avail[0] = 100 * 1024
+    assert fits(49 * GIB, 48 * GIB)
+    assert not fits(50 * GIB, 48 * GIB)
+    assert not fits(1 * GIB, 0)
+    avail[0] = None
+    assert not fits(1 * GIB, 1 * GIB)
 
 
 @pytest.mark.parametrize(
@@ -165,6 +211,7 @@ def test_only_a_confirmed_rocm_launch_skips_the_copy(
         LlamaCppBackend, "_llama_server_runs_on_rocm", staticmethod(lambda *a: planner_rocm)
     )
     _lists(monkeypatch, *gpus)
+    _copy_fits(monkeypatch, False)
     env = _child_env(monkeypatch)
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd), cmd
@@ -181,6 +228,7 @@ def test_the_experts_copy_is_left_alone_outside_studios_rocm_mapped_cache(
     _reuse_build(monkeypatch, True)
     _rocm_without_torch(monkeypatch, "hip_lib")
     _lists(monkeypatch, "ROCm0")
+    _copy_fits(monkeypatch, False)
     extra = {}
     if case == "user_value":
         monkeypatch.setenv(lc._MOE_CACHE_MATERIALIZE_ENV, "1")

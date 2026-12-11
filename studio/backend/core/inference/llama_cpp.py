@@ -9353,7 +9353,7 @@ _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
-# build (no fallback copy, _skip_rocm_mapped_experts_copy), or on a CUDA build that cannot map
+# build (fallback copy priced, _rocm_expert_copy_fits), or on a CUDA build that cannot map
 # them (toolkit before 12.8, or RAM too short for llama.cpp to copy them into host memory). A
 # prompt micro-batch then reuses the cache only on a libllama with the prompt reuse change
 # (LLAMA_MOE_CACHE_PROMPT_REUSE); older builds re-upload every routed expert of every prompt
@@ -9452,18 +9452,19 @@ def _guard_moe_cache_direct_io(
 
 def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool) -> bool:
     """Set LLAMA_MOE_CACHE_MATERIALIZE=0 when cmd carries the cache and ``planned`` (the planner's
-    ROCm mapped-cache path, which prices the experts as pageable). When ROCm cannot register the
-    mapping, materialize_mapped otherwise copies every routed expert into RAM, unpriced; a
-    successful registration is unaffected. Any value the user set, an empty one included, stays."""
+    ROCm mapped-cache path, with no room for a copy of the routed experts beside the load). When
+    ROCm cannot register the mapping, materialize_mapped otherwise copies every routed expert into
+    RAM; a successful registration is unaffected. Any value the user set, an empty one included,
+    stays."""
     if not planned or _MOE_CACHE_MATERIALIZE_ENV in env:
         return False
     if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
         return False
     env[_MOE_CACHE_MATERIALIZE_ENV] = "0"
     logger.info(
-        "MoE cache: launching with %s=0; if ROCm cannot register the memory-mapped experts for "
-        "the device lookup, llama.cpp serves them from the mapping instead of copying them into "
-        "system RAM.",
+        "MoE cache: launching with %s=0; RAM cannot hold a copy of the routed experts beside this "
+        "load, so if ROCm cannot register their mapping, llama.cpp serves them from it with host "
+        "lookups instead of copying them.",
         _MOE_CACHE_MATERIALIZE_ENV,
     )
     return True
@@ -11136,7 +11137,7 @@ class LlamaCppBackend:
         self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
-        # The planner added the cache to a mapped load as ROCm (_skip_rocm_mapped_experts_copy).
+        # A ROCm mapped-cache load without room for the expert copy (_skip_rocm_mapped_experts_copy)
         self._moe_cache_on_rocm_mmap = False
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
@@ -15364,6 +15365,15 @@ class LlamaCppBackend:
         return any(
             cls._device_backend(d) == "vulkan" for d in cls._selected_devices(devices, gpu_indices)
         )
+
+    def _rocm_expert_copy_fits(self, peak_bytes: int, expert_bytes: int) -> bool:
+        """Whether available RAM holds llama.cpp's copy of the routed experts beside the planned
+        host peak, with the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
+        avail = self._available_system_memory_mib()
+        if avail is None or expert_bytes <= 0:
+            return False
+        margin = max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert_bytes // 16)
+        return int(peak_bytes) + int(expert_bytes) + margin <= int(avail) * 1024 * 1024
 
     @classmethod
     def _lists_only_rocm_gpus(
@@ -31286,6 +31296,7 @@ class LlamaCppBackend:
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
                 _moe_cache_on_mmap_rocm = False
+                _moe_copy_kept = False
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -37703,6 +37714,21 @@ class LlamaCppBackend:
                                 + _ckpt_host_bytes,
                             ),
                         )
+                        if _moe_cache_on_mmap_rocm and self._host_peak_estimate_bytes is not None:
+                            # Where ROCm cannot register the mapping, llama.cpp copies every routed
+                            # expert into RAM for the GPU lookups (2.3x decode on an R9700): keep
+                            # that copy only when RAM holds it beside the load, and price it.
+                            _moe_copy_kept = self._rocm_expert_copy_fits(
+                                self._host_peak_estimate_bytes, _moe_host_expert_bytes
+                            )
+                            if _moe_copy_kept:
+                                self._host_peak_estimate_bytes += _moe_host_expert_bytes
+                                logger.info(
+                                    "MoE cache: RAM holds the %.1f GB copy of the routed experts "
+                                    "llama.cpp makes if ROCm cannot register their mapping; "
+                                    "priced in the peak below.",
+                                    _moe_host_expert_bytes / (1024**3),
+                                )
                         if self._host_peak_estimate_bytes is not None:
                             logger.info(
                                 "Host RAM: llama-server peaks at about %.1f GB resident "
@@ -37721,7 +37747,7 @@ class LlamaCppBackend:
                     _placement_unpriced = True
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
-                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
+                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_copy_kept = False
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
@@ -39454,7 +39480,9 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
-                    self._moe_cache_on_rocm_mmap = _moe_cache_on_mmap and _moe_cache_on_mmap_rocm
+                    self._moe_cache_on_rocm_mmap = (
+                        _moe_cache_on_mmap and _moe_cache_on_mmap_rocm and not _moe_copy_kept
+                    )
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.
                         _held = (
