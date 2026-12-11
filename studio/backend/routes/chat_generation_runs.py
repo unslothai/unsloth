@@ -444,10 +444,9 @@ async def create_chat_generation_run(
     from core.inference.api_monitor import override_claim
     from routes.inference import _enforce_token_limit, _request_used_api_key
 
-    # A retried POST for a run that already exists is not a new request.
     if await asyncio.to_thread(db.get_run_state, payload.runId) is None:
         await _enforce_token_limit(request)
-        # The 202 below precedes inference, so the worker's outcome decides the refund, not this response.
+        # The 202 precedes inference: the worker's outcome decides the refund, not this response.
         spent = getattr(getattr(request, "state", None), "token_limit_override", None)
         if spent:
             sanitized[db.TOKEN_LIMIT_OVERRIDE_FIELD] = spent

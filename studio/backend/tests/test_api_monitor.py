@@ -191,7 +191,6 @@ def test_only_studio_and_external_requests_emit_usage_receipts():
 
     disabled = ApiMonitor(enabled = False, terminal_callback = receipts.append)
     assert disabled.start(endpoint = "/v1", method = "POST", model = "m", prompt = "") == ""
-    # A Studio session request is receipted for the token allowance; no API-key row carries it.
     [studio_receipt] = receipts
     assert studio_receipt.via_api_key is False and studio_receipt.total_tokens == 10
 

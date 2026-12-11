@@ -1695,7 +1695,6 @@ def test_a_scheduled_run_refused_before_inference_keeps_its_override(monkeypatch
     refused = FakeProducer(error = HTTPException(status_code = 400, detail = "No model loaded"))
     with pytest.raises(RunFailed):
         generate(monkeypatch, refused, task)
-    # Nothing was generated, so the override still admits the next run.
     assert generate(monkeypatch, FakeProducer(completion("Done.")), task).content == "Done."
 
 
@@ -1705,7 +1704,6 @@ def test_a_scheduled_run_stopped_before_any_output_keeps_its_override(monkeypatc
 
     class StoppedProducer(FakeProducer):
         async def __call__(self, payload, request, *args, **kwargs):
-            # A cooperative stop answers an empty 200 and flags the request as stopped.
             mark_response_failed(request.scope)
             return completion("")
 
@@ -1718,7 +1716,6 @@ def test_a_scheduled_run_stopped_before_any_output_keeps_its_override(monkeypatc
         generate(monkeypatch, StoppedProducer(), task)
     except RunFailed:
         pass
-    # Nothing was generated, so the override still admits the next run.
     assert generate(monkeypatch, FakeProducer(completion("Done.")), task).content == "Done."
 
 

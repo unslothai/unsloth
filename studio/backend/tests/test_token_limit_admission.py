@@ -42,7 +42,6 @@ def admission(monkeypatch):
     app.add_api_route("/api/inference/generate/stream", inference.generate_stream, methods = ["POST"])
     app.dependency_overrides[get_current_subject] = lambda: "owner"
     body = {"model": "unsloth/model", "messages": [{"role": "user", "content": "hi"}]}
-    # 100 tokens already used this period, by an earlier session request.
     assert record_api_usage(
         ApiUsageReceipt(
             id = "earlier",
@@ -120,7 +119,6 @@ def test_legacy_streams_charge_usage_and_stop_at_the_allowance(admission, monkey
         reset_generation_state = lambda *args: None,
     )
     monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
-    # The fixture's saved reply already used 100.
     token_limit.update_settings({"enabled": True, "limit": 110})
     body = {"messages": [{"role": "user", "content": "hi"}]}
     first = client.post("/api/inference/generate/stream", json = body)
@@ -183,11 +181,9 @@ def test_a_stopped_legacy_stream_settles_an_estimate(admission, monkeypatch):
         "/api/inference/generate/stream", json = {"messages": [{"role": "user", "content": "hi"}]}
     )
     assert response.status_code == 200
-    # "user: hi" is 2 estimated prompt tokens; the 80-character reply is 20.
     assert token_limit.status()["used"] - before == 22
 
 
-# A saved chat (with a thread) and a stateless call are both charged by their monitor receipt.
 @pytest.mark.parametrize("thread_id", [None, "thread"])
 def test_a_session_request_is_charged_by_its_receipt(admission, monkeypatch, thread_id):
     from core.inference import token_limit

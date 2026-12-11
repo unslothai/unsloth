@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Token allowance usage: one row per finished non-API-key monitor request. API-key requests
-already persist theirs in api_usage_events; keeping these apart leaves API usage stats unchanged."""
+"""Token allowance usage: one row per finished non-API-key request, kept apart from API stats."""
 
 from __future__ import annotations
 

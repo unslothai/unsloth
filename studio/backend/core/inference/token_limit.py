@@ -158,14 +158,12 @@ def grant_override() -> dict[str, Any]:
 
 
 def restore_override(start_ms: int) -> None:
-    """Gives back an override whose request was refused before it generated anything."""
     with _override_lock:
         if _override_state(start_ms) == "used":
             _set_override(start_ms, "granted")
 
 
 def enforce() -> Optional[int]:
-    """Returns the period start when this request spent the one-time override."""
     settings = load_settings()
     if not settings["enabled"]:
         return None
@@ -194,8 +192,7 @@ def enforce() -> Optional[int]:
 
 
 async def refund_if_unused(claim: dict, *, failed: bool) -> None:
-    # A 503 no-model refusal generated nothing, but a 502 can follow output, and a success through
-    # a path the monitor does not see must never refund. A monitored cancel / fail counts.
+    # Refund only a failure that generated nothing: a 502 can follow output, and an unmonitored success must never refund.
     if (failed or claim.get("failed")) and claim.get("spent") and not claim.get("generated"):
         # Route dependencies (preview links) unbind their account before this runs.
         account = claim.get("account")
@@ -206,8 +203,6 @@ async def refund_if_unused(claim: dict, *, failed: bool) -> None:
 
 
 class OverrideRefundMiddleware:
-    """Restores a spent override when its request generated nothing (e.g. no model loaded)."""
-
     def __init__(self, app):
         self.app = app
 
@@ -234,7 +229,6 @@ class OverrideRefundMiddleware:
                 raised = True
                 raise
             finally:
-                # A 200 stream can still fail in band (flagged for the keep-warm middleware).
                 await refund_if_unused(
                     claim,
                     failed = raised

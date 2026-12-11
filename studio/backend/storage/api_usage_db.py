@@ -113,7 +113,6 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
     conn = get_connection(busy_timeout_seconds = _WRITE_BUSY_TIMEOUT_SECONDS)
     try:
         if receipt.via_api_key is not True:
-            # A Studio session request: it counts toward the token allowance, not API stats.
             from storage.token_usage_ledger import record_session_usage
             return record_session_usage(conn, receipt)
         cursor = conn.execute(

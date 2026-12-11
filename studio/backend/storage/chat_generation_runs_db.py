@@ -324,7 +324,6 @@ def _loads(value: str | None, fallback: Any) -> Any:
 TIMEZONE_HEADERS_FIELD = "timezone_headers"
 # Server-derived API monitor and usage-receipt attribution; not a credential or part of retry identity.
 API_MONITOR_ORIGIN_FIELD = "api_monitor_via_api_key"
-# The one-time token override this run's admission spent, refunded if it never generates.
 TOKEN_LIMIT_OVERRIDE_FIELD = "token_limit_override"
 
 
@@ -773,8 +772,7 @@ def _take_token_override_locked(conn: sqlite3.Connection, run_id: str) -> int | 
 
 
 def take_token_override(run_id: str) -> int | None:
-    """Removes and returns the override this run's admission spent, so exactly one settler (its
-    cancel or its worker) can refund it."""
+    """Removes and returns the override this run spent: exactly one settler can refund it."""
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")

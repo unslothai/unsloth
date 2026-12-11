@@ -1370,7 +1370,6 @@ async def generate_answer(
                             reply.body_iterator = _stamping_progress(
                                 reply.body_iterator,
                                 stamp_progress,
-                                # A connection run keeps its connection's name.
                                 serving if provider is None else None,
                             )
                             reply.body_iterator = _relay_split_thinking(
@@ -1387,14 +1386,12 @@ async def generate_answer(
                             )
                             cancelled = cancel_event.is_set()
                             reply = await _collected_reply(reply, payload.model, steps)
-                            # The route sets the cancel event when an in-band error ends the stream.
                             serving["failed"] = not cancelled and int(reply.status_code) >= 400
                     if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
                     if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
                         serving["loaded"] = _model_is_loaded(payload.model)
-                    # A cooperative stop answers 200 and flags the request: an empty one still refunds.
                     failed = int(getattr(reply, "status_code", 200)) >= 400 or bool(
                         request.scope.get(_RESPONSE_FAILED_SCOPE_KEY)
                     )

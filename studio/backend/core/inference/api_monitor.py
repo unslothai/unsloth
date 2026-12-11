@@ -34,8 +34,7 @@ logger = logging.getLogger(__name__)
 TerminalCallback = Callable[[ApiUsageReceipt], None]
 
 
-# Shared per request: monitor rows started under it mark it once any output is generated, so a
-# spent one-time override is refunded exactly when nothing was.
+# Per request: monitor rows mark it once output is generated, so a spent override is refunded only if none was.
 _override_claim: ContextVar[Optional[dict]] = ContextVar("token_override_claim", default = None)
 
 
@@ -58,7 +57,6 @@ def _note_generated(entry) -> None:
 
 
 def _note_unsuccessful(entry) -> None:
-    # A 200 stream cancelled or failed mid-flight: the refund still needs nothing generated.
     if entry.override_claim is not None:
         entry.override_claim["failed"] = True
 
@@ -225,7 +223,6 @@ class ApiMonitorEntry:
     reply: str = ""
     # reply is a display buffer capped at _MAX_REPLY_CHARS; usage estimates need the full length.
     reply_chars: int = 0
-    # reply_chars when output usage was last reported; only text after it is unaccounted.
     reported_reply_chars: int = 0
     # Retention can trim prompt to a preview; the fallback estimate needs the original length.
     prompt_chars: int = 0
@@ -651,7 +648,6 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None or entry.finished_at is not None:
                 return
-            # Generated output, counted in full before the preview's call and size caps apply.
             for fragment in (name_fragment, arguments_fragment):
                 text = _stream_tool_fragment(fragment, serialize_json = True)
                 entry.reply_chars += len(text or "")
@@ -786,8 +782,6 @@ class ApiMonitor:
         decoded: bool = True,
         output_chars: int = 0,
     ) -> None:
-        """``decoded=False`` is for output the model did not generate: starts TTFT, not the token-
-        rate clock. ``output_chars`` counts generated text the reply buffer never shows (reasoning)."""
         if not entry_id:
             return
         now = time.monotonic()
@@ -810,7 +804,6 @@ class ApiMonitor:
             return entry.reply_chars if entry is not None else 0
 
     def count_output(self, entry_id: Optional[str], chars: int) -> None:
-        """Generated text the reply buffer never shows (non-streaming reasoning), for estimates."""
         if not entry_id or chars <= 0:
             return
         with self._lock:
@@ -826,7 +819,6 @@ class ApiMonitor:
         *,
         output_chars: Optional[int] = None,
     ) -> None:
-        """``output_chars``: the generated length when ``text`` adds labels (``Choice 1:``)."""
         if not entry_id:
             return
         with self._lock:
@@ -907,8 +899,6 @@ class ApiMonitor:
         context_length: Optional[int] = None,
         reported_chars: Optional[int] = None,
     ) -> None:
-        """``reported_chars``: output the counts cover when it is less than what streamed (a
-        tool loop's earlier passes, reported after a later pass was interrupted)."""
         if not entry_id:
             return
         # Coerce first: snapshot() does math on these arbitrary payload values.
@@ -1057,8 +1047,7 @@ class ApiMonitor:
             entry.completion_tokens or 0,
             entry.total_tokens or 0,
         )
-        # A completed request's reported usage stands (its full reply may be set after it); a
-        # stopped one adds what streamed after its last report (a tool pass reports mid-request).
+        # A completed request's reported usage stands; a stopped one adds what streamed after its last report.
         unreported = (
             entry.reply_chars
             # A reported zero is real (max_tokens 0 scoring); only missing usage is estimated.

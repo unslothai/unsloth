@@ -441,7 +441,6 @@ class ToolLoopPolicy:
     on_withheld_tool_call: Callable[[], None] | None = None
     # Called when a provider turn ends; headerless only, it clears the stripper withheld-call flag, which the wire may not close if a turn ends on DONE alone.
     on_provider_turn_end: Callable[[], None] | None = None
-    # Called with the run's running usage once a provider turn's usage is folded in (a stopped turn has none).
     on_pass_reported: Callable[[dict[str, Any]], None] | None = None
     # None keeps the request default (on); explicit booleans win.
     deduplicate_tool_calls: bool | None = None

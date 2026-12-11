@@ -83,7 +83,6 @@ def test_session_and_api_requests_share_one_allowance_without_touching_api_stats
     _enable(limit = 1000)
     assert _used() == 500
     with sqlite3.connect(studio_db_path()) as conn:
-        # Session requests never appear in API usage stats.
         assert conn.execute("SELECT COUNT(*) FROM api_usage_events").fetchone()[0] == 1
 
 
@@ -113,7 +112,6 @@ def test_chat_history_never_changes_usage():
     )
     _charge(150)
     _enable(limit = 1000)
-    # Saving, forking or deleting a chat neither charges nor refunds: only requests count.
     studio_db.fork_chat_thread("t1", "a1", "fork", now + 1, id_factory = iter(["copy"]).__next__)
     studio_db.delete_chat_threads(["t1"])
     assert _used() == 150
@@ -179,9 +177,7 @@ def test_the_override_lets_exactly_one_request_through_per_period():
         (200, False, "cancelled", False, True),
         (200, True, "cancelled", False, False),
         (200, False, "completed", False, False),
-        # Input-only usage (Anthropic's message_start) before a cancel generated nothing.
         (200, "prompt", "cancelled", False, True),
-        # A non-streaming reply records its text in one set_reply.
         (200, "whole", "cancelled", False, False),
     ],
 )
@@ -311,7 +307,6 @@ def test_a_durable_run_stopped_before_its_payload_loads_refunds_only_while_activ
     token_limit.grant_override()
     _durable_run(token_limit.enforce())
     if finished_first:
-        # Already settled by its own worker: a stray re-dispatch must not refund it.
         token = runs.get_worker_token("run")
         runs.mark_running("run", token)
         runs.finish_run("run", worker_token = token, status = "completed")
@@ -337,7 +332,6 @@ def test_a_lifecycle_cancel_before_a_run_starts_refunds_its_override():
     _reach_cap()
     token_limit.grant_override()
     _durable_run(token_limit.enforce())
-    # A forced model swap signals the event (cancel_all) without request_cancel's refund.
     cancelled = threading.Event()
     cancelled.set()
     app = SimpleNamespace(state = SimpleNamespace(bind_host = "127.0.0.1"))
@@ -357,7 +351,6 @@ def test_a_queued_cancel_and_its_waiting_worker_refund_the_override_once():
 
     class _Activity:
         async def start(self, cancel_event):
-            # While this worker waits for admission: Stop refunds, and a new request spends it.
             runs.request_cancel("run")
             assert not _refused()
             cancel_event.set()
@@ -367,7 +360,6 @@ def test_a_queued_cancel_and_its_waiting_worker_refund_the_override_once():
 
     app = SimpleNamespace(state = SimpleNamespace(bind_host = "127.0.0.1"))
     asyncio.run(ChatGenerationSupervisor(app)._produce("run", cancelled, _Activity()))
-    # The worker unwinding afterwards must not hand the newer request's override back.
     assert _refused()
 
 
@@ -457,7 +449,6 @@ def test_a_refund_runs_in_the_account_that_spent_the_override(monkeypatch):
     token = bind_account(AccountContext("acct-preview", "u"))
     with override_claim_scope(claim):
         asyncio.run(inference_route._enforce_token_limit(SimpleNamespace(state = SimpleNamespace())))
-    # A preview link's dependency has already unbound its account when the middleware refunds.
     reset_account(token)
     asyncio.run(token_limit.refund_if_unused(claim, failed = True))
     asyncio.run(token_limit.refund_if_unused({"spent": 1, "generated": False}, failed = True))

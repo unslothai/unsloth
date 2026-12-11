@@ -8020,8 +8020,7 @@ def _monitor_usage(
                     sink.get("context_length"),
                     timings = timings,
                 )
-    # isinstance, not truthiness: a non-dict usage would raise into the stream. All zeros is an
-    # adapter's placeholder (no stats yet), not a report: leave the fallback estimate to it.
+    # All zeros is an adapter's placeholder (no stats yet), not a report: leave the fallback estimate to it.
     if isinstance(usage, dict) and any(
         usage.get(key)
         for key in (
@@ -8086,7 +8085,6 @@ def _monitor_usage(
 
 
 def _settle_target(monitor_id: Optional[str]) -> Optional[str]:
-    """The row a failed drain settles into: its own, else the wrapper's that suppressed it."""
     if monitor_id:
         return monitor_id
     sink = _monitor_perf_sink.get()
@@ -8094,12 +8092,6 @@ def _settle_target(monitor_id: Optional[str]) -> Optional[str]:
 
 
 class _DrainOutput:
-    """What a non-streaming drain generated and how much of it the usage reports cover.
-
-    Each drain feeds one of these; its success, stop and failure paths all settle from it, so a
-    stopped or crashed run is charged its reports plus an estimate of only the output after them.
-    """
-
     __slots__ = (
         "done",
         "current",
@@ -8113,12 +8105,12 @@ class _DrainOutput:
     )
 
     def __init__(self) -> None:
-        self.done = ""  # finished turns or choices, kept in the preview
-        self.current = ""  # the in-flight turn's cumulative text
-        self.live: list = []  # a parallel batch's in-flight texts
-        self.generated = 0  # every generated character, shown or not
+        self.done = ""
+        self.current = ""
+        self.live: list = []
+        self.generated = 0
         self.covered = 0  # the characters the reports so far count
-        self.discarded = 0  # generated, then dropped for a retry: in no report
+        self.discarded = 0
         self.usage: Optional[dict] = None
         self._seen = None
         self._new_turn = False
@@ -8138,7 +8130,6 @@ class _DrainOutput:
         *,
         covered: bool = False,
     ) -> None:
-        """Output the preview never shows (tool arguments, discarded rows)."""
         self.generated += chars
         if covered:
             self.covered += chars
@@ -8154,20 +8145,17 @@ class _DrainOutput:
         *,
         chars: Optional[int] = None,
     ) -> None:
-        """A running usage report; ``chars`` when it counts only one choice's text."""
         self.usage = usage
         self.covered = self.generated if chars is None else self.covered + chars
         self._new_turn = True
 
     def observe(self, stats: Optional[dict]) -> None:
-        """A replaced stats holder value is a pass's report of everything generated so far."""
         if stats is not self._seen:
             self._seen = stats
             if stats:
                 self.report(stats.get("usage"))
 
     def finish(self) -> None:
-        """A choice ended: its text stays in the preview."""
         self.done += self.current
         self.current = ""
 
@@ -8178,7 +8166,6 @@ class _DrainOutput:
         return self.done + self.current + "".join(self.live)
 
     def settle(self, monitor_id: Optional[str]) -> None:
-        """Records a failed or stopped drain's output, in its wrapper's row if it had none."""
         target = _settle_target(monitor_id)
         if self.total():
             api_monitor.set_reply(target, self.preview(), output_chars = self.total())
@@ -8188,9 +8175,7 @@ class _DrainOutput:
     def charge(
         self, monitor_id: Optional[str], usage: Optional[dict], *, completed: bool, **kwargs
     ):
-        """The success path's usage. A stop leaves output past the reports to the estimate; a
-        completed report is trusted whole, so only discarded output is debited beside it."""
-        # No report at all leaves the whole run to the estimate (a placeholder is not a report).
+        """A stop estimates output past its reports; a completed report is trusted, plus discarded output."""
         reported = self.usage and usage and usage.get("completion_tokens") is not None
         if completed and self.discarded and reported:
             debit = -(-self.discarded // 4)
@@ -8434,7 +8419,6 @@ def _monitor_call_text(
 
 
 def _monitor_tool_calls_text(tool_calls: Any, monitor_id: Optional[str] = None) -> str:
-    """Capped preview; with ``monitor_id`` the trimmed remainder still counts as output."""
     preview = _monitor_tool_calls_text_capped(tool_calls)
     if monitor_id and preview:
         full = _monitor_tool_calls_text_capped(tool_calls, cap = None)
@@ -8530,7 +8514,6 @@ def _flush_monitor_stream_tool_calls(
             name = name[:497] + "..."
         parts.append(_monitor_call_text(name or "<unknown>", arguments))
     prefix = "\n" if separate else ""
-    # Their arguments were counted as they streamed; this is only the preview.
     api_monitor.append_reply(
         monitor_id, prefix + "\n".join(parts), stamp_first_token = False, counted = True
     )
@@ -8545,7 +8528,6 @@ def _monitor_openai_chunk(
     if not monitor_id:
         return
     if not streaming and isinstance(data, dict) and data.get("usage") is not None:
-        # A whole response's usage covers all of it, so it settles after that output is counted.
         _monitor_openai_chunk(
             monitor_id,
             {**data, "usage": None, "timings": None, "prompt_progress": None},
@@ -8588,7 +8570,6 @@ def _monitor_openai_chunk(
         delta = choice.get("delta") or {}
         message = choice.get("message") or {}
         if not streaming and isinstance(message, dict):
-            # A whole response's thinking never reaches the reply preview: count it for estimates.
             reasoning = message.get("reasoning_content")
             api_monitor.count_output(
                 monitor_id, len(reasoning) if isinstance(reasoning, str) else 0
@@ -8660,7 +8641,6 @@ def _monitor_openai_chunk(
             text = message.get("content")
             if isinstance(text, str):
                 reply_parts.append((idx, text))
-                # Calls beside visible text are generated output too.
                 api_monitor.count_output(
                     monitor_id,
                     len(_monitor_tool_calls_text_capped(message.get("tool_calls"), cap = None)),
@@ -8899,7 +8879,6 @@ def _monitor_anthropic_sse_line(
 
 
 def _monitor_anthropic_content_blocks(content: Any) -> tuple[str, int]:
-    """Capped preview text, plus the generated characters it leaves out (trimmed input, thinking)."""
     if not isinstance(content, list):
         return "", 0
     parts: list[str] = []
@@ -9181,7 +9160,6 @@ async def _monitored_media_request(
     request: Request, *, model: Optional[str], prompt: str, subject: Optional[str]
 ):
     """Give the image/audio routes the API monitor row the text routes already open."""
-    # Their receipts debit the allowance, so they are admitted like the text routes.
     await _enforce_token_limit(request)
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
@@ -25560,7 +25538,6 @@ async def generate_stream(
         gen = None
         completed = False
         stats_holder: dict = {}
-        # The backend yields the cumulative reply, so the last chunk is the whole text so far.
         streamed = ""
         monitor_id = None
         failure = None
@@ -25653,7 +25630,6 @@ async def generate_stream(
                     stats = stats_holder.get("stats") or {}
                     usage = stats.get("usage")
                     if not usage and streamed:
-                        # Stopped before gen_done: settle a text-length estimate, or nothing is charged.
                         prompt = -(
                             -len(
                                 (request.system_prompt or "")
@@ -33664,7 +33640,6 @@ async def _proxy_to_external_provider(
                 account_id,
                 refresh_access = _refresh_codex_access,
             )
-            # Like the generic provider path: the receipt is what debits a temporary or API-key call.
             # Started in the body (still under the request's scopes) so an unstarted one leaks no row.
             codex_monitor_id = None
             codex_stopped = False
@@ -33686,7 +33661,6 @@ async def _proxy_to_external_provider(
                         policy = policy,
                         cancel_event = cancel_event,
                         mcp_image = _mcp_image,
-                        # The loop sums turns' usage until it ends: settle each reported turn as it lands.
                         on_pass_reported = lambda totals: _monitor_usage(codex_monitor_id, totals),
                     )
                     if policy
@@ -33801,7 +33775,6 @@ async def _proxy_to_external_provider(
                 )
                 yield "data: [DONE]\n\n"
             finally:
-                # Idempotent: a [DONE] or failure above already settled it.
                 api_monitor.finish(codex_monitor_id, "cancelled")
                 await client.close()
                 await _stop_local_disconnect_cancel_watcher(disconnect_task)
@@ -34475,7 +34448,6 @@ async def _proxy_to_external_provider(
 
     cancel_event = _external_cancel_event(request)
     cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
-    # Reply length when a Studio-tools pass last reported usage; None until one does.
     _covered_chars: list[Optional[int]] = [None]
 
     async def _watch_disconnect() -> None:
@@ -34537,8 +34509,7 @@ async def _proxy_to_external_provider(
                     _tool_call_stripper.end_turn()
 
             def _pass_reported(totals: dict) -> None:
-                # Every line of a reported pass was relayed (and counted) before the loop reads on,
-                # so the running totals cover the reply so far even if a later pass fails.
+                # A reported pass is fully relayed and counted before the loop moves on, so totals cover the reply so far.
                 _monitor_usage(monitor_id, totals)
                 _covered_chars[0] = api_monitor.reply_chars(monitor_id)
 
@@ -34752,7 +34723,6 @@ async def _proxy_to_external_provider(
                     and _covered_chars[0] is not None
                     and _is_openai_usage_only_sse(line)
                 ):
-                    # The loop's summed usage covers only the passes that reported before the stop.
                     try:
                         _summed = json.loads(line[len("data:") :]).get("usage")
                     except ValueError:
@@ -34818,7 +34788,6 @@ async def _proxy_to_external_provider(
                 if stream_failed:
                     pass
                 elif cancel_event.is_set():
-                    # A stop, not a completion: an empty one refunds the override.
                     api_monitor.finish(monitor_id, "cancelled")
                 else:
                     _monitor_openai_sse_line(monitor_id, "data: [DONE]")
@@ -38185,7 +38154,6 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] == "tool_args":
-                            # Generated arguments (not tool stdout): count them for a stopped request.
                             _args_text = event.get("text")
                             api_monitor.mark_first_token(
                                 monitor_id,
@@ -38273,7 +38241,6 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] == "context_usage":
-                            # A run stopped at the next approval wait still settles this pass's usage.
                             _passes_completion += int(event.get("completion_tokens") or 0)
                             _pass_prompt = int(event.get("prompt_tokens") or 0)
                             _monitor_usage(
@@ -38599,7 +38566,6 @@ async def produce_openai_chat_completions(
                             if usage:
                                 _gguf_out.report(usage)
                         elif event.get("type") == "context_usage":
-                            # As in the streaming branch: a run stopped at a tool wait keeps this pass's usage.
                             passes_completion += int(event.get("completion_tokens") or 0)
                             pass_prompt = int(event.get("prompt_tokens") or 0)
                             _gguf_out.report(
@@ -38614,7 +38580,6 @@ async def produce_openai_chat_completions(
                                 context_truncation, event
                             )
                         elif event.get("type") == "tool_args":
-                            # Generated arguments, counted as the streaming branch does.
                             _args_text = event.get("text")
                             if isinstance(_args_text, str):
                                 _gguf_out.add(len(_args_text))
@@ -39431,7 +39396,6 @@ async def produce_openai_chat_completions(
                             )
                             if _prompt_details is None:
                                 _prompt_details = completion_usage.get("prompt_tokens_details")
-                            # This choice's report counts its own text, not a stopped one's.
                             _choices_out.report(
                                 {
                                     "prompt_tokens": _prompt_tokens,
@@ -40165,13 +40129,11 @@ async def produce_openai_chat_completions(
             _sf_reported_chars = 0
 
             def _sf_settle_streamed_passes():
-                # A later pass's failure must not lose the passes that already reported.
                 _stats = _sf_stats_holder.get("stats")
                 if _stats:
                     _monitor_usage(
                         monitor_id,
                         _stats.get("usage"),
-                        # Stats published after the last event seen cover everything streamed.
                         reported_chars = _sf_reported_chars if _stats is _sf_seen_stats else None,
                     )
 
@@ -40267,7 +40229,6 @@ async def produce_openai_chat_completions(
                     # Done; drop the reference so the finally-block drain no-ops.
                     _sf_next_task = None
                     if _sf_stats_holder.get("stats") is not _sf_seen_stats:
-                        # A pass ended: its stats cover the output streamed so far.
                         _sf_seen_stats = _sf_stats_holder.get("stats")
                         _sf_reported_chars = api_monitor.reply_chars(monitor_id)
                     if event is _sf_tool_sentinel:
@@ -40291,7 +40252,6 @@ async def produce_openai_chat_completions(
                         continue
 
                     if event["type"] == "tool_args":
-                        # Generated arguments (not tool stdout): count them for a stopped request.
                         _args_text = event.get("text")
                         _sf_streamed_calls.add(event.get("tool_call_id"))
                         api_monitor.mark_first_token(
@@ -40303,12 +40263,10 @@ async def produce_openai_chat_completions(
                         and event.get("tool_call_id") not in _sf_streamed_calls
                         and isinstance(event.get("arguments_text"), str)
                     ):
-                        # A finalized call (python, terminal) arrives whole here, never as tool_args.
                         api_monitor.mark_first_token(
                             monitor_id, decoded = False, output_chars = len(event["arguments_text"])
                         )
                         if _sf_seen_stats is not None:
-                            # Executed after its pass ended, so that pass's reported usage covers it.
                             _sf_reported_chars = api_monitor.reply_chars(monitor_id)
                     if event["type"] in ("tool_output", "tool_args", "tool_approved"):
                         # Live stdout/stderr, tool-call arguments as the model writes them, or an approval.
@@ -40418,7 +40376,6 @@ async def produce_openai_chat_completions(
                         monitor_id,
                         _stats.get("usage"),
                         timings = _stats.get("timings"),
-                        # Interrupted mid-pass: the stats cover only the earlier passes.
                         reported_chars = _sf_reported_chars if cancel_event.is_set() else None,
                     )
                 if cancel_event.is_set():
@@ -40480,7 +40437,6 @@ async def produce_openai_chat_completions(
         _sf_out = _DrainOutput()
 
         def _sf_settle_reported_passes():
-            # Stats published after the last event seen cover everything generated.
             _sf_out.observe(_sf_stats_holder.get("stats"))
             _sf_out.settle(monitor_id)
 
@@ -40524,7 +40480,6 @@ async def produce_openai_chat_completions(
                         )
                     _event_type = event.get("type")
                     _sf_out.observe(_sf_stats_holder.get("stats"))
-                    # Generated arguments, as sf_tool_stream counts them: streamed, or finalized whole.
                     _args = None
                     if _event_type == "tool_args":
                         _args = event.get("text")
@@ -40535,7 +40490,6 @@ async def produce_openai_chat_completions(
                     ):
                         _args = event.get("arguments_text")
                     if isinstance(_args, str):
-                        # A finalized call runs after its pass reported, so its stats cover it.
                         _sf_out.add(len(_args), covered = _event_type == "tool_start")
                     if _event_type == "content":
                         raw_text = event.get("text", "")
@@ -41352,7 +41306,6 @@ async def produce_openai_chat_completions(
                         if _row in _finished:
                             _keep(_row, idx)
                         else:
-                            # Generated, then discarded for the fallback: still output.
                             _sf_plain_out.discard(len(texts[_row]))
                     return False
                 for _row, idx in enumerate(_indices):
@@ -41563,7 +41516,6 @@ async def produce_openai_chat_completions(
                             len(_msg.get("content") or "") + len(str(_msg.get("tool_calls") or "")),
                         )
                     )
-                    # This choice's report counts its own text, not a stopped one's.
                     _sf_plain_out.report(
                         {
                             "prompt_tokens": _prompt_tokens,
@@ -43816,7 +43768,6 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
             if row_usage:
                 for key in reported_usage:
                     reported_usage[key] += row_usage.get(key) or 0
-                # A row's report counts its own text, not a stopped row's.
                 out.report(dict(reported_usage), chars = len(text))
             out.finish()
 
@@ -43838,7 +43789,6 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
             )
         for event in events:
             if isinstance(event, GenStreamError):
-                # Rows that already reported keep their counts; only the rest is estimated.
                 stats = batch_stats.get("stats") or []
                 done = [
                     row
@@ -46807,8 +46757,6 @@ class _ResponsesStreamTranslator:
             yield from self._refusal_events(refusal)
 
         if delta.get("tool_calls"):
-            # A tool call is output the client already received; stamp it and count its fragments,
-            # since the preview reaches the monitor only in finish(), which cancellation skips.
             api_monitor.mark_first_token(
                 monitor_id,
                 output_chars = sum(

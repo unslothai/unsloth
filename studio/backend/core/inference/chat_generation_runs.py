@@ -660,14 +660,12 @@ class ChatGenerationSupervisor:
         from core.inference.api_monitor import override_claim_scope
         from core.inference.token_limit import refund_if_unused
 
-        # The 202 that queued this run preceded inference, so this run's outcome decides the refund.
         claim = {"spent": None, "generated": False}
         with track_first_token_wait() as first_token_wait, override_claim_scope(claim):
             try:
                 await self._produce_run(run_id, cancel_event, activity, first_token_wait)
             finally:
                 if claim.get("owned") and not claim.get("completed") and not claim.get("generated"):
-                    # Taken atomically, so a racing cancel and this worker never both refund it.
                     claim["spent"] = await asyncio.to_thread(db.take_token_override, run_id)
                     await refund_if_unused(claim, failed = True)
 
@@ -733,8 +731,7 @@ class ChatGenerationSupervisor:
                 return
             state = await asyncio.to_thread(db.get_run_state, run_id)
             if (claim := override_claim()) is not None and state is not None:
-                # This worker settles the override of a run it found active (a lifecycle cancel can
-                # end it before mark_running); a finished or already-cancelled run is not refunded.
+                # Settle only a run still active here: a lifecycle cancel can end it before mark_running.
                 claim["owned"] = state["status"] not in db.TERMINAL_STATUSES
             if cancel_event.is_set():
                 shutting_down = run_id in self._shutdown_runs
