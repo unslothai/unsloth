@@ -622,7 +622,6 @@ def test_the_eager_path_still_pulls_exactly_one_batch():
 
 
 def test_the_online_preflight_pulls_one_batch_and_keeps_the_loader():
-    """train() opens a new iterator and torch drains whatever was in flight, so a deeper pull is tokenized twice."""
     import torch
 
     batch = {"input_ids": torch.ones(1, 4, dtype = torch.long)}
