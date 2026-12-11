@@ -3274,44 +3274,149 @@ if FP8GroupedLinear is not None:
             grad_bias = gy.sum(1).reshape(-1) if ctx.has_bias else None
             return grad_x, None, None, None, None, grad_bias
 
-    def _fp8_grouped_eval_kernel_ok():
-        """Whether the grouped fp8 eval kernel loads; newer transformers fetch it from the Hub, which fails offline."""
-        try:
-            import transformers.integrations.finegrained_fp8 as _ff8
+    def _fp8_grouped_eval_kernel_loader():
+        import transformers.integrations.finegrained_fp8 as _ff8
 
-            if "lazy_load_kernel" not in inspect.getsource(_ff8):
+        if "lazy_load_kernel" not in inspect.getsource(_ff8):
+            return None
+        # 5.11+ call the public wrapper; 5.9 and 5.10.x only have the private loader, which raises on failure.
+        loader = getattr(_ff8, "load_finegrained_fp8_kernel", None)
+        if loader is not None:
+            return lambda: loader() is not None
+        loader = getattr(_ff8, "_load_finegrained_fp8_kernel", None)
+        if loader is not None:
+
+            def _load_private():
+                loader()
+                return True
+
+            return _load_private
+        from transformers.integrations.hub_kernels import lazy_load_kernel
+
+        return lambda: lazy_load_kernel("finegrained-fp8") is not None
+
+    def _fp8_hub_offline():
+        try:
+            import huggingface_hub
+
+            if hasattr(huggingface_hub, "is_offline_mode"):
+                return bool(huggingface_hub.is_offline_mode())
+            from huggingface_hub import constants
+
+            return bool(constants.HF_HUB_OFFLINE)
+        except Exception:
+            return os.environ.get("HF_HUB_OFFLINE", "0").upper() in ("1", "ON", "YES", "TRUE")
+
+    def _fp8_grouped_eval_load_error_is_permanent(e):
+        if isinstance(e, (ImportError, AttributeError)):
+            return True
+        if type(e).__name__ in ("OfflineModeIsEnabled", "LocalEntryNotFoundError"):
+            return True
+        return _fp8_hub_offline()
+
+    _FP8_OOM_ERRORS = tuple(
+        {
+            t
+            for t in (
+                getattr(torch, "OutOfMemoryError", None),
+                getattr(torch.cuda, "OutOfMemoryError", None),
+            )
+            if isinstance(t, type)
+        }
+    )
+
+    def _fp8_grouped_eval_kernel_ok():
+        try:
+            loader = _fp8_grouped_eval_kernel_loader()
+            if loader is None:
                 return True
             from transformers.integrations.hub_kernels import is_kernels_available
 
             if not is_kernels_available():
                 return False
-            load_kernel = getattr(_ff8, "load_finegrained_fp8_kernel", None)
-            return load_kernel is None or load_kernel() is not None
+            return bool(loader())
+        except _FP8_OOM_ERRORS:
+            # The dequant path materialises the whole grouped weight, so do not trade an OOM for a bigger one.
+            raise
         except Exception as e:
+            permanent = _fp8_grouped_eval_load_error_is_permanent(e)
             logger.info(
-                f"Unsloth: grouped FP8 eval uses the dequant path, its kernel did not load: {e}"
+                "Unsloth: grouped FP8 eval uses the dequant path, its kernel did not load"
+                f"{'' if permanent else ' (will retry)'}: {e}"
             )
-            return False
+            return False if permanent else None
 
+    from threading import Lock as _fp8_lock, Timer as _fp8_timer
+    from time import monotonic as _fp8_monotonic
+
+    _FP8_KERNEL_RETRY_WAIT = "retry_wait"
     _FP8_GROUPED_EVAL_KERNEL_OK = None
+    _FP8_GROUPED_EVAL_KERNEL_FAILURES = 0
+    _FP8_GROUPED_EVAL_KERNEL_RETRY_AT = 0.0
+    _FP8_GROUPED_EVAL_KERNEL_MAX_FAILURES = 4
+    _FP8_GROUPED_EVAL_KERNEL_BACKOFF_S = 30.0
+    _FP8_GROUPED_EVAL_KERNEL_LOCK = _fp8_lock()
+
+    def _fp8_grouped_eval_kernel_rearm():
+        global _FP8_GROUPED_EVAL_KERNEL_OK
+        with _FP8_GROUPED_EVAL_KERNEL_LOCK:
+            if _FP8_GROUPED_EVAL_KERNEL_OK == _FP8_KERNEL_RETRY_WAIT:
+                _FP8_GROUPED_EVAL_KERNEL_OK = None
 
     # Dynamo runs this eagerly while tracing and bakes in the result, so the Hub load never lands in a graph.
     @_assume_constant_result
     def _fp8_grouped_eval_kernel_ready():
-        global _FP8_GROUPED_EVAL_KERNEL_OK
-        if _FP8_GROUPED_EVAL_KERNEL_OK is None:
-            _FP8_GROUPED_EVAL_KERNEL_OK = _fp8_grouped_eval_kernel_ok()
-        return _FP8_GROUPED_EVAL_KERNEL_OK
+        global \
+            _FP8_GROUPED_EVAL_KERNEL_OK, \
+            _FP8_GROUPED_EVAL_KERNEL_FAILURES, \
+            _FP8_GROUPED_EVAL_KERNEL_RETRY_AT
+        state = _FP8_GROUPED_EVAL_KERNEL_OK
+        if state is True or state is False:
+            return state
+        if state == _FP8_KERNEL_RETRY_WAIT and _fp8_monotonic() < _FP8_GROUPED_EVAL_KERNEL_RETRY_AT:
+            return False
+        with _FP8_GROUPED_EVAL_KERNEL_LOCK:
+            state = _FP8_GROUPED_EVAL_KERNEL_OK
+            # Another caller may have settled it (a success is never overwritten) or still be backing off.
+            if state is True or state is False:
+                return state
+            if (
+                state == _FP8_KERNEL_RETRY_WAIT
+                and _fp8_monotonic() < _FP8_GROUPED_EVAL_KERNEL_RETRY_AT
+            ):
+                return False
+            ok = _fp8_grouped_eval_kernel_ok()
+            if ok is not None:
+                _FP8_GROUPED_EVAL_KERNEL_OK = ok
+                return ok
+            _FP8_GROUPED_EVAL_KERNEL_FAILURES += 1
+            if _FP8_GROUPED_EVAL_KERNEL_FAILURES >= _FP8_GROUPED_EVAL_KERNEL_MAX_FAILURES:
+                _FP8_GROUPED_EVAL_KERNEL_OK = False
+                return False
+            delay = _FP8_GROUPED_EVAL_KERNEL_BACKOFF_S * 4 ** (
+                _FP8_GROUPED_EVAL_KERNEL_FAILURES - 1
+            )
+            _FP8_GROUPED_EVAL_KERNEL_RETRY_AT = _fp8_monotonic() + delay
+            _FP8_GROUPED_EVAL_KERNEL_OK = _FP8_KERNEL_RETRY_WAIT
+        # Timer re-arms the probe for compiled graphs; if it cannot start, eager calls still retry by the clock.
+        try:
+            timer = _fp8_timer(delay, _fp8_grouped_eval_kernel_rearm)
+            timer.daemon = True
+            timer.start()
+        except Exception:
+            pass
+        return False
 
     def _fp8_grouped_forward(self, x):
         # The upstream eval path runs its own fp8e4nv kernels (Hub kernels on newer transformers), so pre-sm89 and
         # an install without `kernels` use the dequant path here too, not only while training.
-        if self.weight.element_size() > 1 or (
-            not self.training
-            and not _fp8_kernel_unsupported(self.weight, torch.float8_e4m3fn)
-            and _fp8_grouped_eval_kernel_ready()
-        ):
+        if self.weight.element_size() > 1:
             return _fp8_grouped_forward_orig(self, x)
+        if not self.training and not _fp8_kernel_unsupported(self.weight, torch.float8_e4m3fn):
+            _fp8_grouped_eval_kernel_ready()
+            # Read after the probe: Dynamo guards this global; a dequant graph traced in backoff is dropped on change.
+            if _FP8_GROUPED_EVAL_KERNEL_OK is True:
+                return _fp8_grouped_forward_orig(self, x)
         bias = self.bias if self.has_bias else None
         return _FP8GroupedMM.apply(
             x,
