@@ -561,17 +561,20 @@ def _traced(x: Any) -> bool:
 
 
 def _hooked_attention(block: Any) -> bool:
-    """attn1 / attn2 carry a hook (diffusers attention cache, torch forward hooks) or a sequence-parallel processor:
-    the fused path and the sliced self-check would skip or desync them."""
-    for name in ("attn1", "attn2"):
-        attn = getattr(block, name, None)
-        if attn is None:
+    """A child the fused path calls around or not at all (norm1-3, attn1 / attn2) carries a hook (torch, diffusers,
+    accelerate) or a sequence-parallel processor: the fused path and the sliced self-check would skip or desync it."""
+    for name in ("norm1", "norm2", "norm3", "attn1", "attn2"):
+        mod = getattr(block, name, None)
+        if mod is None:
             continue
-        if getattr(getattr(attn, "_diffusers_hook", None), "hooks", None):
+        if (
+            getattr(getattr(mod, "_diffusers_hook", None), "hooks", None)
+            or getattr(mod, "_hf_hook", None) is not None
+        ):
             return True
-        if getattr(attn, "_forward_hooks", None) or getattr(attn, "_forward_pre_hooks", None):
+        if getattr(mod, "_forward_hooks", None) or getattr(mod, "_forward_pre_hooks", None):
             return True
-        if getattr(getattr(attn, "processor", None), "_parallel_config", None) is not None:
+        if getattr(getattr(mod, "processor", None), "_parallel_config", None) is not None:
             return True
     return False
 

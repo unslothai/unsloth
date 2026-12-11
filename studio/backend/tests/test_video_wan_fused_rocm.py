@@ -593,3 +593,15 @@ def test_rocm_attention_torch_hooks_and_sequence_parallel_keep_stock():
     assert not wf._hooked_attention(blk)
     blk.attn1.processor._parallel_config = object()
     assert wf._hooked_attention(blk)
+
+
+@pytest.mark.parametrize("child", ["norm1", "norm2", "norm3", "attn1", "attn2"])
+def test_rocm_hooked_children_keep_stock(child):
+    names = ("norm1", "norm2", "norm3", "attn1", "attn2")
+    blk = types.SimpleNamespace(**{n: torch.nn.Module() for n in names})
+    assert not wf._hooked_attention(blk)
+    getattr(blk, child).register_forward_pre_hook(lambda *a: None)
+    assert wf._hooked_attention(blk)
+    blk = types.SimpleNamespace(**{n: torch.nn.Module() for n in names})
+    getattr(blk, child)._hf_hook = object()  # accelerate add_hook_to_module
+    assert wf._hooked_attention(blk)
