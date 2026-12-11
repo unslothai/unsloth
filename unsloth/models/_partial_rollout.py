@@ -29,11 +29,17 @@ for AsyncGRPO. Each carried token records its policy version (logged as partial_
 may be carried at most UNSLOTH_GRPO_PARTIAL_ROLLOUT_MAX_AGE steps (default 2); older groups must finish first.
 
 The first step trains B - E groups (the spare pool starts filling); every later step trains B. At the end of training
-the E carried groups are not trained. The carry lives in memory: a checkpoint resume starts with an empty pool.
+the E carried groups are not trained.
+
+Checkpoints: a Trainer checkpoint saved where the generation buffer is fully consumed also stores the carry (whole
+groups with their tokens, sampler logprobs and per-token policy versions, ages, completion flags and the next group
+serial) in unsloth_partial_rollout.json, bound to the optimizer step and to the batch, sampler and rollout settings.
+resume_from_checkpoint restores it only if all of them match; otherwise the resumed run starts with an empty pool.
 """
 
 import functools
 import inspect
+import json
 import math
 import os
 
@@ -42,6 +48,8 @@ __all__ = [
     "PartialRolloutEngine",
     "PartialRolloutState",
     "wrap_grpo_partial_rollout",
+    "save_partial_rollout_carry",
+    "load_partial_rollout_carry",
 ]
 
 _WARNED = set()
@@ -582,6 +590,10 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
             trainer.__dict__.pop(name, None)
     if settings is None or (model is not None and not getattr(model, "training", True)):
         return original(trainer, inputs, *args, **kwargs)
+    restored = trainer.__dict__.get("_unsloth_partial_rollout_restored", None)
+    if restored is not None and (state is not None or restored.run != run):
+        restored = None
+        trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
     if state is not None and getattr(trainer, "_unsloth_partial_rollout_refused", None):
         return original(trainer, inputs, *args, **kwargs)
     if state is None:
@@ -596,15 +608,19 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
                 reason = "needs more than one micro-batch unit of groups per generation batch."
         if reason is not None:
             trainer._unsloth_partial_rollout_refused = reason
+            trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
             _warn_once(reason, reason)
             return original(trainer, inputs, *args, **kwargs)
         _configure_rollout_logprobs(trainer)
         reason = _kept_set_reason(trainer)
         if reason is not None:
             trainer._unsloth_partial_rollout_refused = reason
+            trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
             _warn_once(reason, reason)
             return original(trainer, inputs, *args, **kwargs)
-        state = PartialRolloutState(run)
+        # A carry restored from the checkpoint this run resumed from (load_partial_rollout_carry), else an empty pool.
+        trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
+        state = restored if restored is not None else PartialRolloutState(run)
     fraction, max_age = settings
     group_size = int(trainer.num_generations)
     fresh = _groups_of(inputs, group_size)
@@ -682,6 +698,201 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
     return scored
 
 
+CARRY_FILE = "unsloth_partial_rollout.json"
+_CARRY_FORMAT = 1
+
+
+def _plain(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def _carry_binding(trainer, settings):
+    """Everything that fixes which prompts the dataloader yields after the saved step and how a carry is used."""
+    args = getattr(trainer, "args", None)
+    dataset = getattr(trainer, "train_dataset", None)
+    try:
+        dataset_len = len(dataset) if dataset is not None else None
+    except TypeError:
+        dataset_len = None
+    tokenizer = getattr(trainer, "processing_class", None)
+    fields = dict(
+        fraction = settings[0],
+        max_age = settings[1],
+        num_generations = getattr(trainer, "num_generations", None),
+        num_iterations = getattr(trainer, "num_iterations", getattr(args, "num_iterations", None)),
+        dataset_len = dataset_len,
+        tokenizer = getattr(tokenizer, "name_or_path", None),
+    )
+    for name in (
+        "steps_per_generation",
+        "per_device_train_batch_size",
+        "gradient_accumulation_steps",
+        "generation_batch_size",
+        "seed",
+        "data_seed",
+        "max_completion_length",
+        "world_size",
+    ):
+        fields[name] = getattr(args, name, None)
+    return {k: _plain(v) for k, v in fields.items()}
+
+
+def _at_generation_boundary(trainer):
+    """True when the generation buffer is consumed (TRL regenerates on the next micro-step), counted both in this run
+    and from the start of training, so a resume regenerates from the same dataloader batch an uninterrupted run would."""
+    args = getattr(trainer, "args", None)
+    every = int(getattr(args, "steps_per_generation", 1) or 1) * int(
+        getattr(trainer, "num_iterations", getattr(args, "num_iterations", 1)) or 1
+    )
+    micro = int(getattr(trainer, "_step", 0) or 0)
+    done = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0) * int(
+        getattr(args, "gradient_accumulation_steps", 1) or 1
+    )
+    return micro % every == 0 and done % every == 0
+
+
+def save_partial_rollout_carry(trainer, output_dir):
+    """Write the committed carry next to a Trainer checkpoint. Does nothing (no file) when partial rollouts are off or
+    the pool is empty."""
+    state = trainer.__dict__.get("_unsloth_partial_rollout", None)
+    if state is None or not state.carry or state.run != id(getattr(trainer, "state", None)):
+        return False
+    settings = partial_rollout_settings()
+    if settings is None or getattr(trainer, "_unsloth_partial_rollout_refused", None):
+        return False
+    if not _at_generation_boundary(trainer):
+        _warn_once(
+            "save-boundary",
+            "a checkpoint inside a generation buffer does not store the carried groups; a resume refills the pool.",
+        )
+        return False
+    data = dict(
+        format = _CARRY_FORMAT,
+        global_step = int(trainer.state.global_step),
+        binding = _carry_binding(trainer, settings),
+        serial = state.serial,
+        steps = state.steps,
+        aborted_rows = state.aborted_rows,
+        groups = [
+            dict(
+                serial = group.serial,
+                age = group.age,
+                rows = [
+                    dict(
+                        input = row.input,
+                        prompt_ids = row.prompt_ids,
+                        tokens = row.tokens,
+                        logprobs = row.logprobs,
+                        versions = row.versions,
+                        done = row.done,
+                    )
+                    for row in group.rows
+                ],
+            )
+            for group in state.carry
+        ],
+    )
+    try:
+        text = json.dumps(data)
+        exact = (
+            json.loads(text) == data
+        )  # tuples, numpy scalars etc. would not come back as they were
+    except (TypeError, ValueError):
+        exact = False
+    if not exact:
+        _warn_once(
+            "save-json",
+            "the carried rows hold dataset fields JSON cannot store exactly; a resume refills the pool.",
+        )
+        return False
+    os.makedirs(output_dir, exist_ok = True)
+    path = os.path.join(output_dir, CARRY_FILE)
+    with open(path + ".tmp", "w", encoding = "utf-8") as file:
+        file.write(text)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def _restore_refused(message):
+    print(
+        f"Unsloth: GRPO partial rollout: not restoring the checkpoint's carried groups: {message}"
+    )
+    return False
+
+
+def load_partial_rollout_carry(trainer, checkpoint):
+    """Restore the carry saved with `checkpoint` into this Trainer's run, if it belongs to exactly this point of
+    training. The restored groups are used by the next generation (after the usual support checks)."""
+    trainer.__dict__.pop("_unsloth_partial_rollout_restored", None)
+    if not checkpoint:
+        return False
+    path = os.path.join(checkpoint, CARRY_FILE)
+    if not os.path.isfile(path):
+        return False
+    settings = partial_rollout_settings()
+    if settings is None:
+        return _restore_refused("UNSLOTH_GRPO_PARTIAL_ROLLOUT is off.")
+    try:
+        with open(path, "r", encoding = "utf-8") as file:
+            data = json.load(file)
+    except (OSError, ValueError) as error:
+        return _restore_refused(f"unreadable file ({error}).")
+    if not isinstance(data, dict) or data.get("format") != _CARRY_FORMAT:
+        return _restore_refused("unknown format.")
+    step = int(getattr(getattr(trainer, "state", None), "global_step", -1))
+    if data.get("global_step") != step:
+        return _restore_refused(
+            f"saved at step {data.get('global_step')}, resuming at step {step}."
+        )
+    binding = _carry_binding(trainer, settings)
+    if data.get("binding") != binding:
+        saved = data.get("binding") or {}
+        changed = sorted(k for k in set(saved) | set(binding) if saved.get(k) != binding.get(k))
+        return _restore_refused(f"settings changed ({', '.join(changed)}).")
+    if (
+        not _at_generation_boundary(trainer)
+        or getattr(trainer, "_buffered_inputs", None) is not None
+    ):
+        return _restore_refused("this trainer already holds a generation buffer.")
+    state = PartialRolloutState(id(trainer.state))
+    try:
+        state.serial = int(data["serial"])
+        state.steps = int(data["steps"])
+        state.aborted_rows = int(data["aborted_rows"])
+        for record in data["groups"]:
+            rows = []
+            for values in record["rows"]:
+                row = _Row(values["input"])
+                row.prompt_ids = [int(t) for t in values["prompt_ids"]]
+                row.tokens = [int(t) for t in values["tokens"]]
+                row.logprobs = [float(x) for x in values["logprobs"]]
+                row.versions = [int(v) for v in values["versions"]]
+                row.done = bool(values["done"])
+                if not (len(row.tokens) == len(row.logprobs) == len(row.versions)):
+                    raise ValueError("tokens, logprobs and versions differ in length")
+                if any(v > step for v in row.versions):
+                    raise ValueError("a token is newer than the checkpoint")
+                rows.append(row)
+            if len(rows) != int(getattr(trainer, "num_generations", len(rows))):
+                raise ValueError("a group has the wrong size")
+            group = _Group(rows, int(record["serial"]))
+            group.age = int(record["age"])
+            if group.serial >= state.serial:
+                raise ValueError("a group serial is not below the next serial")
+            state.carry.append(group)
+    except (KeyError, TypeError, ValueError) as error:
+        return _restore_refused(f"malformed carry ({error}).")
+    if not state.carry:
+        return False
+    trainer._unsloth_partial_rollout_restored = state
+    print(
+        f"Unsloth: GRPO partial rollout: restored {len(state.carry)} carried groups from the checkpoint at step {step}."
+    )
+    return True
+
+
 def wrap_grpo_partial_rollout(trainer_class):
     """Route trainer_class._generate_and_score_completions through the partial rollout (a no-op while it is off)."""
     original = getattr(trainer_class, "_generate_and_score_completions", None)
@@ -694,3 +905,30 @@ def wrap_grpo_partial_rollout(trainer_class):
 
     _generate_and_score_completions._unsloth_partial_rollout_wrapped = True
     trainer_class._generate_and_score_completions = _generate_and_score_completions
+
+    # The carry rides with the RNG state: both are written only by a full (not save_only_model) checkpoint and read
+    # once at resume_from_checkpoint, after TrainerState is loaded and before the first generation.
+    save_rng = getattr(trainer_class, "_save_rng_state", None)
+    if save_rng is not None and not getattr(save_rng, "_unsloth_partial_rollout_wrapped", False):
+
+        @functools.wraps(save_rng)
+        def _save_rng_state(self, output_dir, *args, **kwargs):
+            out = save_rng(self, output_dir, *args, **kwargs)
+            if "_unsloth_partial_rollout" in self.__dict__:
+                save_partial_rollout_carry(self, output_dir)
+            return out
+
+        _save_rng_state._unsloth_partial_rollout_wrapped = True
+        trainer_class._save_rng_state = _save_rng_state
+
+    load_rng = getattr(trainer_class, "_load_rng_state", None)
+    if load_rng is not None and not getattr(load_rng, "_unsloth_partial_rollout_wrapped", False):
+
+        @functools.wraps(load_rng)
+        def _load_rng_state(self, checkpoint, *args, **kwargs):
+            out = load_rng(self, checkpoint, *args, **kwargs)
+            load_partial_rollout_carry(self, checkpoint)
+            return out
+
+        _load_rng_state._unsloth_partial_rollout_wrapped = True
+        trainer_class._load_rng_state = _load_rng_state
