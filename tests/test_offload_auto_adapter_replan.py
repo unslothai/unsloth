@@ -376,7 +376,7 @@ def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "0")
     ns["_promote_disk_layers_for_trainer"](_trainer(model))
-    assert state.promoted == []
+    assert state.promoted == [] and state.host_promoted == []
     monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM")
     ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
     ns["_promote_disk_layers_for_trainer"](_trainer(model))

@@ -14283,15 +14283,21 @@ def _promote_disk_layers_to_spare_vram(
     free,
     margin = 2 * 1024**3,
 ):
+    # UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps all spare memory free (disk and host RAM layers alike).
+    if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
     keep = reserve + max(margin, reserve // 4)
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
         return 0
     moved = 0
     promote = getattr(swapper, "promote_disk_to_vram", None)
-    if promote is not None and os.environ.get(
-        "UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1"
-    ).strip().lower() not in ("0", "false", "no", "off"):
+    if promote is not None:
         try:
             moved, _ = promote(budgets)
         except Exception as e:
