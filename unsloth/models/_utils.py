@@ -14657,6 +14657,10 @@ def cap_expert_lora_rank(
     callers_alpha = dict(alpha_pattern or {})
     rank_pattern = dict(rank_pattern or {})
     alpha_pattern = dict(alpha_pattern or {})
+    # PEFT takes the first matching key: pin lora_alpha on the caller's own rank keys ahead of the expert keys, so a
+    # layer-specific caller rank keeps its scale.
+    for key in rank_pattern:
+        alpha_pattern.setdefault(key, lora_alpha)
     alpha = lora_alpha * ((cap / r) ** 0.5 if use_rslora else cap / r)
     if float(alpha).is_integer():
         alpha = int(alpha)

@@ -328,3 +328,38 @@ def test_get_peft_model_applies_the_agreed_rank_under_ddp(monkeypatch):
     # A rank with room for rank 16 still joins the agreement and builds the peers' rank.
     rank, _ = utils_mod.cap_expert_lora_rank(_capped(0), 16, 16, _TARGETS)
     assert seen == [None] and set(rank.values()) == {4}
+
+
+def test_a_layer_specific_caller_rank_keeps_its_scale():
+    pytest.importorskip("peft")
+    from peft import LoraConfig, get_peft_model
+
+    model = _Tiny()
+    setattr(model, utils_mod.EXPERT_LORA_RANK_ATTR, 8)
+    targets = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    mine = {"layers.0.mlp.experts.gate_up_proj": 2}
+    rank, alpha = utils_mod.cap_expert_lora_rank(model, 16, 16, targets, mine)
+    peft_model = get_peft_model(
+        model,
+        LoraConfig(
+            r = 16,
+            lora_alpha = 16,
+            target_modules = ["q_proj"],
+            target_parameters = targets,
+            rank_pattern = rank,
+            alpha_pattern = alpha,
+        ),
+    )
+    found = {}
+    for name, module in peft_model.named_modules():
+        r = getattr(module, "r", None)
+        if isinstance(r, dict) and "default" in r and "lora_A" in dict(module.named_children()):
+            if "experts" in name:
+                found[(name, getattr(module, "parameter_name", None))] = (
+                    r["default"],
+                    module.scaling["default"],
+                )
+    layer0_gate_up = [v for (n, p), v in found.items() if "layers.0." in n and p == "gate_up_proj"]
+    others = [v for (n, p), v in found.items() if not ("layers.0." in n and p == "gate_up_proj")]
+    assert layer0_gate_up == [(2, 8.0)], found
+    assert others and all(v == (8, 1.0) for v in others), found
