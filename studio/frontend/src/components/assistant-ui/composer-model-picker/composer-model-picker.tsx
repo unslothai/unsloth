@@ -876,6 +876,23 @@ function hasRowMark(row?: RowMarkRow): boolean {
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
 }
 
+export function RecordedModelMark({
+  modelId,
+  label,
+  providerType,
+  providerName,
+}: { modelId: string; label: string; providerType?: string; providerName?: string }) {
+  return (
+    <RowMark
+      row={
+        isExternalModelId(modelId)
+          ? { kind: "external", providerType, providerName }
+          : { kind: "loaded", id: modelId, label }
+      }
+    />
+  );
+}
+
 function RowMark({ row }: { row?: RowMarkRow }) {
   const size = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
   const provider = rowMaker(row);
