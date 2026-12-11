@@ -536,9 +536,7 @@ def _run_moe_autotuning(
         )
 
 
-# A benchmarked tile that spills past the per-thread CUDA stack (1 KiB by default) makes the driver grow the stack
-# limit and reserve that stack for every resident thread until the process exits (1.4 GiB on an A100 for a 7.5 KiB
-# frame), outside torch's allocator. The driver never shrinks it, so tuning puts it back.
+# The driver never shrinks the CUDA stack limit, and a grown one stays reserved for every resident thread until exit.
 _CU_LIMIT_STACK_SIZE = 0
 _CUDA_DRIVER = []
 
@@ -574,8 +572,6 @@ def _cuda_stack_limit(driver) -> Optional[int]:
 
 
 class _cuda_stack_restored:
-    """Puts the current context's CUDA stack limit back to its value on entry if the block grew it."""
-
     def __enter__(self):
         self.driver = _cuda_driver()
         self.limit = None if self.driver is None else _cuda_stack_limit(self.driver)

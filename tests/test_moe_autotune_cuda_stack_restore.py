@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE autotuning puts the CUDA stack limit back after its benchmarks.
-
-A benchmarked grouped GEMM tile that spills past the 1 KiB default stack (fwd 128x256x64 at 4 warps: 7 KiB per
-thread on an A100) makes the driver grow cudaLimitStackSize, and the driver keeps that stack reserved for every
-resident thread until the process exits (1.4 GiB on an A100), outside torch's allocator. CPU only: the driver is a
-fake that records cuCtxGetLimit / cuCtxSetLimit."""
-
 import contextlib
 import importlib
 import sys
@@ -53,7 +46,7 @@ class FakeDriver:
         self.sets = []
 
     def cuCtxGetLimit(self, ref, which):
-        assert which == 0  # CU_LIMIT_STACK_SIZE
+        assert which == 0
         ref._obj.value = self.limit
         return 0
 
@@ -76,9 +69,7 @@ def driver(ac, monkeypatch):
 
 def _spilling_tuner(fake, grown = 7728):
     def run(*args, **kwargs):
-        fake.limit = (
-            grown  # what the driver does when it launches a tile with a 7.5 KiB stack frame
-        )
+        fake.limit = grown  # limit the driver grows to for a 7.5 KiB stack frame
         return ("fwd", "dX", "dW")
 
     return run
@@ -94,7 +85,7 @@ def test_tuning_restores_grown_stack_limit(ac, driver, monkeypatch, device):
 
 
 def test_restores_to_the_entry_value_not_a_default(ac, driver, monkeypatch):
-    driver.limit = 4096  # raised earlier by something else: tuning does not shrink below it
+    driver.limit = 4096
     monkeypatch.setattr(ac, "_run_moe_autotuning_on", _spilling_tuner(driver))
     ac._run_moe_autotuning(128, 2048, 768, 8, torch.bfloat16, 8192)
     assert driver.limit == 4096
