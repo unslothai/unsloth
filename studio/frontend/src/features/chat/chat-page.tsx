@@ -234,6 +234,7 @@ import {
   parseExternalModelId,
 
   providerModelSupportsStudioTools,
+  toExternalBackendProviderType,
 } from "./external-providers";
 import { useChatModelRuntime } from "./hooks/use-chat-model-runtime";
 import type { SelectedModelInput } from "./hooks/use-chat-model-runtime";
@@ -3463,7 +3464,7 @@ export function ChatPage({
   const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
   const memoryConnection = useMemo(
     () => ({
-      providerType: activeExternalProviderType,
+      providerType: toExternalBackendProviderType(activeExternalProviderType),
       providerId: activeExternalProvider?.id ?? null,
       model: parseExternalModelId(inferenceCheckpoint)?.modelId ?? null,
     }),
