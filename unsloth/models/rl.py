@@ -389,7 +389,10 @@ def PatchRL(FastLanguageModel):
         with unwrap_model_for_generation(model, *args, **kwargs) as unwrapped_model:
             from unsloth.models.gguf_packed import keep_gguf_int8_codes
 
-            with keep_gguf_int8_codes():
+            from unsloth.models.float8_training import park_fp8_lora_for_rollout
+
+            # The for_training() below re-attaches the int8 / fp8 LoRA bases this detaches.
+            with keep_gguf_int8_codes(), park_fp8_lora_for_rollout():
                 FastLanguageModel.for_inference(model)
 
             # PPO's PolicyAndValueWrapper has no generate(); TRL generates through its .policy.
