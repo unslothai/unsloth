@@ -390,6 +390,7 @@ def _spare_ns():
     ns = _load(
         "_embeddings_are_tied",
         "_embedding_dispatch_device",
+        "_head_weight_no_decode",
         "_input_side_embeddings",
         "_accelerator_device",
         "offload_spare_embeddings",
@@ -448,6 +449,7 @@ def test_headless_model_hooks_a_table_the_block_swap_load_left_on_cpu():
 def test_headless_streamed_table_returns_rows_to_the_decoder_card():
     ns = _load(
         "_embeddings_are_tied",
+        "_head_weight_no_decode",
         "_input_side_embeddings",
         "_accelerator_device",
         "offload_input_embedding",
