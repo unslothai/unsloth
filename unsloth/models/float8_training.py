@@ -2521,7 +2521,7 @@ def _int8_rollout_decode(bases) -> bool:
         state = module.__dict__.get("_unsloth_fp8_lora")
         if type(state) is not int8_lora.Int8LoRABaseState or not state.offloaded:
             return False
-        if state.wq is None or not state.wq.is_cuda:
+        if state.wq is None or not int8_decode.device_supported(state.wq.device):
             return False
     return bool(bases)
 

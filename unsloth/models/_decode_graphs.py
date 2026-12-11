@@ -1258,6 +1258,7 @@ def _int8_decode_masters(model, K):
             and state.offloaded
             and state.wq is not None
             and state.wq.is_cuda
+            and K._int8_decode_mod.device_supported(state.wq.device)
         ):
             out.add(id(module.weight))
     return out

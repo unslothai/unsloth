@@ -16,6 +16,12 @@ def _int8_lora():
     why = int8_lora.int8_lora_supported(torch.device("cuda"))
     if why is not None:
         pytest.skip(reason = f"the int8 LoRA base kernels do not run on this GPU: {why}")
+    from unsloth.kernels import int8_decode
+
+    if not int8_decode.device_supported(torch.device("cuda")):
+        pytest.skip(
+            reason = "the int8 decode kernel needs an sm_80+ CUDA GPU (sm_75 keeps the detach)"
+        )
     return int8_lora
 
 
@@ -46,19 +52,20 @@ def _reference(
 @pytest.mark.parametrize("shape", [(1024, 2560), (2560, 9728), (9728, 2560)])
 @pytest.mark.parametrize("lora", [False, True])
 @pytest.mark.parametrize("split", [None, (64, 4, 1, 3), (64, 4, 4, 3)])
-def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split):
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split, dtype):
     int8_lora = _int8_lora()
     from unsloth.kernels import int8_decode
 
     torch.manual_seed(0)
     N, K = shape
-    W = torch.randn(N, K, device = "cuda", dtype = _dtype()) * 0.02
+    W = torch.randn(N, K, device = "cuda", dtype = dtype) * 0.02
     wq, ws = int8_lora.quantize_weight(W)
-    X = torch.randn(rows, K, device = "cuda", dtype = _dtype())
+    X = torch.randn(rows, K, device = "cuda", dtype = dtype)
     A = B = None
     if lora:
-        A = torch.randn(32, K, device = "cuda", dtype = _dtype()) * 0.02
-        B = torch.randn(N, 32, device = "cuda", dtype = _dtype()) * 0.02
+        A = torch.randn(32, K, device = "cuda", dtype = dtype) * 0.02
+        B = torch.randn(N, 32, device = "cuda", dtype = dtype) * 0.02
     y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = split).float()
     ref = _reference(X, wq, ws, A, B, 2.0)
     # bf16 output rounding plus TF32 products: well under the int8 weight rounding itself (~1e-2).
@@ -109,8 +116,9 @@ def test_rollout_decode_gate(monkeypatch):
 
     state = int8_lora.Int8LoRABaseState.__new__(int8_lora.Int8LoRABaseState)
     state.offloaded = True
-    state.wq = types.SimpleNamespace(is_cuda = True)
+    state.wq = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 0))
     monkeypatch.setattr(int8_decode, "triton", object())
+    monkeypatch.setattr(int8_decode, "_capability_ok", lambda index: True)
     monkeypatch.delenv("UNSLOTH_INT8_ROLLOUT_DECODE", raising = False)
     assert not int8_decode.enabled()
     assert not float8_training._int8_rollout_decode((base(state),))
@@ -159,3 +167,19 @@ def test_int8_decode_on_a_second_gpu():
         ref = _reference(X, wq, ws, A, B, 2.0)
         assert y.device == device
         assert ((y.float() - ref).norm() / ref.norm()).item() < 4e-3
+
+
+def test_device_supported_needs_sm80(monkeypatch):
+    from unsloth.kernels import int8_decode
+
+    monkeypatch.setattr(int8_decode, "triton", object())
+    monkeypatch.setattr(torch.version, "hip", None)
+    for cap, ok in (((7, 5), False), ((8, 0), True), ((8, 9), True), ((12, 0), True)):
+        int8_decode._capability_ok.cache_clear()
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index, cap = cap: cap)
+        assert int8_decode.device_supported(torch.device("cuda", 0)) is ok
+    int8_decode._capability_ok.cache_clear()
+    monkeypatch.setattr(torch.version, "hip", "6.4")
+    assert not int8_decode.device_supported(torch.device("cuda", 0))
+    assert not int8_decode.device_supported(torch.device("cpu"))
+    int8_decode._capability_ok.cache_clear()

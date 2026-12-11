@@ -33,6 +33,41 @@ def enabled() -> bool:
     return os.environ.get("UNSLOTH_INT8_ROLLOUT_DECODE", "0") == "1"
 
 
+_UNSUPPORTED = set()
+
+
+@functools.lru_cache(maxsize = 16)
+def _capability_ok(index) -> bool:
+    try:
+        return torch.version.hip is None and torch.cuda.get_device_capability(index) >= (8, 0)
+    except Exception:
+        return False
+
+
+def device_supported(device) -> bool:
+    """Tuned and tested on sm_80+ CUDA; sm_75 needs more shared memory than it has (T4: 112 KB vs 64 KB)."""
+    if triton is None or device.type != "cuda":
+        return False
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    return index not in _UNSUPPORTED and _capability_ok(index)
+
+
+def _launch_errors():
+    errors = []
+    for module, name in (
+        ("triton.runtime.errors", "OutOfResources"),
+        ("triton.compiler.errors", "CompilationError"),
+    ):
+        try:
+            errors.append(getattr(__import__(module, fromlist = [name]), name))
+        except Exception:
+            pass
+    return tuple(errors)
+
+
+_LAUNCH_ERRORS = _launch_errors() if triton is not None else ()
+
+
 if triton is not None:
 
     @triton.jit(do_not_specialize = ["M"])
@@ -345,6 +380,7 @@ def decode_linear_for_state(state, X, A, B, scale, out):
         or X.dtype not in (torch.bfloat16, torch.float16)
         or not X.is_cuda
         or wq.device != X.device
+        or not device_supported(X.device)
         or wq.shape[1] != K
         or K % GROUP
         or wq.stride(1) != 1
@@ -365,7 +401,15 @@ def decode_linear_for_state(state, X, A, B, scale, out):
     o2 = None
     if out is not None:
         o2 = out.view(bsz, N) if out.is_contiguous() else None
-    result = int8_decode_linear(X2, wq, ws, A, B, scale, o2)
+    try:
+        result = int8_decode_linear(X2, wq, ws, A, B, scale, o2)
+    except _LAUNCH_ERRORS:
+        # The kernel does not build here: every later call on this GPU keeps the existing int8 path.
+        _UNSUPPORTED.add(
+            X.device.index if X.device.index is not None else torch.cuda.current_device()
+        )
+        STATS["rejected"] += 1
+        return None
     if out is not None and o2 is None:
         out.view(-1, N).copy_(result) if out.is_contiguous() else out.copy_(result.view(bsz, 1, N))
         return out
