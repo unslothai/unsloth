@@ -1166,8 +1166,32 @@ def _rotated_linears(transformer: Any) -> int:
     )
 
 
+def _onload_cards(transformer: Any) -> tuple:
+    """The CUDA ordinals a block-streamed denoiser computes on (its offload groups' onload device), NVIDIA only.
+    The streamed swap probed ``rotq_h16`` there; ``producer_linear`` still checks each weight's card per call."""
+    try:
+        from .rocm_bf16 import is_rocm_torch
+
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
+            return ()
+        from .diffusion_memory import _offload_groups
+
+        cards = set()
+        for group in _offload_groups(transformer):
+            dev = getattr(group, "onload_device", None)
+            if dev is None:
+                continue
+            dev = torch.device(dev)
+            if dev.type == "cuda":
+                cards.add(dev.index if dev.index is not None else torch.cuda.current_device())
+        return tuple(sorted(cards))
+    except Exception:  # noqa: BLE001 - no card: the separate rotation + quant stays
+        return ()
+
+
 def _arm_cards(transformer: Any, logger: Any = None) -> list:
-    """``rotq_h16x`` on every card the denoiser sits on (outside any trace / capture)."""
+    """``rotq_h16x`` on every card the denoiser sits on (outside any trace / capture); a partly streamed FLUX.2 /
+    FLUX.3 denoiser arms its onload card (merge_qkv stays resident only)."""
     from .diffusion_convrot_quant import _arm_gelu, _arm_producer
     from .diffusion_int8_fused import resident_cuda_cards
 
@@ -1176,7 +1200,11 @@ def _arm_cards(transformer: Any, logger: Any = None) -> list:
             index for index in resident_cuda_cards(transformer) or () if _arm_gelu(index, logger)
         ]
     else:
-        cards = [index for index in resident_cuda_cards(transformer) or () if _arm_producer(index)]
+        cards = [
+            index
+            for index in resident_cuda_cards(transformer) or _onload_cards(transformer)
+            if _arm_producer(index)
+        ]
     try:
         merge_qkv(transformer, logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only: three GEMMs stay

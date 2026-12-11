@@ -571,3 +571,103 @@ def test_flux3_span_switch_keeps_the_separate_quant(span_patched, monkeypatch):
     assert (
         cond._PATCHED_SINGLE[f3.Flux3SingleTransformerBlock] is stock and cond.JOINT_ATTN_FF is None
     )
+
+
+# ------------------------------------------------------------------------------------------------ streamed denoisers
+
+
+class _Group:
+    def __init__(self, device):
+        self.onload_device = device
+
+
+def _streamed_flux3(
+    torch,
+    monkeypatch,
+    fused,
+    groups,
+    *,
+    rocm = False,
+):
+    """A FLUX.3 denoiser partly on the host (resident_cuda_cards is empty) whose offload groups onload to ``groups``."""
+    from core.inference import diffusion_convrot_quant as cq
+    from core.inference import diffusion_memory as dm
+    from core.inference import rocm_bf16
+
+    class Flux3Transformer2DModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+    armed = []
+    merged = []
+    monkeypatch.setattr(cq, "_arm_producer", lambda index: armed.append(index) or True)
+    monkeypatch.setattr(dm, "_offload_groups", lambda module: list(groups))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
+    monkeypatch.setattr(fused, "merge_qkv", lambda t, logger = None: merged.append(t) or 0)
+    return Flux3Transformer2DModel(), armed, merged
+
+
+def test_streamed_flux3_arms_the_producer_on_the_onload_card(env, monkeypatch):
+    torch, _f2, _f3, fused, _gemm = env
+    groups = [
+        _Group(torch.device("cuda", 1)),
+        _Group(torch.device("cuda", 1)),
+        _Group(torch.device("cuda")),
+    ]
+    transformer, armed, merged = _streamed_flux3(torch, monkeypatch, fused, groups)
+    # the denoiser's weights sit on the host: no resident card
+    from core.inference.diffusion_int8_fused import resident_cuda_cards
+
+    assert resident_cuda_cards(transformer) == ()
+    assert fused._arm_cards(transformer) == [0, 1]
+    assert sorted(armed) == [0, 1]
+    # merge_qkv keeps its own resident-only gate (it is still asked, and declines a streamed denoiser itself)
+    assert merged == [transformer]
+
+
+def test_streamed_flux3_without_cuda_groups_arms_nothing(env, monkeypatch):
+    torch, _f2, _f3, fused, _gemm = env
+    transformer, armed, _ = _streamed_flux3(
+        torch, monkeypatch, fused, [_Group(torch.device("cpu")), _Group(None)]
+    )
+    assert fused._arm_cards(transformer) == [] and armed == []
+    transformer, armed, _ = _streamed_flux3(torch, monkeypatch, fused, [])
+    assert fused._arm_cards(transformer) == [] and armed == []
+
+
+def test_streamed_flux3_on_rocm_arms_nothing(env, monkeypatch):
+    torch, _f2, _f3, fused, _gemm = env
+    transformer, armed, _ = _streamed_flux3(
+        torch, monkeypatch, fused, [_Group(torch.device("cuda", 0))], rocm = True
+    )
+    assert fused._arm_cards(transformer) == [] and armed == []
+
+
+def test_resident_card_wins_over_offload_groups(env, monkeypatch):
+    torch, _f2, _f3, fused, _gemm = env
+    from core.inference import diffusion_int8_fused as i8f
+
+    transformer, armed, _ = _streamed_flux3(
+        torch, monkeypatch, fused, [_Group(torch.device("cuda", 1))]
+    )
+    monkeypatch.setattr(i8f, "resident_cuda_cards", lambda module: (0,))
+    assert fused._arm_cards(transformer) == [0] and armed == [0]
+
+
+def test_streamed_flux1_keeps_the_gelu_path_resident_only(env, monkeypatch):
+    torch, _f2, _f3, fused, _gemm = env
+    from core.inference import diffusion_convrot_quant as cq
+
+    _t, _armed, _ = _streamed_flux3(torch, monkeypatch, fused, [_Group(torch.device("cuda", 0))])
+    gelu = []
+    monkeypatch.setattr(cq, "_arm_gelu", lambda index, logger = None: gelu.append(index) or True)
+
+    class FluxTransformer2DModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+    assert fused._arm_cards(FluxTransformer2DModel()) == [] and gelu == []
