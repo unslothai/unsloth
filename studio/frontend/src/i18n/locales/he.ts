@@ -1678,6 +1678,7 @@ export const he = {
       characters: "דמויות",
       voice: "קול",
       connections: "חיבורים",
+      connectors: "מחברים",
       data: "נתונים וארכיון",
       knowledge: "ידע",
       apiKeys: "API",

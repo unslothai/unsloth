@@ -1623,6 +1623,7 @@ export const ko = {
       personalization: "개인 맞춤 설정",
       characters: "캐릭터",
       connections: "연결",
+      connectors: "커넥터",
       apiKeys: "API",
       remoteLan: "원격 및 LAN",
       about: "정보",

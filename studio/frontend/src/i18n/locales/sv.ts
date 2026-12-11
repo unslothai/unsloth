@@ -1713,6 +1713,7 @@ export const sv = {
       characters: "Karaktärer",
       voice: "Röst",
       connections: "Anslutningar",
+      connectors: "Kopplingar",
       data: "Data & arkiv",
       knowledge: "Kunskap",
       apiKeys: "API",

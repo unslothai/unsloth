@@ -9,7 +9,8 @@ from typing import Annotated, Optional
 from urllib.parse import urlparse
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from integrations import editors
 from integrations import unreal as unreal_tools
 from integrations.blender import service as blender
@@ -41,6 +42,10 @@ from core.inference.mcp_client import (
     in_failure_cooloff,
     clear_oauth_tokens_async,
     close_mcp_sessions,
+    disabled_tool_names,
+    oauth_sign_in_state,
+    sign_in_required,
+    OAUTH_FLOW_WEB,
     invalidate_tool_cache,
     is_stdio,
     is_studio_tools,
@@ -59,6 +64,7 @@ from core.inference.mcp_client import (
     stdio_probe_error,
     tool_visible_to,
 )
+from core.inference import mcp_connectors
 from core.inference.mcp_config_import import parse_mcp_config
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
@@ -71,6 +77,10 @@ from models.mcp_servers import (
     McpServerTestRequest,
     McpServerUpdate,
     McpStdioCommand,
+    McpAuthState,
+    McpConnectorResponse,
+    McpOAuthFlowResponse,
+    McpOAuthStart,
     McpStdioDecodeRequest,
     McpStdioEncodeResponse,
     McpUiResourceResponse,
@@ -84,6 +94,8 @@ logger = structlog.get_logger(__name__)
 
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
+# The provider redirects here without Studio's bearer token; the unguessable state names the flow.
+public_router = APIRouter()
 
 # Local commands need a UI session; API keys keep http(s). Not a default: tests call it directly
 ViaApiKey = Annotated[bool, Depends(authenticated_via_api_key)]
@@ -240,6 +252,9 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
+        connector_id = row.get("connector_id"),
+        oauth_flow = row.get("oauth_flow") if row.get("use_oauth") else None,
+        disabled_tools = sorted(disabled_tool_names(row)),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -593,6 +608,11 @@ async def create_mcp_server(
         if use_oauth
         else (None, None)
     )
+    connector_id = payload.connector_id or None
+    if connector_id is not None and mcp_connectors.get_connector(connector_id) is None:
+        raise HTTPException(status_code = 400, detail = f"Unknown connector {connector_id!r}")
+    if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
+        client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
 
     server_id = uuid.uuid4().hex[:16]
     mcp_servers_db.create_server(
@@ -606,8 +626,19 @@ async def create_mcp_server(
         oauth_client_id = client_id,
         oauth_client_secret = client_secret,
         oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
+        connector_id = connector_id,
+        oauth_flow = payload.oauth_flow if use_oauth else None,
     )
+    if payload.disabled_tools:
+        mcp_servers_db.update_server(
+            server_id, {"disabled_tools_json": _disabled_tools_json(payload.disabled_tools)}
+        )
     return _row_to_response(mcp_servers_db.get_server(server_id))
+
+
+def _disabled_tools_json(names) -> str | None:
+    names = sorted({name for name in names or () if name})
+    return json.dumps(names) if names else None
 
 
 def _mappings_json(mappings) -> str:
@@ -644,12 +675,17 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
         changes["oauth_client_secret"] = payload.oauth_client_secret or None
     if "oauth_callback_host" in sent:
         changes["oauth_callback_host"] = payload.oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
+    if "oauth_flow" in sent:
+        changes["oauth_flow"] = payload.oauth_flow
+    if "disabled_tools" in sent:
+        changes["disabled_tools_json"] = _disabled_tools_json(payload.disabled_tools)
     # stdio is OAuth-less: drop a stale OAuth flag when switching to a command.
     if "url" in changes and is_stdio(changes["url"]):
         changes["use_oauth"] = False
     if changes.get("use_oauth") is False:
         changes["oauth_client_id"] = changes["oauth_client_secret"] = None
         changes["oauth_callback_host"] = None
+        changes["oauth_flow"] = None
     return changes
 
 
@@ -756,11 +792,27 @@ async def delete_mcp_server(
     # Same rule as update: an API key cannot touch a stdio row.
     if is_stdio(old["url"]):
         require_ui_session_for_local_commands(via_api_key)
+    mcp_connectors.cancel_server_flows(server_id)
     if old.get("use_oauth"):
         await clear_oauth_tokens_async(old["url"])
     mcp_servers_db.delete_server(server_id)
     invalidate_tool_cache(server_id)
     await asyncio.to_thread(close_mcp_sessions, old["url"], parse_server_headers(old))
+
+
+def _tool_summary(tool: dict) -> dict:
+    notes = tool.get("annotations")
+    notes = notes if isinstance(notes, dict) else {}
+
+    def hint(*names):
+        return next((notes[name] for name in names if notes.get(name) is not None), None)
+
+    return {
+        "title": tool.get("title") or hint("title"),
+        "description": tool.get("description") or "",
+        "readOnly": bool(hint("readOnlyHint", "read_only_hint")),
+        "destructive": bool(hint("destructiveHint", "destructive_hint")),
+    }
 
 
 @router.get("/{server_id}/tools")
@@ -780,7 +832,11 @@ def list_mcp_server_tools(
         raise HTTPException(status_code = 409, detail = "Refresh this server's tools first")
     # App-only tools never reach the model, so a mapping on one could never be used.
     return [
-        {"name": tool["name"], "inputSchema": tool.get("inputSchema") or tool.get("input_schema")}
+        {
+            "name": tool["name"],
+            "inputSchema": tool.get("inputSchema") or tool.get("input_schema"),
+            **_tool_summary(tool),
+        }
         for tool in tools
         if isinstance(tool, dict)
         and isinstance(tool.get("name"), str)
@@ -815,11 +871,14 @@ async def refresh_mcp_server_tools(
             tools = await list_tools_async(
                 url = server["url"],
                 headers = parse_server_headers(server),
-                timeout = probe_timeout(server["url"], use_oauth),
+                timeout = probe_timeout(server["url"], use_oauth, server.get("oauth_flow")),
                 use_oauth = use_oauth,
                 **oauth_client_kwargs(server),
             )
     except Exception as exc:  # noqa: BLE001 - surface transport+timeout errors to UI
+        if (needs_sign_in := sign_in_required(exc)) is not None:
+            logger.info("mcp_servers.refresh_needs_sign_in", server_id = server_id)
+            return McpServerProbeResult(ok = False, error = str(needs_sign_in))
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
@@ -1010,7 +1069,7 @@ async def _warm_tool_cache(server: dict) -> None:
                 tools = await list_tools_async(
                     url = url,
                     headers = parse_server_headers(server),
-                    timeout = probe_timeout(url, use_oauth),
+                    timeout = probe_timeout(url, use_oauth, server.get("oauth_flow")),
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
                 )
@@ -1142,3 +1201,139 @@ async def call_mcp_ui_tool(
             log = logger,
         )
     return McpUiToolCallResult(**result)
+
+
+@router.get("/connectors", response_model = list[McpConnectorResponse])
+def list_connectors(current_subject: str = Depends(get_current_subject)):
+    return mcp_connectors.catalog()
+
+
+@router.get("/auth-state", response_model = list[McpAuthState])
+async def list_auth_state(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    rows = await asyncio.to_thread(mcp_servers_db.list_servers)
+    out = []
+    for row in rows:
+        if not row.get("use_oauth") or is_stdio(row["url"]):
+            continue
+        state = await oauth_sign_in_state(row["url"], **oauth_client_kwargs(row))
+        out.append(McpAuthState(server_id = row["id"], state = state))
+    return out
+
+
+def _oauth_row_or_404(server_id: str) -> dict:
+    server = mcp_servers_db.get_server(server_id)
+    if not server:
+        raise HTTPException(status_code = 404, detail = "MCP server not found")
+    if server.get("builtin_id") or is_stdio(server["url"]) or not server.get("use_oauth"):
+        raise HTTPException(status_code = 400, detail = "This server does not use OAuth sign-in")
+    return server
+
+
+async def _on_signed_in(server: dict, tools) -> None:
+    current = mcp_servers_db.get_server(server["id"])
+    if current is None or current.get("url") != server.get("url"):
+        return
+    if current.get("oauth_flow") != OAUTH_FLOW_WEB:
+        mcp_servers_db.update_server(server["id"], {"oauth_flow": OAUTH_FLOW_WEB})
+    invalidate_tool_cache(server["id"])
+    cache_tools(server["id"], tools)
+
+
+@router.post("/{server_id}/oauth/start", response_model = McpOAuthFlowResponse)
+async def start_oauth_sign_in(
+    server_id: str,
+    payload: McpOAuthStart,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    if via_api_key or no_credential:
+        raise HTTPException(status_code = 403, detail = "Sign in to connectors from the Unsloth UI.")
+    server = _oauth_row_or_404(server_id)
+    try:
+        redirect_uri = mcp_connectors.validate_callback_url(payload.callback_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc))
+    flow = await mcp_connectors.start_sign_in(
+        server, redirect_uri, fresh = payload.fresh, on_connected = _on_signed_in
+    )
+    return flow.public()
+
+
+@router.get("/oauth/flows/{flow_id}", response_model = McpOAuthFlowResponse)
+async def get_oauth_flow(flow_id: str, current_subject: str = Depends(get_current_subject)):
+    flow = mcp_connectors.get_flow(flow_id)
+    if flow is None:
+        raise HTTPException(status_code = 404, detail = "This sign-in is no longer running.")
+    return flow.public()
+
+
+@router.delete("/oauth/flows/{flow_id}", status_code = 204)
+async def cancel_oauth_flow(flow_id: str, current_subject: str = Depends(get_current_subject)):
+    flow = mcp_connectors.get_flow(flow_id)
+    if flow is not None:
+        mcp_connectors.cancel_flow(flow)
+
+
+@router.post("/{server_id}/oauth/sign-out", response_model = McpServerResponse)
+@serialize_mcp_server_mutation
+async def sign_out_mcp_server(
+    server_id: str,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    server = _oauth_row_or_404(server_id)
+    mcp_connectors.cancel_server_flows(server_id)
+    await clear_oauth_tokens_async(server["url"])
+    invalidate_tool_cache(server_id)
+    await asyncio.to_thread(close_mcp_sessions, server["url"], parse_server_headers(server))
+    return _row_to_response(mcp_servers_db.get_server(server_id), include_headers = not no_credential)
+
+
+@public_router.get("/oauth/callback", include_in_schema = False)
+async def oauth_callback(request: Request):
+    import secrets as _secrets
+
+    params = {key: value for key, value in request.query_params.items()}
+    flow = mcp_connectors.flow_for_state(params.get("state"))
+    nonce = _secrets.token_urlsafe(16)
+    if flow is None:
+        title, message, ok, flow_id = (
+            "This sign-in has expired",
+            "Go back to Unsloth and choose Connect again.",
+            False,
+            None,
+        )
+    else:
+        try:
+            mcp_connectors.complete_callback(flow, params)
+        except mcp_connectors.SignInError as exc:
+            title, message, ok = "Sign-in already finished", str(exc), False
+        else:
+            if params.get("error"):
+                title, message, ok = (
+                    "Sign-in was not completed",
+                    "Nothing was saved. Go back to Unsloth to try again.",
+                    False,
+                )
+            else:
+                title, message, ok = (
+                    f"Connected to {flow.server_name}",
+                    "You can close this window and go back to Unsloth.",
+                    True,
+                )
+        flow_id = flow.id
+    body = mcp_connectors.callback_page(title, message, ok, flow_id, nonce)
+    csp = (
+        "default-src 'none'; style-src 'unsafe-inline'; "
+        f"script-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    return HTMLResponse(
+        body,
+        headers = {"Content-Security-Policy": csp, "Cache-Control": "no-store"},
+    )

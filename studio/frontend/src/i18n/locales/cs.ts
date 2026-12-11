@@ -1769,6 +1769,7 @@ export const cs = {
       characters: "Postavy",
       voice: "Hlas",
       connections: "Připojení",
+      connectors: "Konektory",
       data: "Data a archiv",
       knowledge: "Znalosti",
       apiKeys: "API",

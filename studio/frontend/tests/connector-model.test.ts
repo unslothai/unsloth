@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.ts";
+import type { ConnectorEntry } from "../src/features/connectors/api.ts";
+import {
+  buildConnectorGallery,
+  connectorForServer,
+  connectorStatus,
+  googleWorkspaceMatches,
+  isRemoteServer,
+  isSafeAuthorizationUrl,
+  tokenHeaders,
+  toolsSummary,
+} from "../src/features/connectors/connector-model.ts";
+
+function server(patch: Partial<McpServerConfig> = {}): McpServerConfig {
+  return {
+    id: "s1",
+    builtin_id: null,
+    display_name: "Linear",
+    url: "https://mcp.linear.app/mcp",
+    headers: {},
+    is_enabled: true,
+    use_oauth: true,
+    oauth_flow: "web",
+    created_at: "",
+    updated_at: "",
+    ...patch,
+  };
+}
+
+function entry(patch: Partial<ConnectorEntry> = {}): ConnectorEntry {
+  return {
+    id: "linear",
+    name: "Linear",
+    description: "Issues and projects.",
+    category: "popular",
+    url: "https://mcp.linear.app/mcp",
+    auth: "oauth",
+    docs_url: null,
+    token_header: null,
+    token_prefix: null,
+    token_hint: null,
+    token_url: null,
+    needs_client: false,
+    client_hint: null,
+    ...patch,
+  };
+}
+
+test("only remote, user-added servers are connectors", () => {
+  assert.equal(isRemoteServer(server()), true);
+  assert.equal(isRemoteServer(server({ builtin_id: "blender" })), false);
+  assert.equal(isRemoteServer(server({ url: "npx -y some-server" })), false);
+  assert.equal(isRemoteServer(server({ url: "http://127.0.0.1/mcp/studio-tools" })), false);
+});
+
+test("a server matches its catalog entry by id, else by address", () => {
+  const catalog = [entry(), entry({ id: "context7", url: "https://mcp.context7.com/mcp" })];
+  assert.equal(connectorForServer(server({ connector_id: "linear" }), catalog)?.id, "linear");
+  assert.equal(
+    connectorForServer(server({ url: "https://MCP.context7.com/mcp/" }), catalog)?.id,
+    "context7",
+  );
+  assert.equal(connectorForServer(server({ url: "https://other.example/mcp" }), catalog), undefined);
+});
+
+test("status walks off, sign-in, failure and connected", () => {
+  assert.equal(connectorStatus(server({ is_enabled: false }), {}).label, "Off");
+  assert.equal(connectorStatus(server(), { signingIn: true }).label, "Signing in");
+  const signIn = connectorStatus(server(), { authState: "signed_out" });
+  assert.deepEqual([signIn.tone, signIn.action], ["warn", "sign-in"]);
+  assert.equal(connectorStatus(server(), { authState: "expired" }).action, "reconnect");
+  const dead = connectorStatus(server(), {
+    authState: "signed_in",
+    probe: {
+      ok: false,
+      toolCount: 0,
+      error: "Sign in to this connector first: open Settings > Connectors and choose Sign in.",
+      checkedAt: 1,
+    },
+  });
+  assert.equal(dead.action, "sign-in");
+  const down = connectorStatus(server({ use_oauth: false }), {
+    probe: { ok: false, toolCount: 0, error: "Connection refused", checkedAt: 1 },
+  });
+  assert.deepEqual([down.tone, down.label, down.detail], ["error", "Can't connect", "Connection refused"]);
+  const ok = connectorStatus(server({ disabled_tools: ["a"] }), {
+    authState: "signed_in",
+    probe: { ok: true, toolCount: 3, error: null, checkedAt: 1 },
+  });
+  assert.deepEqual([ok.tone, ok.detail], ["ok", "2 of 3 tools on"]);
+});
+
+test("tool summaries read naturally", () => {
+  assert.equal(toolsSummary(1, 0), "1 tool");
+  assert.equal(toolsSummary(4, 0), "4 tools");
+  assert.equal(toolsSummary(4, 4), "0 of 4 tools on");
+});
+
+test("only http(s) sign-in pages are opened", () => {
+  assert.equal(isSafeAuthorizationUrl("https://linear.app/oauth/authorize?x=1"), true);
+  assert.equal(isSafeAuthorizationUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeAuthorizationUrl("data:text/html,hi"), false);
+  assert.equal(isSafeAuthorizationUrl(null), false);
+});
+
+test("tokens get the connector's prefix once", () => {
+  const github = { token_header: "Authorization", token_prefix: "Bearer " };
+  assert.deepEqual(tokenHeaders(github, " ghp_abc "), { Authorization: "Bearer ghp_abc" });
+  assert.deepEqual(tokenHeaders(github, "Bearer ghp_abc"), { Authorization: "Bearer ghp_abc" });
+  assert.deepEqual(tokenHeaders({ token_header: "X-Api-Key", token_prefix: null }, "k"), {
+    "X-Api-Key": "k",
+  });
+});
+
+test("gallery groups by category and searches names and descriptions", () => {
+  const catalog = [
+    entry(),
+    entry({ id: "vercel", name: "Vercel", category: "developer", description: "Deployments." }),
+    entry({ id: "gmail", name: "Gmail", category: "google", description: "Mail." }),
+  ];
+  assert.deepEqual(
+    buildConnectorGallery(catalog).map((group) => group.id),
+    ["popular", "developer"],
+  );
+  assert.deepEqual(
+    buildConnectorGallery(catalog, "deploy").flatMap((group) => group.items.map((i) => i.id)),
+    ["vercel"],
+  );
+  assert.deepEqual(buildConnectorGallery(catalog, "nothing-here"), []);
+  assert.equal(googleWorkspaceMatches(catalog), true);
+  assert.equal(googleWorkspaceMatches(catalog, "mail"), true);
+  assert.equal(googleWorkspaceMatches(catalog, "workspace"), true);
+  assert.equal(googleWorkspaceMatches(catalog, "deploy"), false);
+  assert.equal(googleWorkspaceMatches(catalog.filter((e) => e.category !== "google")), false);
+});

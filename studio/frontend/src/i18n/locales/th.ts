@@ -1698,6 +1698,7 @@ export const th = {
       characters: "ตัวละคร",
       voice: "เสียงพูด",
       connections: "การเชื่อมต่อ",
+      connectors: "ตัวเชื่อมต่อ",
       data: "ข้อมูลและที่เก็บถาวร",
       knowledge: "ความรู้",
       apiKeys: "API",

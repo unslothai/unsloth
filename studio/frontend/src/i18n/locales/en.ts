@@ -1642,6 +1642,7 @@ export const en = {
       characters: "Characters",
       voice: "Voice",
       connections: "Connections",
+      connectors: "Connectors",
       data: "Data & Archive",
       importExport: "Import & export",
       knowledge: "Knowledge",

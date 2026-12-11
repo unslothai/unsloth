@@ -33,6 +33,9 @@ export interface McpServerConfig {
   oauth_callback_host?: McpOauthCallbackHost | null;
   image_input_mappings?: McpImageInputMapping[];
   image_mappings_active?: boolean;
+  connector_id?: string | null;
+  oauth_flow?: "web" | null;
+  disabled_tools?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -153,7 +156,7 @@ let mcpServerSettlementListRequest: {
   promise: Promise<McpServerConfig[]>;
 } | null = null;
 
-async function mcpRequest<T>(
+export async function mcpRequest<T>(
   path: string,
   init?: { method?: string; body?: object },
 ): Promise<T> {
@@ -233,6 +236,8 @@ export function createMcpServer(payload: {
   oauthClientSecret?: string;
   oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
+  connectorId?: string | null;
+  oauthFlow?: "web" | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest("/", {
@@ -247,6 +252,8 @@ export function createMcpServer(payload: {
         oauth_client_secret: payload.oauthClientSecret ?? null,
         oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
+        connector_id: payload.connectorId ?? null,
+        oauth_flow: payload.oauthFlow ?? null,
       },
     }),
   );
@@ -266,6 +273,8 @@ export function updateMcpServer(
     oauthClientSecret?: string;
     oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
+    oauthFlow?: "web" | null;
+    disabledTools?: string[];
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -283,6 +292,9 @@ export function updateMcpServer(
     body.oauth_callback_host = payload.oauthCallbackHost;
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
+  if (payload.oauthFlow !== undefined) body.oauth_flow = payload.oauthFlow;
+  if (payload.disabledTools !== undefined)
+    body.disabled_tools = payload.disabledTools;
   return trackMcpServerMutation(
     mcpRequest(`/${serverId}`, { method: "PUT", body }),
   );
@@ -300,9 +312,18 @@ export function refreshMcpServerTools(
   return mcpRequest(`/${serverId}/refresh`, { method: "POST" });
 }
 
+export interface McpServerToolInfo {
+  name: string;
+  inputSchema?: unknown;
+  title?: string | null;
+  description?: string;
+  readOnly?: boolean;
+  destructive?: boolean;
+}
+
 export function listMcpServerTools(
   serverId: string,
-): Promise<{ name: string; inputSchema?: unknown }[]> {
+): Promise<McpServerToolInfo[]> {
   return mcpRequest(`/${serverId}/tools`);
 }
 

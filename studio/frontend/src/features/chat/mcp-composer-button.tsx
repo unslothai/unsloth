@@ -34,8 +34,14 @@ import {
 import {
   loadSystemOneSettings,
   subscribeSystemOneSettings,
+  useSettingsDialogStore,
   useShortcut,
 } from "@/features/settings";
+import {
+  type ConnectorAuthState,
+  listConnectorAuthState,
+  useConnectorsDeepLink,
+} from "@/features/connectors";
 
 import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutation-tracker";
 import {
@@ -123,6 +129,7 @@ export function McpComposerButton({
   const pendingUrlsRef = useRef(new Set<string>());
   const [hintKey, setHintKey] = useState<string | null>(null);
   const [decisionsUrl, setDecisionsUrl] = useState<string | null>(null);
+  const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
   const hasLoadedServerSnapshotRef = useRef(false);
@@ -157,6 +164,14 @@ export function McpComposerButton({
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
+        if (rows.some((row) => row.use_oauth)) {
+          void listConnectorAuthState().then(
+            (states) => {
+              if (listRefreshGenerationRef.current === generation) setAuthState(states);
+            },
+            () => undefined,
+          );
+        }
       } catch {
         if (
           listRefreshGenerationRef.current === generation &&
@@ -309,6 +324,12 @@ export function McpComposerButton({
     }
   }
 
+  function openConnectors(serverId?: string, signIn = false) {
+    setMenuOpen(false);
+    if (serverId) useConnectorsDeepLink.getState().request(serverId, signIn);
+    useSettingsDialogStore.getState().openDialog("connectors");
+  }
+
   const renderRow = (opts: {
     key: string;
     label: string;
@@ -318,12 +339,21 @@ export function McpComposerButton({
     existing?: McpServerConfig;
     hint?: string;
     disablesWebSearch?: boolean;
-  }) => (
+  }) => {
+    const signIn =
+      opts.existing?.use_oauth &&
+      (authState[opts.existing.id] === "signed_out" || authState[opts.existing.id] === "expired");
+    return (
     <DropdownMenuItem
       key={opts.key}
       disabled={!serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
+      data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
+        if (signIn && opts.existing) {
+          openConnectors(opts.existing.id, true);
+          return;
+        }
         void toggleServer({
           url: opts.url,
           displayName: opts.displayName,
@@ -343,7 +373,9 @@ export function McpComposerButton({
       }
     >
       <span className="truncate">{opts.label}</span>
-      {opts.enabled ? (
+      {signIn ? (
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">Sign in</span>
+      ) : opts.enabled ? (
         <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
       ) : null}
       {opts.hint ? (
@@ -358,7 +390,8 @@ export function McpComposerButton({
         </Tooltip>
       ) : null}
     </DropdownMenuItem>
-  );
+    );
+  };
 
   return (
     <>
@@ -470,6 +503,9 @@ export function McpComposerButton({
             }),
           )}
           <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => openConnectors()} data-mcp-connectors="">
+            Connectors
+          </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
               setMenuOpen(false);

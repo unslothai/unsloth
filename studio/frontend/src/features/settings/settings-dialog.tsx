@@ -29,6 +29,7 @@ import {
   Cancel01Icon,
   CancelCircleIcon,
   CloudIcon,
+  PlugSocketIcon,
   ComputerTerminal01Icon,
   DatabaseSettingIcon,
   EnergyRectangleIcon,
@@ -115,6 +116,10 @@ const TAB_LOADERS = {
   connections: () =>
     import("./tabs/connections-tab").then((m) => ({
       default: m.ConnectionsTab,
+    })),
+  connectors: () =>
+    import("./tabs/connectors-tab").then((m) => ({
+      default: m.ConnectorsTab,
     })),
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
@@ -331,6 +336,12 @@ const TABS: TabDef[] = [
     icon: CloudIcon,
   },
   {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: PlugSocketIcon,
+    badgeKey: "shell.navigation.newBadge",
+  },
+  {
     id: "accounts",
     labelKey: "settings.tabs.accounts",
     icon: UserCircleIcon,
@@ -407,7 +418,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "agents"],
+    ids: ["api-keys", "remote-lan", "connections", "connectors", "agents"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",
@@ -740,6 +751,7 @@ export function SettingsDialog() {
     "computer-use": null,
     voice: null,
     connections: null,
+    connectors: null,
     "keyboard-shortcuts": null,
     library: null,
     data: null,

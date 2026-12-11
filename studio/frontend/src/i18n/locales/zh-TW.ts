@@ -1683,6 +1683,7 @@ export const zhTW = {
       characters: "角色",
       voice: "語音",
       connections: "連線",
+      connectors: "連接器",
       data: "資料與封存",
       knowledge: "知識",
       apiKeys: "API",

@@ -1774,6 +1774,7 @@ export const uk = {
       characters: "Персонажі",
       voice: "Голос",
       connections: "Підключення",
+      connectors: "Конектори",
       data: "Дані та архів",
       knowledge: "Знання",
       apiKeys: "API",

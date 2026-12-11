@@ -1624,6 +1624,7 @@ export const ja = {
       personalization: "パーソナライズ",
       characters: "キャラクター",
       connections: "接続",
+      connectors: "コネクタ",
       apiKeys: "API",
       remoteLan: "リモートとLAN",
       about: "情報",

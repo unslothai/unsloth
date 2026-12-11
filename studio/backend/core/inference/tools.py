@@ -118,6 +118,8 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     tool_ui_resource_uri,
     tool_visible_to,
+    disabled_tool_names,
+    sign_in_required,
 )
 from storage import mcp_servers_db
 from utils.account_context import (
@@ -14687,6 +14689,8 @@ def _mcp_summary(description: str, limit: int = _MCP_SUMMARY_CHARS) -> str:
 
 
 def _mcp_cached_tool(server: dict, tool_name: str) -> dict | None:
+    if tool_name in disabled_tool_names(server):
+        return None
     for tool in get_cached_tools(server["id"]) or []:
         if tool.get("name") == tool_name and tool_visible_to(tool, "model"):
             return public_tool(server, tool)
@@ -15010,7 +15014,7 @@ def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
     return not _runs_local_mcp(server) or (include_stdio and stdio_mcp_enabled())
 
 
-def _catalog_tools(server: dict) -> list[dict] | None:
+def _listed_tools(server: dict) -> list[dict] | None:
     if runtime := hosted_runtime(server):
         return runtime.tools()
     if hosted_blender.is_server(server):
@@ -15018,6 +15022,14 @@ def _catalog_tools(server: dict) -> list[dict] | None:
         from integrations.blender import runtime_ready
         return hosted_blender.tools() if runtime_ready() else None
     return get_cached_tools(server["id"])
+
+
+def _catalog_tools(server: dict) -> list[dict] | None:
+    tools = _listed_tools(server)
+    disabled = disabled_tool_names(server)
+    if tools is None or not disabled:
+        return tools
+    return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in disabled)]
 
 
 def _cached_mcp_catalog() -> list[dict]:
@@ -15373,6 +15385,10 @@ def _mcp_read_resource(server: dict, arguments, url: str, headers, **kwargs) -> 
     try:
         resource = read_resource_sync(url, headers, uri, **kwargs)
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the model
+        if (needs_sign_in := sign_in_required(exc)) is not None:
+            return (
+                f"Error: reading MCP resource '{uri}' did not run: {needs_sign_in} Tell the user."
+            )
         return f"Error: reading MCP resource '{uri}' failed: {exc or type(exc).__name__}"
 
     def _shown(text, blob, mime) -> str:
@@ -15548,7 +15564,9 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
-        timeout = probe_timeout(server["url"], bool(server.get("use_oauth"))),
+        timeout = probe_timeout(
+            server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
+        ),
         use_oauth = bool(server.get("use_oauth")),
         **oauth_client_kwargs(server),
     )
@@ -16017,6 +16035,8 @@ def execute_tool(
             return f"Error: MCP server '{display}' is outside this run's selection"
         if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
+        if tool_name in disabled_tool_names(server):
+            return f"Error: the user turned off the '{tool_name}' tool of MCP server '{display}'"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,

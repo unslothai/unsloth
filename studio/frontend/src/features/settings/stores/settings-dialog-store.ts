@@ -16,6 +16,7 @@ export const SETTINGS_TABS = [
   "sandbox",
   "voice",
   "connections",
+  "connectors",
   "library",
   "knowledge",
   "data",

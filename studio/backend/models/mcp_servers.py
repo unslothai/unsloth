@@ -28,6 +28,13 @@ OAuthCallbackHost = Optional[Literal[OAUTH_CALLBACK_HOSTS]]
 
 McpImageInputMappings = Annotated[list[McpImageInputMapping], AfterValidator(_one_field_per_tool)]
 
+OAuthFlow = Optional[Literal["web"]]
+
+DisabledTools = Annotated[
+    list[Annotated[StrictStr, Field(min_length = 1, max_length = 256)]],
+    Field(max_length = 1024),
+]
+
 
 class McpServerCreate(BaseModel):
     display_name: str
@@ -39,6 +46,9 @@ class McpServerCreate(BaseModel):
     oauth_client_secret: Optional[str] = None
     oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: McpImageInputMappings = Field(default_factory = list, max_length = 64)
+    connector_id: Optional[StrictStr] = Field(None, max_length = 64)
+    oauth_flow: OAuthFlow = None
+    disabled_tools: DisabledTools = Field(default_factory = list)
 
 
 class McpServerUpdate(BaseModel):
@@ -52,6 +62,8 @@ class McpServerUpdate(BaseModel):
     oauth_client_secret: Optional[str] = None
     oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: Optional[McpImageInputMappings] = Field(None, max_length = 64)
+    oauth_flow: OAuthFlow = None
+    disabled_tools: Optional[DisabledTools] = None
 
 
 class McpServerResponse(BaseModel):
@@ -68,6 +80,9 @@ class McpServerResponse(BaseModel):
     image_input_mappings: list[McpImageInputMapping] = Field(default_factory = list)
     # False when no mapping matches a cached tool schema any more; true while the tools are unknown.
     image_mappings_active: bool = False
+    connector_id: Optional[str] = None
+    oauth_flow: OAuthFlow = None
+    disabled_tools: list[str] = Field(default_factory = list)
     created_at: str
     updated_at: str
 
@@ -200,3 +215,40 @@ class McpUiToolCallResult(BaseModel):
     structured_content: Optional[dict] = None
     is_error: bool = False
     meta: Optional[dict] = None
+
+
+class McpConnectorResponse(BaseModel):
+    id: str
+    name: str
+    description: str
+    category: str
+    url: str
+    auth: Literal["oauth", "token", "none"]
+    docs_url: Optional[str] = None
+    token_header: Optional[str] = None
+    token_prefix: Optional[str] = None
+    token_hint: Optional[str] = None
+    token_url: Optional[str] = None
+    needs_client: bool = False
+    client_hint: Optional[str] = None
+    available: bool = True
+    unavailable_reason: Optional[str] = None
+
+
+class McpOAuthStart(BaseModel):
+    callback_url: StrictStr = Field(min_length = 1, max_length = 2048)
+    fresh: bool = False
+
+
+class McpOAuthFlowResponse(BaseModel):
+    flow_id: str
+    server_id: str
+    status: Literal["starting", "waiting", "finishing", "connected", "failed", "cancelled"]
+    authorization_url: Optional[str] = None
+    error: Optional[str] = None
+    tool_count: Optional[int] = None
+
+
+class McpAuthState(BaseModel):
+    server_id: str
+    state: Literal["signed_in", "signed_out", "expired", "not_applicable"]

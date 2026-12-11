@@ -1638,6 +1638,7 @@ export const hi = {
       personalization: "वैयक्तिकरण",
       characters: "किरदार",
       connections: "कनेक्शन",
+      connectors: "कनेक्टर",
       apiKeys: "API",
       remoteLan: "रिमोट और LAN",
       about: "परिचय",

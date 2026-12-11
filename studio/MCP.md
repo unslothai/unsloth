@@ -1,5 +1,28 @@
 # MCP in Unsloth Studio
 
+## Connectors
+
+**Settings → Connectors** lists remote MCP servers you can add in one click: Linear, Notion, GitHub,
+Atlassian, Hugging Face, Sentry, Vercel, Cloudflare, Supabase, Microsoft Learn and more, plus **Custom connector**
+for any remote MCP server by URL. Turn a connector on for a chat from the **MCP** menu in the composer.
+
+Most connectors use OAuth: **Sign in with ...** opens the provider's own sign-in page in a new window,
+and the provider sends the browser back to Unsloth at `/api/mcp/servers/oauth/callback` on the address
+you opened Studio with. This works on this computer, over LAN and through Remote access, because the
+sign-in returns to Studio's own address instead of a port on the backend machine. Unsloth registers
+itself with the provider as "Unsloth Studio" and never sees your password. Tokens stay on the Studio
+backend and refresh on their own; when a provider revokes them, the connector shows **Sign in again**
+and chat tools say so instead of hanging.
+
+GitHub takes a fine-grained personal access token. **Google Workspace** (Gmail, Drive, Calendar, Sheets,
+Docs, Slides) uses your own free Google app, set up once for all six: the Google Workspace card walks
+through it and shows the redirect URL to add. Tick "Use this client for an AI-powered agent" on the
+client. An operator can set `UNSLOTH_GOOGLE_MCP_CLIENT_ID` and `UNSLOTH_GOOGLE_MCP_CLIENT_SECRET` once
+for everyone instead.
+
+Each connector page lists its tools with an on/off switch. Tools that are off are never offered to the
+model and cannot be called. Local commands and JSON import stay in **Manage MCP servers** in chat.
+
 ## Connect Blender MCP
 
 Blender MCP is **disabled by default**. Unsloth Studio downloads a pinned, checksum-verified

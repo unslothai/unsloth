@@ -11,6 +11,7 @@ import hashlib
 import importlib
 import ipaddress
 import json
+import logging
 import ssl
 import mimetypes
 import os
@@ -174,6 +175,25 @@ def _is_loopback_url(url: str) -> bool:
         return False
 
 
+# The SDK reports any HTTP error as "Server returned an error response"; a probe keeps the status.
+_HTTP_REFUSALS: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "_HTTP_REFUSALS", default = None
+)
+_EXPLAINED_STATUSES = {
+    401: "rejected the credentials",
+    403: "refused access",
+    429: "is rate limiting",
+}
+
+
+def _explained_refusal(statuses: list) -> Optional[str]:
+    if not statuses:
+        return None
+    status = statuses[-1]
+    advice = "Check the token, then try again." if status in (401, 403) else "Try again shortly."
+    return f"The server {_EXPLAINED_STATUSES[status]} (HTTP {status}). {advice}"
+
+
 def _tool_http_client_factory(*, loopback: bool = False, **kwargs):
     """No read cap: _race_tool_call enforces each call's budget, which the SDK's 300s read timeout would cut short."""
     if _managed_mcp_restricted():
@@ -193,6 +213,14 @@ def _tool_http_client_factory(*, loopback: bool = False, **kwargs):
             )
     t = client.timeout
     client.timeout = type(t)(connect = t.connect, read = None, write = t.write, pool = t.pool)
+    statuses = _HTTP_REFUSALS.get()
+    if statuses is not None:
+
+        async def note_refusal(response):
+            if response.status_code in _EXPLAINED_STATUSES:
+                statuses.append(response.status_code)
+
+        client.event_hooks["response"] = [*client.event_hooks.get("response", []), note_refusal]
     tracker = _SESSION_POSTS.get()
     if tracker is not None:
         tracker.install(client)
@@ -507,8 +535,12 @@ _OAUTH_PROBE_TIMEOUT = 305.0
 _STDIO_PROBE_TIMEOUT = 60.0
 
 
-def probe_timeout(address: str, use_oauth: bool) -> float:
-    if use_oauth:
+def probe_timeout(
+    address: str,
+    use_oauth: bool,
+    oauth_flow: Optional[str] = None,
+) -> float:
+    if use_oauth and oauth_flow != OAUTH_FLOW_WEB:
         return _OAUTH_PROBE_TIMEOUT
     return _STDIO_PROBE_TIMEOUT if is_stdio(address) else _HTTP_PROBE_TIMEOUT
 
@@ -735,6 +767,43 @@ def _remember_server_metadata(auth, store) -> None:
     adapter.clear = _clear
 
 
+def _issued_secret_method(info, metadata) -> None:
+    if not getattr(info, "client_secret", None) or info.token_endpoint_auth_method not in (
+        None,
+        "none",
+    ):
+        return
+    supported = list(getattr(metadata, "token_endpoint_auth_methods_supported", None) or [])
+    if "none" in supported and info.token_endpoint_auth_method == "none":
+        return
+    info.token_endpoint_auth_method = (
+        "client_secret_basic"
+        if "client_secret_basic" in supported or not supported
+        else "client_secret_post"
+    )
+
+
+def _send_issued_secret(auth) -> None:
+    """Supabase registers us as public but issues a secret and requires it on the token call."""
+    adapter = getattr(auth, "token_storage_adapter", None)
+    if adapter is None:
+        return
+    get_info, set_info = adapter.get_client_info, adapter.set_client_info
+
+    async def _get():
+        info = await get_info()
+        if info is not None:
+            _issued_secret_method(info, auth.context.oauth_metadata)
+        return info
+
+    async def _set(info):
+        _issued_secret_method(info, auth.context.oauth_metadata)
+        await set_info(info)
+
+    adapter.get_client_info = _get
+    adapter.set_client_info = _set
+
+
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     """Parallel refreshes each rotate the token and the one saved last can be revoked, forcing re-consent (#18164)."""
     flow = auth.async_auth_flow
@@ -767,6 +836,103 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     auth.async_auth_flow = async_auth_flow
 
 
+OAUTH_FLOW_WEB = "web"
+OAUTH_CLIENT_NAME = "Unsloth Studio"
+
+
+class McpSignInRequired(RuntimeError):
+    def __init__(self, message: str = ""):
+        super().__init__(
+            message
+            or "Sign in to this connector first: open Settings > Connectors and choose Sign in."
+        )
+
+
+def sign_in_required(error: BaseException) -> Optional[McpSignInRequired]:
+    seen: set[int] = set()
+    stack = [error]
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, McpSignInRequired):
+            return current
+        stack.extend(getattr(current, "exceptions", ()) or ())
+        stack.extend((current.__cause__, current.__context__))
+    return None
+
+
+def disabled_tool_names(row: Optional[dict]) -> frozenset[str]:
+    raw = (row or {}).get("disabled_tools_json")
+    if not raw:
+        return frozenset()
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return frozenset()
+    return (
+        frozenset(name for name in parsed if isinstance(name, str))
+        if isinstance(parsed, list)
+        else frozenset()
+    )
+
+
+class _QuietSignInRequired(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        return error is None or sign_in_required(error) is None
+
+
+logging.getLogger("mcp.client.auth.oauth2").addFilter(_QuietSignInRequired())
+
+
+def _refuse_interactive_sign_in(auth) -> None:
+    async def redirect_handler(_authorization_url: str) -> None:
+        adapter = auth.token_storage_adapter
+        try:
+            await adapter._storage_oauth_token.delete(key = adapter._get_token_cache_key())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("MCP OAuth: could not drop a dead sign-in for %s: %s", auth.mcp_url, exc)
+        raise McpSignInRequired()
+
+    async def callback_handler():
+        raise McpSignInRequired()
+
+    auth.context.redirect_handler = redirect_handler
+    auth.context.callback_handler = callback_handler
+    flow = auth.async_auth_flow
+
+    async def async_auth_flow(request):
+        # Signed out: fail before the SDK registers a new OAuth client on every probe.
+        if not auth._initialized:
+            await auth._initialize()
+        if auth.context.current_tokens is None:
+            raise McpSignInRequired()
+        async with aclosing(flow(request)) as gen:
+            response = None
+            while True:
+                try:
+                    sent = await gen.asend(response)
+                except StopAsyncIteration:
+                    return
+                response = yield sent
+
+    auth.async_auth_flow = async_auth_flow
+
+
+def _use_web_sign_in(auth, web) -> None:
+    from pydantic import AnyHttpUrl
+
+    redirect = [AnyHttpUrl(web.redirect_uri)]
+    auth.context.client_metadata.redirect_uris = redirect
+    static = getattr(auth, "_static_client_info", None)
+    if static is not None:
+        static.redirect_uris = redirect
+    auth.context.redirect_handler = partial(web.authorize, auth)
+    auth.context.callback_handler = web.wait_for_callback
+
+
 # RFC 8252 7.3 prefers the IP literal; servers that signed in before the choice keep localhost.
 OAUTH_CALLBACK_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_OAUTH_CALLBACK_HOST = "127.0.0.1"
@@ -778,6 +944,9 @@ def _oauth(
     oauth_client_secret: Optional[str] = None,
     oauth_callback_host: Optional[str] = None,
     oauth_isolated: bool = False,
+    oauth_flow: Optional[str] = None,
+    oauth_web = None,
+    oauth_scopes: Optional[list[str]] = None,
 ):
     from fastmcp.client.auth import OAuth
 
@@ -793,14 +962,41 @@ def _oauth(
         client_id = oauth_client_id,
         client_secret = oauth_client_secret,
         callback_host = oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST,
+        scopes = oauth_scopes or None,
+        client_name = OAUTH_CLIENT_NAME,
+        additional_client_metadata = {"client_uri": "https://unsloth.ai"},
     )
     _strip_client_id_under_basic_auth(auth)
     _accept_root_issuer_slash(auth)
     _remember_server_metadata(auth, store)
+    _send_issued_secret(auth)
     with _oauth_refresh_locks_guard:
         lock = _oauth_refresh_locks.setdefault(_account_key(auth.mcp_url), threading.Lock())
     _serialize_token_refresh(auth, lock)
+    if oauth_web is not None:
+        _use_web_sign_in(auth, oauth_web)
+    elif oauth_flow == OAUTH_FLOW_WEB:
+        _refuse_interactive_sign_in(auth)
     return auth
+
+
+async def oauth_sign_in_state(url: str, **oauth) -> str:
+    """signed_in, expired (a token that cannot refresh) or signed_out; never raises."""
+    try:
+        auth = _oauth(url, **oauth)
+        adapter = auth.token_storage_adapter
+        tokens = await adapter.get_tokens()
+        if tokens is None or not tokens.access_token:
+            return "signed_out"
+        if tokens.refresh_token:
+            return "signed_in"
+        expires_at = await adapter.get_token_expiry()
+        if expires_at is not None and expires_at <= time.time():
+            return "expired"
+        return "signed_in"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("MCP OAuth: could not read the sign-in state for %s: %s", url, exc)
+        return "signed_out"
 
 
 async def clear_oauth_tokens_async(url: str) -> None:
@@ -1049,6 +1245,11 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_client_secret"] = row.get("oauth_client_secret")
     if row.get("oauth_callback_host") not in (None, DEFAULT_OAUTH_CALLBACK_HOST):
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
+    if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
+        kwargs["oauth_flow"] = OAUTH_FLOW_WEB
+    if row.get("connector_id"):
+        from core.inference.mcp_connectors import connector_oauth_kwargs
+        kwargs.update(connector_oauth_kwargs(row))
     return kwargs
 
 
@@ -1973,6 +2174,8 @@ async def list_tools_async(
             await _list_resources(client, tools)
         return tools
 
+    refusals: list = []
+    token = _HTTP_REFUSALS.set(refusals)
     try:
         return await asyncio.wait_for(_fetch(), timeout = timeout)
     except asyncio.TimeoutError:
@@ -1981,6 +2184,13 @@ async def list_tools_async(
             listed[0].complete = False
             return listed[0]
         raise
+    except Exception as exc:
+        explained = None if use_oauth else _explained_refusal(refusals)
+        if explained is None:
+            raise
+        raise RuntimeError(explained) from exc
+    finally:
+        _HTTP_REFUSALS.reset(token)
 
 
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.
@@ -2783,6 +2993,8 @@ def call_tool_sync(
         suffix = f" after {timeout:g}s" if timeout is not None else ""
         return f"Error: MCP tool '{name}' timed out{suffix}"
     except Exception as exc:
+        if (needs_sign_in := sign_in_required(exc)) is not None:
+            return f"Error: MCP tool '{name}' did not run: {needs_sign_in} Tell the user."
         if server_unreachable(exc):
             # The app behind the server is closed; say so, or models sleep and retry.
             logger.warning("MCP server unreachable for %s: %s", name, exc)

@@ -1780,6 +1780,7 @@ export const nl = {
       characters: "Personages",
       voice: "Spraak",
       connections: "Verbindingen",
+      connectors: "Connectors",
       data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",

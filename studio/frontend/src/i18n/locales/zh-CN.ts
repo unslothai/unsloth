@@ -1620,6 +1620,7 @@ export const zhCN = {
       personalization: "个性化",
       characters: "角色",
       connections: "连接",
+      connectors: "连接器",
       apiKeys: "API",
       remoteLan: "远程与局域网",
       about: "关于",

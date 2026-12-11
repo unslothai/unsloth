@@ -1639,6 +1639,7 @@ export const ptBR = {
       personalization: "Personalização",
       characters: "Personagens",
       connections: "Conexões",
+      connectors: "Conectores",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
       about: "Sobre",

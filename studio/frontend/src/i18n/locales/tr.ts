@@ -1763,6 +1763,7 @@ export const tr = {
       characters: "Karakterler",
       voice: "Ses",
       connections: "Bağlantılar",
+      connectors: "Bağlayıcılar",
       data: "Veriler ve Arşiv",
       knowledge: "Bilgi",
       apiKeys: "API",

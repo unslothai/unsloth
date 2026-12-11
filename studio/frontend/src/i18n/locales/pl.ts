@@ -1778,6 +1778,7 @@ export const pl = {
       characters: "Postacie",
       voice: "Głos",
       connections: "Połączenia",
+      connectors: "Konektory",
       data: "Dane i archiwum",
       knowledge: "Wiedza",
       apiKeys: "API",
