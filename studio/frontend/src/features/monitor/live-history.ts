@@ -273,8 +273,12 @@ export function contextFill(
   response: ApiMonitorResponse | null,
 ): ContextFill | null {
   for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {
+    // The response's context is the primary model's; a kept model's request reports its own.
+    const primary = !entry.model || entry.model === response?.active_model;
     const contextLength =
-      entry.context_length ?? response?.context_length ?? null;
+      entry.context_length ??
+      (primary ? response?.context_length : null) ??
+      null;
     if (!contextLength || contextLength <= 0) {
       continue;
     }
@@ -296,33 +300,38 @@ export function contextFill(
       contextLength,
       cached,
       prompt: promptTotal - cached,
-      output: entry.completion_tokens ?? 0,
+      output: live
+        ? (entry.live_completion_tokens ?? entry.completion_tokens ?? 0)
+        : (entry.completion_tokens ?? 0),
     };
   }
   return null;
 }
 
 /** Watt-hours under the power curve; a gap longer than `maxGapMs` is not integrated across. */
-export function energyWh(
-  samples: readonly MonitorSample[],
-  gpuKey: string,
+/** Adds one sample pair to per-GPU watt-hours; a gap longer than `maxGapMs` is not integrated across. */
+export function accumulateEnergy(
+  totals: Readonly<Record<string, number>>,
+  before: MonitorSample | undefined,
+  after: MonitorSample,
   maxGapMs = 15_000,
-): number | null {
-  let joules = 0;
-  let measured = false;
-  for (let index = 1; index < samples.length; index += 1) {
-    const before = samples[index - 1].gpus.find(
-      (gpu) => gpu.key === gpuKey,
-    )?.powerW;
-    const after = samples[index].gpus.find((gpu) => gpu.key === gpuKey)?.powerW;
-    const gapMs = samples[index].t - samples[index - 1].t;
-    if (before == null || after == null || gapMs <= 0 || gapMs > maxGapMs) {
+): Record<string, number> {
+  const gapMs = before ? after.t - before.t : 0;
+  if (!before || gapMs <= 0 || gapMs > maxGapMs) {
+    return totals;
+  }
+  let next: Record<string, number> | null = null;
+  for (const gpu of after.gpus) {
+    const previous = before.gpus.find((entry) => entry.key === gpu.key)?.powerW;
+    if (gpu.powerW == null || previous == null) {
       continue;
     }
-    joules += ((before + after) / 2) * (gapMs / 1000);
-    measured = true;
+    next ??= { ...totals };
+    next[gpu.key] =
+      (next[gpu.key] ?? 0) +
+      ((previous + gpu.powerW) / 2) * (gapMs / 3_600_000);
   }
-  return measured ? joules / 3600 : null;
+  return next ?? totals;
 }
 
 export function niceCeiling(value: number, floor = 1): number {

@@ -16,6 +16,7 @@ import {
   type GpuSample,
   type LiveCounters,
   type MonitorSample,
+  accumulateEnergy,
   appendSample,
   throughputAt,
 } from "./live-history";
@@ -28,6 +29,8 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
+  /** Watt-hours per GPU key since Monitor first opened this session. */
+  energyWh: Record<string, number>;
 }
 
 // Module scope: leaving the page and coming back keeps the history of this session.
@@ -37,6 +40,7 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   counters: null,
   api: null,
   failures: 0,
+  energyWh: {},
 }));
 
 export function displayedGpu(
@@ -82,6 +86,22 @@ async function fetchCounters(): Promise<LiveCounters> {
   return (await response.json()) as LiveCounters;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("timed out")), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 function settled<T>(result: PromiseSettledResult<T | null>): T | null {
   return result.status === "fulfilled" ? result.value : null;
 }
@@ -90,7 +110,7 @@ async function poll(intervalMs: number): Promise<void> {
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
     fetchCounters(),
-    getApiMonitor(),
+    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
   ]);
   const system = settled(systemResult);
   const counters = settled(countersResult);
@@ -119,6 +139,7 @@ async function poll(intervalMs: number): Promise<void> {
     };
     return {
       samples: appendSample(state.samples, sample),
+      energyWh: accumulateEnergy(state.energyWh, state.samples.at(-1), sample),
       system: system ?? state.system,
       counters: counters ?? state.counters,
       api: api ?? state.api,

@@ -15,7 +15,6 @@ import {
   type ModelRow,
   type MonitorSample,
   type RequestTotals,
-  energyWh,
   formatTokens,
 } from "./live-history";
 import {
@@ -52,12 +51,14 @@ function temperatureTone(celsius: number | null): string | undefined {
 }
 
 export function SensorCards({
+  energy: energyTotals,
   devices,
   unified,
   counters,
   samples,
   windowMs,
 }: {
+  energy: Readonly<Record<string, number>>;
   devices: readonly GpuDevice[];
   unified: boolean;
   counters: LiveCounters | null;
@@ -144,7 +145,7 @@ export function SensorCards({
       );
     }
     if (power != null || watts.some((value) => value != null)) {
-      const energy = energyWh(samples, key);
+      const energy = energyTotals[key] ?? null;
       const peak = Math.max(0, ...watts.map((value) => value ?? 0));
       cards.push(
         <MetricCard

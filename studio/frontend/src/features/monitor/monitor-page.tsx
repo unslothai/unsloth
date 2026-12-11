@@ -7,13 +7,18 @@ import {
   temperatureLevel,
 } from "@/components/monitor-details";
 import { SegmentedPill } from "@/components/segmented-control";
-import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
   ApiMonitorEntry,
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
+import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
+import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
@@ -25,10 +30,9 @@ import {
   DashboardSpeed01Icon,
   GpuIcon,
   HardDriveIcon,
-  PlayIcon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
 import { type ReactElement, useId, useMemo, useState } from "react";
 import {
@@ -39,7 +43,6 @@ import {
   type MonitorWindowMs,
   type RequestStatus,
   contextFill,
-  energyWh,
   formatRate,
   formatTokens,
   modelPhase,
@@ -73,6 +76,7 @@ import {
   latest,
 } from "./monitor-parts";
 import { monitorSummary } from "./monitor-summary";
+import { PlayIcon } from "./play-icon";
 import { TimeSeriesChart } from "./time-series";
 import {
   type MonitorView,
@@ -155,7 +159,7 @@ function Segmented<T extends string | number>({
             )}
           >
             {value === option.value && <SegmentedPill group={group} />}
-            {option.label}
+            <span className="cap-centered">{option.label}</span>
           </button>
         ))}
       </div>
@@ -328,9 +332,10 @@ function ModelCard({
   const peak = Math.max(0, ...decode.map((v) => v ?? 0));
   const max = niceCeiling(peak * 1.1, 10);
   const finished = lastFinished(api);
-  const now = latest(samples)?.t ?? Date.now();
+  // started_at is the server's clock; the browser's can be minutes off over a tunnel.
+  const serverNow = api?.server_time ?? Date.now() / 1000;
   const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
-    (entry) => entry.started_at * 1000 >= now - windowMs,
+    (entry) => entry.started_at >= serverNow - windowMs / 1000,
   );
   const outputInWindow = inWindow.reduce(
     (sum, entry) => sum + (entry.completion_tokens ?? 0),
@@ -691,9 +696,8 @@ function GpuCard({
   const vramTotal = device.memory_total_gb ?? 0;
   const temperature = device.temperature_c ?? null;
   const power = device.power_draw_w ?? null;
-  const energy = useMemo(
-    () => energyWh(samples, sampleKey),
-    [samples, sampleKey],
+  const energy = useLiveMonitorStore(
+    (state) => state.energyWh[sampleKey] ?? null,
   );
   const series = (
     pick: (gpu: MonitorSample["gpus"][number]) => number | null,
@@ -949,7 +953,13 @@ function IoCard({
   );
 }
 
-function ContextRing({ fill }: { fill: ContextFill | null }): ReactElement {
+function ContextRing({
+  fill,
+  showModel,
+}: {
+  fill: ContextFill | null;
+  showModel: boolean;
+}): ReactElement {
   const radius = 52;
   const circumference = 2 * Math.PI * radius;
   const segments = fill
@@ -996,6 +1006,14 @@ function ContextRing({ fill }: { fill: ContextFill | null }): ReactElement {
             : ""}
         </span>
       </div>
+      {showModel && fill && (
+        <span
+          className="-mt-2 truncate font-mono text-ui-11 text-muted-foreground"
+          title={fill.entry.model}
+        >
+          {fill.entry.model}
+        </span>
+      )}
       <div className="flex flex-wrap items-center gap-6">
         <div className="relative size-32 shrink-0">
           <svg
@@ -1313,13 +1331,73 @@ function RequestsCard({
   );
 }
 
+/** The floating Live monitor card that follows the user around Studio. */
+function LiveMonitorToggle(): ReactElement {
+  const t = useT();
+  const isOpen = useMonitorOverlayStore((state) => state.isOpen);
+  const setIsOpen = useMonitorOverlayStore((state) => state.setIsOpen);
+  const label = t("settings.resources.liveMonitor.title");
+  return (
+    <div
+      className="flex h-8 shrink-0 items-center gap-2.5 rounded-full border border-border/60 pr-1.5 pl-3 text-ui-12 font-medium text-foreground"
+      title="Show the floating Live monitor card on every page"
+    >
+      <button
+        type="button"
+        className="cap-centered"
+        onClick={() => setIsOpen(!isOpen)}
+      >
+        {label}
+      </button>
+      <Switch
+        className="scale-[0.8]"
+        aria-label={label}
+        checked={isOpen}
+        onCheckedChange={setIsOpen}
+      />
+    </div>
+  );
+}
+
+const ICON_BUTTON =
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+function IconButton({
+  label,
+  icon,
+  onClick,
+  pressed,
+}: {
+  label: string;
+  icon: IconSvgElement;
+  onClick: () => void;
+  pressed?: boolean;
+}): ReactElement {
+  return (
+    <ToolbarTooltip label={label}>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={label}
+        aria-pressed={pressed}
+        className={ICON_BUTTON}
+      >
+        <HugeiconsIcon
+          icon={icon}
+          strokeWidth={1.75}
+          className="size-[calc(18px*var(--ui-space-scale,1))]"
+        />
+      </button>
+    </ToolbarTooltip>
+  );
+}
+
 function CopySummaryButton({ build }: { build: () => string }): ReactElement {
   const [copied, setCopied] = useState(false);
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
+    <IconButton
+      label={copied ? "Copied" : "Copy summary"}
+      icon={copied ? Tick02Icon : Copy01Icon}
       onClick={() => {
         void copyToClipboard(build()).then((ok) => {
           if (!ok) {
@@ -1329,16 +1407,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
           window.setTimeout(() => setCopied(false), 1500);
         });
       }}
-      title="Copy the model's speed and this machine's hardware as text, for an issue or a chat"
-      className="h-8 gap-1.5 rounded-full"
-    >
-      <HugeiconsIcon
-        icon={copied ? Tick02Icon : Copy01Icon}
-        strokeWidth={1.75}
-        className="size-3.5"
-      />
-      {copied ? "Copied" : "Copy summary"}
-    </Button>
+    />
   );
 }
 
@@ -1374,10 +1443,12 @@ export function MonitorPage(): ReactElement {
   const stale = failures >= 2;
   const models = detailed ? modelRows(api) : [];
   const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
-  const energy = devices.reduce<number | null>((sum, device, position) => {
-    const wh = energyWh(allSamples, gpuKey(device, position));
-    return wh == null ? sum : (sum ?? 0) + wh;
-  }, null);
+  const energyTotals = useLiveMonitorStore((state) => state.energyWh);
+  const energyValues = Object.values(energyTotals);
+  const energy =
+    energyValues.length > 0
+      ? energyValues.reduce((sum, wh) => sum + wh, 0)
+      : null;
 
   return (
     <main className="monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 sm:px-10">
@@ -1412,32 +1483,33 @@ export function MonitorPage(): ReactElement {
             options={WINDOW_OPTIONS}
             onChange={setWindowMs}
           />
-          <CopySummaryButton
-            build={() =>
-              monitorSummary({
-                api,
-                system,
-                counters,
-                gpus: devices,
-                at: new Date(),
-              })
-            }
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setPaused((value) => !value)}
-            aria-pressed={paused}
-            className="h-8 gap-1.5 rounded-full"
-          >
-            <HugeiconsIcon
-              icon={paused ? PlayIcon : PauseIcon}
-              strokeWidth={1.75}
-              className="size-3.5"
+          <LiveMonitorToggle />
+          <div className="flex items-center gap-0.5">
+            <CopySummaryButton
+              build={() =>
+                monitorSummary({
+                  api,
+                  system,
+                  counters,
+                  gpus: devices,
+                  at: new Date(),
+                })
+              }
             />
-            {paused ? "Resume" : "Pause"}
-          </Button>
+            <IconButton
+              label={paused ? "Resume" : "Pause"}
+              icon={paused ? PlayIcon : PauseIcon}
+              pressed={paused}
+              onClick={() => setPaused((value) => !value)}
+            />
+            <IconButton
+              label="System settings"
+              icon={Settings01Icon}
+              onClick={() =>
+                useSettingsDialogStore.getState().openDialog("resources")
+              }
+            />
+          </div>
         </div>
       </header>
 
@@ -1498,6 +1570,7 @@ export function MonitorPage(): ReactElement {
 
         {detailed && (
           <SensorCards
+            energy={energyTotals}
             devices={devices}
             unified={unified}
             counters={counters}
@@ -1511,7 +1584,16 @@ export function MonitorPage(): ReactElement {
         )}
 
         <div className="grid grid-cols-1 gap-5 @4xl/page:grid-cols-[minmax(0,calc(320px*var(--ui-space-scale,1)))_minmax(0,1fr)]">
-          <ContextRing fill={fill} />
+          <ContextRing
+            fill={fill}
+            showModel={
+              new Set(
+                recentRequests(api, Number.POSITIVE_INFINITY).map(
+                  (entry) => entry.model,
+                ),
+              ).size > 1
+            }
+          />
           <RequestsCard api={api} detailed={detailed} />
         </div>
 

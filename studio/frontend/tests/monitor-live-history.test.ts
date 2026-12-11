@@ -10,9 +10,9 @@ import type {
 } from "../src/features/chat/types/api.ts";
 import {
   type MonitorSample,
+  accumulateEnergy,
   appendSample,
   contextFill,
-  energyWh,
   formatRate,
   modelPhase,
   modelRows,
@@ -253,15 +253,58 @@ test("context fill reads the live request first, then the latest finished one", 
   assert.equal(fill?.entry.id, "live");
   assert.equal(fill?.contextLength, 8192);
   assert.deepEqual([fill?.cached, fill?.prompt, fill?.output], [50, 2950, 0]);
+  // While it streams, the ring counts output as it arrives, not only at the final usage report.
+  const streaming = contextFill(
+    response([
+      finished,
+      { ...live, live_completion_tokens: 420, completion_tokens: null },
+    ]),
+  );
+  assert.equal(streaming?.output, 420);
   assert.equal(contextFill(response([entry({ prompt_tokens: null })])), null);
 });
 
-test("energy integrates power and skips long gaps", () => {
-  const samples = [sample(0, 100), sample(3600, 100), sample(7200, 300)];
+test("a kept model's request never borrows the primary model's context size", () => {
+  const kept = entry({
+    id: "kept",
+    model: "other-model",
+    started_at: 200,
+    status: "running",
+    prompt_progress: {
+      total: 500,
+      processed: 10,
+      cached: 0,
+      time_ms: 5,
+      percent: 2,
+    },
+  });
+  const primary = entry({ id: "primary", started_at: 100, prompt_tokens: 300 });
+  // No size of its own yet: skipped rather than measured against the primary's 8192.
+  assert.equal(contextFill(response([primary, kept]))?.entry.id, "primary");
+  const sized = { ...kept, context_length: 32_768 };
+  const fill = contextFill(response([primary, sized]));
+  assert.deepEqual([fill?.entry.id, fill?.contextLength], ["kept", 32_768]);
+});
+
+test("energy keeps a running total and skips long gaps", () => {
   // 100 W for 3.6 s is 0.1 Wh; a 200 W average for the next 3.6 s is 0.2 Wh.
-  assert.ok(Math.abs((energyWh(samples, "0") ?? 0) - 0.3) < 1e-9);
-  assert.equal(energyWh(samples, "0", 1000), null);
-  assert.equal(energyWh([sample(0), sample(1000)], "0"), null);
+  let totals = accumulateEnergy({}, undefined, sample(0, 100));
+  totals = accumulateEnergy(totals, sample(0, 100), sample(3600, 100));
+  totals = accumulateEnergy(totals, sample(3600, 100), sample(7200, 300));
+  assert.ok(Math.abs((totals["0"] ?? 0) - 0.3) < 1e-9);
+  // The total outlives the 15-minute chart history: 20 minutes at 100 W is 33.3 Wh.
+  let long: Record<string, number> = {};
+  for (let second = 1; second <= 1200; second += 1) {
+    long = accumulateEnergy(
+      long,
+      sample((second - 1) * 1000, 100),
+      sample(second * 1000, 100),
+    );
+  }
+  assert.ok(Math.abs((long["0"] ?? 0) - 100 / 3) < 1e-6);
+  const gap = accumulateEnergy({}, sample(0, 100), sample(3600, 100), 1000);
+  assert.deepEqual(gap, {});
+  assert.deepEqual(accumulateEnergy({}, sample(0), sample(1000)), {});
 });
 
 test("chart ceilings and rates read cleanly", () => {
