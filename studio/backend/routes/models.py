@@ -4150,6 +4150,7 @@ async def get_gguf_variants(
                 variants = [
                     GgufVariantDetail(
                         filename = v.filename,
+                        is_strata_ple = getattr(v, "is_strata_ple", False),
                         quant = v.quant,
                         cache_path = getattr(v, "cache_path", None),
                         context_length = context_lengths.get(
