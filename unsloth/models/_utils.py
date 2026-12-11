@@ -119,6 +119,7 @@ __all__ = [
     "trim_config_for_block_swap",
     "attach_offload_layers",
     "mark_auto_offload_for_ddp",
+    "remember_offload_max_memory",
     "skip_swapped_checkpoint_keys",
     "get_moe_target_parameters",
     "get_moe_target_modules",
@@ -14178,6 +14179,55 @@ def usable_cuda_bytes(device):
     return max(0, int(usable))
 
 
+def remember_offload_max_memory(model, planner_kwargs):
+    """Keep the per-GPU `max_memory` the load was given on the model, so the offload_layers re-plans after the load
+    (get_peft_model, the trainer) stay inside the same budget instead of filling the card. Nothing is recorded
+    without a cap."""
+    budget = (planner_kwargs or {}).get("max_memory") if isinstance(planner_kwargs, dict) else None
+    if not isinstance(budget, dict) or model is None:
+        return None
+    from .loader_utils import _as_bytes
+
+    caps = {}
+    for key, value in budget.items():
+        if isinstance(key, bool) or not isinstance(key, int):
+            continue
+        size = _as_bytes(value)
+        if size is not None:
+            caps[key] = size
+    if caps:
+        model.__dict__["_unsloth_offload_max_memory"] = caps
+    return caps or None
+
+
+def _offload_device_caps(model):
+    for m in _wrapper_chain(model):
+        caps = m.__dict__.get("_unsloth_offload_max_memory") if hasattr(m, "__dict__") else None
+        if caps:
+            return caps
+    return None
+
+
+def _capped_usable_bytes(device, caps):
+    """usable_cuda_bytes, held under the load's `max_memory` for that card: the cap less what this process holds."""
+    usable = usable_cuda_bytes(device)
+    if not caps:
+        return usable
+    index = device if isinstance(device, int) else getattr(torch.device(device), "index", None)
+    if index is None:
+        index = torch.cuda.current_device()
+    cap = caps.get(index)
+    if cap is None:
+        return usable
+    return max(0, min(usable, int(cap) - torch.cuda.memory_allocated(device)))
+
+
+def _offload_free_bytes(model, devices):
+    """Bytes each of `devices` can give the offload plan: usable memory, under the load's max_memory if it set one."""
+    caps = _offload_device_caps(model)
+    return {device: _capped_usable_bytes(device, caps) for device in devices}
+
+
 def _memory_fraction(device):
     """set_per_process_memory_fraction for `device` (1.0 when unset); torch < 2.6 has no getter, so the value
     recorded when it was set."""
@@ -14304,12 +14354,19 @@ def _auto_block_swap_indices(
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
+
+    def capped_free():
+        # Without a load-time max_memory the planner measures the cards itself, as before.
+        if _offload_device_caps(model) is None:
+            return {}
+        return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
+
     with _gguf_planner_view(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+        indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
         with _gguf_planner_view(model):
-            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
     if (
         indices
         and host_offload_budget_bytes is not None
@@ -14399,6 +14456,7 @@ def _promote_disk_layers_to_spare_vram(
     reserve,
     free,
     margin = 2 * 1024**3,
+    caps = None,
 ):
     # UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps all spare memory free (disk and host RAM layers alike).
     if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
@@ -14421,7 +14479,7 @@ def _promote_disk_layers_to_spare_vram(
             print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
             return 0
         if moved:
-            free = {device: usable_cuda_bytes(device) for device in budgets}
+            free = {device: _capped_usable_bytes(device, caps) for device in budgets}
             budgets = {device: f - keep for device, f in free.items() if f > keep}
     # The load reserved LoRA room for all linears and expert stacks; the real adapters leave more for host RAM layers.
     promote_host = getattr(swapper, "promote_host_to_vram", None)
@@ -14472,7 +14530,7 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     plan_depth = auto_plan_depth(depth)
     reserve, _ = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)
     restore = _offload_restore_bytes(swapper)
-    free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+    free = _offload_free_bytes(model, _layer_devices(layers))
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
         # Keep the load-time plan; _promote_disk_layers_for_trainer spends the room the real batch leaves.
         model._unsloth_offload_disk_to_vram = True
@@ -15077,10 +15135,10 @@ def _promote_disk_layers_for_trainer(trainer):
         )[0],
         _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
     )
-    free = {
-        device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
-    }
-    return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+    free = _offload_free_bytes(model, _layer_devices(find_decoder_layers(model)))
+    return _promote_disk_layers_to_spare_vram(
+        swapper, reserve, free, caps = _offload_device_caps(model)
+    )
 
 
 def generation_checkpointing_mode(model, refresh = False):
@@ -15308,7 +15366,7 @@ def replan_auto_offload_for_trainer(trainer):
     picks = home = None
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
-        free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+        free = _offload_free_bytes(model, _layer_devices(layers))
         short = max(reserve - f for f in free.values())
         if short <= 0:
             return swapper
@@ -15349,7 +15407,14 @@ def replan_auto_offload_for_trainer(trainer):
             return swapper
     else:
         with _gguf_planner_view(model):
-            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]
+            capped = (
+                {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
+                if _offload_device_caps(model) is not None
+                else {}
+            )
+            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth), **capped)[
+                0
+            ]
         if not planned:
             return swapper
     homes = _move_layers_to_host(layers, picks) if picks else {}
