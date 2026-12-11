@@ -510,7 +510,7 @@ except Exception:
 _DEFAULT_SDP_ORDER = _SDP_ENABLED_FLAGS = _EFFICIENT_CHOICE = None
 if _CUDNN_FIRST_BACKENDS is not None:
     try:
-        _DEFAULT_SDP_ORDER = tuple(
+        _stock = tuple(
             int(getattr(_SDPBackend, name))
             for name in (
                 "FLASH_ATTENTION",
@@ -521,8 +521,15 @@ if _CUDNN_FIRST_BACKENDS is not None:
             )
             if hasattr(_SDPBackend, name)
         )
-        # A torch whose order holds other backends has another default: the route stays off.
-        if sorted(torch._C._get_sdp_priority_order()) != sorted(_DEFAULT_SDP_ORDER):
+        _current = tuple(torch._C._get_sdp_priority_order())
+        # torch < 2.9 lists 4 backends in a 5-slot array, so the last slot is zero (MATH): [1, 2, 0, 3, 0].
+        _legacy = _stock[:4] + (int(_SDPBackend.MATH),) * (len(_current) - 4)
+        for _candidate in (_stock, _legacy):
+            if sorted(_current) == sorted(_candidate):
+                _DEFAULT_SDP_ORDER = _candidate
+                break
+        else:
+            # A torch whose order holds other backends has another default: the route stays off.
             raise ValueError
         _EFFICIENT_CHOICE = int(_SDPBackend.EFFICIENT_ATTENTION)
         _SDP_ENABLED_FLAGS = (

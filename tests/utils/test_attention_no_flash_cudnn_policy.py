@@ -306,6 +306,37 @@ def test_default_order_is_torchs_not_the_import_time_one():
         torch._C._set_sdp_priority_order(list(stock))
 
 
+def test_default_order_on_torch_before_2_9():
+    # torch 2.6 to 2.8 fill a 5-slot order with 4 backends, so their stock order is [1, 2, 0, 3, 0].
+    import importlib.util
+    import sys
+
+    stock = _state()[-1]
+    legacy = [
+        int(SDPBackend.FLASH_ATTENTION),
+        int(SDPBackend.EFFICIENT_ATTENTION),
+        int(SDPBackend.MATH),
+        int(SDPBackend.CUDNN_ATTENTION),
+        int(SDPBackend.MATH),
+    ]
+    name = "unsloth.utils._attention_dispatch_legacy_order"
+    spec = importlib.util.spec_from_file_location(name, ad.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    sys.modules[name] = fresh
+    try:
+        torch._C._set_sdp_priority_order(legacy)
+        spec.loader.exec_module(fresh)
+        assert fresh._DEFAULT_SDP_ORDER == tuple(legacy)
+        orders = fresh._cudnn_first_orders()
+        assert orders is not None and orders[0] == legacy
+        assert orders[1].index(int(SDPBackend.CUDNN_ATTENTION)) < orders[1].index(
+            int(SDPBackend.EFFICIENT_ATTENTION)
+        )
+    finally:
+        sys.modules.pop(name, None)
+        torch._C._set_sdp_priority_order(list(stock))
+
+
 def test_cudnn_oom_is_not_remembered_and_retry_excludes_cudnn(monkeypatch, route):
     seen, _ = route
     oom = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
