@@ -227,6 +227,7 @@ from .diffusion_small_host import (
     torch_dtype_map as small_host_torch_dtype_map,
 )
 from .model_ids import hf_cache_repo_id
+from .host_pinning import rocm_is_integrated
 from .safetensors_pread import pread_available
 from .diffusion_memory import (
     plan_memory_mode,
@@ -16919,6 +16920,9 @@ class DiffusionBackend:
             spill_free_mib = spill_capacity_mib(),
             dense_denoiser = dense_denoiser,
             force = force,
+            # the route is CUDA only; a discrete ROCm card still converts on the host (an APU is priced as unified memory)
+            refuse_when_ineligible = device == "rocm"
+            and not rocm_is_integrated(_load_device(target)),
         )
         if decision.engaged or decision.refuse:
             logger.info(
