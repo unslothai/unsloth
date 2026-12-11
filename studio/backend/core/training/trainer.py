@@ -64,6 +64,7 @@ from core.training.low_precision import (
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     fp8_lora_gemm_summary,
     fp8_not_applied_warning,
+    lora_base_precision_env,
     low_precision_module_counts,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
@@ -1102,6 +1103,8 @@ class UnslothTrainer:
                     f"lora_base_precision '{precision}' is a frozen base for LoRA, not for Full Finetuning."
                 )
             kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
+            # Read by Core during the load; the worker is a fresh process per job, so it ends with the job.
+            os.environ.update(lora_base_precision_env(precision))
         if self.qat_scheme and full_finetuning:
             kwargs["qat_scheme"] = self.qat_scheme
         full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
