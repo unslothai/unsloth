@@ -2699,9 +2699,7 @@ def cover_padded_cu_seqlens(
 def cover_padded_cu_seqlens_qk(
     seq_info: Tuple[torch.Tensor, torch.Tensor, int], total_tokens: int
 ) -> Tuple[torch.Tensor, int]:
-    """cover_padded_cu_seqlens as a [2, N] tensor: row 0 for the queries, row 1 for the keys, equal values.
-    A Flash autograd Function given one tensor as both offsets is unsupported under torch.compile
-    (duplicate tensor input): a graph break per layer, an error under fullgraph. Built once per batch."""
+    """[2, N] query / key offsets as separate tensors: Flash rejects one tensor passed as both under compile."""
     cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total_tokens)
     entry = (
         None

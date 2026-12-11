@@ -863,8 +863,7 @@ def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, group
     """Exact: documents attend only inside themselves. `offsets` is the [2, N] Q / K cu_seqlens pair."""
     outs = []
     for first, end, start, stop, longest in groups:
-        # Both rows in one subtraction: distinct Q / K tensors (a Flash autograd Function rejects a
-        # duplicate tensor input under compile) for no extra kernel.
+        # One subtraction keeps Q / K distinct tensors (Flash rejects a duplicate input under compile).
         group_cu = offsets[:, first : end + 1] - start
         group_kwargs = {
             **kwargs,
@@ -957,7 +956,7 @@ def _ulysses_hf_attention(
             from .packing import cover_padded_cu_seqlens_qk
 
             # Padding to the cp multiple sits after the last document: its own segment. Host lengths, cached
-            # per batch: no device read per layer. Distinct Q / K offsets with equal values, shared by layers.
+            # per batch: no device read per layer.
             offsets, longest = cover_padded_cu_seqlens_qk(seq_info, total)
             offsets = offsets.to(device = query.device, dtype = torch.int32)
             cu = offsets[0]

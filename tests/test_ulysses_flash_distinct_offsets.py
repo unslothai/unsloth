@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses packed Flash attention hands the varlen entry two distinct int32 offset tensors with equal values:
-a Flash autograd Function that saves both offsets rejects one tensor passed twice under torch.compile
-("autograd.Function.apply: duplicate tensor input"), a graph break per layer and an error under fullgraph.
-The pair is built once per batch and shared by every layer; the int32 document-group split keeps a distinct
-pair per group. CPU, a one-rank gloo group, a stub Flash autograd Function."""
-
 import os
 import tempfile
 
@@ -45,8 +39,6 @@ class _Attn(torch.nn.Module):
 
 
 class _Flash(torch.autograd.Function):
-    """Saves both offsets, as flash-attn's varlen Function does."""
-
     @staticmethod
     def forward(ctx, q, k, v, cu_q, cu_k):
         ctx.save_for_backward(q, k, v, cu_q, cu_k)
@@ -109,7 +101,6 @@ def _layers(
 
 
 def test_duplicate_offsets_break_a_compiled_flash_function():
-    # The contract this fix follows: the same tensor twice fails, equal-valued distinct tensors pass.
     cu = torch.tensor([0, 3, 8], dtype = torch.int32)
     with pytest.raises(Exception, match = "duplicate tensor input"):
         _compiled_backward(cu, cu)
@@ -131,13 +122,11 @@ def test_packed_flash_offsets_are_distinct_and_built_once(group, lengths, total,
         assert cu_q.is_contiguous() and cu_k.is_contiguous()
         assert cu_q.tolist() == cu_k.tolist() == cu
         pointers.add((cu_q.data_ptr(), cu_k.data_ptr()))
-    # One pair per batch, shared by every layer.
     assert len(pointers) == 1
     _compiled_backward(*seen[0])
 
 
 def test_int32_split_groups_get_distinct_offsets(group, monkeypatch):
-    # Same row as test_ulysses_flash_int32_split: a few documents per group under the limit.
     seen = _layers(group, [5, 1, 7, 3, 3, 9, 2, 4, 6, 1], 44, 1, monkeypatch, limit = 80_000)
     assert len(seen) > 1
     for cu_q, cu_k in seen:
@@ -160,8 +149,7 @@ def test_inference_pair_is_not_cached_for_training():
 
 
 def test_fullgraph_checkpointed_ulysses_flash_backward(group):
-    # The whole Ulysses attention under fullgraph compile and non-reentrant checkpointing, Flash entry
-    # a Function saving both offsets: the duplicate offset broke this trace.
+    # Regression: a duplicate offset pair broke this fullgraph trace.
     packing_utils.clear_packed_caches()
     packed = torch.tensor([5, 7, 3], dtype = torch.int32)
     packing_utils.get_packed_info_from_kwargs({"packed_seq_lengths": packed}, "cpu")
@@ -186,11 +174,11 @@ def test_fullgraph_checkpointed_ulysses_flash_backward(group):
     torch.manual_seed(0)
     q = torch.randn(1, HEADS, 16, DIM, requires_grad = True)
     k, v = (torch.randn(1, KV_HEADS, 16, DIM, requires_grad = True) for _ in range(2))
-    expected = layer(q, k, v)  # eager: builds the per batch metadata, as the first layer does
+    expected = layer(q, k, v)
     grads = torch.autograd.grad(expected.sum(), (q, k, v))
     torch._dynamo.reset()
     compiled = torch.compile(layer, fullgraph = True, backend = "eager")
-    for _ in range(2):  # two layers share the batch's offsets
+    for _ in range(2):
         out = checkpoint(compiled, q, k, v, use_reentrant = False)
         torch.testing.assert_close(out, expected, rtol = 0, atol = 0)
         for a, b in zip(torch.autograd.grad(out.sum(), (q, k, v)), grads):
