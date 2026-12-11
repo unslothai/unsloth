@@ -42,8 +42,9 @@ _P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 
 @triton.jit
 def _sqrt_rn(
-    x, SUBNORMAL_FIX: tl.constexpr = True
-):  # scale subnormals around the sqrt (ROCm Triton NaN)
+    x,
+    SUBNORMAL_FIX: tl.constexpr = True,  # scale float32 subnormals by 2**64 around the sqrt (ROCm Triton NaN)
+):
     # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (v after a ~1e-20 gradient);
     # scaling by 2**64 before the one sqrt is exact, so the result matches a correct sqrt bit for bit.
     if SUBNORMAL_FIX:
@@ -99,8 +100,11 @@ def _round_store_at(
 
 @triton.jit
 def _nf4_code(
-    r, rmax, tab_ptr, BSEARCH: tl.constexpr
-):  # binary search over the midpoints, else a linear count
+    r,
+    rmax,
+    tab_ptr,
+    BSEARCH: tl.constexpr,  # binary search over the midpoints, else a linear count
+):
     """Count of k in 0..14 with r > rmax * mid[k]. Sorted bounds (rmax >= 0 or nan, mids rise) make the search exact."""
     if BSEARCH:
         c = (r > rmax * tl.load(tab_ptr + 23)).to(tl.int32) * 8
@@ -290,8 +294,13 @@ def _adamw4bit_kernel(
 
 @triton.jit
 def _sr_code(
-    s, n, tab_ptr, offs, seed, BSEARCH: tl.constexpr
-):  # binary search over the v levels, else linear
+    s,
+    n,
+    tab_ptr,
+    offs,
+    seed,
+    BSEARCH: tl.constexpr,  # binary search over the v levels, else a linear count
+):
     """Stochastic code of s / n on the v levels, unbiased in sqrt(v).
     n == 0 (all-zero block): code 0, which dequantizes to 0."""
     if BSEARCH:
