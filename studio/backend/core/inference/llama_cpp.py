@@ -7007,14 +7007,36 @@ _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
-# Auto no longer promotes a DFlash sidecar (12-10): on a Windows RTX 5090, DFlash2 decoded slower than MTP depth 3
-# in a real two-turn coding chat. Choosing DFlash in the Speculative Decoding dropdown still uses it, and
-# UNSLOTH_AUTO_DFLASH=1 restores the previous Auto behaviour (fetch the sidecar and prefer it).
 _AUTO_DFLASH_ENV = "UNSLOTH_AUTO_DFLASH"
+_AUTO_DFLASH_SPILL_MARGIN = 1.1
+_AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
+# Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
+# Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
+_AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
+
+
+def _auto_dflash_mode() -> str:
+    """``"on"`` (always), ``"off"`` (never) or ``"spill"`` (unset: only a predicted CUDA spill)."""
+    raw = str(os.environ.get(_AUTO_DFLASH_ENV) or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return "spill"
 
 
 def _auto_dflash_enabled() -> bool:
-    return str(os.environ.get(_AUTO_DFLASH_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
+    return _auto_dflash_mode() == "on"
+
+
+def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
+    free = sum(max(0, int(f)) for f in free_mib) * 1024 * 1024
+    if free <= 0 or device_bytes <= 0:
+        return False
+    return (
+        device_bytes * _AUTO_DFLASH_SPILL_MARGIN > free
+        and device_bytes <= free * _AUTO_DFLASH_MAX_SPILL_RATIO
+    )
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -9576,19 +9598,35 @@ _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
 # spilled card measured, flat in context; 3 lost low-acceptance prose on a 3090.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
+# Qwen4 (12-11): 3 beat 2 on both turns of Studio's tool loop on spilled 4090 and 16 GB cards.
+_SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT = 3
 _SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
 
 
-def _spilled_moe_mtp_draft_n_max_from_env() -> int:
+def _spilled_moe_mtp_draft_n_max_from_env(
+    default: int = _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT,
+) -> int:
     raw = str(os.environ.get(_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV) or "").strip()
     try:
         value = int(raw)
     except ValueError:
-        return _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
-    return value if 1 <= value <= 16 else _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
+        return default
+    return value if 1 <= value <= 16 else default
 
 
 _SPILLED_MOE_MTP_DRAFT_N_MAX = _spilled_moe_mtp_draft_n_max_from_env()
+_SPILLED_QWEN4_MTP_DRAFT_N_MAX = _spilled_moe_mtp_draft_n_max_from_env(
+    _SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT
+)
+
+
+def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
+    """Auto's embedded MTP depth when the routed experts spill; the launch and both fit pricings agree on it."""
+    if _is_qwen4_family(model_names, ()):
+        return _SPILLED_QWEN4_MTP_DRAFT_N_MAX
+    return _SPILLED_MOE_MTP_DRAFT_N_MAX
+
+
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -14482,6 +14520,61 @@ class LlamaCppBackend:
                 return None
             best = (gbps, gen) if best is None else max(best, (gbps, gen))
         return best
+
+    def _auto_dflash_spill_expected(
+        self,
+        model_path: Optional[str],
+        *,
+        model_names: Iterable[Optional[str]] = (),
+        mmproj_path: Optional[str] = None,
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+        extra_args: Optional[list[str]] = None,
+    ) -> bool:
+        if _auto_dflash_mode() != "spill" or not model_path:
+            return False
+        try:
+            if not _is_qwen4_family((*model_names, model_path), ()):
+                return False
+            if self._mtp_draft_gpu_backend(binary) != "cuda":
+                return False
+            free = self._get_gpu_free_memory(binary, for_llama_server = True)
+            # Runs before the teardown: our live server's VRAM is free by launch, else a reload reads as a spill.
+            poll = getattr(getattr(self, "_process", None), "poll", None)
+            if callable(poll) and poll() is None:
+                own = getattr(self, "_planned_vram_mib", None) or {}
+                free = [(i, f + int(own.get(i, 0))) for i, f in free]
+            if gpu_ids is not None:
+                wanted = {int(i) for i in gpu_ids}
+                free = [g for g in free if g[0] in wanted] or free
+            if not free:
+                return False
+            size = self._get_gguf_size_bytes(model_path)
+            host = _host_pinned_input_bytes(
+                self._gguf_tensor_scan(model_path),
+                extra_args,
+                os.environ,
+                lazy_mode = "off",
+                host_forced = self._host_forced_table_archs(binary),
+            )
+            device = max(0, size - max(0, int(host or 0))) + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+            if mmproj_path and Path(mmproj_path).is_file():
+                device += Path(mmproj_path).stat().st_size
+            spills = _auto_dflash_spill_predicted(device, (f for _i, f in free))
+            free_bytes = sum(f for _i, f in free) * 1024 * 1024
+            logger.info(
+                "Auto DFlash: %.1f GB on the GPU vs %.1f GB free (spill ratio %.2f, DFlash band up to "
+                "%.2f): %s.",
+                device / 1e9,
+                free_bytes / 1e9,
+                device / free_bytes if free_bytes else float("inf"),
+                _AUTO_DFLASH_MAX_SPILL_RATIO,
+                "mild spill, DFlash sidecar preferred" if spills else "keeping MTP",
+            )
+            return spills
+        except Exception as exc:  # noqa: BLE001 -- unknown keeps MTP
+            logger.debug("Auto DFlash spill prediction failed: %s", exc)
+            return False
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
@@ -30492,6 +30585,36 @@ class LlamaCppBackend:
                         return False
                 return False
 
+            _auto_dflash_spill_verdict: list = []
+
+            def _auto_dflash_wanted() -> bool:
+                if _auto_dflash_enabled():
+                    return True
+                if not _auto_dflash_spill_verdict:
+                    try:
+                        _projector = (
+                            None
+                            if disable_vision or extra_args_disable_mmproj(extra_args)
+                            else self._resolve_launch_mmproj_path(
+                                model_path = model_path,
+                                mmproj_path = mmproj_path,
+                                extra_args = extra_args,
+                            )
+                        )
+                    except Exception:
+                        _projector = None
+                    _auto_dflash_spill_verdict.append(
+                        self._auto_dflash_spill_expected(
+                            model_path,
+                            model_names = (model_identifier, hf_repo),
+                            mmproj_path = _projector,
+                            binary = binary,
+                            gpu_ids = gpu_ids,
+                            extra_args = extra_args,
+                        )
+                    )
+                return _auto_dflash_spill_verdict[0]
+
             _dflash_tap_fix_verdicts: dict = {}
 
             def _dflash_lacks_tap_fix() -> bool:
@@ -30605,7 +30728,7 @@ class LlamaCppBackend:
                             not dflash_draft_path
                             and (
                                 _spec_canon == "dflash"
-                                or (_spec_canon == "auto" and _auto_dflash_enabled())
+                                or (_spec_canon == "auto" and _auto_dflash_wanted())
                             )
                             and not _auto_dflash_blocked_by_tensor()
                             and not self._dspark_wins_auto(
@@ -30732,11 +30855,12 @@ class LlamaCppBackend:
                 _spec_canon == "auto"
                 and dflash_draft_path
                 and not _extra_args_set_spec_type(extra_args)
-                and not _auto_dflash_enabled()
+                and not _auto_dflash_wanted()
             ):
                 logger.info(
-                    "Auto: keeping MTP; DFlash sidecar %s is used only when DFlash is chosen in the "
-                    "Speculative Decoding dropdown (or %s=1).",
+                    "Auto: keeping MTP; DFlash sidecar %s is used only when the experts are expected "
+                    "to spill mildly to host RAM, when DFlash is chosen in the Speculative Decoding "
+                    "dropdown, or with %s=1.",
                     dflash_draft_path,
                     _AUTO_DFLASH_ENV,
                 )
@@ -33990,7 +34114,9 @@ class LlamaCppBackend:
                                                 and spec_draft_n_max is None
                                                 and _extra_n_max is None
                                             ):
-                                                _mtp_eff_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                                _mtp_eff_n_max = _spilled_moe_mtp_draft_n_max(
+                                                    (model_identifier, model_path)
+                                                )
                                             else:
                                                 _mtp_eff_n_max = _mtp_spill_n_max
                                             mtp_overhead_fn = functools.partial(
@@ -34495,7 +34621,9 @@ class LlamaCppBackend:
                                     _spill_mtp_fn = functools.partial(
                                         mtp_overhead_fn,
                                         _n = (
-                                            _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                            _spilled_moe_mtp_draft_n_max(
+                                                (model_identifier, model_path)
+                                            )
                                             if _spec_canon == "auto"
                                             and spec_draft_n_max is None
                                             and _extra_n_max is None
@@ -43685,10 +43813,10 @@ class LlamaCppBackend:
             and not drafter_no_vram
         ):
             # Qwen4 spills routed experts only, so its rollback state stays small and a short draft still
-            # pays (_SPILLED_MOE_MTP_DRAFT_N_MAX). A dense hybrid whose KV stepped to spill fewer layers
+            # pays (_spilled_moe_mtp_draft_n_max). A dense hybrid whose KV stepped to spill fewer layers
             # keeps one drafted token (deeper lost decode at 12 GB).
             spill_draft_n_max = (
-                _SPILLED_MOE_MTP_DRAFT_N_MAX
+                _spilled_moe_mtp_draft_n_max((model_identifier, model_path))
                 if self.n_moe_layers > 0
                 else _SPILLED_DENSE_MTP_DRAFT_N_MAX
             )
