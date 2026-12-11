@@ -213,7 +213,10 @@ def test_document_scores_the_same_at_every_padded_width(path):
         assert drift < 1e-5, f"log-probs moved at width {width}: {drift}"
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "the tie kernel runs on CUDA only")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason = "the tie kernel runs on NVIDIA CUDA only (ROCm keeps the host-checked path)",
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 def test_cuda_checked_path_matches_without_a_host_sync(monkeypatch, dtype):
     # Large inputs: the tie fix-up runs on the device. Same picks as the stable sort, ties and -0.0 included, and no
