@@ -423,8 +423,8 @@ class _LocalShardMixin:
         if slot is not None:
             group, gindex, pindex = slot
             self._export_aux(p, raw, self._aux_keys(group, gindex, pindex), out)
-        for key in self._state_keys():
-            lead = self._state_lead(key)
+        for key in _state_keys(self):
+            lead = _state_lead(self, key)
             if key in raw:
                 value = _dequantize(raw, key, (local if local is not None else p).device)
             elif local is not None and local.numel() == 0:
@@ -451,16 +451,6 @@ class _LocalShardMixin:
             out[key] = value
         return out
 
-    def _state_keys(self):
-        """The moment keys this optimizer keeps: Lion (Optimizer1State) has state1 only."""
-        return _STATE_KEYS if getattr(self, "optimizer_name", None) != "lion" else _STATE_KEYS[:1]
-
-    def _state_lead(self, key):
-        """Leading dims a state key adds in front of the parameter's: AdEMAMix keeps both EMAs in state1."""
-        return (
-            (2,) if key == "state1" and getattr(self, "optimizer_name", None) == "ademamix" else ()
-        )
-
     def state_dict(self):
         """float32 state1 / state2 (DTensors for DTensor parameters) and an int step per parameter."""
         state_dict = torch.optim.Optimizer.state_dict(self)
@@ -486,7 +476,7 @@ class _LocalShardMixin:
         step = saved.get("step", 0)
         raw["step"] = int(step.item() if torch.is_tensor(step) else step)
         adam = getattr(self, "optimizer_name", None) == "adam"
-        for key in self._state_keys():
+        for key in _state_keys(self):
             value = saved.get(key, saved.get(_TORCH_ADAM_KEYS[key]) if adam else None)
             if value is None or key not in raw:
                 continue
@@ -532,6 +522,19 @@ class _LocalShardMixin:
             for saved_id, saved in state_dict["state"].items():
                 if saved_id in slot_of:
                     self._import_state(*slot_of[saved_id], saved)
+
+
+# Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer
+# through _LocalShardMixin._import_state.
+def _state_keys(optimizer):
+    """The moment keys this optimizer keeps: Lion (Optimizer1State) has state1 only."""
+    return _STATE_KEYS if getattr(optimizer, "optimizer_name", None) != "lion" else _STATE_KEYS[:1]
+
+
+def _state_lead(optimizer, key):
+    """Leading dims a state key adds in front of the parameter's: AdEMAMix keeps both EMAs in state1."""
+    ademamix = getattr(optimizer, "optimizer_name", None) == "ademamix"
+    return (2,) if key == "state1" and ademamix else ()
 
 
 def _shift_placement(placement, by):

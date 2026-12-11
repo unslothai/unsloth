@@ -484,3 +484,33 @@ def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
     # Per-tensor trust ratios (LAMB, LARS) are not shard local.
     assert not supports_local_shards(bnb.optim.LAMB8bit(p))
     assert not supports_local_shards(bnb.optim.LARS8bit(p, lr = 1e-3, momentum = 0.9))
+
+
+def test_portable_import_into_a_plain_bitsandbytes_optimizer():
+    # A one GPU resume of a portable (torch Adam form) checkpoint imports into a bitsandbytes AdamW that was never
+    # localized: _LocalShardMixin._import_state runs on the plain instance.
+    import bitsandbytes as bnb
+
+    _load_native()
+    from unsloth.models.fsdp2_bnb_optim import _dequantize
+    from unsloth.models.portable_resume import _bnb_import
+
+    for optim_bits in (8, 32):
+        p = torch.nn.Parameter(torch.zeros(4096))
+        opt = bnb.optim.AdamW([p], lr = 1e-3, optim_bits = optim_bits, min_8bit_size = 0)
+        g = torch.Generator().manual_seed(0)
+        exp_avg = torch.randn(4096, generator = g) * 1e-2
+        exp_avg_sq = torch.rand(4096, generator = g) * 1e-4
+        saved = {
+            "state": {0: {"step": torch.tensor(3.0), "exp_avg": exp_avg, "exp_avg_sq": exp_avg_sq}},
+            "param_groups": [
+                {**{k: v for k, v in opt.param_groups[0].items() if k != "params"}, "params": [0]}
+            ],
+        }
+        _bnb_import(opt, saved)
+        raw = opt.state[p]
+        assert raw["step"] == 3
+        for key, want in (("state1", exp_avg), ("state2", exp_avg_sq)):
+            got = _dequantize(raw, key, "cpu") if raw[key].dtype == torch.uint8 else raw[key]
+            rel = ((got - want).norm() / want.norm()).item()
+            assert rel < (2e-2 if optim_bits == 8 else 1e-7), (optim_bits, key, rel)
