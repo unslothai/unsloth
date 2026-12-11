@@ -867,7 +867,6 @@ function hasRowMark(row?: RowMarkRow): boolean {
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
 }
 
-/** The picker's mark for a model a reply recorded: the connection's logo, or the local model's maker. */
 export function RecordedModelMark({
   modelId,
   label,

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The model a reply was generated with, written from its first streamed chunk. */
 export type ModelStamp = {
   modelId: string;
   ggufVariant?: string;
@@ -27,7 +26,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Replies from before the stamp carry the model in their response details or context usage. */
+/** Older replies fall back to their response details or context usage. */
 export function messageModelStamp(message: MessageLike): ModelStamp | null {
   const custom = record(record(message.metadata)?.custom);
   if (!custom) return null;
@@ -63,7 +62,6 @@ export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
 
 const cache = new WeakMap<readonly MessageLike[], Map<string, ModelSwitch>>();
 
-/** Keyed by the user message whose reply moved to another model than the reply before it. */
 export function modelSwitchRows(
   messages: readonly MessageLike[],
 ): Map<string, ModelSwitch> {

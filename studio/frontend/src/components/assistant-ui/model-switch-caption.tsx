@@ -50,7 +50,6 @@ function stampDisplay(
     models.find((model) => model.id === stamp.modelId)?.name ??
     stamp.modelId.split(/[\\/]/).pop() ??
     stamp.modelId;
-  // Same model, another quant: the name alone would read as no change.
   const quant =
     stamp.modelId === other.modelId && stamp.ggufVariant
       ? stamp.ggufVariant
@@ -58,12 +57,12 @@ function stampDisplay(
   const providerType = external
     ? (provider?.providerType ?? stamp.providerType)
     : undefined;
-  // Only custom presets have a display name here; a built-in type would show as its raw id.
+  // Unknown (built-in) types come back as their raw id.
   const typeName = customProviderDisplayName(providerType);
   return {
     label: quant ? `${name} ${quant}` : name,
     providerType: providerType ?? undefined,
-    // Decided here, not from what the reply stored: older replies wrote "Local model", stamped ones nothing.
+    // Not the stored name: older replies saved "Local model", stamped ones none.
     providerName: external
       ? (provider?.name ??
         stamp.providerName ??
@@ -77,7 +76,6 @@ function useSwitchDisplays(change: ModelSwitch): [StampDisplay, StampDisplay] {
   const providers = useExternalProvidersStore((s) => s.providers);
   const from = stampDisplay(change.from, change.to, models, providers);
   const to = stampDisplay(change.to, change.from, models, providers);
-  // One model on two connections would read "gpt-5 -> gpt-5": name the connections.
   if (from.label === to.label && from.providerName !== to.providerName) {
     return [
       { ...from, label: `${from.label} (${from.providerName})` },
@@ -91,7 +89,7 @@ const Side: FC<{ modelId: string; display: StampDisplay }> = ({
   modelId,
   display: { label, providerType, providerName },
 }) => (
-  // A button only so the keyboard reaches the tooltip; the native title flickered between the mark and the name.
+  // Not a native title: it flickered between the mark and the name.
   <Tooltip>
     <TooltipTrigger asChild={true}>
       <button
@@ -142,7 +140,6 @@ const Caption: FC<{ change: ModelSwitch; align: "start" | "end" }> = ({
   );
 };
 
-/** Over the user message whose reply came from another model than the reply before it. */
 export const ModelSwitchCaption: FC<{ align?: "start" | "end" }> = ({
   align = "end",
 }) => {
