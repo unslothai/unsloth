@@ -37,7 +37,6 @@ export type MonitorWidget = {
   element: ReactNode;
 };
 
-// Spans are stored for the four column grid; narrower grids cap them.
 const SPAN_CLASS: Record<WidgetSpan, string> = {
   1: "",
   2: "@2xl/page:col-span-2",
@@ -396,7 +395,6 @@ export function MonitorGrid({
             }}
             onResize={(size) => setSize(id, size)}
             onHide={() => {
-              // Keep keyboard focus in the grid once this card's controls unmount.
               const at = visible.indexOf(id);
               const next = visible[at + 1] ?? visible[at - 1];
               setHidden(id, true);

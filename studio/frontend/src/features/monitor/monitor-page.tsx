@@ -342,11 +342,11 @@ function ModelCard({
 }): ReactElement {
   const decode = samples.map((sample) => sample.decode);
   const prefill = samples.map((sample) => sample.prefill);
-  // Prompt reading runs tens of times faster than generation, so it gets the tile, not this axis.
+  // Prompt reading is tens of times faster; on this axis it would flatten generation.
   const peak = Math.max(0, ...decode.map((v) => v ?? 0));
   const max = niceCeiling(peak * 1.1, 10);
   const finished = lastFinished(api);
-  // started_at is the server's clock; the browser's can be minutes off over a tunnel.
+  // Server clock: the browser's can be minutes off over a tunnel.
   const serverNow = api?.server_time ?? Date.now() / 1000;
   const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
     (entry) => entry.started_at >= serverNow - windowMs / 1000,

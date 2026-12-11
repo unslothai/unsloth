@@ -72,7 +72,7 @@ export interface MonitorSample {
   netSent: number | null;
 }
 
-/** Same numbering as the rest of Studio, so every card for one device shares a name. */
+/** Studio-wide GPU numbering. */
 export function gpuLabel(
   device: { visible_ordinal?: number; index?: number },
   position: number,
@@ -104,7 +104,7 @@ export function samplesInWindow(
   return samples.filter((sample) => sample.t >= now - windowMs);
 }
 
-/** A step this much longer than the usual one is a pause or hidden tab, so charts break the line. */
+/** Steps over 3x the median are a pause or hidden tab: charts break the line there. */
 export function chartGapMs(times: readonly number[]): number {
   if (times.length < 3) {
     return Number.POSITIVE_INFINITY;
@@ -126,7 +126,7 @@ function maxOf(values: readonly (number | null)[]): number | null {
   return best;
 }
 
-/** Buckets keep their last reading and peak token rates, so a short reply still shows. */
+/** Buckets keep peak token rates so a short reply still shows. */
 export function thinSamples(
   samples: readonly MonitorSample[],
   limit: number,
@@ -177,7 +177,7 @@ function phasesSeen(
   return seen;
 }
 
-/** A reply that finished between polls adds its final rate only for phases the last poll never saw. */
+/** A reply finished between polls adds its final rate only for phases no poll saw. */
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
@@ -366,7 +366,7 @@ export function contextFill(
   return null;
 }
 
-/** Adds one sample pair to per-GPU watt-hours; a gap longer than `maxGapMs` is not integrated across. */
+/** Per-GPU watt-hours; never integrates across a gap over `maxGapMs`. */
 export function accumulateEnergy(
   totals: Readonly<Record<string, number>>,
   before: MonitorSample | undefined,

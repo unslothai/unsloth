@@ -14,7 +14,7 @@ export interface ChartSeries {
 
 const VIEW_W = 1000;
 const VIEW_H = 100;
-// A fresh page fills the chart over this span instead of crowding the right edge of the window.
+// A fresh page spreads over this span instead of hugging the right edge.
 const MIN_SPAN_MS = 15_000;
 
 function xAt(t: number, end: number, windowMs: number): number {

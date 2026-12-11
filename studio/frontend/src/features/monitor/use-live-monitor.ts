@@ -33,7 +33,7 @@ interface LiveMonitorState {
   energyWh: Record<string, number>;
 }
 
-// Module scope: leaving the page and coming back keeps the history of this session.
+// Module scope keeps history across page visits.
 export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   samples: [],
   system: null,

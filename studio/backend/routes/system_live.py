@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Monitor page counters: cheap psutil reads; rates come from one sample pair shared by every caller."""
+"""Monitor page counters; rates come from one sample pair shared by every caller."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 MIN_WINDOW_S = 0.5
-# Past this the page was closed or hidden: a rate over the gap is an average, not a live reading.
+# An older baseline means the page was hidden; its rate would average the gap.
 MAX_WINDOW_S = 15.0
 SOFTWARE_TTL_S = 300.0
 
@@ -56,7 +56,7 @@ _reading: Optional[dict[str, Any]] = None
 
 
 def _busy_and_total(times: Any) -> tuple[float, float]:
-    # Same accounting as /api/system's CPU figure: Linux counts guest time inside user and nice.
+    # As /api/system: Linux already counts guest time in user and nice.
     total = sum(times) - getattr(times, "guest", 0.0) - getattr(times, "guest_nice", 0.0)
     return total - times.idle - getattr(times, "iowait", 0.0), total
 
@@ -187,7 +187,7 @@ def cpu_name() -> Optional[str]:
     return " ".join(name.split()) or None
 
 
-# Package sensors first; a per-core reading is the fallback, never an average with them.
+# Package sensor first; per-core only as a fallback.
 _LINUX_CPU_CHIPS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal")
 _LINUX_PACKAGE_LABELS = ("package id 0", "tctl", "tdie")
 
@@ -304,7 +304,7 @@ def software_versions() -> dict[str, Optional[str]]:
 
 
 def _load_average() -> Optional[list[float]]:
-    # os.getloadavg only: psutil's Windows emulation starts a thread and reads 0 for its first 5 s.
+    # Not psutil: its Windows emulation reads 0 for the first 5 s.
     if not hasattr(os, "getloadavg"):
         return None
     try:

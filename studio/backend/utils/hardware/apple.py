@@ -403,7 +403,6 @@ def read_gpu_temperature_c() -> Optional[float]:
 
 
 def read_cpu_temperature_c() -> Optional[float]:
-    """Average Apple CPU die temperature in degrees C, or None if unavailable."""
     global _smc, _smc_failed
     if _smc_failed:
         return None

@@ -18,7 +18,7 @@ export function clampSpan(value: number): WidgetSpan {
   ) as WidgetSpan;
 }
 
-/** Unknown cards (a new GPU, Detailed-only cards) land after their default predecessor. */
+/** Unsaved cards land after their default predecessor. */
 export function arrangeWidgets(
   defaults: readonly string[],
   saved: readonly string[],
@@ -60,7 +60,7 @@ export function moveWidget(
   return next;
 }
 
-/** Cards this view does not show stay after the saved card they followed, not at the end. */
+/** Cards this view hides stay after the card they followed. */
 export function mergeOrder(
   saved: readonly string[],
   arranged: readonly string[],

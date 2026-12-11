@@ -7,7 +7,7 @@ import { MONITOR_WINDOWS_MS } from "./live-history.ts";
 
 export const DEFAULT_WINDOW_MS = MONITOR_WINDOWS_MS[1];
 export const CUSTOM_WINDOW_MIN_MINUTES = 1;
-// Charts redraw every second; past two hours the history costs more than it shows.
+// Charts redraw every second; longer history costs more than it shows.
 export const CUSTOM_WINDOW_MAX_MINUTES = 120;
 
 export function normalizeCustomMinutes(value: unknown): number | null {
