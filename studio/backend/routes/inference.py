@@ -8020,7 +8020,6 @@ def _monitor_usage(
                     sink.get("context_length"),
                     timings = timings,
                 )
-    # All zeros is an adapter's placeholder (no stats yet), not a report: leave the fallback estimate to it.
     if isinstance(usage, dict) and any(
         usage.get(key)
         for key in (
@@ -8034,7 +8033,6 @@ def _monitor_usage(
         api_monitor.set_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
-            # A reported 0 (max_tokens 0 scoring) is real output usage, not a missing count.
             completion_tokens = next(
                 (
                     usage[key]
@@ -8109,14 +8107,14 @@ class _DrainOutput:
         self.current = ""
         self.live: list = []
         self.generated = 0
-        self.covered = 0  # the characters the reports so far count
+        self.covered = 0
         self.discarded = 0
         self.usage: Optional[dict] = None
         self._seen = None
         self._new_turn = False
 
     def text(self, cumulative: str) -> None:
-        # Cumulative within a turn; after a report, or when it shrinks, a new turn has begun.
+        # Cumulative within a turn; a report or a shrink starts a new turn.
         if self._new_turn or len(cumulative) < len(self.current):
             self.generated += len(cumulative)
         else:
@@ -8135,7 +8133,6 @@ class _DrainOutput:
             self.covered += chars
 
     def discard(self, chars: int) -> None:
-        """Output a retry replaced (a failed batch's rows): never reported, so always charged."""
         self.generated += chars
         self.discarded += chars
 
@@ -8175,7 +8172,6 @@ class _DrainOutput:
     def charge(
         self, monitor_id: Optional[str], usage: Optional[dict], *, completed: bool, **kwargs
     ):
-        """A stop estimates output past its reports; a completed report is trusted, plus discarded output."""
         reported = self.usage and usage and usage.get("completion_tokens") is not None
         if completed and self.discarded and reported:
             debit = -(-self.discarded // 4)
@@ -8591,7 +8587,6 @@ def _monitor_openai_chunk(
                     if isinstance(part, dict) and part.get("type") == "thinking"
                 )
             if not thought_chars and isinstance(details, list):
-                # OpenRouter: the thought rides in reasoning_details; its `reasoning` alias repeats it.
                 thought_chars = sum(
                     len(part["text"])
                     for part in details
@@ -33643,7 +33638,6 @@ async def _proxy_to_external_provider(
                 account_id,
                 refresh_access = _refresh_codex_access,
             )
-            # Started in the body (still under the request's scopes) so an unstarted one leaks no row.
             codex_monitor_id = None
             codex_stopped = False
             if not getattr(getattr(request, "state", None), "skip_api_monitor", False):
@@ -33705,7 +33699,6 @@ async def _proxy_to_external_provider(
                 if _owed is not None:
                     _monitor_openai_sse_line(codex_monitor_id, _owed)
                     yield f"{_owed}\n\n"
-                # The client can return silently on cancel: that is a stop, not a completion.
                 if not codex_stopped and not cancel_event.is_set():
                     _monitor_openai_sse_line(codex_monitor_id, "data: [DONE]")
                 yield "data: [DONE]\n\n"
@@ -34512,7 +34505,6 @@ async def _proxy_to_external_provider(
                     _tool_call_stripper.end_turn()
 
             def _pass_reported(totals: dict) -> None:
-                # A reported pass is fully relayed and counted before the loop moves on, so totals cover the reply so far.
                 _monitor_usage(monitor_id, totals)
                 _covered_chars[0] = api_monitor.reply_chars(monitor_id)
 
@@ -43649,7 +43641,6 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         return reason, usage
 
     def monitored_usage(usage, reported):
-        # The client's zero stands in for missing stats; only a zero budget makes it a real count.
         if reported or budget == 0:
             return usage
         return {"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": None}
@@ -46143,7 +46134,6 @@ async def _responses_non_streaming(
         )
         preview = text or _monitor_tool_calls_text(tool_calls)
         api_monitor.set_reply(monitor_id, preview)
-        # set_reply replaces the count: add the thinking and tool calls the preview leaves out.
         full_calls = _monitor_tool_calls_text_capped(tool_calls, cap = None)
         api_monitor.count_output(
             monitor_id, len(reasoning_text) + len(text) + len(full_calls) - len(preview)
@@ -46569,7 +46559,6 @@ class _ResponsesStreamTranslator:
                     continue
                 fn = tc.get("function") if isinstance(tc, dict) else None
                 if isinstance(fn, dict):
-                    # Native deltas count as they stream; a healed call is counted here instead.
                     api_monitor.mark_first_token(
                         self.monitor_id,
                         output_chars = sum(

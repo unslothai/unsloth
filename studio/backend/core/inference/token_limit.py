@@ -80,7 +80,7 @@ def period_window(
     else:
         start = day
         end = start + timedelta(days = 1)
-    # Re-attach the zone so a DST day is 23 or 25 hours, not 24 from the wrong offset.
+    # Re-attach the zone so a DST day is 23 or 25 hours, not 24.
     start = start.replace(tzinfo = None).replace(tzinfo = zone)
     end = end.replace(tzinfo = None).replace(tzinfo = zone)
     return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
@@ -192,9 +192,8 @@ def enforce() -> Optional[int]:
 
 
 async def refund_if_unused(claim: dict, *, failed: bool) -> None:
-    # Refund only a failure that generated nothing: a 502 can follow output, and an unmonitored success must never refund.
+    # Refund only a failure that generated nothing: a 502 can follow output.
     if (failed or claim.get("failed")) and claim.get("spent") and not claim.get("generated"):
-        # Route dependencies (preview links) unbind their account before this runs.
         account = claim.get("account")
         if account is None:
             await asyncio.to_thread(restore_override, claim["spent"])

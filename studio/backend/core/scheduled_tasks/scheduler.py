@@ -1378,7 +1378,6 @@ async def generate_answer(
                                 parse_thinking = (
                                     payload.enable_thinking is not False
                                     if provider is not None
-                                    # The route's own rule: a model without reasoning keeps literal tags.
                                     else _responses_should_parse_think_markers(
                                         payload, get_llama_cpp_backend()
                                     )
@@ -1402,7 +1401,6 @@ async def generate_answer(
                         answered = reply is not None
                         and int(getattr(reply, "status_code", 200)) < 400,
                     )
-                    # No HTTP middleware sees this in-process request: refund a failure that generated nothing.
                     await refund_if_unused(claim, failed = failed)
 
             producer = asyncio.ensure_future(produce())

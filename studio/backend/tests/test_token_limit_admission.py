@@ -165,7 +165,6 @@ def test_a_stopped_legacy_stream_settles_an_estimate(admission, monkeypatch):
     monkeypatch.setattr(inference, "_request_used_api_key", lambda request: False)
 
     def generate(**kwargs):
-        # Cumulative text, and no gen_done stats: the run was cut short.
         yield "a" * 40
         yield "a" * 80
 

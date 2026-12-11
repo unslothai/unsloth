@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Token allowance usage: one row per finished non-API-key request, kept apart from API stats."""
-
 from __future__ import annotations
 
 import sqlite3
@@ -24,7 +22,6 @@ def ensure_token_usage_table(conn: sqlite3.Connection) -> None:
 
 
 def record_session_usage(conn: sqlite3.Connection, receipt) -> bool:
-    # Keyed by monitor id, so a repeated terminal callback cannot charge twice.
     inserted = conn.execute(
         f"INSERT OR IGNORE INTO {USAGE_TABLE} (id, created_at, total_tokens) VALUES (?, ?, ?)",
         (receipt.id, receipt.created_at, receipt.total_tokens),

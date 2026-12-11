@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 TerminalCallback = Callable[[ApiUsageReceipt], None]
 
 
-# Per request: monitor rows mark it once output is generated, so a spent override is refunded only if none was.
 _override_claim: ContextVar[Optional[dict]] = ContextVar("token_override_claim", default = None)
 
 
@@ -221,10 +220,9 @@ class ApiMonitorEntry:
     started_monotonic: float = 0.0
     finished_monotonic: Optional[float] = None
     reply: str = ""
-    # reply is a display buffer capped at _MAX_REPLY_CHARS; usage estimates need the full length.
+    # Full lengths: reply is capped at _MAX_REPLY_CHARS, and retention can trim prompt.
     reply_chars: int = 0
     reported_reply_chars: int = 0
-    # Retention can trim prompt to a preview; the fallback estimate needs the original length.
     prompt_chars: int = 0
     finished_at: Optional[float] = None
     context_length: Optional[int] = None
@@ -935,7 +933,7 @@ class ApiMonitor:
                     if reported_chars is None
                     else min(reported_chars, entry.reply_chars)
                 )
-            # Input-only usage (Anthropic's message_start) is not output: the refund must survive it.
+            # Input-only usage (Anthropic's message_start) is not output.
             if completion_tokens:
                 _note_generated(entry)
             if total_tokens is not None:
@@ -1047,7 +1045,6 @@ class ApiMonitor:
             entry.completion_tokens or 0,
             entry.total_tokens or 0,
         )
-        # A completed request's reported usage stands; a stopped one adds what streamed after its last report.
         unreported = (
             entry.reply_chars
             # A reported zero is real (max_tokens 0 scoring); only missing usage is estimated.
@@ -1057,7 +1054,6 @@ class ApiMonitor:
             else entry.reply_chars - entry.reported_reply_chars
         )
         if unreported > 0:
-            # Anthropic streams report input at message_start, so keep a reported prompt.
             prompt_tokens = prompt_tokens or -(-entry.prompt_chars // 4)
             completion_tokens += -(-unreported // 4)
             total_tokens = prompt_tokens + completion_tokens

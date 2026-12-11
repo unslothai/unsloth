@@ -772,7 +772,6 @@ def _take_token_override_locked(conn: sqlite3.Connection, run_id: str) -> int | 
 
 
 def take_token_override(run_id: str) -> int | None:
-    """Removes and returns the override this run spent: exactly one settler can refund it."""
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")

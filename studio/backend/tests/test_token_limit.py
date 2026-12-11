@@ -172,7 +172,6 @@ def test_the_override_lets_exactly_one_request_through_per_period():
         (503, False, None, False, True),
         (502, True, "failed", False, False),
         (200, True, "failed", False, False),
-        # A 200 stream can still fail in band, or be cancelled, before generating anything.
         (200, False, None, True, True),
         (200, False, "cancelled", False, True),
         (200, True, "cancelled", False, False),

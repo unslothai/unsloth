@@ -446,7 +446,6 @@ async def create_chat_generation_run(
 
     if await asyncio.to_thread(db.get_run_state, payload.runId) is None:
         await _enforce_token_limit(request)
-        # The 202 precedes inference: the worker's outcome decides the refund, not this response.
         spent = getattr(getattr(request, "state", None), "token_limit_override", None)
         if spent:
             sanitized[db.TOKEN_LIMIT_OVERRIDE_FIELD] = spent
@@ -480,7 +479,7 @@ async def create_chat_generation_run(
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code = 409, detail = "Generation run conflicts") from exc
         if created and (claim := override_claim()) is not None:
-            # The run now owns its spent override: it refunds itself if it never generates.
+            # The run now owns the spent override and refunds it if it never generates.
             claim["spent"] = None
         supervisor = getattr(request.app.state, "chat_generation_supervisor", None)
         if supervisor is not None and run["status"] == "queued":
