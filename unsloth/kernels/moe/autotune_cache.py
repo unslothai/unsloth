@@ -544,8 +544,8 @@ _CUDA_DRIVER = []
 def _cuda_driver():
     if not _CUDA_DRIVER:
         driver = None
-        if os.environ.get("UNSLOTH_MOE_RESTORE_CUDA_STACK", "1") != "0" and not getattr(
-            torch.version, "hip", None
+        if os.environ.get("UNSLOTH_MOE_RESTORE_CUDA_STACK", "1") != "0" and not is_rocm_torch(
+            torch
         ):
             try:
                 import ctypes
