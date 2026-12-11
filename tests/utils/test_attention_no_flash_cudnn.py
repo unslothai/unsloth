@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+"""Torch builds without the bundled flash kernel (Windows wheels): causal training SDPA runs cuDNN
+attention ahead of mem-efficient on sm_80+ when the shape probe passes; everything else is unchanged."""
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+ad = pytest.importorskip("unsloth.utils.attention_dispatch")
+
+if ad._CUDNN_FIRST_BACKENDS is None:
+    pytest.skip("SDPBackend.CUDNN_ATTENTION not in this torch", allow_module_level = True)
+
+
+class _CudaLooking(torch.Tensor):
+    @property
+    def is_cuda(self):
+        return True
+
+
+def _qkv(
+    q_len = 6,
+    n_heads = 4,
+    n_kv = 2,
+    head_dim = 8,
+    dtype = torch.bfloat16,
+):
+    q = torch.randn(1, n_heads, q_len, head_dim, dtype = dtype).as_subclass(_CudaLooking)
+    k = torch.randn(1, n_kv, q_len, head_dim, dtype = dtype).as_subclass(_CudaLooking)
+    v = torch.randn(1, n_kv, q_len, head_dim, dtype = dtype).as_subclass(_CudaLooking)
+    return q, k, v
+
+
+def _record(
+    monkeypatch,
+    devices = frozenset({None}),
+    probe = True,
+):
+    seen = []
+    order = getattr(torch._C, "_get_sdp_priority_order", lambda: ())
+
+    def fake_sdpa(q, k, v, **kwargs):
+        seen.append(
+            {
+                "cudnn": torch.backends.cuda.cudnn_sdp_enabled(),
+                "flash": torch.backends.cuda.flash_sdp_enabled(),
+                "order": tuple(order())[:1],
+                "q_len": q.shape[-2],
+                "kwargs": kwargs,
+            }
+        )
+        return torch.zeros_like(q)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", fake_sdpa)
+    monkeypatch.setattr(ad, "_NO_FLASH_CUDNN_TRAINING", devices)
+    monkeypatch.setattr(ad, "_NO_CUDNN_TRAINING", frozenset())
+    monkeypatch.setattr(ad, "_no_flash_cudnn_ok", lambda *a, **k: probe)
+    return seen
+
+
+def test_causal_training_call_runs_cudnn_first(monkeypatch):
+    seen = _record(monkeypatch)
+    q, k, v = _qkv(q_len = 6)
+    out = ad._training_sdpa(q, k, v, is_causal = True, enable_gqa = True)
+    assert out.shape[-2] == 6
+    (call,) = seen
+    assert call["cudnn"] and not call["flash"]
+    if call["order"]:
+        assert call["order"][0] == int(torch.nn.attention.SDPBackend.CUDNN_ATTENTION)
+    # Unaligned length: padded to the cuDNN length bucket, sliced back.
+    assert call["q_len"] % ad._CUDNN_LENGTH_BUCKET == 0
+    # The caller's policy is restored afterwards.
+    assert torch.backends.cuda.flash_sdp_enabled()
+
+
+def test_aligned_static_length_is_not_padded(monkeypatch):
+    seen = _record(monkeypatch)
+    n = ad._CUDNN_LENGTH_BUCKET
+    q, k, v = _qkv(q_len = n)
+    out = ad._training_sdpa(q, k, v, is_causal = True)
+    assert out.shape[-2] == n and seen[0]["q_len"] == n and seen[0]["cudnn"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"is_causal": False},
+        {"is_causal": True, "dropout_p": 0.1},
+        {"attn_mask": torch.ones(1, 1, 6, 6, dtype = torch.bool)},
+    ],
+)
+def test_other_calls_unchanged(monkeypatch, kwargs):
+    seen = _record(monkeypatch)
+    q, k, v = _qkv(q_len = 6)
+    ad._training_sdpa(q, k, v, **kwargs)
+    assert seen[0]["q_len"] == 6 and seen[0]["flash"]
+
+
+def test_fp32_and_failed_probe_and_other_devices_unchanged(monkeypatch):
+    seen = _record(monkeypatch, probe = False)
+    ad._training_sdpa(*_qkv(), is_causal = True)
+    seen2 = _record(monkeypatch, devices = frozenset({3}))
+    ad._training_sdpa(*_qkv(), is_causal = True)
+    seen3 = _record(monkeypatch)
+    ad._training_sdpa(*_qkv(dtype = torch.float32), is_causal = True)
+    for s in (seen, seen2, seen3):
+        assert s[0]["q_len"] == 6 and s[0]["flash"]
+
+
+def test_device_set_gates(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(ad, "_visible_capabilities", lambda: ((12, 0), (7, 5), (8, 9), (10, 0)))
+    monkeypatch.setattr(ad, "_NO_CUDNN_TRAINING", frozenset({3}))
+    monkeypatch.setattr(ad, "_sdpa_kernel_takes_priority", lambda: True)
+    monkeypatch.setattr(torch.backends.cudnn, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.delenv("UNSLOTH_SDPA_NO_FLASH_CUDNN", raising = False)
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)
+    assert ad._no_flash_cudnn_training_devices() == frozenset({0, 2})
+    # Builds with flash keep SDPA's own pick.
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)
+    assert ad._no_flash_cudnn_training_devices() == frozenset()
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)
+    monkeypatch.setenv("UNSLOTH_SDPA_NO_FLASH_CUDNN", "0")
+    assert ad._no_flash_cudnn_training_devices() == frozenset()
+    monkeypatch.delenv("UNSLOTH_SDPA_NO_FLASH_CUDNN")
+    monkeypatch.setattr(torch.version, "hip", "6.4")
+    assert ad._no_flash_cudnn_training_devices() == frozenset()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+def test_probe_on_gpu():
+    dev = str(torch.device("cuda", torch.cuda.current_device()))
+    ok = ad._no_flash_cudnn_ok_eager(dev, torch.bfloat16, 128, 8, 2, True)
+    assert isinstance(ok, bool)
