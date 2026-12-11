@@ -659,8 +659,6 @@ def test_paged_alias_not_built_when_the_family_is_switched_off(env, monkeypatch)
 
 
 def _alias_importer(monkeypatch, own, behaviour):
-    """torch.as_tensor over a __cuda_array_interface__, simulated on the CPU: the result views the same memory and keeps
-    only the interface object alive (as torch's importer does). `behaviour(kwargs)` returns "alias" or "copy"."""
     import contextlib
     import ctypes
 
@@ -709,20 +707,16 @@ def test_paged_alias_cache_lets_the_state_go(env, monkeypatch):
 
 
 def test_paged_alias_never_copies_and_tries_once(env, monkeypatch):
-    # torch < 2.9 imports managed memory on the device it was allocated under, then copies it to a requested device
     own = env.own
     monkeypatch.setattr(own, "_CAI_ON_REQUESTED_DEVICE", False, raising = False)
     calls = _alias_importer(
         monkeypatch, own, lambda kwargs: "copy" if "device" in kwargs else "alias"
     )
     t = torch.arange(64, dtype = torch.float32)
-    other = torch.device(
-        "meta"
-    )  # the weight's device differs from the one the memory was allocated under
+    other = torch.device("meta")
     for _ in range(3):
         assert own._paged_alias(t, other) is None
-    assert calls == [{}]  # one import, without a device to copy to
-    # same device: the alias, still without a copy
+    assert calls == [{}]
     u = torch.arange(64, dtype = torch.float32)
     alias = own._paged_alias(u, u.device)
     assert alias is not None and alias.data_ptr() == u.data_ptr()
@@ -751,9 +745,7 @@ def _bnb_update_8bit_blockwise(
 
 def test_paged_check_adds_no_compile_guard(env, monkeypatch):
     own = env.own
-    monkeypatch.setitem(
-        own._ROUTES_8BIT, "adam", (lambda a: False, "8bit")
-    )  # declines: bitsandbytes steps it
+    monkeypatch.setitem(own._ROUTES_8BIT, "adam", (lambda a: False, "8bit"))
     wrapped = own._route_8bit_blockwise(_bnb_update_8bit_blockwise)
     graphs = []
 

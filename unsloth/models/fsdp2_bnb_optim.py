@@ -134,13 +134,11 @@ def _local_grad(grad, DTensor):
     return grad
 
 
-# id(local shard) -> (weakref to it, its detached alias): the same alias every step, so the per-weight route's verdict
-# and launch plan caches (keyed on the weight object) hold from step to step. Dropped with the shard.
+# id(local shard) -> (weakref to it, its alias): one alias per shard, so the per-weight route's caches keep hitting.
 _SHARD_ALIASES = {}
 
 
 def _shard_alias(local):
-    """A detached alias of a contiguous local shard, reused while it still views the same memory the same way."""
     key = id(local)
     seen = _SHARD_ALIASES.get(key)
     if seen is not None and seen[0]() is local:

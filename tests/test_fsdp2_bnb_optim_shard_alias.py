@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The local-shard bitsandbytes optimizer hands bitsandbytes the same plain alias of a DTensor's local shard every
-step, so the per-weight route's caches keyed on the weight object (eligibility verdict, launch plan) keep hitting.
-One gloo rank on the CPU."""
-
 import os
 import sys
 
@@ -65,11 +61,10 @@ def test_local_shard_alias_is_the_same_object_every_step(one_rank, monkeypatch):
         ref_opt.step()
     assert len(seen) == 6
     for i in range(2):
-        assert seen[i] is seen[i + 2] is seen[i + 4], i  # one alias per shard, reused
+        assert seen[i] is seen[i + 2] is seen[i + 4], i
         assert seen[i].grad is None
     for p, r in zip(params, ref):
         assert torch.equal(p.to_local(), r.detach())
-    # a shard now viewing other memory gets a fresh alias; a dead shard drops its entry
     local = params[0]._local_tensor
     first = fsdp2_bnb_optim._shard_alias(local)
     assert fsdp2_bnb_optim._shard_alias(local) is first

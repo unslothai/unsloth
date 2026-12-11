@@ -537,17 +537,14 @@ def _embedding_get_config(original):
 _PAGED_ALIASES = {}
 
 
-# torch < 2.9 imports a __cuda_array_interface__ on the device CUDA reports for the pointer (for managed memory: the
-# device current when it was allocated) and then copies it with .to(device); 2.9+ imports it on the requested device.
+# torch < 2.9 imports on the memory's device (managed: where it was allocated), then copies to a requested device.
 _CAI_ON_REQUESTED_DEVICE = tuple(
     int(x) for x in torch.__version__.split("+")[0].split(".")[:2] if x.isdigit()
 ) >= (2, 9)
 
 
 class _ManagedMapping:
-    """__cuda_array_interface__ over bitsandbytes' managed (paged) memory: the device reads it at the same pointer.
-    Holds the state's storage, not the state tensor: the alias keeps this object alive, and the alias cache entry must
-    not keep the state alive (its weakref drops the entry), while an alias still held keeps the memory valid."""
+    """Holds the storage, not the state tensor, so the alias cache does not keep the state alive."""
 
     def __init__(self, t):
         self.storage = t.untyped_storage()
@@ -565,14 +562,14 @@ def _paged_alias(t, device):
     key = id(t)
     seen = _PAGED_ALIASES.get(key)
     if seen is not None and seen[0]() is t:
-        return seen[1]  # None: this buffer cannot be aliased, tried once
+        return seen[1]  # None: cannot be aliased; cached, so it is tried once
     alias = None
     if t.is_contiguous() and t.numel() > 0:
         try:
             with torch.cuda.device(device):
                 if _CAI_ON_REQUESTED_DEVICE:
                     raw = torch.as_tensor(_ManagedMapping(t), device = device)
-                else:  # no device: never the full copy torch < 2.9 makes for memory allocated under another device
+                else:
                     raw = torch.as_tensor(_ManagedMapping(t))
         except torch.cuda.OutOfMemoryError:
             raise
