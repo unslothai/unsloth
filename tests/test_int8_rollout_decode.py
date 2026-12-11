@@ -22,6 +22,11 @@ def _int8_lora():
     return int8_lora
 
 
+def _dtype(device = "cuda"):
+    # sm_75 has no bf16 tensor cores: a T4 rollout decodes in fp16.
+    return torch.bfloat16 if torch.cuda.get_device_capability(device) >= (8, 0) else torch.float16
+
+
 def _reference(
     X,
     wq,
@@ -50,13 +55,13 @@ def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split)
 
     torch.manual_seed(0)
     N, K = shape
-    W = torch.randn(N, K, device = "cuda", dtype = torch.bfloat16) * 0.02
+    W = torch.randn(N, K, device = "cuda", dtype = _dtype()) * 0.02
     wq, ws = int8_lora.quantize_weight(W)
-    X = torch.randn(rows, K, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(rows, K, device = "cuda", dtype = _dtype())
     A = B = None
     if lora:
-        A = torch.randn(32, K, device = "cuda", dtype = torch.bfloat16) * 0.02
-        B = torch.randn(N, 32, device = "cuda", dtype = torch.bfloat16) * 0.02
+        A = torch.randn(32, K, device = "cuda", dtype = _dtype()) * 0.02
+        B = torch.randn(N, 32, device = "cuda", dtype = _dtype()) * 0.02
     y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = split).float()
     ref = _reference(X, wq, ws, A, B, 2.0)
     # bf16 output rounding plus TF32 products: well under the int8 weight rounding itself (~1e-2).
@@ -72,11 +77,11 @@ def test_decode_linear_for_state_writes_out_and_rejects():
     int8_lora = _int8_lora()
     from unsloth.kernels import int8_decode
 
-    layer = torch.nn.Linear(2560, 1024, bias = False, device = "cuda", dtype = torch.bfloat16)
+    layer = torch.nn.Linear(2560, 1024, bias = False, device = "cuda", dtype = _dtype())
     layer.weight.requires_grad_(False)
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
-    X = torch.randn(8, 1, 2560, device = "cuda", dtype = torch.bfloat16)
-    out = torch.empty(8, 1, 1024, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(8, 1, 2560, device = "cuda", dtype = _dtype())
+    out = torch.empty(8, 1, 1024, device = "cuda", dtype = _dtype())
     got = int8_decode.decode_linear_for_state(state, X, None, None, 1.0, out)
     assert got is out
     ref = _reference(X.view(8, 2560), state.wq, state.ws)
@@ -133,3 +138,30 @@ def test_hadamard_matches_int8_lora():
     assert torch.equal(h, int8_lora._hadamard_pm1(torch.device("cpu"), torch.float32))
     assert torch.allclose(h @ h.t(), torch.eye(128) * 128)
     assert math.isclose(int8_decode.GROUP, int8_lora.GROUP)
+
+
+@cuda
+def test_int8_decode_on_a_second_gpu():
+    """A layer on another GPU (device_map) launches on its own device, not the current one."""
+    if torch.cuda.device_count() < 2:
+        pytest.skip(reason = "needs two CUDA devices")
+    int8_lora = _int8_lora()
+    from unsloth.kernels import int8_decode
+
+    device = torch.device("cuda:1")
+    if int8_lora.int8_lora_supported(device) is not None:
+        pytest.skip(reason = "the int8 LoRA base kernels do not run on the second GPU")
+    torch.manual_seed(0)
+    dtype = _dtype(device)
+    W = torch.randn(1024, 2560, device = device, dtype = dtype) * 0.02
+    wq, ws = int8_lora.quantize_weight(W)
+    X = torch.randn(8, 2560, device = device, dtype = dtype)
+    A = torch.randn(32, 2560, device = device, dtype = dtype) * 0.02
+    B = torch.randn(1024, 32, device = device, dtype = dtype) * 0.02
+    for split in (None, (64, 4, 4, 3)):
+        with torch.cuda.device(0):
+            y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = split)
+        torch.cuda.synchronize(device)
+        ref = _reference(X, wq, ws, A, B, 2.0)
+        assert y.device == device
+        assert ((y.float() - ref).norm() / ref.norm()).item() < 4e-3

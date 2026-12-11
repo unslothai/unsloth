@@ -16,6 +16,7 @@ Opt-in: UNSLOTH_INT8_ROLLOUT_DECODE=1 keeps the int8 base attached through a GRP
 (float8_training.restore_fp8_lora_for_inference), and fast_linear_forward sends its one-token decode calls here.
 """
 
+import functools
 import os
 
 import torch
@@ -200,7 +201,8 @@ def _hadamard(device, dtype):
     return h
 
 
-def pick_config(N, K):
+@functools.lru_cache(maxsize = 256)
+def _pick_config(N, K, device_index):
     """(BLOCK_N, num_warps, SPLIT_K, num_stages)."""
     if _CONFIG_ENV:
         try:
@@ -211,7 +213,7 @@ def pick_config(N, K):
             pass
     sms = 58
     try:
-        sms = torch.cuda.get_device_properties(torch.cuda.current_device()).multi_processor_count
+        sms = torch.cuda.get_device_properties(device_index).multi_processor_count
     except Exception:
         pass
     bn = 64
@@ -222,6 +224,19 @@ def pick_config(N, K):
     while tiles * split < 2 * sms and groups // (split * 2) >= 4:
         split *= 2
     return bn, 4, split, 3
+
+
+def pick_config(
+    N,
+    K,
+    device = None,
+):
+    index = (
+        device.index
+        if device is not None and device.index is not None
+        else torch.cuda.current_device()
+    )
+    return _pick_config(N, K, index)
 
 
 def int8_decode_linear(
@@ -239,7 +254,7 @@ def int8_decode_linear(
     N = Q.shape[0]
     if out is None:
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
-    bn, warps, sk, stages = config or pick_config(N, K)
+    bn, warps, sk, stages = config or pick_config(N, K, X.device)
     has_lora = A is not None
     R = A.shape[0] if has_lora else 0
     block_r = max(16, triton.next_power_of_2(R)) if has_lora else 16
@@ -258,6 +273,20 @@ def int8_decode_linear(
     )
     h = _hadamard(X.device, X.dtype)
     inv_norm = 1.0 / (GROUP**0.5)
+    # Triton launches on the current device: a layer on another GPU (device_map) launches under its own.
+    if X.device.index is not None and X.device.index != torch.cuda.current_device():
+        with torch.cuda.device(X.device):
+            _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
+                    has_lora, sk, block_m, bn, block_r, warps, stages)  # fmt: skip
+    else:
+        _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
+                has_lora, sk, block_m, bn, block_r, warps, stages)  # fmt: skip
+    STATS["calls"] += 1
+    return out
+
+
+def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
+            has_lora, sk, block_m, bn, block_r, warps, stages):  # fmt: skip
     _int8_decode_kernel[(triton.cdiv(N, bn), sk)](
         X,
         h,
@@ -310,8 +339,6 @@ def int8_decode_linear(
             BLOCK_R = block_r,
             num_warps = 4,
         )
-    STATS["calls"] += 1
-    return out
 
 
 def _plain(t):
