@@ -8082,7 +8082,7 @@ _UNSUPPORTED_OPTIMIZERS = (
     "torchao",
     "q_galore",
 )
-# torchao AdamW8bit / AdamW4bit step DTensors once prepare_torchao_dtensor_optimizer ran (_tp_localize_bnb).
+# torchao AdamW8bit / AdamW4bit step DTensors once _tp_localize_bnb prepares them.
 _TORCHAO_LOW_BIT_OPTIMIZERS = ("adamw_torch_8bit", "adamw_torch_4bit")
 
 
@@ -8432,8 +8432,7 @@ def tp_trainer_setup(
 
 
 def _tp_localize_bnb(optimizer):
-    """A bitsandbytes Adam / AdamW steps the local shards of the tp DTensors (fsdp2_bnb_optim); a torchao
-    low-bit AdamW gets the DTensor state fixes native FSDP2 applies (fsdp2_torchao_optim)."""
+    """bnb Adam / AdamW step the tp local shards; torchao low-bit AdamW gets native FSDP2's DTensor state fixes."""
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _localize_bnb_optimizer
     from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
 

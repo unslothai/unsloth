@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel Trainer with optim = 'adamw_torch_8bit' / 'adamw_torch_4bit': the TP optimizer hook
-(_tp_localize_bnb) prepares torchao's low-bit AdamW for DTensor parameters as native FSDP2 does, so bf16
-Shard(0) / Shard(1) parameters step (unprepared, OptimState4bit / 8bit fail on aten.view.dtype), and
-_refuse_tp_trainer_args lets both names through."""
+"""torchao low-bit AdamW on bf16 Shard DTensors needs _tp_localize_bnb (unprepared: aten.view.dtype fails)."""
 
 import multiprocessing
 import os
@@ -12,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import math  # noqa: E402
 import sys  # noqa: E402
@@ -33,7 +30,7 @@ def _tpn():
     from test_tp_native_oracle import tpn
 
     tree = os.path.join(REPO, "unsloth") + os.sep
-    assert os.path.abspath(tpn.__file__).startswith(tree), tpn.__file__  # this tree's unsloth
+    assert os.path.abspath(tpn.__file__).startswith(tree), tpn.__file__
     return tpn
 
 
@@ -89,8 +86,7 @@ def _case(rank, world):
                 opt.step()
             got_local = [p.detach().to_local().float() for p in params]
             got_full = [p.detach().full_tensor().float() for p in params]
-            # Oracles: this rank's shard stepped as a plain tensor (same quantization blocks), and one
-            # process stepping the full tensors (blocks differ: within the low-bit band).
+            # Oracles: plain-tensor steps of the shard (same quant blocks) and of the full tensors (blocks differ).
             shard_ref = _step_plain(cls, weights, grads, local)
             full_ref = _step_plain(cls, weights, grads, full)
             moved = max((f - w.float()).abs().max().item() for f, w in zip(full_ref, weights))
@@ -178,9 +174,7 @@ def test_tp_torchao_low_bit_steps_bf16_dtensors(tmp_path):
             assert isinstance(res, dict), (rank, name, res)
             assert res["finite"], (rank, name, res)
             assert res["moved"] > 0.01, (rank, name, res)
-            # Same blocks as the local-shard oracle: bf16 rounding only.
             assert res["shard_diff"] <= 0.02 * res["moved"] + 1e-6, (rank, name, res)
-            # One process quantizes other blocks: a few bf16 ulps at most, small on average.
             assert res["full_diff"] <= 2 * res["ulp"], (rank, name, res)
             assert res["full_mean_diff"] <= 0.25 * res["mean_update"], (rank, name, res)
 
