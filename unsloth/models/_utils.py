@@ -1488,6 +1488,74 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 _CAUSAL_BLOCK_MASKS = {}
+_CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
+
+
+def _causal_mask_mod(b, h, q_idx, kv_idx):
+    return q_idx >= kv_idx
+
+
+@functools.lru_cache(maxsize = None)
+def _from_kv_blocks_skips_q_blocks():
+    import inspect
+    from torch.nn.attention.flex_attention import BlockMask
+    try:
+        return "compute_q_blocks" in inspect.signature(BlockMask.from_kv_blocks).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _ordered_tiles(tiles):
+    tiles = tiles.to(torch.int32)
+    before = tiles.cumsum(dim = -1, dtype = torch.int32)
+    count = before[..., -1:]
+    cols = torch.arange(tiles.shape[-1], device = tiles.device, dtype = torch.int32).expand(tiles.shape)
+    slot = torch.where(tiles.bool(), before - 1, count + cols - before)
+    # Contiguous int32 like create_block_mask: flex compiles per index stride.
+    order = torch.empty(tiles.shape, device = tiles.device, dtype = torch.int32)
+    order.scatter_(-1, slot.to(torch.int64), cols)
+    return count[..., 0].contiguous(), order
+
+
+def _causal_block_mask_from_tiles(q_len, kv_len, device):
+    from torch.nn.attention.flex_attention import BlockMask
+
+    tile = _CAUSAL_BLOCK_SIZE
+    q_tile = torch.arange(-(-q_len // tile), device = device, dtype = torch.int64)[:, None]
+    kv_tile = torch.arange(-(-kv_len // tile), device = device, dtype = torch.int64)[None, :]
+    q_start, kv_start = q_tile * tile, kv_tile * tile
+    visible = torch.clamp(q_start + tile, max = q_len) > kv_start
+    full = (
+        (q_start + tile <= q_len) & (kv_start + tile <= kv_len) & (q_start >= kv_start + tile - 1)
+    )
+    grids = torch.stack((visible & ~full, full))[:, None, None]
+    kv_num, kv_ids = _ordered_tiles(grids)
+    # from_kv_blocks would rebuild the q lists through a dense scatter per list; the grid is already here.
+    q_num, q_ids = _ordered_tiles(grids.transpose(-2, -1))
+    mask = BlockMask.from_kv_blocks(
+        kv_num[0],
+        kv_ids[0],
+        kv_num[1],
+        kv_ids[1],
+        BLOCK_SIZE = tile,
+        mask_mod = _causal_mask_mod,
+        seq_lengths = (q_len, kv_len),
+        compute_q_blocks = False,
+    )
+    mask.q_num_blocks, mask.q_indices = q_num[0], q_ids[0]
+    mask.full_q_num_blocks, mask.full_q_indices = q_num[1], q_ids[1]
+    return mask
+
+
+def _build_causal_block_mask(q_len, kv_len, device):
+    if _from_kv_blocks_skips_q_blocks():
+        return _causal_block_mask_from_tiles(q_len, kv_len, device)
+    from torch.nn.attention.flex_attention import create_block_mask
+
+    # Uncompiled builds materialize Q x KV.
+    return create_block_mask(
+        _causal_mask_mod, None, None, q_len, kv_len, device = device, _compile = True
+    )
 
 
 def _causal_block_mask(query, key):
@@ -1495,19 +1563,9 @@ def _causal_block_mask(query, key):
     cache_key = (query.shape[2], key.shape[2], query.device)
     block_mask = _CAUSAL_BLOCK_MASKS.get(cache_key)
     if block_mask is None:
-        from torch.nn.attention.flex_attention import create_block_mask
-
-        # Uncompiled builds materialize Q x KV; inference tensors break a later backward.
+        # Inference tensors break a later backward.
         with torch.inference_mode(False):
-            block_mask = create_block_mask(
-                lambda b, h, q_idx, kv_idx: q_idx >= kv_idx,
-                None,
-                None,
-                query.shape[2],
-                key.shape[2],
-                device = query.device,
-                _compile = True,
-            )
+            block_mask = _build_causal_block_mask(query.shape[2], key.shape[2], query.device)
         if len(_CAUSAL_BLOCK_MASKS) >= 8:
             _CAUSAL_BLOCK_MASKS.pop(next(iter(_CAUSAL_BLOCK_MASKS)))
         _CAUSAL_BLOCK_MASKS[cache_key] = block_mask
