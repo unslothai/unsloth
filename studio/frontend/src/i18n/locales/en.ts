@@ -239,7 +239,8 @@ export const en = {
     tabs: "Browser tabs",
     newTab: "New tab",
     newTabFullView: "New tab in full view",
-    newTabFloating: "New tab in floating window",
+    editorPreview: "Editor preview",
+    editorPreviewDescription: "Watch your 3D scene live",
     closeTab: "Close tab",
     close: "Close browser",
     show: "Show browser",
@@ -544,6 +545,7 @@ export const en = {
       history: "History",
       downloads: "Downloads",
       bookmarks: "Bookmarks",
+      editor: "Editor preview",
       search: "Search",
       today: "Today",
       yesterday: "Yesterday",
@@ -1682,6 +1684,10 @@ export const en = {
         openKeyboardShortcuts: {
           label: "Keyboard shortcuts",
           description: "Open this shortcuts list",
+        },
+        toggleEditorPreview: {
+          label: "Toggle editor preview",
+          description: "Show or hide the live editor viewport beside the chat",
         },
         openCommandPalette: {
           label: "Command palette",
