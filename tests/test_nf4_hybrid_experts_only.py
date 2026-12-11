@@ -276,28 +276,14 @@ def test_gate():
         assert key not in "model.language_model.layers.0.mlp.experts.down_proj"
 
 
-def test_parallel_auto_sizes_the_same_list(env):
-    from unsloth.parallel_auto import _quant_skip_modules, checkpoint_estimate
+def test_parallel_auto_selects_on_the_old_list(env):
+    # UNSLOTH_PARALLEL=auto picks DDP / FSDP2 / streaming from the old NF4 list, so the 16-bit modules never change
+    # that choice; each rank's loader then keeps them only if they fit its card (the WORLD_SIZE case below).
+    from unsloth.parallel_auto import _quant_skip_modules
 
     mts = ["qwen4_moe", "qwen4_moe_text"]
-    assert set(nf4_hybrid_skip_modules(mts)) <= set(_quant_skip_modules(mts, load_in_4bit = True))
-    assert not set(nf4_hybrid_skip_modules(mts)) & set(_quant_skip_modules(mts, load_in_4bit = False))
-    tensors = [
-        ("model.language_model.layers.0.self_attn.q_proj.weight", "BF16", (4096, 2048)),
-        ("model.language_model.layers.1.linear_attn.in_proj_qkv.weight", "BF16", (4096, 2048)),
-        ("model.language_model.layers.0.mlp.shared_expert.up_proj.weight", "BF16", (512, 2048)),
-        ("model.language_model.layers.0.mlp.experts.gate_up_proj", "BF16", (64, 1024, 2048)),
-    ]
-    on, _ = checkpoint_estimate(
-        tensors, load_in_4bit = True, skip_modules = _quant_skip_modules(mts, True)
-    )
-    env("0")
-    off, _ = checkpoint_estimate(
-        tensors, load_in_4bit = True, skip_modules = _quant_skip_modules(mts, True)
-    )
-    # The routed expert stack is NF4 in both; this estimator already sized "shared" names 16 bit.
-    numel = 4096 * 2048 * 2
-    assert on - off == pytest.approx(numel * 2 - numel * 0.53, rel = 0.01)
+    hybrid_only = set(nf4_hybrid_skip_modules(mts)) - {"shared_expert"}
+    assert hybrid_only and not hybrid_only & set(_quant_skip_modules(mts))
 
 
 class _Cuda:
@@ -609,6 +595,10 @@ def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):
         # The block-FP8 release's FP8 -> NF4 load keeps the checkpoint's 16-bit linears: the same modules.
         config.quantization_config = {"quant_method": "fp8", "weight_block_size": [128, 128]}
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == kept
+        # The hybrid kill switch does not reach the FP8 converter, which keeps them on its own switch.
+        monkeypatch.setenv(NF4_HYBRID_EXPERTS_ONLY_ENV, "0")
+        assert ve.extract_arch_config(config).nf4_kept_16bit_elements == kept
+        monkeypatch.delenv(NF4_HYBRID_EXPERTS_ONLY_ENV)
         monkeypatch.setenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "1")
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == 0
         monkeypatch.delenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT")

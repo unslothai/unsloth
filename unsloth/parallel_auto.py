@@ -1369,15 +1369,11 @@ def _hidden_size(name, call, revision):
         return None
 
 
-def _quant_skip_modules(model_types, load_in_4bit = False):
+def _quant_skip_modules(model_types):
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
 
-    from .models.nf4_hybrid import nf4_hybrid_skip_modules
     from .models.vision import _architecture_skip_modules
-
-    skip = list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules(model_types))
-    # NF4 on a hybrid MoE keeps all but the routed experts in 16 bit (the loader's default).
-    return skip + (nf4_hybrid_skip_modules(model_types) if load_in_4bit else [])
+    return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules(model_types))
 
 
 def _loaded_dtype(dtype, supports_bf16):
@@ -1836,18 +1832,7 @@ def resolve_for_load(loader, args, kwargs):
             load_in_8bit = load_in_8bit and not load_in_16bit,
             full_finetuning = full,
             dtype_bytes = dtype_bytes,
-            # The loader's gate (nf4_hybrid_load_skip_modules): only Unsloth's own NF4 config on a 16-bit
-            # checkpoint gets the hybrid list; an FP8 converter or a caller's skip list owns its own.
-            skip_modules = _quant_skip_modules(
-                model_types,
-                load_in_4bit
-                and not load_in_16bit
-                and fp8 == "kept"
-                and not any(dt.startswith("F8") or dt in _PACKED for _, dt, _ in tensors)
-                and call.get("llm_int8_skip_modules") is None,
-            )
-            if quantize
-            else None,
+            skip_modules = _quant_skip_modules(model_types) if quantize else None,
             hidden_size = _hidden_size(name, call, revision),
             fp8 = fp8,
         )

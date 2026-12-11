@@ -284,13 +284,18 @@ def _nf4_experts_only_default(hf_config, text_config, quantization_config) -> bo
     if quantization_config:
         if quantization_config.get("quant_method") != "fp8":
             return False
+        # The FP8 converter keeps the checkpoint's 16-bit linears on its own switch, not the hybrid one.
         quantize_all = os.environ.get("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "0").strip().lower()
-        return quantize_all not in ("1", "true", "on", "yes") and _nf4_experts_only_default(
-            hf_config, text_config, None
+        return quantize_all not in ("1", "true", "on", "yes") and _nf4_hybrid_family(
+            hf_config, text_config
         )
     value = os.environ.get("UNSLOTH_NF4_HYBRID_EXPERTS_ONLY", "").strip().lower()
     if value in ("0", "off", "false", "no", "none"):
         return False
+    return _nf4_hybrid_family(hf_config, text_config)
+
+
+def _nf4_hybrid_family(hf_config, text_config) -> bool:
     model_types = (getattr(hf_config, "model_type", None), getattr(text_config, "model_type", None))
     return any(
         isinstance(mt, str) and mt.startswith(_NF4_EXPERTS_ONLY_MODEL_TYPE_PREFIXES)

@@ -75,23 +75,10 @@ def _architecture_skip_modules():
     return ns["_architecture_skip_modules"]
 
 
-def _nf4_hybrid_skip_modules(model_types):
-    """unsloth/models/nf4_hybrid.py's list, loaded by path (the package import needs the GPU package)."""
-    import importlib.util
-
-    path = os.path.join(REPO, "unsloth", "models", "nf4_hybrid.py")
-    spec = importlib.util.spec_from_file_location("_nf4_hybrid_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.nf4_hybrid_skip_modules(model_types)
-
-
-def _real_quant_skip_modules(model_types, load_in_4bit = False):
+def _real_quant_skip_modules(model_types):
     """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and _quantization_skip.py's (from source)."""
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
-
-    skip = list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
-    return skip + (_nf4_hybrid_skip_modules(model_types) if load_in_4bit else [])
+    return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
 
 
 def _stub_loader_facts(
@@ -1880,43 +1867,3 @@ def test_xgmi_probe_skips_gpus_the_device_cgroup_hides(tmp_path, monkeypatch):
 
     monkeypatch.setattr("builtins.open", guarded_open)
     assert auto._xgmi_active(root) is False
-
-
-@pytest.mark.parametrize(
-    "dtype, hybrid",
-    [("BF16", True), ("F8_E4M3", False), ("U8", False)],
-)
-def test_hybrid_nf4_list_only_sizes_an_on_the_fly_nf4_load(clean, dtype, hybrid):
-    """The hybrid MoE 16-bit list joins only Unsloth's own NF4 config on a 16-bit checkpoint, as in the loader: an
-    FP8 checkpoint's converter (UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT=1 quantizes every linear) and a pre-quantized
-    checkpoint keep their own."""
-    mp, _, auto = clean
-    _stub_loader_facts(auto, mp.setattr, model_types = ("qwen4_moe",))
-    mp.setitem(sys.modules, "unsloth.models.loader_utils", _stub_name_mapping())
-    mp.setenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "1")
-    seen = []
-
-    def quant_skip_modules(model_types, load_in_4bit = False):
-        seen.append(load_in_4bit)
-        return _real_quant_skip_modules(model_types, load_in_4bit)
-
-    mp.setattr(auto, "_quant_skip_modules", quant_skip_modules)
-    mp.setattr(auto, "_fp8_to_nf4_armed", lambda explicit_4bit, config: True)
-    shape = (8388608, 1) if dtype == "U8" else (4096, 4096)
-    mp.setattr(
-        auto,
-        "_checkpoint_tensors",
-        lambda name, **kwargs: [("model.layers.0.self_attn.q_proj.weight", dtype, shape)],
-    )
-    _auto_env(mp, auto, budget_mib = 1024)
-
-    def from_pretrained(
-        model_name = "x",
-        load_in_4bit = True,
-        load_in_16bit = False,
-        **kwargs,
-    ):
-        return model_name
-
-    auto.resolve_for_load(from_pretrained, ("org/qwen4",), {"load_in_4bit": True})
-    assert seen == [hybrid], auto._STATE["reason"]
