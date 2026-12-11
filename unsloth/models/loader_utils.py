@@ -223,8 +223,12 @@ def _zoo_sets_bare_4bit_compute_dtype():
     return getattr(patching_utils, "BARE_PARAMS4BIT_COMPUTE_DTYPE", False) is True
 
 
-def _complete_in_cache(repo_id, cache_dir = None):
-    """config.json and every safetensors shard of `repo_id` (default revision) are in the local Hub cache."""
+def _complete_in_cache(
+    repo_id,
+    cache_dir = None,
+    revision = None,
+):
+    """config.json and every safetensors shard of `repo_id` at `revision` (None: the default) are in the local Hub cache."""
     import json
     try:
         from huggingface_hub import try_to_load_from_cache
@@ -234,7 +238,7 @@ def _complete_in_cache(repo_id, cache_dir = None):
             cache_dir = getattr(_tf_hub, "TRANSFORMERS_CACHE", None)
 
         def cached(filename):
-            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir)
+            path = try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir, revision = revision)
             return path if isinstance(path, str) else None
 
         if cached("config.json") is None:

@@ -20,6 +20,7 @@ __all__ = [
     "resolve_inkling2_default_load",
     "inkling2_nf4_experts_only",
     "resolve_inkling2_nf4_experts_only",
+    "inkling2_resolver_target",
 ]
 
 INKLING2_DEFAULT_LOAD_ENV = "UNSLOTH_INKLING2_DEFAULT_LOAD"
@@ -203,23 +204,21 @@ def _released_weights_reachable(
     local_files_only = False,
     use_exact_model_name = False,
     cache_dir = None,
+    revision = None,
 ) -> bool:
-    """Offline, the repo the 16bit / packed load will open must be fully cached; else NF4 as before."""
-    offline = bool(local_files_only) or os.environ.get("HF_HUB_OFFLINE", "0").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-    if not offline:
-        return True
+    """Offline, the repo the 16bit / packed load will open must be fully cached at the revision it will open; else
+    NF4 as before."""
     from .loader_utils import (
         FLOAT_TO_INT_MAPPER,
         INT_TO_FLOAT_MAPPER,
         MAP_TO_UNSLOTH_16bit,
         _complete_in_cache,
+        _env_says_offline,
         _resolve_with_mappers,
     )
+
+    if not (bool(local_files_only) or _env_says_offline()):
+        return True
 
     target = str(model_name).strip().rstrip("/")
     if not use_exact_model_name:
@@ -235,7 +234,9 @@ def _released_weights_reachable(
         except Exception:
             mapped = None
         target = mapped if isinstance(mapped, str) else target
-    return _complete_in_cache(target, cache_dir)
+    if target.lower() != str(model_name).strip().rstrip("/").lower():
+        revision = None  # the loader drops a revision once the name maps to another repo
+    return _complete_in_cache(target, cache_dir, revision)
 
 
 def inkling2_default_load_device_map(device_map):
@@ -276,6 +277,7 @@ def resolve_inkling2_default_load(
     max_memory = None,
     free_bytes = None,
     packed_supported = None,
+    revision = None,
 ):
     """(load_in_4bit, load_in_16bit) for a released Inkling 2 repo with no precision flag; call before name mapping."""
     if _PICK.get() not in ("",):
@@ -298,7 +300,7 @@ def resolve_inkling2_default_load(
         or str(dtype).replace("torch.", "") == "float32"  # sizes assume 16 bit weights
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
         or not _released_weights_reachable(
-            model_name, local_files_only, use_exact_model_name, cache_dir
+            model_name, local_files_only, use_exact_model_name, cache_dir, revision
         )
     ):
         _PICK.set("explicit")
@@ -342,6 +344,54 @@ def resolve_inkling2_default_load(
     return load_in_4bit, load_in_16bit
 
 
+def inkling2_resolver_target(
+    model_name,
+    revision = None,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """(name, revision) the Inkling 2 picks key on. Under UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 a LoRA adapter keys on the
+    base its adapter_config.json names, so resuming loads that base as loading it directly would; the loader only
+    reads the adapter's base after these picks."""
+    from .nf4_hybrid import nf4_hybrid_experts_only_mode
+
+    if (
+        not isinstance(model_name, str)
+        or nf4_hybrid_experts_only_mode() != "force"
+        or model_name.strip().rstrip("/").lower() in _INKLING2_NF4_EXPERTS_ONLY_BYTES
+    ):
+        return model_name, revision
+    try:
+        import json
+
+        if os.path.isdir(model_name):
+            path = os.path.join(model_name, "adapter_config.json")
+            path = path if os.path.isfile(path) else None
+        else:
+            from transformers.utils import find_adapter_config_file
+            path = find_adapter_config_file(
+                model_name,
+                cache_dir = cache_dir,
+                token = token,
+                revision = revision,
+                local_files_only = local_files_only,
+            )
+        if not path:
+            return model_name, revision
+        with open(path, encoding = "utf-8") as f:
+            adapter = json.load(f)
+    except Exception:
+        return model_name, revision
+    base = adapter.get("base_model_name_or_path") if isinstance(adapter, dict) else None
+    if (
+        not isinstance(base, str)
+        or base.strip().rstrip("/").lower() not in _INKLING2_NF4_EXPERTS_ONLY_BYTES
+    ):
+        return model_name, revision
+    return base, adapter.get("revision")
+
+
 def inkling2_nf4_experts_only() -> bool:
     return _EXPERTS_ONLY.get()
 
@@ -370,6 +420,7 @@ def resolve_inkling2_nf4_experts_only(
     free_bytes = None,
     packed_supported = None,
     dtype = None,
+    revision = None,
 ):
     """(load_in_4bit, load_in_16bit) after the default pick; UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 opts into experts-only NF4."""
     unchanged = (load_in_4bit, load_in_16bit)
@@ -410,7 +461,7 @@ def resolve_inkling2_nf4_experts_only(
             )
         return unchanged
     if not _released_weights_reachable(
-        model_name, local_files_only, use_exact_model_name, cache_dir
+        model_name, local_files_only, use_exact_model_name, cache_dir, revision
     ):
         print(
             f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1 needs the released `{model_name}` weights, which are not cached "
