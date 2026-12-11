@@ -90,7 +90,12 @@ def test_hosts_that_keep_the_encoder_plan_exactly_as_before(vram, host, park):
         return
     after = h3i.plan_placement(**args, te_mapped = True)
     if not before.te_kept_on_host:
-        pytest.skip("per-prompt tier: covered by the small-host tests")
+        # per-prompt tier: only the encoder's counted share and the pin crediting move
+        assert after.te_mapped and not after.te_kept_on_host
+        assert after.placement == before.placement
+        assert after.host_need_gb < before.host_need_gb
+        assert h3i.pins_replace_counted(after)
+        return
     assert after.as_dict() == before.as_dict()
     assert not after.te_mapped
     assert h3i.pin_room_bytes(after) == h3i.pin_room_bytes(before)
