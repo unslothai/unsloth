@@ -110,6 +110,16 @@ def _studio_main_rank() -> bool:
     return is_main_rank()
 
 
+def _activation_capture_on_this_rank(config: dict, trainer) -> bool:
+    # Every rank of a multi-process run shares the job id; only rank 0 writes its rows.
+    return (
+        bool(config.get("enable_activation_capture", False))
+        and not trainer.is_audio
+        and not trainer.is_audio_vlm
+        and _studio_main_rank()
+    )
+
+
 def _data_parallel_world_size(config: Optional[dict] = None) -> int:
     """Larger of env world size and CUDA device count, never the sum: distributed runs force n_gpu to 1.
     A Studio multi-process run counts dp replicas only: tp / pp / cp ranks read the same rows, and a layer split
@@ -5890,11 +5900,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "ts": time.time(),
                 }
             )
-        if (
-            config.get("enable_activation_capture", False)
-            and not trainer.is_audio
-            and not trainer.is_audio_vlm
-        ):
+        if _activation_capture_on_this_rank(config, trainer):
             try:
                 from unsloth.activation_capture import (
                     ActivationCaptureConfig,

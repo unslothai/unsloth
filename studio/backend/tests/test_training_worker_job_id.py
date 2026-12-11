@@ -70,3 +70,19 @@ def test_a_multi_lora_batch_runs_without_capture():
     seen = _start(batch_members = [{"run_id": "run-123", **member}, {"run_id": "run-456", **member}])
     assert seen["enable_activation_capture"] is False
     assert all(m["config"]["enable_activation_capture"] is False for m in seen["batch_members"])
+
+
+def test_only_the_main_rank_captures_activations():
+    from core.training import worker
+
+    trainer = SimpleNamespace(is_audio = False, is_audio_vlm = False)
+    config = {"enable_activation_capture": True}
+    with patch("core.training.parallel_launch.rank", return_value = 0):
+        assert worker._activation_capture_on_this_rank(config, trainer)
+    with patch("core.training.parallel_launch.rank", return_value = 1):
+        assert not worker._activation_capture_on_this_rank(config, trainer)
+    with patch("core.training.parallel_launch.rank", return_value = 0):
+        assert not worker._activation_capture_on_this_rank({}, trainer)
+        assert not worker._activation_capture_on_this_rank(
+            config, SimpleNamespace(is_audio = True, is_audio_vlm = False)
+        )
