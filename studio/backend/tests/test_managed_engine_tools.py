@@ -950,3 +950,14 @@ def test_memory_replay_reaches_plain_managed_chat(native, monkeypatch, stream, e
     assert "update_memory" in text
     assert "Memory updated: personal.language" in text
     assert "What do you remember?" in text
+
+
+def test_managed_engine_searches_an_mcp_catalog_too_big_for_its_window(
+    native, tmp_path, monkeypatch
+):
+    import test_mcp_servers as mcp_test
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    run(route_test._request(mcp_enabled = True, permission_mode = "off", thread_id = "t1"))
+    # A 4096-token window cannot hold the schemas, so the engine is offered the search tool instead.
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search"]
