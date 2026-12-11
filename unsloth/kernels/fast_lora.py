@@ -472,12 +472,13 @@ def _ktail_keep(t, device):
     key = (t, device)
     keep = _KTAIL_KEEP.get(key)
     if keep is None:
-        # Kernels do not run during graph capture: a mask built there holds garbage outside the graph.
-        capturing = device.type == "cuda" and torch.cuda.is_current_stream_capturing()
         with torch.inference_mode(False):
-            keep = torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
-        if not capturing:
-            _KTAIL_KEEP[key] = keep
+            if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+                # Captured kernels do not run now: a mask built here is valid only inside the graph.
+                return torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
+            # Blocking host copy: the mask is ready before any other stream can read it from the cache.
+            keep = (torch.arange(_KTAIL) >= (_KTAIL - t)).to(device)
+        _KTAIL_KEEP[key] = keep
     return keep
 
 
