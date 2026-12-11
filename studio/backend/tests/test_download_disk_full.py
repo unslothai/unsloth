@@ -229,7 +229,9 @@ def test_a_shared_file_the_other_variant_finishes_meanwhile_is_not_needed_again(
 def test_a_download_on_another_volume_holds_nothing_here(monkeypatch, tmp_path, running_download):
     shm = Path("/dev/shm")
     if not shm.is_dir() or shm.stat().st_dev == tmp_path.stat().st_dev:
-        pytest.skip("needs a second filesystem")
+        pytest.skip(
+            reason = "needs /dev/shm on a filesystem other than tmp_path to test cross-device reservations"
+        )
     with tempfile.TemporaryDirectory(dir = shm) as other_volume:
         running_download(other_volume, "org/first-GGUF", Q8)
 
