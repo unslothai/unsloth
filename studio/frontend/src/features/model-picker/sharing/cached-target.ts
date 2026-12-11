@@ -192,8 +192,9 @@ export async function resolveCachedRunConfigTarget(
 function refuseGgufListing(listing: CachedVariantsResponse | null): void {
   if (
     listing?.variant_format !== "mlx" &&
-    listing?.variants.some((entry) =>
-      entry.filename.toLowerCase().endsWith(".gguf"),
+    listing?.variants.some(
+      (entry) =>
+        !entry.partial && entry.filename.toLowerCase().endsWith(".gguf"),
     )
   ) {
     throw new RunConfigResolutionError(

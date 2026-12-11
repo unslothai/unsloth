@@ -233,6 +233,8 @@ test("an MLX link resolves its folder or its cached copy, never a GGUF quant", a
   for (const variant of ["Q4_K_M", undefined]) {
     await assert.rejects(harness().resolve(mlx(variant)), /choose an MLX/);
   }
+  const phantom = { ...folder, filename: "4-bit.gguf", downloaded: false, partial: true };
+  assert.deepEqual(meta(await harness({ hubVariants: [phantom] }).resolve(mlx("4-bit")), "ggufVariant", "isDownloaded"), ["4-bit", false]);
   const cachedModels = [row("/c/half", { partial: true }), row("/c/pinned")];
   const whole = await harness({ cachedModels, hubVariants: [] }).resolve(mlx());
   assert.deepEqual(meta(whole, "isDownloaded", "loadId"), [true, "/c/pinned"]);
