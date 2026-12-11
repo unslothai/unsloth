@@ -395,9 +395,14 @@ def _like(value, shape):
     return value
 
 
-def _normalize_entry(entry, eps = 1e-8):
+def _normalize_entry(
+    entry,
+    eps = 1e-8,
+    adam = True,
+):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
-    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
+    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state).
+    adam = False (bitsandbytes Lion / AdEMAMix resumed as such): float32 state1 / state2 under their own keys."""
     from .fsdp2_bnb_optim import _dequantize
 
     wrapped = entry.get(_BNB_WRAPPED)
@@ -405,7 +410,7 @@ def _normalize_entry(entry, eps = 1e-8):
         wrapped, dict
     ):  # bitsandbytes >= 0.48 nests the quantized state (FSDP compatibility)
         entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **wrapped}
-    if ("state1" in entry) != ("state2" in entry):
+    if adam and ("state1" in entry) != ("state2" in entry):
         return None
     if any(k + "_absmax" in entry for k in _TORCH_ADAM_KEYS.values()):
         from ..optimizers.cpu_offload_step import float_moments
@@ -429,7 +434,8 @@ def _normalize_entry(entry, eps = 1e-8):
                 value = _dequantize(entry, key, value.device)
             else:
                 value = value.float()
-            key = _TORCH_ADAM_KEYS[key]
+            if adam:
+                key = _TORCH_ADAM_KEYS[key]
         elif key == "step":
             if _is_dtensor(value):
                 value = value.to_local()
@@ -904,9 +910,16 @@ def as_named_state(model, inner, state_dict):
     named = _named_from_positional(model, inner, state_dict)
     shapes = {n: tuple(p.shape) for n, p in _named_parameters(model)}
     eps = {n: g.get("eps", 1e-8) for g in named["param_groups"] for n in g["params"]}
+    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer
+
+    # bitsandbytes Lion (state1 only) and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
+    adam = not (
+        is_local_shard_bnb_optimizer(inner)
+        and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
+    )
     state = {}
     for name, entry in named["state"].items():
-        entry = _normalize_entry(entry, eps.get(name, 1e-8))
+        entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
         if name in shapes:

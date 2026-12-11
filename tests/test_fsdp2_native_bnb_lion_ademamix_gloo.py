@@ -179,6 +179,85 @@ def _case_unit(rank, tmp, name):
     return res
 
 
+def _case_positional(rank, tmp, name):
+    """One GPU's optimizer.pt (keyed by position, 8-bit codes) resumed into the local-shard optimizer."""
+    import copy
+
+    from torch.distributed.device_mesh import init_device_mesh
+
+    from unsloth.models.fsdp2_bnb_optim import localize_bnb_optimizer
+
+    mesh = init_device_mesh("cpu", (2,))
+    model = _Toy(mesh, 0)
+    single = {
+        n: torch.nn.Parameter(
+            (p.full_tensor() if hasattr(p, "full_tensor") else p.detach()).clone()
+        )
+        for n, p in model.named_parameters()
+    }
+    single_opt = _build(
+        name,
+        [
+            {"params": [single[n] for n in ("w", "b", "row")]},
+            {"params": [single[n] for n in ("odd", "mis", "rep")], "lr": 5e-3},
+        ],
+    )
+    for step in range(2):
+        grads = _grads(step)
+        for n, p in single.items():
+            p.grad = grads[n].clone()
+        single_opt.step()
+    saved = copy.deepcopy(single_opt.state_dict())
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            (p._local_tensor if hasattr(p, "_local_tensor") else p).copy_(
+                torch.distributed.tensor.distribute_tensor(
+                    single[n].detach(), mesh, p.placements
+                )._local_tensor
+                if hasattr(p, "_local_tensor")
+                else single[n].detach()
+            )
+    optimizer = _build(name, _groups(model))
+    assert localize_bnb_optimizer(optimizer)
+    native = sys.modules["unsloth.models.fsdp2_native"]
+    native.native_load_optimizer(model, optimizer, saved)
+    full = optimizer.state_dict()["state"]
+    names = [n for n in ("w", "b", "row", "odd", "mis", "rep")]
+    res = {"state_rel": 0.0, "steps": []}
+    for i, n in enumerate(names):
+        ref = single_opt.state[single[n]]
+        entry = full[i]
+        res["steps"].append(int(entry["step"]))
+        for key in ("state1", "state2"):
+            if key not in ref:
+                assert key not in entry, (n, key)
+                continue
+            got = entry[key]
+            got = got.full_tensor() if hasattr(got, "full_tensor") else got
+            want = ref[key]
+            if want.dtype == torch.uint8:
+                from unsloth.models.fsdp2_bnb_optim import _dequantize
+                want = _dequantize(ref, key, want.device)
+            rel = ((got.float() - want.float()).norm() / (want.float().norm() + 1e-12)).item()
+            res["state_rel"] = max(res["state_rel"], rel)
+    grads = _grads(5)
+    _set_grads(model, grads)
+    for n, p in single.items():
+        p.grad = grads[n].clone()
+    optimizer.step()
+    single_opt.step()
+    res["after_step_rel"] = max(
+        (
+            (
+                (p.full_tensor() if hasattr(p, "full_tensor") else p.detach()) - single[n].detach()
+            ).norm()
+            / (single[n].detach().norm() + 1e-12)
+        ).item()
+        for n, p in model.named_parameters()
+    )
+    return res
+
+
 def _trainer_case(
     tmp,
     optim,
@@ -259,7 +338,9 @@ def _worker(rank, world, port, out, case, tmp, arg):
     )
     try:
         _load_native()
-        res = {"unit": _case_unit, "trainer": _case_trainer}[case](rank, tmp, arg)
+        res = {"unit": _case_unit, "trainer": _case_trainer, "positional": _case_positional}[case](
+            rank, tmp, arg
+        )
         out.put((rank, res))
     except Exception as exc:
         import traceback
@@ -340,6 +421,19 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
         assert full[n] == want, (n, full[n])
     if name in _EXACT:
         assert results[0]["full_vs_single"] == 0.0, results[0]
+
+
+@_CPU_FSDP2
+@pytest.mark.parametrize("name", ["lion_8bit", "lion_32bit", "ademamix_8bit", "ademamix_32bit"])
+def test_one_gpu_checkpoint_resumes_into_local_shards(name, tmp_path):
+    # A positional (one GPU) Lion / AdEMAMix optimizer.pt keeps its own moments: no Adam renaming, none dropped.
+    results = _run("positional", tmp_path, name)
+    for rank, r in results.items():
+        assert r["steps"] == [2] * 6, r
+        if name in _EXACT:
+            assert r["state_rel"] == 0.0 and r["after_step_rel"] == 0.0, r
+        else:  # requantized into each shard's own 8-bit blocks
+            assert r["state_rel"] < 2e-2 and r["after_step_rel"] < 2e-2, r
 
 
 @_CPU_FSDP2
