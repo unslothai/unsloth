@@ -435,6 +435,13 @@ export async function clearApiMonitor(): Promise<void> {
   await parseJsonOrThrow<{ cleared: boolean }>(response);
 }
 
+export async function deleteApiMonitorEntry(id: string): Promise<void> {
+  const response = await authFetch(`/api/inference/monitor/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  await parseJsonOrThrow<{ removed: boolean }>(response);
+}
+
 export interface ActiveGenerationsResponse {
   count: number;
   /** Conversations with a generation in flight. Shorter than `count` when a first turn started

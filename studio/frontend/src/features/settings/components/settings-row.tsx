@@ -19,6 +19,7 @@ export function SettingsRow({
   description,
   hint,
   badge,
+  afterHint,
   icon,
   iconAlign = "center",
   children,
@@ -32,6 +33,8 @@ export function SettingsRow({
   /** Shown on hover; plain text because it doubles as the trigger's aria-label. */
   hint?: string;
   badge?: ReactNode;
+  /** After the info glyph, e.g. a disclosure chevron that should not sit between label and hint. */
+  afterHint?: ReactNode;
   icon?: ReactNode;
   iconAlign?: "center" | "top";
   children?: ReactNode;
@@ -79,6 +82,10 @@ export function SettingsRow({
                   <button
                     type="button"
                     aria-label={hint}
+                    // Hover, or a keyboard focus: a click or a restored focus must not pin it open.
+                    onFocus={(event) => {
+                      if (!event.currentTarget.matches(":focus-visible")) event.preventDefault();
+                    }}
                     className="ml-1.5 inline-flex align-baseline rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     {/* Sized off the token, not size-3.5: the label beside it is
@@ -96,6 +103,7 @@ export function SettingsRow({
                 </TooltipContent>
               </Tooltip>
             ) : null}
+            {afterHint ? <span className="ml-1 inline-flex align-middle">{afterHint}</span> : null}
           </span>
           {description ? (
             <span className="text-xs text-muted-foreground leading-snug">

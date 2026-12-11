@@ -18,8 +18,9 @@ import {
   CompactRowsContext,
   SettingsRow,
 } from "@/features/settings/components/settings-row";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 
 const READ_FAILED = "Failed to read the multiple models setting";
@@ -117,13 +118,12 @@ export function MultiModelPanel(): ReactElement | null {
       onClick={togglePanel}
       aria-expanded={panelOpen}
       aria-label="Switching options"
-      className="inline-flex align-middle rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
-      <ChevronDownIcon
-        className={cn(
-          "size-4 transition-transform",
-          !panelOpen && "-rotate-90",
-        )}
+      <HugeiconsIcon
+        icon={ChevronDownStandardIcon}
+        strokeWidth={1.75}
+        className={cn("size-4 transition-transform", panelOpen && "rotate-180")}
       />
     </button>
   ) : null;
@@ -133,7 +133,7 @@ export function MultiModelPanel(): ReactElement | null {
       <div className="flex flex-col">
         <SettingsRow
           label="Load multiple models"
-          badge={expander}
+          afterHint={expander}
           hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
           below={
             error ? (
@@ -153,7 +153,12 @@ export function MultiModelPanel(): ReactElement | null {
             aria-label="Load multiple models"
           />
         </SettingsRow>
-        {on && panelOpen ? <ModelAutoSwitchSection compact={true} /> : null}
+        {on && panelOpen ? (
+          // Inset, so the options read as belonging to the switch above.
+          <div className="mb-3 rounded-2xl bg-[color-mix(in_oklab,var(--foreground)_calc(3%*var(--contrast-wash-gain,1)),transparent)] px-4 py-1">
+            <ModelAutoSwitchSection compact={true} />
+          </div>
+        ) : null}
       </div>
     </CompactRowsContext.Provider>
   );

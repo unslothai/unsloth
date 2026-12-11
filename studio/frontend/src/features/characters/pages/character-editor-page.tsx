@@ -40,7 +40,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
 
   if (!draft) {
     return (
-      <main className="mx-auto w-full max-w-6xl px-6 pt-8 font-heading sm:px-10">
+      <main className="mx-auto overflow-x-clip w-full max-w-6xl px-6 pt-8 font-heading sm:px-10">
         <Skeleton className="h-9 w-56 rounded-xl" />
         <div className="mt-8 grid gap-8 md:grid-cols-[260px_1fr]">
           <Skeleton className="aspect-[2/3] w-full rounded-[24px]" />
@@ -54,7 +54,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
   const nameMissing = !draft.name.trim();
   const title = original ? t("characters.editor.editTitle", { name: original.name }) : t("characters.editor.newTitle");
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
+    <main className="mx-auto overflow-x-clip w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
       <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"

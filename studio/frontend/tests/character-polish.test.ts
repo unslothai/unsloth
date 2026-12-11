@@ -54,3 +54,21 @@ test("the Knowledge page also carries the Documents and RAG settings, under the 
   assert.match(read("features/settings/tabs/knowledge-tab.tsx"), /listFooter=\{isOwner \? <DocumentsRagSection \/> : null\}/);
   assert.match(read("features/rag/components/knowledge-base-dialog.tsx"), /\{view\.kind === "list" \? listFooter : null\}/);
 });
+
+test("the chat title menu offers Sleep right under Add scheduled task", () => {
+  const menu = read("features/chat/components/chat-header-menu.tsx");
+  assert.match(menu, /\{t\("chatMenu\.addScheduledTask"\)\}\s*<\/Item>\s*\{menu\.sleep \? <SleepSubmenu sleep=\{menu\.sleep\} \/> : null\}/);
+  assert.match(read("components/app-sidebar.tsx"), /sleep: sleepSupported\s*\?/);
+});
+
+test("API page: info glyph before the chevron, hover-only hints, and a per-request menu with Delete", () => {
+  assert.match(read("features/api-monitor/components/multi-model-panel.tsx"), /afterHint=\{expander\}/);
+  assert.match(
+    read("features/settings/components/settings-row.tsx"),
+    /if \(!event\.currentTarget\.matches\(":focus-visible"\)\) event\.preventDefault\(\);/,
+  );
+  const page = read("features/api-monitor/api-monitor-page.tsx");
+  assert.match(page, /aria-label="Request options"/);
+  assert.match(page, /onSelect=\{\(\) => onDelete\(entry\.id\)\}/);
+  assert.match(read("features/chat/api/chat-api.ts"), /\/api\/inference\/monitor\/\$\{encodeURIComponent\(id\)\}`, \{\s*method: "DELETE"/);
+});

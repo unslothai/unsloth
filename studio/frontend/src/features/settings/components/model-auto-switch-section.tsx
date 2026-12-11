@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { type KeyboardEvent, useEffect, useState } from "react";
 import {
   AUTO_SWITCH_UPDATED_EVENT,
@@ -368,6 +369,8 @@ export function ModelAutoSwitchSection({
   };
 
   const idleDisabled = !settings?.enabled || isSaving;
+  const idleDirty =
+    settings !== null && parseIdleSeconds(draftIdleSeconds) !== settings.autoUnloadIdleSeconds;
 
   return (
     <SettingsSection
@@ -425,7 +428,7 @@ export function ModelAutoSwitchSection({
         }
       >
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className={cn("flex items-center gap-1.5", compact && "relative")}>
             <Input
               type="number"
               min={0}
@@ -440,18 +443,27 @@ export function ModelAutoSwitchSection({
                 setIdleEdit(value === String(settings?.autoUnloadIdleSeconds) ? null : value);
               }}
               onKeyDown={saveOnEnter(handleSaveIdle, idleDisabled)}
-              className="h-control w-24"
+              className={cn("h-control w-24", compact && "pr-7")}
             />
-            <span className="text-xs font-medium text-muted-foreground">s</span>
+            <span
+              className={cn(
+                "text-xs font-medium text-muted-foreground",
+                compact && "pointer-events-none absolute right-3",
+              )}
+            >
+              s
+            </span>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={idleDisabled}
-            onClick={handleSaveIdle}
-          >
-            {isSaving ? t("common.saving") : t("common.save")}
-          </Button>
+          {!compact || idleDirty || isSaving ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={idleDisabled}
+              onClick={handleSaveIdle}
+            >
+              {isSaving ? t("common.saving") : t("common.save")}
+            </Button>
+          ) : null}
         </div>
       </SettingsRow>
       <SettingsRow
