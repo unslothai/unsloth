@@ -138,8 +138,9 @@ _GENERIC_PROFILE = (2.5, 1.5)
 _VULKAN_GENERIC_PROFILE = (1.85, 4.5)
 # Peak keeps growing with the input: past its measured sizes, the CUDA fallback everywhere.
 _UNBOUNDED_FAMILIES = frozenset({"vibevoice"})
-# family -> (per_weight, fixed, largest package measured): audio.cpp v0.9.3 CUDA peak plus at least
-# 0.9 GiB, at default options and each family's generation cap; a raised token cap can exceed it.
+# family -> (per_weight, fixed, largest package measured), or several such lines by ascending size:
+# audio.cpp v0.9.3 CUDA peak plus at least 0.9 GiB, at default options and each family's generation
+# cap; a raised token cap can exceed it.
 _MEASURED_PROFILES = {
     "ace_step": (0.98, 6.46, 9.4),
     "breeze_tts": (0.55, 5.18, 6.9),
@@ -236,9 +237,20 @@ def estimate_resident_gb(size_bytes: int, family: Optional[str] = None) -> float
     if profile is None or (family in _NOT_BEFORE_AMPERE and _may_have_pre_ampere_nvidia_card()):
         return round(generic, 2)
     profiles = pick(profile, _VULKAN_PROFILES[family]) if family in _VULKAN_PROFILES else [profile]
-    measured = max(weights_gb * per_weight + fixed for per_weight, fixed, _largest in profiles)
-    measured_up_to_gb = min(largest for _per_weight, _fixed, largest in profiles)
+    lines = [_profile_line(profile, weights_gb) for profile in profiles]
+    measured = max(weights_gb * per_weight + fixed for per_weight, fixed, _largest in lines)
+    measured_up_to_gb = min(_profile_lines(profile)[-1][2] for profile in profiles)
     return round(measured if weights_gb <= measured_up_to_gb else max(measured, generic), 2)
+
+
+def _profile_lines(profile: tuple) -> tuple:
+    return profile if isinstance(profile[0], tuple) else (profile,)
+
+
+def _profile_line(profile: tuple, weights_gb: float) -> tuple:
+    """The first line measured up to this size; past them all, the last."""
+    lines = _profile_lines(profile)
+    return next((line for line in lines if weights_gb <= line[2]), lines[-1])
 
 
 def smaller_variants(
