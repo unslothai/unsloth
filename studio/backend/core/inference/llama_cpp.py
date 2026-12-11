@@ -9585,6 +9585,14 @@ def _argv_locks_pages(cmd: Sequence[str]) -> bool:
     return locked
 
 
+def _rocm_copy_fit(fit_kwargs: Mapping[str, Any], expert_bytes: int) -> dict:
+    """``fit_kwargs`` with the routed experts held in host memory, where llama.cpp's copy puts them."""
+    fit = dict(fit_kwargs)
+    fit["model_size"] = max(1, fit["model_size"] - expert_bytes)
+    fit["host_only_bytes"] = fit.get("host_only_bytes", 0) + expert_bytes
+    return fit
+
+
 def _spilled_moe_auto_ctx(
     floor: int,
     ceiling: int,
@@ -21127,6 +21135,41 @@ class LlamaCppBackend:
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if keeps(mid):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo if lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+
+    def _rocm_copy_cache_cap(
+        self,
+        fit_kwargs: Mapping[str, Any],
+        planned_mib: Optional[int],
+        state_bytes: int,
+        expert_bytes: int,
+        *,
+        locked: bool,
+    ) -> Optional[int]:
+        """The sized prompt cache, lowered until RAM also holds llama.cpp's copy of the routed experts,
+        priced as the launch prices it. Unchanged when the copy fits at the planned size, or does not
+        fit even without a prompt cache."""
+        copy_fit = _rocm_copy_fit(fit_kwargs, expert_bytes)
+
+        def fits(mib: int) -> bool:
+            growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
+            mapped = self._host_peak_bytes(fit_kwargs, growth)
+            if mapped is None:
+                return False
+            copy = None if locked else self._host_peak_bytes(copy_fit, growth)
+            peak = mapped + expert_bytes if copy is None else max(mapped, copy)
+            return self._rocm_expert_copy_fits(peak, expert_bytes)
+
+        cap = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else planned_mib
+        if fits(cap) or not fits(0):
+            return planned_mib
+        lo, hi = 0, cap - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if fits(mid):
                 lo = mid
             else:
                 hi = mid - 1
@@ -37917,6 +37960,28 @@ class LlamaCppBackend:
                                 + _cache_fit["mtp_bytes"]
                                 + _ckpt_host_bytes,
                             )
+                        if _moe_cache_on_mmap_rocm and _rocm_expert_copy_override(_fit_env) is None:
+                            # The copy runs the GPU expert lookups (R9700: 65-72 tok/s decode against
+                            # 25-32 without it), so the prompt cache gives way to it.
+                            _keep_resident, _no_reserve = _mem_settings
+                            _copy_cache_ram = self._rocm_copy_cache_cap(
+                                _cache_fit,
+                                _planned_cache_ram,
+                                _cache_fit["kv_cache_bytes"]
+                                + _cache_fit["mtp_bytes"]
+                                + _ckpt_host_bytes,
+                                _moe_host_expert_bytes,
+                                # "Keep model in GPU memory" page-locks the mapped load.
+                                locked = _argv_locks_pages(_fit_extras or ())
+                                or (_keep_resident and not _no_reserve),
+                            )
+                            if _copy_cache_ram != _planned_cache_ram:
+                                logger.info(
+                                    "MoE cache: lowering the prompt cache to %d MiB so RAM also "
+                                    "holds the copy of the routed experts the GPU lookups read.",
+                                    _copy_cache_ram,
+                                )
+                                _planned_cache_ram = _copy_cache_ram
                         if (
                             _planned_cache_ram is not None
                             and _planned_cache_ram < _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -37954,12 +38019,9 @@ class LlamaCppBackend:
                         if _moe_cache_on_mmap_rocm:
                             # materialize_mapped releases each source tensor once copied, so the
                             # experts the mapped peak already spills are not paid twice.
-                            _copy_fit = dict(_cache_fit)
-                            _copy_fit["model_size"] = max(
-                                1, _copy_fit["model_size"] - _moe_host_expert_bytes
+                            _rocm_copy_peak = self._host_peak_bytes(
+                                _rocm_copy_fit(_cache_fit, _moe_host_expert_bytes), _peak_growth
                             )
-                            _copy_fit["host_only_bytes"] += _moe_host_expert_bytes
-                            _rocm_copy_peak = self._host_peak_bytes(_copy_fit, _peak_growth)
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True

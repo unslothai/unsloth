@@ -290,6 +290,110 @@ def test_a_named_prompt_cache_is_priced_before_keeping_the_rocm_copy(
     assert peaks[1] - peaks[0] == 512 * 1024**2
 
 
+MIB = 1024**2
+
+
+def _copy_judged_at(monkeypatch, avail_mib):
+    """The RAM the copy is judged against; the prompt cache is still sized at the fixture's 64 GiB."""
+    real = LlamaCppBackend._rocm_expert_copy_fits
+
+    def fits(self, peak_bytes, expert_bytes):
+        sized = self._available_system_memory_mib
+        self._available_system_memory_mib = lambda: avail_mib
+        try:
+            return real(self, peak_bytes, expert_bytes)
+        finally:
+            self._available_system_memory_mib = sized
+
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", fits)
+
+
+def _planned(tmp_path, name, **kwargs):
+    directory = tmp_path / name
+    directory.mkdir()
+    backend, cmd = _spilled_qwen4(directory, **kwargs)
+    return backend, cmd, _flag(cmd, "--cache-ram")
+
+
+def _room_for_half_the_cache(backend, cache_mib):
+    """RAM where the kept copy fits beside half the prompt cache (llama.cpp's 2 GiB margin) but
+    not beside all of it."""
+    return (backend._host_peak_estimate_bytes + 2 * GIB) // MIB - cache_mib // 2
+
+
+@pytest.mark.parametrize("lock", [None, "argv", "setting"])
+def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, lock):
+    # v0.1.933 sized the prompt cache against the mapped load, then skipped the copy because that
+    # cache left no room for it: Qwen4 on a 16 GB card and a 32 GB host lost the GPU expert
+    # lookups (49 -> 18-20 tok/s on an RX 6800 XT).
+    if lock == "argv":
+        monkeypatch.setattr(lc, "_argv_locks_pages", lambda cmd: True)
+    elif lock == "setting":
+        import utils.model_memory_settings as memory_settings
+        monkeypatch.setattr(
+            memory_settings, "capture_model_memory_settings", lambda publish: (True, False)
+        )
+    backend, cmd, full = _planned(tmp_path, "ample")
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+    full_mib = int(full)
+    if lock is not None:
+        # A page-locked launch prices the mapped peak plus every routed-expert byte.
+        assert lc._argv_locks_pages(cmd)
+    avail_mib = _room_for_half_the_cache(backend, full_mib)
+    _copy_judged_at(monkeypatch, avail_mib)
+    _rocm_cache_env.clear()
+    backend, cmd, lowered = _planned(tmp_path, "tight")
+    assert placement._has_moe_cache(cmd)
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+    assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full, lowered)
+    assert backend._host_peak_estimate_bytes + 2 * GIB <= avail_mib * MIB
+
+
+def test_a_named_prompt_cache_is_not_lowered_for_the_rocm_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    backend, _cmd, full = _planned(tmp_path, "ample")
+    _copy_judged_at(monkeypatch, _room_for_half_the_cache(backend, int(full)))
+    _rocm_cache_env.clear()
+    _backend, cmd, named = _planned(tmp_path, "named", cache_ram = int(full))
+    assert named == full
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
+
+
+def test_the_planned_prompt_cache_stays_when_no_size_makes_room_for_the_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    backend, _cmd, full = _planned(tmp_path, "ample")
+    # 512 MiB short of the copy with no prompt cache at all.
+    avail_mib = (backend._host_peak_estimate_bytes + 2 * GIB) // MIB - int(full) - 512
+    _copy_judged_at(monkeypatch, avail_mib)
+    _rocm_cache_env.clear()
+    _backend, cmd, kept = _planned(tmp_path, "short")
+    assert kept == full
+    assert placement._has_moe_cache(cmd)
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        (lc._MOE_CACHE_MATERIALIZE_ENV, "0"),
+        (lc._MOE_CACHE_MATERIALIZE_ENV, "1"),
+        ("LLAMA_MOE_CACHE_DEVICE", "0"),
+    ],
+)
+def test_a_user_copy_switch_keeps_the_planned_prompt_cache(
+    tmp_path, _rocm_cache_env, monkeypatch, name, value
+):
+    backend, _cmd, full = _planned(tmp_path, "ample")
+    _copy_judged_at(monkeypatch, _room_for_half_the_cache(backend, int(full)))
+    monkeypatch.setenv(name, value)
+    _rocm_cache_env.clear()
+    _backend, _cmd, kept = _planned(tmp_path, "user")
+    assert kept == full
+    assert _rocm_cache_env.get(name) == value
+
+
 def test_tensor_spill_omits_the_cache_and_its_copy_from_the_peak(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
