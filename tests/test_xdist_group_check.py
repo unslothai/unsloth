@@ -25,6 +25,12 @@ class _Item:
         return object() if name == "xdist_group" and self._grouped else None
 
 
+@pytest.fixture(autouse = True)
+def _tagging_xdist(monkeypatch):
+    """These cases model an xdist that tags node ids, whichever xdist is installed."""
+    monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda: True)
+
+
 def _config(loadgroup = True, worker = True):
     config = SimpleNamespace(option = SimpleNamespace(loadgroup = loadgroup))
     if worker:
@@ -52,6 +58,24 @@ def test_only_a_loadgroup_worker_is_checked(config):
     item = _Item("t.py::test_a", True)
     xdist_group_check.check(config, [item])
     assert "runtest" not in vars(item)
+
+
+def test_an_xdist_that_sends_group_names_separately_is_not_checked(monkeypatch):
+    """pytest-xdist 3.9 ships groups beside the ids, so an untagged id is not a lost group."""
+    monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda: False)
+    item = _Item("t.py::test_a", True)
+    assert xdist_group_check.ungrouped(_config(), [item]) == []
+    xdist_group_check.check(_config(), [item])
+    assert "runtest" not in vars(item)
+
+
+def test_the_detector_reads_the_installed_xdist(monkeypatch):
+    xdist = pytest.importorskip("xdist")
+    from packaging.version import Version
+
+    monkeypatch.undo()  # the autouse stand-in above
+    tags = Version(xdist.__version__) < Version("3.9")
+    assert xdist_group_check.xdist_tags_node_ids() is tags, xdist.__version__
 
 
 @pytest.mark.parametrize("conftest", ["tests/conftest.py", "studio/backend/tests/conftest.py"])
