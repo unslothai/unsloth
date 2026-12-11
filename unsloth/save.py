@@ -984,6 +984,31 @@ def _preserve_sentencepiece_tokenizer_assets(
         )
 
 
+def _detach_hf_quantizers(model):
+    """Set every `hf_quantizer` under `model` to None; returns `(owner, quantizer)` pairs to restore."""
+    detached = []
+    modules = model.modules() if callable(getattr(model, "modules", None)) else (model,)
+    for module in modules:
+        quantizer = vars(module).get("hf_quantizer")
+        if quantizer is not None:
+            module.hf_quantizer = None
+            detached.append((module, quantizer))
+    return detached
+
+
+def _merge_needs_cache_purge(model, save_directory):
+    """True unless `save_directory` measurably holds twice the 16-bit checkpoint (the shards plus
+    any merged tensors spilled to disk). Unmeasurable keeps the old behaviour and purges."""
+    try:
+        need = model_16bit_bytes(model)
+        free = free_bytes(save_directory)
+    except Exception:
+        return True
+    if not need or free is None:
+        return True
+    return free < 2 * need
+
+
 def _free_cached_model(model):
     from huggingface_hub import scan_cache_dir
     cached_repos = list(scan_cache_dir().repos)
@@ -2112,8 +2137,12 @@ def unsloth_save_model(
 
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
 
-    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space.
-    if IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT:
+    # Kaggle and Colab allow only 20GB of disk, so free up 4GB of space, but only when the
+    # destination is short: the merge reads the loaded weights, so the cache is not needed, yet
+    # deleting it forces a full re-download on the next load of the same model.
+    if (IS_KAGGLE_ENVIRONMENT or IS_COLAB_ENVIRONMENT) and _merge_needs_cache_purge(
+        internal_model, save_pretrained_settings["save_directory"]
+    ):
         logger.warning_once(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
@@ -2311,6 +2340,10 @@ def unsloth_save_model(
     model.config = new_config
 
     # try/finally: a failed write must not leave the caller holding the scrubbed config.
+    # The merged dict is 16-bit, but `save_pretrained` on a model with an `hf_quantizer` replaces a
+    # caller-supplied `state_dict` with the quantizer's (`None` for bitsandbytes, so the live 4-bit
+    # `state_dict()`), every transformers version: detach the quantizer for this write.
+    _detached_quantizers = _detach_hf_quantizers(internal_model)
     try:
         if save_pretrained_settings["push_to_hub"] and (username != actual_username):
             print(f"Unsloth: Saving to organization with address {new_save_directory}")
@@ -2336,6 +2369,8 @@ def unsloth_save_model(
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
     finally:
+        for owner, quantizer in _detached_quantizers:
+            owner.hf_quantizer = quantizer
         original_model = model
         while hasattr(original_model, "model"):
             original_model = original_model.model
