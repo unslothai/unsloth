@@ -22,7 +22,8 @@ def _rocm(monkeypatch, on: bool):
 
 
 def _offloaded():
-    from diffusers.hooks import apply_group_offloading
+    # Backend CI shards do not install diffusers; skip there like the other test_diffusion* files.
+    apply_group_offloading = pytest.importorskip("diffusers.hooks").apply_group_offloading
 
     class Net(torch.nn.Module):
         def __init__(self):
