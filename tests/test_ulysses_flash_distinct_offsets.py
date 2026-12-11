@@ -7,6 +7,7 @@ import tempfile
 import pytest
 import torch
 import torch.distributed as dist
+from packaging.version import Version
 from torch.utils.checkpoint import checkpoint
 
 import unsloth  # noqa: F401
@@ -101,8 +102,16 @@ def _layers(
 
 
 def test_duplicate_offsets_break_a_compiled_flash_function():
+    # Dynamo rejects one tensor passed twice to autograd.Function.apply from torch 2.13; 2.10 to 2.12
+    # trace it (the floor-pin CP job runs torch < 2.11). Distinct Q and K offsets work on both.
     cu = torch.tensor([0, 3, 8], dtype = torch.int32)
-    with pytest.raises(Exception, match = "duplicate tensor input"):
+    ver = Version(torch.__version__)
+    if (ver.major, ver.minor) == (2, 13) and ver.is_prerelease:
+        pass  # 2.13 pre-release builds (nightly, NGC 2.13.0a0) straddle the Dynamo change
+    elif ver >= Version("2.13"):
+        with pytest.raises(Exception, match = "duplicate tensor input"):
+            _compiled_backward(cu, cu)
+    else:
         _compiled_backward(cu, cu)
     _compiled_backward(cu, cu.clone())
 
