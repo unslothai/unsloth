@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""offload_expert_lora_lower_rank: the /api/train/start field reaches the worker config, and the worker sets
-UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK for an "auto" offload run only when Core applies the planned rank."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +31,6 @@ def _request(**kwargs) -> TrainingStartRequest:
 
 @pytest.fixture
 def core(monkeypatch):
-    """A Core whose loader carries the planner's expert rank (True) or predates it (False)."""
     monkeypatch.delenv(ENV, raising = False)
 
     def install(supports: bool):
@@ -110,14 +106,12 @@ def test_off_or_no_auto_offload_leaves_the_env(core, monkeypatch, config):
     core(True)
     assert worker._apply_expert_lora_lower_rank(config) is False
     assert ENV not in os.environ
-    # A value the user exported for the server is kept.
     monkeypatch.setenv(ENV, "1")
     worker._apply_expert_lora_lower_rank(config)
     assert os.environ[ENV] == "1"
 
 
 def test_older_core_is_not_switched_on_and_says_why(core):
-    # Without the rank applied in get_peft_model, the plan would reserve for rank 8 while rank 16 is built.
     core(False)
     events = queue.Queue()
     assert (
@@ -137,7 +131,6 @@ def test_worker_applies_it_after_offload_is_resolved_and_before_the_load():
 
 
 def test_the_env_engages_the_zoo_planner(core):
-    # The name Core's planner reads: the switch is a no-op if it ever drifts.
     planner = pytest.importorskip("unsloth_zoo.device_map_planner")
     if not hasattr(planner, "EXPERT_LORA_LOWER_RANK_ENV"):
         pytest.skip("unsloth_zoo predates the expert LoRA lower-rank opt-in")

@@ -261,7 +261,6 @@ export function offloadPayload(
         ? perDeviceBudgetPayload(config.offloadVramGbPerDevice, gpuIndices)
         : null,
     prefetch_depth: depth,
-    // Only "auto" plans the expert rank; absent otherwise so default requests are unchanged.
     ...(layers === "auto" && config.offloadExpertLoraLowerRank
       ? { offload_expert_lora_lower_rank: true }
       : {}),

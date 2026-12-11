@@ -4524,8 +4524,7 @@ EXPERT_LORA_LOWER_RANK_ENV = "UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK"
 
 
 def _core_applies_expert_lora_rank() -> bool:
-    """Only an Unsloth that applies the planner's expert rank may get the switch: with an older one the plan would
-    reserve for the lower rank while get_peft_model still builds the requested rank on the expert stacks."""
+    """An older Unsloth would reserve for the lower rank but build the requested one, so the switch stays off."""
     try:
         from unsloth.models import loader_utils
     except Exception:
@@ -4534,7 +4533,6 @@ def _core_applies_expert_lora_rank() -> bool:
 
 
 def _apply_expert_lora_lower_rank(config: dict, event_queue: Any = None) -> bool:
-    """Opt-in lower LoRA rank on MoE expert stacks under offload_layers = "auto"; read when the model loads."""
     if (
         config.get("offload_expert_lora_lower_rank") is not True
         or config.get("offload_layers") != "auto"
@@ -5315,7 +5313,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 }
             )
 
-    # After the diffusion check: only a run still on "auto" offload plans the expert rank.
+    # Must follow the diffusion check, which can switch "auto" offload off.
     _apply_expert_lora_lower_rank(config, event_queue)
 
     def _configure_training_vram_budget() -> None:
