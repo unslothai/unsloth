@@ -118,6 +118,26 @@ def _train(native, model, layout, rank):
     return {"losses": losses, "gathered": gathered, "graphs_off_blocks": graphs_off}
 
 
+def _graphs_off_with_bf16_gather(native):
+    """float32 weights gathered in bfloat16, under a budget only their bfloat16 size fits: each
+    block's _unsloth_block_graphs_off right after sharding (before FSDP2's lazy init)."""
+    os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = "1"
+    torch.manual_seed(0)
+    model = _build(REPO_ID, "AutoModelForCausalLM")
+    restore = _mark_blocks(model)
+    fp32 = sum(p.numel() * 4 for m in model.modules() if _is_block(m) for p in m.parameters())
+    os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB"] = str(0.75 * fp32 / 2**30)
+    try:
+        native.shard_model(model, native.FSDP2Config(param_dtype = torch.bfloat16, fit_layout = False))
+        return [
+            m.__dict__.get("_unsloth_block_graphs_off") for m in model.modules() if _is_block(m)
+        ]
+    finally:
+        os.environ.pop("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB", None)
+        for cls, original in restore.items():
+            cls.forward = original
+
+
 def _worker(rank, world, port, out, path):
     dist = _init(rank, world, port)
     try:
@@ -133,6 +153,7 @@ def _worker(rank, world, port, out, path):
             res["full", "over_budget"] = _run(native, "full", True)
         finally:
             os.environ.pop("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB", None)
+        res["full", "bf16_gather"] = _graphs_off_with_bf16_gather(native)
         torch.save(res, f"{path}.rank{rank}")
         out.put("ok")
     except Exception as exc:
@@ -206,3 +227,10 @@ def test_over_the_keep_budget_nothing_is_kept_and_those_blocks_skip_graphs(ranks
 def test_within_the_keep_budget_blocks_keep_their_graphs(ranks, layout):
     for res in ranks:
         assert res[layout, True]["graphs_off_blocks"] == 0
+
+
+def test_the_keep_budget_counts_weights_in_the_gather_dtype(ranks):
+    """torch 2.15 keeps the MixedPrecisionPolicy on each FSDPParam only, not on the group."""
+    for res in ranks:
+        off = res["full", "bf16_gather"]
+        assert off and not any(off), off
