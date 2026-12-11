@@ -9952,12 +9952,15 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     # Owner session only (as _refused_repo_cached_gguf); a native lease names one exact artifact.
     if not owner_session or getattr(request, "native_path_lease", None):
         return request
+    strata_import = False
     if getattr(request, "engine", None) == "strata":
-        from core.inference.engine_strata import is_qwen4_catalog_selection
+        from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
 
         # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
         if is_qwen4_catalog_selection(identifier, request.gguf_variant):
             return request
+        # The picker sends other Qwen4 quants by repo id too; Strata's import check needs the path.
+        strata_import = identifier.lower() == QWEN4_REPO.lower()
     wanted = f"{identifier}:{request.gguf_variant}" if request.gguf_variant else identifier
     try:
         resolved = resolve_local_gguf(wanted)
@@ -9975,7 +9978,7 @@ def _as_local_scan_folder_request(request, owner_session: bool):
         from routes.models import _resolve_hf_cache_dir
 
         repo_dir = next(p for p in Path(load_path).parents if p.name.startswith("models--"))
-        if same_existing_path(repo_dir.parent, Path(_resolve_hf_cache_dir())):
+        if not strata_import and same_existing_path(repo_dir.parent, Path(_resolve_hf_cache_dir())):
             return request
     except Exception:
         return request

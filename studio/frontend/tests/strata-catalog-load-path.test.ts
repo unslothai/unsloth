@@ -12,40 +12,28 @@ const SNAPSHOT =
 
 test("a cached Qwen4 row loads on Strata by repo id, not by its snapshot path", () => {
   assert.equal(
-    loadPathForEngine("strata", "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT, "UD-Q4_K_XL"),
+    loadPathForEngine("strata", "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT),
     "unsloth/Qwen4-35B-A3B-GGUF",
   );
   assert.equal(
-    loadPathForEngine("strata", "unsloth/qwen4-35b-a3b-gguf", SNAPSHOT, "ud-iq3_xxs"),
+    loadPathForEngine("strata", "unsloth/qwen4-35b-a3b-gguf", SNAPSHOT),
     "unsloth/qwen4-35b-a3b-gguf",
   );
 });
 
-test("other quants of the repo keep the picked path and Strata's local import check", () => {
-  for (const variant of ["UD-IQ1_S", "Q8_0", null, undefined]) {
-    assert.equal(
-      loadPathForEngine("strata", "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT, variant),
-      SNAPSHOT,
-    );
-  }
-});
-
 test("other engines and other repos keep the picked path", () => {
-  for (const engine of ["auto", "vllm", undefined]) {
-    assert.equal(
-      loadPathForEngine(engine, "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT, "UD-Q4_K_XL"),
-      SNAPSHOT,
-    );
-  }
+  assert.equal(loadPathForEngine("auto", "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT), SNAPSHOT);
+  assert.equal(loadPathForEngine("vllm", "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT), SNAPSHOT);
+  assert.equal(loadPathForEngine(undefined, "unsloth/Qwen4-35B-A3B-GGUF", SNAPSHOT), SNAPSHOT);
   const other = SNAPSHOT.replace("Qwen4-35B-A3B", "Other");
-  assert.equal(loadPathForEngine("strata", "unsloth/Other-GGUF", other, "UD-Q4_K_XL"), other);
+  assert.equal(loadPathForEngine("strata", "unsloth/Other-GGUF", other), other);
 });
 
 test("the chat load names, cancels and records the path /load was sent", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   assert.match(
     runtime,
-    /model_path: loadPathForEngine\(\s*engineForModel\(loadEngineFields\.engine, isGguf\),\s*modelId,\s*loadPath,\s*ggufVariant,\s*\),/,
+    /model_path: loadPathForEngine\(\s*engineForModel\(loadEngineFields\.engine, isGguf\),\s*modelId,\s*loadPath,\s*\),/,
   );
   assert.match(
     runtime,
@@ -54,7 +42,7 @@ test("the chat load names, cancels and records the path /load was sent", () => {
   assert.match(runtime, /activeLoadId: loadedPath === modelId \? null : loadedPath,/);
   assert.match(
     runtime,
-    /const adoptPath = loadPathForEngine\(\s*comparedConfig\.engine,\s*modelId,\s*loadPath,\s*ggufVariant,\s*\);/,
+    /const adoptPath = loadPathForEngine\(comparedConfig\.engine, modelId, loadPath\);/,
   );
   assert.match(runtime, /loadPath: adoptPath,/);
   assert.match(runtime, /activeLoadId: adoptPath === modelId \? null : adoptPath,/);

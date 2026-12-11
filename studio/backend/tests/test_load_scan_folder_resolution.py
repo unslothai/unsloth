@@ -274,3 +274,18 @@ def test_strata_loads_its_catalog_builds_by_repo_id(
     resolved = inf._as_local_scan_folder_request(request, True)
     assert (resolved is request) == keeps_repo_id
     assert resolved.model_path == (repo if keeps_repo_id else snapshot)
+
+
+def test_strata_other_qwen4_quants_resolve_to_the_active_cache_copy(roots, monkeypatch):
+    # The picker sends every Qwen4 quant by repo id on Strata; only catalog builds stay remote.
+    active, _scan = roots
+    repo = "unsloth/Qwen4-35B-A3B-GGUF"
+    snapshot = str(active / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "abc")
+    monkeypatch.setattr(
+        resolver, "resolve_local_gguf", lambda wanted, **kwargs: (snapshot, "UD-IQ1_S", "loader")
+    )
+    other = _request(model_path = repo, gguf_variant = "UD-IQ1_S", engine = "strata")
+    assert inf._as_local_scan_folder_request(other, True).model_path == snapshot
+    for engine, variant in (("strata", "UD-Q4_K_XL"), ("auto", "UD-IQ1_S")):
+        request = _request(model_path = repo, gguf_variant = variant, engine = engine)
+        assert inf._as_local_scan_folder_request(request, True) is request

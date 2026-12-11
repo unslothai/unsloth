@@ -56,19 +56,14 @@ export function engineLoadsModel(
 }
 
 const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
-// engine_strata._QWEN4_SHARDS; other quants keep their path and Strata's local import check.
-const STRATA_CATALOG_BUILDS = ["UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"];
 
 /** Strata refuses local copies of its Qwen4 catalog builds, so their cached rows load by repo id. */
 export function loadPathForEngine(
   engine: unknown,
   modelId: string,
   loadPath: string,
-  ggufVariant: string | null | undefined,
 ): string {
-  return engine === "strata" &&
-    modelId.toLowerCase() === STRATA_CATALOG_REPO &&
-    STRATA_CATALOG_BUILDS.includes((ggufVariant ?? "").toUpperCase())
+  return engine === "strata" && modelId.toLowerCase() === STRATA_CATALOG_REPO
     ? modelId
     : loadPath;
 }
