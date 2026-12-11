@@ -5116,6 +5116,44 @@ def test_a_weightless_probe_never_runs_the_evaluations_its_model_asks_for(monkey
     assert mx.get_peak_memory() >= 2**28
 
 
+@_NEEDS_MLX
+@pytest.mark.parametrize("first_out", [0, 1])
+def test_evaluation_is_mlxs_own_once_the_last_weightless_forward_ends(first_out):
+    import threading
+
+    import mlx.core as mx
+
+    originals = (mx.eval, mx.async_eval)
+    opened = [threading.Event() for _ in range(2)]
+    release = [threading.Event() for _ in range(2)]
+    deferred = [None, None]
+
+    def probe(i):
+        with mm.weightless_forward():
+            opened[i].set()
+            release[i].wait(5)
+            before, weights = mx.get_active_memory(), mx.ones((64, 1024, 1024))
+            mx.eval(weights)
+            deferred[i] = mx.get_active_memory() - before < weights.nbytes
+
+    def wrapped():
+        return mx.eval is not originals[0] and mx.async_eval is not originals[1]
+
+    threads = [threading.Thread(target = probe, args = (i,)) for i in range(2)]
+    for thread, event in zip(threads, opened):
+        thread.start()
+        assert event.wait(5)
+    assert wrapped()
+    for i in (first_out, 1 - first_out):
+        release[i].set()
+        threads[i].join(5)
+        assert not threads[i].is_alive() and wrapped() is (i == first_out)
+    assert deferred == [True, True]
+    with pytest.raises(RuntimeError), mm.weightless_forward():
+        raise RuntimeError
+    assert mx.eval is originals[0] and mx.async_eval is originals[1]
+
+
 @pytest.mark.skipif(not _HAVE_MLX, reason = "resolves an mlx-vlm architecture")
 def test_a_text_model_only_mlx_vlm_builds_is_sized_on_mlx_vlm_and_served_as_text(monkeypatch):
     zoo, asked = _types.ModuleType("unsloth_zoo.mlx.loader"), []

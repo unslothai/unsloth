@@ -537,6 +537,10 @@ _PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
 EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
 _LIVE_MASKS = threading.local()
 _PAD_KEEP = weakref.WeakKeyDictionary()
+# Replays reuse the first pass's (send, recv) counts; all ranks must record and replay the same calls in order.
+_SPLIT_COUNTS = weakref.WeakKeyDictionary()
+_REPLAY_COUNTS_ENV = "UNSLOTH_EP_REPLAY_COUNTS"
+EP_REPLAY_STATS = {"counts_stored": 0, "counts_reused": 0}
 # Plain reentrant checkpoint: its no_grad first pass stores kept rows under that call's autograd node, which runs the
 # recompute; two outstanding forwards cannot read each other's rows. No checkpoint function is rebound.
 _PAD_PENDING = "_unsloth_ep_pad_pending"
@@ -789,24 +793,22 @@ def _ep_experts(shard, prior, hidden, index, weights):
     import torch.distributed as dist
 
     tpn = _tpn()
-    routing = tpn._moe_checkpoint_routing()
-    if routing is not None:
-        # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
-        index, weights = routing(shard.leaf, index, weights)
-    group, ep = shard.group, shard.ep
-    shard.calls += 1
     shape = hidden.shape
     x = hidden.reshape(-1, shape[-1])
     tokens = x.shape[0]
     index = index.reshape(tokens, _route_width(index, tokens))
-    dense = (
-        weights.dim() == 2
-        and weights.shape[-1] == shard.experts
-        and index.shape[-1] != shard.experts
-    )
-    if dense:
-        weights = weights.gather(1, index)
+    dense = tpn._dense_routing(shard, index, weights)
+    gather = dense and index.shape[-1] == shard.experts
+    if gather:
+        weights = tpn._slot_weights(shard, index, weights)
     weights = weights.reshape(tokens, _route_width(weights, tokens))
+    routing = tpn._moe_checkpoint_routing()
+    if routing is not None:
+        index, weights = routing(shard.leaf, index, weights)
+    if dense and not gather:
+        weights = tpn._slot_weights(shard, index, weights)
+    group, ep = shard.group, shard.ep
+    shard.calls += 1
     # Each token goes once to every rank owning one of its experts.
     owner = torch.div(index, shard.per_rank, rounding_mode = "floor").clamp_(0, ep - 1)
     need = _destinations(owner, ep)
@@ -816,10 +818,26 @@ def _ep_experts(shard, prior, hidden, index, weights):
         EP_PADDING_STATS["masked_calls"] += 1
         EP_PADDING_STATS["pad_rows"] = EP_PADDING_STATS["pad_rows"] + (~keep).sum()
     dest, token = need.t().nonzero(as_tuple = True)  # grouped by destination rank
-    send = torch.bincount(dest, minlength = ep)
-    counts = torch.empty_like(send)
-    dist.all_to_all_single(counts, send, group = group)
-    send, recv = send.tolist(), counts.tolist()
+    call = _routing_call() if os.environ.get(_REPLAY_COUNTS_ENV, "1") != "0" else None
+    split = None
+    if call is not None and call[0].replaying:
+        split = _SPLIT_COUNTS.get(call[0], {}).get(call[1])
+        if split is not None and sum(split[0]) != dest.numel():
+            raise RuntimeError(
+                "Unsloth: an expert parallel checkpoint replay routed a different number of rows than its first "
+                f"pass ({dest.numel()} vs {sum(split[0])}); set {_REPLAY_COUNTS_ENV}=0 and report this."
+            )
+    if split is not None:
+        send, recv = split
+        EP_REPLAY_STATS["counts_reused"] += 1
+    else:
+        send = torch.bincount(dest, minlength = ep)
+        counts = torch.empty_like(send)
+        dist.all_to_all_single(counts, send, group = group)
+        send, recv = send.tolist(), counts.tolist()
+        if call is not None and not call[0].replaying:
+            _SPLIT_COUNTS.setdefault(call[0], {})[call[1]] = (send, recv)
+            EP_REPLAY_STATS["counts_stored"] += 1
     EP_PADDING_STATS["pairs_sent"] += sum(send)
     (got_index,) = _Exchange.apply(send, recv, group, index.index_select(0, token))
     got_x, got_w = _Exchange.apply(
@@ -843,8 +861,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
         y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
     idle = row.numel() == 0
+    recv_rows = got_x.shape[0]
+    tie = None
     if idle:
         # Nothing routed: zero row keeps expert grads defined; ranks run the exchange backward.
+        tie = got_x[:0].sum() + got_w[:0].sum()
         xc = got_x.new_zeros((1, x.shape[-1])) + got_x[:0].sum()
         ic = got_index.new_zeros((1, 1))
         wc = got_w.new_zeros((1, 1)) + got_w[:0].sum()
@@ -852,6 +873,9 @@ def _ep_experts(shard, prior, hidden, index, weights):
         xc = tpn._rows_gather(got_x, row)
         ic = (got_index[row, slot] - lo).unsqueeze(1)
         wc = got_w[row, slot].unsqueeze(1)
+    # The gathers' backward keeps only shapes and indices: drop the receive buffers before the experts run, so
+    # their peak does not also hold every received row.
+    del got_x, got_w, got_index
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
@@ -862,11 +886,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
     with tpn._expert_locals(shard), torch.no_grad() if no_grad else contextlib.nullcontext():
         yc = prior(xc, ic, wc)
     yc = yc.reshape(-1, yc.shape[-1])  # transformers 4.x gpt-oss returns [rows, 1, hidden]
-    y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
+    y_got = yc.new_zeros((recv_rows, yc.shape[-1]))
     if not idle:
         y_got = tpn._rows_add_(y_got, row, yc)
     elif no_grad:
-        y_got = y_got + (got_x[:0].sum() + got_w[:0].sum()).to(y_got.dtype)
+        y_got = y_got + tie.to(y_got.dtype)
         # Frozen inputs (experts-only LoRA): busy ranks still run the exchange backward through their experts.
         if (
             torch.is_grad_enabled()
@@ -941,21 +965,17 @@ def _split_mesh(mesh):
     return mesh["ep"], mesh[names[0]]
 
 
-def apply_expert_parallel(model, mesh = None):
-    """Shard MoE blocks' routed experts by index over the ep ranks once LoRA is attached; mesh is
-    1-D ep over all ranks or 2-D (replicas, ep), whose groups are replicas (expert grads summed);
-    every rank is data parallel; blocks whose experts cannot be cut exactly stay whole."""
-    import torch.distributed as dist
+def _fsdp2():
+    from . import fsdp2_native
+    return fsdp2_native
 
+
+def _ep_setup_plan(model, mesh, world):
+    """The checks apply_expert_parallel makes before changing a module; raises on refusal, changes nothing."""
     tpn = _tpn()
-    if mesh is None:
-        mesh = tpn._world_mesh()
-    if is_expert_parallel(model):
-        return model
     ep_refuse_composition(model)
     ep_mesh, rep_mesh = _split_mesh(mesh)
     ep, rank = ep_mesh.size(), ep_mesh.get_local_rank()
-    world = dist.get_world_size()
     if ep * (rep_mesh.size() if rep_mesh is not None else 1) != world:
         raise NotImplementedError(
             f"Unsloth: expert parallel needs ep x replicas = the world size ({world}), got ep {ep}; "
@@ -1009,6 +1029,57 @@ def apply_expert_parallel(model, mesh = None):
             raise NotImplementedError(message)
         reasons = sorted({str(p) for _, p in kept})[:3]
         raise ValueError(f"Unsloth: expert parallel found no shardable MoE block ({reasons}).")
+    return ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists
+
+
+def _agree_on_ep_plan(ep, sharded, listed, fused_lists):
+    import torch.distributed as dist
+
+    plan = (
+        ep,
+        tuple(type(b).__name__ for b in sharded),
+        tuple(type(b).__name__ for b in listed),
+        tuple(type(b).__name__ for b in fused_lists),
+    )
+    plans = [None] * dist.get_world_size()
+    dist.all_gather_object(plans, plan)
+    for r, other in enumerate(plans):
+        if other != plan:
+            raise ValueError(
+                f"Unsloth: apply_expert_parallel found different MoE blocks to shard on rank {r} "
+                f"(ep, sharded, per-expert lists, fused lists = {other}) than on rank {dist.get_rank()} "
+                f"({plan}); every rank must hold the same model."
+            )
+
+
+def apply_expert_parallel(model, mesh = None):
+    """Shard MoE blocks' routed experts by index over ep ranks; blocks that cannot be cut exactly stay whole."""
+    import torch.distributed as dist
+
+    tpn = _tpn()
+    if mesh is None:
+        mesh = tpn._world_mesh()
+    if is_expert_parallel(model):
+        return model
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    try:
+        ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists = _ep_setup_plan(
+            model, mesh, world
+        )
+        error = None
+    except Exception as exc:
+        error = exc
+    # Vote before any module changes: a rank whose plan alone raised would strand its peers in collectives.
+    if world > 1:
+        fsdp2 = _fsdp2()
+        if not fsdp2._all_ranks_agree(error is None, None):
+            fsdp2._raise_agreed_failure(
+                error, None, "Unsloth: apply_expert_parallel was refused on another rank"
+            )
+    if error is not None:
+        raise error
+    if world > 1:
+        _agree_on_ep_plan(ep, sharded, listed, fused_lists)
     for block in sharded:
         for wrapper in tpn._experts_chain(block)[
             :-1

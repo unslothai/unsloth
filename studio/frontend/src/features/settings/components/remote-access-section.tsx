@@ -206,7 +206,7 @@ function RemotePasswordRow({
   );
 }
 
-// `title`: the API screens show this same control as "Cloudflare HTTPS".
+// `title`: the API screens show this same control as "Global HTTPS".
 export function RemoteAccessSection({
   title = "Remote access",
   inline = false,

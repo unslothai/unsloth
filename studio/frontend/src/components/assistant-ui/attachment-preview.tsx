@@ -65,7 +65,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type TextPreviewState =
   | { status: "loading" }

@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import core.inference.api_monitor as api_monitor_module
+import routes.system_live as system_live
+from auth.authentication import get_current_subject
+from core.inference.api_monitor import ApiMonitor
+from routes.system_live import _Process, _Sample, build_reading
+
+
+def _sample(
+    at,
+    *,
+    cores,
+    disk = (0, 0),
+    network = (0, 0),
+    cpu_s = 0.0,
+    child = None,
+):
+    processes = [_Process(pid = 1, name = "Unsloth Studio", cpu_s = cpu_s, rss_bytes = 100, threads = 12)]
+    if child is not None:
+        processes.append(child)
+    return _Sample(
+        at = at,
+        cores = cores,
+        disk = disk,
+        network = network,
+        processes = processes,
+        started_at = 1_000.0,
+    )
+
+
+def test_first_reading_is_a_baseline_with_no_rates():
+    reading = build_reading(_sample(10.0, cores = [(1.0, 2.0)]), None)
+    assert reading["interval_s"] is None
+    assert reading["cpu"]["per_core_percent"] is None
+    assert reading["disk"] is None
+    assert reading["network"] is None
+    assert reading["process"]["cpu_percent"] is None
+    assert reading["process"]["threads"] == 12
+    assert reading["process"]["started_at"] == 1_000.0
+    assert reading["process"]["processes"] == [
+        {"pid": 1, "name": "Unsloth Studio", "cpu_percent": None, "rss_bytes": 100, "threads": 12}
+    ]
+
+
+def test_rates_are_deltas_over_the_window():
+    before = _sample(
+        10.0, cores = [(10.0, 100.0), (50.0, 100.0)], disk = (1_000, 2_000), network = (0, 0)
+    )
+    now = _sample(
+        12.0,
+        cores = [(60.0, 200.0), (50.0, 200.0)],
+        disk = (5_000, 2_000),
+        network = (4_000, 1_000),
+        cpu_s = 1.0,
+    )
+    reading = build_reading(now, before)
+    assert reading["interval_s"] == 2.0
+    assert reading["cpu"]["per_core_percent"] == [50.0, 0.0]
+    assert reading["disk"] == {"read_bytes_per_s": 2000.0, "write_bytes_per_s": 0.0}
+    assert reading["network"] == {"recv_bytes_per_s": 2000.0, "sent_bytes_per_s": 500.0}
+    assert reading["process"]["cpu_percent"] == 25.0
+
+
+def test_processes_rate_per_pid_and_a_new_child_has_no_rate_yet():
+    server = _Process(pid = 7, name = "llama-server", cpu_s = 10.0, rss_bytes = 5_000, threads = 4)
+    before = _sample(1.0, cores = [(0.0, 1.0), (0.0, 1.0)], cpu_s = 1.0, child = server)
+    busier = _Process(pid = 7, name = "llama-server", cpu_s = 12.0, rss_bytes = 6_000, threads = 4)
+    reading = build_reading(
+        _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)], cpu_s = 1.0, child = busier), before
+    )
+    rows = reading["process"]["processes"]
+    assert [(row["name"], row["cpu_percent"]) for row in rows] == [
+        ("llama-server", 100.0),
+        ("Unsloth Studio", 0.0),
+    ]
+    assert reading["process"]["threads"] == 16
+    restarted = _Process(pid = 9, name = "llama-server", cpu_s = 0.5, rss_bytes = 6_000, threads = 4)
+    reading = build_reading(
+        _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)], cpu_s = 1.0, child = restarted), before
+    )
+    assert [row["cpu_percent"] for row in reading["process"]["processes"]] == [None, 0.0]
+    assert reading["process"]["cpu_percent"] == 0.0
+
+
+def test_software_versions_are_cached(monkeypatch):
+    calls = []
+    monkeypatch.setattr(system_live, "_software", None)
+    monkeypatch.setattr(system_live, "_llama_cpp_version", lambda: calls.append(1) or "b9585")
+    monkeypatch.setattr(system_live, "_nvidia_versions", lambda: ("595.112.07", "13.2"))
+    first = system_live.software_versions()
+    assert first["llama_cpp"] == "b9585"
+    assert system_live.software_versions() is first
+    assert len(calls) == 1
+
+
+def test_a_counter_reset_reads_zero_not_negative():
+    before = _sample(1.0, cores = [(5.0, 10.0)], disk = (9_000, 9_000))
+    now = _sample(2.0, cores = [(6.0, 20.0)], disk = (10, 10))
+    assert build_reading(now, before)["disk"] == {"read_bytes_per_s": 0.0, "write_bytes_per_s": 0.0}
+
+
+def test_a_core_count_change_drops_per_core_figures():
+    before = _sample(1.0, cores = [(1.0, 2.0)])
+    now = _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)])
+    assert build_reading(now, before)["cpu"]["per_core_percent"] is None
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(system_live, "_previous", None)
+    monkeypatch.setattr(system_live, "_reading", None)
+    app = FastAPI()
+    app.include_router(system_live.router, prefix = "/api/system")
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    return TestClient(app)
+
+
+def test_route_reads_real_counters_and_shares_one_window(client, monkeypatch):
+    first = client.get("/api/system/live")
+    assert first.status_code == 200
+    assert first.json()["interval_s"] is None
+
+    clock = {"now": system_live._previous.at + 1.0}
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
+    second = client.get("/api/system/live").json()
+    assert second["interval_s"] == pytest.approx(1.0)
+    assert second["software"]["python"]
+    assert second["process"]["processes"][0]["rss_bytes"] > 0
+    assert isinstance(second["cpu"]["per_core_percent"], list)
+    assert all(0 <= value <= 100 for value in second["cpu"]["per_core_percent"])
+
+    clock["now"] += 0.1
+    assert client.get("/api/system/live").json() == second
+
+
+def test_route_retakes_the_baseline_after_a_long_gap(client, monkeypatch):
+    client.get("/api/system/live")
+    clock = {"now": system_live._previous.at + system_live.MAX_WINDOW_S + 60.0}
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
+    stale = client.get("/api/system/live").json()
+    assert stale["interval_s"] is None
+    assert stale["disk"] is None and stale["cpu"]["per_core_percent"] is None
+
+    clock["now"] += 1.0
+    assert client.get("/api/system/live").json()["interval_s"] == pytest.approx(1.0)
+
+
+def test_route_requires_auth():
+    app = FastAPI()
+    app.include_router(system_live.router, prefix = "/api/system")
+    assert TestClient(app).get("/api/system/live").status_code in (401, 403)
+
+
+def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    monitor.append_reply(entry_id, "a")
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+    for _ in range(20):
+        clock["now"] += 0.05
+        monitor.append_reply(entry_id, "b")
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
+    assert monitor.get(entry_id)["live_completion_tokens"] == 21
+
+    monitor.append_reply(entry_id, "rest", stamp_first_token = False)
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
+
+    monitor.finish(entry_id)
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+    assert monitor.get(entry_id)["live_completion_tokens"] is None
+
+
+def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    for _ in range(11):
+        monitor.mark_first_token(entry_id)
+        clock["now"] += 0.1
+    snapshot = monitor.get(entry_id)
+    assert snapshot["live_tok_per_sec"] == pytest.approx(10 / 1.1, abs = 0.01)
+    assert snapshot["live_completion_tokens"] == 11
+
+    for _ in range(10):
+        monitor.append_reply(entry_id, "b")
+        clock["now"] += 0.1
+    assert monitor.get(entry_id)["live_completion_tokens"] == 21
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20 / 2.1, abs = 0.01)
+
+    monitor.mark_first_token(entry_id, decoded = False)
+    assert monitor.get(entry_id)["live_completion_tokens"] == 21
+
+
+def test_streamed_tool_call_deltas_count_toward_the_live_rate(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    for position in range(11):
+        monitor.accumulate_openai_tool_call(
+            entry_id,
+            choice_index = 0,
+            tool_index = 0,
+            call_id = "call_1" if position == 0 else None,
+            name_fragment = "get_weather" if position == 0 else None,
+            arguments_fragment = "{" if position == 0 else "x",
+        )
+        clock["now"] += 0.1
+    snapshot = monitor.get(entry_id)
+    assert snapshot["live_completion_tokens"] == 11
+    assert snapshot["live_tok_per_sec"] == pytest.approx(10 / 1.1, abs = 0.01)
+
+
+class _Nic:
+    def __init__(self, received, sent):
+        self.bytes_recv = received
+        self.bytes_sent = sent
+
+
+class _Nics:
+    def __init__(self, nics):
+        self._nics = nics
+
+    def net_io_counters(self, pernic = False):
+        return self._nics
+
+
+def test_network_skips_loopback_but_not_a_nic_named_local_area_connection():
+    nics = {
+        "lo": _Nic(1_000, 1_000),
+        "lo0": _Nic(1_000, 1_000),
+        "Loopback Pseudo-Interface 1": _Nic(1_000, 1_000),
+        "Local Area Connection": _Nic(5, 7),
+        "Ethernet": _Nic(10, 20),
+    }
+    assert system_live._read_network(_Nics(nics)) == (15, 27)
+
+
+class _Temp:
+    def __init__(self, label, current):
+        self.label = label
+        self.current = current
+
+
+class _Sensors:
+    def __init__(self, chips):
+        self._chips = chips
+
+    def sensors_temperatures(self):
+        return self._chips
+
+
+def test_linux_cpu_temperature_prefers_the_package_sensor():
+    read = system_live._linux_cpu_temperature
+    intel = {"coretemp": [_Temp("Core 0", 70.0), _Temp("Package id 0", 64.0)]}
+    assert read(_Sensors(intel)) == 64.0
+    amd = {"nvme": [_Temp("Composite", 40.0)], "k10temp": [_Temp("Tctl", 55.5)]}
+    assert read(_Sensors(amd)) == 55.5
+    assert read(_Sensors({"cpu_thermal": [_Temp("", 48.0), _Temp("", 51.0)]})) == 51.0
+    assert read(_Sensors({"nvme": [_Temp("Composite", 40.0)]})) is None
+    assert read(object()) is None
+
+
+def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
+    clock = {"now": 1000.0}
+    reads = []
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(system_live, "_temperature", None)
+    monkeypatch.setattr(
+        system_live, "cpu_temperature_c", lambda: reads.append(1) or 40.0 + len(reads)
+    )
+
+    assert system_live._cached_cpu_temperature() == 41.0
+    clock["now"] += 1.0
+    assert system_live._cached_cpu_temperature() == 41.0
+    clock["now"] += system_live.TEMPERATURE_TTL_S
+    assert system_live._cached_cpu_temperature() == 42.0
+    assert len(reads) == 2

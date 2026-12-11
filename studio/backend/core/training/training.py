@@ -87,6 +87,10 @@ PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
 TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
+TORCHAO_4BIT_TRAINING_OPTIMIZER = "adamw_torch_4bit"
+TORCHAO_TRAINING_OPTIMIZERS = frozenset(
+    (TORCHAO_TRAINING_OPTIMIZER, TORCHAO_4BIT_TRAINING_OPTIMIZER)
+)
 # transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
 LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
     "lion_8bit",
@@ -275,7 +279,7 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
         and optimizer_key in XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
-    if optimizer_key == TORCHAO_TRAINING_OPTIMIZER and not _torchao_usable():
+    if optimizer_key in TORCHAO_TRAINING_OPTIMIZERS and not _torchao_usable():
         fallback = (
             XPU_SAFE_TRAINING_OPTIMIZER
             if device_backend == XPU_DEVICE_BACKEND
@@ -384,6 +388,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "full_finetuning_precision": values.get("full_finetuning_precision") or "default",
         "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
         "async_checkpoint": bool(values.get("async_checkpoint")),
+        "nvtx_ranges": bool(values.get("nvtx_ranges")),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
@@ -1374,6 +1379,7 @@ class TrainingBackend:
         self._xet_fallback_used: bool = False
         self._needs_xet_respawn: bool = False
         self._stderr_capture = None
+        self._exit_cause_baseline = None
 
         logger.info("TrainingBackend initialized (subprocess mode)")
 
@@ -2006,6 +2012,7 @@ class TrainingBackend:
                     event_queue = _CTX.Queue()
                     stop_queue = _CTX.Queue()
                     self._open_worker_stderr_capture()
+                    self._capture_exit_cause_baseline(config)
 
                     process_args, process_kwargs = account_process_spec(
                         "core.training.worker",
@@ -2754,6 +2761,7 @@ class TrainingBackend:
                         event_queue = _CTX.Queue()
                         stop_queue = _CTX.Queue()
                         self._open_worker_stderr_capture()
+                        self._capture_exit_cause_baseline(config)
                         process_args, process_kwargs = account_process_spec(
                             "core.training.worker",
                             "run_training_process",
@@ -3052,11 +3060,23 @@ class TrainingBackend:
                 text = capture.text()
             except Exception:
                 logger.debug("Could not read the training worker stderr sink", exc_info = True)
-        return unexpected_exit_message(
-            getattr(proc, "pid", None),
-            getattr(proc, "exitcode", None),
-            text,
-        )
+        pid = getattr(proc, "pid", None)
+        exitcode = getattr(proc, "exitcode", None)
+        cause = ""
+        try:
+            from utils.worker_exit_cause import explain_worker_exit
+            cause = explain_worker_exit(getattr(self, "_exit_cause_baseline", None), pid, exitcode)
+        except Exception:
+            logger.debug("Could not attribute the training worker exit", exc_info = True)
+        return unexpected_exit_message(pid, exitcode, text, cause)
+
+    def _capture_exit_cause_baseline(self, config: dict) -> None:
+        self._exit_cause_baseline = None
+        try:
+            from utils.worker_exit_cause import capture_baseline
+            self._exit_cause_baseline = capture_baseline(config.get("resolved_gpu_ids"))
+        except Exception:
+            logger.debug("Could not sample worker exit-cause counters", exc_info = True)
 
     @job_pump
     def _pump_loop(self) -> None:

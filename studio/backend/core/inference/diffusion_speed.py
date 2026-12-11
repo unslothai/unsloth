@@ -2036,10 +2036,21 @@ def _fused_vae_planned(pipe: Any) -> bool:
         return False
 
 
+def _rocm_fused_vae_planned(pipe: Any) -> bool:
+    """The ROCm layout-preserving RMS norm pass will patch this VAE (its Triton launches stay out of a compile)."""
+    if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
+        return False
+    try:
+        from . import diffusion_vae_fused  # noqa: PLC0415
+        return diffusion_vae_fused.rocm_will_install(getattr(pipe, "vae", None))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
     than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
-    if _fused_vae_planned(pipe):
+    if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
     from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
 

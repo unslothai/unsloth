@@ -20,7 +20,9 @@ type Adapter = {
   generateStudioTtsAudio: (
     text: string,
     signal?: AbortSignal,
-    options?: { model: string; voiceId: string },
+    voiceId?: string,
+    speechModel?: { path: string; variant?: string; automatic: boolean },
+    voiceMode?: { model: string; voiceId: string },
   ) => Promise<string>;
 };
 
@@ -74,6 +76,8 @@ function load(
       },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
+      "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": {
         markdownToSpeechText: (text: string) => text,
@@ -151,13 +155,13 @@ test("read aloud sends the saved voice chosen in Settings", async () => {
 
 test("voice mode names its own voice model and saved voice, not read aloud's", async () => {
   const { adapter, posted } = load("8f2c");
-  await adapter.generateStudioTtsAudio("hi", undefined, {
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, {
     model: "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
     voiceId: "",
   });
   assert.equal(posted[0].model, "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF");
   assert.equal("voice_id" in posted[0], false);
-  await adapter.generateStudioTtsAudio("hi", undefined, {
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, {
     model: "audio-cpp/audio.cpp-gguf/PocketTTS-GGUF",
     voiceId: "77aa",
   });
@@ -170,7 +174,7 @@ test("voice mode leaves read aloud's saved voice alone when its own is gone", as
     body: { detail: "That saved voice no longer exists." },
   });
   await assert.rejects(
-    adapter.generateStudioTtsAudio("hello", undefined, { model: "m", voiceId: "77aa" }),
+    adapter.generateStudioTtsAudio("hello", undefined, undefined, undefined, { model: "m", voiceId: "77aa" }),
   );
   assert.deepEqual(setVoiceIds, []);
 });

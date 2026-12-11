@@ -311,11 +311,13 @@ export function loadedContextFields(resp: {
   // Unknown, not a default: omitted when reading the window failed.
   const loaded = resp.context_length ?? null;
   // The NPU reports the ctx_size it loaded even when Lemonade gives no model limit.
+  // A managed engine (vLLM, Strata, ...) enforces the window it launched with.
   if (
     !isGguf &&
     !resp.is_mlx &&
     !resp.is_npu &&
-    resp.native_context_length == null
+    resp.native_context_length == null &&
+    resp.context_length_enforced !== true
   ) {
     return {
       loadedContextLength: null,

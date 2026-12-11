@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CharacterPatch } from "./api";
-import type { Character, CharacterDraft } from "./types";
+import type { Character, CharacterDraft, CharacterVoice } from "./types";
 
 // Mirrors the server's limits (cards.py), so the editor refuses what the save would reject.
 export const MAX_TAGS = 64;
@@ -37,6 +37,7 @@ export function blankDraft(): CharacterDraft {
     favorite: false,
     depthPrompt: null,
     characterBook: null,
+    voice: null,
   };
 }
 
@@ -47,7 +48,7 @@ export function draftOf(character: Character): CharacterDraft {
   return {
     name, description, personality, scenario, firstMes, alternateGreetings: [...alternateGreetings], mesExample,
     systemPrompt, postHistoryInstructions, creatorNotes, creator, characterVersion, tags: [...tags], talkativeness,
-    favorite, depthPrompt, characterBook,
+    favorite, depthPrompt, characterBook, voice: character.voice ? { ...character.voice } : null,
   };
 }
 
@@ -89,9 +90,10 @@ export function toSavePayload(draft: CharacterDraft): {
   fields: CharacterPatch & { name: string };
   clear: NonNullable<CharacterPatch["clear"]>;
 } {
-  const { depthPrompt, characterBook, ...rest } = draft;
+  const { depthPrompt, characterBook, voice, ...rest } = draft;
   const keepNote = Boolean(depthPrompt?.prompt.trim());
   const keepBook = Boolean(characterBook?.entries.length);
+  const keepVoice = hasVoice(voice);
   return {
     fields: {
       ...rest,
@@ -99,9 +101,22 @@ export function toSavePayload(draft: CharacterDraft): {
       alternateGreetings: draft.alternateGreetings.filter((g) => g.trim()),
       ...(keepNote ? { depthPrompt } : {}),
       ...(keepBook ? { characterBook } : {}),
+      ...(keepVoice ? { voice } : {}),
     },
-    clear: [...(keepNote ? [] : (["depthPrompt"] as const)), ...(keepBook ? [] : (["characterBook"] as const))],
+    clear: [
+      ...(keepNote ? [] : (["depthPrompt"] as const)),
+      ...(keepBook ? [] : (["characterBook"] as const)),
+      ...(keepVoice ? [] : (["voice"] as const)),
+    ],
   };
+}
+
+/** Whether a voice sets anything, so an all-default one is cleared instead of saved. */
+export function hasVoice(voice: CharacterVoice | null | undefined): voice is CharacterVoice {
+  return Boolean(
+    voice &&
+      (voice.engine || voice.studioModel || voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
+  );
 }
 
 /** Rounds into [min, max]; anything unparsable becomes `fallback`. */

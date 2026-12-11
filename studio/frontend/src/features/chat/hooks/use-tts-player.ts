@@ -173,7 +173,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       const request = () => {
         const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker } =
           useChatRuntimeStore.getState();
-        return generateStudioTtsAudio(sentence, abortRef.current?.signal, {
+        return generateStudioTtsAudio(sentence, abortRef.current?.signal, undefined, undefined, {
           model: selectedVoiceModelId,
           voiceId: voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "",
           speaker: voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker),

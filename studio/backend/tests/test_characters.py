@@ -319,6 +319,107 @@ def test_import_rejects_a_plain_image(client):
     assert "no character card" in response.json()["detail"]
 
 
+def test_replace_from_card_keeps_identity_favorite_and_picture(client):
+    original = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = original["id"]
+    client.patch(f"/api/characters/{character_id}", json = {"favorite": False})
+    newer = json.loads(json.dumps(V2))
+    newer["data"].update(
+        {"name": "Mira Reborn", "description": "New description.", "unknown_v2_field": "newer"}
+    )
+    newer["data"].pop("character_book", None)
+
+    replaced = client.post(
+        f"/api/characters/{character_id}/replace?filename=mira.json",
+        content = json.dumps(newer).encode(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    character = replaced.json()["character"]
+    assert character["id"] == character_id and character["name"] == "Mira Reborn"
+    assert character["description"] == "New description." and character["characterBook"] is None
+    # A JSON card has no picture, so the imported one stays; the card says fav but the user unset it.
+    assert character["favorite"] is False and character["avatarRev"] == original["avatarRev"]
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert exported["data"]["unknown_v2_field"] == "newer"
+
+    repictured = client.post(
+        f"/api/characters/{character_id}/replace?filename=mira.png",
+        content = _with_text(_png((10, 200, 90)), "chara", newer),
+    ).json()["character"]
+    assert repictured["avatarRev"] == original["avatarRev"] + 1
+
+    assert (
+        client.post(
+            f"/api/characters/{character_id}/replace?filename=x.png", content = _png()
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/characters/missing/replace?filename=x.json", content = json.dumps(newer).encode()
+        ).status_code
+        == 404
+    )
+
+
+def test_a_book_without_limits_keeps_them_unset_so_settings_defaults_apply(client):
+    character = _import(client, json.dumps(V2).encode(), "mira.json").json()["character"]
+    book = character["characterBook"]
+    assert book["scan_depth"] == 0 and book["token_budget"] == 0
+    exported = client.get(f"/api/characters/{character['id']}/export?format=json").json()
+    assert "scan_depth" not in exported["data"]["character_book"]
+    assert "token_budget" not in exported["data"]["character_book"]
+
+    own = json.loads(json.dumps(V2))
+    own["data"]["character_book"].update({"scan_depth": 7, "token_budget": 500})
+    kept = _import(client, json.dumps(own).encode(), "own.json").json()["character"][
+        "characterBook"
+    ]
+    assert kept["scan_depth"] == 7 and kept["token_budget"] == 500
+
+
+def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    assert character["voice"] is None
+
+    voice = {
+        "engine": "studio",
+        "studioModel": "audio-cpp/audio.cpp-gguf/Piper-TTS-GGUF",
+        "studioVoiceId": "v123",
+        "systemVoiceURI": "com.apple.voice.Ava",
+        "rate": 1.25,
+    }
+    patched = client.patch(f"/api/characters/{character_id}", json = {"voice": voice}).json()
+    assert patched["voice"] == voice
+    assert patched["extensions"]["custom_tool"] == {"keep": 1}
+    for bad in ({"rate": 9}, {"engine": "cloud"}):
+        assert (
+            client.patch(f"/api/characters/{character_id}", json = {"voice": bad}).status_code == 422
+        )
+
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["extensions"]["unsloth_voice"] = {"studioVoiceId": "from-card"}
+    replaced = client.post(
+        f"/api/characters/{character_id}/replace?filename=m.json",
+        content = json.dumps(newer).encode(),
+    ).json()["character"]
+    assert replaced["voice"] == voice
+
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert "unsloth_voice" not in exported["data"]["extensions"]
+    imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
+    assert imported["voice"] is None
+
+    cleared = client.patch(f"/api/characters/{character_id}", json = {"clear": ["voice"]}).json()
+    assert cleared["voice"] is None and cleared["extensions"]["custom_tool"] == {"keep": 1}
+    created = client.post(
+        "/api/characters",
+        json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
+    ).json()
+    assert created["voice"] == {"providerVoice": "nova"}
+
+
 def test_create_validates_and_uploads_a_portrait(client):
     assert client.post("/api/characters", json = {"name": "  "}).status_code == 422
     created = client.post("/api/characters", json = {"name": "Rowan", "firstMes": "Yo."}).json()
@@ -673,7 +774,21 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     listed = client.get("/api/characters").json()["characters"]
     starters = [c for c in listed if "Starter" in c["tags"]]
     assert len(starters) == len(STARTERS)
-    assert all(c["hasAvatar"] and c["creator"] == "Unsloth Studio" for c in starters)
+    assert {c["name"] for c in starters} == {
+        "Leo",
+        "Rin Takeda",
+        "Valentin Ashcombe",
+        "Kip",
+        "Brannoc Steele",
+        "Elowen",
+        "Kael Ardent",
+        "Dr. Vivienne Hart",
+        "Julian Cross",
+        "Magnus Fairweather",
+        "Ashvin Varendra",
+        "Sloane Mercer",
+    }
+    assert all(c["hasAvatar"] and c["creator"] == "Unsloth" for c in starters)
     rin = next(c for c in starters if c["name"] == "Rin Takeda")
     full = client.get(f"/api/characters/{rin['id']}").json()
     assert full["firstMes"] and full["alternateGreetings"] and full["characterBook"]["entries"]
@@ -690,13 +805,21 @@ def test_starter_characters_arrive_once_with_portraits_and_stay_deleted(client):
     assert all(c["name"] != "Rin Takeda" for c in again)
 
 
+def test_starters_list_in_the_curated_order(client):
+    from core.characters.starters import STARTER_DIR, STARTERS
+
+    names = [json.loads((STARTER_DIR / f"{s}.json").read_text())["data"]["name"] for s in STARTERS]
+    listed = client.get("/api/characters").json()["characters"]
+    assert [c["name"] for c in listed if "Starter" in c["tags"]] == names[::-1]
+
+
 def test_starter_cards_are_original_and_export_cleanly(client):
     from core.characters.starters import STARTER_DIR, STARTERS
 
     for starter in STARTERS:
         card = json.loads((STARTER_DIR / f"{starter}.json").read_text())
         data = card["data"]
-        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth Studio"
+        assert card["spec"] == "chara_card_v2" and data["creator"] == "Unsloth"
         text = json.dumps(data, ensure_ascii = False)
         assert "\u2014" not in text and "\u2013" not in text
         assert (STARTER_DIR / f"{starter}.webp").read_bytes()[8:12] == b"WEBP"
