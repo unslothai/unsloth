@@ -311,6 +311,55 @@ test("without a model a closing thanks or nudge does not become the title", () =
   );
 });
 
+test("without a model a closing thanks in another language does not become the title", () => {
+  for (const thanks of [
+    "Muchas gracias",
+    "Merci beaucoup",
+    "Vielen Dank",
+    "Muito obrigado",
+    "Grazie mille",
+    "Большое спасибо",
+    "बहुत बहुत धन्यवाद",
+  ]) {
+    assert.equal(
+      heuristicChatTitle([
+        message(0, "user", text("How do I fine-tune Llama 3 with LoRA on a single GPU?")),
+        message(1, "assistant", text("## LoRA fine-tuning on one GPU\nUse **QLoRA** with 4-bit quantization.")),
+        message(2, "user", text(thanks)),
+      ]),
+      "LoRA on a single GPU",
+      thanks,
+    );
+  }
+});
+
+test("without a model a newest message that is more than a thanks still names the chat", () => {
+  for (const [last, title] of [
+    ["Mille Miglia race history and cars", "Mille Miglia race history and cars"],
+    ["Grazie mille restaurant reviews", "Grazie mille restaurant reviews"],
+    ["Dank memes generator in Python", "Dank memes generator in Python"],
+    ["बहुत अच्छा गाना लिखो", "बहुत अच्छा गाना लिखो"],
+    ["Dank memes", "Dank memes"],
+    ["Docker? Docker!", "Docker"],
+    ["Kubernetes kubernetes", "Kubernetes kubernetes"],
+    ["Gracias. ¿Y cómo exporto a GGUF?", "Exporto a GGUF"],
+    ['Explain "merci beaucoup"', "Merci beaucoup"],
+    ['How do I use "vielen Dank"?', "Vielen Dank"],
+    ['Is "merci beaucoup" OK?', "Merci beaucoup"],
+    ["Merci beaucoup vs vielen Dank", "Merci beaucoup vs vielen Dank"],
+  ]) {
+    assert.equal(heuristicChatTitle([message(0, "user", text(last))]), title);
+    assert.equal(
+      heuristicChatTitle([
+        message(0, "user", text("How do I fine-tune Llama 3 with LoRA on a single GPU?")),
+        message(1, "assistant", text("Use QLoRA with 4-bit quantization.")),
+        message(2, "user", text(last)),
+      ]),
+      title,
+    );
+  }
+});
+
 test("without a model text with no spaced words keeps its first line", () => {
   assert.equal(heuristicChatTitle([message(0, "user", text("如何用Python读取CSV文件？"))]), "如何用Python读取CSV文件");
   assert.equal(heuristicChatTitle([]), null);
