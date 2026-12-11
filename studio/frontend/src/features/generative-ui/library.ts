@@ -316,8 +316,7 @@ const Stack = defineComponent({
           gap: SPACE[props.gap ?? "m"],
           alignItems: ALIGN[props.align ?? "stretch"],
           justifyContent: JUSTIFY[justify ?? "start"],
-          flexWrap:
-            props.wrap ?? (direction === "row" ? "wrap" : "nowrap"),
+          flexWrap: (props.wrap ?? direction === "row") ? "wrap" : "nowrap",
           minWidth: 0,
         },
       },

@@ -95,6 +95,17 @@ test("a bounded fractional discrete slider remains usable", () => {
   assert.doesNotMatch(html, /invalid range or too many choices/);
 });
 
+test("Stack translates explicit wrap flags and defaults to wrapping rows only", () => {
+  for (const direction of ["row", "column"]) {
+    for (const wrap of [true, false, undefined]) {
+      const args = wrap === undefined ? "" : `, "m", "start", "start", ${wrap}`;
+      const html = render(`root = Stack([TextContent("Item")], "${direction}"${args})`);
+      const expected = (wrap ?? direction === "row") ? "wrap" : "nowrap";
+      assert.match(html, new RegExp(`flex-wrap:${expected}`));
+    }
+  }
+});
+
 test("cards made of form controls wrap by default", () => {
   const ui = `root = Stack([Card([FormControl("Miles", Input("miles")), FormControl("Hours", Input("hours"))])])`;
   assert.match(render(ui), /unsloth-openui-card--controls/);

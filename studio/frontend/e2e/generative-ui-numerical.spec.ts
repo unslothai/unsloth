@@ -45,6 +45,28 @@ async function replayTool(page: Page, ui: string, prompt: string) {
   return () => requests;
 }
 
+test("a wrapping row keeps cards and controls inside a narrow chat", async ({ page }) => {
+  await openChat(page);
+  await replayTool(page, [
+    'root = Stack([a, b], "row", "m", "start", "start", true)',
+    'a = Card([FormControl("First", Input("first", "First entry"))])',
+    'b = Card([FormControl("Second", Input("second", "Second entry"))])',
+  ].join("\n"), "Show two cards.");
+  const row = page.locator(rootSelector).locator(".unsloth-openui-stack").first();
+  await expect(row).toHaveCSS("flex-wrap", "wrap");
+  for (const width of [720, 390]) {
+    await page.setViewportSize({ width, height: 840 });
+    const second = row.getByPlaceholder("Second entry");
+    await second.fill("usable");
+    await expect(second).toHaveValue("usable");
+    await expect.poll(() => row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    if (width === 390) {
+      const first = row.getByPlaceholder("First entry");
+      expect((await second.boundingBox())!.y).toBeGreaterThan((await first.boundingBox())!.y);
+    }
+  }
+});
+
 test("guarded numeric input recalculates after empty and malformed values", async ({ page }) => {
   await openChat(page);
   const requests = await replayTool(page, [
