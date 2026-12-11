@@ -37,7 +37,7 @@ def test_api_monitor_entries_and_expanded_text_can_shrink():
         and any(token.startswith("gap-") for token in literal.split())
         and not any(token.startswith("max-w-") for token in literal.split())
     ]
-    # The collapsed and the expanded entry card; the page <main> is width-capped, not a card.
+    # The lifecycle and request row cards; the width-capped <main> is not one.
     assert len(entry_cards) >= 2, "the API monitor entry card containers moved; re-derive this"
     for tokens in entry_cards:
         assert "min-w-0" in tokens, sorted(tokens)
