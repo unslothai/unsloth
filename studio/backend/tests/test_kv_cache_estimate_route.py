@@ -1012,8 +1012,6 @@ class TestTheInheritedEnvironmentIsPriced:
 
 
 class TestPooledEmbeddingAutoContext:
-    """Auto prices a mean or CLS pooled model at the context load_model launches (#22358)."""
-
     _POOLED = {**_SWA_MODEL, "context_length": 262144}
 
     @pytest.mark.parametrize("pooling_type", [1, 2])
@@ -1028,7 +1026,6 @@ class TestPooledEmbeddingAutoContext:
         assert auto["n_ctx"] == _POOLED_AUTO_MAX_CTX
         assert auto["native_context"] == 262144
         assert auto["context_is_pinned"] is False
-        # The cache is the one the launched context allocates, not the header's.
         assert auto["kv_bytes"] == typed["kv_bytes"]
 
     @pytest.mark.parametrize(
