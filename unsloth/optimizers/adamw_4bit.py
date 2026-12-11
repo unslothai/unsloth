@@ -879,6 +879,12 @@ class AdamW4bit(torch.optim.Optimizer):
 
     @torch.no_grad()
     def step(self, closure = None):
+        if torch.cuda.is_initialized() and torch.cuda.is_current_stream_capturing():
+            # The step count, bias corrections and seeds are host values baked into the launches: a replayed
+            # graph would repeat one step's scalars and never advance the state's step.
+            raise RuntimeError(
+                "Unsloth: AdamW4bit cannot be captured in a CUDA graph; call step() eagerly."
+            )
         loss = None
         if closure is not None:
             with torch.enable_grad():

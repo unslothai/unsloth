@@ -399,3 +399,22 @@ def test_failure_after_the_update_kernel_is_not_replayed_interpreted(tmp_path):
     )
     assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
     assert "ADAMW4BIT_NO_REPLAY_OK" in out.stdout
+
+
+def test_step_refuses_cuda_graph_capture(monkeypatch):
+    # Host-side step scalars would be baked into a captured graph and repeated on every replay.
+    import torch
+
+    from unsloth.optimizers.adamw_4bit import AdamW4bit
+
+    p = torch.nn.Parameter(torch.ones(8))
+    p.grad = torch.ones(8)
+    opt = AdamW4bit([p])
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    with pytest.raises(RuntimeError, match = "CUDA graph"):
+        opt.step()
+    assert torch.equal(p.detach(), torch.ones(8))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    opt.step()
+    assert not torch.equal(p.detach(), torch.ones(8))
