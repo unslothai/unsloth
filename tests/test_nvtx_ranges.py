@@ -1,8 +1,7 @@
-"""UNSLOTH_NVTX=1 phase ranges: CPU only, no downloads.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-The helper module is loaded from its file so the test does not import the full unsloth package (which needs an
-accelerator). The trainer wiring is checked at source level.
-"""
+"""UNSLOTH_NVTX=1 phase ranges, CPU only. The module is loaded from its file: importing unsloth needs an accelerator."""
 
 import importlib.util
 import os
@@ -117,7 +116,6 @@ def test_grpo_phase_ranges(monkeypatch):
         "unsloth::grpo_score",
     ):
         assert phase in names
-    # The class is untouched: other instances keep the plain methods.
     assert not getattr(FakeGRPO._generate, "_unsloth_nvtx_wrapped", False)
 
 
@@ -149,7 +147,6 @@ def test_range_outside_compile_adds_no_graph_break(monkeypatch):
 def test_trainer_wiring_source():
     trainer_src = (ROOT / "unsloth" / "trainer.py").read_text()
     rl_src = (ROOT / "unsloth" / "models" / "rl.py").read_text()
-    # trl trainers (SFT, UnslothTrainer) via the patched __init__, RL generated trainers via the template.
     assert "_maybe_install_nvtx_ranges(self)" in trainer_src
     assert "if _NVTX_ENABLED:" in trainer_src
     assert "maybe_install_nvtx_ranges(self)" in rl_src

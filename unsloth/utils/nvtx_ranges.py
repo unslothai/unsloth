@@ -1,20 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_NVTX=1: named phase ranges for nsys and torch.profiler traces.
-
-Ranges: unsloth::forward (compute_loss), unsloth::backward (accelerator.backward), unsloth::optimizer_step
-(between the on_pre_optimizer_step and on_optimizer_step callbacks), and for GRPO style trainers
-unsloth::grpo_generate_and_score, unsloth::grpo_generate, unsloth::grpo_score (reward functions) and
-unsloth::grpo_logprobs.
-
-Each range is a torch.profiler record_function (visible to torch.profiler on CPU, CUDA and ROCm) plus a
-torch.cuda.nvtx push / pop when CUDA is available (visible to nsys without emit_nvtx). Under
-torch.autograd.profiler.emit_nvtx the record_function also emits NVTX, so the name shows twice there.
-
-The env var is read once at import. When it is off nothing is wrapped and no callback is added, so the
-training step runs the exact same code as before. The wrappers sit on trainer methods, outside any
-torch.compile region, so they add no graph breaks.
+"""Opt-in UNSLOTH_NVTX=1 phase ranges (unsloth::forward, backward, optimizer_step, grpo_*) for nsys and
+torch.profiler. Read once at import: off wraps nothing. Ranges sit on trainer methods, outside torch.compile.
 """
 
 import functools
@@ -97,13 +85,11 @@ def _wrap_method(obj, attr, name):
             return original(*args, **kwargs)
 
     wrapped._unsloth_nvtx_wrapped = True
-    # Instance attribute: shadows the bound method for this object only, the class stays untouched.
     setattr(obj, attr, wrapped)
     return True
 
 
-# (method, range) pairs for GRPO style trainers. _generate is the TRL >= 0.20 entry; older TRL generates inside
-# _generate_and_score_completions, which still gets the outer range.
+# _generate is TRL >= 0.20 only; older TRL still gets the outer range.
 _RL_METHODS = (
     ("_generate_and_score_completions", "unsloth::grpo_generate_and_score"),
     ("_generate", "unsloth::grpo_generate"),
