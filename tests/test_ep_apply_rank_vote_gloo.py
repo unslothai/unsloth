@@ -99,12 +99,14 @@ def _scenario(rank, world, scenario):
         os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"] = "0" if rank == 1 else "1"
     model = _tiny_moe(2 if scenario == "per_rank" else 4)
     blocks = tpn.moe_blocks_with_experts(model)
+    fused = blocks[0].experts.__dict__.get("num_experts") is not None
+    if scenario in ("per_rank", "layers", "preload") and not fused:
+        # transformers 4.x: per-expert lists split ceil(E / ep) per rank, whatever the environment.
+        return {"skip": "fused expert stacks need transformers 5"}
     if scenario == "layers":
         # Same block class sharded on each rank, but a different layer kept whole.
         blocks[rank].experts._unsloth_qat_lora_merged_stacks = True
     if scenario == "preload":
-        if blocks[0].experts.__dict__.get("num_experts") is None:
-            return {"skip": "fused expert stacks need transformers 5"}
         for index, block in enumerate(blocks):
             leaf = block.experts
             ranks = (1, 0) if rank == 1 and index == 1 else (0, 1)  # stale load-time rank order
@@ -220,7 +222,7 @@ def _refused_unchanged(scenario, needle, **kwargs):
     assert all(r is not None and "crash" not in r for r in results), results
     if any("skip" in r for r in results):
         import pytest
-        pytest.skip(results[0]["skip"])
+        pytest.skip(reason = f"the layout this case varies is fixed here: {results[0]['skip']}")
     _assert_own_tree(results)
     for rank, r in enumerate(results):
         assert r["error"] is not None and needle in r["error"], (rank, r)
