@@ -3,13 +3,16 @@
 
 """Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
 pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
-(T4) or bf16 (eager loads: GGUF, speed off) CUDA non-ROCm, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0
-(all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only)."""
+(T4) or bf16 (eager loads: GGUF, speed off) CUDA, or ROCm on a measured arch (gfx1151) with Triton 3.6 or 3.8+, no grad,
+not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0 (all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only),
+UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only), UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0 (ROCm only)."""
 
 from __future__ import annotations
 
 import functools
 import os
+import re
+import sys
 import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
@@ -23,6 +26,13 @@ WAN_FUSED_ANY_LENGTH_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ANY_LENGTH"
 # bf16 loads only (fp16 stays on): UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0
 WAN_FUSED_BF16_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_BF16"
 WAN_LEAN_TEMB_ENV = "UNSLOTH_DIFFUSION_WAN_LEAN_TEMB"
+# ROCm only (NVIDIA unchanged): UNSLOTH_DIFFUSION_WAN_FUSED_ROCM=0
+WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
+# ROCm archs where the fused block was measured faster than stock with the self-check passing; others keep stock.
+_ROCM_ARCHS = frozenset({"gfx1151"})
+# Measured stacks: Triton 3.6 (Linux ROCm wheels) and 3.8+ (Windows ROCm). 3.7.x miscompiles on gfx1151
+# (triton#11378, fixed in 3.8), so it keeps stock.
+_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
 # Self-check tokens (the full stock reference at 1280x704x121 needs ~4 GiB of float32 modulation); a multiple of 16.
 _VERIFY_TOKENS = 4096
 _MODULE = "diffusers.models.transformers.transformer_wan"
@@ -52,6 +62,69 @@ def _bf16_disabled() -> bool:
     return (os.environ.get(WAN_FUSED_BF16_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
+def _rocm_disabled() -> bool:
+    return (os.environ.get(WAN_FUSED_ROCM_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _triton_version() -> tuple:
+    try:
+        import triton
+        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    except Exception:  # noqa: BLE001
+        return (0, 0)
+
+
+def _rocm_triton_ok() -> bool:
+    v = _triton_version()
+    return v == _ROCM_TRITON_MEASURED[0] or v >= _ROCM_TRITON_MEASURED[1]
+
+
+def _rocm_toolchain_ok() -> bool:
+    """Windows Triton builds its launcher with MSVC: without the CRT headers every JIT fails, so keep stock."""
+    if sys.platform != "win32":
+        return True
+    try:
+        from .._msvc_env import crt_headers_reachable
+        return bool(crt_headers_reachable())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+@functools.lru_cache(maxsize = 16)
+def _rocm_card_ok(index: Optional[int]) -> bool:
+    """Card ``index`` (None: the current one) is a measured arch; a mixed-GPU host may hold others."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        props = torch.cuda.get_device_properties(
+            torch.cuda.current_device() if index is None else index
+        )
+        arch = str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return arch in _ROCM_ARCHS
+
+
+def _device_index(device: Any) -> Optional[int]:
+    try:
+        import torch
+        return torch.device(device).index
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wanted(device: Any) -> bool:
+    return (
+        not _rocm_disabled()
+        and _rocm_triton_ok()
+        and _rocm_toolchain_ok()
+        and _rocm_card_ok(_device_index(device))
+    )
+
+
 def _dtypes() -> tuple:
     """Activation dtypes the fused block takes: fp16, and bf16 unless UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0."""
     import torch
@@ -59,8 +132,9 @@ def _dtypes() -> tuple:
 
 
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
-    """An fp16 or bf16 CUDA (non-ROCm) load with Triton available; fp32 loads keep the stock forward. A compiled block
-    traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, speed off)."""
+    """An fp16 or bf16 CUDA load with Triton available (ROCm: a measured arch and Triton, see _rocm_wanted); fp32 loads
+    keep the stock forward. A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks
+    (GGUF, speed off, ROCm without a passing compile probe)."""
     if disabled():
         return False
     try:
@@ -69,7 +143,7 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
         return False
     if dtype not in _dtypes() or not str(device).startswith("cuda"):
         return False
-    if is_rocm_torch(torch):
+    if is_rocm_torch(torch) and not _rocm_wanted(device):
         return False
     return _kernels() is not None
 
@@ -79,10 +153,12 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
 def _kernels() -> Optional[dict]:
     """Build the Triton kernels once; None when Triton is unavailable (the stock forward then stays)."""
     try:
+        import torch
         import triton
         import triton.language as tl
     except Exception:  # noqa: BLE001
         return None
+    rocm = is_rocm_torch(torch)
 
     # L only splits the row id into (sample, token): no alignment depends on it.
     any_length = (os.environ.get(WAN_FUSED_ANY_LENGTH_ENV) or "").strip().lower() not in (
@@ -93,12 +169,21 @@ def _kernels() -> Optional[dict]:
     )
     unspec = ["L"] if any_length else []
 
-    @triton.jit
-    def _mul_rn(a, b):
-        # enable_fp_fusion=False is not enough (ptxas forms FFMA2 on sm_100), hence inline PTX.
-        return tl.inline_asm_elementwise(
-            "mul.rn.f32 $0, $1, $2;", "=r,r,r", [a, b], dtype = tl.float32, is_pure = True, pack = 1
-        )
+    if rocm:
+        # AMDGPU has no PTX; with enable_fp_fusion=False the AMD backend's LLVM keeps the multiply and the add
+        # separately rounded (no v_fma), which the per-device self-check confirms bit for bit.
+        @triton.jit
+        def _mul_rn(a, b):
+            return a * b
+
+    else:
+
+        @triton.jit
+        def _mul_rn(a, b):
+            # enable_fp_fusion=False is not enough (ptxas forms FFMA2 on sm_100), hence inline PTX.
+            return tl.inline_asm_elementwise(
+                "mul.rn.f32 $0, $1, $2;", "=r,r,r", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+            )
 
     @triton.jit(do_not_specialize = unspec)
     def _modnorm(
@@ -371,6 +456,9 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     import torch
 
     if not torch.is_tensor(x) or x.dtype not in _dtypes() or not x.is_cuda or x.dim() != 3:
+        return False
+    # ROCm: per call, so a kill switch set after load and a block on an unmeasured card of a mixed host keep stock
+    if is_rocm_torch(torch) and (_rocm_disabled() or not _rocm_card_ok(x.device.index)):
         return False
     if torch.is_grad_enabled() and (
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
