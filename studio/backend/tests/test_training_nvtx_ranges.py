@@ -59,7 +59,9 @@ def test_core_reads_the_same_variable():
 
     core = Path(__file__).resolve().parents[3] / "unsloth" / "utils" / "nvtx_ranges.py"
     if not core.exists():
-        pytest.skip("Core source tree not next to Studio")
+        pytest.skip(
+            reason = "an installed Studio ships without the Core source tree, so there is no file to read"
+        )
     assert 'os.environ.get("UNSLOTH_NVTX"' in core.read_text(encoding = "utf-8")
 
 
