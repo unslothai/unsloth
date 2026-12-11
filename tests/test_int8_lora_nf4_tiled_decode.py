@@ -191,14 +191,15 @@ def test_tiles_are_views_and_leave_the_quant_state_alone():
 
 
 def test_bitsandbytes_quantized_weight_tiles_bitwise(monkeypatch):
+    w = torch.randn(2 * ROWS + 40, 128, dtype = torch.bfloat16)
     try:
-        w = torch.randn(2 * ROWS + 40, 128, dtype = torch.bfloat16)
         packed, qs = bnb_functional.quantize_4bit(
             w, blocksize = 64, compress_statistics = True, quant_type = "nf4"
         )
-        full = bnb_functional.dequantize_4bit(packed, qs)
     except Exception as error:  # pragma: no cover - backend specific
         pytest.skip(f"bitsandbytes CPU NF4 unavailable: {error}")
+    # Outside the skip: a failing decode is a regression, not a missing backend.
+    full = bnb_functional.dequantize_4bit(packed, qs)
     monkeypatch.setattr(
         int8_lora, "_nf4_dense", lambda p, q, d: bnb_functional.dequantize_4bit(p, q)
     )
@@ -224,3 +225,39 @@ def test_attach_estimate_prices_one_decoded_chunk():
     packed.quant_state = qs
     _, peak = f8t._nf4_int8_growth([base])
     assert peak == codes * N * K + 2 * N * K + 16 * ROWS * K
+
+
+def test_offloaded_weight_moves_once_not_per_tile(monkeypatch):
+    # A host-offloaded base refreshed on its compute device: the packed weight is copied
+    # once, and every tile decodes from a view of that copy.
+    from unsloth.kernels import utils as kernel_utils
+
+    N, K = 2 * ROWS + 8, 128
+    packed, qs = _nf4(N, K, torch.bfloat16, torch.uint8, True, 64)
+    device = torch.device("meta")
+    seen = []
+    monkeypatch.setattr(
+        kernel_utils,
+        "fast_dequantize",
+        lambda p, q: seen.append(p.device)
+        or torch.empty(tuple(q.shape), dtype = q.dtype, device = p.device),
+    )
+    moves = []
+    to = torch.Tensor.to
+
+    def counting_to(self, *args, **kwargs):
+        out = to(self, *args, **kwargs)
+        if (
+            self.device.type == "cpu"
+            and out.device == device
+            and self.untyped_storage().data_ptr() == packed.untyped_storage().data_ptr()
+        ):
+            moves.append(self.numel())
+        return out
+
+    monkeypatch.setattr(torch.Tensor, "to", counting_to)
+    wq, ws = int8_lora.quantize_nf4_weight(packed, qs, device)
+    assert int8_lora.nf4_row_tiles(packed, qs)
+    assert seen == [device] * 3
+    assert moves == [packed.numel()]
+    assert wq.device == ws.device == device

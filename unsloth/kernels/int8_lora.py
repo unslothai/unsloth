@@ -1481,6 +1481,9 @@ def quantize_nf4_weight(
     N, K = (int(x) for x in quant_state.shape)
     if not nf4_row_tiles(weight, quant_state, rows_per_chunk):
         return quantize_weight(_nf4_dense(weight, quant_state, device), rows_per_chunk)
+    if weight.device != device:
+        # Host-offloaded base: one packed transfer, not one blocking copy per tile.
+        weight = weight.to(device)
 
     def read_rows(r0, r1):
         _count("nf4_tile_decode")
