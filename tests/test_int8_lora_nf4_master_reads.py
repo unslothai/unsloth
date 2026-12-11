@@ -346,3 +346,22 @@ def test_generic_merge_from_the_16bit_checkpoint_leaves_masters_in_host_ram(
             model, None, str(tmp_path / "out"), save_method = "merged_16bit", push_to_hub = False
         )
     assert seen == [True]
+
+
+def test_overlapping_exports_keep_the_lazy_reader_until_the_last_one_ends(monkeypatch):
+    import unsloth_zoo.saving_utils as zoo_saving
+    from unsloth.models import float8_training as f8t
+
+    def reader(module, *args, **kwargs):
+        return "decoded"
+
+    monkeypatch.setattr(zoo_saving, "dequantize_module_weight", reader)
+    first = f8t.int8_nf4_masters_resident(None)
+    second = f8t.int8_nf4_masters_resident(None)
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    # The second export is still decoding: its layers must still go through the wrapper.
+    assert getattr(zoo_saving.dequantize_module_weight, "_unsloth_lazy_master", False)
+    second.__exit__(None, None, None)
+    assert zoo_saving.dequantize_module_weight is reader

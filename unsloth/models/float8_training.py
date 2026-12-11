@@ -10,6 +10,7 @@ import contextlib
 import functools
 import os
 import re
+import threading
 import types
 from typing import Optional
 from functools import lru_cache
@@ -2346,6 +2347,10 @@ def _lazy_master_reader(dequantize):
     return dequantize_module_weight
 
 
+_LAZY_READER_LOCK = threading.Lock()
+_LAZY_READER_USERS = [0]
+
+
 @contextlib.contextmanager
 def int8_nf4_masters_resident(model):
     """For an export that decodes the live 4-bit base (unsloth_zoo's dequant merge base): each converted base's
@@ -2360,15 +2365,20 @@ def int8_nf4_masters_resident(model):
         getattr(zoo_saving, "dequantize_module_weight", None) if zoo_saving is not None else None
     )
     if callable(reader):
-        if getattr(reader, "_unsloth_lazy_master", False):
-            yield
-            return
-        zoo_saving.dequantize_module_weight = _lazy_master_reader(reader)
+        # Counted: overlapping exports (two threads) share the wrapper; the last one out takes it off.
+        with _LAZY_READER_LOCK:
+            current = zoo_saving.dequantize_module_weight
+            if not getattr(current, "_unsloth_lazy_master", False):
+                zoo_saving.dequantize_module_weight = _lazy_master_reader(current)
+            _LAZY_READER_USERS[0] += 1
         try:
             yield
         finally:
-            if getattr(zoo_saving.dequantize_module_weight, "_unsloth_lazy_master", False):
-                zoo_saving.dequantize_module_weight = reader
+            with _LAZY_READER_LOCK:
+                _LAZY_READER_USERS[0] -= 1
+                current = zoo_saving.dequantize_module_weight
+                if _LAZY_READER_USERS[0] == 0 and getattr(current, "_unsloth_lazy_master", False):
+                    zoo_saving.dequantize_module_weight = current.__wrapped__
         return
     try:
         owner = _fp8_lora_owner(model)
