@@ -167,7 +167,22 @@ export function createConnectionProfilesController(
     if (!profile) throw new Error(`Unknown connection profile: ${profileId}`);
     if (state.selectedProfileId === profile.id) return false;
     if (!(await confirmHubTransport(profile.hubUrl, deps))) return false;
-    const verified = await deps.verifyHub(profile.hubUrl);
+    let verified: unknown;
+    try {
+      verified = await deps.verifyHub(profile.hubUrl);
+    } catch (cause) {
+      // An identity refusal from the verifier (a healthy Studio backend with
+      // no install identity) retires the paired session like the hook paths
+      // do; transport failures keep it.
+      if (
+        typeof cause === "object" &&
+        cause !== null &&
+        (cause as { code?: unknown }).code === "hub-identity-missing"
+      ) {
+        deps.clearProfileSession(profile.id);
+      }
+      throw cause;
+    }
     const hubId = assertPinnedHubIdentity(profile, verified);
     if (!profile.hubId && hubId) {
       // A profile stored before pinning existed pins on this verified select.

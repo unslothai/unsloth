@@ -664,6 +664,42 @@ test("recovery sign-in cannot bypass an identity refusal", async (t) => {
   assert.deepEqual(run.clearedSessions, ["office", "office"]);
 });
 
+test("an identity-less hub is fenced like an identity change, not a transport failure", async (t) => {
+  const missingIdentity = () =>
+    Object.assign(new Error("The Studio hub did not report an install identity."), {
+      code: "hub-identity-missing",
+    });
+  const run = backendHarness(t, {
+    profileState: {
+      profiles: [
+        {
+          id: "office",
+          name: "Office",
+          hubUrl: "https://studio.example.com/base",
+          hubId: "original-install",
+        },
+      ],
+      selectedProfileId: "office",
+    },
+    verify: async () => {
+      throw missingIdentity();
+    },
+  });
+
+  // Connect: a healthy Studio backend with no identity retires the session.
+  const refused = await run.settle();
+  assert.equal(refused.status, "error");
+  assert.deepEqual(run.clearedSessions, ["office"]);
+  assert.ok(refused.remoteRecovery);
+
+  // Recovery sign-in must not fall through to running with the stored
+  // session just because the refusal was "missing" rather than "changed".
+  await refused.remoteRecovery!.signIn();
+  const after = await run.settle();
+  assert.equal(after.status, "error");
+  assert.deepEqual(run.clearedSessions, ["office", "office"]);
+});
+
 test("an unpinned profile pins the identity of the first hub it verifies", async (t) => {
   const run = backendHarness(t, { profileState: REMOTE_STATE });
   const result = await run.settle();

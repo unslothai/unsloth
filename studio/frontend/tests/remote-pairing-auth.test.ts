@@ -177,10 +177,12 @@ test("hub verification refuses a health identity without a studio root id", asyn
   const { verifyStudioHub } = await import(
     "../src/features/auth/remote-hub.ts"
   );
-  await assert.rejects(
-    verifyStudioHub("https://studio.example.com"),
-    /not.*Studio/i,
-  );
+  // The refusal is coded, so callers can fence the stored session (identity
+  // refusal) instead of treating it as a transport failure (which keeps it).
+  await assert.rejects(verifyStudioHub("https://studio.example.com"), (cause: unknown) => {
+    assert.equal((cause as { code?: unknown }).code, "hub-identity-missing");
+    return true;
+  });
 });
 
 test("hub verification refuses an empty studio root id", async (t) => {
@@ -197,10 +199,10 @@ test("hub verification refuses an empty studio root id", async (t) => {
   const { verifyStudioHub } = await import(
     "../src/features/auth/remote-hub.ts"
   );
-  await assert.rejects(
-    verifyStudioHub("https://studio.example.com"),
-    /not.*Studio/i,
-  );
+  await assert.rejects(verifyStudioHub("https://studio.example.com"), (cause: unknown) => {
+    assert.equal((cause as { code?: unknown }).code, "hub-identity-missing");
+    return true;
+  });
 });
 
 test("hub verification asks for manual redirects and refuses a redirect answer", async (t) => {

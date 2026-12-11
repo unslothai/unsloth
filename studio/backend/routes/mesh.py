@@ -216,7 +216,9 @@ async def register_mesh_node(
         raise HTTPException(status_code = 400, detail = "Could not save the Studio node.") from None
 
     try:
-        registration = nodes_db.register_node(provider.id, health.get("studio_root_id") or None)
+        registration = nodes_db.register_node(
+            provider.id, (health.get("studio_root_id") or "").strip() or None,
+        )
     except Exception:
         logger.exception("mesh.node_registration_failed", provider_id = provider.id)
         try:
@@ -280,12 +282,19 @@ async def manage_mesh_model(
                 status_code = 409,
                 detail = "The Studio node identity changed. Register the new node separately.",
             )
-        if not expected_id and health.get("studio_root_id"):
-            # A registration created before identity pinning backfills its pin
-            # from the first verified health it sees — the same
-            # pin-on-first-verified-contact rule the desktop profiles follow —
-            # so the recheck above governs it from the next call on.
-            nodes_db.register_node(row["id"], health["studio_root_id"])
+        if not expected_id:
+            reported_id = (health.get("studio_root_id") or "").strip()
+            if reported_id:
+                # A registration created before identity pinning backfills its
+                # pin from the first verified health it sees — the same
+                # pin-on-first-verified-contact rule the desktop profiles
+                # follow — so the recheck above governs it from the next call
+                # on. Best effort: a failed pin write must not block the
+                # lifecycle action the registration already authorizes.
+                try:
+                    nodes_db.register_node(row["id"], reported_id)
+                except Exception:
+                    logger.warning("mesh.registration_pin_failed", provider_id = row["id"])
         result = await client.manage_studio_model(action, payload.model)
     except HTTPException:
         raise
