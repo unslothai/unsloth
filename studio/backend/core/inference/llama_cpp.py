@@ -9684,6 +9684,23 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
+# ngram-mod chained with MTP on a MoE whose routed experts spill: its 48-64 token drafts make each
+# verify batch route through far more experts than the expert cache holds, so drafts are capped here.
+_SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
+_SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
+
+
+def _spilled_moe_ngram_n_max() -> Optional[int]:
+    """Cap on a chained ngram-mod draft for a spilled MoE; None ("off") keeps ngram-mod's own."""
+    raw = str(os.environ.get(_SPILLED_MOE_NGRAM_N_MAX_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+    return value if 1 <= value <= 64 else _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
+
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
@@ -43854,7 +43871,21 @@ class LlamaCppBackend:
             spec_value = mtp_token
             ngram_knobs: list[str] = []
             if chain_ngram:
-                ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                ngram_cap = (
+                    _spilled_moe_ngram_n_max() if spilled and self.n_moe_layers > 0 else None
+                )
+                if ngram_cap is None:
+                    ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True)
+                else:
+                    ngram_knobs = _build_ngram_mod_flags(
+                        caps, n_min = min(48, ngram_cap), n_max = ngram_cap, chain_with_mtp = True
+                    )
+                    logger.info(
+                        "Spec decoding: ngram-mod drafts at most %d tokens while the routed "
+                        "experts spill to host RAM (%s=off keeps 64).",
+                        ngram_cap,
+                        _SPILLED_MOE_NGRAM_N_MAX_ENV,
+                    )
                 if ngram_knobs:
                     spec_value = f"ngram-mod,{mtp_token}"
                 else:
