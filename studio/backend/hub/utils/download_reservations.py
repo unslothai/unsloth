@@ -21,9 +21,8 @@ def claim(
     root: Path,
     commit_hash: Optional[str],
     files: list[tuple[Optional[str], Optional[str], int]],
-    remaining: int,
-    free_bytes: Callable[[], int],
-) -> tuple[int, int]:
+    measure: Callable[[], tuple[int, int]],
+) -> tuple[int, int, int]:
     from filelock import FileLock, SoftFileLock, Timeout
 
     from hub.utils.download_registry import existing_blob_bytes
@@ -31,12 +30,12 @@ def claim(
 
     parent = state_dir.reservations_dir()
     if parent is None:
-        return 0, free_bytes()
+        return 0, *measure()
     device = os.stat(root).st_dev
     ledger = FileLock(parent / "ledger.lock")
     # A soft lock outlives a killed worker, so it cannot tell a live reservation from a dead one.
     if isinstance(ledger, SoftFileLock):
-        return 0, free_bytes()
+        return 0, *measure()
     with ledger.acquire(timeout = _LEDGER_LOCK_TIMEOUT_SECONDS):
         reserved = 0
         counted = {
@@ -78,8 +77,8 @@ def claim(
                 root = Path(entry["root"]),
             )
             reserved += max(0, sum(sizes.values()) + unhashed_bytes - have)
-        # Sampled after the tally: a peer's bytes written mid-scan then shrink both sides alike.
-        free = free_bytes()
+        # Measured after the tally: a peer's bytes written mid-scan then shrink both sides alike.
+        remaining, free = measure()
         if free - reserved >= remaining:
             path = parent / f"{os.getpid()}.json"
             owner = FileLock(f"{path}.lock")
@@ -98,4 +97,4 @@ def claim(
                 ),
                 encoding = "utf-8",
             )
-    return reserved, free
+    return reserved, remaining, free

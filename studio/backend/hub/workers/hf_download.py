@@ -758,37 +758,34 @@ def _preflight_disk_space(
         total_expected = sum(size_by_hash.values()) + unhashed_bytes
         if total_expected <= 0:
             return
-        already_have = existing_blob_bytes(
-            repo_type,
-            repo_id,
-            frozenset(size_by_hash),
-        )
-        remaining = max(0, total_expected - already_have)
-        if remaining <= 0:
+
+        def still_needed() -> int:
+            already_have = existing_blob_bytes(repo_type, repo_id, frozenset(size_by_hash))
+            return max(0, total_expected - already_have)
+
+        if still_needed() <= 0:
             return
         root = hf_cache_root(create = True)
         if root is None:
             return
     except Exception:
         return
+
+    def measure() -> tuple[int, int]:
+        return still_needed(), download_free_bytes(root)
+
     try:
-        reserved, free = download_reservations.claim(
-            repo_type,
-            repo_id,
-            root,
-            commit_hash,
-            files,
-            remaining,
-            lambda: download_free_bytes(root),
+        reserved, remaining, free = download_reservations.claim(
+            repo_type, repo_id, root, commit_hash, files, measure
         )
     except Exception:
         reserved = 0
         try:
-            free = download_free_bytes(root)
+            remaining, free = measure()
         except Exception:
             return
 
-    if free - reserved < remaining:
+    if remaining > 0 and free - reserved < remaining:
         others = (
             f" after the {reserved / 1e9:.1f} GB that downloads already in progress still need"
             if reserved

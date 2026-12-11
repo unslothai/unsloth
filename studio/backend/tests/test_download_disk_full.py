@@ -204,6 +204,28 @@ def test_a_file_two_variants_share_is_counted_once(monkeypatch, tmp_path, runnin
     )
 
 
+def test_a_shared_file_the_other_variant_finishes_meanwhile_is_not_needed_again(
+    monkeypatch, tmp_path, running_download
+):
+    peer_only, mmproj = "a" * 64, "f" * 64
+    running_download(tmp_path, "org/vision-GGUF", {peer_only: 30 * MB, mmproj: 5 * MB})
+    written = []
+    scan = download_registry.existing_blob_bytes
+
+    def peer_finishes_mmproj_during_scan(repo_type, repo_id, blob_hashes, **kwargs):
+        if peer_only in blob_hashes and not written:
+            _finished_blob(tmp_path, repo_id, mmproj, 5 * MB)
+            written.append(mmproj)
+        return scan(repo_type, repo_id, blob_hashes, **kwargs)
+
+    monkeypatch.setattr(download_registry, "existing_blob_bytes", peer_finishes_mmproj_during_scan)
+    monkeypatch.setattr(
+        download_capacity, "download_free_bytes", lambda _p: 56 * MB - 5 * MB * len(written)
+    )
+
+    _preflight(monkeypatch, tmp_path, "org/vision-GGUF", {"b" * 64: 20 * MB, mmproj: 5 * MB})
+
+
 def test_a_download_on_another_volume_holds_nothing_here(monkeypatch, tmp_path, running_download):
     shm = Path("/dev/shm")
     if not shm.is_dir() or shm.stat().st_dev == tmp_path.stat().st_dev:
