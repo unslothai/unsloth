@@ -138,7 +138,6 @@ export function openRunConfigTarget(
     mlxRefused?: boolean;
   },
 ): (() => void) | undefined {
-  // An MLX link, with or without a model, is refused before any model prompt where MLX cannot run.
   if (
     context.mlxRefused &&
     context.pending &&

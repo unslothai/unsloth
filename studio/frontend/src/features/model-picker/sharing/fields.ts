@@ -292,7 +292,7 @@ export function mergeSharedRunConfig(
   ) {
     provided.tensorSplit = null;
   }
-  // An MLX pin lives in customContextLength alone; older records kept it in maxSeqLength.
+  // MLX pins live only in customContextLength; older records used maxSeqLength.
   if (format === "mlx" && Object.hasOwn(provided, "customContextLength")) {
     provided.maxSeqLength = null;
   }

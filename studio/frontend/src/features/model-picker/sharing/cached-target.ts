@@ -214,7 +214,6 @@ async function resolveMlxRunConfigTarget(
     );
     options.signal.throwIfAborted();
     if (local?.resolved_locally) {
-      // A GGUF export in a subfolder still leaves the folder itself MLX.
       if (local.loadable) {
         refuseGgufListing(local);
       }
@@ -250,7 +249,7 @@ async function resolveMlxRunConfigTarget(
       if (!listing.dependencies_resolved) {
         return target;
       }
-      // The Hub lists only its current folders; a downloaded copy of a removed one still loads.
+      // The Hub omits removed folders; a downloaded copy still loads.
       const cached = await listGgufVariants(target.id, options.hfToken, {
         localOnly: true,
         signal: options.signal,
