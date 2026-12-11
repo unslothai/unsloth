@@ -4926,8 +4926,10 @@ def _read_cast_cache(
             return []
         mapped: list = []
         if device is not None:
+            from .diffusion_cast_cache import cached_components
             from .video_small_host import converted_others_mib, loaded_mib, stage_misses
 
+            # A cached narrow cast is mapped by stage_misses, never converted: not priced here.
             others = converted_others_mib(
                 source,
                 cands + over_budget,
@@ -4936,7 +4938,7 @@ def _read_cast_cache(
                 if source and os.path.isdir(str(source))
                 else pipe_kwargs.get("cache_dir"),
                 revision = revision,
-                skip = tuple(pipe_kwargs),
+                skip = tuple(pipe_kwargs) + tuple(cached_components(narrow)),
             ) + sum(int(loaded_mib(c) or 0) for c in over_budget)
             done = stage_misses(
                 cands,

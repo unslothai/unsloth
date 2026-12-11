@@ -589,7 +589,11 @@ def test_narrow_cast_reads_bit_identical_to_the_dense_load(bf16_te_dir):
 def _wan5b_sizes(monkeypatch):
     sizes = {"transformer": 9558, "text_encoder": WAN5B_TE_LOADED_MIB}
     monkeypatch.setattr(VS, "loaded_mib", lambda cand: sizes[cand.component])
-    monkeypatch.setattr(VS, "converted_others_mib", lambda *a, **k: WAN5B_TE_MIB)
+    monkeypatch.setattr(
+        VS,
+        "converted_others_mib",
+        lambda *a, skip = (), **k: 0 if "text_encoder" in skip else WAN5B_TE_MIB,
+    )
 
 
 def test_wan5b_t4_reader_stages_the_dit_and_maps_the_encoder(bf16_te_dir, monkeypatch):
@@ -747,3 +751,27 @@ def test_cached_encoder_mapping_drops_it_from_the_host_price(bf16_te_dir, monkey
     _read(V, bf16_te_dir)
     _wire(monkeypatch, available = 9000, total = 15360)
     assert {"transformer", "text_encoder"} <= set(_read(V, bf16_te_dir))
+
+
+def test_cached_encoder_leaves_the_other_conversions_priced(bf16_te_dir, monkeypatch):
+    # The cached encoder is left out of the others price at its source, so an over-budget component beside it keeps
+    # its full price (subtracting the encoder's loaded size from others under-priced it).
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    _read(V, bf16_te_dir)
+    expert = 20000
+    monkeypatch.setattr(
+        VS,
+        "converted_others_mib",
+        lambda *a, skip = (), **k: expert + (0 if "text_encoder" in skip else WAN5B_TE_MIB),
+    )
+    seen = []
+    real = VS.plan_stage
+    monkeypatch.setattr(
+        VS, "plan_stage", lambda *a, **k: seen.append(k["others_mib"]) or real(*a, **k)
+    )
+    _wire(monkeypatch, **W6800_WARM)
+    assert "text_encoder" in _read(V, bf16_te_dir)
+    assert seen == [expert]

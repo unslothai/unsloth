@@ -371,16 +371,11 @@ def stage_misses(
         names = {c.component for c in cands}
         narrow = [c for c in narrow or () if c.component not in names] if fit else []
         narrow_cached = set(cached_components(narrow))
-        backable = backable_all = {c.component: loaded_mib(c) for c in narrow}
-        # A float16 cast already on disk (an earlier small-host load wrote it) is mapped, never converted in host
-        # RAM again: same bits, no host copy. Without this a later load whose other components are cached prices
-        # "fits", leaves the plan unengaged and converts the encoder densely (Wan2.2-TI2V-5B on a 15 GiB host).
-        premapped = sorted(n for n in backable if n in narrow_cached)
-        if premapped:
-            others_mib = max(
-                0, int(others_mib or 0) - sum(int(backable[n] or 0) for n in premapped)
-            )
-            backable = {n: v for n, v in backable.items() if n not in narrow_cached}
+        backable_all = {c.component: loaded_mib(c) for c in narrow}
+        # A cached float16 cast is always mapped (same bits): else a later load prices "fits" and converts it in host
+        # RAM. The caller leaves it out of ``others_mib``.
+        premapped = sorted(n for n in backable_all if n in narrow_cached)
+        backable = {n: v for n, v in backable_all.items() if n not in narrow_cached}
         refuse = fit and not host_ram_check_disabled()
         total, available = host_ram_mib()
         plan = plan_stage(
@@ -464,9 +459,6 @@ def stage_misses(
         for name in plan.backed:
             if cancel_check is not None:
                 cancel_check()
-            if name in narrow_cached:
-                done.append(name)
-                continue
             t0 = time.perf_counter()
             if save_from_source(by_narrow[name], logger = logger, check = cancel_check) is not None:
                 done.append(name)
