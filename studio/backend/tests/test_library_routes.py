@@ -965,6 +965,26 @@ def test_gallery_link_can_be_favorited_and_deleted(client):
     assert target.is_file() and Path(copy).is_file()
 
 
+def test_gallery_under_a_linked_folder_merges_and_deletes_its_chat_copy(
+    client, monkeypatch, tmp_path
+):
+    from core.inference import image_gallery
+
+    image, copy = _chat_image("Linked folder")
+    linked = tmp_path / "linked-images"
+    try:
+        linked.symlink_to(image_gallery.gallery_dir(), target_is_directory = True)
+    except OSError as exc:
+        # Windows requires Developer Mode or the create-symbolic-links privilege.
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account cannot create symbolic links")
+        raise
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: linked)
+    _patch(client, id = f"image:{image}", favorite = True)
+    assert _delete(client, f"image:{image}") == 200
+    assert not Path(copy).exists()
+
+
 def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monkeypatch):
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     image, copy = _chat_image("A red cat")

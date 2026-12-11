@@ -1021,6 +1021,7 @@ def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
         or info.st_size != original.stat().st_size
     ):
         return None
+    original = Path(os.path.realpath(original.parent), original.name)
     with _open_regular(str(original)) as source, _open_regular(path) as copy:
         source_version = _file_version(os.fstat(source.fileno()))
         version = _file_version(os.fstat(copy.fileno()))
