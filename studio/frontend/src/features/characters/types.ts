@@ -43,6 +43,15 @@ export interface DepthPrompt {
   role: "system" | "user" | "assistant";
 }
 
+/** Read-aloud voice per engine in Settings → Voice; an unset field uses that setting. */
+export interface CharacterVoice {
+  studioVoiceId?: string;
+  systemVoiceURI?: string;
+  providerVoice?: string;
+  rate?: number;
+  pitch?: number;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -64,6 +73,7 @@ export interface Character {
   favorite: boolean;
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
+  voice?: CharacterVoice | null;
   extensions: Record<string, unknown>;
   hasAvatar: boolean;
   avatarType: string | null;

@@ -23,8 +23,8 @@ import { useState } from "react";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 
-type ChoiceKey = "cardShape" | "chatAvatars" | "exampleDialogue" | "replyOrder";
-type ToggleKey = "timestamps" | "replySuggestions" | "trimIncomplete" | "collapseBlankLines" | "allowSelfReplies";
+type ChoiceKey = "cardShape" | "chatAvatars" | "exampleDialogue" | "replyOrder" | "narration";
+type ToggleKey = "timestamps" | "replySuggestions" | "trimIncomplete" | "collapseBlankLines" | "allowSelfReplies" | "autoNarrate";
 
 const CHOICES: Record<ChoiceKey, [string, TranslationKey][]> = {
   cardShape: [
@@ -40,6 +40,11 @@ const CHOICES: Record<ChoiceKey, [string, TranslationKey][]> = {
   exampleDialogue: [
     ["always", "settings.characters.examplesAlways"],
     ["never", "settings.characters.examplesNever"],
+  ],
+  narration: [
+    ["all", "settings.characters.narrationAll"],
+    ["skipActions", "settings.characters.narrationSkipActions"],
+    ["dialogue", "settings.characters.narrationDialogue"],
   ],
   replyOrder: [
     ["natural", "characters.panel.orderNatural"],
@@ -142,6 +147,11 @@ export function CharactersTab() {
         {toggle("trimIncomplete", "settings.characters.trimIncomplete", "settings.characters.trimIncompleteDescription")}
         {toggle("collapseBlankLines", "settings.characters.collapseBlankLines", "settings.characters.collapseBlankLinesDescription")}
         {choice("exampleDialogue", "settings.characters.examples", "settings.characters.examplesDescription")}
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.characters.voiceSection")}>
+        {toggle("autoNarrate", "settings.characters.autoNarrate", "settings.characters.autoNarrateDescription")}
+        {choice("narration", "settings.characters.narration", "settings.characters.narrationDescription")}
       </SettingsSection>
 
       <SettingsSection title={t("settings.characters.loreSection")}>

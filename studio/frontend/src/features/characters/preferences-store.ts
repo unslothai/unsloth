@@ -34,6 +34,8 @@ const guardedLocalStorage: StateStorage = {
 
 export type CardShape = "portrait" | "square";
 export type ChatAvatarStyle = "portrait" | "square" | "circle" | "hidden";
+/** What read aloud says of a reply: all of it, without *actions*, or only "quoted" speech. */
+export type NarrationMode = "all" | "skipActions" | "dialogue";
 
 export const LORE_SCAN_DEPTH_RANGE = { min: 1, max: 100 } as const;
 export const LORE_BUDGET_RANGE = { min: 64, max: 32768 } as const;
@@ -53,6 +55,9 @@ export interface CharacterPreferenceValues {
   loreBudget: number;
   replyOrder: ReplyOrder;
   allowSelfReplies: boolean;
+  /** Read each finished character reply aloud, in the speaker's voice. */
+  autoNarrate: boolean;
+  narration: NarrationMode;
 }
 
 export const CHARACTER_PREFERENCE_DEFAULTS: CharacterPreferenceValues = {
@@ -67,6 +72,8 @@ export const CHARACTER_PREFERENCE_DEFAULTS: CharacterPreferenceValues = {
   loreBudget: DEFAULT_LORE_BUDGET,
   replyOrder: "natural",
   allowSelfReplies: false,
+  autoNarrate: false,
+  narration: "all",
 };
 
 interface CharacterPreferences extends CharacterPreferenceValues {

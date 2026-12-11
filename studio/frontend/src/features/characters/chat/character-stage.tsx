@@ -13,6 +13,7 @@ import { useStageFocus } from "../stage-focus";
 import type { Character } from "../types";
 import { NovelScene, SpeakingDots } from "./novel-scene";
 import { useAskToReply } from "./ask-bridge";
+import { CharacterVoiceController } from "./character-voice-controller";
 import { GroupRoundController } from "./group-round-controller";
 import { CharacterChatContext } from "./character-chat-context";
 import { useThreadScene } from "./use-thread-scene";
@@ -36,6 +37,7 @@ export function CharacterStage({ threadId, children }: { threadId: string | null
       )}
     >
       {thread ? <GroupRoundController /> : null}
+      {thread ? <CharacterVoiceController /> : null}
       {stage && thread ? <StagePanel threadId={id} cast={thread.cast} /> : null}
       {novel && thread ? <NovelScene threadId={id} cast={thread.cast} /> : null}
       <div

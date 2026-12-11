@@ -59,6 +59,7 @@ function speakWith(
         "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
         "../voice/speech-text": {},
         "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
+        "../voice/speech-routing": { routeSpeech: () => null },
         "../voice/tts-chunk-plan": {},
         "../utils/speech-text": { markdownToSpeechText: (text: string) => text },
         "../stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({}) } },

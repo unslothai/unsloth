@@ -378,6 +378,40 @@ def test_a_book_without_limits_keeps_them_unset_so_settings_defaults_apply(clien
     assert kept["scan_depth"] == 7 and kept["token_budget"] == 500
 
 
+def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
+    character = _import(client, _with_text(_png(), "chara", V2)).json()["character"]
+    character_id = character["id"]
+    assert character["voice"] is None
+
+    voice = {"studioVoiceId": "v123", "systemVoiceURI": "com.apple.voice.Ava", "rate": 1.25}
+    patched = client.patch(f"/api/characters/{character_id}", json = {"voice": voice}).json()
+    assert patched["voice"] == voice
+    # Other extensions are untouched by a voice change.
+    assert patched["extensions"]["custom_tool"] == {"keep": 1}
+    assert client.patch(
+        f"/api/characters/{character_id}", json = {"voice": {"rate": 9}}
+    ).status_code == 422
+
+    newer = json.loads(json.dumps(V2))
+    newer["data"]["extensions"]["unsloth_voice"] = {"studioVoiceId": "from-card"}
+    replaced = client.post(
+        f"/api/characters/{character_id}/replace?filename=m.json", content = json.dumps(newer).encode()
+    ).json()["character"]
+    assert replaced["voice"] == voice
+
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").json()
+    assert "unsloth_voice" not in exported["data"]["extensions"]
+    imported = _import(client, json.dumps(newer).encode(), "m.json").json()["character"]
+    assert imported["voice"] is None
+
+    cleared = client.patch(f"/api/characters/{character_id}", json = {"clear": ["voice"]}).json()
+    assert cleared["voice"] is None and cleared["extensions"]["custom_tool"] == {"keep": 1}
+    created = client.post(
+        "/api/characters", json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}}
+    ).json()
+    assert created["voice"] == {"providerVoice": "nova"}
+
+
 def test_create_validates_and_uploads_a_portrait(client):
     assert client.post("/api/characters", json = {"name": "  "}).status_code == 422
     created = client.post("/api/characters", json = {"name": "Rowan", "firstMes": "Yo."}).json()

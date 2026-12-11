@@ -62,7 +62,7 @@ export async function createCharacter(draft: Partial<CharacterDraft> & { name: s
 }
 
 export type CharacterPatch = Partial<CharacterDraft> & {
-  clear?: ("depthPrompt" | "characterBook")[];
+  clear?: ("depthPrompt" | "characterBook" | "voice")[];
 };
 
 export async function updateCharacter(id: string, patch: CharacterPatch): Promise<Character> {

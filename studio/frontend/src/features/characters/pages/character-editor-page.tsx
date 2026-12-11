@@ -20,7 +20,8 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
-import { addTags, MAX_TAG_CHARS, permanentPromptText } from "../draft";
+import { VoiceEditor } from "../components/editor/voice-editor";
+import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
@@ -195,6 +196,15 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               : undefined}
           >
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
+          </EditorSection>
+
+          <EditorSection title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
+            <VoiceEditor
+              voice={draft.voice}
+              name={draft.name}
+              greeting={draft.firstMes}
+              onChange={(voice) => set("voice", voice)}
+            />
           </EditorSection>
 
           <EditorSection title={t("characters.editor.groupSection")}>
