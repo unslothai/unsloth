@@ -6710,6 +6710,60 @@ def _architecture_forces_flash_attn_off(architecture: Optional[str]) -> bool:
     return str(architecture or "").strip().lower() in _FLASH_ATTN_INCOMPATIBLE_ARCHITECTURES
 
 
+# Metal's supports_op refuses FLASH_ATTN_EXT with Inkling 2's indexed relative bias, and the banded op once it
+# carries cell / query positions, so --flash-attn on runs every attention layer on the CPU: 48 FA nodes and 49
+# CPU/Metal splits a graph on Inkling-2-Mini, decode 30.5 / 9.5 tok/s at 0 / 8K depth against 50.9 / 46.2 with it
+# off (M5 Max). auto probes and lands on off. CUDA, HIP and Vulkan run the op, so only Metal launches it off.
+# UNSLOTH_METAL_INKLING_FA=on restores the managed --flash-attn on.
+_METAL_INKLING_FA_ENV = "UNSLOTH_METAL_INKLING_FA"
+_METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
+
+
+def _llama_backend_is_metal(binary: Optional[str] = None) -> bool:
+    """Apple Silicon running a Metal build; setup.sh's -DGGML_METAL=OFF fallback runs attention on the CPU."""
+    if not _metal_capable_host():
+        return False
+    try:
+        return bool(LlamaCppBackend._build_has_metal(binary))
+    except Exception:  # noqa: BLE001 -- unknown keeps the managed on
+        return False
+
+
+def _managed_flash_attn_on(
+    architecture: Optional[str] = None,
+    *,
+    planned_cache_types: Optional[tuple[str, str]] = None,
+    metal: Optional[bool] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Value of the --flash-attn Unsloth appends when the user names none; _planned_flash_attn_state
+    prices the same answer. metal None probes the installed build."""
+    if str(architecture or "").strip().lower() not in _METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES:
+        return True
+    if _moe_switch(_METAL_INKLING_FA_ENV, env) == "on":
+        return True
+    v_type = (planned_cache_types[1] if planned_cache_types else "f16") or "f16"
+    if str(v_type).strip().lower() not in {"f16", "bf16", "f32"}:
+        # llama.cpp refuses a quantized V cache under --flash-attn off rather than turning it on.
+        return True
+    if metal is None:
+        metal = _llama_backend_is_metal()
+    return not metal
+
+
+def _draft_v_cache_quantized(
+    spec_draft_cache_type: Optional[str],
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """A draft context shares --flash-attn and refuses a quantized V without it, like the main one."""
+    types = (spec_draft_cache_type, _extra_args_draft_cache_types(extra_args, env)[1])
+    return any(
+        t in _VALID_KV_CACHE_TYPES and t not in {"f16", "bf16", "f32"}
+        for t in (str(v).strip().lower() for v in types if v)
+    )
+
+
 def _planned_flash_attn_state(
     extra_args: Optional[Iterable[str]] = None,
     *,
@@ -6717,6 +6771,7 @@ def _planned_flash_attn_state(
     supports_flash_attn: bool = True,
     tensor_parallel: bool = False,
     architecture: Optional[str] = None,
+    metal: Optional[bool] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """One answer for the estimate and argv: with flash attention off the estimator floors V at f16
@@ -6731,8 +6786,15 @@ def _planned_flash_attn_state(
     if quantized_v:
         # Not a choice: llama.cpp turns it on itself rather than refusing the load.
         return True
-    # Prepended: load_model appends a managed --flash-attn on that only user extras beat.
-    effective_args = ["--flash-attn", "on", *(str(arg) for arg in extra_args or ())]
+    # Prepended: load_model appends a managed --flash-attn that only user extras beat.
+    managed = _managed_flash_attn_on(
+        architecture, planned_cache_types = planned_cache_types, metal = metal, env = env
+    )
+    effective_args = [
+        "--flash-attn",
+        "on" if managed else "off",
+        *(str(arg) for arg in extra_args or ()),
+    ]
     if _asked_for_auto_flash_attn(effective_args, env = env):
         if _effective_tensor_parallel(extra_args, tensor_parallel, env):
             # Not undecided: llama.cpp upgrades AUTO to ENABLED under SPLIT_MODE_TENSOR.
@@ -30998,6 +31060,12 @@ class LlamaCppBackend:
                 )
                 # Auto leaves this negative, which is llama.cpp's default and no override.
                 _manual_gpu_layers = gpu_layers if gpu_memory_mode == "manual" else None
+                # Probed once: the plan and the managed argv value below must read one backend.
+                _flash_attn_metal = (
+                    self._architecture in _METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES
+                    and not _draft_v_cache_quantized(spec_draft_cache_type, extra_args)
+                    and _llama_backend_is_metal(binary)
+                )
                 # After the cache pair: a quantized V forces flash attention on.
                 planned_flash_attn = _reserved_flash_attn_state(
                     _planned_flash_attn_state(
@@ -31006,6 +31074,7 @@ class LlamaCppBackend:
                         supports_flash_attn = bool(server_caps.get("supports_flash_attn", True)),
                         tensor_parallel = tensor_parallel,
                         architecture = self._architecture,
+                        metal = _flash_attn_metal,
                     ),
                     extra_args,
                     tensor_parallel = tensor_parallel,
@@ -31038,6 +31107,7 @@ class LlamaCppBackend:
                             supports_flash_attn = bool(server_caps.get("supports_flash_attn", True)),
                             tensor_parallel = _current_tp,
                             architecture = self._architecture,
+                            metal = _flash_attn_metal,
                             env = _env,
                         ),
                         extra_args,
@@ -37994,10 +38064,17 @@ class LlamaCppBackend:
                     cmd.extend(["--ple", engram_path])
                 # Gate on whether the build has -fa and whether it takes a value (old builds: bare bool).
                 if _caps.get("supports_flash_attn", True):
+                    _managed_fa = _managed_flash_attn_on(
+                        self._architecture,
+                        planned_cache_types = _planned_cache_pair,
+                        metal = _flash_attn_metal,
+                    )
                     if not _extra_args_set_any_flag(extra_args, {"-fa", "--flash-attn"}):
-                        cmd.append("--flash-attn")
                         if _caps.get("flash_attn_takes_value", True):
-                            cmd.append("on")
+                            cmd.extend(["--flash-attn", "on" if _managed_fa else "off"])
+                        elif _managed_fa:
+                            # A bare-boolean build defaults to off, so off is no flag at all.
+                            cmd.append("--flash-attn")
                 else:
                     # Only on an authoritative --help with no flash attention; no speed lost.
                     _flash_attn_known_off = True
