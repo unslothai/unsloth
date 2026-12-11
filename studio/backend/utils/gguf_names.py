@@ -14,7 +14,7 @@ GGUF_QUANT_RE = re.compile(
     r"(UD-)?"
     r"(MXFP[0-9]+(?:_[A-Z0-9]+)*"
     r"|NVFP[0-9]+(?:_[A-Z0-9]+)*"
-    r"(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)"
+    r"(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-mtp)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)"
     r"|IQ[0-9]+_[A-Z]+(?:_[A-Z0-9]+)?"
     r"|P?TQ[0-9]+_[0-9]+"
     r"|Q[0-9]+_K_[A-Z]+"
@@ -27,6 +27,14 @@ GGUF_QUANT_RE = re.compile(
 
 def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
+
+
+_MTP_BUILD_SUFFIX = re.compile(r"-mtp(?:-[0-9]{3,}-of-[0-9]{3,})?(?:\.gguf)?$", re.IGNORECASE)
+
+
+def with_mtp_suffix(filename: str, quant: str) -> str:
+    """Keep a terminal MTP modifier on the quant of a selectable weight file."""
+    return f"{quant}-MTP" if _MTP_BUILD_SUFFIX.search(filename) else quant
 
 
 IMATRIX_TOKEN_RE = re.compile(r"^imatrix(?:[._\-]|$)|[._\-]imatrix$", re.IGNORECASE)

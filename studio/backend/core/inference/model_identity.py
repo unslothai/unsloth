@@ -124,13 +124,16 @@ def resident_quant_matches(
     settled: bool = True,
 ) -> Optional[bool]:
     """Whether a status that names only a quant holds the GGUF ``wanted_filename``; None when the file names no quant to compare. Status drops a -3.97bpw style suffix, so until the load settles a bpw build is not taken as resident: a sibling build matches its quant too."""
-    from hub.utils.gguf import extract_quant_token, quant_token_with_bpw
+    from hub.utils.gguf import extract_quant_token, quant_build_label
 
     quant = (
         extract_quant_token(wanted_filename) if wanted_filename.lower().endswith(".gguf") else None
     )
     if not quant:
         return None
+    build = quant_build_label(wanted_filename)
+    if build and build.endswith("-MTP"):
+        return same_variant(resident_variant, build)
     if not same_variant(resident_variant, quant):
         return False
-    return settled or quant_token_with_bpw(wanted_filename) == quant
+    return settled or build == quant

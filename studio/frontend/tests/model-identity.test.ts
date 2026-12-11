@@ -295,6 +295,7 @@ test("symlink alias paths keep independent remembered settings", () => {
 // Mirrors the backend's split_quant_suffix; disagreement collapses two models onto one key.
 const CASES: [string, [string, string] | null][] = [
   ["org/Repo-GGUF:Q4_K_M", ["org/Repo-GGUF", "Q4_K_M"]],
+  ["org/Repo-GGUF:PTQ1_0-MTP", ["org/Repo-GGUF", "PTQ1_0-MTP"]],
   ["org/Repo-GGUF:IQ4_XS-3.53bpw", ["org/Repo-GGUF", "IQ4_XS-3.53bpw"]],
   ["org/Repo-GGUF:UD-Q4_K_XL", ["org/Repo-GGUF", "UD-Q4_K_XL"]],
   ["/models/CustomModel.gguf:custommodel", ["/models/CustomModel.gguf", "custommodel"]],

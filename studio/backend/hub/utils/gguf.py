@@ -14,7 +14,7 @@ import time
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Collection, Iterable, Optional, Sequence
 
 from hub.utils.hf_tokens import call_with_anonymous_retry
 from loggers import get_logger
@@ -264,8 +264,23 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
                 and token.upper() not in _FLOAT_PRECISION_QUANTS
             ]
             filename = _first_mainline_loadable(quantized) or filename
-        return filename
-    return _first_mainline_loadable(gguf_files)
+        break
+    else:
+        filename = _first_mainline_loadable(gguf_files)
+    return prefer_standard_gguf(filename, gguf_files) if filename else None
+
+
+def prefer_standard_gguf(selected: str, filenames: Iterable[str]) -> str:
+    """Prefer the same checkpoint without its MTP head, including split GGUFs."""
+
+    def family_of(name: str) -> str:
+        return gguf_variant_family(name.replace("\\", "/")).casefold()
+
+    family = family_of(selected)
+    if not family.endswith("-mtp"):
+        return selected
+    standard = family.removesuffix("-mtp")
+    return min((name for name in filenames if family_of(name) == standard), default = selected)
 
 
 def _first_mainline_loadable(names: list[str]) -> Optional[str]:
@@ -899,10 +914,15 @@ def extract_quant_label(filename: str) -> str:
     return extract_quant_token(filename) or _unknown_gguf_variant_key(filename)
 
 
+def quant_build_label(path: str) -> Optional[str]:
+    quant = quant_token_with_bpw(path)
+    return _gguf_names.with_mtp_suffix(path, quant) if quant else None
+
+
 def bare_quant_alias(key: str) -> str:
     """The bare quant spelling a path-qualified *key* also answers to. ``weights/model-IQ4_XS-3.53bpw`` -> ``IQ4_XS-3.53bpw``. The bpw modifier is part of the identity now, so the three compatibility fallbacks that accept a bare name for a qualified key (the plan lookup, auto-download admission, deletion) have to keep it: comparing on the token alone means a persisted ``IQ4_XS-3.53bpw`` resolves nothing."""
     basename = (key or "").replace("\\", "/").rsplit("/", 1)[-1]
-    token = quant_token_with_bpw(basename)
+    token = quant_build_label(basename)
     if token is not None:
         return token
     # Nothing in the name is a quant, so the alias is the unknown-variant spelling; hand it an extension to strip rather than let it cut at the dot in "ltx-2.3".
@@ -913,6 +933,17 @@ def is_qualified_gguf_variant_key(key: str) -> bool:
     """Whether *key* names more than its bare quantization. Usually a directory (``distilled/model-Q6_K``), but H3's root-level partitions use the full filename stem (``minimax_h3_ref2va_pruned-Q6_K``). Comparing against the bare alias covers both and leaves ordinary keys such as ``Q6_K`` and ``IQ4_XS-3.53bpw`` untouched."""
     normalized = (key or "").strip().replace("\\", "/")
     return bool(normalized) and bare_quant_alias(normalized).lower() != normalized.lower()
+
+
+def resolve_gguf_variant_alias(wanted: str, keys: Collection[str]) -> Optional[str]:
+    """Resolve a legacy bare quant against a catalog of lowercase keys after an exact miss."""
+    # H3's root-level keys name different tasks. Only directory-qualified keys accept a bare alias.
+    matches = [key for key in keys if "/" in key and bare_quant_alias(key).lower() == wanted]
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    # Before MTP builds had their own keys, MTP-only repositories advertised the bare quant.
+    mtp = f"{wanted}-mtp"
+    return mtp if mtp in keys and (quant_token_with_bpw(wanted) or "").lower() == wanted else None
 
 
 def is_h3_denoiser_variant_key(key: str) -> bool:
@@ -932,7 +963,7 @@ def _is_quant_directory(segment: str) -> bool:
 def gguf_variant_key(filename: str) -> str:
     """The persisted identity of a selectable GGUF variant. The bare quant token when that token names the file within its path, the shape almost every repo uses, so this is byte-identical to the historical key there and every stored pin, manifest and marker keeps resolving. When the token does NOT single the file out, because a sibling directory holds another checkpoint at the same quant (``distilled/`` and ``distilled-1.1/`` beside the repo root), the key is the file's :func:`gguf_variant_family` instead, which is unique within the repo and which the loader already accepts as a spelling (``model_config._find_local_gguf_by_variant`` matches its shard-stripped relative path, as does ``llama_cpp._gguf_files_for_variant``). A pure function of the path, deliberately: the remote listing sees a whole repo while a cache scan sees whatever was downloaded, and a key that depended on the set would disagree between them and strand a finished download as incomplete."""
     path = filename.replace("\\", "/")
-    quant = quant_token_with_bpw(path)
+    quant = quant_build_label(path)
     if quant is None:
         return _unknown_gguf_variant_key(path)
     # MiniMax H3 bundles two denoiser partitions and may publish full and pruned builds at one quant, so the bare quant cannot identify the row, its download state, or the file to open.
@@ -982,9 +1013,9 @@ def _apply_gguf_display_labels(
     ambiguous = len(unknown_variants) > 1
     unknown_tails = _distinct_name_tails(unknown_variants) if ambiguous and name_tails else {}
 
-    # The bpw modifier reads perfectly well on its own, so a key that is only the token plus its bpw suffix is NOT path-qualified and needs no scope label.
+    # A bpw or MTP suffix already distinguishes the build without a scope label.
     def _plain_key(variant) -> Optional[str]:
-        return quant_token_with_bpw(variant.filename)
+        return quant_build_label(variant.filename)
 
     qualified = [
         variant
@@ -1091,7 +1122,7 @@ def list_empty_gguf_variant_dirs(repo_id: str, root: Optional[Path] = None) -> s
             try:
                 if sub.is_symlink() or not sub.is_dir():
                     continue
-                quant = quant_token_with_bpw(sub.name)
+                quant = quant_build_label(sub.name)
                 if not quant:
                     continue
                 has_child = any(sub.iterdir())

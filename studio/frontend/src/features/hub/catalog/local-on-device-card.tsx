@@ -51,9 +51,11 @@ import type { HubModelRunSelection } from "../lib/model-run-selection";
 import {
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
+  standardGgufBuilds,
 } from "../lib/gguf-filename";
 import {
   ggufVariantDisplayLabel,
+  ggufWeightSizeLabel,
   localGgufMemoryBarVariant,
   resolveLocalGgufVariant,
   sortLocalGgufVariants,
@@ -407,6 +409,14 @@ export function LocalOnDeviceCard({
       budgetFraction,
     ],
   );
+  const standardBuilds = useMemo(
+    () => standardGgufBuilds(variants ?? []),
+    [variants],
+  );
+  const weightSize = (variant: GgufVariantDetail) =>
+    standardBuilds.has(variant.filename)
+      ? ggufWeightSizeLabel(variant.size_bytes)
+      : formatBytes(variant.size_bytes);
   const preferredQuant = preferredFile
     ? (variants?.find((variant) =>
         ggufFilenamesMatch(variant.filename, preferredFile),
@@ -428,6 +438,9 @@ export function LocalOnDeviceCard({
     defaultVariant: currentVariantState.defaultVariant,
   });
   const selectedQuant = selectedVariant?.quant ?? null;
+  const selectedStandard = selectedVariant
+    ? standardBuilds.get(selectedVariant.filename)
+    : undefined;
   const memoryBarVariant = localGgufMemoryBarVariant(
     selectedVariant,
     currentVariantState.variants,
@@ -542,7 +555,7 @@ export function LocalOnDeviceCard({
                     <span className="flex min-w-0 items-center gap-2 overflow-hidden text-ui-12 text-muted-foreground max-[360px]:gap-1">
                       {selectedVariant ? (
                         <QuantBadge
-                          quant={ggufVariantDisplayLabel(selectedVariant)}
+                          quant={ggufVariantDisplayLabel(selectedVariant, selectedStandard)}
                           fit={fitOf(selectedVariant)}
                           lookupTableBytes={ggufVariantLookupTableBytes(
                             selectedVariant,
@@ -556,6 +569,14 @@ export function LocalOnDeviceCard({
                             : currentVariantState.error
                               ? "Unavailable"
                               : "Select quantization"}
+                        </span>
+                      )}
+                      {selectedVariant && selectedStandard && (
+                        <span
+                          className="shrink-0 tabular-nums"
+                          title={`${selectedVariant.size_bytes.toLocaleString()} bytes`}
+                        >
+                          {ggufWeightSizeLabel(selectedVariant.size_bytes)}
                         </span>
                       )}
                       <DotTag
@@ -617,7 +638,10 @@ export function LocalOnDeviceCard({
                         >
                           <span className="flex min-w-0 flex-1 items-center gap-2">
                             <QuantBadge
-                              quant={ggufVariantDisplayLabel(variant)}
+                              quant={ggufVariantDisplayLabel(
+                                variant,
+                                standardBuilds.get(variant.filename),
+                              )}
                               fit={fitOf(variant)}
                               lookupTableBytes={ggufVariantLookupTableBytes(
                                 variant,
@@ -631,7 +655,7 @@ export function LocalOnDeviceCard({
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             <span className={cn(CHIP_BASE, CHIP_DEFAULT)}>
                               <span className="cap-centered">
-                                {formatBytes(variant.size_bytes)}
+                                {weightSize(variant)}
                               </span>
                             </span>
                           </span>
@@ -676,12 +700,12 @@ export function LocalOnDeviceCard({
                             : currentVariantState.error
                               ? "Unavailable"
                               : selectedVariant
-                                ? ggufVariantDisplayLabel(selectedVariant)
+                                ? ggufVariantDisplayLabel(selectedVariant, selectedStandard)
                                 : "Select"}
                         </span>
                         {selectedVariant && (
                           <span className="cap-centered shrink-0 font-sans text-ui-10 text-muted-foreground tabular-nums">
-                            {formatBytes(selectedVariant.size_bytes)}
+                            {weightSize(selectedVariant)}
                           </span>
                         )}
                         <HugeiconsIcon
@@ -699,7 +723,10 @@ export function LocalOnDeviceCard({
                     >
                       <div className="max-h-[calc(280px*var(--ui-space-scale,1))] overflow-y-auto [scrollbar-width:thin]">
                         {sortedVariants?.map((variant) => {
-                          const label = ggufVariantDisplayLabel(variant);
+                          const label = ggufVariantDisplayLabel(
+                            variant,
+                            standardBuilds.get(variant.filename),
+                          );
                           const isSelected = ggufVariantsMatch(
                             variant.quant,
                             selectedQuant,
@@ -730,7 +757,7 @@ export function LocalOnDeviceCard({
                               </span>
                               <span className="flex shrink-0 items-center gap-1.5">
                                 <span className="text-ui-10 text-muted-foreground tabular-nums">
-                                  {formatBytes(variant.size_bytes)}
+                                  {weightSize(variant)}
                                 </span>
                               </span>
                             </button>

@@ -19,6 +19,25 @@ export function ggufFilenamesMatch(
   return normalizeGgufFilename(left) === normalizeGgufFilename(right);
 }
 
+/** Both rows of an MTP pair point to the standard build of the same checkpoint. */
+export function standardGgufBuilds(
+  variants: readonly { filename: string; quant: string }[],
+): Map<string, string> {
+  const byFilename = new Map(
+    variants.map((variant) => [normalizeGgufFilename(variant.filename), variant]),
+  );
+  const pairs = new Map<string, string>();
+  for (const [name, mtp] of byFilename) {
+    if (!name.endsWith("-mtp.gguf")) continue;
+    const standard = byFilename.get(name.replace(/-mtp\.gguf$/, ".gguf"));
+    if (standard) {
+      pairs.set(mtp.filename, standard.quant);
+      pairs.set(standard.filename, standard.quant);
+    }
+  }
+  return pairs;
+}
+
 export function ggufSelectionOverrideMatchesIntent(
   preferredFile: string | null | undefined,
   preferredFileIntent: number,
