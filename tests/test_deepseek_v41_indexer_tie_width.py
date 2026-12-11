@@ -219,8 +219,6 @@ def test_document_scores_the_same_at_every_padded_width(path):
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 def test_cuda_checked_path_matches_without_a_host_sync(monkeypatch, dtype):
-    # Large inputs: the tie fix-up runs on the device. Same picks as the stable sort, ties and -0.0 included, and no
-    # host round trip (sync debug mode "error" raises on one).
     monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
     g = torch.Generator().manual_seed(6)
     for n, k in ((300, 17), (2500, 64), (5000, 1000)):
