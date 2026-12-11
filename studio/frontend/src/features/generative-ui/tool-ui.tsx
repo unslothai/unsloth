@@ -16,7 +16,7 @@ import { SparklesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Suspense, lazy, memo, useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { OpenUIError } from "@openuidev/react-lang";
+import type { ActionEvent, OpenUIError } from "@openuidev/react-lang";
 import { GenerativeUiErrorBoundary } from "./error-boundary.tsx";
 import { readOpenUiPayload } from "./payload.ts";
 import { GENERATIVE_UI_TOOL_NAME } from "./types.ts";
@@ -148,7 +148,7 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
   });
 
   const sendFollowUp = useCallback(
-    (message: string) => {
+    (message: string, { params, formState }: ActionEvent) => {
       // A turn that is already running would race the model; ignore the click.
       if (threadRunning) return;
       const composer = aui.composer();
@@ -160,10 +160,15 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
         });
         return;
       }
-      composer.setText(message);
+      const context = params?.context;
+      const hasFields = formState && Object.keys(formState).length > 0;
+      const action = context !== undefined || hasFields ? { context, formState } : undefined;
       try {
-        void Promise.resolve(composer.send()).catch((error) => {
-          console.error("[generative-ui] follow-up failed", error);
+        // Append a user turn directly so the composer draft and displayed text stay separate.
+        aui.thread().append({
+          role: "user",
+          content: [{ type: "text", text: message }],
+          metadata: { custom: action ? { generativeUiAction: action } : {} },
         });
       } catch (error) {
         console.error("[generative-ui] follow-up failed", error);

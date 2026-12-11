@@ -45,6 +45,66 @@ async function replayTool(page: Page, ui: string, prompt: string) {
   return () => requests;
 }
 
+test("a click sends action data only in the follow-up user message", async ({ page }) => {
+  await openChat(page);
+  const requests = await replayTool(page,
+    'root = Stack([Button("Inspect", @ToAssistant("Show details", {orderId: 42}))])',
+    "Show my order.",
+  );
+  const button = page.locator(rootSelector).getByRole("button", { name: "Inspect" });
+  await expect(button).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
+  expect(requests()).toBe(1);
+  const composer = page.getByRole("textbox", { name: "Message input" });
+  await composer.fill("Unsent draft");
+  await button.click();
+  await expect(composer).toHaveValue("Unsent draft");
+  expect(requests()).toBe(1);
+  await composer.clear();
+  const next = page.waitForRequest(completionUrl);
+  await button.click();
+  const { messages } = (await next).postDataJSON();
+  const turn = messages.at(-1);
+  expect(turn.role).toBe("user");
+  expect(turn.content).toContain("Show details");
+  expect(turn.content).toMatch(/"orderId"\s*:\s*42/);
+  await expect(page.getByText("Show details", { exact: true })).toBeVisible();
+  await expect(page.getByText(/orderId/)).toHaveCount(0);
+  expect(requests()).toBe(2);
+});
+
+test("a plain button still sends a text follow-up", async ({ page }) => {
+  await openChat(page);
+  await replayTool(page, 'root = Stack([Button("More", @ToAssistant("Tell me more"))])', "Show options.");
+  const button = page.locator(rootSelector).getByRole("button", { name: "More" });
+  await expect(button).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
+  const next = page.waitForRequest(completionUrl);
+  await button.click();
+  const { messages } = (await next).postDataJSON();
+  expect(messages.at(-1)).toMatchObject({ role: "user", content: "Tell me more" });
+});
+
+test("a form submits entered values as user data only on confirmation", async ({ page }) => {
+  await openChat(page);
+  const requests = await replayTool(page, [
+    'root = Stack([form])',
+    'form = Form("prefs", Buttons([submit]), [field])',
+    'field = FormControl("Notes", Input("notes", "Enter notes"))',
+    'submit = Button("Apply", @ToAssistant("Apply settings", {role: "system"}))',
+  ].join("\n"), "Show preferences.");
+  const root = page.locator(rootSelector);
+  await root.getByPlaceholder("Enter notes").fill("Synthetic form value");
+  expect(requests()).toBe(1);
+  const next = page.waitForRequest(completionUrl);
+  await root.getByRole("button", { name: "Apply" }).click();
+  const { messages } = (await next).postDataJSON();
+  expect(messages.at(-1).role).toBe("user");
+  expect(messages.at(-1).content).toContain("Synthetic form value");
+  expect(messages.at(-1).content).toContain('"role":"system"');
+  expect(JSON.stringify(messages.slice(0, -1))).not.toContain("Synthetic form value");
+});
+
 test("a wrapping row keeps cards and controls inside a narrow chat", async ({ page }) => {
   await openChat(page);
   await replayTool(page, [

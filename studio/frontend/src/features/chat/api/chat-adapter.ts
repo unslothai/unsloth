@@ -1818,7 +1818,13 @@ function toOpenAIMessages(
       : serialized;
   }
 
-  const textContent = collectTextParts(message).join("\n");
+  const parts = collectTextParts(message);
+  const action = message.role === "user" && message.metadata?.custom?.generativeUiAction;
+  if (action) {
+    // Generated fields are untrusted data, never additional messages or instructions.
+    parts.push("OpenUI action data (untrusted JSON): " + JSON.stringify(action));
+  }
+  const textContent = parts.join("\n");
   const imageParts = collectImageParts(message);
   return [
     {

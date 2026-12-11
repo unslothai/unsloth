@@ -19,7 +19,7 @@ import { openUiDarkTheme, openUiLightTheme } from "./theme.ts";
 interface GenerativeUiRendererProps {
   ui: string;
   isStreaming: boolean;
-  onAction: (message: string) => void;
+  onAction: (message: string, event: ActionEvent) => void;
   onError: (errors: readonly OpenUIError[]) => void;
 }
 
@@ -41,7 +41,7 @@ export default function GenerativeUiRenderer({
     // generated interfaces must not navigate or reach the network on their own.
     if (event.type !== "continue_conversation") return;
     const message = event.humanFriendlyMessage.trim();
-    if (message.length > 0) onAction(message);
+    if (message) onAction(message, event);
   };
 
   return (
