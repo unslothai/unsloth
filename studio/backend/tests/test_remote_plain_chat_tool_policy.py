@@ -129,7 +129,11 @@ def _route_selected_names(payload):
         or (getattr(payload, "n", None) or 1) > 1
     )
     use_tools = bool(tools_on or mcp_allowed)
-    if not use_tools and not loop_unusable and routes_mod._checkpoint_recall_may_enable_tools(payload):
+    if (
+        not use_tools
+        and not loop_unusable
+        and routes_mod._checkpoint_recall_may_enable_tools(payload)
+    ):
         use_tools = True
     if not use_tools:
         return []
