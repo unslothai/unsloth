@@ -706,7 +706,7 @@ def _step_inputs(tokens):
 
 
 def test_measured_promotion_uses_the_room_the_first_step_left(monkeypatch):
-    """The estimate prices the step high: after one optimizer step, the room it left unused takes more host RAM
+    """The estimate prices the step high: after two optimizer steps, the room the second left unused takes more host RAM
     layers, less the step's measured need and a margin; nothing moves before that step has run."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
@@ -715,8 +715,15 @@ def test_measured_promotion_uses_the_room_the_first_step_left(monkeypatch):
     state.free = 1 * GiB  # no room for the estimate-priced copy at the first step
     assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(seq)) == 0
     assert state.host_promoted == []
-    # Step 1 done: 8 GiB usable, the step peaked 1 GiB above what it holds (more than a third of the estimate).
+    # Step 1 done: its peak came before the optimizer state existed, so it is not measured yet.
     trainer.state.global_step = 1
+    state.free = 8 * GiB
+    _measured_card(ns, state, 5 * GiB, 6 * GiB, 5 * GiB)
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(seq))
+    assert plan.get("done") is not True
+    state.host_promoted.clear()
+    # Step 2 done: 8 GiB usable, the step peaked 1 GiB above what it holds (more than a third of the estimate).
+    trainer.state.global_step = 2
     state.free = 8 * GiB
     held = 5 * GiB
     _measured_card(ns, state, held, held + 1 * GiB, held + 256 * 1024**2)
@@ -749,7 +756,7 @@ def test_measured_promotion_counts_cached_blocks_and_longer_batches(monkeypatch)
     ns["estimate_training_reserve_bytes"] = estimate
     state.free = 1 * GiB
     ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"] // 4))
-    trainer.state.global_step = 1
+    trainer.state.global_step = 2
     state.free = 8 * GiB
     held = 5 * GiB
     _measured_card(ns, state, held, held, held + 2 * GiB)
@@ -762,7 +769,7 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
     ns, state, model, trainer = _armed(monkeypatch)
     state.free = 3 * GiB // 4
     assert ns["_promote_host_layers_at_step"](trainer, None) == 0
-    trainer.state.global_step = 1
+    trainer.state.global_step = 2
     # 0.75 GiB usable: the 0.5 GiB step peak and the 1.5 GiB margin leave nothing.
     state.free = 3 * GiB // 4
     _measured_card(ns, state, 5 * GiB, 5 * GiB + GiB // 2, 5 * GiB)
@@ -779,7 +786,7 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
     assert "_unsloth_measured_promotion" not in model._unsloth_block_swap.__dict__
     ns, state, model, trainer = _armed(monkeypatch, teacher_model = object())
     ns["_promote_host_layers_at_step"](trainer, None)
-    trainer.state.global_step = 1
+    trainer.state.global_step = 2
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 5 * GiB, 5 * GiB)
     assert ns["_promote_host_layers_at_step"](trainer, None) == 0 and state.host_promoted == []
@@ -790,7 +797,7 @@ def test_measured_promotion_measures_again_after_an_evaluate(monkeypatch):
     trainer.state = types.SimpleNamespace(global_step = 0, host_demoted = 0)
     state.free = 1 * GiB
     ns["_promote_host_layers_at_step"](trainer, None)
-    trainer.state.global_step = 1
+    trainer.state.global_step = 2
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 5 * GiB, 5 * GiB)
     ns["_promote_host_layers_at_step"](trainer, None)
@@ -840,6 +847,8 @@ def test_measured_promotion_waits_for_a_step_of_this_run_and_reads_batch_encodin
     assert ns["_promote_host_layers_at_step"](trainer, inputs) == 0
     assert plan["seen"] == plan["tokens"] // 2 and not plan.get("done")
     trainer.state.global_step = 51
+    assert ns["_promote_host_layers_at_step"](trainer, inputs) == 0 and not plan.get("done")
+    trainer.state.global_step = 52
     state.free = 8 * GiB
     assert ns["_promote_host_layers_at_step"](trainer, inputs) == 1 and plan["done"]
 
@@ -856,7 +865,7 @@ def test_measured_promotion_charges_full_growth_for_an_unknown_batch(monkeypatch
     ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
     ns["_promote_host_layers_at_step"](trainer, [[1, 2, 3]])
     assert plan["seen"] == -1
-    trainer.state.global_step = 1
+    trainer.state.global_step = 2
     state.free = 8 * GiB
     held = 5 * GiB
     _measured_card(ns, state, held, held + 1 * GiB, held)

@@ -15245,7 +15245,7 @@ _MEASURED_PROMOTION_MARGIN_SHARE = 16
 
 def _arm_measured_host_promotion(trainer):
     """An offload_layers = "auto" plan streams layers it priced with the reserve estimate, which runs high (the fused
-    loss chunks its logits, the allocator slack is charged on everything): after the first optimizer step the room
+    loss chunks its logits, the allocator slack is charged on everything): after the second optimizer step the room
     that step left unused takes more host RAM layers (_promote_host_layers_measured). Same trainers as the promotion
     the constructor prices; UNSLOTH_OFFLOAD_MEASURED_PROMOTION=0 turns it off."""
     model = getattr(trainer, "model", None)
@@ -15326,7 +15326,7 @@ def _promote_host_layers_measured(
     swapper,
     inputs = None,
 ):
-    """After the first optimizer step (and the first after an evaluate / predict gave the copies back): copy more host
+    """After two optimizer steps of this run (and one after an evaluate / predict gave the copies back): copy more host
     RAM layers into what that step left unused, measured per card as the usable bytes less the step's own peak above
     what it holds between steps (the larger of the peak and the allocator's cached blocks, never below a third of the
     estimate), less a margin and the growth to the longest batch the trainer can send."""
@@ -15336,7 +15336,9 @@ def _promote_host_layers_measured(
     state = getattr(trainer, "state", None)
     step = int(getattr(state, "global_step", 0) or 0)
     if plan.get("after") is None:
-        plan["after"] = step + 1
+        # Two optimizer steps: the first allocates lazily created optimizer state after its own peak, so only the
+        # second step's peak holds that state and the activations together.
+        plan["after"] = step + 2
     if step < plan["after"]:
         tokens = _input_tokens(inputs)
         # One micro-batch of unknown length makes the measured step's length unknown.
