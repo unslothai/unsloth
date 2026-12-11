@@ -8082,6 +8082,8 @@ _UNSUPPORTED_OPTIMIZERS = (
     "torchao",
     "q_galore",
 )
+# torchao AdamW8bit / AdamW4bit step DTensors once _tp_localize_bnb prepares them.
+_TORCHAO_LOW_BIT_OPTIMIZERS = ("adamw_torch_8bit", "adamw_torch_4bit")
 
 
 def _tp_meshes(model):
@@ -8203,7 +8205,11 @@ def _refuse_tp_trainer_args(
         if getattr(args, flag, False):
             problems.append(flag)
     optim = _optim_name(args)
-    if any(key in optim for key in _UNSUPPORTED_OPTIMIZERS) and not _keeps_bnb(optim, cpu_shards):
+    if (
+        any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
+        and optim not in _TORCHAO_LOW_BIT_OPTIMIZERS
+        and not _keeps_bnb(optim, cpu_shards)
+    ):
         problems.append(f"optim = '{optim}' (use 'adamw_torch' or 'adamw_8bit')")
     config = getattr(args, "accelerator_config", None)
     if getattr(config, "dispatch_batches", None):
@@ -8426,10 +8432,12 @@ def tp_trainer_setup(
 
 
 def _tp_localize_bnb(optimizer):
-    """A bitsandbytes Adam / AdamW steps the local shards of the tp DTensors (fsdp2_bnb_optim)."""
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _localize_bnb_optimizer
+    from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
 
     inner = _inner_optimizer(optimizer)
+    if prepare_torchao_dtensor_optimizer(inner):
+        return
     if _localize_bnb_optimizer(optimizer) or not _is_bnb_optimizer_class(type(inner)):
         return
     raise RuntimeError(
