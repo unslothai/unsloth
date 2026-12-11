@@ -54,6 +54,9 @@ NAMES = (
     "_trainer_generates_or_teaches",
     "_host_promotion_swapper",
     "_promote_host_layers_at_step",
+    "_host_promotion_run",
+    "_promote_host_layers_by_estimate",
+    "_arm_first_step_host_promotion",
     "_demote_host_layers_for_eval",
     "_demote_host_layers_before_eval",
 )
@@ -117,6 +120,16 @@ def _harness(layer_bytes, free_after_load):
         for n in mod.body
         if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
     }
+    nodes.update(
+        {
+            n.targets[0].id: n
+            for n in mod.body
+            if isinstance(n, ast.Assign)
+            and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name)
+            and n.targets[0].id in NAMES
+        }
+    )
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
     state = types.SimpleNamespace(
@@ -616,3 +629,58 @@ def test_instance_evaluate_override_is_wrapped_once(monkeypatch):
     assert (
         trainer2.__dict__["evaluate"]._unsloth_layer_major_safe and trainer2.evaluate() == "marked"
     )
+
+
+def test_no_room_at_first_step_retries_in_a_later_train_run(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model)
+    trainer.state = types.SimpleNamespace()
+    ns["_replan_auto_offload_safely"](trainer)
+    state.free = 1 * GiB
+    assert ns["_promote_host_layers_at_step"](trainer) == 0
+    state.free = 10 * GiB
+    assert ns["_promote_host_layers_at_step"](trainer) == 0 and state.host_promoted == []
+    trainer.state = types.SimpleNamespace()
+    assert ns["_promote_host_layers_at_step"](trainer) == 1
+    assert len(state.host_promoted) == 1
+
+
+def test_host_promotion_wraps_outside_layer_major():
+    tree = ast.parse(SRC)
+    fn = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "patch_gradient_accumulation_fix"
+    )
+    lines = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name == "patch_layer_major_gradient_accumulation":
+                lines.setdefault("layer_major", node.lineno)
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Attribute) and t.attr == "_unsloth_host_promotion_wrapped":
+                    lines.setdefault("promotion", node.lineno)
+    assert set(lines) == {"layer_major", "promotion"}
+    assert lines["promotion"] > lines["layer_major"]
+
+
+def test_replanned_auto_plan_still_gets_the_first_step_copy(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", raising = False)
+    dense_reserve = _sizes()[2]
+    layer_bytes = dense_reserve // 3
+    ns, state = _harness(layer_bytes, dense_reserve - (3 * layer_bytes) // 2)
+    model = _tiny_moe(targets_experts = False)
+    _load_time_plan(ns, model)
+    swapper = ns["install_block_swap"](model, 0)
+    assert swapper is not None and 0 < len(swapper.indices) < LOAD_SWAPPED
+    assert not getattr(model, "_unsloth_offload_disk_to_vram", False)
+    trainer = _trainer(model)
+    ns["_replan_auto_offload_safely"](trainer)
+    swapper = model._unsloth_block_swap
+    keep = swapper.__dict__.get("_unsloth_host_promotion_keep")
+    assert keep is not None and keep >= 2 * GiB
+    state.free = keep + 3 * GiB
+    assert ns["_promote_host_layers_at_step"](trainer) == 1
+    assert state.host_promoted == [{"cuda:0": 3 * GiB}]
