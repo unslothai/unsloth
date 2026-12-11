@@ -3974,7 +3974,7 @@ export function HubModelPicker({
       : storeGgufVariant;
   // Last-loaded timestamps power the "Recent" sort; a connection needs no local load to count as used.
   const loadTimes = useModelLoadTimes(
-    loadStampId(value, valueLoaded || isExternalModelId(value)),
+    loadStampId(value, isExternalModelId(value) || valueLoaded),
   );
   // Fade the list's top edge once scrolled, and its bottom edge while more rows sit below the fold.
   const [listScrolled, setListScrolled] = useState(false);
