@@ -12,12 +12,14 @@ from test_fsdp2_native_units import _load_native  # noqa: E402
 
 
 @pytest.fixture
-def one_rank():
+def one_rank(tmp_path):
     import torch.distributed as dist
 
     if dist.is_initialized():
         pytest.skip("a process group is already up")
-    dist.init_process_group("gloo", store = dist.HashStore(), rank = 0, world_size = 1)
+    # FileStore, not HashStore: Windows torch builds ship no torch.distributed.HashStore.
+    store = dist.FileStore(str(tmp_path / "store"), 1)
+    dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
     try:
         yield
     finally:
