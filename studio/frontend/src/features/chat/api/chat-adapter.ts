@@ -7319,6 +7319,7 @@ export function createOpenAIStreamAdapter(
               externalSelection?.modelId,
               externalProvider?.maxOutputTokens,
               params.maxTokens,
+              externalProvider,
             );
             return {
               model: externalSelection.modelId,
