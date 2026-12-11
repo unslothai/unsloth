@@ -426,12 +426,18 @@ def _step_32bit_torch(
     _round_to(p, x, idx.view(p.shape), seed)
 
 
+_DTENSOR = []
+
+
 def _dtensor_class():
-    try:
-        from torch.distributed.tensor import DTensor
-    except ImportError:
-        return None
-    return DTensor
+    # Cached: step() asks several times per weight, and a repeated from-import costs microseconds each.
+    if not _DTENSOR:
+        try:
+            from torch.distributed.tensor import DTensor
+        except ImportError:
+            DTensor = None
+        _DTENSOR.append(DTensor)
+    return _DTENSOR[0]
 
 
 def _is_dtensor(t):
@@ -596,6 +602,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
+        self.kernel_32bit_calls = 0  # one-launch float32-state steps (engagement count)
         self.kernel_8bit_calls = 0  # 8-bit state (embedding) kernel launches (engagement count)
         self.native_cpu_calls = 0  # engagement count
         self._numels_8bit = (
@@ -775,13 +782,50 @@ class AdamW4bit(torch.optim.Optimizer):
         bump_versions([it[0] for it in items])
         self.kernel_calls += 1
 
+    def _step_launch_32bit(self, items):
+        from ..kernels.adamw_4bit import MultiTensorPlan32bit
+        from ..kernels.adam8bit_blockwise import bump_versions
+
+        groups = sorted({it[3] for it in items})
+        slot = {gi: k for k, gi in enumerate(groups)}
+        key = ("32bit",) + tuple(
+            (
+                p.data_ptr(),
+                p.numel(),
+                st["exp_avg"].data_ptr(),
+                st["exp_avg_sq"].data_ptr(),
+                slot[gi],
+            )
+            for p, _, st, gi, _ in items
+        )
+        plan = self._plans.get(key)
+        if plan is None:
+            if len(self._plans) >= _MAX_PLANS:
+                self._plans.clear()
+            plan = self._plans[key] = MultiTensorPlan32bit(
+                [it[0] for it in items], [it[2] for it in items], [slot[it[3]] for it in items]
+            )
+        plan.set_grads([it[1] for it in items])
+        first = self.param_groups[groups[0]]
+        b1, b2 = first["betas"]
+        t = float(items[0][2]["step"])
+        step_sizes, wd_factors = [0.0] * 4, [1.0] * 4
+        for gi in groups:
+            step_sizes[slot[gi]], inv_sqrt_bc2, wd_factors[slot[gi]] = self._scalars(
+                self.param_groups[gi], t
+            )
+        plan.launch(b1, b2, first["eps"], inv_sqrt_bc2, step_sizes, wd_factors,
+                    [self._seed(t, it[4]) for it in items])  # fmt: skip
+        bump_versions([it[0] for it in items])
+        self.kernel_32bit_calls = getattr(self, "kernel_32bit_calls", 0) + 1
+
     @torch.no_grad()
     def step(self, closure = None):
         loss = None
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        batches = {}
+        batches, batches32 = {}, {}
         base = -1
         order = self.__dict__.get("_param_order", {})
         # A shard's seed index moves by a multiple of the weight count: no two weights or shards share one.
@@ -845,8 +889,46 @@ class AdamW4bit(torch.optim.Optimizer):
                     if not self._use_multi:
                         key += (id(p),)
                     batches.setdefault(key, []).append((p, g, st, gi, index))
+                elif (
+                    "exp_avg" in st
+                    and self._use_triton
+                    and self._use_multi
+                    and not self.__dict__.get("_no_multi_32bit")
+                    and origin is None
+                    and getattr(p, "_unsloth_flat_offset", 0) == 0
+                    and p.is_cuda
+                    and p.is_contiguous()
+                    and g.dtype == p.dtype
+                    and p.dtype in (torch.float32, torch.float16, torch.bfloat16)
+                    and _triton_dtype_ok(p)
+                ):
+                    # Float32-state weights (norms, biases, small weights): one launch for all of them.
+                    key = (
+                        p.device,
+                        p.dtype,
+                        float(st["step"]),
+                        tuple(group["betas"]),
+                        group["eps"],
+                    )
+                    batches32.setdefault(key, []).append((p, g, st, gi, index))
                 else:
                     self._step_one(p, g, st, group, index)
+        for items in batches32.values():
+            groups = sorted({it[3] for it in items})
+            for k in range(0, len(groups), _MAX_GROUPS):
+                chunk = set(groups[k : k + _MAX_GROUPS])
+                chunk_items = [item for item in items if item[3] in chunk]
+                if len(chunk_items) > 1:
+                    try:
+                        self._step_launch_32bit(chunk_items)
+                        continue
+                    except Exception as error:
+                        # Compile errors raise before the launch, so no state was written yet.
+                        if not _launch_failed(error):
+                            raise
+                        self.__dict__["_no_multi_32bit"] = True
+                for p, g, st, gi, index in chunk_items:
+                    self._step_one(p, g, st, self.param_groups[gi], index)
         for items in batches.values():
             groups = sorted({it[3] for it in items})
             for k in range(0, len(groups), _MAX_GROUPS):

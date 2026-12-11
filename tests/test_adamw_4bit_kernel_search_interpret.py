@@ -5,7 +5,8 @@
 fast paths (one column modulo per block, 4-step binary search for the v and m codes, several row tiles per column
 max program, 4 blocks per step program, no subnormal sqrt rescale) as with the reference paths (per element modulo,
 15 comparisons per code, one row tile, 8 blocks, the rescale), over steps with zero, outlier, tiny and huge gradients and every
-weight dtype. TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
+weight dtype; and one multi-tensor launch over float32-state weights writes the per-weight kernel's bits.
+TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
 
 import os
 import subprocess
@@ -115,12 +116,41 @@ SCRIPT = textwrap.dedent(
                     continue
                 assert torch.equal(x[k].view(torch.uint8), y[k].view(torch.uint8)), (dtype, k)
         assert any(int(st["v_codes"].max()) > 0 for st in s1) and any(int(st["m_codes"].max()) > 0 for st in s1)
+    # float32-state weights: one multi-tensor launch writes the per-weight kernel's bits
+    sizes = (3, 1025, 2048, 70)
+    for dtype in (torch.bfloat16, torch.float16, torch.float32):
+        gen = torch.Generator().manual_seed(1)
+        make = lambda n, s, d = dtype: (torch.randn(n, generator = gen) * s).to(d)
+        one = [[make(n, 0.05), make(n, 1e-3), make(n, 1e-3, torch.float32), make(n, 1e-6, torch.float32).abs()] for n in sizes]
+        one[1][1][:300] = 0
+        one[2][1][::7] = 1e-20 if dtype is not torch.float16 else 0
+        many = [[x.clone() for x in w] for w in one]
+        start = [w[0].clone() for w in one]
+        slots, seeds = [0, 1, 0, 1], [5 + 2 * i for i in range(len(sizes))]
+        b1, b2, eps, isb = 0.9, 0.999, 1e-8, 3.1
+        ss, wf = (1e-3, 5e-4), (1 - 1e-5, 1 - 5e-5)
+        for (p, g, m, v), k, seed in zip(one, slots, seeds):
+            K._adamw32_sr_kernel[(-(p.numel() // -K._E32),)](
+                p, g, m, v, p.numel(), b1, b2, 1 - b1, 1 - b2, eps, wf[k], ss[k], isb, seed, 0,
+                IS_BF16 = dtype is torch.bfloat16, E = K._E32,
+            )
+        ptrs = torch.tensor([[w[i].data_ptr() for w in many] for i in range(4)], dtype = torch.int64)
+        n, bt, bj = K._chunk_table([-(w[0].numel() // -K._E32) for w in many], "cpu")
+        K._adamw32_sr_multi_kernel[(n,)](
+            ptrs, torch.tensor(sizes), torch.tensor(slots, dtype = torch.int32), torch.tensor(seeds), bt, bj,
+            len(sizes), b1, b2, 1 - b1, 1 - b2, eps, isb, ss[0], ss[1], 0.0, 0.0, wf[0], wf[1], 1.0, 1.0,
+            DTYPE = K._TL_DTYPE[dtype], E = K._E32, SUBNORMAL_FIX = False,
+        )
+        for w0, w1 in zip(one, many):
+            for a, b in zip(w0, w1):
+                assert torch.equal(a.view(torch.uint8), b.view(torch.uint8)), dtype
+        assert all(not torch.equal(w[0], p0) for w, p0 in zip(many, start))  # every weight moved
     print("ADAMW4BIT_SEARCH_BITWISE_OK")
     """
 )
 
 
-def test_fast_paths_write_the_reference_loops_bits_interpreted(tmp_path):
+def test_fast_paths_and_multi_tensor_write_the_reference_bits_interpreted(tmp_path):
     script = tmp_path / "check.py"
     script.write_text(SCRIPT, encoding = "utf-8")
     env = dict(os.environ, TRITON_INTERPRET = "1")

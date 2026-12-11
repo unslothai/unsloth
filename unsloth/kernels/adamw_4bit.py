@@ -19,7 +19,13 @@ from ..rocm_build import is_rocm_torch
 from .adam8bit_blockwise import _run, bump_versions
 from .triton_launch import tag_compile_cache
 
-__all__ = ["adamw_32bit_sr_step", "MultiTensorPlan4bit", "MAX_GROUPS", "BLOCK"]
+__all__ = [
+    "adamw_32bit_sr_step",
+    "MultiTensorPlan4bit",
+    "MultiTensorPlan32bit",
+    "MAX_GROUPS",
+    "BLOCK",
+]
 
 BLOCK = 128
 MAX_GROUPS = 4
@@ -341,6 +347,45 @@ def _adamw32_sr_kernel(
     _round_store_at(p_ptr, offs, offs + base, p, mask, seed, IS_BF16)
 
 
+@triton.jit(do_not_specialize = ["T"])
+def _adamw32_sr_multi_kernel(
+    PTRS,  # int64 [4, T]: weight, gradient, exp_avg, exp_avg_sq
+    NUMELS,  # int64 [T]
+    GROUP_OF,  # int32 [T]: group slot (0..3)
+    SEEDS,  # int64 [T]: stochastic rounding seed per weight
+    BLOCK_T,
+    BLOCK_J,
+    T,
+    b1, b2, omb1, omb2, eps, inv_sqrt_bc2,
+    SS0, SS1, SS2, SS3,
+    WF0, WF1, WF2, WF3,
+    DTYPE: tl.constexpr,  # the weight and gradient dtype
+    E: tl.constexpr,  # elements per program
+    SUBNORMAL_FIX: tl.constexpr = True,
+):  # fmt: skip
+    """_adamw32_sr_kernel over many weights in one launch: the same per-element math, so the same bits."""
+    b = tl.program_id(0)
+    t = tl.load(BLOCK_T + b)
+    n = tl.load(NUMELS + t)
+    grp = tl.load(GROUP_OF + t)
+    step_size = tl.where(grp == 0, SS0, tl.where(grp == 1, SS1, tl.where(grp == 2, SS2, SS3)))
+    wd_factor = tl.where(grp == 0, WF0, tl.where(grp == 1, WF1, tl.where(grp == 2, WF2, WF3)))
+    p_ptr = tl.load(PTRS + t).to(tl.pointer_type(DTYPE))
+    g_ptr = tl.load(PTRS + T + t).to(tl.pointer_type(DTYPE))
+    m_ptr = tl.load(PTRS + 2 * T + t).to(tl.pointer_type(tl.float32))
+    v_ptr = tl.load(PTRS + 3 * T + t).to(tl.pointer_type(tl.float32))
+    offs = tl.load(BLOCK_J + b).to(tl.int64) * E + tl.arange(0, E).to(tl.int64)
+    mask = offs < n
+    g = tl.load(g_ptr + offs, mask = mask, other = 0.0).to(tl.float32)
+    m = b1 * tl.load(m_ptr + offs, mask = mask, other = 0.0) + omb1 * g
+    v = b2 * tl.load(v_ptr + offs, mask = mask, other = 0.0) + omb2 * (g * g)
+    tl.store(m_ptr + offs, m, mask = mask)
+    tl.store(v_ptr + offs, v, mask = mask)
+    p = tl.load(p_ptr + offs, mask = mask, other = 0.0).to(tl.float32)
+    p = p * wd_factor - step_size * tl.div_rn(m, _sqrt_rn(v, SUBNORMAL_FIX) * inv_sqrt_bc2 + eps)
+    _round_store_at(p_ptr, offs, offs, p, mask, tl.load(SEEDS + t), DTYPE == tl.bfloat16)
+
+
 tag_compile_cache(__file__)
 
 
@@ -456,3 +501,51 @@ class MultiTensorPlan4bit:
                 self.compiled = True
             for kernel, grid, args, constexprs in calls:
                 _run(kernel, grid, args, **constexprs)
+
+
+class MultiTensorPlan32bit:
+    """One launch over float32-state weights of one dtype and device (adamw_32bit_sr_step per weight in one
+    kernel). Reuse needs the same tensors: the caller keys plans by every pointer and size."""
+
+    def __init__(self, params, states, slots):
+        device = params[0].device
+        self.device, self.dtype, self.T = device, params[0].dtype, len(params)
+        self.grad_ptrs = None
+        self.compiled = False
+        rows = [[p.data_ptr() for p in params], [0] * self.T]
+        rows += [[st[k].data_ptr() for st in states] for k in ("exp_avg", "exp_avg_sq")]
+        with torch.cuda.device(device):
+            self.ptrs = torch.tensor(rows, dtype = torch.int64).to(device)
+            self.numels = torch.tensor([p.numel() for p in params], dtype = torch.int64).to(device)
+            self.group_of = torch.tensor(slots, dtype = torch.int32).to(device)
+            self.seeds = torch.zeros(self.T, dtype = torch.int64, device = device)
+            self.programs, self.block_t, self.block_j = _chunk_table(
+                [-(p.numel() // -_E32) for p in params], device
+            )
+
+    def set_grads(self, grads):
+        ptrs = [g.data_ptr() for g in grads]
+        if ptrs != self.grad_ptrs:
+            # pageable host -> device copy, stream ordered; no device sync
+            self.ptrs[1].copy_(torch.tensor(ptrs, dtype = torch.int64), non_blocking = True)
+            self.grad_ptrs = ptrs
+
+    def launch(self, b1, b2, eps, inv_sqrt_bc2, step_sizes, wd_factors, seeds):
+        if self.programs == 0:
+            return
+        self.seeds.copy_(torch.tensor(seeds, dtype = torch.int64), non_blocking = True)
+        args = (self.ptrs, self.numels, self.group_of, self.seeds, self.block_t, self.block_j, self.T,
+                b1, b2, 1.0 - b1, 1.0 - b2, eps, inv_sqrt_bc2,
+                *[float(x) for x in step_sizes], *[float(x) for x in wd_factors])  # fmt: skip
+        constexprs = dict(
+            DTYPE = _TL_DTYPE[self.dtype], E = _E32, SUBNORMAL_FIX = _SUBNORMAL_FIX, num_warps = 4
+        )
+        grid = (self.programs,)
+        with torch.cuda.device(self.device):
+            if not self.compiled:
+                # Compile before any launch: the caller replays a failed step weight by weight.
+                _adamw32_sr_multi_kernel.warmup(
+                    *args, grid = grid, **constexprs, enable_fp_fusion = True
+                )
+                self.compiled = True
+            _run(_adamw32_sr_multi_kernel, grid, args, **constexprs)
