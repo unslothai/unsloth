@@ -157,3 +157,40 @@ def test_kernel_matches_reference():
             assert (view[k] != rv[k]).sum().item() <= 2
         for k in ("m_scale", "v_scale"):
             torch.testing.assert_close(view[k], rv[k], rtol = 1e-6, atol = 0)
+
+
+def _train_skipping(hook, steps = 12):
+    # the last weight has no gradient on step 1, so its step count trails the others from then on
+    from torchao.optim import AdamW4bit
+
+    chunked, fast = _modules()
+    g0 = torch.Generator().manual_seed(0)
+    ps = [torch.nn.Parameter((torch.randn(s, generator = g0) * 0.05).cuda()) for s in SHAPES]
+    opt = AdamW4bit(ps, lr = 1e-3, weight_decay = 0.01)
+    chunked.chunk_torchao_low_bit_step(opt)
+    if hook:
+        assert fast.fast_torchao_4bit_step(opt)
+    for s in range(steps):
+        gg = torch.Generator().manual_seed(200 + s)
+        for p in ps:
+            p.grad = (torch.randn(p.shape, generator = gg) * 1e-2).cuda()
+        if s == 1:
+            ps[2].grad = None
+        opt.step()
+    torch.cuda.synchronize()
+    return ps, opt
+
+
+def test_trailing_step_keeps_its_plan(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TORCHAO_FAST_4BIT", "1")
+    _, fast = _modules()
+    ref, ref_opt = _train_skipping(hook = False)
+    builds = fast.STATS["plan_builds"]
+    out, opt = _train_skipping(hook = True)
+    # dense + 4-bit for the leading weights, 4-bit for the trailing one after step 1, plus step 1's own
+    assert fast.STATS["plan_builds"] - builds <= 5
+    assert float(opt.state[out[2]]["step"]) == 11.0
+    # a 4-bit code flip near a rounding tie moves a weight by a fraction of lr; a wrong bias correction on the
+    # trailing weight would move it by a large part of lr on every early step
+    for a, b in zip(ref, out):
+        assert (a - b).abs().max().item() <= 2e-5

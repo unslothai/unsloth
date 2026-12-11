@@ -168,10 +168,6 @@ def _plan_ok(plan, part):
     return True
 
 
-def _f32(x):
-    return float(torch.tensor(x, dtype = torch.float32))
-
-
 def _fast_step(optimizer):
     members = _collect(optimizer)
     if members is None:
@@ -205,7 +201,9 @@ def _fast_step(optimizer):
     stochastic = bool(optimizer.bf16_stochastic_round)
     stepped = []
     for (dense, dtype, step, b1, b2, eps), part in by_kind.items():
-        plan_key = (dense, dtype, b1, b2, eps)
+        # weights whose step counts drifted apart (a weight without a gradient on some steps) split into parts
+        # with the same kind: key by membership so each part keeps its plan instead of rebuilding every step
+        plan_key = (dense, dtype, b1, b2, eps, tuple(id(m[2]) for m in part))
         plan = plans.get(plan_key)
         if plan is None or not _plan_ok(plan, part) or plan.slots != [index[m[0]] for m in part]:
             # one launch reads the first weight's maps: compare on build
@@ -220,6 +218,8 @@ def _fast_step(optimizer):
             )
             plan.members = [(m[2], _ptrs(m[2], m[4])) for m in part]
             plan.slots = [index[m[0]] for m in part]
+            if len(plans) >= 16:
+                plans.clear()
             plans[plan_key] = plan
             STATS["plan_builds"] += 1
         # torchao: 1 - beta ** step and its square root in float32 (step is a float32 tensor)
