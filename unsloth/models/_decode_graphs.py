@@ -24,6 +24,8 @@ import weakref
 
 import torch
 
+from ..utils.per_layer_config import kv_heads_and_head_dim
+
 
 # Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.
 ENABLED = None
@@ -393,8 +395,9 @@ def _call_bytes(
         layers = int(config.num_hidden_layers)
         hidden = int(config.hidden_size)
         heads = int(config.num_attention_heads)
-        kv_heads = int(getattr(config, "num_key_value_heads", None) or heads)
-        head_dim = int(getattr(config, "head_dim", None) or hidden // heads)
+        # Heterogeneous configs (Gemma 4 on transformers >= 5.15) raise on a global head_dim: take the widest layer.
+        kv_heads, head_dim = kv_heads_and_head_dim(config, heads, hidden)
+        kv_heads, head_dim = int(kv_heads), int(head_dim)
         inter = int(getattr(config, "intermediate_size", None) or 4 * hidden)
         vocab = int(getattr(config, "vocab_size", 0) or 0)
     except (AttributeError, TypeError, ValueError):
