@@ -20,6 +20,7 @@ import {
   groupTags,
   liveSelection,
   readSort,
+  subscribeSort,
   sortCharacters,
   writeSort,
   type SortKey,
@@ -45,6 +46,7 @@ export function CharactersLibrary() {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
+  useEffect(() => subscribeSort(setSort), []);
   const square = useCharacterPreferences((s) => s.cardShape === "square");
   const tagStrip = useDragScroll<HTMLDivElement>();
   const [selecting, setSelecting] = useState(false);
