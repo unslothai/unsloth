@@ -244,7 +244,7 @@ ALLOWED_QUANTS = {
     "q4_k_m": "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K",
     "q5_k_m": "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K",
     "q2_k": "Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.",
-    "q2_k_l": "Q2_K_L with q8_0 output/token embeddings for higher quality than plain Q2_K.",
+    "q2_k_l": "Unsloth preset from unsloth_zoo: Q2_K with Q6_K token embeddings and output, Q3_K feed_forward.w2.",
     "q3_k_l": "Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_m": "Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_s": "Uses Q3_K for all tensors",
@@ -256,7 +256,7 @@ ALLOWED_QUANTS = {
     "q5_0": "Higher accuracy, higher resource usage and slower inference.",
     "q5_1": "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s": "Uses Q5_K for all tensors",
-    "q6_k": "Uses Q8_K for all tensors",
+    "q6_k": "Uses Q6_K for all tensors",
     "q3_k_xs": "3-bit extra small quantization",
 }
 
@@ -744,89 +744,6 @@ def print_quantization_methods():
         seen.add(scheme)
         note = "needs calibration data" if needs_calib else "data-free"
         print(f'"{key}"  ==> llm-compressor {scheme} ({note})')
-
-
-def _quantize_q2_k_l(
-    input_gguf: Union[str, os.PathLike],
-    output_gguf: Union[str, os.PathLike],
-    quantizer_location: Union[str, os.PathLike],
-    n_threads: int,
-    print_output: bool = True,
-    imatrix = None,
-):
-    # "Q2_K_L" is an Unsloth preset, not a native llama.cpp ftype: q2_k with output and token embeddings kept at q8_0.
-    command = [
-        str(quantizer_location),
-        *(["--imatrix", str(imatrix)] if imatrix else []),
-        "--output-tensor-type",
-        "q8_0",
-        "--token-embedding-type",
-        "q8_0",
-        str(input_gguf),
-        str(output_gguf),
-        "q2_k",
-        str(n_threads),
-    ]
-
-    if print_output:
-        print(
-            "Unsloth: Quantizing as Q2_K_L preset "
-            "(q2_k + --output-tensor-type q8_0 --token-embedding-type q8_0)..."
-        )
-
-    try:
-        if print_output:
-            with subprocess.Popen(
-                command,
-                shell = False,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                stdout = subprocess.PIPE,
-                stderr = subprocess.STDOUT,
-                bufsize = 1,
-            ) as sp:
-                assert sp.stdout is not None
-                for line in sp.stdout:
-                    print(line, end = "", flush = True)
-
-                returncode = sp.wait()
-                if returncode != 0:
-                    raise RuntimeError(
-                        f"Failed to quantize {input_gguf} to q2_k_l: process exited with code {returncode}"
-                    )
-        else:
-            subprocess.run(
-                command,
-                shell = False,
-                check = True,
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-            )
-    except subprocess.CalledProcessError as e:
-        if print_output and hasattr(e, "stdout") and e.stdout:
-            print(e.stdout)
-        error_details = ""
-        if hasattr(e, "stdout") and e.stdout:
-            error_details += f"\nSubprocess stdout:\n{e.stdout}"
-        if hasattr(e, "stderr") and e.stderr:
-            error_details += f"\nSubprocess stderr:\n{e.stderr}"
-        raise RuntimeError(
-            f"Failed to quantize {input_gguf} to q2_k_l: "
-            f"{_describe_exception(e)}{error_details}"
-        ) from e
-
-    output_path = Path(output_gguf)
-    if not output_path.exists():
-        raise RuntimeError(f"Quantization failed - output file {output_gguf} not created")
-
-    if print_output:
-        file_size_bytes = output_path.stat().st_size
-        file_size_gb = file_size_bytes / (1024**3)
-        print(f"Unsloth: Successfully quantized to {output_gguf} (size: {file_size_gb:.2f}GB)")
-    return str(output_gguf)
 
 
 def check_if_sentencepiece_model(model, temporary_location = "_unsloth_sentencepiece_temp"):
@@ -3298,29 +3215,19 @@ def save_to_gguf(
             )
             partial_location = _partial_gguf_path(output_location)
             try:
-                if quant_method == "q2_k_l":
-                    _quantize_q2_k_l(
-                        input_gguf = base_gguf,
-                        output_gguf = partial_location,
-                        quantizer_location = quantizer_location,
-                        n_threads = n_threads if n_threads is not None else n_cpus,
-                        print_output = print_output,
-                        imatrix = imatrix,
-                    )
-                else:
-                    # Standard unsloth-zoo quantization for everything else. Pass imatrix only when set, so an older zoo still handles plain quants; an inapplicable imatrix was rejected above.
-                    quant_kwargs = dict(
-                        input_gguf = base_gguf,
-                        output_gguf = partial_location,
-                        quant_type = quant_method,
-                        quantizer_location = quantizer_location,
-                        print_output = print_output,
-                    )
-                    if has_imatrix:
-                        quant_kwargs["imatrix"] = imatrix
-                    if n_threads is not None:
-                        quant_kwargs["n_threads"] = n_threads
-                    quantize_gguf(**quant_kwargs)
+                # Every quant, the Q2_K_L preset included, goes through unsloth-zoo so its recipe has one source of truth. Pass imatrix only when set, so an older zoo still handles plain quants; an inapplicable imatrix was rejected above.
+                quant_kwargs = dict(
+                    input_gguf = base_gguf,
+                    output_gguf = partial_location,
+                    quant_type = quant_method,
+                    quantizer_location = quantizer_location,
+                    print_output = print_output,
+                )
+                if has_imatrix:
+                    quant_kwargs["imatrix"] = imatrix
+                if n_threads is not None:
+                    quant_kwargs["n_threads"] = n_threads
+                quantize_gguf(**quant_kwargs)
                 _place_gguf_output(partial_location, output_location)
                 return output_location
             except Exception as e:
@@ -5554,7 +5461,7 @@ def unsloth_save_pretrained_gguf(
     "q4_k_m"  : "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K",
     "q5_k_m"  : "Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K",
     "q2_k"    : "Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.",
-    "q2_k_l"  : "Q2_K_L with --output-tensor-type q8_0 --token-embedding-type q8_0.",
+    "q2_k_l"  : "Unsloth preset from unsloth_zoo: Q2_K with Q6_K token embeddings and output, Q3_K feed_forward.w2.",
     "q3_k_l"  : "Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_m"  : "Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K",
     "q3_k_s"  : "Uses Q3_K for all tensors",
@@ -5566,7 +5473,7 @@ def unsloth_save_pretrained_gguf(
     "q5_0"    : "Higher accuracy, higher resource usage and slower inference.",
     "q5_1"    : "Even higher accuracy, resource usage and slower inference.",
     "q5_k_s"  : "Uses Q5_K for all tensors",
-    "q6_k"    : "Uses Q8_K for all tensors",
+    "q6_k"    : "Uses Q6_K for all tensors",
     "iq2_xxs" : "2.06 bpw quantization",
     "iq2_xs"  : "2.31 bpw quantization",
     "iq3_xxs" : "3.06 bpw quantization",
@@ -6486,7 +6393,7 @@ def unsloth_push_to_hub_gguf(
 
     imatrix_file: importance matrix for llama-quantize (None = off; a path; or True to download the upstream unsloth/<base>-GGUF imatrix). Required for the IQ low-bit quants.
 
-    `quantization_method` may be an alias -- "not_quantized" (fast conversion, big files), "fast_quantized" (fast conversion, OK size), "quantized" (slow conversion, small files) -- or a llama.cpp ftype: f32, f16, q8_0, q4_0, q4_1, q5_0, q5_1, or a k-quant q2_k / q3_k_s / q3_k_m / q3_k_l / q4_k_s / q4_k_m / q5_k_s / q5_k_m / q6_k. The _m and _l k-quants keep the attention and feed_forward.w2 tensors a level or two above the nominal width; q2_k_l is the Unsloth preset adding --output-tensor-type q8_0 --token-embedding-type q8_0.
+    `quantization_method` may be an alias -- "not_quantized" (fast conversion, big files), "fast_quantized" (fast conversion, OK size), "quantized" (slow conversion, small files) -- or a llama.cpp ftype: f32, f16, q8_0, q4_0, q4_1, q5_0, q5_1, or a k-quant q2_k / q3_k_s / q3_k_m / q3_k_l / q4_k_s / q4_k_m / q5_k_s / q5_k_m / q6_k. The _m and _l k-quants keep the attention and feed_forward.w2 tensors a level or two above the nominal width; q2_k_l is the Unsloth preset from unsloth_zoo: q2_k with --token-embedding-type Q6_K, --output-tensor-type Q6_K and Q3_K ffn_down tensors.
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
