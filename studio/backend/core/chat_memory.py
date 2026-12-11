@@ -206,7 +206,7 @@ def offer(thread_id):
     function = tool["function"]
     if project:
         function["description"] += (
-            "This chat belongs to a project. "
+            " This chat belongs to a project. "
             "Explicit user scope takes priority over inferred scope. "
             "If the user explicitly requests project-only memory, "
             "use project scope even for personal preferences. "
