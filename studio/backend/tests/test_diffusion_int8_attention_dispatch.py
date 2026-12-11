@@ -889,8 +889,7 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
 
 
 def test_rocm_auto_table_is_the_measured_one():
-    """ROCM_AUTO_DITS as measured: gfx1151 Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows; gfx1201
-    Linux."""
+    """ROCM_AUTO_DITS as measured per (gfx arch, OS)."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
         ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
