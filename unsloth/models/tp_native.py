@@ -3056,7 +3056,7 @@ def _rows_sum(rows, index, src):
 
 
 def _slot_weights(shard, index, weights):
-    """Dense [tokens, E] weights in slot order. An id of E masks its slot: clamped for the gather, owned by no rank."""
+    """Gather dense [tokens, E] weights into slot order; an id of E masks its slot (clamped, owned by no rank)."""
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 
@@ -3074,7 +3074,7 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         index = slots
     gather = dense and index.shape[-1] == shard.experts
     if gather:
-        # top_k == E: [tokens, E] weights look slot ordered to replay, so put them in slot order first.
+        # At top_k == E, dense [tokens, E] weights look slot-ordered to replay, so convert before routing.
         weights = _slot_weights(shard, index, weights)
     routing = _moe_checkpoint_routing()
     if routing is not None:

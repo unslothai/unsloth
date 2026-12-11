@@ -800,9 +800,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     dense = tpn._dense_routing(shard, index, weights)
     gather = dense and index.shape[-1] == shard.experts
     if gather:
-        # top_k == E: [tokens, E] weights look slot ordered to replay, so put them in slot order first.
         weights = tpn._slot_weights(shard, index, weights)
-    # [tokens, k] like the ids (or dense [tokens, E]), so checkpoint replay pairs weights correctly.
     weights = weights.reshape(tokens, _route_width(weights, tokens))
     routing = tpn._moe_checkpoint_routing()
     if routing is not None:
