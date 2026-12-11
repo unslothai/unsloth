@@ -676,12 +676,15 @@ def test_replanned_auto_plan_still_gets_the_first_step_copy(monkeypatch):
     """A load whose get_peft_model re-plan fit (a card capped by max_memory) never set the constructor's
     disk-promotion margin: the trainer prices the first-step copy of host RAM layers for it too."""
     monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", raising = False)
-    layer_bytes, free_before_swap, _ = _sizes()
-    ns, state = _harness(layer_bytes, free_before_swap)
+    # Sized from the attention-only reserve alone (transformers 4 and 5 price expert adapters differently): the
+    # re-plan fits and keeps 2 of the 6 load-time layers in host RAM.
+    dense_reserve = _sizes()[2]
+    layer_bytes = dense_reserve // 3
+    ns, state = _harness(layer_bytes, dense_reserve - (3 * layer_bytes) // 2)
     model = _tiny_moe(targets_experts = False)
     _load_time_plan(ns, model)
     swapper = ns["install_block_swap"](model, 0)
-    assert swapper is not None and swapper.indices
+    assert swapper is not None and 0 < len(swapper.indices) < LOAD_SWAPPED
     assert not getattr(model, "_unsloth_offload_disk_to_vram", False)
     trainer = _trainer(model)
     ns["_replan_auto_offload_safely"](trainer)
