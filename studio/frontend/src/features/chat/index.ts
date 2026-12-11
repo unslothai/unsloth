@@ -89,6 +89,17 @@ export { forgetAgentsMd } from "./utils/agents-md";
 export { branchSignature, refreshContextUsage } from "./utils/refresh-context-usage";
 export { contextBreakdownKey, contextBreakdownScope } from "./utils/context-breakdown-key";
 export {
+  MODEL_NOT_RECORDED,
+  resolveResponseModelDisplay,
+  shouldShowActionBarResponseModel,
+  shouldShowFloatingResponseModel,
+  type ContextUsageMetadata,
+  type MessageCustomMetadata,
+  type ModelSummaryLike,
+  type ProviderSummaryLike,
+  type ResponseDetailsMetadata,
+} from "./utils/response-model-display";
+export {
   ChatComposerFocusableContext,
   pythonToolRunsInStudio,
   useChatActive,

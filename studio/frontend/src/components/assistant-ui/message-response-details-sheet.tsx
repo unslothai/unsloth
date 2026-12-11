@@ -13,8 +13,10 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import {
-  customProviderDisplayName,
-  parseExternalModelId,
+  MODEL_NOT_RECORDED,
+  resolveResponseModelDisplay,
+  shouldShowActionBarResponseModel,
+  type MessageCustomMetadata,
   useChatPreferencesStore,
   useChatRuntimeStore,
   useExternalProvidersStore,
@@ -24,42 +26,10 @@ import {
 } from "@/features/chat";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { cn } from "@/lib/utils";
-import { useMessage, useMessageTiming } from "@assistant-ui/react";
+import { useAuiState, useMessage, useMessageTiming } from "@assistant-ui/react";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type FC, type ReactNode, useEffect, useState } from "react";
-
-type ResponseDetailsMetadata = {
-  modelId?: string;
-  modelLabel?: string;
-  responseModelId?: string;
-  providerId?: string;
-  providerName?: string;
-  providerType?: string;
-  startedAt?: number;
-  finishedAt?: number;
-  durationMs?: number;
-  sessionId?: string | null;
-  cancelId?: string;
-  toolCalls?: string[];
-  tools?: Record<string, boolean | undefined>;
-};
-
-type ContextUsageMetadata = {
-  promptTokens?: number;
-  completionTokens?: number;
-  totalTokens?: number;
-  cachedTokens?: number;
-  cacheWriteTokens?: number;
-  modelId?: string;
-};
-
-type MessageCustomMetadata = {
-  responseDetails?: ResponseDetailsMetadata;
-  contextUsage?: ContextUsageMetadata;
-  serverTimings?: Record<string, unknown>;
-  reasoningDuration?: number;
-};
+import { type FC, type ReactNode, type RefObject, useEffect, useState } from "react";
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value)
@@ -284,49 +254,59 @@ function useResponseModelDisplay() {
   const custom = (
     message.metadata as Record<string, unknown> | undefined
   )?.custom as MessageCustomMetadata | undefined;
-  const responseDetails = custom?.responseDetails;
-  const usage = custom?.contextUsage;
-  const serverTimings = custom?.serverTimings;
-
-  const recordedModelId =
-    responseDetails?.responseModelId ??
-    responseDetails?.modelId ??
-    usage?.modelId;
-  const parsedExternal = parseExternalModelId(recordedModelId);
-  const provider = parsedExternal
-    ? providers.find((candidate) => candidate.id === parsedExternal.providerId)
-    : null;
-  const modelSummary = models.find(
-    (candidate) => candidate.id === recordedModelId,
-  );
-  const modelLabel =
-    responseDetails?.modelLabel ??
-    responseDetails?.responseModelId ??
-    parsedExternal?.modelId ??
-    modelSummary?.name ??
-    recordedModelId ??
-    "Not recorded";
-  const providerLabel =
-    responseDetails?.providerName ??
-    provider?.name ??
-    (responseDetails?.providerType
-      ? customProviderDisplayName(responseDetails.providerType)
-      : parsedExternal
-        ? customProviderDisplayName(provider?.providerType)
-        : recordedModelId
-          ? "Local model"
-          : null);
 
   return {
     message,
     custom,
-    responseDetails,
-    usage,
-    serverTimings,
-    modelLabel,
-    providerLabel,
+    ...resolveResponseModelDisplay(custom, models, providers),
   };
 }
+
+export const MessageResponseModelTrigger: FC<{
+  onClick?: () => void;
+  inCharacterReply?: boolean;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  className?: string;
+}> = ({ onClick, inCharacterReply = false, buttonRef, className }) => {
+  const isLast = useAuiState(({ message }) => message.isLast);
+  const showResponseModel = useChatPreferencesStore(
+    (state) => state.showResponseModel,
+  );
+  const { modelLabel, providerLabel } = useResponseModelDisplay();
+
+  if (
+    !shouldShowActionBarResponseModel({
+      isLast,
+      modelLabel,
+      inCharacterReply,
+      showResponseModel,
+    })
+  ) {
+    return null;
+  }
+
+  const labelWithProvider = providerLabel
+    ? `${modelLabel} - ${providerLabel}`
+    : modelLabel;
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      data-slot="message-model-trigger"
+      aria-haspopup="dialog"
+      onClick={onClick}
+      title={labelWithProvider}
+      aria-label={`Open response details for ${labelWithProvider}`}
+      className={cn(
+        "aui-response-model-trigger inline-flex min-w-0 cursor-pointer items-center rounded-[10px] p-1 text-chat-icon-fg text-ui-13 transition-colors hover:bg-chat-icon-bg-hover hover:text-chat-icon-fg-hover",
+        className,
+      )}
+    >
+      <span className="min-w-0 truncate">{modelLabel}</span>
+    </button>
+  );
+};
 
 export const MessageResponseModelBadge: FC<{ className?: string }> = ({
   className,
@@ -336,7 +316,7 @@ export const MessageResponseModelBadge: FC<{ className?: string }> = ({
   );
   const { modelLabel, providerLabel } = useResponseModelDisplay();
 
-  if (!showResponseModel || modelLabel === "Not recorded") {
+  if (!showResponseModel || modelLabel === MODEL_NOT_RECORDED) {
     return null;
   }
 
@@ -358,7 +338,8 @@ export const MessageResponseModelBadge: FC<{ className?: string }> = ({
 export const MessageResponseDetailsSheet: FC<{
   open: boolean;
   onOpenChange: (open: boolean) => void;
-}> = ({ open, onOpenChange }) => {
+  returnFocusRef?: RefObject<HTMLButtonElement | null>;
+}> = ({ open, onOpenChange, returnFocusRef }) => {
   const [mounted, setMounted] = useState(open);
   useTimeFormat();
   if (open && !mounted) setMounted(true);
@@ -372,6 +353,7 @@ export const MessageResponseDetailsSheet: FC<{
     <MessageResponseDetailsSheetContent
       open={open}
       onOpenChange={onOpenChange}
+      returnFocusRef={returnFocusRef}
     />
   );
 };
@@ -379,7 +361,8 @@ export const MessageResponseDetailsSheet: FC<{
 const MessageResponseDetailsSheetContent: FC<{
   open: boolean;
   onOpenChange: (open: boolean) => void;
-}> = ({ open, onOpenChange }) => {
+  returnFocusRef?: RefObject<HTMLButtonElement | null>;
+}> = ({ open, onOpenChange, returnFocusRef }) => {
   const timing = useMessageTiming();
   const {
     message,
@@ -410,7 +393,9 @@ const MessageResponseDetailsSheetContent: FC<{
   const totalTime =
     responseDetails?.durationMs ?? timing?.totalStreamTime ?? undefined;
   const summaryLabel =
-    modelLabel === "Not recorded" ? "Model not recorded" : `Used ${modelLabel}`;
+    modelLabel === MODEL_NOT_RECORDED
+      ? "Model not recorded"
+      : `Used ${modelLabel}`;
   const messageToolCalls = toolCallsFromContent(message.content);
   const mcpProvenance = mcpProvenanceFromContent(message.content);
   const toolCalls =
@@ -424,6 +409,12 @@ const MessageResponseDetailsSheetContent: FC<{
         side="right"
         className="w-[min(calc(28rem*var(--ui-space-scale,1)),100vw)] p-0 sm:max-w-[calc(28rem*var(--ui-space-scale,1))]"
         showCloseButton={false}
+        onCloseAutoFocus={(event) => {
+          const target = returnFocusRef?.current;
+          if (!target?.isConnected) return;
+          event.preventDefault();
+          target.focus();
+        }}
       >
         <SheetHeader className="border-b p-4">
           <div className="relative">
