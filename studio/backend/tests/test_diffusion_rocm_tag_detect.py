@@ -231,7 +231,7 @@ def test_fp16_wan_fused_kernels_take_the_rocm_gate_on_a_tag_only_rocm_wheel(
     monkeypatch.setattr(video_wan_fused, "disabled", lambda: False)
     monkeypatch.setattr(video_wan_fused, "_gfx_arch", lambda *_a: arch)
     monkeypatch.setattr(video_wan_fused, "_device_index", lambda _d: 0)
-    monkeypatch.setattr(video_wan_fused, "_triton_version", lambda: (3, 6))
+    monkeypatch.setattr(video_wan_fused, "_triton_version", lambda: (3, 8))
     monkeypatch.delenv(video_wan_fused.WAN_FUSED_ROCM_ENV, raising = False)
     video_wan_fused._rocm_card_ok.cache_clear()
     try:

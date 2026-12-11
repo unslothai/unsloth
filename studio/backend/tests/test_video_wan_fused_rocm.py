@@ -37,8 +37,9 @@ def _clean(monkeypatch):
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """A ROCm build on gfx1151 with Triton 3.6, faked on any host."""
+    """A Linux ROCm build on gfx1151 with Triton 3.6, faked on any host (Windows needs 3.8+)."""
     state = {"arch": "gfx1151", "triton": (3, 6)}
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(wf, "is_rocm_torch", lambda *_a, **_k: True)
