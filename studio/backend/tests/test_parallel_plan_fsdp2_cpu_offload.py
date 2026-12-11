@@ -229,7 +229,9 @@ def test_local_shard_optimizers_mirror_core():
 
     path = os.path.join(_REPO_UNSLOTH, "models", "fsdp2_native.py")
     if not os.path.isfile(path):
-        pytest.skip("Core checkout not next to Studio")
+        pytest.skip(
+            reason = "Core checkout (unsloth/models/fsdp2_native.py) not next to this Studio tree"
+        )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     core = next(
         ast.literal_eval(node.value)
