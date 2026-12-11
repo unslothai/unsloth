@@ -20,7 +20,7 @@ pytest.importorskip("triton")
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCRIPT = textwrap.dedent(
+PRELUDE = textwrap.dedent(
     """
     import sys, types, torch
     root = sys.argv[1]
@@ -32,8 +32,26 @@ SCRIPT = textwrap.dedent(
         pkg.__path__ = [path]
         sys.modules[name] = pkg
     import importlib
+    import numpy as np
+    import triton.runtime.interpreter as interp
     K = importlib.import_module("u4root.kernels.adamw_4bit")
     O = importlib.import_module("u4root.optimizers.adamw_4bit")
+    import triton, triton.language as tl
+
+    # On a GPU tl.max and tl.maximum both ignore a nan operand (max.f32), so one 32-row column-max tile equals two
+    # 16-row tiles combined with tl.maximum. The Triton 3.6 and 3.7 interpreters reduce tl.max nan-ignoring but run
+    # tl.maximum (maxnum) as nan-propagating np.maximum; where the interpreter's tl.max ignores nan, give
+    # tl.maximum / tl.minimum the same semantics (np.fmax / np.fmin), else both propagate and agree already.
+    @triton.jit
+    def _max_probe(X, Y):
+        tl.store(Y, tl.max(tl.load(X + tl.arange(0, 2)), axis = 0))
+
+    _probe = torch.zeros(1)
+    _max_probe[(1,)](torch.tensor([float("nan"), 1.0]), _probe)
+    if not bool(_probe.isnan().any()):
+        _ib = type(interp.interpreter_builder)
+        _ib.create_maxnumf = lambda self, lhs, rhs: self.binary_op(lhs, rhs, np.fmax)
+        _ib.create_minnumf = lambda self, lhs, rhs: self.binary_op(lhs, rhs, np.fmin)
 
     def tables(params, states, it):
         T = len(params)
@@ -55,26 +73,32 @@ SCRIPT = textwrap.dedent(
             col = K._chunk_table([-(c // -K._CB) for c in cols], "cpu"),
         )
 
-    def step(params, grads, states, tb, table, t, fast):
+    def step(params, grads, states, tb, table, t, fast, fix = None, b1 = 0.9, b2 = 0.999, eps = 1e-8):
+        fix = (not fast) if fix is None else fix
         tb["ptrs"][1] = torch.tensor([g.data_ptr() for g in grads])
         T, dtype = len(params), K._TL_DTYPE[params[0].dtype]
-        b1, b2, eps, lr, wd = 0.9, 0.999, 1e-8, 1e-3, 0.01
+        lr, wd = 1e-3, 0.01
         ss, isb, wf = lr / (1 - b1**t), (1 - b2**t) ** -0.5, 1 - lr * wd
         n, bt, bj = tb["tile"]
         K._colmax_kernel[(n,)](tb["ptrs"], tb["cols"], tb["offs"], tb["rows"], bt, bj, tb["scr"], table, T,
                                b2, 1 - b2, DTYPE = dtype, RG = K._RG if fast else K._RG * K._CM_ITER,
                                ITER = K._CM_ITER if fast else 1, FASTCOL = fast,
-                               SUBNORMAL_FIX = not fast)
+                               SUBNORMAL_FIX = fix)
         n, bt, bj = tb["main"]
         K._adamw4bit_kernel[(n,)](
             tb["ptrs"], tb["nblocks"], tb["cols"], tb["offs"], torch.zeros(T, dtype = torch.int32),
             torch.arange(T, dtype = torch.int32), bt, bj, tb["scr"], table, T, b1, b2, 1 - b1, 1 - b2, eps, isb,
             ss, ss, ss, ss, wf, wf, wf, wf, 1234 + t, DTYPE = dtype, NB = 4 if fast else 8, FASTCOL = fast, BSEARCH = fast,
-            SUBNORMAL_FIX = not fast,
+            SUBNORMAL_FIX = fix,
         )
         n, bt, bj = tb["col"]
         K._colcopy_kernel[(n,)](tb["ptrs"], tb["cols"], tb["offs"], bt, bj, tb["scr"], T, CB = K._CB)
 
+    """
+)
+
+SCRIPT = PRELUDE + textwrap.dedent(
+    """
     shapes = [(8, 256), (200, 128), (2, 2, 128), (3, 640), (2, 192), (1024,)]
     table = O._table()
     for dtype in (torch.bfloat16, torch.float16, torch.float32):
@@ -166,3 +190,231 @@ def test_fast_paths_and_multi_tensor_write_the_reference_bits_interpreted(tmp_pa
     )
     assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
     assert "ADAMW4BIT_SEARCH_BITWISE_OK" in out.stdout
+
+
+SUBNORMAL = PRELUDE + textwrap.dedent(
+    """
+    import triton
+    for version, flushes in (("3.2.0", True), ("3.5.1", True), ("3.6.0", False), ("3.10.0", False), ("4.0.0", False)):
+        real, triton.__version__ = triton.__version__, version
+        try:
+            assert K._triton_flushes_sqrt() == flushes, version
+        finally:
+            triton.__version__ = real
+
+    # CUDA Triton < 3.6 lowers sqrt_rn to sqrt.rn.ftz.f32: a float32 subnormal input gives 0.
+    ftz = interp.interpreter_builder.create_precise_sqrt
+    def flushed(x):
+        out = ftz(x)
+        if x.data.dtype == np.float32:
+            sub = (x.data > 0) & (x.data < np.float32(1.1754943508222875e-38))
+            return interp.TensorHandle(np.where(sub, np.float32(0.0), out.data), out.dtype.scalar)
+        return out
+    interp.interpreter_builder.create_precise_sqrt = flushed
+
+    table = O._table()
+    for dtype in (torch.bfloat16, torch.float32):
+        scales = {}
+        for fix in (False, True):
+            gen = torch.Generator().manual_seed(0)
+            shapes = [(8, 256), (1024,)]
+            opt = O.AdamW4bit([torch.nn.Parameter(torch.zeros(s, dtype = dtype)) for s in shapes], min_4bit_numel = 128)
+            states = []
+            for p in opt.param_groups[0]["params"]:
+                st = {}
+                opt._init_state(p, st, opt.param_groups[0])
+                states.append(st)
+            params = [p.data for p in opt.param_groups[0]["params"]]
+            # ~1e-20 gradients: v = (1 - b2) g**2 is a float32 subnormal on the first step
+            grads = [(torch.rand(s, generator = gen) * 1e-20 + 1e-20).to(dtype) for s in shapes]
+            step(params, grads, states, tables(params, states, 3), table, 1, True, fix = fix, b1 = 0.0, b2 = 0.0,
+                 eps = 1e-30)
+            scales[fix] = [st["v_scale"].clone() for st in states]
+            for p in params:
+                assert torch.isfinite(p.float()).all(), (dtype, fix)
+                if fix:  # lr 1e-3, betas 0: the update is lr * g / |g|, not g / eps
+                    assert p.float().abs().max() <= 2e-3, (dtype, p.float().abs().max())
+        assert all(int((s == 0).sum()) == s.numel() for s in scales[False]), "the flushing sqrt did not bite"
+        assert all(bool((s > 0).all()) for s in scales[True]), (dtype, scales[True])
+
+        # float32-state weights, multi-tensor launch
+        out = {}
+        for fix in (False, True):
+            p = torch.zeros(2048, dtype = dtype)
+            g = (torch.full((2048,), 1e-20)).to(dtype)
+            m, v = torch.zeros(2048), torch.zeros(2048)
+            ptrs = torch.tensor([[p.data_ptr()], [g.data_ptr()], [m.data_ptr()], [v.data_ptr()]], dtype = torch.int64)
+            n, bt, bj = K._chunk_table([-(2048 // -K._E32)], "cpu")
+            K._adamw32_sr_multi_kernel[(n,)](
+                ptrs, torch.tensor([2048]), torch.zeros(1, dtype = torch.int32), torch.tensor([7]), bt, bj, 1,
+                0.0, 0.0, 1.0, 1.0, 1e-30, 1.0, 1e-3, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                DTYPE = K._TL_DTYPE[dtype], E = K._E32, SUBNORMAL_FIX = fix,
+            )
+            out[fix] = p.float().abs().max().item()
+        assert out[False] > 1.0 and out[True] <= 2e-3, (dtype, out)
+    print("ADAMW4BIT_SUBNORMAL_OK")
+    """
+)
+
+
+def test_subnormal_v_survives_a_flushing_sqrt_interpreted(tmp_path):
+    # CUDA Triton < 3.6 flushes a subnormal sqrt input to 0; with the rescale on (_SUBNORMAL_FIX there) a block of
+    # ~1e-20 gradients keeps a non-zero v_scale and the float32-state launch a bounded update.
+    script = tmp_path / "subnormal.py"
+    script.write_text(SUBNORMAL, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_SUBNORMAL_OK" in out.stdout
+
+
+OVERLAP = PRELUDE + textwrap.dedent(
+    """
+    import contextlib, warnings
+    from unittest import mock
+
+    class CudaParameter(torch.nn.Parameter):
+        @property
+        def is_cuda(self):
+            return True
+
+    def run(case, multi):
+        backing = torch.ones(8)
+        a = CudaParameter(torch.ones(8))
+        b = CudaParameter(backing)
+        c = CudaParameter(backing[2:] if case == "overlap" else torch.ones(8))
+        for p, g in ((a, 0.125), (b, 0.5), (c, -0.25)):
+            p.grad = torch.full_like(p, g)
+        if case == "duplicate":
+            groups = [dict(params = [a, b, a], lr = 0.125, eps = 0.125)]
+        else:
+            # a and c share eps (one batch); b, between them, has its own and steps before that batch
+            groups = [dict(params = [a], lr = 0.125, eps = 0.125), dict(params = [b], lr = 0.25, eps = 0.25),
+                      dict(params = [c], lr = 0.5, eps = 0.125)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            opt = O.AdamW4bit(groups, weight_decay = 0.5)
+        opt._use_triton, opt._use_multi = True, multi
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(torch.cuda, "device", lambda d: contextlib.nullcontext()))
+            stack.enter_context(mock.patch.object(K, "_run", lambda k, grid, args, **kw: k[grid](*args, **kw)))
+            stack.enter_context(mock.patch.object(K._adamw32_sr_multi_kernel, "warmup", lambda *a, **k: None,
+                                                  create = True))
+            opt.step()
+        return torch.cat([a.detach(), b.detach(), c.detach()]), getattr(opt, "kernel_32bit_calls", 0)
+
+    # disjoint weights keep the one launch; overlapping or repeated ones step one by one, in step order
+    for case, launches in (("disjoint", 1), ("overlap", 0), ("duplicate", 0)):
+        serial, _ = run(case, False)
+        multi, n = run(case, True)
+        assert n == launches, (case, n)
+        assert torch.equal(serial.view(torch.int32), multi.view(torch.int32)), (case, serial, multi)
+    assert sorted(O._overlapping([(0, 0, 10), (0, 2, 4), (0, 5, 6), (0, 10, 12), (1, 0, 4), (0, 12, 12)])) == [0, 1, 2]
+    print("ADAMW4BIT_OVERLAP_OK")
+    """
+)
+
+
+def test_overlapping_weights_keep_step_order_interpreted(tmp_path):
+    # The float32-state launch runs after the per-weight loop: a weight sharing bytes with another (or listed
+    # twice) must stay on the per-weight path, or its update moves past the other weight's.
+    script = tmp_path / "overlap.py"
+    script.write_text(OVERLAP, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_OVERLAP_OK" in out.stdout
+
+
+NO_REPLAY = PRELUDE + textwrap.dedent(
+    """
+    import contextlib, warnings
+    from unittest import mock
+
+    class CudaParameter(torch.nn.Parameter):
+        @property
+        def is_cuda(self):
+            return True
+
+    def run(fail):
+        gen = torch.Generator().manual_seed(0)
+        ps = [CudaParameter((torch.randn(s, generator = gen) * 0.02).to(torch.bfloat16)) for s in ((8, 256), (4, 128))]
+        for p in ps:
+            p.grad = (torch.randn(p.shape, generator = gen) * 1e-2).to(torch.bfloat16)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            opt = O.AdamW4bit(ps, min_4bit_numel = 128)
+        opt._use_triton, opt._use_multi = True, True
+
+        def fake_run(k, grid, args, **kw):
+            k[grid](*args, **kw)
+            if fail and k is K._colcopy_kernel:
+                raise RuntimeError("launch failed after the update kernel")
+
+        error = None
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(torch.cuda, "device", lambda d: contextlib.nullcontext()))
+            stack.enter_context(mock.patch.object(K, "_run", fake_run))
+            stack.enter_context(mock.patch.object(O, "_triton_dtype_ok", lambda p: True))
+            for kernel in (K._adamw4bit_kernel, K._colmax_kernel, K._colcopy_kernel):
+                stack.enter_context(mock.patch.object(kernel, "warmup", lambda *a, **k: None, create = True))
+            try:
+                opt.step()
+            except K.StepAppliedError as e:
+                error = e
+        return torch.cat([p.detach().float().view(-1) for p in ps]), error, opt._use_triton
+
+    clean, error, _ = run(False)
+    assert error is None
+    after, error, use_triton = run(True)
+    # raised, not replayed on the torch path: the weights moved by exactly one step
+    assert error is not None and use_triton, (error, use_triton)
+    assert torch.equal(clean, after), (clean - after).abs().max()
+    print("ADAMW4BIT_NO_REPLAY_OK")
+    """
+)
+
+
+def test_failure_after_the_update_kernel_is_not_replayed_interpreted(tmp_path):
+    # A launch failing after the 4-bit update kernel was queued must raise: replaying the batch on the torch path
+    # would apply the step twice.
+    script = tmp_path / "no_replay.py"
+    script.write_text(NO_REPLAY, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_NO_REPLAY_OK" in out.stdout
+
+
+def test_step_refuses_cuda_graph_capture(monkeypatch):
+    # Host-side step scalars would be baked into a captured graph and repeated on every replay.
+    import torch
+
+    from unsloth.optimizers.adamw_4bit import AdamW4bit
+
+    p = torch.nn.Parameter(torch.ones(8))
+    p.grad = torch.ones(8)
+    opt = AdamW4bit([p])
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    with pytest.raises(RuntimeError, match = "CUDA graph"):
+        opt.step()
+    assert torch.equal(p.detach(), torch.ones(8))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    opt.step()
+    assert not torch.equal(p.detach(), torch.ones(8))

@@ -492,6 +492,36 @@ def _local(t):
     return t
 
 
+def _overlapping(spans):
+    """Positions of the spans (device, start byte, end byte) that share a byte with another span."""
+    hit, last, end = set(), None, None  # last: the span reaching furthest so far on this device
+    for i in sorted(range(len(spans)), key = spans.__getitem__):
+        dev, start, stop = spans[i]
+        if start == stop:
+            continue
+        if last is not None and spans[last][0] == dev and start < end:
+            hit.update((i, last))
+        if last is None or spans[last][0] != dev or stop > end:
+            last, end = i, stop
+    return frozenset(hit)
+
+
+_PLAIN_TENSORS = (torch.nn.Parameter, torch.Tensor)
+
+
+def _span(t):
+    """(device, first byte, one past the last byte) that t can address."""
+    n = t.numel()
+    if n == 0:
+        return (t.get_device(), 0, 0)
+    if t.is_contiguous():
+        extent = n
+    else:
+        extent = 1 + sum((s - 1) * abs(st) for s, st in zip(t.shape, t.stride()))
+    start = t.data_ptr()
+    return (t.get_device(), start, start + extent * t.element_size())
+
+
 def _chunks(n, cols):
     width = cols if cols else BLOCK
     rows = n // width
@@ -561,7 +591,9 @@ def _triton_dtype_ok(p):
 
 
 def _launch_failed(error):
-    # Other errors fall back to the torch path; OOM and torch._dynamo errors re-raise.
+    # Other errors fall back to the torch path; OOM, torch._dynamo errors and an already applied step re-raise.
+    if type(error).__name__ == "StepAppliedError":
+        return False
     if isinstance(
         error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
     ):
@@ -820,8 +852,39 @@ class AdamW4bit(torch.optim.Optimizer):
         bump_versions([it[0] for it in items])
         self.kernel_32bit_calls = getattr(self, "kernel_32bit_calls", 0) + 1
 
+    def _multi_32bit_on(self):
+        return self._use_triton and self._use_multi and not self.__dict__.get("_no_multi_32bit")
+
+    def _overlap_positions(self):
+        """Positions (among weights with a gradient, in step order) of weights sharing bytes with another one,
+        repeats included. The float32-state launch runs after the loop, so such a weight stays on the per-weight
+        path to keep its update in step order. Swept again only when a pointer or size changes.
+        None (no float32-state batch this step) when a weight has no addressable storage."""
+        try:
+            local = [
+                p if type(p) in _PLAIN_TENSORS else _local(p)
+                for group in self.param_groups
+                for p in group["params"]
+                if p.grad is not None
+            ]
+            key = tuple((t.data_ptr(), t.nbytes) for t in local)
+            cached = self.__dict__.get("_overlap_cache")
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            hit = _overlapping([_span(t) for t in local])
+        except Exception:
+            return None
+        self.__dict__["_overlap_cache"] = (key, hit)
+        return hit
+
     @torch.no_grad()
     def step(self, closure = None):
+        if torch.cuda.is_initialized() and torch.cuda.is_current_stream_capturing():
+            # The step count, bias corrections and seeds are host values baked into the launches: a replayed
+            # graph would repeat one step's scalars and never advance the state's step.
+            raise RuntimeError(
+                "Unsloth: AdamW4bit cannot be captured in a CUDA graph; call step() eagerly."
+            )
         loss = None
         if closure is not None:
             with torch.enable_grad():
@@ -840,10 +903,13 @@ class AdamW4bit(torch.optim.Optimizer):
             ),
         )
         outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
+        overlap = self._overlap_positions() if self._multi_32bit_on() else None
+        pos = -1
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
+                pos += 1
                 # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
                 origin = getattr(p, "_unsloth_flat_origin", None)
                 base = order.get(id(p if origin is None else origin), base + 1)
@@ -895,6 +961,8 @@ class AdamW4bit(torch.optim.Optimizer):
                     and self._use_triton
                     and self._use_multi
                     and not self.__dict__.get("_no_multi_32bit")
+                    and overlap is not None
+                    and pos not in overlap
                     and origin is None
                     and getattr(p, "_unsloth_flat_offset", 0) == 0
                     and p.is_cuda
