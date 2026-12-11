@@ -571,9 +571,6 @@ def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
     # n < 256: both EMAs share the one slot, the first quantized at the (larger) second's scale
     assert rel < (5e-2 if n < 256 else 2e-2), rel
     assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
-    # The saved layout is read from the data: a CUDA checkpoint dequantizes the same on a CPU run, and back.
-    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: False)
-    assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
     rows = torch.zeros_like(raw["absmax1"])
     row_codes = torch.zeros_like(raw["state1"])
     bo._quantize_into(values, raw["qmap1"], row_codes, rows)

@@ -186,25 +186,24 @@ def _shard_alias(local):
 _CHUNK_BLOCKS = 16384
 
 
+_ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
+
+
 @functools.lru_cache(maxsize = None)
 def _ademamix_flat_absmax(device_type):
-    """Whether bitsandbytes' AdEMAMix 8-bit kernel on this device type indexes absmax1 flat: its CUDA kernel reads
-    and writes the second EMA's block i at absmax1.view(-1)[(n + i * 256) // 256], so with n % 256 != 0 that EMA
-    starts at slot n // 256 (sharing it with the first EMA's last block); the CPU / Triton kernels keep one row
-    per EMA. Probed once with one step on a 300-element parameter (slot 3 is only written by the row layout)."""
-    if device_type != "cuda":
+    if device_type not in _ADEMAMIX_FLAT_DEVICES:
         return False
     try:
         import bitsandbytes as bnb
 
-        p = torch.nn.Parameter(torch.zeros(300, device = "cuda"))
+        p = torch.nn.Parameter(torch.zeros(300, device = device_type))
         p.grad = torch.ones_like(p)
         opt = bnb.optim.AdEMAMix8bit([p], lr = 1e-3, min_8bit_size = 0)
         opt.step()
         flat = opt.state[p]["absmax1"].reshape(-1).float().cpu()
         return bool(flat[3] == 0 and flat[2] != 0)
     except Exception:
-        return True  # bitsandbytes' csrc kernel
+        return True
 
 
 def _ademamix_second_offset(n, blocks, device):
@@ -215,18 +214,13 @@ def _ademamix_second_offset(n, blocks, device):
 
 
 def _ademamix_saved_offset(absmax, n, device):
-    """The second EMA's first slot in a saved absmax1 (2, blocks), from the data: the flat CUDA layout never writes
-    the last slot and always writes the shared one (blocks - 1), while the row layout writes the last slot unless
-    those elements never had a gradient, which leaves the shared slot zero too. Only then (both zero) does the
-    device that stepped it decide, so a checkpoint written on CUDA reads right on the CPU and back."""
+    """Second EMA's first slot in a saved absmax1 (2, blocks), by `device`'s kernel layout. A nonzero last slot proves
+    the row layout (flat never writes it); a zero one proves nothing, as the row layout can zero it too."""
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
-    flat = absmax.reshape(-1)
-    if flat[2 * blocks - 1].item() != 0:
+    if absmax.reshape(-1)[2 * blocks - 1].item() != 0:
         return blocks
-    if flat[blocks - 1].item() != 0:
-        return n // _BLOCKSIZE
     return _ademamix_second_offset(n, blocks, device)
 
 
@@ -328,9 +322,6 @@ def _quantize_into(
 
 
 def _quantize_ademamix_into(values, code, out_codes, out_absmax, chunk_blocks, device):
-    """AdEMAMix 8-bit state1 (2, *shape) into codes and absmax1 (2, blocks) laid out as the kernel reads them. With
-    the flat CUDA layout and n % 256 != 0 the first EMA's last block and the second EMA's first block share one
-    absmax slot: both are quantized with the larger of their two scales."""
     blocks = out_absmax.shape[1]
     n = out_codes[0].numel()
     offset = _ademamix_second_offset(n, blocks, device or out_codes.device)
@@ -410,8 +401,7 @@ class _LocalShardMixin:
             and tensor.numel() % _BLOCKSIZE
             and _ademamix_flat_absmax(tensor.device.type)
         ):
-            # bitsandbytes' CUDA AdEMAMix 8-bit kernel gives both EMAs one absmax slot when numel % 256 != 0 (the
-            # second EMA's first block is off by orders of magnitude): keep such a tensor's state in 32-bit.
+            # Flat CUDA/XPU kernels share an absmax slot between EMAs when numel % 256 != 0: keep 32-bit.
             config["min_8bit_size"] = tensor.numel() + 1
         return config
 
@@ -488,6 +478,16 @@ class _LocalShardMixin:
 
     def init_state(self, group, p, gindex, pindex):
         return self._shard_call("init_state", group, p, gindex, pindex, with_grad = False)
+
+    def _get_state_double_buffer(
+        self,
+        p,
+        dtype = torch.float32,
+    ):
+        # bnb pages AdEMAMix's buffer from 100k elements with no CPU check: keep CPU buffers unpaged.
+        if p.device.type == "cpu":
+            return torch.zeros((2, *p.size()), dtype = dtype, device = p.device)
+        return super()._get_state_double_buffer(p, dtype = dtype)
 
     @torch.no_grad()
     def update_step(self, group, p, gindex, pindex):
