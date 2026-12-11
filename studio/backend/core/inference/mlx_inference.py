@@ -4496,6 +4496,9 @@ def _kv_quant_status(
 
 PROMPT_CACHE_MEMORY_FRACTION = 0.15
 PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
+# The prompt cache's share for a drafter's kept prompt features (~40 MB per prompt for a DFlash2 window).
+DRAFT_CONTEXT_FRACTION = 0.125
+DRAFT_CONTEXT_MAX_BYTES = 256 * 1024**2
 
 
 def _mlx_prompt_cache_api():
@@ -6205,6 +6208,14 @@ class _VisionBatchRow:
         self.live = None
 
 
+def _scope_draft_context(draft, adapter_state, images):
+    if getattr(draft, "context_window", 0):
+        draft.context_scope = (
+            repr(adapter_state),
+            MLXInferenceBackend._vlm_image_digest(images) if images else None,
+        )
+
+
 def _vision_batch_reports_ids(engine, speculative):
     """Whether vision rows can be decoded from their sampled ids, as the one-at-a-time decode does."""
     return "token_ids" in _engine_fields(engine, "GenerationEvent") and (
@@ -6354,6 +6365,7 @@ class _VisionBatchSession:
         image_context = (
             backend._expanded_image_context() if plan.images and not plan.videos else None
         )
+        _scope_draft_context(self._speculative, self._adapter_state, plan.images)
         clip_files = ExitStack()
         try:
             if image_context:
@@ -6615,9 +6627,17 @@ class MLXInferenceBackend:
             getattr(self, "_prompt_cache_mib", None),
         )
         room = getattr(self, "_prompt_cache_room", None)
-        return max_bytes if room is None else min(max_bytes, room)
+        total = max_bytes if room is None else min(max_bytes, room)
+        draft = getattr(self, "_speculative_draft", None)
+        if not getattr(draft, "context_window", 0):
+            return total
+        draft.context_bytes = min(int(total * DRAFT_CONTEXT_FRACTION), DRAFT_CONTEXT_MAX_BYTES)
+        return total - draft.context_bytes
 
     def _clear_prompt_cache(self):
+        if getattr(getattr(self, "_speculative_draft", None), "context_window", 0):
+            # Features serve only the snapshots' hits; the next budget gives the share back.
+            self._speculative_draft.context_bytes = 0
         self._prompt_cache_history = None
         self._prompt_cache_unavailable = False
         self._prompt_cache_room = None
@@ -10110,6 +10130,8 @@ class MLXInferenceBackend:
                             )
                     if draft is not None:
                         from unsloth_zoo.mlx.generate import SamplingParams
+
+                        _scope_draft_context(draft, _adapter_state, images)
                         draft.prepare(
                             vlm_kwargs["input_ids"][0].tolist(),
                             SamplingParams(

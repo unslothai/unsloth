@@ -6300,6 +6300,51 @@ def test_a_vision_checkpoint_served_through_mlx_lm_reads_images_only_where_zoo_p
     assert backend._prompt_cache_bytes() == 0
 
 
+def test_a_drafters_kept_prompt_features_come_out_of_the_prompt_cache_budget():
+    from core.inference import mlx_inference
+
+    backend = object.__new__(mlx_inference.MLXInferenceBackend)
+    backend._memory_limits_applied, backend._prompt_cache_room, backend._speculative_draft = (
+        {},
+        None,
+        None,
+    )
+    for mib, features in ((1024, 128), (4096, 256), (0, 0)):
+        backend._prompt_cache_mib, draft = (
+            mib,
+            SimpleNamespace(context_bytes = 1, context_window = 2047),
+        )
+        for keeps_none in (
+            None,
+            SimpleNamespace(context_bytes = 1, context_window = 0),
+        ):  # no drafter, or one keeping no features
+            backend._speculative_draft = keeps_none
+            assert backend._prompt_cache_bytes() == mib * 1024**2
+        backend._speculative_draft = draft
+        assert (
+            backend._prompt_cache_bytes() == (mib - features) * 1024**2
+            and draft.context_bytes == features * 1024**2
+        )
+        backend._clear_prompt_cache()
+        assert draft.context_bytes == 0
+
+
+def test_a_drafters_prompt_features_are_scoped_as_the_prompt_cache_keys_its_snapshots():
+    from PIL import Image
+    from core.inference import mlx_inference
+
+    scopes, draft = [], SimpleNamespace(context_window = 2047)
+    for adapter, color in ((False, 0), (True, 0), (True, 0), (True, 255)):
+        mlx_inference._scope_draft_context(
+            draft, adapter, [Image.new("RGB", (4, 4), (color, 0, 0))]
+        )
+        scopes.append(draft.context_scope)
+    mlx_inference._scope_draft_context(draft, True, None)
+    assert (
+        len({scopes[0], scopes[1], scopes[3], draft.context_scope}) == 4 and scopes[1] == scopes[2]
+    )
+
+
 def test_a_uniformly_quantized_text_load_goes_through_mlx_vlm_only_when_that_batches(monkeypatch):
     pytest.importorskip("mlx.core")
     from core.inference import mlx_inference
