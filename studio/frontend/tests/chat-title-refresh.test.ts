@@ -128,6 +128,10 @@ test("a title request withdraws the tool catalog, not just the tools flag", asyn
   assert.equal(automatic?.enable_tools, false);
   assert.deepEqual(automatic?.enabled_tools, []);
   assert.deepEqual(refresh?.enabled_tools, []);
+  // The kill switch for the hub-side paths that bypass the allowlist
+  // (conversation recall, chat memory) rides along, as in write-my-reply.
+  assert.equal(automatic?.tool_choice, "none");
+  assert.equal(refresh?.tool_choice, "none");
 });
 
 test("a refresh follows the connection that answered, and asks a local model only while it is serving", () => {

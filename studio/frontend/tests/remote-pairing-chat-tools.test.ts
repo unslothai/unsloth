@@ -25,12 +25,12 @@ const EXECUTION_FIELDS = [
   "sandbox_level",
   "bypass_permissions",
   "confirm_tool_calls",
-  "max_tool_calls_per_message",
   "tool_call_timeout",
   "auto_heal_tool_calls",
   "nudge_tool_calls",
   "deduplicate_tool_calls",
   "run_tools_locally",
+  "background_tool_calls",
   "session_id",
   "sandbox_attachments",
   "openai_code_exec_container_id",
@@ -205,6 +205,7 @@ function localToolsPayload(): Payload {
     nudge_tool_calls: true,
     deduplicate_tool_calls: true,
     max_tool_calls_per_message: 16,
+    background_tool_calls: true,
     tool_call_timeout: 300,
     deep_research_armed: true,
     session_id: "sandbox-session",
@@ -267,6 +268,15 @@ test("remote payloads arm no execution capability in any chat-adapter branch", (
       guarded.enabled_tools,
       [],
       `${name}: enabled_tools was not pinned to an empty list`,
+    );
+    // The hub's own kill switches, pinned not deleted: without them the hub
+    // re-adds search_conversation for an archived thread "regardless of
+    // allowlist" and offers the chat-memory tools for a thread with memory.
+    assert.equal(guarded.tool_choice, "none", `${name}: tool_choice`);
+    assert.equal(
+      guarded.max_tool_calls_per_message,
+      0,
+      `${name}: max_tool_calls_per_message was not pinned to 0`,
     );
     for (const field of EXECUTION_FIELDS) {
       assert.equal(
