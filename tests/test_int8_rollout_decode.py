@@ -175,6 +175,10 @@ def test_device_supported_needs_sm80(monkeypatch):
 
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm wheel's +rocm version tag would still read as ROCm; decide by the patched hip alone.
+    monkeypatch.setattr(
+        int8_decode, "is_rocm_torch", lambda torch_mod = None: bool(torch.version.hip)
+    )
     for cap, ok in (((7, 5), False), ((8, 0), True), ((8, 9), True), ((12, 0), True)):
         int8_decode._capability_ok.cache_clear()
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index, cap = cap: cap)
