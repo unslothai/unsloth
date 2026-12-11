@@ -2368,6 +2368,11 @@ def _release_video_expandable() -> None:
         release_streamed(owner = "video")
     except Exception:  # noqa: BLE001 - teardown is best effort
         pass
+    try:
+        from .video_stream_residency import release_card_cap
+        release_card_cap()
+    except Exception:  # noqa: BLE001 - teardown is best effort
+        pass
 
 
 def _video_denoiser_hooked(pipe: Any) -> bool:
