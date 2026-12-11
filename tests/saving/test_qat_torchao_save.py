@@ -342,7 +342,8 @@ class _TokenizerStub:
         os.makedirs(save_directory, exist_ok = True)
 
 
-def test_full_finetune_qat_save_reloads_quantized(tmp_path):
+@pytest.mark.parametrize("tokenizer", [_TokenizerStub(), None], ids = ["tokenizer", "no_tokenizer"])
+def test_full_finetune_qat_save_reloads_quantized(tmp_path, tokenizer):
     # Full finetuning converts in place; transformers 5 refused the torchao subclasses without an hf_quantizer.
     from transformers import AutoModelForCausalLM, LlamaConfig
 
@@ -358,7 +359,7 @@ def test_full_finetune_qat_save_reloads_quantized(tmp_path):
     torch.manual_seed(0)
     model = AutoModelForCausalLM.from_config(config).to(torch.bfloat16)
     model = _prepare_model_for_qat(model, _int8_qat_config())
-    save_mod._unsloth_save_torchao_with_attached_config(model, str(tmp_path), _TokenizerStub())
+    save_mod._unsloth_save_torchao_with_attached_config(model, str(tmp_path), tokenizer)
     assert getattr(model, "hf_quantizer", None) is None
 
     reloaded = AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
