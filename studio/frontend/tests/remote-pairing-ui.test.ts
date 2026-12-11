@@ -18,7 +18,7 @@ import * as apiTargetModule from "../src/lib/api-target.ts";
 import { normalizeHubUrl } from "../src/lib/api-target.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-type Profile = { id: string; name: string; hubUrl: string };
+type Profile = { id: string; name: string; hubUrl: string; hubId?: string };
 type ProfileState = { profiles: Profile[]; selectedProfileId: string | null };
 type ApiTarget =
   | { kind: "local"; port: number }
@@ -195,7 +195,13 @@ test("adding a hub verifies it, synchronizes only its origin, then activates it"
   ]);
   assert.deepEqual(world.state(), {
     profiles: [
-      { id: "new-hub", name: "Office", hubUrl: "https://studio.example.com" },
+      {
+        id: "new-hub",
+        name: "Office",
+        hubUrl: "https://studio.example.com",
+        // The verified install identity is pinned at pairing time.
+        hubId: "root",
+      },
     ],
     selectedProfileId: "new-hub",
   });
@@ -257,10 +263,61 @@ test("selecting a stored hub verifies and synchronizes only that origin", async 
   assert.equal(await controller.selectHub("tailnet"), true);
   assert.deepEqual(world.calls, [
     "verify",
+    // The previously unpinned profile pins the identity it just verified with.
+    "persist:office|tailnet",
     "verify-stored:office",
     "sync:https://studio.example.com|http://studio.tail1234.ts.net:8000",
     "select:tailnet",
     "announce:tailnet",
+  ]);
+});
+
+test("selecting a hub whose install identity changed is refused before any sync or selection", async () => {
+  const panel = loadPanel();
+  const world = controllerHarness({
+    profiles: [
+      {
+        id: "office",
+        name: "Office",
+        hubUrl: "https://studio.example.com",
+        hubId: "original-install",
+      },
+      { id: "home", name: "Home", hubUrl: "https://home.example.com" },
+    ],
+    selectedProfileId: "home",
+  });
+  // The URL now answers as a different install (reinstall, repointed tunnel).
+  world.setVerify(async () => {
+    world.calls.push("verify");
+    return { service: "Unsloth UI Backend", studioRootId: "reinstalled" };
+  });
+  const controller = panel.createConnectionProfilesController(world.state(), world.deps);
+
+  await assert.rejects(controller.selectHub("office"), /not the install this profile was paired with/);
+  assert.deepEqual(world.calls, ["verify"]);
+  assert.equal(world.state().selectedProfileId, "home");
+});
+
+test("selecting an unpinned hub pins the identity it verified with", async () => {
+  const panel = loadPanel();
+  const world = controllerHarness({
+    profiles: [
+      { id: "office", name: "Office", hubUrl: "https://studio.example.com" },
+      { id: "home", name: "Home", hubUrl: "https://home.example.com" },
+    ],
+    selectedProfileId: "home",
+  });
+  const controller = panel.createConnectionProfilesController(world.state(), world.deps);
+
+  assert.equal(await controller.selectHub("office"), true);
+  assert.deepEqual(world.state().profiles, [
+    {
+      id: "office",
+      name: "Office",
+      hubUrl: "https://studio.example.com",
+      hubId: "root",
+    },
+    { id: "home", name: "Home", hubUrl: "https://home.example.com" },
   ]);
 });
 
