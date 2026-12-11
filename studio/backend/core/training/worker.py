@@ -110,12 +110,19 @@ def _studio_main_rank() -> bool:
     return is_main_rank()
 
 
+def _activation_capture_pipeline_split() -> bool:
+    from core.training.parallel_launch import pipeline_parallel_size
+    return pipeline_parallel_size() > 1
+
+
 def _activation_capture_on_this_rank(config: dict, trainer) -> bool:
     # Every rank of a multi-process run shares the job id; only rank 0 writes its rows.
+    # Under pipeline parallel rank 0 holds only the first stage's layers, so capture is off.
     return (
         bool(config.get("enable_activation_capture", False))
         and not trainer.is_audio
         and not trainer.is_audio_vlm
+        and not _activation_capture_pipeline_split()
         and _studio_main_rank()
     )
 
@@ -5897,6 +5904,18 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 {
                     "type": "warning",
                     "message": "Neuron activation capture is not available for audio models; this run records no Interpretability data.",
+                    "ts": time.time(),
+                }
+            )
+        if (
+            config.get("enable_activation_capture", False)
+            and _activation_capture_pipeline_split()
+            and _studio_main_rank()
+        ):
+            event_queue.put(
+                {
+                    "type": "warning",
+                    "message": "Neuron activation capture is not available for pipeline-parallel runs; this run records no Interpretability data.",
                     "ts": time.time(),
                 }
             )
