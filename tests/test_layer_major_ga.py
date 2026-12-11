@@ -224,7 +224,7 @@ def _train(
         logging_steps = 1,
         report_to = [],
         save_strategy = "no",
-        use_cpu = True,
+        use_cpu = extra_args.pop("use_cpu", True),
         seed = 0,
         dataloader_num_workers = 0,
         optim = "adamw_torch",
@@ -266,6 +266,22 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
         assert torch.equal(w0[k], w1[k]), k
     # Each window holds every swapped layer once on the way down and once on the way up.
     assert sw.log.count(("hold", 1)) == 2 * 2 and sw.log.count(("hold", 2)) == 2 * 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.parametrize("fp16", [False, True])
+def test_trainer_matches_standard_accumulation_bitwise_on_cuda(ga, tmp_path, monkeypatch, fp16):
+    """The same windows on one CUDA card (fp32, and fp16 autocast with loss scaling as on a T4) keep every logged
+    loss and trained weight bitwise those of standard accumulation."""
+    if torch.cuda.device_count() > 1:
+        pytest.skip("Trainer wraps several visible GPUs in DataParallel, which runs no windows")
+    mod, engine = ga
+    engine.layer_major_stats(reset = True)
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 4, use_cpu = False, fp16 = fp16)
+    assert _windows(engine) == 0
+    run = _train(mod, tmp_path, monkeypatch, "1", steps = 4, use_cpu = False, fp16 = fp16)
+    assert _windows(engine) == 4
+    _same(base, run)
 
 
 def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp_path, monkeypatch):
