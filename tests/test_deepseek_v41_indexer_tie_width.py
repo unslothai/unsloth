@@ -211,3 +211,26 @@ def test_document_scores_the_same_at_every_padded_width(path):
         # token count), ~5e-7 here. A tie resolved differently moves log-probs by ~1e-2.
         drift = float((lp - lp23).abs().max())
         assert drift < 1e-5, f"log-probs moved at width {width}: {drift}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA tie kernel")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_cuda_checked_path_matches_without_a_host_sync(monkeypatch, dtype):
+    # Large inputs: the tie fix-up runs on the device. Same picks as the stable sort, ties and -0.0 included, and no
+    # host round trip (sync debug mode "error" raises on one).
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    g = torch.Generator().manual_seed(6)
+    for n, k in ((300, 17), (2500, 64), (5000, 1000)):
+        score = torch.randint(-3, 3, (2, 33, n), generator = g).to(dtype)
+        score[score == -3] = float("-inf")
+        score[score == 0] = -0.0
+        score[:, ::2, ::3] = 0.0
+        score = score.cuda()
+        torch.cuda.synchronize()
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            got = indexer_score.lowest_index_topk(score, k)
+        finally:
+            torch.cuda.set_sync_debug_mode(0)
+        assert torch.equal(got.cpu(), _stable_reference(score.float().cpu(), k))
+    assert not indexer_score._TIE_KERNEL_BROKEN

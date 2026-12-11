@@ -367,6 +367,103 @@ _UNIQUE_KEY_MAX = 1 << 22
 _KEY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 
 
+_TIE_KERNEL = None
+# Devices where the tie kernel failed once: they keep the host-checked fix-up.
+_TIE_KERNEL_BROKEN = set()
+
+
+def _build_tie_kernel():
+    import triton
+    import triton.language as tl
+
+    @triton.jit(do_not_specialize = ["n", "stride_r"])
+    def _fill_ties_kernel(
+        SCORE,
+        THR,
+        NEED,
+        PICKS,
+        SCRATCH,
+        n,
+        stride_r,
+        K1,
+        BLOCK: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+    ):
+        # Row r with NEED[r] > 0: the first NEED[r] positions scoring THR[r] (index order) go into the slots of
+        # PICKS[r] holding n, in order. Rows with NEED 0 (no tie left out: nearly all) read nothing.
+        row = tl.program_id(0).to(tl.int64)
+        need = tl.load(NEED + row)
+        if need > 0:
+            thr = tl.load(THR + row)
+            found = need * 0
+            for start in range(0, n, BLOCK):
+                offs = start + tl.arange(0, BLOCK)
+                live = (offs < n) & (found < need)
+                v = tl.load(SCORE + row * stride_r + offs, mask = live, other = 0.0)
+                hit = live & (v == thr)
+                slot = found + tl.cumsum(hit.to(tl.int32), 0) - 1
+                tl.store(SCRATCH + row * K1 + slot, offs.to(tl.int64), mask = hit & (slot < need))
+                found += tl.sum(hit.to(tl.int32), 0)
+            tl.debug_barrier()
+            cols = tl.arange(0, BLOCK_K)
+            in_row = cols < K1
+            picks = tl.load(PICKS + row * K1 + cols, mask = in_row, other = 0)
+            empty = in_row & (picks == n)
+            rank = tl.cumsum(empty.to(tl.int32), 0) - 1
+            take = empty & (rank < need)
+            ties = tl.load(SCRATCH + row * K1 + rank, mask = take, other = 0)
+            tl.store(PICKS + row * K1 + cols, ties, mask = take)
+
+    return _fill_ties_kernel
+
+
+def _tie_kernel_ok(score):
+    return (
+        score.is_cuda
+        and not is_rocm_torch(torch)
+        and score.dtype in _KEY_DTYPES
+        and score.device not in _TIE_KERNEL_BROKEN
+    )
+
+
+def _fill_ties_on_device(score, picks, low, need, scratch):
+    """The tie fix-up of `_checked_topk` with no host round trip: in each row with ``need`` > 0, the lowest-index
+    positions tying the k-th value ``low`` fill the slots of ``picks`` [..., k + 1] holding n, in place, so sorting
+    picks gives `_fix_tied_rows`' result. ``scratch``: a dead [..., k + 1] int64 buffer. False if the kernel cannot
+    run (the caller takes the host-checked path; picks is then untouched)."""
+    global _TIE_KERNEL
+    try:
+        import triton
+
+        if _TIE_KERNEL is None:
+            _TIE_KERNEL = _build_tie_kernel()
+        n, k1 = score.shape[-1], picks.shape[-1]
+        flat = score.reshape(-1, n)
+        if flat.stride(-1) != 1:
+            flat = flat.contiguous()
+        rows = flat.shape[0]
+        with torch.cuda.device(score.device):
+            _TIE_KERNEL[(rows,)](
+                flat,
+                low.reshape(rows).contiguous(),
+                need.reshape(rows).to(torch.int32),
+                picks,
+                scratch,
+                n,
+                flat.stride(0),
+                k1,
+                BLOCK = 1024,
+                BLOCK_K = triton.next_power_of_2(k1),
+                num_warps = 4,
+            )
+        return True
+    except Exception as exc:
+        if _is_fatal(exc):
+            raise
+        _TIE_KERNEL_BROKEN.add(score.device)
+        return False
+
+
 def _unique_key_topk(score, k):
     """Top-k of an int64 key that orders by score, then by lower index: no two keys are equal, so the pick is unique.
     The fp32 bits map to an int32 in score order (negatives flip their magnitude bits; -0.0 is folded into +0.0)."""
@@ -386,7 +483,8 @@ def _checked_topk(
 ):
     """lowest_index_topk for large inputs, cheap without ties: one top-k of k + 1. If its smallest value occurs once,
     it is the only value below the k-th and is dropped; else a position tying the k-th value was left out and only
-    that row is redone in index order (one host check per call, no pass over the full width otherwise)."""
+    that row is redone in index order. On CUDA a kernel scans just the tied rows (no host round trip); elsewhere one
+    host check per call picks them (no pass over the full width otherwise)."""
     n = score.shape[-1]
     if k >= n:
         return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
@@ -404,6 +502,12 @@ def _checked_topk(
         resolved |= invisible_tie
         # Every visible key is picked; the largest index dropped is an invisible -inf. Indices stay below n.
         picks = torch.where(invisible_tie, idx, above)
+    if _tie_kernel_ok(score):
+        # An unresolved row's picks are `above`, and its `idx` row is dead: the kernel's scratch. A kernel that fails
+        # to build writes nothing, so the checked path below still sees `above` as it was.
+        need = torch.where(resolved, 0, count - 1)
+        if _fill_ties_on_device(score, picks, low, need, idx):
+            return picks.sort(dim = -1).values[..., :k].contiguous()
     out = picks.sort(dim = -1).values[..., :k].contiguous()
     unresolved = ~resolved.reshape(-1)
     if not bool(unresolved.any()):
@@ -482,7 +586,7 @@ def lowest_index_topk(
     k,
     lens = None,
 ):
-    # Opaque under torch.compile: the tie check reads one bool on the host (a graph break if traced).
+    # Opaque under torch.compile: off CUDA the tie check reads one bool on the host (a graph break if traced).
     if _LOWEST_INDEX_TOPK_OP is not None and torch.compiler.is_compiling():
         return _LOWEST_INDEX_TOPK_OP(score, k, lens)
     return _lowest_index_topk(score, k, lens)
