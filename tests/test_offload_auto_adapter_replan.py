@@ -120,7 +120,13 @@ def _harness(layer_bytes, free_after_load):
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
     state = types.SimpleNamespace(
-        free = free_after_load, swaps = [], removed = [], promoted = [], host_promoted = [], host_demoted = 0
+        free = free_after_load,
+        swaps = [],
+        removed = [],
+        promoted = [],
+        host_promoted = [],
+        host_demoted = 0,
+        demote_failures = 0,
     )
 
     def estimate(
@@ -169,6 +175,10 @@ def _harness(layer_bytes, free_after_load):
             return 0, 0
 
         def demote_host_promotions(self):
+            if state.demote_failures:
+                # A failed stream drain: Zoo raises and keeps every card copy.
+                state.demote_failures -= 1
+                raise RuntimeError("drain failed")
             state.host_demoted += 1
             return 1, 1
 
@@ -526,3 +536,62 @@ def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
     assert len(state.host_promoted) == 2
     assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 2)
     assert EvalTrainer.__dict__["predict"].__name__ == "predict"
+
+
+def test_failed_demotion_stays_pending_and_retries(monkeypatch, capsys):
+    """A failed drain keeps the card copies: the promotion stays pending, evaluate still runs (with a warning), and
+    the next evaluate gives the copies back; the step after that promotes again."""
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    state.demote_failures = 1
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 0)
+    assert model._unsloth_block_swap.__dict__["_unsloth_host_promoted_now"]
+    assert "could not give its promoted layers back before evaluate" in capsys.readouterr().out
+    # Still promoted: a training step in between copies nothing more.
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 1
+    assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)
+    assert not model._unsloth_block_swap.__dict__["_unsloth_host_promoted_now"]
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+
+
+def test_instance_evaluate_override_is_wrapped_once(monkeypatch):
+    """An evaluate / predict set on the trainer instance still gives the promoted layers back first, keeps its own
+    behaviour and layer-major mark, and repeated promotions do not stack wrappers."""
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+
+    def evaluate(*args, **kwargs):
+        trainer.calls.append(("override", state.host_demoted))
+        return "own metrics"
+
+    trainer.evaluate = evaluate
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    wrapped = trainer.__dict__["evaluate"]
+    assert wrapped is not evaluate and wrapped._unsloth_host_demote_wrapper
+    # Unmarked override: layer-major gradient accumulation still sees an unknown instance method.
+    assert not wrapped._unsloth_layer_major_safe
+    assert trainer.__dict__["predict"]._unsloth_layer_major_safe
+    assert trainer.evaluate() == "own metrics" and trainer.calls[-1] == ("override", 1)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert len(state.host_promoted) == 2
+    # Re-installed on the second promotion: the same wrappers, each demoting once per call.
+    assert trainer.__dict__["evaluate"] is wrapped
+    assert trainer.evaluate() == "own metrics" and trainer.calls[-1] == ("override", 2)
+    predict = trainer.__dict__["predict"]
+    ns["_demote_host_layers_before_eval"](trainer)
+    assert trainer.__dict__["predict"] is predict and trainer.__dict__["evaluate"] is wrapped
+    # A marked override keeps its mark.
+    marked = lambda *a, **k: "marked"
+    marked._unsloth_layer_major_safe = True
+    trainer2 = _trainer(model, cls = EvalTrainer, calls = [], state = state)
+    trainer2.evaluate = marked
+    ns["_demote_host_layers_before_eval"](trainer2)
+    assert (
+        trainer2.__dict__["evaluate"]._unsloth_layer_major_safe and trainer2.evaluate() == "marked"
+    )
