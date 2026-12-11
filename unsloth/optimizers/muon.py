@@ -969,7 +969,7 @@ def _per_stack(
     gram = True,
     count = None,
 ):
-    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    itemsize = stack_dtype.itemsize  # no scalar tensor per bucket
     cap = _stack_bytes(device)
     if gram:
         cap = max(cap, min(_gram_stack_bytes(device, m, n, dtype, count), _MAX_STACK_BYTES))
@@ -1861,27 +1861,66 @@ class UnslothMuon(torch.optim.Optimizer):
             else:
                 self._ns_or_split(c, ns, apply)
 
-    def _ns_or_split(self, c, ns, apply):
+    def _ns_or_split(
+        self,
+        c,
+        ns,
+        apply,
+        advanced = False,
+        retry = False,
+        journal = None,
+    ):
         """One stack's update; a Gram-cap stack out of memory anywhere before its weights change (the stack, the
         Nesterov temporary, Newton-Schulz) retries on the usual cap's smaller stacks, as without the Gram-space path.
-        The momentum already advanced (8-bit: in the fill) is read back, never advanced twice. A stack that cannot
-        split re-raises: the same allocation would fail again."""
+        The momentum already advanced (8-bit: in the fill) is read back, never advanced twice. A retried stack out of
+        memory halves again, down to one matrix, so the retry cannot stop with its momentum advanced and some of its
+        weights unchanged where one more split would fit. A stack that cannot split re-raises: the same allocation
+        would fail again. A failed retry restores what it wrote, so the stack is as its first attempt left it."""
         filled = [0, False]
+        mark = weights = None if journal is None else len(journal)
         try:
-            O = self._ns_chunk(c, ns, filled = filled)
+            if journal is not None:
+                # Before the stack: a backup then never sits beside the Newton-Schulz output, and one that runs out
+                # of memory splits this stack like any other allocation here.
+                if not advanced and isinstance(c[0][0][2], _Q8Momentum):
+                    journal.extend(_host_copies(t for _, _, buf, *_ in c[0] for t in buf[:2]))
+                weights = len(journal)
+                journal.extend(_host_copies(p for p, *_ in c[0]))
+            O = self._ns_chunk(c, ns, filled = filled, advanced = advanced)
         except torch.cuda.OutOfMemoryError:
-            parts = _oom_parts(c, *filled)
+            parts = _oom_parts(c, *filled, advanced = advanced, retry = retry)
             if parts is None:
                 raise
+            if mark is not None:
+                # No weight changed (and no momentum, before the fill): the smaller stacks back up their own parts.
+                del journal[(weights if filled[0] else mark) :]
             O = None
         if O is not None:
             self._ns_apply(c, O, apply)
             return
         # Out of the except block: its traceback no longer holds the failed stack.
         torch.cuda.empty_cache()
-        advanced = filled[1]
-        for part in parts:
-            self._ns_apply(part, self._ns_chunk(part, ns, advanced = advanced), apply)
+        advanced = advanced or filled[1]
+        if journal is not None:
+            for part in parts:
+                self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
+            return
+        journal = []
+        try:
+            for part in parts:
+                self._ns_or_split(part, ns, apply, advanced = advanced, retry = True, journal = journal)
+        except BaseException:
+            torch.cuda.empty_cache()
+            with torch.no_grad():
+                for t, saved in reversed(journal):
+                    try:
+                        t.copy_(saved)
+                    except torch.cuda.OutOfMemoryError:
+                        # Restore the rest; the original error is re-raised below.
+                        pass
+            raise
+        finally:
+            del journal
 
     def _split_fused(self, params, grads, bufs, sr_steps):
         """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
@@ -2781,7 +2820,7 @@ def _graph_sizes(grads, ns_dtype):
     if len({str(c[6]) for c in layout}) != 1:
         return None
     stack_dtype, device = layout[0][6], layout[0][4]
-    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    itemsize = stack_dtype.itemsize  # no scalar tensor per bucket
     segments, size = [], 0
     for c in layout:
         numel = c[1] * c[2] * c[3]
@@ -3133,29 +3172,52 @@ def _oom_parts(
     c,
     started = 0,
     done = False,
+    advanced = False,
+    retry = False,
 ):
-    """The usual cap's stacks for a chunk that ran out of memory, or None: it is no bigger (the same allocations
-    would fail again), or its 8-bit fill stopped partway (some momenta may have advanced)."""
+    """The smaller stacks for a chunk that ran out of memory, or None: it cannot split (the same allocations would
+    fail again), or its 8-bit fill stopped partway (some momenta may have advanced). A first failure splits to the
+    usual cap; a stack already in a retry halves."""
     chunk, count, m, n, device, dtype, stack_dtype, _ = c
-    if started and not done:
+    if started and not done and not advanced:
         return None
-    per = _per_stack(device, m, n, dtype, stack_dtype, gram = False)
-    if count <= per:
+    per = count // 2 if retry else _per_stack(device, m, n, dtype, stack_dtype, gram = False)
+    if per < 1 or count <= per:
         return None
     return _split_chunk(c, per)
 
 
 @_compiler_disable
 def _q8_read(grad, buf, momentum, nesterov, out):
-    """q8_update's output from momentum it already advanced: the stored value, Nesterov-mixed with the gradient."""
-    from .muon_8bit import q8_dequantize
+    """q8_update's output from momentum it already advanced, in bounded passes (no float32 copy of the stack)."""
+    from .muon_8bit import q8_read
 
     codes, absmax, _, _ = buf
-    stored = q8_dequantize(codes, absmax, torch.float32).to(grad.device)
-    if nesterov:
-        g = grad.to(torch.float32)
-        stored = g + momentum * (stored - g)
-    out.copy_(stored)
+    q8_read(grad, codes, absmax, momentum, nesterov, out)
+
+
+def _host_copies(tensors):
+    """Copies to restore on an out of memory retry, kept in host memory since the device is short. A tensor with gaps
+    (a slice of a permuted expert stack) is copied one matrix at a time: a device copy goes through a contiguous
+    device buffer of the whole tensor otherwise, in both directions."""
+    out = []
+    for t in tensors:
+        t = t.detach()
+        if t.ndim > 2 and not _gapless(t):
+            out += [(u, u.to("cpu", copy = True)) for u in t.unbind(0)]
+        else:
+            out.append((t, t.to("cpu", copy = True)))
+    return out
+
+
+def _gapless(t):
+    """No gaps: the strides, in decreasing order, tile the storage (a permuted dense tensor copies in one piece)."""
+    size = 1
+    for stride, dim in sorted((st, d) for st, d in zip(t.stride(), t.shape) if d != 1):
+        if stride != size:
+            return False
+        size *= dim
+    return True
 
 
 def _split_chunk(c, per):

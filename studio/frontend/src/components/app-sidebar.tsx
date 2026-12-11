@@ -132,6 +132,7 @@ import {
   PlusSignIcon,
   PowerIcon,
   PencilEdit02Icon,
+  Refresh01Icon,
   LayoutAlignLeftIcon,
   Sun03Icon,
   UserCircleIcon,
@@ -145,7 +146,7 @@ import {
   ApiIcon,
   Clock01Icon,
   AiTranslateIcon,
-  WinkingIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -191,6 +192,7 @@ import {
   canForkChatRow,
   forkChatRow,
   getSidebarItemThreadIds,
+  regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
 import { EditProjectDialog } from "@/features/chat/components/edit-project-dialog";
@@ -3767,7 +3769,7 @@ export function AppSidebar() {
       },
     },
     characters: {
-      icon: WinkingIcon,
+      icon: MaskTheater02Icon,
       label: t("shell.navigation.characters"),
       badge: t("shell.navigation.newBadge"),
       active: pathname === "/characters" || pathname.startsWith("/characters/"),
@@ -4099,6 +4101,11 @@ export function AppSidebar() {
     const current = getTrainingRunDisplayTitle(run);
     setRenameDraft(current);
     setRenamingTarget({ kind: "run", run, current });
+  }
+  // Closes first: the handler writes the title itself, which would leave the draft stale.
+  function regenerateRenamingChatTitle(item: SidebarItem) {
+    setRenamingTarget(null);
+    void regenerateChatTitleWithToast(item);
   }
   async function commitRename() {
     const target = renamingTarget;
@@ -4628,6 +4635,14 @@ export function AppSidebar() {
         copyMarkdown: () => void copyChatItemAsMarkdown(item),
         copySessionId: () => void copyChatSessionId(item),
         archive: () => void handleArchiveThread(item),
+        sleep: sleepSupported
+          ? {
+              generating: item.type === "single" && generating,
+              until: (at) => void sleepChats([item], { until: at }),
+              whenFinished: () => void sleepChats([item], { event: "run" }),
+              custom: () => setSleepDialogItems([item]),
+            }
+          : null,
         remove: () =>
           confirmDeleteChats
             ? openDeleteDialog({ kind: "chat", item })
@@ -7550,6 +7565,20 @@ export function AppSidebar() {
           className="focus-visible:border-input focus-visible:ring-0"
         />
         <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+          {renamingTarget?.kind === "chat" && (
+            <Button
+              type="button"
+              variant="outline"
+              className="sm:mr-auto"
+              onClick={() => regenerateRenamingChatTitle(renamingTarget.item)}
+              disabled={getSidebarItemThreadIds(renamingTarget.item).some((id) =>
+                Boolean(runningByThreadId[id]),
+              )}
+            >
+              <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-icon" />
+              {t("library.menu.regenerateTitle")}
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

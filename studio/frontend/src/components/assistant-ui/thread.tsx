@@ -529,7 +529,7 @@ import {
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
-  WinkingIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -2576,6 +2576,8 @@ export const Thread: FC<{
               <ThreadScrollToBottom />
             </ThreadPrimitive.ViewportFooter>
           </AuiIf>
+
+          <div className="aui-scroll-stabilizer" aria-hidden={true} />
               </>,
               viewportEl,
             )}
@@ -6506,6 +6508,7 @@ const Composer: FC<{
 
   const composerContent = (
     <>
+      {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
       {!isDictating ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
@@ -6663,7 +6666,6 @@ const Composer: FC<{
     >
       {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
-      <CharacterSpeakerBar />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
         {documentsBar}
@@ -7682,7 +7684,7 @@ const ComposerToolsMenu: FC<{
     ),
     characters: (
       <DropdownMenuItem onSelect={() => setCharacterPickerOpen(true)}>
-        <HugeiconsIcon icon={WinkingIcon} strokeWidth={2} />
+        <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} />
         {t("characters.plusMenu")}
       </DropdownMenuItem>
     ),

@@ -119,6 +119,7 @@ __all__ = [
     "trim_config_for_block_swap",
     "attach_offload_layers",
     "mark_auto_offload_for_ddp",
+    "remember_offload_max_memory",
     "skip_swapped_checkpoint_keys",
     "get_moe_target_parameters",
     "get_moe_target_modules",
@@ -161,6 +162,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 import functools
+import weakref
 import threading
 import textwrap
 import logging
@@ -1488,6 +1490,74 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 _CAUSAL_BLOCK_MASKS = {}
+_CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
+
+
+def _causal_mask_mod(b, h, q_idx, kv_idx):
+    return q_idx >= kv_idx
+
+
+@functools.lru_cache(maxsize = None)
+def _from_kv_blocks_skips_q_blocks():
+    import inspect
+    from torch.nn.attention.flex_attention import BlockMask
+    try:
+        return "compute_q_blocks" in inspect.signature(BlockMask.from_kv_blocks).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _ordered_tiles(tiles):
+    tiles = tiles.to(torch.int32)
+    before = tiles.cumsum(dim = -1, dtype = torch.int32)
+    count = before[..., -1:]
+    cols = torch.arange(tiles.shape[-1], device = tiles.device, dtype = torch.int32).expand(tiles.shape)
+    slot = torch.where(tiles.bool(), before - 1, count + cols - before)
+    # Contiguous int32 like create_block_mask: flex compiles per index stride.
+    order = torch.empty(tiles.shape, device = tiles.device, dtype = torch.int32)
+    order.scatter_(-1, slot.to(torch.int64), cols)
+    return count[..., 0].contiguous(), order
+
+
+def _causal_block_mask_from_tiles(q_len, kv_len, device):
+    from torch.nn.attention.flex_attention import BlockMask
+
+    tile = _CAUSAL_BLOCK_SIZE
+    q_tile = torch.arange(-(-q_len // tile), device = device, dtype = torch.int64)[:, None]
+    kv_tile = torch.arange(-(-kv_len // tile), device = device, dtype = torch.int64)[None, :]
+    q_start, kv_start = q_tile * tile, kv_tile * tile
+    visible = torch.clamp(q_start + tile, max = q_len) > kv_start
+    full = (
+        (q_start + tile <= q_len) & (kv_start + tile <= kv_len) & (q_start >= kv_start + tile - 1)
+    )
+    grids = torch.stack((visible & ~full, full))[:, None, None]
+    kv_num, kv_ids = _ordered_tiles(grids)
+    # from_kv_blocks would rebuild the q lists through a dense scatter per list; the grid is already here.
+    q_num, q_ids = _ordered_tiles(grids.transpose(-2, -1))
+    mask = BlockMask.from_kv_blocks(
+        kv_num[0],
+        kv_ids[0],
+        kv_num[1],
+        kv_ids[1],
+        BLOCK_SIZE = tile,
+        mask_mod = _causal_mask_mod,
+        seq_lengths = (q_len, kv_len),
+        compute_q_blocks = False,
+    )
+    mask.q_num_blocks, mask.q_indices = q_num[0], q_ids[0]
+    mask.full_q_num_blocks, mask.full_q_indices = q_num[1], q_ids[1]
+    return mask
+
+
+def _build_causal_block_mask(q_len, kv_len, device):
+    if _from_kv_blocks_skips_q_blocks():
+        return _causal_block_mask_from_tiles(q_len, kv_len, device)
+    from torch.nn.attention.flex_attention import create_block_mask
+
+    # Uncompiled builds materialize Q x KV.
+    return create_block_mask(
+        _causal_mask_mod, None, None, q_len, kv_len, device = device, _compile = True
+    )
 
 
 def _causal_block_mask(query, key):
@@ -1495,19 +1565,9 @@ def _causal_block_mask(query, key):
     cache_key = (query.shape[2], key.shape[2], query.device)
     block_mask = _CAUSAL_BLOCK_MASKS.get(cache_key)
     if block_mask is None:
-        from torch.nn.attention.flex_attention import create_block_mask
-
-        # Uncompiled builds materialize Q x KV; inference tensors break a later backward.
+        # Inference tensors break a later backward.
         with torch.inference_mode(False):
-            block_mask = create_block_mask(
-                lambda b, h, q_idx, kv_idx: q_idx >= kv_idx,
-                None,
-                None,
-                query.shape[2],
-                key.shape[2],
-                device = query.device,
-                _compile = True,
-            )
+            block_mask = _build_causal_block_mask(query.shape[2], key.shape[2], query.device)
         if len(_CAUSAL_BLOCK_MASKS) >= 8:
             _CAUSAL_BLOCK_MASKS.pop(next(iter(_CAUSAL_BLOCK_MASKS)))
         _CAUSAL_BLOCK_MASKS[cache_key] = block_mask
@@ -7310,6 +7370,21 @@ def patch_gradient_accumulation_fix(Trainer):
 
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
         Trainer._unsloth_settles_int8_lora_auto = True
+
+    # Host RAM layers go to spare VRAM at the first training step (and come back before evaluate / predict).
+    if not getattr(Trainer, "_unsloth_host_promotion_wrapped", False):
+        _training_step_before_host_promotion = Trainer.training_step
+
+        @functools.wraps(_training_step_before_host_promotion)
+        def _unsloth_training_step_promoting_host_layers(self, *args, **kwargs):
+            try:
+                _promote_host_layers_at_step(self)
+            except Exception:
+                pass
+            return _training_step_before_host_promotion(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_promoting_host_layers
+        Trainer._unsloth_host_promotion_wrapped = True
 
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
@@ -14120,6 +14195,56 @@ def usable_cuda_bytes(device):
     return max(0, int(usable))
 
 
+def remember_offload_max_memory(model, planner_kwargs):
+    """Keep the per-GPU `max_memory` the load was given on the model, so the offload_layers re-plans after the load
+    (get_peft_model, the trainer) stay inside the same budget instead of filling the card. Nothing is recorded
+    without a cap."""
+    budget = (planner_kwargs or {}).get("max_memory") if isinstance(planner_kwargs, dict) else None
+    if not isinstance(budget, dict) or model is None:
+        return None
+    from .loader_utils import _as_bytes
+
+    caps = {}
+    for key, value in budget.items():
+        if isinstance(key, bool) or not isinstance(key, int):
+            continue
+        size = _as_bytes(value)
+        if size is not None:
+            caps[key] = size
+    if caps:
+        model.__dict__["_unsloth_offload_max_memory"] = caps
+    return caps or None
+
+
+def _offload_device_caps(model):
+    for m in _wrapper_chain(model):
+        caps = m.__dict__.get("_unsloth_offload_max_memory") if hasattr(m, "__dict__") else None
+        if caps:
+            return caps
+    return None
+
+
+def _capped_usable_bytes(device, caps):
+    """usable_cuda_bytes, held under the load's `max_memory` for that card: the cap less what this process holds.
+    Negative when the process already holds more than the cap, so the planners reclaim the overage too."""
+    usable = usable_cuda_bytes(device)
+    if not caps:
+        return usable
+    index = device if isinstance(device, int) else getattr(torch.device(device), "index", None)
+    if index is None:
+        index = torch.cuda.current_device()
+    cap = caps.get(index)
+    if cap is None:
+        return usable
+    return min(usable, int(cap) - torch.cuda.memory_allocated(device))
+
+
+def _offload_free_bytes(model, devices):
+    """Bytes each of `devices` can give the offload plan: usable memory, under the load's max_memory if it set one."""
+    caps = _offload_device_caps(model)
+    return {device: _capped_usable_bytes(device, caps) for device in devices}
+
+
 def _memory_fraction(device):
     """set_per_process_memory_fraction for `device` (1.0 when unset); torch < 2.6 has no getter, so the value
     recorded when it was set."""
@@ -14158,7 +14283,7 @@ def offload_embedding_if_tight(
     if weight is None or weight.device.type != "cuda":
         return False
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
-    if usable_cuda_bytes(weight.device) >= reserve:
+    if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
@@ -14246,12 +14371,19 @@ def _auto_block_swap_indices(
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
+
+    def capped_free():
+        # Without a load-time max_memory the planner measures the cards itself, as before.
+        if _offload_device_caps(model) is None:
+            return {}
+        return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
+
     with _gguf_planner_view(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+        indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
         with _gguf_planner_view(model):
-            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
     if (
         indices
         and host_offload_budget_bytes is not None
@@ -14341,6 +14473,7 @@ def _promote_disk_layers_to_spare_vram(
     reserve,
     free,
     margin = 2 * 1024**3,
+    caps = None,
 ):
     # UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps all spare memory free (disk and host RAM layers alike).
     if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
@@ -14351,6 +14484,10 @@ def _promote_disk_layers_to_spare_vram(
     ):
         return 0
     keep = reserve + max(margin, reserve // 4)
+    # Host RAM layers are copied at the first training step (_promote_host_layers_at_step), measured as free then:
+    # a teacher placed after the constructor is counted, and memory freed after it is used.
+    if getattr(swapper, "promote_host_to_vram", None) is not None:
+        swapper.__dict__["_unsloth_host_promotion_keep"] = keep
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
         return 0
@@ -14363,17 +14500,8 @@ def _promote_disk_layers_to_spare_vram(
             print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
             return 0
         if moved:
-            free = {device: usable_cuda_bytes(device) for device in budgets}
+            free = {device: _capped_usable_bytes(device, caps) for device in budgets}
             budgets = {device: f - keep for device, f in free.items() if f > keep}
-    # The load reserved LoRA room for all linears and expert stacks; the real adapters leave more for host RAM layers.
-    promote_host = getattr(swapper, "promote_host_to_vram", None)
-    if promote_host is not None and budgets:
-        try:
-            host_moved, _ = promote_host(budgets)
-        except Exception as e:
-            print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
-            host_moved = 0
-        moved += host_moved
     return moved
 
 
@@ -14414,7 +14542,7 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     plan_depth = auto_plan_depth(depth)
     reserve, _ = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)
     restore = _offload_restore_bytes(swapper)
-    free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+    free = _offload_free_bytes(model, _layer_devices(layers))
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
         # Keep the load-time plan; _promote_disk_layers_for_trainer spends the room the real batch leaves.
         model._unsloth_offload_disk_to_vram = True
@@ -15019,10 +15147,140 @@ def _promote_disk_layers_for_trainer(trainer):
         )[0],
         _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
     )
+    free = _offload_free_bytes(model, _layer_devices(find_decoder_layers(model)))
+    return _promote_disk_layers_to_spare_vram(
+        swapper, reserve, free, caps = _offload_device_caps(model)
+    )
+
+
+def _trainer_generates_or_teaches(trainer):
+    """A trainer that places a second model or generates during training (GKD / GOLD teachers, on-policy rollouts,
+    vLLM): read from its attributes and arguments, since such trainers also subclass SFTTrainer."""
+    if any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__):
+        return True
+    args = getattr(trainer, "args", None)
+    for owner in (trainer, args):
+        if owner is None:
+            continue
+        for name in (
+            "teacher_model",
+            "teacher_model_name_or_path",
+            "ref_model",
+            "reward_model",
+            "value_model",
+        ):
+            if getattr(owner, name, None) is not None:
+                return True
+        if (
+            getattr(owner, "use_vllm", False)
+            or getattr(owner, "generation_config", None) is not None
+        ):
+            return True
+    return False
+
+
+def _host_promotion_swapper(trainer):
+    model = getattr(trainer, "model", None)
+    swapper = getattr(model, "_unsloth_block_swap", None) if model is not None else None
+    if swapper is None or getattr(swapper, "promote_host_to_vram", None) is None:
+        return None, None
+    return model, swapper
+
+
+def _promote_host_layers_at_step(trainer):
+    """First training step (and the first after an evaluate / predict): copy host RAM layers into the room the trainer
+    measured at its constructor (_promote_disk_layers_to_spare_vram's reserve plus margin), as free now."""
+    model, swapper = _host_promotion_swapper(trainer)
+    if swapper is None:
+        return 0
+    keep = swapper.__dict__.get("_unsloth_host_promotion_keep")
+    if keep is None or swapper.__dict__.get("_unsloth_host_promoted_now", False):
+        return 0
+    swapper.__dict__["_unsloth_host_promoted_now"] = True
+    if _trainer_generates_or_teaches(trainer):
+        swapper.__dict__.pop("_unsloth_host_promotion_keep", None)
+        return 0
+    if os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
     free = {
         device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
     }
-    return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    try:
+        moved, _ = swapper.promote_host_to_vram(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+        return 0
+    if moved:
+        _demote_host_layers_before_eval(trainer)
+    return moved
+
+
+def _demote_host_layers_before_eval(trainer):
+    """Wrap evaluate / predict on this trainer instance: the class methods of generated trainers (UnslothSFTTrainer)
+    bind Trainer.evaluate / predict when the class is built, before any class-level patch here could apply. An
+    evaluate / predict already set on the instance (a user's override) is wrapped too, once."""
+    ref = weakref.ref(trainer)
+    for name in ("evaluate", "predict"):
+        bound = trainer.__dict__.get(name)
+        if bound is not None:
+            if not callable(bound) or getattr(bound, "_unsloth_host_demote_wrapper", False):
+                continue
+            method = bound
+        else:
+            method = getattr(type(trainer), name, None)
+            if method is None:
+                continue
+
+        def _make(method, bound, name):
+            @functools.wraps(method)
+            def wrapper(*args, **kwargs):
+                owner = ref()
+                try:
+                    _demote_host_layers_for_eval(owner)
+                except Exception as e:
+                    # The copies stay on the card and the promotion stays pending: the next evaluate retries.
+                    print(
+                        f"Unsloth: offload_layers could not give its promoted layers back before {name} ({e})."
+                    )
+                if bound:
+                    return method(*args, **kwargs)
+                return method(owner, *args, **kwargs)
+
+            wrapper._unsloth_host_demote_wrapper = True
+            # Layer-major gradient accumulation keeps its batches with these instance wrappers in place; a wrapped
+            # instance override keeps its own mark.
+            wrapper._unsloth_layer_major_safe = (
+                bool(getattr(method, "_unsloth_layer_major_safe", False)) if bound else True
+            )
+            return wrapper
+
+        trainer.__dict__[name] = _make(method, bound is not None, name)
+
+
+def _demote_host_layers_for_eval(trainer):
+    """evaluate / predict run batches the step reserve never priced (per_device_eval_batch_size): give the card copies
+    back first; the next training step copies them again."""
+    model, swapper = _host_promotion_swapper(trainer)
+    if swapper is None or not swapper.__dict__.get("_unsloth_host_promoted_now", False):
+        return 0
+    demote = getattr(swapper, "demote_host_promotions", None)
+    if demote is None:
+        swapper.__dict__["_unsloth_host_promoted_now"] = False
+        return 0
+    # Cleared only once the copies are given back: a failed drain keeps them and leaves the demotion pending.
+    moved, _ = demote()
+    swapper.__dict__["_unsloth_host_promoted_now"] = False
+    if moved:
+        torch.cuda.empty_cache()
+    return moved
 
 
 def generation_checkpointing_mode(model, refresh = False):
@@ -15250,7 +15508,7 @@ def replan_auto_offload_for_trainer(trainer):
     picks = home = None
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
-        free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+        free = _offload_free_bytes(model, _layer_devices(layers))
         short = max(reserve - f for f in free.values())
         if short <= 0:
             return swapper
@@ -15291,7 +15549,14 @@ def replan_auto_offload_for_trainer(trainer):
             return swapper
     else:
         with _gguf_planner_view(model):
-            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]
+            capped = (
+                {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
+                if _offload_device_caps(model) is not None
+                else {}
+            )
+            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth), **capped)[
+                0
+            ]
         if not planned:
             return swapper
     homes = _move_layers_to_host(layers, picks) if picks else {}

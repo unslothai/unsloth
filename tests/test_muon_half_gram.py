@@ -280,9 +280,9 @@ def _kernel_module():
         spec.loader.exec_module(module)
     except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined; any other
-        # import failure is a real error.
-        if has_real_cuda() or "active drivers" not in str(exc):
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined. Only the
+        # zero-driver case skips: "2 active drivers" and any other import failure are real errors.
+        if has_real_cuda() or not str(exc).startswith("0 active drivers"):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
@@ -662,6 +662,7 @@ def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
     "error, skips",
     [
         (RuntimeError("0 active drivers ([]). There should only be one."), True),
+        (RuntimeError("2 active drivers ([a, b]). There should only be one."), False),
         (NameError("name 'tl' is not defined"), False),
         (RuntimeError("something else"), False),
     ],
@@ -684,5 +685,9 @@ def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skip
         with pytest.raises(pytest.skip.Exception):
             _kernel_module()
     else:
-        with pytest.raises(type(error)):
-            _kernel_module()
+        try:
+            with pytest.raises(type(error)):
+                _kernel_module()
+        except pytest.skip.Exception:
+            # A skip would hide a real import error (pytest reports it as skipped, not failed).
+            pytest.fail(f"the loader skipped a real import error: {error!r}")

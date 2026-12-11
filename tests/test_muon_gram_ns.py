@@ -39,9 +39,9 @@ def _kernel_module():
         spec.loader.exec_module(module)
     except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined; any other
-        # import failure is a real error.
-        if has_real_cuda() or "active drivers" not in str(exc):
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined. Only the
+        # zero-driver case skips: "2 active drivers" and any other import failure are real errors.
+        if has_real_cuda() or not str(exc).startswith("0 active drivers"):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
@@ -1068,9 +1068,12 @@ def _oom_run(
     nesterov = True,
     steps = 2,
     stack_bytes = None,
+    catch = False,
+    faulty_from = 0,
 ):
     """Two steps of fp32 weights (bf16 Newton-Schulz stacks) with a cap-sized Gram stack; fault(op, size) raises
-    out of memory. Returns the weights, the momenta and the faulted calls."""
+    out of memory from step faulty_from on (a list is appended to, one gate per step, for the callers' wrappers)."""
+    gate = faulty_from if isinstance(faulty_from, list) else [faulty_from]
     m, n, usual = 32, 48, 4
     usual_bytes = usual * m * n * 2 if stack_bytes is None else stack_bytes
     monkeypatch.setattr(M, "_stack_bytes", lambda device: usual_bytes)
@@ -1119,10 +1122,18 @@ def _oom_run(
     for step in range(steps):
         for w in weights:
             w.grad = torch.randn(w.shape, generator = torch.Generator().manual_seed(step))
+        gate.append(step >= gate[0])
         with monkeypatch.context() as mp:
             for (obj, name), fn in patches.items():
-                mp.setattr(obj, name, fn)
-            opt.step()
+                if gate[-1]:
+                    mp.setattr(obj, name, fn)
+            try:
+                opt.step()
+            except torch.cuda.OutOfMemoryError:
+                if not catch:
+                    raise
+                calls.append(("raised", step))
+                break
     momenta = []
     for w in weights:
         st = opt.state[w]
@@ -1178,6 +1189,290 @@ def test_gram_cap_8bit_fill_out_of_memory_is_not_retried(monkeypatch):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         _oom_run(monkeypatch, M, 16, lambda name, size: False, steps = 1, eight = True)
     assert calls == [1]
+
+
+def _q8_read_faults(monkeypatch, M, fault):
+    """Wraps the 8-bit readback: fault(matrices) raises out of memory before it reads anything."""
+    read, sizes = M._q8_read, []
+
+    def wrapped(grad, *a, **k):
+        k_mats = grad.shape[0] if grad.ndim == 3 else 1
+        sizes.append(k_mats)
+        if fault(len(sizes), k_mats):
+            raise torch.cuda.OutOfMemoryError("injected readback")
+        return read(grad, *a, **k)
+
+    monkeypatch.setattr(M, "_q8_read", wrapped)
+    return sizes
+
+
+def test_gram_cap_8bit_readback_out_of_memory_halves_and_matches(monkeypatch):
+    """A second out of memory in the retry (the 8-bit readback of an already advanced momentum) used to escape with
+    the momentum advanced and the weights unchanged. The retried stack halves and reads again (reading never
+    advances the momentum): weights and momenta match the run without faults."""
+    M = _load_pkg()
+    ref_w, ref_m, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True)
+    M = _load_pkg()
+    sizes = _q8_read_faults(monkeypatch, M, lambda call, k: call == 1)
+    out_w, out_m, calls = _oom_run(
+        monkeypatch, M, 16, lambda name, size: name == "bmm" and size > 8, eight = True
+    )
+    assert any(name == "bmm" and size > 8 for name, size in calls)
+    assert ("raised", 0) not in calls and len(sizes) > 1
+    for a, b in zip(out_w + out_m, ref_w + ref_m):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
+
+
+def test_gram_cap_8bit_readback_out_of_memory_aborts_without_a_partial_step(monkeypatch):
+    """Readback out of memory down to one matrix re-raises: the momentum advanced once (as when a usual-cap stack
+    runs out of memory after its fill) and no weight moved."""
+    M = _load_pkg()
+    m, n = 32, 48
+    torch.manual_seed(0)
+    before = [torch.randn(12, m, n), torch.randn(m, n), torch.randn(5, m, n)]
+    sizes = _q8_read_faults(monkeypatch, M, lambda call, k: True)
+    out_w, _, calls = _oom_run(
+        monkeypatch, M, 16, lambda name, size: name == "bmm" and size > 8, eight = True,
+        steps = 1, catch = True,
+    )  # fmt: skip
+    assert ("raised", 0) in calls
+    assert sizes[-1] == 1 and sizes == sorted(sizes, reverse = True)
+    for a, b in zip(out_w, before):
+        assert torch.equal(a, b)
+
+
+def test_q8_readback_is_bounded_and_exact(monkeypatch):
+    """The readback converts codes to float32 in bounded passes (it ran on the whole retry slice at once) and writes
+    exactly what the fill wrote."""
+    M = _load_pkg()
+    Q = sys.modules["_test_muon_gram_ns_pkg.muon_8bit"]
+    monkeypatch.setattr(Q, "_READ_BLOCKS", 2, raising = False)
+    torch.manual_seed(0)
+    for shape in [(3, 40, 50), (64, 512), (24, 40)]:
+        for nesterov in (True, False):
+            grad = torch.randn(shape, dtype = torch.bfloat16)
+            codes, absmax = Q.q8_state(grad)
+            Q.q8_update(torch.randn(shape, dtype = torch.bfloat16), codes, absmax, 0.95, False, 1)
+            filled = torch.empty(shape, dtype = torch.bfloat16)
+            Q.q8_update(grad, codes, absmax, 0.95, nesterov, 2, out = filled)
+            widest, to = [0], torch.Tensor.to
+
+            def tracked(t, *a, **k):
+                if t.dtype == torch.int8:
+                    widest[0] = max(widest[0], t.numel())
+                return to(t, *a, **k)
+
+            out = torch.empty(shape, dtype = torch.bfloat16)
+            with monkeypatch.context() as mp:
+                mp.setattr(torch.Tensor, "to", tracked)
+                M._q8_read(grad, M._Q8Momentum((codes, absmax, 2, 0)), 0.95, nesterov, out)
+            assert 0 < widest[0] <= 2 * Q.BLOCK
+            assert torch.equal(out, filled)
+
+
+def _state_of(
+    M,
+    eight,
+    fault = None,
+    read_fault = None,
+    fill_fault = None,
+):
+    import _pytest.monkeypatch
+    with _pytest.monkeypatch.MonkeyPatch.context() as mp:
+        gate = [1]
+        if read_fault is not None:
+            read, reads = M._q8_read, []
+
+            def wrapped_read(grad, *a, **k):
+                if gate[-1]:
+                    reads.append(grad.shape[0] if grad.ndim == 3 else 1)
+                    if read_fault(len(reads)):
+                        raise torch.cuda.OutOfMemoryError("injected readback")
+                return read(grad, *a, **k)
+
+            mp.setattr(M, "_q8_read", wrapped_read)
+        if fill_fault is not None:
+            update, fills = M._q8_update, []
+
+            def wrapped_fill(*a, **k):
+                if gate[-1]:
+                    fills.append(1)
+                    if fill_fault(len(fills)):
+                        raise torch.cuda.OutOfMemoryError("injected fill")
+                return update(*a, **k)
+
+            mp.setattr(M, "_q8_update", wrapped_fill)
+        w, mom, calls = _oom_run(
+            mp, M, 16, fault or (lambda name, size: False), eight = eight, steps = 2,
+            catch = True, faulty_from = gate,
+        )  # fmt: skip
+    return w, mom, calls
+
+
+def test_gram_cap_8bit_terminal_readback_out_of_memory_restores_every_child(monkeypatch):
+    bmm = lambda name, size: name == "bmm" and size > 8
+    M = _load_pkg()
+    before_w, _, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1)
+    M = _load_pkg()
+    _, filled_m, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: False)
+    assert ("raised", 1) not in calls
+    M = _load_pkg()
+    _, advanced_m, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: True)
+    assert ("raised", 1) in calls
+    reads = 0
+    for first_bad in range(1, 64):
+        M = _load_pkg()
+        w, mom, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: call >= first_bad)
+        if ("raised", 1) not in calls:
+            break
+        reads += 1
+        for a, b in zip(w, before_w):
+            assert torch.equal(a, b), first_bad
+        for a, b in zip(mom, advanced_m):
+            assert torch.equal(a, b), first_bad
+    assert reads >= 3 and first_bad > reads
+
+
+def test_gram_cap_8bit_terminal_fill_out_of_memory_restores_every_child(monkeypatch):
+    empty = lambda name, size: name == "empty" and size > 8
+    M = _load_pkg()
+    before_w, before_m, _ = _oom_run(
+        monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1
+    )
+    fills = 0
+    for first_bad in range(1, 64):
+        M = _load_pkg()
+        w, mom, calls = _state_of(M, True, fault = empty, fill_fault = lambda call: call >= first_bad)
+        if ("empty", 5) in calls:
+            # The fault reached the next stack: the retried 13-matrix stack stays applied whole, so stop checking.
+            break
+        fills += 1
+        for a, b in zip(w + mom, before_w + before_m):
+            assert torch.equal(a, b), first_bad
+    assert fills >= 3 and first_bad > fills
+
+
+def test_gram_cap_retry_backup_out_of_memory_splits_instead_of_aborting(monkeypatch):
+    """The retry's weight backup ran after Newton-Schulz, beside its output and outside the split: a backup out of
+    memory (a slice with gaps copies through a device buffer of its size) aborted a retry that one more split would
+    finish. It now runs before the stack and splits like any allocation there: the step completes and matches the
+    run without faults."""
+    m, n = 32, 48
+    bmm = lambda name, size: name == "bmm" and size > 8
+    M = _load_pkg()
+    ref_w, ref_m, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True)
+    M = _load_pkg()
+    copies, sizes = M._host_copies, []
+
+    def tight(tensors):
+        tensors = list(tensors)
+        sizes.append(sum(t.numel() for t in tensors) // (m * n))
+        if sizes[-1] > 2:
+            raise torch.cuda.OutOfMemoryError("injected backup")
+        return copies(tensors)
+
+    monkeypatch.setattr(M, "_host_copies", tight)
+    out_w, out_m, calls = _oom_run(monkeypatch, M, 16, bmm, eight = True, catch = True)
+    assert not any(name == "raised" for name, _ in calls)
+    assert any(k > 2 for k in sizes) and any(0 < k <= 2 for k in sizes)
+    for a, b in zip(out_w + out_m, ref_w + ref_m):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-6)
+
+
+def test_retry_backup_copies_a_stack_with_gaps_one_matrix_at_a_time():
+    """A device copy of a slice with gaps goes through a contiguous device buffer of its size (measured on an L4:
+    16 MiB for a 15 MiB slice, 1.5 MiB per matrix): the backup copies such a slice per matrix, a dense one whole."""
+    M = _load_pkg()
+    stack = torch.randn(8, 6, 4).permute(1, 0, 2)
+    dense = torch.randn(6, 4, 8).transpose(1, 2)
+    gapped = M._host_copies([stack[1:4]])
+    assert len(gapped) == 3 and all(t.shape == (8, 4) for t, _ in gapped)
+    assert len(M._host_copies([dense[1:4], stack[2]])) == 2
+    for t, saved in gapped + M._host_copies([dense[1:4]]):
+        assert torch.equal(t, saved) and saved.device.type == "cpu"
+
+
+def test_gram_cap_retry_restore_out_of_memory_restores_the_rest(monkeypatch):
+    """A restore copy that runs out of memory stopped the reverse restore loop, leaving every earlier child applied.
+    The loop now restores the rest and re-raises: only the entry whose copy failed can differ."""
+    bmm = lambda name, size: name == "bmm" and size > 8
+    M = _load_pkg()
+    before_w, _, _ = _oom_run(monkeypatch, M, 16, lambda name, size: False, eight = True, steps = 1)
+    M = _load_pkg()
+    copies, failed = M._host_copies, []
+
+    class Flaky:
+        def __init__(self, t):
+            self.t = t
+
+        def copy_(self, saved):
+            if not failed and not torch.equal(self.t, saved):
+                failed.append(self.t.clone())
+                raise torch.cuda.OutOfMemoryError("injected restore")
+            return self.t.copy_(saved)
+
+    monkeypatch.setattr(M, "_host_copies", lambda ts: [(Flaky(t), s) for t, s in copies(ts)])
+    w, _, calls = _state_of(M, True, fault = bmm, read_fault = lambda call: call >= 3)
+    assert ("raised", 1) in calls and len(failed) == 1
+    changed = sum(
+        int(not torch.equal(a[i], b[i]))
+        for a, b in zip(w, before_w)
+        for i in range(a.shape[0] if a.ndim == 3 else 1)
+    )
+    bad = failed[0].shape[0] if failed[0].ndim == 3 else 1
+    assert 0 < changed <= bad
+
+
+def test_q8_readback_does_not_copy_a_transposed_gradient(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    M = _load_pkg()
+    Q = sys.modules["_test_muon_gram_ns_pkg.muon_8bit"]
+    monkeypatch.setattr(Q, "_READ_BLOCKS", 4, raising = False)
+
+    class Widest(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.bytes = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            seen = {
+                t.untyped_storage().data_ptr()
+                for t in torch.utils._pytree.tree_leaves((args, kwargs))
+                if isinstance(t, torch.Tensor)
+            }
+            for t in torch.utils._pytree.tree_leaves(out):
+                if isinstance(t, torch.Tensor) and t.untyped_storage().data_ptr() not in seen:
+                    self.bytes = max(self.bytes, t.untyped_storage().nbytes())
+            return out
+
+    torch.manual_seed(0)
+    for dtype in (torch.bfloat16, torch.float32):
+        for shape in [(3, 128, 192), (128, 192)]:
+            for nesterov in (False, True):
+                grad = torch.randn(shape[:-2] + shape[:-3:-1], dtype = dtype).transpose(-1, -2)
+                codes, absmax = Q.q8_state(grad)
+                Q.q8_update(torch.randn(shape, dtype = dtype), codes, absmax, 0.95, False, 1)
+                filled = torch.empty(shape, dtype = dtype)
+                Q.q8_update(grad, codes, absmax, 0.95, nesterov, 2, out = filled)
+                out = torch.empty(shape, dtype = dtype)
+                with Widest() as mode:
+                    M._q8_read(grad, M._Q8Momentum((codes, absmax, 2, 0)), 0.95, nesterov, out)
+                assert torch.equal(out, filled)
+                # One pass (4 blocks) in float32 plus the rows it spans, far under one matrix.
+                bound = 4 * (4 * Q.BLOCK + 2 * shape[-1])
+                assert mode.bytes <= bound < shape[-2] * shape[-1] * dtype.itemsize, (
+                    dtype,
+                    shape,
+                    nesterov,
+                )
 
 
 def test_unsplittable_out_of_memory_is_not_retried(monkeypatch):
@@ -1297,6 +1592,7 @@ def test_rounded_stacks_free_each_output_before_the_next_stack(monkeypatch):
     "error, skips",
     [
         (RuntimeError("0 active drivers ([]). There should only be one."), True),
+        (RuntimeError("2 active drivers ([a, b]). There should only be one."), False),
         (NameError("name 'tl' is not defined"), False),
         (RuntimeError("something else"), False),
     ],
@@ -1319,5 +1615,27 @@ def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skip
         with pytest.raises(pytest.skip.Exception):
             _kernel_module()
     else:
-        with pytest.raises(type(error)):
-            _kernel_module()
+        try:
+            with pytest.raises(type(error)):
+                _kernel_module()
+        except pytest.skip.Exception:
+            # A skip would hide a real import error (pytest reports it as skipped, not failed).
+            pytest.fail(f"the loader skipped a real import error: {error!r}")
+
+
+def test_chunk_layout_allocates_nothing(monkeypatch):
+    """Stack planning reads the element size from the dtype: no scalar tensor per bucket (gram=True planned each
+    bucket twice, a scalar tensor each time)."""
+    M = _load()
+    empty, calls = torch.empty, []
+
+    def counted(*a, **k):
+        calls.append(a)
+        return empty(*a, **k)
+
+    grads = [torch.zeros(3, 32, 48), torch.zeros(32, 48), torch.zeros(2, 64, 16)]
+    monkeypatch.setattr(torch, "empty", counted)
+    for gram in (True, False):
+        for ns_dtype in (torch.bfloat16, torch.float32):
+            assert M._chunk_layout(grads, ns_dtype, gram = gram)
+    assert calls == []

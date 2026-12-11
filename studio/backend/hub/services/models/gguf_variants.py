@@ -73,6 +73,8 @@ from hub.utils.paths import (
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.utils import hf_env_offline
 from hub.services.models.common import (
+    _STRATA_PLE_FILENAMES,
+    _has_strata_ple_header,
     _is_imatrix_filename,
     _is_mmproj_filename,
     _is_mtp_drafter_path,
@@ -3137,9 +3139,24 @@ async def get_gguf_variants_answer(
             response = _with_remembered_engram(
                 repo_id, response, pinned_snapshot_for_request(repo_id, local_path)
             )
-        return VariantsAnswer(
+        answer = VariantsAnswer(
             response, answered_from[0], cache_authorized[0], variant_context_sources
         )
+        for variant in response.variants:
+            if Path(variant.filename).name.lower() not in _STRATA_PLE_FILENAMES:
+                continue
+            if not download_manifest.expected_path_is_safe(variant.filename):
+                continue
+            if variant.downloaded and answer.cache_authorized:
+                path = _local_variant_gguf(answer, repo_id, variant, local_path)
+                variant.is_strata_ple = bool(path and _has_strata_ple_header(Path(path)))
+            elif not variant.downloaded:
+                # Before download only the publisher's own root-level table names are known.
+                variant.is_strata_ple = (
+                    repo_id.lower() == "strata-engine/qwen4-35b-a3b-strata"
+                    and variant.filename.lower() in _STRATA_PLE_FILENAMES
+                )
+        return answer
 
     def _compute_response() -> GgufVariantsResponse:
         skip = is_local_path(repo_id) or not _is_valid_repo_id(repo_id)

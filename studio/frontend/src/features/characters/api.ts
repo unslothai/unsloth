@@ -104,6 +104,20 @@ export async function importCharacterFile(file: Blob, filename: string): Promise
   );
 }
 
+export async function replaceCharacterFromFile(
+  id: string,
+  file: Blob,
+  filename: string,
+): Promise<{ character: Character; warnings: string[] }> {
+  return json(
+    await authFetch(
+      `${CHARACTERS_API}/${encodeURIComponent(id)}/replace?filename=${encodeURIComponent(filename.slice(0, 255))}`,
+      { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } },
+    ),
+    "Could not replace the character",
+  );
+}
+
 export async function uploadCharacterAvatar(id: string, file: Blob): Promise<Character> {
   return json(
     await authFetch(`${CHARACTERS_API}/${encodeURIComponent(id)}/avatar`, {

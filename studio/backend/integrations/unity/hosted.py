@@ -158,7 +158,7 @@ def call(
         )
     except _MCPCancelled:
         return "Error: Unity tool cancelled."
-    except TimeoutError:
+    except asyncio.TimeoutError:
         return "Error: Unity tool timed out."
     except Exception:
         return "Error: Unity's MCP server could not reach the hosted Editor. Check the Unity project and retry."

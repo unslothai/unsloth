@@ -14,7 +14,7 @@ export function CharactersPage() {
   useAppShellReadySignal();
 
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
+    <main className="mx-auto overflow-x-clip w-full max-w-6xl 4xl:max-w-7xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
       <Tabs
         value={tab}
         onValueChange={(value) =>
