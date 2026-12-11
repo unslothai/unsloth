@@ -2946,6 +2946,7 @@ type ContextUsageSnapshot = {
   cacheWriteTokens?: number;
   modelId?: string;
   reasoningKey?: string;
+  generativeUi?: import("../../generative-ui/types").GenerativeUiMode;
   // a text-length guess from storage, replaced by any count
   estimated?: boolean;
 };

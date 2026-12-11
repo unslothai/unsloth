@@ -182,6 +182,16 @@ test("the tip's own count prices its branch", () => {
   assert.equal(branchContextUsage(branch, LOCAL, 8192, 8192), branch[3].metadata?.contextUsage);
 });
 
+test("reopening a local conversation restores exact usage only for the same Generative UI mode", () => {
+  const branch = conversation();
+  const saved = { ...usage(500, LOCAL), generativeUi: "auto", estimatedTokens: 40 };
+  branch[3] = { ...branch[3], metadata: { contextUsage: saved } };
+  assert.equal(branchContextUsage(branch, LOCAL, 8192, 8192, undefined, "auto"), saved);
+  for (const mode of ["off", "on_demand"] as const) {
+    assert.equal(branchContextUsage(branch, LOCAL, 8192, 8192, undefined, mode)?.estimated, true);
+  }
+});
+
 test("tagged local counts retain their exactness only under the reasoning mode that produced them", () => {
   const on = contextUsageReasoningKey({ enable_thinking: true, preserve_thinking: true });
   const off = contextUsageReasoningKey({ enable_thinking: false, preserve_thinking: true });

@@ -490,7 +490,8 @@ import {
   generativeUiIsEnabled,
   generativeUiModeInstruction,
 } from "../utils/generative-ui-request";
-import { GENERATIVE_UI_TOOL_NAME } from "@/features/generative-ui";
+import { useChatPreferencesStore } from "../stores/chat-preferences-store";
+import { GENERATIVE_UI_TOOL_NAME, generativeUiModeInstructionFor } from "@/features/generative-ui";
 import {
   type AgentsMdRecord,
   agentsMdEditCount,
@@ -5568,7 +5569,8 @@ export function createOpenAIStreamAdapter(
         ragAutoInjectMinScore,
       } = runtime;
       const codeToolsEnabled = codeToolsOn(runtime);
-      const generativeUiOn = generativeUiIsEnabled();
+      const { generativeUi } = useChatPreferencesStore.getState();
+      const generativeUiOn = generativeUi !== "off";
       if (
         deepResearchArmed &&
         !supportsTools &&
@@ -5935,8 +5937,8 @@ export function createOpenAIStreamAdapter(
             readThreadRecord,
             { agentsMd: true },
           );
-      const systemPromptWithGenerativeUi = generativeUiIsEnabled()
-        ? [combinedSystemPrompt, generativeUiModeInstruction()]
+      const systemPromptWithGenerativeUi = generativeUiOn
+        ? [combinedSystemPrompt, generativeUiModeInstructionFor(generativeUi)]
             .filter(Boolean)
             .join("\n\n")
         : combinedSystemPrompt;
@@ -7050,6 +7052,7 @@ export function createOpenAIStreamAdapter(
         const usage = {
           ...reported,
           modelId: params.checkpoint,
+          generativeUi,
           ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
         };
         const usageKey = liveThreadKey(serverCancel);
@@ -9620,6 +9623,7 @@ export function createOpenAIStreamAdapter(
                     cachedTokens,
                     cacheWriteTokens,
                     modelId: params.checkpoint,
+                    generativeUi,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([
                       ...threadBranchRecords(rawMessages),
