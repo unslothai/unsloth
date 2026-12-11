@@ -202,8 +202,6 @@ _LION_ADEMAMIX = (
 
 @pytest.mark.parametrize("optim", _LION_ADEMAMIX)
 def test_lion_and_ademamix_get_cpu_offload_when_bitsandbytes_steps_cpu_shards(optim):
-    # Core steps Lion / AdEMAMix on each rank's local shard, CPU-offloaded ones included (bitsandbytes 0.50+),
-    # in 8-bit; Layer split used to be planned for a full fine-tune only FSDP2 CPU offload fits.
     for mode in ("auto", "fsdp2"):
         plan = pp.plan({"parallel_mode": mode, "optim": optim}, _host(), _model(*_BIG))
         assert plan["mode"] == "fsdp2", plan
@@ -212,8 +210,6 @@ def test_lion_and_ademamix_get_cpu_offload_when_bitsandbytes_steps_cpu_shards(op
 
 @pytest.mark.parametrize("optim", _LION_ADEMAMIX)
 def test_lion_and_ademamix_without_local_cpu_shards_keep_layer_split(optim, monkeypatch):
-    # Without local CPU shards Core refuses Lion / AdEMAMix under FSDP2 (torch has nothing to switch to), so
-    # planning the offload would fail at the start of training. The 32-bit names used to be planned onto it.
     old_bnb = dict(_host(), bnb_steps_cpu = False)
     plan = pp.plan({"parallel_mode": "auto", "optim": optim}, old_bnb, _model(*_BIG))
     assert plan["mode"] == "layer_split" and plan["env"] == {}, plan

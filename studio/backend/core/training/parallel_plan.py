@@ -1255,8 +1255,7 @@ def _fsdp2_offload_fraction() -> float:
     return min(max(value, 0.0), 1.0)
 
 
-# Core's fsdp2_native._BNB_LOCAL_SHARD_OPTIMS: bitsandbytes steps each rank's local shard, CPU ones too on
-# bitsandbytes 0.50+. Without that Core switches the AdamW names to fp32 torch AdamW and refuses Lion / AdEMAMix.
+# Mirrors Core's fsdp2_native._BNB_LOCAL_SHARD_OPTIMS; test_local_shard_optimizers_mirror_core checks they match.
 _BNB_LOCAL_OPTIMS = (
     "adamw_8bit",
     "adamw_bnb_8bit",
@@ -1292,8 +1291,7 @@ def _fsdp2_cpu_offload_fit(
         and host.get("bnb_steps_cpu") is True
         and str(os.environ.get("UNSLOTH_FSDP2_BNB_LOCAL", "1")).strip().lower() not in _FALSY
     ):
-        # Core's _swap_bnb_optimizer moves CPU shards to fp32 torch AdamW (about 4x the 8-bit state estimated
-        # here) and refuses Lion / AdEMAMix (torch has no equivalent).
+        # Core moves CPU shards to fp32 torch AdamW (~4x the 8-bit state estimated here) and refuses Lion/AdEMAMix.
         return None
     world = len(gpus)
     need = model.get("required_gb")

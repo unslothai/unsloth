@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes Lion and AdEMAMix on native FSDP2 shards under CPUOffloadPolicy, two NCCL ranks on two GPUs.
-
-Studio plans FSDP2 CPU offload for these optimizers when bitsandbytes steps CPU tensors (0.50+). Offloaded
-shards live on the host while the mesh is CUDA, so the optimizer state has to stay on the host beside them and
-the step must match the same run without offload. gloo cannot show this (its mesh is the host), hence two GPUs."""
+"""Offloaded FSDP2 Lion/AdEMAMix must match the on-GPU run; gloo cannot show it (its mesh is the host)."""
 
 import importlib.util
 import multiprocessing
@@ -34,7 +30,6 @@ pytest.importorskip("bitsandbytes")
 
 STEPS = 3
 SHAPES = {"a": (64, 256), "b": (16, 512), "c": (40, 100)}
-# name -> (bitsandbytes class, kwargs)
 OPTIMS = {
     "lion_8bit": ("Lion", {"optim_bits": 8}),
     "lion_32bit": ("Lion", {"optim_bits": 32}),
@@ -57,7 +52,6 @@ class Net(torch.nn.Module):
 
 
 def _bnb_optim():
-    """fsdp2_bnb_optim.py without importing the unsloth package (it only needs torch)."""
     name = "_fsdp2_bnb_optim_offload_nccl"
     if name not in sys.modules:
         path = os.path.join(ROOT, "unsloth", "models", "fsdp2_bnb_optim.py")
@@ -121,7 +115,6 @@ def _run(name, offload):
 
 
 def _plain_cpu(name, rank):
-    """bitsandbytes on plain CPU tensors holding this rank's row shard (FSDP2 Shard(0) = torch.chunk)."""
     import bitsandbytes as bnb
 
     initial = Net()
@@ -197,12 +190,10 @@ def test_offloaded_lion_and_ademamix_step_on_the_host():
             for k in SHAPES:
                 moved = (dev["weights"][k] - getattr(initial, k).detach()).abs().max()
                 assert moved > 1e-3, (name, k)
-                # The offloaded shard steps exactly as bitsandbytes on a plain CPU tensor does.
                 torch.testing.assert_close(
                     off["shards_cpu"][k], r[name]["plain"][k], rtol = 0, atol = 1e-6, msg = f"{name} {k}"
                 )
-                # bitsandbytes' CPU and CUDA kernels quantize 8-bit AdEMAMix state differently (CPU is up to
-                # ~2x further from 32-bit on a 3-step run; CUDA also keeps ragged shards in float32).
+                # CPU and CUDA bnb kernels quantize 8-bit AdEMAMix state differently, hence the loose atol.
                 torch.testing.assert_close(
                     off["weights"][k], dev["weights"][k], rtol = 0, atol = 2e-2, msg = f"{name} {k}"
                 )
