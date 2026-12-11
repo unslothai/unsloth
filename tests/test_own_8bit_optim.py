@@ -597,7 +597,12 @@ def test_paged_state_reaches_the_kernel_through_a_device_alias(env, monkeypatch)
     cuda = types.SimpleNamespace(type = "cuda", index = 0)
     # the gate reads only the weight's type and device: a stand-in CUDA weight
     monkeypatch.setattr(own, "_PLAIN", own._PLAIN + (types.SimpleNamespace,))
-    a = {"p": types.SimpleNamespace(device = cuda), "state1": state1, "state2": state2}
+    a = {
+        "optimizer_name": "adam",
+        "p": types.SimpleNamespace(device = cuda),
+        "state1": state1,
+        "state2": state2,
+    }
     out = own._paged_on_device(a)
     assert out is not a
     assert out["state1"] is aliases[id(state1)] and out["state2"] is aliases[id(state2)]
@@ -611,7 +616,7 @@ def test_paged_state_reaches_the_kernel_through_a_device_alias(env, monkeypatch)
     stand_in._paged_on = lambda t, device: False  # managed memory of another device
     assert own._paged_on_device(a) is a
     # a CPU weight never gets an alias
-    a_cpu = {"p": p, "state1": state1, "state2": state2}
+    a_cpu = {"optimizer_name": "adam", "p": p, "state1": state1, "state2": state2}
     stand_in._paged_on = lambda t, device: True
     assert own._paged_on_device(a_cpu) is a_cpu
 
@@ -626,3 +631,138 @@ def test_route_wrapper_maps_paged_state_before_the_route(env, monkeypatch):
     env.F.optimizer_update_8bit_blockwise("adam", g, p, ops[0], ops[1], 0.9, 0.999, 0.0, 0.0, 1e-8, 1, 1e-3,
                                           ops[2], ops[3], ops[4], ops[5])  # fmt: skip
     assert got and got[0]["mapped"] is True
+
+
+def _paged_gates(own, monkeypatch):
+    stand_in = own._stand_in()
+    stand_in._paged_on = lambda t, device: True
+    stand_in._concurrent_managed_access = lambda device: True
+    monkeypatch.setattr(own, "_PLAIN", own._PLAIN + (types.SimpleNamespace,))
+    return types.SimpleNamespace(device = types.SimpleNamespace(type = "cuda", index = 0))
+
+
+def test_paged_alias_not_built_when_the_family_is_switched_off(env, monkeypatch):
+    own = env.own
+    tried = []
+    monkeypatch.setattr(
+        own, "_paged_alias", lambda t, device: tried.append(t) or t.as_subclass(torch.Tensor)
+    )
+    p = _paged_gates(own, monkeypatch)
+    _, _, ops = _operands()
+    a = {"optimizer_name": "adam", "p": p, "state1": _paged(ops[0]), "state2": _paged(ops[1])}
+    for value in ("0", "lion"):
+        monkeypatch.setenv("UNSLOTH_OWN_8BIT_OPTIM", value)
+        assert own._paged_on_device(a) is a
+    assert tried == []
+    monkeypatch.setenv("UNSLOTH_OWN_8BIT_OPTIM", "adam")
+    assert own._paged_on_device(a) is not a and len(tried) == 2
+
+
+def _alias_importer(monkeypatch, own, behaviour):
+    import contextlib
+    import ctypes
+
+    import numpy as np
+
+    class Producer(np.ndarray):
+        pass
+
+    calls = []
+    real = torch.as_tensor
+
+    def as_tensor(obj, **kwargs):
+        if not hasattr(obj, "__cuda_array_interface__"):
+            return real(obj, **kwargs)
+        calls.append(kwargs)
+        cai = obj.__cuda_array_interface__
+        n, ptr = cai["shape"][0], cai["data"][0]
+        array = np.ctypeslib.as_array((ctypes.c_uint8 * n).from_address(ptr)).view(Producer)
+        array.owner = obj
+        out = real(array)
+        return out.clone() if behaviour(kwargs) == "copy" else out
+
+    monkeypatch.setattr(torch, "as_tensor", as_tensor)
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    return calls
+
+
+def test_paged_alias_cache_lets_the_state_go(env, monkeypatch):
+    import gc
+    import weakref
+
+    own = env.own
+    _alias_importer(monkeypatch, own, lambda kwargs: "alias")
+    t = torch.arange(64, dtype = torch.float32)
+    alias = own._paged_alias(t, t.device)
+    assert alias is not None and alias.data_ptr() == t.data_ptr()
+    assert own._paged_alias(t, t.device) is alias
+    ref = weakref.ref(t)
+    del t
+    gc.collect()
+    assert ref() is None and own._PAGED_ALIASES == {}
+    assert torch.equal(alias, torch.arange(64, dtype = torch.float32))
+    alias.add_(1)
+    assert alias[0].item() == 1.0
+
+
+def test_paged_alias_never_copies_and_tries_once(env, monkeypatch):
+    own = env.own
+    monkeypatch.setattr(own, "_CAI_ON_REQUESTED_DEVICE", False, raising = False)
+    calls = _alias_importer(
+        monkeypatch, own, lambda kwargs: "copy" if "device" in kwargs else "alias"
+    )
+    t = torch.arange(64, dtype = torch.float32)
+    other = torch.device("meta")
+    for _ in range(3):
+        assert own._paged_alias(t, other) is None
+    assert calls == [{}]
+    u = torch.arange(64, dtype = torch.float32)
+    alias = own._paged_alias(u, u.device)
+    assert alias is not None and alias.data_ptr() == u.data_ptr()
+
+
+def test_paged_alias_out_of_memory_propagates(env, monkeypatch):
+    import contextlib
+
+    own = env.own
+
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("injected")
+
+    monkeypatch.setattr(torch, "as_tensor", oom)
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        own._paged_alias(torch.ones(8), torch.device("cpu"))
+
+
+def _bnb_update_8bit_blockwise(
+    optimizer_name, g, p, state1, state2, beta1, beta2, beta3, alpha, eps, step, lr, qmap1, qmap2, absmax1, absmax2,
+    weight_decay = 0.0, gnorm_scale = 1.0, skip_zeros = False,
+):  # fmt: skip
+    return p + g + state1
+
+
+def test_paged_check_adds_no_compile_guard(env, monkeypatch):
+    own = env.own
+    monkeypatch.setitem(own._ROUTES_8BIT, "adam", (lambda a: False, "8bit"))
+    wrapped = own._route_8bit_blockwise(_bnb_update_8bit_blockwise)
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    def loss(p, g, s1, s2):
+        return wrapped(
+            "adam", g, p, s1, s2, 0.9, 0.99, 0.0, 0.0, 1e-8, 1, 1e-3, None, None, None, None
+        )
+
+    torch._dynamo.reset()
+    compiled = torch.compile(loss, backend = backend)
+    for paged in (False, True):
+        s1, s2 = torch.ones(8), torch.ones(8)
+        if paged:
+            s1.is_paged = s2.is_paged = True
+        assert torch.equal(compiled(torch.zeros(8), torch.ones(8), s1, s2), torch.full((8,), 2.0))
+    torch._dynamo.reset()
+    assert len(graphs) == 1
