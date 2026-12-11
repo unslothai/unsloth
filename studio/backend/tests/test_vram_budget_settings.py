@@ -261,12 +261,10 @@ class TestPerGpuPayload:
     @staticmethod
     def _payload_module():
         import routes.settings as rs
-
         return rs
 
     def test_rejects_boolean_values(self):
         import pydantic
-
         rs = self._payload_module()
         with pytest.raises(pydantic.ValidationError):
             rs.VramBudgetPerGpuPayload.model_validate({"fractions": {"0": True}})
@@ -277,7 +275,6 @@ class TestPerGpuPayload:
 
     def test_omitting_fractions_is_rejected(self):
         import pydantic
-
         rs = self._payload_module()
         with pytest.raises(pydantic.ValidationError):
             rs.VramBudgetPerGpuPayload.model_validate({})
@@ -295,6 +292,7 @@ class TestActiveFractionWiring:
 
     def test_per_gpu_override_lowers_the_active_fraction(self, monkeypatch):
         import core.inference.llama_cpp as lc
+
         monkeypatch.setattr(vb, "get_vram_budget_fraction", lambda: 1.0)
         monkeypatch.setattr(vb, "get_vram_budget_fractions_by_gpu", lambda: {1: 0.9})
         assert lc._active_vram_fraction() == pytest.approx(0.9)

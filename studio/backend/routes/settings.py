@@ -1530,7 +1530,9 @@ def _model_memory_response() -> ModelMemoryResponse:
     )
 
 
-def _vram_budget_reload_required(fraction: float, per_gpu: Optional[dict[int, float]] = None) -> bool:
+def _vram_budget_reload_required(
+    fraction: float, per_gpu: Optional[dict[int, float]] = None
+) -> bool:
     """True when a child is running that was sized against a different budget. Compares against the fraction the
     child actually launched with, so re-saving the same value does not nag for a reload. Exact equality is
     fine: both sides come from the same clamp."""
@@ -1563,9 +1565,7 @@ def _vram_budget_response() -> VramBudgetResponse:
         fraction = fraction,
         is_stored = is_stored,
         per_gpu = per_gpu,
-        reload_required = _vram_budget_reload_required(
-            min([fraction, *per_gpu.values()]), per_gpu
-        ),
+        reload_required = _vram_budget_reload_required(min([fraction, *per_gpu.values()]), per_gpu),
     )
 
 
