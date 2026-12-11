@@ -1607,6 +1607,36 @@ def test_repair_keeps_the_default_linux_strata_library_and_prefers_a_finished_do
     assert argv[argv.index("--data-dir") + 1] == prior / "share/strata/Strata-data"
 
 
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_local_model_prefers_the_persistent_library_over_retired_installs(
+    tmp_path, monkeypatch, windows
+):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import INSTALLED_MARKER
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows" if windows else "Linux")
+    root = tmp_path / "strata"
+    prior, current = root / "env-old", root / "env-current"
+    for env in (prior, current):
+        env.mkdir(parents = True)
+        (env / INSTALLED_MARKER).touch()
+    (prior / ("models" if windows else "share/strata") / "models/other").mkdir(parents = True)
+    ((prior / ("models" if windows else "share/strata")) / "models/other/x.gguf").touch()
+    library = tmp_path / "library"
+    (library / "packs").mkdir(parents = True)
+    (library / "packs/prepared").touch()
+    launch = _launch(
+        tmp_path,
+        env_path = current,
+        model_path = tmp_path / "local.gguf",
+        model_data_dir = library,
+        served_name = "local",
+        options = {},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+
+
 def test_strata_counts_tool_call_history_without_changing_the_chat_request():
     import copy
 

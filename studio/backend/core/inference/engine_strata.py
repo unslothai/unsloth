@@ -387,7 +387,9 @@ class Strata(ServerEngine):
         catalog = build and not launch.model_path
         # Links must live on the cache's volume; they outlive the HF snapshot they came from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
-        current_roots = (legacy, saved, original, linked) if catalog else (legacy,)
+        current_roots = (
+            (legacy, saved, original, linked) if catalog else (legacy, launch.model_data_dir)
+        )
         roots = [(d, launch.env_path) for d in current_roots if d]
         # Older env-* installs may own weights; finished downloads beat partial, ties go to this install.
         if launch.env_path.name.startswith("env-"):
