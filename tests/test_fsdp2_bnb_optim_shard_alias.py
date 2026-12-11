@@ -32,7 +32,9 @@ def test_local_shard_alias_is_the_same_object_every_step(one_rank, monkeypatch):
     try:
         from torch.distributed.tensor import Shard, distribute_tensor
     except ImportError:
-        pytest.skip("no public torch.distributed.tensor (torch < 2.5)")
+        pytest.skip(
+            reason = "torch < 2.5 has no public torch.distributed.tensor, so no DTensor shards to alias"
+        )
 
     from unsloth.models import fsdp2_bnb_optim
     from unsloth.models.fsdp2_bnb_optim import bnb_steps_cpu_tensors, localize_bnb_optimizer
@@ -86,11 +88,17 @@ def test_shard_alias_compiles_without_a_graph_break():
     _load_native()
     from unsloth.models import fsdp2_bnb_optim
 
-    local = torch.randn(8)
+    local = torch.zeros(8)
     fsdp2_bnb_optim._shard_alias(local)  # warmed: a cache hit in eager
     torch._dynamo.reset()
-    step = torch.compile(
-        lambda x: fsdp2_bnb_optim._shard_alias(x) * 2, fullgraph = True, dynamic = True, backend = "eager"
-    )
-    assert torch.equal(step(local), local * 2)
+
+    def update(x):
+        fsdp2_bnb_optim._shard_alias(x).add_(1)
+        return x * 2
+
+    step = torch.compile(update, fullgraph = True, dynamic = True, backend = "eager")
+    assert torch.equal(step(local), torch.full((8,), 2.0))
+    local.set_(local.detach().clone())  # rebound storage: the update must land in the new one
+    assert torch.equal(step(local), torch.full((8,), 4.0))
+    assert torch.equal(local, torch.full((8,), 2.0))
     torch._dynamo.reset()
