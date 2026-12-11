@@ -3,6 +3,7 @@
 
 import { cn } from "@/lib/utils";
 import { type PointerEvent, type ReactElement, useId, useState } from "react";
+import { chartGapMs } from "./live-history";
 
 export interface ChartSeries {
   label: string;
@@ -31,6 +32,7 @@ function seriesPaths(
   end: number,
   windowMs: number,
   max: number,
+  maxGapMs: number,
 ): { line: string; area: string } {
   let line = "";
   let area = "";
@@ -58,6 +60,9 @@ function seriesPaths(
     if (value == null || !Number.isFinite(value)) {
       flush();
       return;
+    }
+    if (index > 0 && t - times[index - 1] > maxGapMs) {
+      flush();
     }
     run.push([xAt(t, end, windowMs), yAt(value, max)]);
   });
@@ -94,6 +99,7 @@ export function TimeSeriesChart({
       ? Math.min(maxWindowMs, Math.max(MIN_SPAN_MS, end - times[0]))
       : maxWindowMs;
   const interactive = formatValue !== undefined && times.length > 0;
+  const maxGapMs = chartGapMs(times);
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -168,6 +174,7 @@ export function TimeSeriesChart({
             end,
             windowMs,
             max,
+            maxGapMs,
           );
           return (
             <g key={entry.label}>

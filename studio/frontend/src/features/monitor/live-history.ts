@@ -104,6 +104,18 @@ export function samplesInWindow(
   return samples.filter((sample) => sample.t >= now - windowMs);
 }
 
+/** A step this much longer than the usual one is a pause or hidden tab, so charts break the line. */
+export function chartGapMs(times: readonly number[]): number {
+  if (times.length < 3) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const steps = times
+    .slice(1)
+    .map((t, index) => t - times[index])
+    .sort((a, b) => a - b);
+  return 3 * steps[Math.floor(steps.length / 2)];
+}
+
 function maxOf(values: readonly (number | null)[]): number | null {
   let best: number | null = null;
   for (const value of values) {

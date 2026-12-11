@@ -12,6 +12,7 @@ import {
   type MonitorSample,
   accumulateEnergy,
   appendSample,
+  chartGapMs,
   contextFill,
   formatRate,
   gpuLabel,
@@ -440,4 +441,11 @@ test("gpuLabel numbers devices the way the rest of Studio does", () => {
   assert.equal(gpuLabel({ visible_ordinal: 0, index: 2 }, 0), "GPU 0");
   assert.equal(gpuLabel({ index: 1 }, 0), "GPU 1");
   assert.equal(gpuLabel({}, 1), "GPU 1");
+});
+
+test("chartGapMs flags a pause but not ordinary polling jitter", () => {
+  const steady = [0, 1000, 2050, 3000, 4100];
+  const gap = chartGapMs([...steady, 64_100, 65_100]);
+  assert.ok(gap > 1100 && gap < 60_000);
+  assert.equal(chartGapMs([0, 60_000]), Number.POSITIVE_INFINITY);
 });
