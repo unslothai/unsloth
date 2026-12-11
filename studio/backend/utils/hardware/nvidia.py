@@ -1062,7 +1062,6 @@ def _remap_count(raw: str) -> Optional[int]:
 
 
 def parse_row_remap_rows(stdout: str) -> list[dict[str, Any]]:
-    """``nvidia-smi --query-remapped-rows`` CSV rows -> one dict per physical GPU UUID."""
     devices = []
     for line in (stdout or "").strip().splitlines():
         parts = [part.strip() for part in line.split(",")]
@@ -1096,8 +1095,6 @@ def parse_row_remap_rows(stdout: str) -> list[dict[str, Any]]:
 
 
 def get_row_remap_health() -> dict[str, Any]:
-    """On-demand NVIDIA row-remapping health per GPU UUID; never raises. Unsupported cards (no row
-    remapping before Ampere datacenter parts) and a CLI that does not answer stay ``unknown``."""
     checked_at = time.time()
     try:
         result = gpu_query.run_nvidia_smi(
@@ -1123,7 +1120,6 @@ def get_row_remap_health() -> dict[str, Any]:
             "error": type(e).__name__,
         }
     if result.returncode != 0:
-        # Older drivers and GPUs without row remapping refuse the query: unknown, not healthy.
         return {
             "status": "unknown",
             "devices": [],
@@ -1151,9 +1147,8 @@ def get_row_remap_health() -> dict[str, Any]:
 
 
 def get_physical_gpu_inventory() -> dict[str, Any]:
-    """Every NVIDIA GPU the driver enumerates, with no visibility mask and no torch. Display-only inventory: ``index`` is nvidia-smi's own row number, a physical id and NOT something a caller may pin, because the whole point of this probe is that PyTorch cannot open these devices. A failed probe comes back as a structured unavailable result, so this never raises out of an endpoint."""
+    """Display-only: ``index`` is nvidia-smi's row number, not an id a caller may pin."""
     rows = _query_gpu_inventory("get_physical_gpu_inventory")
-    # Either way the CLI could not answer. The kernel driver publishes its cards regardless, and on a cold start there is no settled verdict for the resulting unknown to protect.
     if (rows is NVIDIA_SMI_ABSENT or rows is None) and _linux_nvidia_procfs_gpu_count():
         # The kernel driver is loaded and enumerating cards; only the CLI is missing. _has_usable_nvidia_gpu() reads the same directory, so without this the installer can repair a CUDA wheel on a host the backend insists has no card. No name and no capacity: procfs gives neither, and an invented one would be worse than an honest blank.
         return {

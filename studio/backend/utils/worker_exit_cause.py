@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Why a worker died without a traceback, on Linux: OOM kills in Studio's own memory cgroup and NVIDIA
-Xid lines in the kernel log. Sampled once at spawn and once after an unexpected exit, never during a
-run. Anything unreadable (no cgroup v2/v1 counter, restricted dmesg, no journal access) is silently
-skipped, so the exit message only gains a sentence when there is evidence for it."""
+"""Why a worker died without a traceback on Linux: sampled at spawn and exit, never mid-run."""
 
 from __future__ import annotations
 
@@ -24,10 +21,9 @@ from utils.host_memory import CGROUP_ROOT, PROC_SELF_CGROUP
 # memory.events (v2): oom_group_kill exists on 5.17+. memory.oom_control (v1): oom_kill on 4.13+.
 _V2_KEYS = ("oom_kill", "oom_group_kill")
 _V1_KEYS = ("oom_kill",)
-# Kernel log reads are bounded: one short subprocess each, capped output, only after an unexpected exit.
 _KERNEL_LOG_TIMEOUT_S = 3.0
 _KERNEL_LOG_MAX_BYTES = 2 * 1024 * 1024
-# printk and journal clocks can lag the wall clock a little; Xids just before spawn are not this run's.
+# Kernel log clocks can lag the wall clock, so the window opens slightly before spawn.
 _WINDOW_SLACK_S = 2.0
 _MAX_XID_REPORTS = 3
 
@@ -36,8 +32,6 @@ _XID_RE = re.compile(
     r"(?:\.[0-7])?(?P<ctx>[^)]*)\):\s*(?P<code>\d+)(?P<rest>.*)$"
 )
 _PID_RE = re.compile(r"\bpid=(\d+)")
-# "Out of memory: Killed process 1234 (python)" / "Memory cgroup out of memory: Killed process 1234"
-# and the one-line summary "oom-kill:constraint=...,task=python,pid=1234,uid=1000".
 _OOM_KILLED_RE = re.compile(r"[Oo]ut of memory: Killed process (\d+)\b|oom-kill:.*\bpid=(\d+)\b")
 _DMESG_LINE_RE = re.compile(r"^\[\s*(\d+(?:\.\d+)?)\]\s?(.*)$")
 _JOURNAL_LINE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s+(.*)$")
@@ -47,9 +41,9 @@ _JOURNAL_LINE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s+(.*)$")
 class XidEvent:
     code: int
     pci: tuple[int, str]  # (domain, "BUS:DEV"), upper case
-    timestamp: float  # epoch seconds
+    timestamp: float
     pid: Optional[int] = None
-    context: str = ""  # MIG instance text such as "GPU-I:05", kept as reported
+    context: str = ""
 
 
 @dataclass
@@ -99,10 +93,7 @@ def _own_dir(root: str, relative: str) -> Optional[str]:
 def oom_kill_counters(
     cgroup_root: Optional[str] = None, proc_self_cgroup: Optional[str] = None
 ) -> Optional[dict[str, int]]:
-    """OOM kill counters of this process's own memory cgroup (the worker inherits it), or None.
-
-    v2 ``memory.events`` counts processes in the cgroup and its descendants killed by any OOM killer,
-    host-wide or limit-driven. Ancestors are not read: their counters include unrelated siblings."""
+    """Own memory-cgroup OOM kill counters, or None. Ancestors are skipped: they count siblings."""
     if not sys.platform.startswith("linux") and cgroup_root is None:
         return None
     cgroup_root = CGROUP_ROOT if cgroup_root is None else cgroup_root
@@ -131,8 +122,6 @@ def oom_kill_counters(
 def oom_kill_delta(
     before: Optional[dict[str, int]], after: Optional[dict[str, int]]
 ) -> Optional[int]:
-    """Largest counter increase between two samples; None when either is missing or they disagree on
-    which file was read (a cgroup move between spawn and exit is no evidence)."""
     if not before or not after:
         return None
     shared = set(before) & set(after)
@@ -142,7 +131,6 @@ def oom_kill_delta(
 
 
 def normalize_pci(bus_id: str) -> Optional[tuple[int, str]]:
-    """'00000000:3B:00.0' (nvidia-smi) / '0000:3b:00' (Xid) -> (domain, '3B:00')."""
     domain, sep, rest = (bus_id or "").strip().partition(":")
     if not sep:
         return None
@@ -170,8 +158,6 @@ def parse_xid_line(message: str, timestamp: float) -> Optional[XidEvent]:
 
 
 def parse_kernel_log(text: str, *, boot_epoch: Optional[float] = None) -> list[tuple[float, str]]:
-    """``(epoch, message)`` from ``journalctl -o short-unix`` lines or, given ``boot_epoch``, plain
-    ``dmesg`` lines (seconds since boot). Lines without a timestamp are dropped."""
     out = []
     for line in (text or "").splitlines():
         if boot_epoch is not None:
@@ -192,7 +178,6 @@ def xid_events(
     end: float,
     gpus: Optional[set[tuple[int, str]]] = None,
 ) -> list[XidEvent]:
-    """Xid records inside [start - slack, end + slack], on ``gpus`` when known (else on any card)."""
     events = []
     seen = set()
     for timestamp, message in lines:
@@ -221,7 +206,6 @@ def oom_killed_pids(lines: Iterable[tuple[float, str]], *, start: float, end: fl
 
 
 def _run_quietly(argv: list[str]) -> Optional[str]:
-    """stdout of an unprivileged read, or None when it is missing, refused, or slow."""
     if shutil.which(argv[0]) is None:
         return None
     env = {key: value for key, value in os.environ.items() if not key.startswith("LC_")}
@@ -242,7 +226,6 @@ def _run_quietly(argv: list[str]) -> Optional[str]:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    # Keep only the tail while reading, so a large journal never sits in memory whole.
     tail = bytearray()
     deadline = time.monotonic() + _KERNEL_LOG_TIMEOUT_S
     try:
@@ -282,7 +265,6 @@ def read_kernel_log(start: float) -> list[tuple[float, str]]:
         ["journalctl", "-k", "-q", "--no-pager", "-o", "short-unix", "--since", since]
     )
     if journal:
-        # short-unix keeps the host and "kernel:" prefix; the Xid / OOM patterns search past it.
         lines.extend(parse_kernel_log(journal))
     dmesg = _run_quietly(["dmesg"])
     if dmesg:
@@ -301,7 +283,6 @@ def capture_baseline(
     *,
     counters: Optional[Callable[[], Optional[dict[str, int]]]] = None,
 ) -> Optional[ExitBaseline]:
-    """Spawn-time sample: two small file reads on Linux, nothing elsewhere."""
     if not sys.platform.startswith("linux") and counters is None:
         return None
     try:
@@ -318,7 +299,6 @@ def capture_baseline(
 
 
 def _gpu_bus_ids(gpu_ids: Optional[list[int]]) -> Optional[set[tuple[int, str]]]:
-    """PCI ids of the worker's physical GPUs (nvidia-smi rows), or None when they cannot be named."""
     if not gpu_ids:
         return None
     try:
@@ -371,7 +351,6 @@ def describe_exit(
     xids: Optional[list[XidEvent]] = None,
     ram_summary: str = "",
 ) -> str:
-    """Sentences to append to the exit message; "" when nothing points at a cause."""
     sentences = []
     killed = exitcode == -signal.SIGKILL
     pid_named = bool(oom_pids) and pid is not None and pid in oom_pids

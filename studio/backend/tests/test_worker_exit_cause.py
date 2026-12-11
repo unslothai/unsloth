@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A training worker killed without a traceback says why: host OOM (cgroup counters) or an NVIDIA Xid."""
-
 from __future__ import annotations
 
 import signal
@@ -75,7 +73,6 @@ def test_missing_proc_self_cgroup_is_unknown(tmp_path):
 
 def test_only_own_cgroup_is_read_not_ancestors(tmp_path):
     root, proc, _ = _v2(tmp_path, None)
-    # An ancestor counts kills of unrelated siblings: never evidence for this worker.
     (Path(root) / "user.slice" / "memory.events").write_text(_events(9))
     assert wec.oom_kill_counters(root, proc) is None
 
@@ -102,7 +99,6 @@ def test_cgroup_v1_oom_control(tmp_path):
 
 
 def test_cgroup_v1_without_oom_kill_counter_is_unknown(tmp_path):
-    # Kernels before 4.13 have no oom_kill line in memory.oom_control.
     root = tmp_path / "cg"
     directory = root / "memory" / "docker" / "abc"
     directory.mkdir(parents = True)
@@ -115,8 +111,6 @@ def test_cgroup_v1_without_oom_kill_counter_is_unknown(tmp_path):
 def test_v1_and_v2_samples_never_compare():
     assert wec.oom_kill_delta({"v1:oom_kill": 1}, {"v2:oom_kill": 5}) is None
 
-
-# --- kernel log ---------------------------------------------------------------------------------
 
 XID_79 = "NVRM: Xid (PCI:0000:3b:00): 79, pid=4242, name=python, GPU has fallen off the bus."
 XID_OTHER_CARD = "NVRM: Xid (PCI:0000:af:00): 13, pid=777, name=other, Graphics Exception"
@@ -147,17 +141,16 @@ def test_parse_journal_and_dmesg_timestamps():
 def test_xid_time_and_pci_filter():
     start, end = 1000.0, 2000.0
     lines = [
-        (900.0, XID_79),  # before the run
+        (900.0, XID_79),
         (1500.0, XID_79),
         (1500.5, XID_79),  # duplicate record
-        (1600.0, XID_OTHER_CARD),  # another card
+        (1600.0, XID_OTHER_CARD),
         (1700.0, XID_NO_PID),
-        (2100.0, XID_NO_PID.replace("48", "94")),  # after the run
+        (2100.0, XID_NO_PID.replace("48", "94")),
     ]
     ours = {(0, "3B:00")}
     events = wec.xid_events(lines, start = start, end = end, gpus = ours)
     assert [(e.code, e.pid) for e in events] == [(79, 4242), (48, None)]
-    # Unknown worker GPUs: every card stays, each named by its bus id.
     unfiltered = wec.xid_events(lines, start = start, end = end, gpus = None)
     assert [e.code for e in unfiltered] == [79, 13, 48]
 
@@ -175,9 +168,6 @@ def test_oom_killed_pid_lines():
         (10.0, "Out of memory: Killed process 6000 (python)"),
     ]
     assert wec.oom_killed_pids(lines, start = 1000.0, end = 2000.0) == {4242, 5151}
-
-
-# --- message ------------------------------------------------------------------------------------
 
 
 def _baseline(counters, gpu_ids = None):

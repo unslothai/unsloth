@@ -3717,7 +3717,7 @@ def get_hardware_info(
         try:
             from utils.hardware.nvidia import get_row_remap_health
 
-            # Diagnostics only: one time-bounded nvidia-smi read per request, never on the default path.
+            # Diagnostics only: spawns nvidia-smi, so keep it off the default path.
             body["gpu_health"] = get_row_remap_health() if get_device() == DeviceType.CUDA else None
         except Exception:
             body["gpu_health"] = None

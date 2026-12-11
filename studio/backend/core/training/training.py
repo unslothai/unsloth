@@ -3066,7 +3066,6 @@ class TrainingBackend:
         return unexpected_exit_message(pid, exitcode, text, cause)
 
     def _capture_exit_cause_baseline(self, config: dict) -> None:
-        """Spawn-time OOM counter sample (Linux only), compared once if the worker dies unexpectedly."""
         self._exit_cause_baseline = None
         try:
             from utils.worker_exit_cause import capture_baseline
