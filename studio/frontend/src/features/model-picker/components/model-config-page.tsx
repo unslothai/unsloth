@@ -4724,9 +4724,18 @@ export function ModelConfigPage({
                 />
               </button>
             )}
-            <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
-              {npuName ?? target.displayName}
-            </div>
+            {!npuName && target.nameTag ? (
+              <div data-config-title="" className="flex min-w-0 flex-1 items-baseline gap-1.5 text-ui-14 font-semibold leading-tight text-foreground">
+                <span className="truncate">{target.nameTag.name}</span>
+                <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground">
+                  {target.nameTag.tag}
+                </span>
+              </div>
+            ) : (
+              <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
+                {npuName ?? target.displayName}
+              </div>
+            )}
           </div>
         </>
       )}
