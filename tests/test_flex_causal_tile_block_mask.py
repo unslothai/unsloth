@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The restored causal BlockMask (softcap / sinks / head_dim > 256 flex calls) is built from tile coordinates;
-it must match create_block_mask(q_idx >= kv_idx) tensor for tensor, and give the same flex outputs and grads."""
-
 from pathlib import Path
 
 import pytest
@@ -12,7 +9,6 @@ from torch.nn.attention.flex_attention import create_block_mask, flex_attention
 
 import unsloth.models._utils as U
 
-# This tree's helper, not an installed unsloth.
 assert Path(U.__file__).resolve().is_relative_to(Path(__file__).resolve().parents[1])
 
 _FIELDS = (
@@ -25,7 +21,6 @@ _FIELDS = (
     "full_q_num_blocks",
     "full_q_indices",
 )
-# Around tile edges (127 / 128 / 129), one tile, many tiles, and ragged tails.
 _Q_LENS = (1, 2, 63, 127, 128, 129, 255, 256, 257, 300, 384, 511, 640, 1000, 1025, 2049)
 _KV_LENS = (1, 7, 127, 128, 129, 200, 256, 257, 383, 512, 777, 1024, 1153, 1500, 2048)
 
@@ -65,7 +60,6 @@ def test_cache_entry_is_the_tile_built_mask():
 
 @pytest.mark.parametrize("length", (129, 300, 512))
 def test_flex_forward_matches(length):
-    # CPU flex has no backward; the CUDA forward / backward check runs on a GPU host.
     torch.manual_seed(0)
     q, k, v = (torch.randn(1, 2, length, 16) for _ in range(3))
     outputs = [

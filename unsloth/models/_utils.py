@@ -1488,7 +1488,7 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 _CAUSAL_BLOCK_MASKS = {}
-_CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
+_CAUSAL_BLOCK_SIZE = 128
 
 
 def _causal_mask_mod(b, h, q_idx, kv_idx):
@@ -1506,31 +1506,24 @@ def _from_kv_blocks_skips_q_blocks():
 
 
 def _ordered_tiles(tiles):
-    """create_block_mask's (count, indices) for a [..., rows, cols] tile grid: selected tiles first,
-    both groups ascending (its stable argsort), placed by prefix counts instead of a sort."""
     tiles = tiles.to(torch.int32)
     before = tiles.cumsum(dim = -1, dtype = torch.int32)
     count = before[..., -1:]
     cols = torch.arange(tiles.shape[-1], device = tiles.device, dtype = torch.int32).expand(tiles.shape)
     slot = torch.where(tiles.bool(), before - 1, count + cols - before)
-    # Fresh contiguous int32, the layout create_block_mask returns (flex compiles per index stride).
     order = torch.empty(tiles.shape, device = tiles.device, dtype = torch.int32)
     order.scatter_(-1, slot.to(torch.int64), cols)
     return count[..., 0].contiguous(), order
 
 
 def _causal_block_mask_from_tiles(q_len, kv_len, device):
-    """create_block_mask(q_idx >= kv_idx) from tile coordinates: no token-pair evaluation, no compile.
-    Same kv / q / full lists as the dense builder, whose padded rows and columns count as masked."""
     from torch.nn.attention.flex_attention import BlockMask
 
     tile = _CAUSAL_BLOCK_SIZE
     q_tile = torch.arange(-(-q_len // tile), device = device, dtype = torch.int64)[:, None]
     kv_tile = torch.arange(-(-kv_len // tile), device = device, dtype = torch.int64)[None, :]
     q_start, kv_start = q_tile * tile, kv_tile * tile
-    # Some query row of the tile sees the tile's first key.
     visible = torch.clamp(q_start + tile, max = q_len) > kv_start
-    # Every padded position of the tile is a real, visible pair.
     full = (
         (q_start + tile <= q_len) & (kv_start + tile <= kv_len) & (q_start >= kv_start + tile - 1)
     )
