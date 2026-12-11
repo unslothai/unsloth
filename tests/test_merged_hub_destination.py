@@ -278,6 +278,17 @@ class _NotExtracted:
         self._fail()
 
 
+# `sys.stdlib_module_names` is 3.10+; the fallback names the standard-library modules save.py imports.
+_STDLIB_MODULES = getattr(
+    sys,
+    "stdlib_module_names",
+    frozenset(
+        "collections contextlib contextvars functools gc json math os pathlib pickle re shutil "
+        "subprocess sys threading time traceback typing".split()
+    ),
+)
+
+
 def _stdlib_imports(tree):
     """`import X` / `import X as Y` at save.py's top level whose X is a standard-library module."""
     import importlib
@@ -287,7 +298,7 @@ def _stdlib_imports(tree):
         if not isinstance(node, ast.Import):
             continue
         for alias in node.names:
-            if alias.name.split(".")[0] in sys.stdlib_module_names:
+            if alias.name.split(".")[0] in _STDLIB_MODULES:
                 name = alias.asname or alias.name.split(".")[0]
                 bound[name] = importlib.import_module(alias.name if alias.asname else name)
     return bound
