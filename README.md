@@ -365,6 +365,13 @@ In PowerShell, quote text values, e.g. `$env:UNSLOTH_STUDIO_HOME='C:\path'`.
 
 Cap Unsloth's native CPU thread pools on high-core hosts at launch: `UNSLOTH_CPU_THREADS=8 unsloth studio -p 8888`.
 
+Two launch-time network checks can be turned off for offline or private hosts:
+
+| Variable | Effect |
+| --- | --- |
+| `UNSLOTH_STUDIO_DISABLE_PUBLIC_CHECK=1` | When Studio listens on all interfaces (`-H 0.0.0.0`), skip the public IP lookup (ifconfig.me) and the check-host.net probe that tests whether the port is reachable from the internet. The LAN address is still shown. |
+| `UNSLOTH_DISABLE_UPDATE_CHECK=1` | Skip the Unsloth and `llama.cpp` update checks. |
+
 <details>
 <summary>More installer options: PyTorch index, uv cache, rollback, npm mirror, audio.cpp</summary>
 
