@@ -7066,8 +7066,87 @@ def _fla_rocm_launch_device(args, kwargs):
     return None
 
 
+_FLA_ROCM_DEVICE_ARCH = {}
+
+
+def _fla_rocm_device_arch(index):
+    if index is None:
+        index = torch.cuda.current_device()
+    arch = _FLA_ROCM_DEVICE_ARCH.get(index)
+    if arch is None:
+        try:
+            arch = str(torch.cuda.get_device_properties(index).gcnArchName).split(":", 1)[0].lower()
+        except Exception:
+            arch = ""
+        _FLA_ROCM_DEVICE_ARCH[index] = arch
+    return arch
+
+
+def _fla_rocm_host_is_mixed():
+    try:
+        return len({_fla_rocm_device_arch(index) for index in range(torch.cuda.device_count())}) > 1
+    except Exception:
+        return False
+
+
+def _fla_rocm_arch_tuner(self, args, kwargs):
+    # Triton's tuning key has no device, and zoo reuses the first winner for every key: one
+    # autotuner shared by two GPU architectures would launch the first one's config on the other.
+    arch = _fla_rocm_device_arch(_fla_rocm_launch_device(args, kwargs))
+    tuners = self.__dict__.get("_unsloth_arch_tuners")
+    if tuners is None:
+        tuners = self.__dict__.setdefault("_unsloth_arch_tuners", {})
+    tuner = tuners.get(arch)
+    if tuner is None:
+        tuner = copy.copy(self)
+        for name in (
+            "_unsloth_arch_tuners",
+            "_unsloth_fixed_config",
+            "_unsloth_fixed_kwargs",
+            "_unsloth_to_compile",
+            "best_config",
+        ):
+            tuner.__dict__.pop(name, None)
+        tuner.cache = copy.copy(self.cache)
+        tuner.cache.clear()
+        tuner = tuners.setdefault(arch, tuner)
+    elif type(tuner.cache) is not type(self.cache):
+        # zoo swapped in its reuse cache after this architecture's first launch.
+        cache = copy.copy(self.cache)
+        cache.clear()
+        cache.update(tuner.cache)
+        tuner.cache = cache
+    return tuner
+
+
+def _patch_fla_rocm_per_arch_tuners(CachedAutotuner):
+    """A host with more than one GPU architecture tunes each fla kernel once per architecture.
+    A single-architecture host is left untouched."""
+    inner = getattr(CachedAutotuner, "run", None)
+    if inner is None or getattr(inner, "_unsloth_per_arch", False) or not _fla_rocm_host_is_mixed():
+        return
+
+    @functools.wraps(inner)
+    def run(self, *args, **kwargs):
+        tuner = _fla_rocm_arch_tuner(self, args, kwargs)
+        try:
+            return inner(tuner, *args, **kwargs)
+        finally:
+            self.best_config = getattr(tuner, "best_config", None)
+
+    run._unsloth_per_arch = True
+    CachedAutotuner.run = run
+
+
 def patch_fla_rocm_autotune():
-    if DEVICE_TYPE != "hip" or os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
+    if DEVICE_TYPE != "hip":
+        return
+    try:
+        import fla.ops.utils.cache as fla_cache
+        _patch_fla_rocm_per_arch_tuners(fla_cache.CachedAutotuner)
+    except Exception:
+        pass
+    if os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
         return
     if not _fla_rocm_configs_measured_here():
         return
@@ -7087,7 +7166,10 @@ def patch_fla_rocm_autotune():
         if len(configs) > 1:
             # Measured on gfx115x only: a mixed host decides per launch device, not device 0.
             try:
-                measured = _fla_rocm_device_measured(_fla_rocm_launch_device(args, kwargs))
+                # Triton hands prune_configs the keyword operands only; positional ones sit in nargs.
+                nargs = getattr(self, "nargs", None)
+                operands = args + (nargs,) if isinstance(nargs, dict) else args
+                measured = _fla_rocm_device_measured(_fla_rocm_launch_device(operands, kwargs))
             except Exception:
                 measured = False
             preferred = _fla_rocm_preferred(self, configs) if measured else None
@@ -7124,6 +7206,10 @@ def patch_fla_autotuner_fast_path():
     if getattr(cache_mode, "value", None) == "always":
         return
     original_run = CachedAutotuner.run
+    # Per-architecture dispatch stays outermost: each architecture's tuner settles its own config.
+    per_arch = getattr(original_run, "_unsloth_per_arch", False)
+    if per_arch:
+        original_run = original_run.__wrapped__
 
     @functools.wraps(original_run)
     def run(self, *args, **kwargs):
@@ -7146,6 +7232,8 @@ def patch_fla_autotuner_fast_path():
 
     run._unsloth_fast_path = True
     CachedAutotuner.run = run
+    if per_arch:
+        _patch_fla_rocm_per_arch_tuners(CachedAutotuner)
 
 
 def _is_seq2seq_lm_config(config):
