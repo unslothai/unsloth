@@ -101,7 +101,6 @@ _VARIANT_REQUIREMENT_NEG_CACHE: "OrderedDict[tuple[str, str], float]" = OrderedD
 _VARIANT_HASH_MAX = 512
 # Keyed by commit, which never changes, so a successful lookup is kept; a failed one retries after the negative TTL.
 _SNAPSHOT_FILE_HASHES: "OrderedDict[tuple[str, str, str], tuple[dict[str, str], Optional[float]]]" = OrderedDict()
-# Sizes of files at one commit, which never change; a failed lookup retries after the negative TTL.
 _REVISION_FILE_SIZES: "OrderedDict[tuple, tuple[Optional[dict[str, int]], Optional[float]]]" = (
     OrderedDict()
 )
@@ -734,7 +733,6 @@ def _revision_file_sizes(
         # An unknown revision answers empty rather than failing, so it stays unverified like an error.
         if infos:
             sizes = {info.path: int(info.size) for info in infos if info.size is not None}
-            # Only a full answer is final; a missing size is asked again after the negative TTL.
             if all(path in sizes for path in paths):
                 failed_at = None
     except Exception as e:
@@ -3028,8 +3026,7 @@ async def get_gguf_variants_answer(
                 return False
             from hub.utils.gguf_sources import cached_gguf_manifest_complete
 
-            # Judged by its own revision, not today's plan: a drafter published later cannot be in an
-            # older copy, and the manifest check below holds the drafters and sizes that revision had.
+            # Not today's drafters: the manifest check below holds the ones this revision had.
             for snap, (files, _) in zip(cached_snapshot_paths, cached_snapshots):
                 if requirement.mmproj_filenames and not _any_mmproj_cached(
                     requirement.mmproj_filenames

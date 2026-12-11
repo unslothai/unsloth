@@ -5322,14 +5322,12 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
     mtp_name = "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
     blob = snapshot.parent.parent / "blobs" / ("b" * 64)
     blob.parent.mkdir()
-    # A truncated blob keeps its name and header, not the size its revision recorded.
     truncated = cache_case in {"truncated-main", "replaced-and-truncated", "manifest-unsized"}
     blob.write_bytes(b"GGUF" + b"m" * (60 if truncated else 96))
     (snapshot / main_name).symlink_to(os.path.relpath(blob, snapshot))
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     if cache_case != "predates-drafter" and cache_case != "main-current":
-        # Studio's manifest for that revision: its own drafter (Q4 then, Q8 now) and sizes.
-        # Size 0 records a size the Hub did not declare: the manifest then checks presence only.
+        # Size 0 is a size the Hub did not declare: the manifest then checks presence only.
         planned = [
             download_manifest.ExpectedFile(
                 main_name, 0 if cache_case == "manifest-unsized" else 100
@@ -5349,8 +5347,6 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
             metadata_derived = True,
         )
     if cache_case in {"manifest-replaced", "replaced-and-truncated"}:
-        # A download of a newer revision replaces the quant's manifest. The older copy is then
-        # judged by its revision's Hub sizes, as the loader's cached-copy check judges it.
         assert download_manifest.write_manifest(
             "model",
             repo_id,
@@ -5404,12 +5400,10 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
     row = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
     if cache_case in {"predates-drafter", "manifest-replaced"}:
         assert (row.partial, row.downloaded, row.update_available) == (False, True, True)
-        # No manifest for that revision: its Hub sizes were checked.
         assert set(sized_commits) == {old_commit}
         assert row.pending_drafter_filename is None
         return
     assert (row.downloaded, row.update_available) == (False, False)
-    # Same main bytes: only the drafter is missing, so the drafter-only offer stays.
     if cache_case == "main-current":
         assert row.partial is True
         assert row.pending_drafter_filename == mtp_name
@@ -5429,7 +5423,6 @@ def test_a_revision_size_answer_missing_a_path_is_asked_again(monkeypatch):
     assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == {"a.gguf": 10}
     full = {"a.gguf": 10, "b.gguf": 20}
     assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
-    # A full answer stays cached even with a zero negative TTL.
     assert gguf_variants._revision_file_sizes("org/repo", "c" * 40, paths, None) == full
 
 
