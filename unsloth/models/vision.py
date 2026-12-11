@@ -1009,7 +1009,8 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
         return True
 
     def _decoder_device():
-        weight = getattr(output_embeddings, "weight", None)
+        # Runs on every lookup: `.weight` on a packed head would decode the whole vocabulary matrix each time.
+        weight = _head_weight_no_decode(output_embeddings)
         if weight is not None and weight.device.type != "meta":
             return weight.device
         return return_device
@@ -1194,8 +1195,10 @@ def _embeddings_are_tied(input_embeddings, output_embeddings):
     # A tied lm_head reuses this weight, so offloading to CPU would strand the output projection.
     if input_embeddings is None or output_embeddings is None:
         return False
-    if getattr(output_embeddings, "_unsloth_packed_lm_head", False):
-        return False  # packed heads are untied by construction; .weight would decode them
+    if getattr(output_embeddings, "_unsloth_packed_lm_head", False) or getattr(
+        output_embeddings, "_unsloth_gguf_packed_linear", False
+    ):
+        return False  # packed heads (also a GGUF-packed lm_head) are untied by construction; .weight would decode them
     w_in = getattr(input_embeddings, "weight", None)
     w_out = getattr(output_embeddings, "weight", None)
     if w_in is None or w_out is None:
@@ -1277,18 +1280,40 @@ def _resolve_offload_embedding(
 _EXTRA_EMBEDDING_MIN_BYTES = 256 * 2**20
 
 
+def _head_weight_no_decode(out_embed):
+    """lm_head's weight for identity and device checks. A packed head (GGUF blocks, packed lm_head) gives its stored
+    tensor instead: its `.weight` decodes the whole vocabulary matrix (2.37 GiB for Qwen3.8's 248k x 5120 head), which
+    ran out of memory while the load was deciding whether the input embedding should leave the GPU. A packed head is
+    never tied to the input embedding, so its stored tensor answers the identity checks as the decode would."""
+    if out_embed is None:
+        return None
+    if getattr(out_embed, "_unsloth_packed_lm_head", False) or getattr(
+        out_embed, "_unsloth_gguf_packed_linear", False
+    ):
+        home = out_embed.__dict__.get("_unsloth_gguf_packed_home")
+        if home is not None:
+            # Blocks in host RAM: reads decode a copy on `home`, so that is the head's device.
+            return torch.empty(0, device = home)
+        stored = out_embed._parameters.get("weight_packed")
+        if stored is None:
+            stored = next(out_embed.parameters(), None)
+        return stored
+    return getattr(out_embed, "weight", None)
+
+
 def _input_side_embeddings(model):
     """The input embedding plus every other large nn.Embedding not shared with the output head."""
     main = model.get_input_embeddings()
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
-    head = getattr(out_embed, "weight", None)
+    head = _head_weight_no_decode(out_embed)
     found = [main]
     for module in model.modules():
+        # Embeddings only: `weight` on a packed Linear decodes it.
+        if module is main or not isinstance(module, torch.nn.Embedding):
+            continue
         weight = getattr(module, "weight", None)
         if (
-            module is main
-            or not isinstance(module, torch.nn.Embedding)
-            or weight is None
+            weight is None
             or weight is head
             or weight.numel() * weight.element_size() < _EXTRA_EMBEDDING_MIN_BYTES
         ):
@@ -1308,7 +1333,7 @@ def offload_input_embedding(model, embeddings = None):
     """Move the input embeddings to host RAM: lookups run there and only the looked-up rows go back
     to the decoder's card. Returns the bytes moved."""
     found, out_embed = _input_side_embeddings(model)
-    head = getattr(out_embed, "weight", None)
+    head = _head_weight_no_decode(out_embed)
     nbytes = 0
     for embedding in found if embeddings is None else embeddings:
         if is_nf4_embedding(embedding):
@@ -1389,7 +1414,7 @@ def offload_spare_embeddings(model, require_frozen = True):
     except Exception:
         return 0
     # Already on the host only via the block swap load (unhooked, decoder on an accelerator); CPU models have nothing to offload.
-    head = getattr(out_embed, "weight", None)
+    head = _head_weight_no_decode(out_embed)
     if head is not None:
         accelerated = head.device.type not in ("cpu", "meta")
     else:
@@ -1424,7 +1449,7 @@ def restore_input_embedding(model):
         return False
     embedding = model.get_input_embeddings()
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
-    weight = getattr(out_embed, "weight", None)
+    weight = _head_weight_no_decode(out_embed)
     if weight is None or weight.device.type == "cpu":
         return False
     if embedding.weight.device.type != "cpu":
