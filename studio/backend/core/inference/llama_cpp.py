@@ -14463,6 +14463,11 @@ class LlamaCppBackend:
             if self._mtp_draft_gpu_backend(binary) != "cuda":
                 return False
             free = self._get_gpu_free_memory(binary, for_llama_server = True)
+            # Runs before the teardown: our live server's VRAM is free by launch, else a reload reads as a spill.
+            poll = getattr(getattr(self, "_process", None), "poll", None)
+            if callable(poll) and poll() is None:
+                own = getattr(self, "_planned_vram_mib", None) or {}
+                free = [(i, f + int(own.get(i, 0))) for i, f in free]
             if gpu_ids is not None:
                 wanted = {int(i) for i in gpu_ids}
                 free = [g for g in free if g[0] in wanted] or free

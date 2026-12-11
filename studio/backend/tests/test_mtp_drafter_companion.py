@@ -4641,6 +4641,41 @@ def test_the_spill_prediction_skips_a_non_qwen4_target(monkeypatch, tmp_path):
     assert not llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [])
 
 
+@pytest.mark.parametrize("alive, expected", [(True, False), (False, True)])
+def test_the_spill_prediction_counts_our_live_servers_vram_as_free(
+    monkeypatch, tmp_path, alive, expected
+):
+    """A reload predicts before the old server is killed: its planned VRAM is free by launch."""
+    import core.inference.llama_cpp as llama_cpp_module
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _path: 36_240_000_000)
+    )
+    monkeypatch.setattr(
+        llama_cpp_module, "_host_pinned_input_bytes", lambda *_a, **_k: 11_520_000_000
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda _b = None, **_k: [(0, 5_300)])
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _b = None: "cuda")
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda self, *_a, **_k: None)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_host_forced_table_archs", staticmethod(lambda _b = None: ())
+    )
+    files = _qwen4_files(tmp_path)
+    backend = LlamaCppBackend()
+    backend._process = SimpleNamespace(poll = lambda: None if alive else 0)
+    backend._planned_vram_mib = {0: 26_000}
+    assert (
+        backend._auto_dflash_spill_expected(
+            files["qwen4"], model_names = ("unsloth/Qwen4-35B-A3B-GGUF",)
+        )
+        is expected
+    )
+
+
 @pytest.mark.parametrize(
     "raw, mode",
     [
