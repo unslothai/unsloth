@@ -1149,13 +1149,7 @@ def restore_fp8_lora_master(module) -> bool:
     return state.restore(module) if state is not None else False
 
 
-# A GRPO / RL rollout detaches the int8 / fp8 LoRA bases (decode runs on the 16-bit masters) and the next
-# for_training() re-attaches them. The frozen master does not change in between, so instead of re-quantizing it and
-# copying it back to host RAM, the detached state keeps its host master and a pinned host copy of its codes (made
-# once, reused by every rollout; dropped and quantized again when host RAM is short), and the re-attach reuses both
-# once the GPU master is verified unchanged (same storage, version and a checksum of its bits). The GPU never holds
-# the codes and the masters at once, so peak memory does not grow. UNSLOTH_FP8_LORA_ROLLOUT_PARK: 1 / auto (default,
-# host), gpu (opt in: codes stay on the GPU through the rollout, faster, +codes bytes of peak memory), 0 (off).
+# UNSLOTH_FP8_LORA_ROLLOUT_PARK: auto (default), gpu (codes stay on GPU: faster, more peak memory), 0 (off).
 _PARKED = "_unsloth_fp8_lora_parked"
 _PARK_STATS = {
     "parked": 0,
@@ -1169,7 +1163,6 @@ _PARK_STATS = {
 
 
 def rollout_park_mode() -> Optional[str]:
-    """None (off), 'auto', 'gpu' or 'host' from UNSLOTH_FP8_LORA_ROLLOUT_PARK."""
     value = os.environ.get("UNSLOTH_FP8_LORA_ROLLOUT_PARK", "1").strip().lower()
     if value in ("0", "false", "no", "off"):
         return None
@@ -1181,7 +1174,7 @@ def rollout_park_enabled() -> bool:
 
 
 def _master_checksum(weight):
-    # Wrapping int32 sum of the raw bits: no cast copy, and modular addition is order independent (deterministic).
+    # Wrapping int32 sum of the raw bits: no cast copy, and unlike a float sum it is order independent.
     flat = weight.detach().reshape(-1)
     if flat.element_size() == 4 or (flat.element_size() == 2 and flat.numel() % 2 == 0):
         return flat.view(torch.int32).sum(dtype = torch.int32)
@@ -1189,7 +1182,6 @@ def _master_checksum(weight):
 
 
 def verify_parked_fp8_lora(modules):
-    """Check every parked master against its detach-time checksum with one device sync per device."""
     by_device = {}
     for module in modules:
         parked = module.__dict__.get(_PARKED)
@@ -1222,7 +1214,6 @@ def _state_tensors(state):
 
 
 def parked_code_bytes(module) -> int:
-    """Host bytes a rollout park of this base would newly pin for its codes (0 once its host copy exists)."""
     state = module.__dict__.get("_unsloth_fp8_lora")
     if not _parkable(state) or _cached_host_codes(state) is not None:
         return 0
@@ -1233,7 +1224,6 @@ def parked_code_bytes(module) -> int:
 
 
 def parked_master_bytes(module) -> int:
-    """Bytes of the 16-bit master a parkable base brings back to the GPU for the rollout."""
     state = module.__dict__.get("_unsloth_fp8_lora")
     if not _parkable(state):
         return 0
@@ -1255,15 +1245,13 @@ _HOST_CODES_AT = "_unsloth_host_codes_at"
 
 
 def _cached_host_codes(state):
-    # Valid only for the quantization it copied: a later refresh() (load_state_dict hook, PEFT merge) makes new codes.
+    # Valid only for the quantization it copied: a later refresh() (load hook, PEFT merge) makes new codes.
     if state.__dict__.get(_HOST_CODES_AT) != state.quantizations:
         return None
     return state.__dict__.get(_HOST_CODES)
 
 
 def _host_codes(state, names):
-    """Pinned host copies of the state's codes, made once and reused by every later rollout: the codes are a pure
-    function of the frozen master, so a re-attach only uploads them (no device to host copy per rollout)."""
     cache = _cached_host_codes(state)
     if (
         cache is not None
@@ -1301,7 +1289,6 @@ def _park(module, state, host, codes_to):
     dropped = bool(names) and cache is None
     if dropped:
         state.__dict__.pop(_HOST_CODES, None)
-    # The GPU codes go (host copy kept, or quantized again on re-attach): the rollout gets their memory back.
     for name in names:
         setattr(state, name, None)
     module.__dict__[_PARKED] = {
@@ -1319,8 +1306,6 @@ def _park(module, state, host, codes_to):
 
 
 def unpark_fp8_lora_base(module, offload = True):
-    """The state a rollout parked on `module`, back on the GPU with its codes, when the 16-bit master is unchanged
-    since the detach; else None (the caller quantizes again). offload: the master goes back to its host copy."""
     parked = module.__dict__.pop(_PARKED, None)
     if parked is None:
         return None
@@ -1340,7 +1325,6 @@ def unpark_fp8_lora_base(module, offload = True):
     with torch.inference_mode(False), torch.no_grad():
         cache = _cached_host_codes(state) or {}
         for name in parked["moved"]:
-            # Asynchronous from pinned memory: the upload overlaps the rest of the re-attach on the host.
             setattr(state, name, cache[name].to(state.device, non_blocking = True))
         state.offloaded = False
         if parked["requantize"]:
@@ -1364,8 +1348,7 @@ def detach_fp8_lora_base(
     park = False,
     codes_to = "host",
 ):
-    """Back to a plain 16-bit layer. park: a rollout detach the next attach undoes (see _PARKED); codes_to: where
-    its codes wait ('gpu', 'host' or 'drop')."""
+    """Back to a 16-bit layer. park: the next attach undoes it; codes_to: gpu, host or drop (requantized on attach)."""
     module.__dict__.pop(_PARKED, None)
     state = module.__dict__.get("_unsloth_fp8_lora")
     host = None

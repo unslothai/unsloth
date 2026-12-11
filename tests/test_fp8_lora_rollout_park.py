@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An RL rollout detaches the int8 / fp8 LoRA bases and the next for_training() re-attaches them: the parked state
-(host master + codes) must come back bit for bit, and a master changed in between must be quantized again."""
-
 import pytest
 import torch
 
@@ -150,7 +147,6 @@ def test_requantized_state_does_not_reuse_stale_host_codes():
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
     fp8_lora.detach_fp8_lora_base(layer, park = True, codes_to = "host")
     assert int8_lora.attach_int8_lora_base(layer, offload = True) is state
-    # New base weights through load_state_dict: the load hook quantizes them again, the host copy is now stale.
     new = _layer(seed = 1).weight.detach().cpu()
     layer.load_state_dict({"weight": new})
     assert fp8_lora.parked_code_bytes(layer) > 0

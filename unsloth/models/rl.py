@@ -391,7 +391,7 @@ def PatchRL(FastLanguageModel):
 
             from unsloth.models.float8_training import park_fp8_lora_for_rollout
 
-            # The rollout's for_training() below re-attaches the int8 / fp8 LoRA bases this detaches.
+            # The for_training() below re-attaches the int8 / fp8 LoRA bases this detaches.
             with keep_gguf_int8_codes(), park_fp8_lora_for_rollout():
                 FastLanguageModel.for_inference(model)
 

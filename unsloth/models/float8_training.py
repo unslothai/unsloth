@@ -2460,8 +2460,6 @@ _ROLLOUT_PARK = threading.local()
 
 @contextlib.contextmanager
 def park_fp8_lora_for_rollout():
-    """An RL rollout's for_inference(): the int8 / fp8 LoRA bases it detaches keep their host masters and codes
-    for the for_training() that follows (fp8_lora._PARKED), instead of a re-quantization and a 16-bit host copy."""
     previous = getattr(_ROLLOUT_PARK, "on", False)
     _ROLLOUT_PARK.on = True
     try:
@@ -2481,14 +2479,12 @@ def _host_ram_fits(nbytes) -> bool:
     return nbytes + max(2 << 30, memory.total // 10) <= memory.available
 
 
-# Kept free for the rollout itself (KV cache, decode graphs, logits) after the masters land beside the codes.
+# Left free for the rollout (KV cache, decode graphs, logits) once the masters are back beside the codes.
 _ROLLOUT_ROOM_FRACTION = 0.25
 _ROLLOUT_ROOM_MIN = 4 << 30
 
 
 def _rollout_room_for_codes(bases, masters) -> bool:
-    """Whether the codes can stay on the GPU through the rollout: once the 16-bit masters are back, at least a
-    quarter of the card (and 4 GiB) must still be free. Fails closed when the GPU cannot be probed."""
     device = getattr(bases[0].__dict__.get("_unsloth_fp8_lora"), "device", None) if bases else None
     if not isinstance(device, torch.device) or device.type != "cuda":
         return False
@@ -2699,11 +2695,9 @@ def enable_fp8_lora(
     recipe = None,
     allow_cpu = False,
 ):
-    """Attach the fp8 / int8 frozen-base state to the LoRA base layers (see _enable_fp8_lora); returns the names."""
     try:
         return _enable_fp8_lora(model, recipe = recipe, allow_cpu = allow_cpu)
     finally:
-        # A rollout's parked state that no attach took back (layer skipped, run reverted to 16 bit) is dropped.
         try:
             _load_fp8_lora_kernels().drop_parked_fp8_lora(model)
         except Exception:
@@ -2733,7 +2727,7 @@ def _enable_fp8_lora(
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
     fp8_kernels = _load_fp8_lora_kernels()
-    # A rollout's parked bases: their masters checked in one batch, not one sync per layer.
+    # One batched check of the parked masters (one device sync), not one per layer.
     fp8_kernels.verify_parked_fp8_lora(model.modules())
     if int8:
         from ..kernels import int8_lora as kernels
