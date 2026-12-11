@@ -2919,13 +2919,14 @@ def _run_attention(
                         local_mask = local_mask | no_allowed
 
             if local_mask is None and context.is_causal:
-                # SDPA's is_causal is top-left aligned and has no window. Square prefill (offset 0)
-                # and one-token decode over all filled keys inside the window need no mask; a cached
-                # multi-token suffix or spare K columns place each query at q_offset + i instead.
+                # SDPA's is_causal is top-left aligned and has no window. Square prefill and one-token
+                # decode over all filled keys inside the window need no mask; a cached multi-token
+                # suffix or spare K columns place each query at q_offset + i instead.
                 windowed = sliding_window is not None and k_len_local > sliding_window
-                if windowed or (
-                    q_offset_local != 0 and (q_len_local > 1 or q_offset_local + 1 != k_len_local)
-                ):
+                native = q_offset_local + q_len_local == k_len_local and (
+                    q_offset_local == 0 or q_len_local == 1
+                )
+                if windowed or not native:
                     local_mask = _windowed_causal_mask(
                         q_len_local, k_len_local, sliding_window, Q.device, q_offset_local
                     )

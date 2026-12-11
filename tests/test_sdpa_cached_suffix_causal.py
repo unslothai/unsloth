@@ -211,6 +211,8 @@ def _qkv(
         (2, 8, 6, 3),  # spare columns and a window: the band must follow the filled end
         (1, 8, 5, None),  # one-token decode over spare columns
         (1, 8, 6, 3),
+        (2, 8, 2, None),  # prefill into a preallocated cache: offset 0, spare columns
+        (1, 8, 1, None),  # first token into a preallocated cache
     ],
 )
 def test_dispatcher_places_queries_at_the_filled_end(n_groups, q_len, k_len, filled, window):
