@@ -456,3 +456,57 @@ test("a pushed frame and the fallback tick share one in-flight read", async () =
   assert.equal(asked.length, 1);
   assert.equal(recovered, 0, "the first read is only the baseline");
 });
+
+test("more watchers than the route's per-request cap still sync, in capped groups", async () => {
+  const THREAD_COUNT = 51;
+  const counters = new Map<string, number>();
+  for (let i = 0; i < THREAD_COUNT; i++) counters.set(`t${i}`, 1);
+  let globalRevision = 1;
+  const asked: string[][] = [];
+  let historyChanges = 0;
+  const sync = createRemoteHistorySync({
+    fetchRevision: async (ids) => {
+      asked.push([...ids]);
+      // Mirror the real route: more than 50 ids is a 400, which the API helper
+      // surfaces as a throw — the failure this test exists to keep unreachable.
+      if (ids.length > 50) throw new Error("400: at most 50 thread ids");
+      const threads: Record<string, number> = {};
+      for (const id of ids) threads[id] = counters.get(id) ?? 0;
+      return { revision: globalRevision, threads };
+    },
+    onHistoryChanged: () => {
+      historyChanges += 1;
+    },
+    isVisible: () => true,
+  });
+  let recovered = 0;
+  for (let i = 0; i < THREAD_COUNT; i++) {
+    sync.watch({
+      threadId: () => `t${i}`,
+      onThreadChanged:
+        i === THREAD_COUNT - 1
+          ? () => {
+              recovered += 1;
+            }
+          : undefined,
+    });
+  }
+
+  await sync.poll();
+  assert.ok(asked.length >= 2, "the poll must ask in more than one group");
+  assert.ok(
+    asked.every((ids) => ids.length <= 50),
+    "no request may exceed the route cap",
+  );
+  assert.equal(recovered, 0, "the first read is only the baseline");
+
+  counters.set(`t${THREAD_COUNT - 1}`, 2);
+  globalRevision = 2;
+  await sync.poll();
+  assert.equal(historyChanges, 1);
+  assert.equal(
+    recovered,
+    1,
+    "a change in the last group still reaches its watcher",
+  );
+});
