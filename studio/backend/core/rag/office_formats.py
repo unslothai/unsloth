@@ -1096,14 +1096,25 @@ def eml(path: str, html_text) -> list[Section]:
 
 
 def _email_parts(part, html_text) -> list[str]:
-    """Inline body text in order: every part of a mixed message, one choice per alternative."""
+    """Read inline MIME bodies, respecting alternatives and related roots."""
     if part.get_content_disposition() == "attachment":
         return []
     if part.get_content_type() == "message/rfc822" and part.is_multipart():
         return [_email_text(message, html_text) for message in part.get_payload()]
     if part.get_content_maintype() == "multipart":
         children = list(part.iter_parts())
-        if part.get_content_subtype() != "alternative":
+        subtype = part.get_content_subtype()
+        if subtype == "related":
+            if not children:
+                return []
+            # RFC 2387: start names the root part; otherwise use the first part.
+            start = part.get_param("start")
+            root = next(
+                (child for child in children if start and child.get("Content-ID") == start),
+                children[0],
+            )
+            return _email_parts(root, html_text)
+        if subtype != "alternative":
             return [text for child in children for text in _email_parts(child, html_text)]
         # Plain text first; some mailers leave it empty beside a full HTML part.
         for child in sorted(children, key = lambda c: c.get_content_type() != "text/plain"):
