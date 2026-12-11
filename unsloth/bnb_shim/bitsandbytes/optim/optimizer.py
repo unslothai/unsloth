@@ -482,9 +482,7 @@ _LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
 
 
 def _init_fresh(optimizer, active, device):
-    """init_state for weights without state, on the weights' device: bitsandbytes allocates paged state and
-    zero-fills it with a kernel on the current device, while the fit gate credits that state to the weights' device
-    (page_deviceid). Returns the ids of the weights it initialized. Steps with no new state skip the device switch."""
+    """init_state on `device`: bitsandbytes zero-fills it on the current device; the fit gate credits it to `device`."""
     fresh = [
         (gindex, pindex, group, p)
         for gindex, pindex, group, p in active
