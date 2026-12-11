@@ -201,6 +201,25 @@ def test_fp8_host_park_keeps_the_scale_alias():
     assert torch.equal(layer(x), ref(x))
 
 
+@cuda
+@pytest.mark.parametrize("shape", [(1536, 4096), (37, 520), (9, 16)])
+def test_master_digest_triton_matches_torch_and_cpu(shape):
+    from unsloth.kernels import fp8_lora
+
+    if fp8_lora.triton is None:
+        pytest.skip(reason = "no Triton")
+    torch.manual_seed(1)
+    w = torch.randn(shape, device = "cuda", dtype = torch.bfloat16)
+    fast = fp8_lora._master_digest_triton(
+        w.view(torch.int32),
+        fp8_lora._digest_multipliers(shape[0], 1, w.device),
+        fp8_lora._digest_multipliers(w.view(torch.int32).shape[1], 0, w.device),
+    )
+    assert torch.equal(fast, fp8_lora._master_digest(w, use_triton = False))
+    assert torch.equal(fast.cpu(), fp8_lora._master_digest(w.cpu()))
+    assert torch.equal(fast, fp8_lora._master_digest(w))
+
+
 # CPU: the real fp8 / int8 states and quantizers, with the CPU layer standing in for the GPU one and its host copy
 # for the offloaded master (codes stay where they are unless a test moves them).
 

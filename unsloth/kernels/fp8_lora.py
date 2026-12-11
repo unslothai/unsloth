@@ -1185,34 +1185,77 @@ _DIGEST_CHUNK_BYTES = 32 << 20
 _DIGEST_MULTIPLIERS = {}
 
 
-def _digest_multipliers(n, salt, device, dtype):
-    key = (n, salt, device, dtype)
+def _digest_multipliers(n, salt, device):
+    key = (n, salt, device)
     value = _DIGEST_MULTIPLIERS.get(key)
     if value is None:
         generator = torch.Generator().manual_seed(0x5EED0 + salt)
-        # Odd, below 2**31: a bijection modulo 2**32, so any one changed word moves its term.
+        # Odd, below 2**31: invertible modulo 2**64, so any one changed word moves the digest.
         value = torch.randint(0, 1 << 30, (n,), generator = generator, dtype = torch.int64) * 2 + 1
-        value = value.to(device = device, dtype = dtype)
+        value = value.to(device)
         _DIGEST_MULTIPLIERS[key] = value
     return value
 
 
-def _master_digest(weight):
-    """sum_r a_r * sum_c (bits[r, c] * b_c mod 2**32), modulo 2**64, over the raw 32-bit words of a 2D master.
-    Exact integer math, so equal on every device and in any reduction order; the per-row and per-column
-    multipliers make it move when words trade places (row or column swaps), which a plain sum misses."""
+if triton is not None:
+
+    @triton.jit
+    def _master_digest_kernel(
+        words_ptr, a_ptr, b_ptr, out_ptr, rows, cols, BLOCK_R: tl.constexpr, BLOCK_C: tl.constexpr
+    ):
+        # One read of the master: this program's rows, sum_c word * b_c, then weighted by a_r (int64, wrapping).
+        r = tl.program_id(0).to(tl.int64) * BLOCK_R + tl.arange(0, BLOCK_R)
+        r_mask = r < rows
+        acc = tl.zeros((BLOCK_R,), dtype = tl.int64)
+        for c0 in range(0, cols, BLOCK_C):
+            c = c0 + tl.arange(0, BLOCK_C)
+            c_mask = c < cols
+            x = tl.load(
+                words_ptr + r[:, None] * cols + c[None, :],
+                mask = r_mask[:, None] & c_mask[None, :],
+                other = 0,
+            ).to(tl.int64)
+            b = tl.load(b_ptr + c, mask = c_mask, other = 0)
+            acc += tl.sum(x * b[None, :], axis = 1)
+        a = tl.load(a_ptr + r, mask = r_mask, other = 0)
+        tl.store(out_ptr + tl.program_id(0), tl.sum(acc * a, axis = 0))
+
+
+def _master_digest_triton(words, a, b):
+    rows, cols = words.shape
+    block_r = 8
+    programs = triton.cdiv(rows, block_r)
+    partial = torch.empty((programs,), dtype = torch.int64, device = words.device)
+    with torch.cuda.device(words.device):
+        _master_digest_kernel[(programs,)](
+            words, a, b, partial, rows, cols, BLOCK_R = block_r, BLOCK_C = 256, num_warps = 4
+        )
+    return partial.sum()
+
+
+def _master_digest(weight, use_triton = None):
+    """sum_r a_r * sum_c bits[r, c] * b_c modulo 2**64, over the raw 32-bit words of a 2D master (fixed odd
+    multipliers). Exact integer math, so the same on every device, path and reduction order; the row and
+    column multipliers make it move when words trade places (row or column swaps), which a plain sum misses."""
     w = weight.detach()
     if w.dim() != 2 or not w.is_contiguous() or (w.shape[1] * w.element_size()) % 4:
         return None
     with torch.inference_mode(False), torch.no_grad():
         words = w.view(torch.int32)
         rows, cols = words.shape
-        b = _digest_multipliers(cols, 0, w.device, torch.int32)
-        a = _digest_multipliers(rows, 1, w.device, torch.int64)
-        step = max(1, _DIGEST_CHUNK_BYTES // max(4 * cols, 1))
+        b = _digest_multipliers(cols, 0, w.device)
+        a = _digest_multipliers(rows, 1, w.device)
+        if use_triton is None:
+            use_triton = triton is not None and w.is_cuda
+        if use_triton:
+            try:
+                return _master_digest_triton(words, a, b)
+            except Exception:
+                pass  # the torch path below gives the same value
+        step = max(1, _DIGEST_CHUNK_BYTES // max(8 * cols, 1))
         digest = torch.zeros((), dtype = torch.int64, device = w.device)
         for i in range(0, rows, step):
-            sums = torch.mul(words[i : i + step], b).sum(1, dtype = torch.int64)
+            sums = torch.mul(words[i : i + step], b).sum(1)
             digest += (sums * a[i : i + step]).sum()
     return digest
 
