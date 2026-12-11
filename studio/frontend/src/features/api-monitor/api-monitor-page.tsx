@@ -1867,10 +1867,10 @@ export function ApiMonitorPage(): ReactElement {
 
         {isOwner ? (
           <section
-            aria-label="Cloudflare HTTPS"
+            aria-label="Global HTTPS"
             className={cn("flex flex-col px-5 py-1", SURFACE)}
           >
-            <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
+            <RemoteAccessSection title="Global HTTPS" inline={true} />
           </section>
         ) : null}
 
