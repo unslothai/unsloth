@@ -20,6 +20,7 @@ import {
   appendSample,
   throughputAt,
 } from "./live-history";
+import { retainWindowMs, useMonitorWindowStore } from "./window-store";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -138,7 +139,11 @@ async function poll(intervalMs: number): Promise<void> {
       netSent: counters?.network?.sent_bytes_per_s ?? null,
     };
     return {
-      samples: appendSample(state.samples, sample),
+      samples: appendSample(
+        state.samples,
+        sample,
+        retainWindowMs(useMonitorWindowStore.getState().customMinutes),
+      ),
       energyWh: accumulateEnergy(state.energyWh, state.samples.at(-1), sample),
       system: system ?? state.system,
       counters: counters ?? state.counters,

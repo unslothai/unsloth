@@ -17,6 +17,7 @@ import {
   type RequestTotals,
   formatTokens,
 } from "./live-history";
+import type { MonitorWidget } from "./monitor-grid";
 import {
   COLORS,
   CardChart,
@@ -50,7 +51,7 @@ function temperatureTone(celsius: number | null): string | undefined {
       : undefined;
 }
 
-export function SensorCards({
+export function sensorWidgets({
   energy: energyTotals,
   devices,
   unified,
@@ -64,44 +65,48 @@ export function SensorCards({
   counters: LiveCounters | null;
   samples: readonly MonitorSample[];
   windowMs: number;
-}): ReactElement | null {
-  const cards: ReactElement[] = [];
+}): MonitorWidget[] {
+  const cards: MonitorWidget[] = [];
   const many = devices.length > 1;
   const cpuTemp = counters?.cpu.temperature_c ?? null;
   if (cpuTemp != null || samples.some((sample) => sample.cpuTempC != null)) {
-    cards.push(
-      <MetricCard
-        key="cpu-temp"
-        testId="monitor-cpu-temperature"
-        icon={TemperatureIcon}
-        title="CPU temperature"
-        value={cpuTemp == null ? "–" : String(Math.round(cpuTemp))}
-        unit="°C"
-        caption={
-          <span className={temperatureTone(cpuTemp)}>
-            {counters?.cpu.name ?? "Processor"}
-          </span>
-        }
-        chart={
-          <CardChart
-            label="CPU temperature over time"
-            samples={samples}
-            windowMs={windowMs}
-            max={100}
-            series={[
-              {
-                label: "CPU",
-                color: COLORS.tertiary,
-                values: samples.map((sample) => sample.cpuTempC),
-              },
-            ]}
-            formatValue={(value) =>
-              value == null ? "–" : `${Math.round(value)}°C`
-            }
-          />
-        }
-      />,
-    );
+    cards.push({
+      id: "cpu-temp",
+      title: "CPU temperature",
+      span: 1,
+      element: (
+        <MetricCard
+          testId="monitor-cpu-temperature"
+          icon={TemperatureIcon}
+          title="CPU temperature"
+          value={cpuTemp == null ? "–" : String(Math.round(cpuTemp))}
+          unit="°C"
+          caption={
+            <span className={temperatureTone(cpuTemp)}>
+              {counters?.cpu.name ?? "Processor"}
+            </span>
+          }
+          chart={
+            <CardChart
+              label="CPU temperature over time"
+              samples={samples}
+              windowMs={windowMs}
+              max={100}
+              series={[
+                {
+                  label: "CPU",
+                  color: COLORS.tertiary,
+                  values: samples.map((sample) => sample.cpuTempC),
+                },
+              ]}
+              formatValue={(value) =>
+                value == null ? "–" : `${Math.round(value)}°C`
+              }
+            />
+          }
+        />
+      ),
+    });
   }
   devices.forEach((device, position) => {
     const key = gpuKey(device, position);
@@ -112,118 +117,125 @@ export function SensorCards({
     const temps = gpuSeries(samples, key, (gpu) => gpu.temperatureC);
     const watts = gpuSeries(samples, key, (gpu) => gpu.powerW);
     if (temperature != null || temps.some((value) => value != null)) {
-      cards.push(
-        <MetricCard
-          key={`${key}-temp`}
-          testId="monitor-gpu-temperature"
-          icon={TemperatureIcon}
-          title={`${name} temperature`}
-          value={temperature == null ? "–" : String(Math.round(temperature))}
-          unit="°C"
-          caption={
-            <span className={temperatureTone(temperature)}>
-              {device.name ?? "GPU"}
-            </span>
-          }
-          chart={
-            <CardChart
-              label={`${name} temperature over time`}
-              samples={samples}
-              windowMs={windowMs}
-              max={100}
-              series={[
-                { label: "Temperature", color: COLORS.warm, values: temps },
-              ]}
-              formatValue={(value) =>
-                value == null ? "–" : `${Math.round(value)}°C`
-              }
-            />
-          }
-        />,
-      );
+      cards.push({
+        id: `${key}-temp`,
+        title: `${name} temperature`,
+        span: 1,
+        element: (
+          <MetricCard
+            testId="monitor-gpu-temperature"
+            icon={TemperatureIcon}
+            title={`${name} temperature`}
+            value={temperature == null ? "–" : String(Math.round(temperature))}
+            unit="°C"
+            caption={
+              <span className={temperatureTone(temperature)}>
+                {device.name ?? "GPU"}
+              </span>
+            }
+            chart={
+              <CardChart
+                label={`${name} temperature over time`}
+                samples={samples}
+                windowMs={windowMs}
+                max={100}
+                series={[
+                  { label: "Temperature", color: COLORS.warm, values: temps },
+                ]}
+                formatValue={(value) =>
+                  value == null ? "–" : `${Math.round(value)}°C`
+                }
+              />
+            }
+          />
+        ),
+      });
     }
     if (power != null || watts.some((value) => value != null)) {
       const energy = energyTotals[key] ?? null;
       const peak = Math.max(0, ...watts.map((value) => value ?? 0));
-      cards.push(
-        <MetricCard
-          key={`${key}-power`}
-          testId="monitor-gpu-power"
-          icon={ZapIcon}
-          title={`${name} power`}
-          badge={
-            energy != null
-              ? `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`
-              : undefined
-          }
-          value={power == null ? "–" : String(Math.round(power))}
-          unit={limit != null ? `/ ${Math.round(limit)} W` : "W"}
-          caption={
-            limit != null && power != null
-              ? `${Math.round((power / limit) * 100)}% of the limit`
-              : "Power draw"
-          }
-          chart={
-            <CardChart
-              label={`${name} power over time`}
-              samples={samples}
-              windowMs={windowMs}
-              max={limit ?? Math.max(10, Math.ceil(peak * 1.2))}
-              series={[
-                { label: "Power", color: COLORS.tertiary, values: watts },
-              ]}
-              formatValue={(value) =>
-                value == null ? "–" : `${Math.round(value)} W`
-              }
-            />
-          }
-        />,
-      );
+      cards.push({
+        id: `${key}-power`,
+        title: `${name} power`,
+        span: 1,
+        element: (
+          <MetricCard
+            testId="monitor-gpu-power"
+            icon={ZapIcon}
+            title={`${name} power`}
+            badge={
+              energy != null
+                ? `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`
+                : undefined
+            }
+            value={power == null ? "–" : String(Math.round(power))}
+            unit={limit != null ? `/ ${Math.round(limit)} W` : "W"}
+            caption={
+              limit != null && power != null
+                ? `${Math.round((power / limit) * 100)}% of the limit`
+                : "Power draw"
+            }
+            chart={
+              <CardChart
+                label={`${name} power over time`}
+                samples={samples}
+                windowMs={windowMs}
+                max={limit ?? Math.max(10, Math.ceil(peak * 1.2))}
+                series={[
+                  { label: "Power", color: COLORS.tertiary, values: watts },
+                ]}
+                formatValue={(value) =>
+                  value == null ? "–" : `${Math.round(value)} W`
+                }
+              />
+            }
+          />
+        ),
+      });
     }
     const total = device.memory_total_gb ?? 0;
     if (!unified && total > 0) {
       const used = device.vram_used_gb ?? null;
-      cards.push(
-        <MetricCard
-          key={`${key}-vram`}
-          testId="monitor-gpu-vram"
-          icon={Layers01Icon}
-          title={`${name} VRAM`}
-          value={used == null ? "–" : used.toFixed(1)}
-          unit={`/ ${formatGiB(total)}`}
-          caption={
-            used != null
-              ? `${Math.round((used / total) * 100)}% in use`
-              : device.name
-          }
-          chart={
-            <CardChart
-              label={`${name} VRAM over time`}
-              samples={samples}
-              windowMs={windowMs}
-              max={total}
-              series={[
-                {
-                  label: "VRAM",
-                  color: COLORS.secondary,
-                  values: gpuSeries(samples, key, (gpu) => gpu.vramUsedGb),
-                },
-              ]}
-              formatValue={(value) => (value == null ? "–" : formatGiB(value))}
-            />
-          }
-        />,
-      );
+      cards.push({
+        id: `${key}-vram`,
+        title: `${name} VRAM`,
+        span: 1,
+        element: (
+          <MetricCard
+            testId="monitor-gpu-vram"
+            icon={Layers01Icon}
+            title={`${name} VRAM`}
+            value={used == null ? "–" : used.toFixed(1)}
+            unit={`/ ${formatGiB(total)}`}
+            caption={
+              used != null
+                ? `${Math.round((used / total) * 100)}% in use`
+                : device.name
+            }
+            chart={
+              <CardChart
+                label={`${name} VRAM over time`}
+                samples={samples}
+                windowMs={windowMs}
+                max={total}
+                series={[
+                  {
+                    label: "VRAM",
+                    color: COLORS.secondary,
+                    values: gpuSeries(samples, key, (gpu) => gpu.vramUsedGb),
+                  },
+                ]}
+                formatValue={(value) =>
+                  value == null ? "–" : formatGiB(value)
+                }
+              />
+            }
+          />
+        ),
+      });
     }
   });
-  if (cards.length === 0) {
-    return null;
-  }
-  return (
-    <div className="grid grid-cols-1 gap-5 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4">
-      {cards}
-    </div>
-  );
+  return cards;
 }
 
 export function SessionStrip({

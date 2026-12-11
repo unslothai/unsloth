@@ -73,14 +73,14 @@ export interface MonitorSample {
 }
 
 export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
-export type MonitorWindowMs = (typeof MONITOR_WINDOWS_MS)[number];
 const RETAIN_MS = MONITOR_WINDOWS_MS[MONITOR_WINDOWS_MS.length - 1];
 
 export function appendSample(
   samples: readonly MonitorSample[],
   sample: MonitorSample,
+  retainMs: number = RETAIN_MS,
 ): MonitorSample[] {
-  const cutoff = sample.t - RETAIN_MS;
+  const cutoff = sample.t - retainMs;
   const kept = samples.filter(
     (entry) => entry.t >= cutoff && entry.t < sample.t,
   );
@@ -94,6 +94,42 @@ export function samplesInWindow(
   windowMs: number,
 ): MonitorSample[] {
   return samples.filter((sample) => sample.t >= now - windowMs);
+}
+
+function maxOf(values: readonly (number | null)[]): number | null {
+  let best: number | null = null;
+  for (const value of values) {
+    if (value != null && (best == null || value > best)) {
+      best = value;
+    }
+  }
+  return best;
+}
+
+/**
+ * At most `limit` points for long windows: each bucket keeps its last reading,
+ * with token rates at the bucket's peak so a short reply still shows.
+ */
+export function thinSamples(
+  samples: readonly MonitorSample[],
+  limit: number,
+): MonitorSample[] {
+  if (samples.length <= limit) {
+    return [...samples];
+  }
+  const size = Math.ceil(samples.length / limit);
+  const thinned: MonitorSample[] = [];
+  // Buckets end on the newest sample so the live edge never lags.
+  for (let end = samples.length; end > 0; end -= size) {
+    const bucket = samples.slice(Math.max(0, end - size), end);
+    const last = bucket[bucket.length - 1];
+    thinned.push({
+      ...last,
+      decode: maxOf(bucket.map((sample) => sample.decode)),
+      prefill: maxOf(bucket.map((sample) => sample.prefill)),
+    });
+  }
+  return thinned.reverse();
 }
 
 function isRequest(entry: ApiMonitorEntry): boolean {

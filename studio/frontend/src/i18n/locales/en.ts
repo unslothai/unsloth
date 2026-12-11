@@ -3032,6 +3032,11 @@ export const en = {
       description: "Monitor this Unsloth server's hardware and storage.",
       liveUpdates: "Live updates",
       floatingWindow: "Floating window",
+      monitorWindow: "Custom monitor time window",
+      monitorWindowDescription:
+        "Adds your own range beside 1m, 5m and 15m on the Monitor page, up to {max} minutes. Leave empty to hide it.",
+      monitorWindowOff: "Off",
+      monitorWindowUnit: "min",
       showFloatingWindow: "Show floating window",
       showFloatingWindowDescription: "Keep CPU, RAM and GPU usage on screen over Unsloth.",
       liveMonitor: {

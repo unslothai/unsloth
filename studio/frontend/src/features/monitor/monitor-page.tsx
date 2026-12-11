@@ -29,6 +29,7 @@ import {
   CpuIcon,
   GpuIcon,
   HardDriveIcon,
+  PencilEdit01Icon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -36,16 +37,15 @@ import { Link } from "@tanstack/react-router";
 import {
   type CSSProperties,
   type ReactElement,
+  useEffect,
   useId,
   useMemo,
   useState,
 } from "react";
 import {
   type ContextFill,
-  MONITOR_WINDOWS_MS,
   type ModelPhase,
   type MonitorSample,
-  type MonitorWindowMs,
   type RequestStatus,
   contextFill,
   formatRate,
@@ -57,13 +57,20 @@ import {
   requestStatus,
   requestTotals,
   samplesInWindow,
+  thinSamples,
 } from "./live-history";
 import {
   ModelsTable,
-  SensorCards,
   SessionStrip,
   SystemSection,
+  sensorWidgets,
 } from "./monitor-detailed";
+import {
+  HiddenCardsHint,
+  LayoutEditBar,
+  MonitorGrid,
+  type MonitorWidget,
+} from "./monitor-grid";
 import {
   COLORS,
   CardChart,
@@ -72,7 +79,6 @@ import {
   Meter,
   MetricCard,
   SURFACE,
-  WINDOW_LABELS,
   clampPercent,
   formatClock,
   formatMs,
@@ -90,16 +96,20 @@ import {
   useLiveMonitorStore,
   useMonitorView,
 } from "./use-live-monitor";
+import {
+  monitorWindows,
+  selectedWindowMs,
+  useMonitorWindowStore,
+  windowLabel,
+} from "./window-store";
 
 const POLL_MS = 1000;
 const VIEW_OPTIONS = [
   { value: "overview", label: "Overview" },
   { value: "detailed", label: "Detailed" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
-const WINDOW_OPTIONS = MONITOR_WINDOWS_MS.map((value) => ({
-  value,
-  label: WINDOW_LABELS[value],
-}));
+// About one point per chart pixel at the page's widest.
+const MAX_CHART_POINTS = 900;
 
 type HeaderStatus = {
   label: string;
@@ -461,7 +471,7 @@ function ModelCard({
         <StatTile
           label="Requests"
           value={String(inWindow.length)}
-          hint={`${formatTokens(outputInWindow)} tokens out in ${WINDOW_LABELS[windowMs as MonitorWindowMs]}`}
+          hint={`${formatTokens(outputInWindow)} tokens out in ${windowLabel(windowMs)}`}
         />
       </dl>
     </section>
@@ -1358,7 +1368,7 @@ function LiveMonitorToggle(): ReactElement {
 }
 
 const ICON_BUTTON =
-  "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground aria-pressed:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 function IconButton({
   label,
@@ -1418,9 +1428,16 @@ export function MonitorPage(): ReactElement {
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
   const detailed = view === "detailed";
-  const [windowMs, setWindowMs] = useState<MonitorWindowMs>(
-    MONITOR_WINDOWS_MS[1],
+  const customMinutes = useMonitorWindowStore((state) => state.customMinutes);
+  const windowMs = selectedWindowMs(
+    useMonitorWindowStore((state) => state.windowMs),
+    customMinutes,
   );
+  const setWindowMs = useMonitorWindowStore((state) => state.setWindowMs);
+  const windowOptions = monitorWindows(customMinutes).map((value) => ({
+    value,
+    label: windowLabel(value),
+  }));
   useLiveMonitorPolling(POLL_MS, paused);
   const {
     samples: allSamples,
@@ -1431,7 +1448,8 @@ export function MonitorPage(): ReactElement {
   } = useLiveMonitorStore();
   const now = latest(allSamples)?.t ?? Date.now();
   const samples = useMemo(
-    () => samplesInWindow(allSamples, now, windowMs),
+    () =>
+      thinSamples(samplesInWindow(allSamples, now, windowMs), MAX_CHART_POINTS),
     [allSamples, now, windowMs],
   );
   const phase = modelPhase(api);
@@ -1451,6 +1469,169 @@ export function MonitorPage(): ReactElement {
     energyValues.length > 0
       ? energyValues.reduce((sum, wh) => sum + wh, 0)
       : null;
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    if (!editing) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setEditing(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing]);
+
+  const widgets: MonitorWidget[] = [
+    {
+      id: "model",
+      title: "Model",
+      span: 4,
+      element: (
+        <ModelCard
+          api={api}
+          phase={phase}
+          samples={samples}
+          windowMs={windowMs}
+        />
+      ),
+    },
+  ];
+  if (detailed && models.length > 1) {
+    widgets.push({
+      id: "models",
+      title: "Models",
+      span: 4,
+      element: <ModelsTable rows={models} />,
+    });
+  }
+  widgets.push(
+    {
+      id: "cpu",
+      title: "CPU",
+      span: 1,
+      element: (
+        <CpuCard
+          system={system}
+          counters={counters}
+          samples={samples}
+          windowMs={windowMs}
+        />
+      ),
+    },
+    {
+      id: "memory",
+      title: unified ? "Unified memory" : "Memory",
+      span: 1,
+      element: (
+        <MemoryCard
+          system={system}
+          unified={unified}
+          samples={samples}
+          windowMs={windowMs}
+        />
+      ),
+    },
+  );
+  if (devices.length > 0) {
+    devices.forEach((device, position) => {
+      const key = gpuKey(device, position);
+      const label =
+        devices.length > 1
+          ? `GPU ${device.visible_ordinal ?? device.index ?? position}`
+          : undefined;
+      widgets.push({
+        id: `gpu-${key}`,
+        title: label ?? device.name ?? "GPU",
+        span: 1,
+        element: (
+          <GpuCard
+            label={label}
+            device={device}
+            sampleKey={key}
+            unified={unified}
+            samples={samples}
+            windowMs={windowMs}
+          />
+        ),
+      });
+    });
+  } else {
+    widgets.push({
+      id: "gpu",
+      title: "GPU",
+      span: 1,
+      element: <NoGpuCard system={system} />,
+    });
+  }
+  widgets.push({
+    id: "io",
+    title: "Disk and network",
+    span: 1,
+    element: (
+      <IoCard
+        system={system}
+        counters={counters}
+        samples={samples}
+        windowMs={windowMs}
+      />
+    ),
+  });
+  if (detailed) {
+    widgets.push(
+      ...sensorWidgets({
+        energy: energyTotals,
+        devices,
+        unified,
+        counters,
+        samples,
+        windowMs,
+      }),
+      {
+        id: "session",
+        title: "Session readings",
+        span: 4,
+        element: (
+          <SessionStrip totals={totals} energy={energy} counters={counters} />
+        ),
+      },
+    );
+  }
+  widgets.push(
+    {
+      id: "context",
+      title: "Context window",
+      span: 1,
+      element: (
+        <ContextRing
+          fill={fill}
+          showModel={
+            new Set(
+              recentRequests(api, Number.POSITIVE_INFINITY).map(
+                (entry) => entry.model,
+              ),
+            ).size > 1
+          }
+        />
+      ),
+    },
+    {
+      id: "requests",
+      title: "Recent requests",
+      span: 3,
+      element: <RequestsCard api={api} detailed={detailed} />,
+    },
+  );
+  if (detailed) {
+    widgets.push({
+      id: "system",
+      title: "System",
+      span: 4,
+      element: <SystemSection counters={counters} />,
+    });
+  }
 
   return (
     <main className="monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 sm:px-10">
@@ -1482,7 +1663,7 @@ export function MonitorPage(): ReactElement {
           <Segmented
             legend="Time window"
             value={windowMs}
-            options={WINDOW_OPTIONS}
+            options={windowOptions}
             onChange={setWindowMs}
           />
           <LiveMonitorToggle />
@@ -1506,6 +1687,12 @@ export function MonitorPage(): ReactElement {
               onClick={() => setPaused((value) => !value)}
             />
             <IconButton
+              label={editing ? "Done customizing" : "Customize layout"}
+              icon={PencilEdit01Icon}
+              pressed={editing}
+              onClick={() => setEditing((value) => !value)}
+            />
+            <IconButton
               label="System settings"
               icon={Settings01Icon}
               sizePx={19}
@@ -1517,91 +1704,20 @@ export function MonitorPage(): ReactElement {
         </div>
       </header>
 
+      {editing && (
+        <LayoutEditBar widgets={widgets} onDone={() => setEditing(false)} />
+      )}
+
       <div
         className={cn(
           "flex flex-col gap-5 transition-opacity",
           stale && "opacity-60",
         )}
       >
-        <ModelCard
-          api={api}
-          phase={phase}
-          samples={samples}
-          windowMs={windowMs}
-        />
-
-        {detailed && models.length > 1 && <ModelsTable rows={models} />}
-
-        <div className="grid grid-cols-1 gap-5 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4">
-          <CpuCard
-            system={system}
-            counters={counters}
-            samples={samples}
-            windowMs={windowMs}
-          />
-          <MemoryCard
-            system={system}
-            unified={unified}
-            samples={samples}
-            windowMs={windowMs}
-          />
-          {devices.length > 0 ? (
-            devices.map((device, position) => (
-              <GpuCard
-                key={gpuKey(device, position)}
-                label={
-                  devices.length > 1
-                    ? `GPU ${device.visible_ordinal ?? device.index ?? position}`
-                    : undefined
-                }
-                device={device}
-                sampleKey={gpuKey(device, position)}
-                unified={unified}
-                samples={samples}
-                windowMs={windowMs}
-              />
-            ))
-          ) : (
-            <NoGpuCard system={system} />
-          )}
-          <IoCard
-            system={system}
-            counters={counters}
-            samples={samples}
-            windowMs={windowMs}
-          />
-        </div>
-
-        {detailed && (
-          <SensorCards
-            energy={energyTotals}
-            devices={devices}
-            unified={unified}
-            counters={counters}
-            samples={samples}
-            windowMs={windowMs}
-          />
+        <MonitorGrid widgets={widgets} editing={editing} />
+        {!editing && (
+          <HiddenCardsHint widgets={widgets} onShow={() => setEditing(true)} />
         )}
-
-        {detailed && (
-          <SessionStrip totals={totals} energy={energy} counters={counters} />
-        )}
-
-        <div className="grid grid-cols-1 gap-5 @4xl/page:grid-cols-[minmax(0,calc(320px*var(--ui-space-scale,1)))_minmax(0,1fr)]">
-          <ContextRing
-            fill={fill}
-            showModel={
-              new Set(
-                recentRequests(api, Number.POSITIVE_INFINITY).map(
-                  (entry) => entry.model,
-                ),
-              ).size > 1
-            }
-          />
-          <RequestsCard api={api} detailed={detailed} />
-        </div>
-
-        {detailed && <SystemSection counters={counters} />}
       </div>
     </main>
   );

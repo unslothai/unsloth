@@ -10,7 +10,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import type { MonitorSample, MonitorWindowMs } from "./live-history";
+import type { MonitorSample } from "./live-history";
 import { type ChartSeries, TimeSeriesChart } from "./time-series";
 
 export const SURFACE = "elevated-card bg-card";
@@ -21,12 +21,6 @@ export const COLORS = {
   tertiary: "var(--chart-5)",
   warm: "var(--chart-4)",
 } as const;
-
-export const WINDOW_LABELS: Record<MonitorWindowMs, string> = {
-  60000: "1m",
-  300000: "5m",
-  900000: "15m",
-};
 
 export function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
