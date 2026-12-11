@@ -159,7 +159,12 @@ async def register_mesh_node(
     )
     try:
         health = await client.studio_health()
-        discovered = await client.list_models()
+        # Registration pins this identity and every lifecycle action rechecks
+        # it; a hub with no install identity (a launcher-less backend) can
+        # never be rechecked, so refuse it here — before list_models spends
+        # the supplied credential any further on an unregistrable endpoint.
+        identity_missing = not (health.get("studio_root_id") or "").strip()
+        discovered = [] if identity_missing else await client.list_models()
     except Exception as exc:
         detail = (
             str(exc)
@@ -170,10 +175,7 @@ async def register_mesh_node(
     finally:
         await client.close()
 
-    # Registration pins this identity and every lifecycle action rechecks it; a hub
-    # with no install identity (a launcher-less backend) can never be rechecked, so
-    # it cannot be registered at all.
-    if not health.get("studio_root_id"):
+    if identity_missing:
         raise HTTPException(
             status_code = 400,
             detail = "The Studio node did not report an install identity, so it cannot be registered.",
@@ -278,6 +280,12 @@ async def manage_mesh_model(
                 status_code = 409,
                 detail = "The Studio node identity changed. Register the new node separately.",
             )
+        if not expected_id and health.get("studio_root_id"):
+            # A registration created before identity pinning backfills its pin
+            # from the first verified health it sees — the same
+            # pin-on-first-verified-contact rule the desktop profiles follow —
+            # so the recheck above governs it from the next call on.
+            nodes_db.register_node(row["id"], health["studio_root_id"])
         result = await client.manage_studio_model(action, payload.model)
     except HTTPException:
         raise

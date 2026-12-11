@@ -29,10 +29,7 @@ sys.path.insert(0, _backend)
 
 import routes.inference as routes_mod
 from core import chat_memory
-from core.inference.tools import ALL_TOOLS
 from state import tool_policy
-
-_BY_NAME = {tool["function"]["name"]: tool for tool in ALL_TOOLS}
 
 
 def _payload(enabled_tools):
@@ -152,11 +149,10 @@ def _hub_state(monkeypatch, *, archive: bool, memory: bool):
     monkeypatch.setattr(routes_mod, "_thread_has_checkpoint", lambda _tid, _msgs = None: archive)
     if memory:
         monkeypatch.setattr(chat_memory, "thread_context", lambda _tid: {"projectId": None})
-        monkeypatch.setattr(
-            chat_memory,
-            "offer",
-            lambda _tid: [chat_memory.TOOL, _BY_NAME["search_conversation"]],
-        )
+        # The real offer() returns only the memory tool; search_conversation
+        # reaches a selection through the selector's own archive branch, never
+        # through the memory offer.
+        monkeypatch.setattr(chat_memory, "offer", lambda _tid: [chat_memory.TOOL])
     else:
         monkeypatch.setattr(chat_memory, "thread_context", lambda _tid: None)
         monkeypatch.setattr(chat_memory, "offer", lambda _tid: [])
@@ -177,8 +173,10 @@ def test_guarded_payload_gets_no_tools_when_the_thread_has_saved_memory(monkeypa
     _hub_state(monkeypatch, archive = True, memory = True)
     tool_policy.reset_tool_policy()
     payload = _guarded_payload()
-    # `tool_choice: "none"` is what withdraws the memory offer itself.
+    # `tool_choice: "none"` is what withdraws the memory offer itself, and with
+    # it the external route's studio loop can never be "requested" either.
     assert routes_mod._memory_tool_requested(payload) is False
+    assert routes_mod._explicit_studio_tool_loop_requested(payload) is False
     assert routes_mod._connection_recall_opens_loop(payload, True) is False
     assert _route_selected_names(payload) == []
 
@@ -213,6 +211,5 @@ def test_pre_fix_payload_shape_leaks_recall_and_memory_tools(monkeypatch):
     _hub_state(monkeypatch, archive = False, memory = True)
     tool_policy.reset_tool_policy()
     legacy = _guarded_payload(tool_choice = None, max_tool_calls_per_message = None)
-    names = _route_selected_names(legacy)
-    assert "update_memory" in names
-    assert "search_conversation" in names
+    # Memory alone hands the request exactly the persistent-write memory tool.
+    assert _route_selected_names(legacy) == ["update_memory"]

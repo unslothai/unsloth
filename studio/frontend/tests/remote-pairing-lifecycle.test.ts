@@ -220,6 +220,7 @@ function backendHarness(
     globalThis.clearInterval = originalClearInterval;
   });
   const hubVerifications: string[] = [];
+  const clearedSessions: Array<string | null> = [];
   const defaultVerify = async () => ({
     service: "Unsloth UI Backend",
     studioRootId: "root",
@@ -287,6 +288,9 @@ function backendHarness(
           storedState.profiles = profiles.map((profile) => ({ ...profile }));
         },
         readProfileSession: () => ({ accessToken: null }),
+        clearProfileSession: (profileId: string | null) => {
+          clearedSessions.push(profileId);
+        },
         sessionAccount: () => null,
         selectConnectionProfile: (profileId: string | null) => {
           selected.push(profileId);
@@ -378,6 +382,7 @@ function backendHarness(
     selected,
     intervals,
     hubVerifications,
+    clearedSessions,
     storedProfiles: () => storedState.profiles,
     emitWindowEvent,
     unmount: () => runtime.unmount(),
@@ -622,6 +627,41 @@ test("a hub answering with a different install identity is refused at connect", 
   assert.match(result.error ?? "", /not the install this profile was paired with/);
   assert.deepEqual(run.intervals, [], "an identity-mismatched hub must not be polled");
   assert.deepEqual(run.localTargets, [], "the refusal fell back to loopback");
+  // The refusal also retires the paired install's stored session, so no
+  // later request can present its tokens to the install that replaced it.
+  assert.deepEqual(run.clearedSessions, ["office"]);
+});
+
+test("recovery sign-in cannot bypass an identity refusal", async (t) => {
+  const run = backendHarness(t, {
+    profileState: {
+      profiles: [
+        {
+          id: "office",
+          name: "Office",
+          hubUrl: "https://studio.example.com/base",
+          hubId: "original-install",
+        },
+      ],
+      selectedProfileId: "office",
+    },
+    verify: async () => ({
+      service: "Unsloth UI Backend",
+      studioRootId: "reinstalled-install",
+    }),
+  });
+  const refused = await run.settle();
+  assert.equal(refused.status, "error");
+  assert.ok(refused.remoteRecovery, "the error state offers recovery");
+
+  await refused.remoteRecovery!.signIn();
+  const after = await run.settle();
+
+  // Sign-in re-verifies and refuses again instead of running against the
+  // install the profile was not paired with.
+  assert.equal(after.status, "error");
+  assert.match(after.error ?? "", /not the install this profile was paired with/);
+  assert.deepEqual(run.clearedSessions, ["office", "office"]);
 });
 
 test("an unpinned profile pins the identity of the first hub it verifies", async (t) => {
@@ -666,6 +706,7 @@ test("a health tick that reports a different identity stops the poll and surface
   assert.match(result.error ?? "", /identity changed/);
   assert.equal(run.intervals.length, 0, "the poll must stop on an identity change");
   assert.deepEqual(run.localTargets, [], "the identity change fell back to loopback");
+  assert.deepEqual(run.clearedSessions, ["office"], "the identity change kept the paired session");
 });
 
 test("hydration with no stored profiles clears the native hub mirror", async (t) => {
