@@ -1190,6 +1190,7 @@ export const pl = {
       "Po przełączeniu ładowanie zaczyna się od razu; użyje go następna decyzja.",
     decideGroupFineTunes: "Dostrojone",
     decideOwnerOnly: "Tylko właściciel instalacji może to zmienić",
+    decideUnavailable: "Niedostępne",
     decideSwitchFailed: "Nie udało się przełączyć modelu decyzyjnego. Spróbuj ponownie.",
     tabRecommended: "Polecane",
     searchPlaceholder: "Szukaj modeli decyzyjnych…",

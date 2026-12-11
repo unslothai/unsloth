@@ -1088,6 +1088,7 @@ export const es = {
     decideHint: "Un cambio empieza a cargar ya; la próxima decisión lo usa.",
     decideGroupFineTunes: "Ajustados",
     decideOwnerOnly: "Solo el propietario de la instalación puede cambiar esto",
+    decideUnavailable: "No disponible",
     decideSwitchFailed: "No se pudo cambiar el modelo de decisión. Inténtalo de nuevo.",
     tabRecommended: "Recomendados",
     searchPlaceholder: "Buscar modelos de decisión…",

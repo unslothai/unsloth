@@ -18,7 +18,10 @@ import {
 import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { useVadDetectors } from "@/features/chat/voice/use-vad-detectors";
 import { vadDisplayName } from "@/features/chat/voice/vad-client";
-import { primeVoiceCapture, requestVoiceOff } from "@/features/chat/voice/voice-loop-bridge";
+import {
+  primeVoiceCapture,
+  requestVoiceOff,
+} from "@/features/chat/voice/voice-loop-bridge";
 import { isChatModelVoice } from "@/features/chat/voice/voice-models";
 import { clearVoiceModelRest } from "@/features/chat/voice/voice-models-client";
 import { voicePillIconClass } from "@/features/chat/voice/voice-pill-tone";
@@ -58,7 +61,9 @@ import {
 
 type Role = "listen" | "transcribe" | "decide" | "speak" | "voice";
 
-const SPEED_FORMAT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const SPEED_FORMAT = new Intl.NumberFormat(undefined, {
+  maximumFractionDigits: 2,
+});
 const ROLES: Role[] = ["listen", "transcribe", "decide", "speak", "voice"];
 const PICKER_ROLES = new Set<Role>(["listen", "transcribe", "decide", "speak"]);
 
@@ -96,12 +101,15 @@ function useVoicePanelProps(): Omit<VoicePanelProps, "anchor"> {
       disabled: !s.params.checkpoint,
     })),
   );
-  return { ...s, onSttDownload: () => requestSttDownload(s.sttModelId, { voice: true }) };
+  return {
+    ...s,
+    onSttDownload: () => requestSttDownload(s.sttModelId, { voice: true }),
+  };
 }
 
-export const VoicePanel: FC<{ anchor?: "header" | "composer" }> = ({ anchor = "header" }) => (
-  <VoicePanelView {...useVoicePanelProps()} anchor={anchor} />
-);
+export const VoicePanel: FC<{ anchor?: "header" | "composer" }> = ({
+  anchor = "header",
+}) => <VoicePanelView {...useVoicePanelProps()} anchor={anchor} />;
 
 const STATE_KEY: Record<VoiceLoadState, TranslationKey> = {
   loaded: "voicePanel.state.loaded",
@@ -154,11 +162,11 @@ function useSttState(
 const ROW =
   "group/row flex w-full items-center gap-2 rounded-full py-1.5 pl-2.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 
-const StateTag: FC<{ state: VoiceLoadState; label: string; idle?: boolean }> = ({
-  state,
-  label,
-  idle = false,
-}) => (
+const StateTag: FC<{
+  state: VoiceLoadState;
+  label: string;
+  idle?: boolean;
+}> = ({ state, label, idle = false }) => (
   <DotTag
     tone={
       idle
@@ -210,7 +218,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
   const vadDetectors = useVadDetectors();
   const started = useChatRuntimeStore((s) => s.voiceMode === "active");
   const chatModel = useChatModelStatus();
-  const canThink = useChatRuntimeStore((s) => s.supportsReasoning && !s.reasoningAlwaysOn);
+  const canThink = useChatRuntimeStore(
+    (s) => s.supportsReasoning && !s.reasoningAlwaysOn,
+  );
   // Voice thinking needs the chat model's Thinking on, or the switch does nothing.
   const chatThinks = useChatRuntimeStore((s) => s.reasoningEnabled);
   const voiceThinking = useVoiceSettingsStore((s) => s.voiceThinking);
@@ -224,11 +234,14 @@ const VoicePanelView: FC<VoicePanelProps> = ({
         const engine = sttEngineStatusFor(status, sttModelId);
         if (!engine) return;
         const rt = useChatRuntimeStore.getState();
-        if (rt.selectedSttModelId !== sttModelId || rt.voiceMode === "active") return;
+        if (rt.selectedSttModelId !== sttModelId || rt.voiceMode === "active")
+          return;
         if (engine.downloaded_models.includes(sttModelId)) {
           if (rt.sttSlotDownload === "needed") rt.setSttSlotDownload(null);
         } else if (rt.sttSlotDownload === null) {
-          rt.setSttSlotDownload(isTrackingSttDownload(sttModelId) ? "downloading" : "needed");
+          rt.setSttSlotDownload(
+            isTrackingSttDownload(sttModelId) ? "downloading" : "needed",
+          );
         }
       })
       .catch(() => {});
@@ -238,7 +251,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
   }, [open, started, sttLoaded, sttModelId]);
   const sttState = useSttState(sttModelId, open);
   const sttLoadState: VoiceLoadState =
-    sttDownload === "downloading" ? "loading" : (sttState ?? (sttLoaded ? "loaded" : "not_loaded"));
+    sttDownload === "downloading"
+      ? "loading"
+      : (sttState ?? (sttLoaded ? "loaded" : "not_loaded"));
   const downloadOnStart = !started && sttDownload === "needed" && !sttLoaded;
   const sttSize = sttModelSize(sttModelId);
   const start = () => {
@@ -301,18 +316,28 @@ const VoicePanelView: FC<VoicePanelProps> = ({
             : undefined,
     },
     decide: {
-      name: decision.failed ? t("voicePanel.decideOwnerOnly") : decideName,
+      name: decision.failed
+        ? t(
+            decision.failed.ownerOnly
+              ? "voicePanel.decideOwnerOnly"
+              : "voicePanel.decideUnavailable",
+          )
+        : decideName,
       state: decision.failed ? null : decision.state,
       enabled: !decision.failed && decision.status !== null,
       title: decideUnset
         ? t("voicePanel.decideNotSetUp")
-        : decision.state === "error" && decision.status?.error
-          ? `${decideName}: ${decision.status.error}`
-          : undefined,
+        : decision.failed
+          ? decision.failed.detail
+          : decision.state === "error" && decision.status?.error
+            ? `${decideName}: ${decision.status.error}`
+            : undefined,
       unset: decideUnset,
     },
     speak: {
-      name: isChatModelVoice(ttsModelId) ? t("voicePanel.chatModelVoice") : shortName(ttsModelId),
+      name: isChatModelVoice(ttsModelId)
+        ? t("voicePanel.chatModelVoice")
+        : shortName(ttsModelId),
       state: ttsState,
       enabled: true,
     },
@@ -332,19 +357,24 @@ const VoicePanelView: FC<VoicePanelProps> = ({
     },
   };
   const states = ROLES.map((r) => (rows[r].unset ? null : rows[r].state));
-  const summary = chatModel !== "ready"
-    ? t(chatModel === "switching" ? "voicePanel.chatModelLoading" : "voicePanel.chatModelWaiting")
-    : sttDownload === "downloading"
-    ? t("voicePanel.downloadingTranscriber")
-    : states.includes("loading")
-    ? t("voicePanel.loading")
-    : states.includes("error")
-      ? t("voicePanel.error")
-      : sttDownload === "needed" && !sttLoaded
-          ? t("voicePanel.downloadNeeded")
-          : t("voicePanel.ready", {
-            n: states.filter((s) => s === "loaded").length,
-          });
+  const summary =
+    chatModel !== "ready"
+      ? t(
+          chatModel === "switching"
+            ? "voicePanel.chatModelLoading"
+            : "voicePanel.chatModelWaiting",
+        )
+      : sttDownload === "downloading"
+        ? t("voicePanel.downloadingTranscriber")
+        : states.includes("loading")
+          ? t("voicePanel.loading")
+          : states.includes("error")
+            ? t("voicePanel.error")
+            : sttDownload === "needed" && !sttLoaded
+              ? t("voicePanel.downloadNeeded")
+              : t("voicePanel.ready", {
+                  n: states.filter((s) => s === "loaded").length,
+                });
 
   const back = () => {
     const from = role;
@@ -437,7 +467,11 @@ const VoicePanelView: FC<VoicePanelProps> = ({
         setOpen(next);
         if (!next) setRole(null);
         // Leaving "configuring" set would hide the voice and dictate buttons.
-        if (!next && composer && useChatRuntimeStore.getState().voiceMode === "configuring") {
+        if (
+          !next &&
+          composer &&
+          useChatRuntimeStore.getState().voiceMode === "configuring"
+        ) {
           focusAfterCancelRef.current =
             anchorRef.current?.closest(".aui-composer-action-wrapper") ?? null;
           requestVoiceOff();
@@ -466,32 +500,35 @@ const VoicePanelView: FC<VoicePanelProps> = ({
               />
             </button>
           ) : (
-          <button
-            type="button"
-            aria-label={t("voicePanel.pillAria")}
-            className="flex !h-8.5 min-w-0 items-center gap-2 rounded-[10px] pl-3 pr-1.5 text-sm transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {states.includes("loading") || chatModel === "switching" ? (
-              <Spinner className="size-3.5 shrink-0 text-amber-500" />
-            ) : (
+            <button
+              type="button"
+              aria-label={t("voicePanel.pillAria")}
+              className="flex !h-8.5 min-w-0 items-center gap-2 rounded-[10px] pl-3 pr-1.5 text-sm transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {states.includes("loading") || chatModel === "switching" ? (
+                <Spinner className="size-3.5 shrink-0 text-amber-500" />
+              ) : (
+                <HugeiconsIcon
+                  icon={AiSpeechIcon}
+                  strokeWidth={1.75}
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    voicePillIconClass(states),
+                  )}
+                />
+              )}
+              <span className="whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
+                {t("voicePanel.pill")}
+              </span>
+              <span className="truncate text-xs leading-tight text-muted-foreground">
+                {summary}
+              </span>
               <HugeiconsIcon
-                icon={AiSpeechIcon}
+                icon={ChevronDownStandardIcon}
                 strokeWidth={1.75}
-                className={cn("size-3.5 shrink-0", voicePillIconClass(states))}
+                className="size-3.5 shrink-0 text-muted-foreground"
               />
-            )}
-            <span className="whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              {t("voicePanel.pill")}
-            </span>
-            <span className="truncate text-xs leading-tight text-muted-foreground">
-              {summary}
-            </span>
-            <HugeiconsIcon
-              icon={ChevronDownStandardIcon}
-              strokeWidth={1.75}
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-          </button>
+            </button>
           )}
         </PopoverTrigger>
       </div>
@@ -510,7 +547,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
           const wrapper = focusAfterCancelRef.current;
           if (!wrapper) return;
           focusAfterCancelRef.current = null;
-          const startButton = wrapper.querySelector<HTMLElement>("button[data-voice-start]");
+          const startButton = wrapper.querySelector<HTMLElement>(
+            "button[data-voice-start]",
+          );
           if (!startButton) return;
           event.preventDefault();
           startButton.focus();
@@ -547,61 +586,68 @@ const VoicePanelView: FC<VoicePanelProps> = ({
         ) : (
           <div className="flex flex-col gap-0.5">
             <div role="list" className="flex flex-col gap-0.5">
-            {ROLES.map((r) => {
-              const row = rows[r];
-              return (
-                <div role="listitem" key={r}>
-                  <button
-                    ref={(el) => {
-                      rowRefs.current[r] = el;
-                    }}
-                    type="button"
-                    disabled={!row.enabled}
-                    onClick={() => setRole(r)}
-                    className={ROW}
-                  >
-                    <span className="w-[calc(4.75rem*var(--ui-font-scale,1))] shrink-0 text-ui-13 text-muted-foreground">
-                      {t(`voicePanel.roles.${r}`)}
-                    </span>
-                    <span
-                      // Two lines, not an ellipsis: one line held ~10 characters at 320 px.
-                      className="line-clamp-2 min-w-0 flex-1 leading-tight [overflow-wrap:anywhere]"
-                      title={row.title ?? row.name}
+              {ROLES.map((r) => {
+                const row = rows[r];
+                return (
+                  <div role="listitem" key={r}>
+                    <button
+                      ref={(el) => {
+                        rowRefs.current[r] = el;
+                      }}
+                      type="button"
+                      disabled={!row.enabled}
+                      onClick={() => setRole(r)}
+                      className={ROW}
                     >
-                      {row.name}
-                    </span>
-                    {/* Title is hover-only; this sr-only copy is what screen readers read. */}
-                    {row.title ? <span className="sr-only">{row.title}</span> : null}
-                    {row.state && (
-                      <StateTag
-                        state={row.state}
-                        idle={row.unset || (!started && row.state === "not_loaded")}
-                        label={t(
-                          row.unset
-                            ? "voicePanel.state.notSetUp"
-                            : r === "transcribe" && downloadOnStart
-                              ? "voicePanel.state.downloadsOnStart"
-                              : !started && row.state === "not_loaded"
-                                ? "voicePanel.state.loadsOnStart"
-                                : (row.label ?? STATE_KEY[row.state]),
-                        )}
+                      <span className="w-[calc(4.75rem*var(--ui-font-scale,1))] shrink-0 text-ui-13 text-muted-foreground">
+                        {t(`voicePanel.roles.${r}`)}
+                      </span>
+                      <span
+                        // Two lines, not an ellipsis: one line held ~10 characters at 320 px.
+                        className="line-clamp-2 min-w-0 flex-1 leading-tight [overflow-wrap:anywhere]"
+                        title={row.title ?? row.name}
+                      >
+                        {row.name}
+                      </span>
+                      {/* Title is hover-only; this sr-only copy is what screen readers read. */}
+                      {row.title ? (
+                        <span className="sr-only">{row.title}</span>
+                      ) : null}
+                      {row.state && (
+                        <StateTag
+                          state={row.state}
+                          idle={
+                            row.unset ||
+                            (!started && row.state === "not_loaded")
+                          }
+                          label={t(
+                            row.unset
+                              ? "voicePanel.state.notSetUp"
+                              : r === "transcribe" && downloadOnStart
+                                ? "voicePanel.state.downloadsOnStart"
+                                : !started && row.state === "not_loaded"
+                                  ? "voicePanel.state.loadsOnStart"
+                                  : (row.label ?? STATE_KEY[row.state]),
+                          )}
+                        />
+                      )}
+                      <HugeiconsIcon
+                        icon={ChevronRightStandardIcon}
+                        strokeWidth={1.75}
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
                       />
-                    )}
-                    <HugeiconsIcon
-                      icon={ChevronRightStandardIcon}
-                      strokeWidth={1.75}
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-              );
-            })}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
             {started && sttDownload === "needed" && !sttLoaded && (
               <div className="mt-1 flex items-center gap-3 border-t border-border/60 pb-1 pl-2.5 pr-1 pt-2">
                 <p className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground">
-                  {t("voicePanel.transcriberMissing", { model: rows.transcribe.name })}
+                  {t("voicePanel.transcriberMissing", {
+                    model: rows.transcribe.name,
+                  })}
                 </p>
                 <Button
                   type="button"
@@ -624,11 +670,24 @@ const VoicePanelView: FC<VoicePanelProps> = ({
                 )}
               >
                 <span className="min-w-0 flex-1">
-                  <span id={`${uid}-think`} className={cn("block text-sm", !chatThinks && "text-muted-foreground")}>
+                  <span
+                    id={`${uid}-think`}
+                    className={cn(
+                      "block text-sm",
+                      !chatThinks && "text-muted-foreground",
+                    )}
+                  >
                     {t("voicePanel.thinkFirst")}
                   </span>
-                  <span id={`${uid}-think-hint`} className="block text-xs leading-snug text-muted-foreground">
-                    {t(chatThinks ? "voicePanel.thinkFirstHint" : "voicePanel.thinkNeedsChatThinking")}
+                  <span
+                    id={`${uid}-think-hint`}
+                    className="block text-xs leading-snug text-muted-foreground"
+                  >
+                    {t(
+                      chatThinks
+                        ? "voicePanel.thinkFirstHint"
+                        : "voicePanel.thinkNeedsChatThinking",
+                    )}
                   </span>
                 </span>
                 <Switch
@@ -642,7 +701,10 @@ const VoicePanelView: FC<VoicePanelProps> = ({
             )}
             {!started && (
               <div className="mt-1 flex items-center gap-3 border-t border-border/60 pb-1 pl-2.5 pr-1 pt-2">
-                <p id={`${uid}-start-hint`} className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground">
+                <p
+                  id={`${uid}-start-hint`}
+                  className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground"
+                >
                   {disabled
                     ? t("voicePanel.selectChatModelFirst")
                     : downloadOnStart

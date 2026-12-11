@@ -11,6 +11,7 @@ import * as layaOutcomes from "../src/features/chat/voice/laya-outcomes.ts";
 import * as micHealth from "../src/features/chat/voice/mic-health.ts";
 import * as turnAudio from "../src/features/chat/voice/turn-audio.ts";
 import * as turnFuser from "../src/features/chat/voice/turn-fuser.ts";
+import * as voiceModeOptions from "../src/features/chat/voice/voice-mode-options.ts";
 import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
 import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -135,6 +136,7 @@ function world(
       "@/features/chat/voice/held-edit": heldEdit,
       "@/features/chat/voice/turn-audio": turnAudio,
       "@/features/chat/voice/turn-fuser": turnFuser,
+      "@/features/chat/voice/voice-mode-options": voiceModeOptions,
       "@/features/chat/voice/turn-end": loadWithStubs(new URL("../src/features/chat/voice/turn-end.ts", import.meta.url), {
         "@/features/auth": { authFetch: () => Promise.reject(new Error("offline")) },
       }),

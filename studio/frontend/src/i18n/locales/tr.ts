@@ -1176,6 +1176,7 @@ export const tr = {
       "Değiştirdiğinizde hemen yüklenmeye başlar; sonraki karar onu kullanır.",
     decideGroupFineTunes: "İnce ayarlı",
     decideOwnerOnly: "Bunu yalnızca kurulum sahibi değiştirebilir",
+    decideUnavailable: "Kullanılamıyor",
     decideSwitchFailed: "Karar modeli değiştirilemedi. Tekrar deneyin.",
     tabRecommended: "Önerilen",
     searchPlaceholder: "Karar modellerinde ara…",

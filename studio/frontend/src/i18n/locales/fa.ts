@@ -1178,6 +1178,7 @@ export const fa = {
       "با تغییر، بارگیری بی‌درنگ آغاز می‌شود و تصمیم بعدی از آن استفاده می‌کند.",
     decideGroupFineTunes: "تنظیم‌دقیق‌شده",
     decideOwnerOnly: "فقط مالک نصب می‌تواند این را تغییر دهد",
+    decideUnavailable: "در دسترس نیست",
     decideSwitchFailed: "تغییر مدل تصمیم‌گیری ممکن نشد. دوباره تلاش کنید.",
     tabRecommended: "پیشنهادی",
     searchPlaceholder: "جستجوی مدل‌های تصمیم‌گیری…",

@@ -4580,6 +4580,7 @@ export const it = {
     decideHint: "Un cambio inizia subito a caricarsi; la prossima decisione lo usa.",
     decideGroupFineTunes: "Ottimizzati",
     decideOwnerOnly: "Solo il proprietario dell'installazione può modificarlo",
+    decideUnavailable: "Non disponibile",
     decideSwitchFailed: "Impossibile cambiare il modello decisionale. Riprova.",
     tabRecommended: "Consigliati",
     searchPlaceholder: "Cerca modelli decisionali…",

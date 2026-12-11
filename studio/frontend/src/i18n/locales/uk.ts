@@ -1188,6 +1188,7 @@ export const uk = {
       "Після перемикання завантаження починається одразу; наступне рішення використає її.",
     decideGroupFineTunes: "Донавчені",
     decideOwnerOnly: "Змінити це може лише власник інсталяції",
+    decideUnavailable: "Недоступно",
     decideSwitchFailed: "Не вдалося перемкнути модель рішень. Спробуйте ще раз.",
     tabRecommended: "Рекомендовані",
     searchPlaceholder: "Пошук моделей рішень…",

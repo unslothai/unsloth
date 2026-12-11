@@ -1086,6 +1086,7 @@ export const hi = {
     decideHint: "बदलते ही लोड शुरू हो जाता है; अगला फ़ैसला इसी से होगा।",
     decideGroupFineTunes: "फ़ाइन-ट्यून किए गए",
     decideOwnerOnly: "इसे केवल इंस्टॉलेशन का मालिक बदल सकता है",
+    decideUnavailable: "उपलब्ध नहीं",
     decideSwitchFailed: "फ़ैसला मॉडल नहीं बदला जा सका। फिर से कोशिश करें।",
     tabRecommended: "सुझाए गए",
     searchPlaceholder: "फ़ैसला मॉडल खोजें…",

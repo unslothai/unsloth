@@ -1086,6 +1086,7 @@ export const ar = {
     decideHint: "يبدأ التبديل بالتحميل فورًا، ويستخدمه القرار التالي.",
     decideGroupFineTunes: "مضبوطة بدقة",
     decideOwnerOnly: "يمكن لمالك التثبيت فقط تغيير هذا",
+    decideUnavailable: "غير متاح",
     decideSwitchFailed: "تعذّر تبديل نموذج القرار. حاول مرة أخرى.",
     tabRecommended: "الموصى بها",
     searchPlaceholder: "البحث في نماذج القرار…",

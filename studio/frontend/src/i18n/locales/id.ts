@@ -1182,6 +1182,7 @@ export const id = {
       "Peralihan langsung mulai dimuat; keputusan berikutnya akan menggunakannya.",
     decideGroupFineTunes: "Hasil fine-tune",
     decideOwnerOnly: "Hanya pemilik instalasi yang dapat mengubah ini",
+    decideUnavailable: "Tidak tersedia",
     decideSwitchFailed: "Tidak dapat mengganti model keputusan. Coba lagi.",
     tabRecommended: "Direkomendasikan",
     searchPlaceholder: "Cari model keputusan…",

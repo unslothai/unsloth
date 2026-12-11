@@ -1086,6 +1086,7 @@ export const ja = {
     decideHint: "切り替えるとすぐに読み込みを始め、次の判定から使われます。",
     decideGroupFineTunes: "ファインチューニング済み",
     decideOwnerOnly: "変更できるのはインストールの所有者だけです",
+    decideUnavailable: "利用できません",
     decideSwitchFailed: "判定モデルを切り替えられませんでした。もう一度お試しください。",
     tabRecommended: "おすすめ",
     searchPlaceholder: "判定モデルを検索…",

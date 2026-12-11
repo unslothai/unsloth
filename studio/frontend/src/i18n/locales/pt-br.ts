@@ -1087,6 +1087,7 @@ export const ptBR = {
     decideHint: "Uma troca começa a carregar agora; a próxima decisão a usa.",
     decideGroupFineTunes: "Ajustados",
     decideOwnerOnly: "Só o proprietário da instalação pode alterar isto",
+    decideUnavailable: "Indisponível",
     decideSwitchFailed: "Não foi possível trocar o modelo de decisão. Tente novamente.",
     tabRecommended: "Recomendados",
     searchPlaceholder: "Pesquisar modelos de decisão…",

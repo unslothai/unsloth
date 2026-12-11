@@ -1183,6 +1183,7 @@ export const cs = {
       "Po přepnutí se model hned začne načítat; použije ho další rozhodnutí.",
     decideGroupFineTunes: "Doladěné",
     decideOwnerOnly: "Toto může změnit jen vlastník instalace",
+    decideUnavailable: "Nedostupné",
     decideSwitchFailed: "Rozhodovací model se nepodařilo přepnout. Zkuste to znovu.",
     tabRecommended: "Doporučené",
     searchPlaceholder: "Hledat rozhodovací modely…",
