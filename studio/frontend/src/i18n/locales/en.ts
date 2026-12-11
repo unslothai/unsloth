@@ -5516,6 +5516,7 @@ export const en = {
       newest: "Newest",
     },
     select: "Select",
+    settings: "Character settings",
     selectedCount: "{count} selected",
     startGroupChat: "Start group chat",
     groupNeedsTwo: "Pick at least two characters",

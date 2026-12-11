@@ -85,3 +85,8 @@ test("API page: info glyph before the chevron, hover-only hints, and a per-reque
 test("Settings marks the Characters tab as New", () => {
   assert.match(read("features/settings/settings-dialog.tsx"), /labelKey: "settings\.tabs\.characters",\s*icon: MaskTheater02Icon,\s*badgeKey: "shell\.navigation\.newBadge",/);
 });
+
+test("the Characters page has a settings button beside Select that opens Settings > Characters", () => {
+  const library = read("features/characters/components/characters-library.tsx");
+  assert.match(library, /aria-label=\{t\("characters\.settings"\)\}[\s\S]*?openDialog\("characters"\)/);
+});
