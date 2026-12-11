@@ -156,6 +156,9 @@ _SHARD_ALIASES = {}
 
 
 def _shard_alias(local):
+    if torch.compiler.is_compiling():
+        # data_ptr would break the graph, and without it a rebound storage (local.set_) would reuse a stale alias
+        return local.detach()
     key = id(local)
     seen = _SHARD_ALIASES.get(key)
     if seen is not None and seen[0]() is local:
