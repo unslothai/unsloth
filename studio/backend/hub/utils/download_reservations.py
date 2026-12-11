@@ -40,7 +40,9 @@ def claim(
     with ledger.acquire(timeout = _LEDGER_LOCK_TIMEOUT_SECONDS):
         reserved = 0
         counted = {
-            (str(root), repo_type, repo_id.lower(), blob_hash) for blob_hash, _, _ in files if blob_hash
+            (str(root), repo_type, repo_id.lower(), blob_hash)
+            for blob_hash, _, _ in files
+            if blob_hash
         }
         for path in parent.glob("*.json"):
             owner = FileLock(f"{path}.lock")

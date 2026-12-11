@@ -729,7 +729,10 @@ def _verify_completed_download(
 
 
 def _preflight_disk_space(
-    repo_type: str, repo_id: str, expected_files: list, commit_hash: str | None = None
+    repo_type: str,
+    repo_id: str,
+    expected_files: list,
+    commit_hash: str | None = None,
 ) -> None:
     """Fail fast when the active HF cache filesystem cannot hold what is left to download. Fail-open: any inability to size the work or read free space skips the check, so a real download is never blocked by an estimation gap."""
     from hub.utils import download_reservations
