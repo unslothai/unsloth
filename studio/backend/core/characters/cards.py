@@ -41,6 +41,8 @@ MAX_SHORT_CHARS = 200
 MAX_GREETINGS = 64
 MAX_TAGS = 64
 MAX_TAG_CHARS = 100
+# Where a character's read-aloud voice lives; it names this install's saved voices, so cards never carry it.
+VOICE_EXTENSION = "unsloth_voice"
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
 _AVATAR_FORMATS = {
@@ -414,6 +416,7 @@ def normalize_card(
             "This file is not a character card: it has a name but no description, personality, scenario or greeting."
         )
     extensions = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
+    extensions = {k: v for k, v in extensions.items() if k != VOICE_EXTENSION}
     talkativeness = extensions.get("talkativeness", card.get("talkativeness", 0.5))
     try:
         talkativeness = float(talkativeness)
@@ -640,6 +643,7 @@ def _overlay(character: dict, data: dict) -> dict:
     data["tags"] = list(character.get("tags") or [])
     extensions = dict(data["extensions"]) if isinstance(data.get("extensions"), dict) else {}
     extensions.update(character.get("extensions") or {})
+    extensions.pop(VOICE_EXTENSION, None)
     extensions["talkativeness"] = character.get("talkativeness", 0.5)
     extensions["fav"] = bool(character.get("favorite"))
     if character.get("depthPrompt"):

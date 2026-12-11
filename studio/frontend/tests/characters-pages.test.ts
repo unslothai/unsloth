@@ -65,7 +65,7 @@ test("the save body clears an empty note and book and drops blank alternate gree
   assert.equal(fields.name, "Mara");
   assert.deepEqual(fields.alternateGreetings, ["hi"]);
   assert.equal("depthPrompt" in fields, false);
-  assert.deepEqual(clear, ["depthPrompt", "characterBook"]);
+  assert.deepEqual(clear, ["depthPrompt", "characterBook", "voice"]);
 });
 
 test("the token estimate counts every field sent each turn", () => {

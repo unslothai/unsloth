@@ -17,6 +17,7 @@ import {
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
+  Mic01Icon,
   QuillWrite02Icon,
   SourceCodeIcon,
   UserGroupIcon,
@@ -28,7 +29,8 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
-import { addTags, MAX_TAG_CHARS, permanentPromptText } from "../draft";
+import { VoiceEditor } from "../components/editor/voice-editor";
+import { addTags, hasVoice, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
@@ -128,6 +130,15 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             onFirstMes={(text) => set("firstMes", text)}
             onAlternates={(alternates) => set("alternateGreetings", alternates)}
           />
+
+          <EditorSection icon={Mic01Icon} title={t("characters.voice.section")} defaultOpen={hasVoice(draft.voice)}>
+            <VoiceEditor
+              voice={draft.voice}
+              name={draft.name}
+              greeting={draft.firstMes}
+              onChange={(voice) => set("voice", voice)}
+            />
+          </EditorSection>
 
           <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             {t("characters.editor.advanced")}

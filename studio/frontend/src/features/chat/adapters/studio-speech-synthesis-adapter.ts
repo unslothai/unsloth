@@ -18,6 +18,8 @@ import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { markdownToSpeechText } from "../utils/speech-text";
 import { splitIntoSentences } from "../voice/speech-text";
 import { canProbeLinuxVoice, linuxVoiceAvailable, speakLinuxVoice } from "../voice/linux-system-voice";
+import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-model-loader";
+import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
 import { planTtsChunk } from "../voice/tts-chunk-plan";
 
 /** "default" resolves to the platform's default voice; undefined lets the browser pick. */
@@ -238,11 +240,15 @@ function defaultDeviceVoice(
 export function createConfiguredUtterance(
   text: string,
   lang?: string,
+  override?: SpeechVoiceOverride | null,
 ): SpeechSynthesisUtterance {
   const { ttsVoiceURI, ttsRate, ttsPitch, ttsVolume } =
     useVoiceSettingsStore.getState();
   const utterance = new SpeechSynthesisUtterance(text);
-  const picked = findTtsVoice(ttsVoiceURI, lang) ?? defaultTtsVoice();
+  const picked =
+    (override?.systemVoiceURI ? findTtsVoice(override.systemVoiceURI, lang) : undefined) ??
+    findTtsVoice(ttsVoiceURI, lang) ??
+    defaultTtsVoice();
   // A voice reads another language's text with its own sounds, or not at all.
   const voice =
     lang && (!picked || langBase(picked.lang) !== langBase(lang))
@@ -255,8 +261,8 @@ export function createConfiguredUtterance(
     // No voice of that language is listed (yet): the tag lets the browser choose one.
     utterance.lang = lang;
   }
-  utterance.rate = ttsRate;
-  utterance.pitch = ttsPitch;
+  utterance.rate = override?.rate ?? ttsRate;
+  utterance.pitch = override?.pitch ?? ttsPitch;
   utterance.volume = ttsVolume;
   return utterance;
 }
@@ -287,6 +293,7 @@ function readAloudError(
   detail: string,
   model: string | null,
   voiceId: string,
+  characterVoice = false,
 ): Error {
   if (/no model loaded|not an audio model/i.test(detail)) {
     return new Error(
@@ -302,6 +309,10 @@ function readAloudError(
   // Only this 404 is about the voice; another one (a model hidden from the account) must not
   // drop the user's choice.
   if (voiceId && /saved voice no longer exists/i.test(detail)) {
+    // A character's own voice is fixed in its editor; the Settings choice stays.
+    if (characterVoice) {
+      return new Error("This character's saved voice no longer exists. Pick another one in the character's Voice section.");
+    }
     useVoiceSettingsStore.getState().setTtsStudioVoiceId("");
     return new Error(
       "The saved voice for read aloud no longer exists. Read aloud now uses the model's own voice.",
@@ -318,9 +329,13 @@ function readAloudError(
 export async function generateStudioTtsAudio(
   text: string,
   signal?: AbortSignal,
+  voiceId?: string,
+  speechModel?: { path: string; variant?: string; automatic: boolean },
 ): Promise<string> {
-  const { ttsStudioVoiceId } = useVoiceSettingsStore.getState();
-  const model = await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
+  const ttsStudioVoiceId = voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
+  const model = speechModel
+    ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
+    : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -342,6 +357,7 @@ export async function generateStudioTtsAudio(
       formatApiErrorBody(body) ?? `HTTP ${response.status}`,
       model,
       ttsStudioVoiceId,
+      Boolean(voiceId),
     );
   }
   const data = (await response.json()) as {
@@ -362,6 +378,7 @@ export async function generateStudioTtsAudio(
 export async function generateCustomTtsAudio(
   text: string,
   signal?: AbortSignal,
+  voiceName?: string,
 ): Promise<string> {
   const providersState = useExternalProvidersStore.getState();
   if (!providersState.connectionsEnabled) {
@@ -372,7 +389,7 @@ export async function generateCustomTtsAudio(
   const { ttsProviderId, ttsProviderModel, ttsProviderVoice } =
     useVoiceSettingsStore.getState();
   const model = ttsProviderModel.trim();
-  const voice = ttsProviderVoice.trim() || "alloy";
+  const voice = voiceName?.trim() || ttsProviderVoice.trim() || "alloy";
   if (!ttsProviderId || !model) {
     throw new Error(
       "Custom TTS is not configured. Pick a connection and model in Settings → Voice.",
@@ -486,8 +503,10 @@ function speakWithBackendAudio(
     unplayed?: string,
   ) => void,
   markRunning: () => void,
+  rateOverride?: number,
 ): { cancel: () => void } {
-  const { ttsRate, ttsVolume } = useVoiceSettingsStore.getState();
+  const { ttsVolume } = useVoiceSettingsStore.getState();
+  const ttsRate = rateOverride ?? useVoiceSettingsStore.getState().ttsRate;
   const controller = new AbortController();
   const chunks = readAloudChunks(text);
   let audio: HTMLAudioElement | null = null;
@@ -603,7 +622,9 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     lang?: string,
     options?: { systemFallback?: boolean },
   ): SpeechSynthesisAdapter.Utterance {
-    const text = markdownToSpeechText(stripSearchImageTokens(spokenText));
+    const routed = routeSpeech(spokenText);
+    const voice = routed?.voice ?? null;
+    const text = markdownToSpeechText(stripSearchImageTokens(routed ? routed.text : spokenText));
     const subscribers = new Set<() => void>();
 
     const handleEnd = (
@@ -616,16 +637,19 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         error !== "interrupted" &&
         error !== "canceled"
       ) {
-        toast.error(
-          error instanceof Error ? error.message : "Read aloud failed.",
-        );
+        if (error instanceof SpeechModelNotLoadedError) toast.info(error.message);
+        else
+          toast.error(
+            error instanceof Error ? error.message : "Read aloud failed.",
+          );
       }
       res.status = { type: "ended", reason, error };
       for (const handler of subscribers) handler();
     };
 
     let cancelImpl: () => void;
-    const { ttsEngine } = useVoiceSettingsStore.getState();
+    const ttsEngine = voice?.engine ?? useVoiceSettingsStore.getState().ttsEngine;
+    const automatic = speechIsAutomatic();
 
     const res: SpeechSynthesisAdapter.Utterance = {
       status: { type: "starting" },
@@ -654,12 +678,14 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
     const speakWithSystemVoice = (spoken: string, native: boolean) => {
       if (native) {
-        const { ttsRate: rate, ttsPitch: pitch, ttsVolume: volume } = useVoiceSettingsStore.getState();
+        const { ttsRate, ttsPitch, ttsVolume: volume } = useVoiceSettingsStore.getState();
+        const rate = voice?.rate ?? ttsRate;
+        const pitch = voice?.pitch ?? ttsPitch;
         res.status = { type: "running" };
         cancelImpl = speakLinuxVoice({ text: spoken, lang, rate, pitch, volume }, handleEnd);
         return;
       }
-      const utterance = createConfiguredUtterance(spoken, lang);
+      const utterance = createConfiguredUtterance(spoken, lang, voice);
       utterance.addEventListener("end", () => handleEnd("finished"));
       utterance.addEventListener("error", (e) => handleEnd("error", e.error));
 
@@ -696,10 +722,10 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     };
 
     const speakWithModel = () => {
-      const generate =
+      const generate = (chunk: string, signal?: AbortSignal) =>
         ttsEngine === "custom"
-          ? generateCustomTtsAudio
-          : generateStudioTtsAudio;
+          ? generateCustomTtsAudio(chunk, signal, voice?.providerVoice)
+          : generateStudioTtsAudio(chunk, signal, voice?.studioVoiceId, voice?.studioModel ? { path: voice.studioModel, variant: voice.studioModelVariant, automatic } : undefined);
       const onEnd = (
         reason: "finished" | "error" | "cancelled",
         error?: unknown,
@@ -718,12 +744,17 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         }
         handleEnd(reason, error);
       };
-      const session = speakWithBackendAudio(generate, text, onEnd, () => {
-        if (res.status.type === "ended") return;
-        // The adapter contract drives UI state off these subscribe callbacks.
-        res.status = { type: "running" };
-        for (const handler of subscribers) handler();
-      });
+      const session = speakWithBackendAudio(
+        generate,
+        text,
+        onEnd,
+        () => {
+          if (res.status.type === "ended") return;
+          res.status = { type: "running" };
+          for (const handler of subscribers) handler();
+        },
+        voice?.rate,
+      );
       cancelImpl = session.cancel;
     };
 
