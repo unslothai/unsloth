@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""apply_expert_parallel refuses on every rank when one rank refuses (gloo CPU, 2 ranks, fp32): no rank
-shards its experts and walks into collectives a refusing peer never enters."""
 
 import multiprocessing
 import os
@@ -22,7 +20,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "_shared"))
 
 REPO = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
-EXPERTS = ".mlp.experts."  # fused stacks on transformers 5, per-expert Linear lists on 4.x
+EXPERTS = ".mlp.experts."
 
 
 def _case(rank, world, tmp, stale_rank):
@@ -41,7 +39,7 @@ def _case(rank, world, tmp, stale_rank):
     )
     out = {"ep_native": epn.__file__, "shapes": shapes, "numel": numel}
     if rank == stale_rank:
-        # A stand-in kept for another rank of this mesh: check_remote_layout refuses it on this rank only.
+        # Fake remote layout on this rank only: check_remote_layout refuses it.
         name, p = next((k, p) for k, p in model.named_parameters() if EXPERTS in k)
         setattr(
             p,
@@ -84,7 +82,7 @@ def _worker(rank, world, tmp, kwargs):
     )
     try:
         res = _case(rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"crash": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -120,7 +118,7 @@ def test_ep_apply_one_rank_refusing_refuses_every_rank_unchanged():
     assert all(r is not None and "crash" not in r for r in results), results
     here = os.path.dirname(HERE)
     for r in results:
-        assert r["ep_native"].startswith(here), (r["ep_native"], here)  # this tree's code
+        assert r["ep_native"].startswith(here), (r["ep_native"], here)
     zero, one = results
     assert one["error"] is not None and "same ep mesh" in one["error"], one["error"]
     assert zero["error"] is not None, "rank 0 sharded while rank 1 refused"
@@ -134,5 +132,4 @@ def test_ep_apply_all_ranks_valid_still_shards():
     assert all(r is not None and "crash" not in r for r in results), results
     for r in results:
         assert r["error"] is None and r["is_ep"] and r.get("forward"), r
-        # each rank keeps half of the routed experts' weights in memory
         assert r["numel"] and r["numel_after"] * 2 == r["numel"], (r["numel"], r["numel_after"])

@@ -969,8 +969,7 @@ def _fsdp2():
 
 
 def _ep_setup_plan(model, mesh, world):
-    """Every check apply_expert_parallel makes before it changes a module, and the blocks it will shard.
-    Raises on a refusal; changes nothing."""
+    """The checks apply_expert_parallel makes before changing a module; raises on refusal, changes nothing."""
     tpn = _tpn()
     ep_refuse_composition(model)
     ep_mesh, rep_mesh = _split_mesh(mesh)
@@ -1032,8 +1031,6 @@ def _ep_setup_plan(model, mesh, world):
 
 
 def _agree_on_ep_plan(ep, sharded, listed, fused_lists):
-    """Collective after a passing vote: every rank shards the same blocks the same way, else every rank
-    refuses alike (each block's expert exchange is a collective over the ep group)."""
     import torch.distributed as dist
 
     plan = (
@@ -1054,9 +1051,7 @@ def _agree_on_ep_plan(ep, sharded, listed, fused_lists):
 
 
 def apply_expert_parallel(model, mesh = None):
-    """Shard MoE blocks' routed experts by index over the ep ranks once LoRA is attached; mesh is
-    1-D ep over all ranks or 2-D (replicas, ep), whose groups are replicas (expert grads summed);
-    every rank is data parallel; blocks whose experts cannot be cut exactly stay whole."""
+    """Shard MoE blocks' routed experts by index over ep ranks; blocks that cannot be cut exactly stay whole."""
     import torch.distributed as dist
 
     tpn = _tpn()
@@ -1072,8 +1067,7 @@ def apply_expert_parallel(model, mesh = None):
         error = None
     except Exception as exc:
         error = exc
-    # One vote before any module changes: a rank whose plan raised (a stale preloaded layout on one rank
-    # only) would otherwise leave its peers sharding and waiting in collectives it never enters.
+    # Vote before any module changes: a rank whose plan alone raised would strand its peers in collectives.
     if world > 1:
         fsdp2 = _fsdp2()
         if not fsdp2._all_ranks_agree(error is None, None):
