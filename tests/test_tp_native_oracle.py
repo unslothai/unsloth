@@ -439,9 +439,14 @@ def test_shard_slice_unpermute_round_trip():
     "repo,overrides,tp,match",
     [
         (LLAMA, {"num_attention_heads": 4, "num_key_value_heads": 4}, 3, "num_attention_heads = 4"),
-        (QWEN3, {"num_attention_heads": 6, "num_key_value_heads": 3}, 2, "num_key_value_heads = 3"),
-        # num_key_value_heads < tp is replicated (test_tp_kv_replicated_gloo.py) only when tp is a multiple of it.
-        (GEMMA3, {"num_attention_heads": 12, "num_key_value_heads": 3}, 4, "not a multiple of it"),
+        # num_key_value_heads that tp does not divide is replicated and spread over the query heads
+        # (test_tp_kv_replicated_gloo.py), except from a fused qkv projection.
+        (
+            PHI3,
+            {"hidden_size": 96, "num_attention_heads": 12, "num_key_value_heads": 6},
+            4,
+            "num_key_value_heads = 6 .* fused into",
+        ),
         (MISTRAL, {}, 2, "intermediate_size = 37"),
         (OLMO2, {}, 2, "normalizes .* features, not one head"),
         (DEEPSEEK_V3, {}, 2, "latent attention"),

@@ -5,6 +5,7 @@ import { RESUME_INSTRUCTION, WORK_RESUME_KEY, withResumeToolReceipts } from "../
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
+import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
@@ -6212,6 +6213,16 @@ export function createOpenAIStreamAdapter(
             }
           : {}),
       });
+      // Before the audio branch, which returns early: its replies are captioned too.
+      const modelStamp: ModelStamp = {
+        modelId: params.checkpoint,
+        ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
+        ...((externalSelection?.modelId ?? selectedModelSummary?.name)
+          ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
+          : {}),
+        providerType: externalProvider?.providerType ?? "local",
+        ...(externalProvider?.name ? { providerName: externalProvider.name } : {}),
+      };
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
         if (workResume) {
           throw new Error("Choose a chat model to resume this conversation.");
@@ -6223,7 +6234,7 @@ export function createOpenAIStreamAdapter(
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
           // Group rounds read the speaker and plan off the reply, audio ones included.
-          const audioMetadata = characterRun ? { metadata: { custom: roleplayCustom } } : {};
+          const audioMetadata = { metadata: { custom: { modelStamp, ...roleplayCustom } } };
           yield {
             content: [{ type: "text" as const, text: "Generating audio..." }],
             ...audioMetadata,
@@ -6441,6 +6452,7 @@ export function createOpenAIStreamAdapter(
       let quoteCut = false;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
+        modelStamp,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -9603,6 +9615,7 @@ export function createOpenAIStreamAdapter(
                   }
                 : undefined,
               responseDetails: buildResponseDetails(finishedAt),
+              modelStamp,
               timing: finalTiming,
               ...generationCustom(),
               ...roleplayCustom,

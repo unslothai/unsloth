@@ -35,6 +35,7 @@ STATS = {"fused": 0, "stock": 0}
 _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
 _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
+_ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
 
 
 def row_mod_enabled() -> bool:
@@ -291,9 +292,12 @@ def _race_ms(fn: Any, reps: int = 7) -> float:
 
 
 def _check(device: Any, dtype: Any, dim: int) -> dict:
+    """Bit-exact check, then the timed race. Optional: any failure in either (an OOM from the probe's own tensors
+    on a tightly placed card, a JIT / launch / timing error) keeps the stock math and is never stored."""
     import torch
 
     exact = True
+    ms: dict = {}
     try:
         for seed in (21, 22, 23):
             x, (s0, s1, s2, s3, s4, s5), idx, out = _probe(device, dtype, dim, seed)
@@ -307,20 +311,23 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
                 exact = False
             if not exact:
                 break
-    except torch.OutOfMemoryError:
-        raise
-    except Exception:  # noqa: BLE001 - a JIT / launch failure keeps the stock math
+        if exact:
+            x, (s0, s1, s2, *_rest), idx, out = _probe(
+                device, dtype, dim, 29, rows = 4096, table_rows = 3
+            )
+            ms["stock"] = _race_ms(
+                lambda: (
+                    reference_modulate(x, s1, s0, idx),
+                    reference_gated_residual(x, s2, out, idx),
+                )
+            )
+            ms["fused"] = _race_ms(
+                lambda: (_launch_modulate(x, s1, s0, idx), _launch_gated(x, s2, out, idx))
+            )
+    except Exception:  # noqa: BLE001 - incl. OutOfMemoryError: the render keeps the stock math, as without the probe
         exact = False
+        ms = {}
         _CHECK_ERRORS[0] += 1
-    ms: dict = {}
-    if exact:
-        x, (s0, s1, s2, *_rest), idx, out = _probe(device, dtype, dim, 29, rows = 4096, table_rows = 3)
-        ms["stock"] = _race_ms(
-            lambda: (reference_modulate(x, s1, s0, idx), reference_gated_residual(x, s2, out, idx))
-        )
-        ms["fused"] = _race_ms(
-            lambda: (_launch_modulate(x, s1, s0, idx), _launch_gated(x, s2, out, idx))
-        )
     use = bool(exact and ms.get("fused", float("inf")) < 0.98 * ms.get("stock", 0.0))
     return {"exact": exact, "use": use, "ms": {k: round(v, 5) for k, v in ms.items()}}
 
@@ -384,9 +391,28 @@ def verdict(x: Any) -> Optional[dict]:
         if torch.cuda.is_current_stream_capturing():
             return None
         with _LOCK:
-            if key not in _VERDICTS:
-                _VERDICTS[key] = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
-    return _VERDICTS[key]
+            found = _VERDICTS.get(key)
+            if found is None:
+                errors = _CHECK_ERRORS[0]
+                found = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                _VERDICTS[key] = found
+                if _CHECK_ERRORS[0] != errors:
+                    _ERRORED.add(key)
+    return found
+
+
+def _launch_failed(x: Any, exc: BaseException) -> None:
+    """A fused launch raised (e.g. a JIT on a cold Triton cache behind a stored winner): stock for this key until
+    the next install(). OOM propagates as from the stock math."""
+    import torch
+
+    if isinstance(exc, torch.OutOfMemoryError):
+        raise exc
+    index = x.device.index if x.device.index is not None else torch.cuda.current_device()
+    with _LOCK:
+        key = (index, x.dtype, int(x.shape[-1]))
+        _VERDICTS[key] = {"exact": False, "use": False, "ms": {}}
+        _ERRORED.add(key)
 
 
 def _use(x: Any, idx: Any, *tables: Any) -> bool:
@@ -409,8 +435,13 @@ def modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     if _tracing():
         return reference_modulate(x, scale, shift, idx)
     if _use(x, idx, scale, shift):
-        STATS["fused"] += 1
-        return _launch_modulate(x, scale, shift, idx)
+        try:
+            y = _launch_modulate(x, scale, shift, idx)
+        except Exception as exc:  # noqa: BLE001
+            _launch_failed(x, exc)
+        else:
+            STATS["fused"] += 1
+            return y
     STATS["stock"] += 1
     return reference_modulate(x, scale, shift, idx)
 
@@ -424,8 +455,13 @@ def gated_residual(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
         and _rows(out) is not None
         and _use(residual, idx, gate)
     ):
-        STATS["fused"] += 1
-        return _launch_gated(residual, gate, out, idx)
+        try:
+            y = _launch_gated(residual, gate, out, idx)
+        except Exception as exc:  # noqa: BLE001
+            _launch_failed(residual, exc)
+        else:
+            STATS["fused"] += 1
+            return y
     STATS["stock"] += 1
     return reference_gated_residual(residual, gate, out, idx)
 
@@ -514,6 +550,10 @@ def matches_stock_block(block: Any) -> bool:
 
 def install(transformer: Any, logger: Any = None) -> int:
     """Swap every matching block's forward for the row-op form; returns the count. Never raises."""
+    with _LOCK:
+        for key in _ERRORED:
+            _VERDICTS.pop(key, None)
+        _ERRORED.clear()
     if not row_mod_enabled():
         return 0
     try:

@@ -162,7 +162,16 @@ def _masked_sdpa_needs_alignment(Q, K, attn_mask):
     )
 
 
-def _training_sdpa(*args, **kwargs):
+def _segment_training_sdpa(*args, **kwargs):
+    """Packed segments skip the no-flash cuDNN route: cuDNN loses on small calls (RTX 5090 SFT: 1.29x slower)."""
+    return _training_sdpa(*args, _no_flash_cudnn = False, **kwargs)
+
+
+def _training_sdpa(
+    *args,
+    _no_flash_cudnn = True,
+    **kwargs,
+):
     """Avoid per-length cuDNN planning on SM100 training calls, including traced forwards."""
     if len(args) >= 3 and _masked_sdpa_needs_alignment(args[0], args[1], kwargs.get("attn_mask")):
         # Pad 2..9, never 0 or 1: dynamo specialises those and recompiles.
@@ -171,20 +180,75 @@ def _training_sdpa(*args, **kwargs):
         pad = 2 + (-q_len - 2) % _MASKED_SDPA_ALIGNMENT
         Q, K, V = (F.pad(x, (0, 0, 0, pad)) for x in (Q, K, V))
         kwargs = {**kwargs, "attn_mask": _padded_bucket_mask(kwargs["attn_mask"], pad)}
-        return _training_sdpa_call(Q, K, V, *args[3:], **kwargs)[..., :q_len, :]
-    return _training_sdpa_call(*args, **kwargs)
+        return _training_sdpa_call(Q, K, V, *args[3:], _no_flash_cudnn = _no_flash_cudnn, **kwargs)[
+            ..., :q_len, :
+        ]
+    return _training_sdpa_call(*args, _no_flash_cudnn = _no_flash_cudnn, **kwargs)
 
 
-def _training_sdpa_call(*args, **kwargs):
+def _training_sdpa_call(
+    *args,
+    _no_flash_cudnn = True,
+    **kwargs,
+):
     if args and _avoids_cudnn(args[0], True):
         # Narrows the caller's sdpa_kernel policy (MATH stays math); cuDNN-only runs as asked.
         backends = _CUDNN_FREE_BACKENDS[_cudnn_free_index()]
         if backends is not None:
             with _sdpa_kernel(backends):
                 return scaled_dot_product_attention(*args, **kwargs)
+    if _no_flash_cudnn and len(args) >= 3 and _no_flash_cudnn_applies(*args[:3], **kwargs):
+        # Length-bucketed to bound cuDNN's per-length plans; aligned lengths are not padded.
+        backends = _CUDNN_FIRST_BY_INDEX[_cudnn_first_index()]
+        if backends is not None:
+            if torch.compiler.is_compiling():
+                return _cudnn_first_sdpa(backends, *args, **kwargs)
+            # Restore the full order: sdpa_kernel(set_priority) leaves disabled backends (flash) last.
+            order = torch._C._get_sdp_priority_order()
+            try:
+                return _cudnn_first_sdpa(backends, *args, **kwargs)
+            finally:
+                torch._C._set_sdp_priority_order(order)
     if len(args) >= 3 and _cudnn_length_bucket_applies(*args[:3], **kwargs):
         return _cudnn_length_bucketed_sdpa(*args, **kwargs)
     return scaled_dot_product_attention(*args, **kwargs)
+
+
+def _cudnn_first_sdpa(backends, *args, **kwargs):
+    q_len = args[0].shape[-2]
+    aligned = type(q_len) is int and q_len % max(_CUDNN_LENGTH_BUCKET, 1) == 0
+    with _sdpa_kernel(backends, set_priority = True):
+        if _CUDNN_LENGTH_BUCKET and not aligned:
+            return _cudnn_length_bucketed_sdpa(*args, **kwargs)
+        return scaled_dot_product_attention(*args, **kwargs)
+
+
+def _no_flash_cudnn_applies(
+    Q,
+    K,
+    V,
+    attn_mask = None,
+    dropout_p = 0.0,
+    is_causal = False,
+    **kwargs,
+):
+    if not _NO_FLASH_CUDNN_TRAINING or attn_mask is not None or dropout_p or not is_causal:
+        return False
+    if not (isinstance(Q, Tensor) and Q.is_cuda and Q.device.index in _NO_FLASH_CUDNN_TRAINING):
+        return False
+    if Q.dim() != 4 or K.dim() != 4 or V.dim() != 4 or Q.shape[-2] != K.shape[-2]:
+        return False
+    if Q.shape[0] * Q.shape[1] * Q.shape[-2] * Q.shape[-2] < _NO_FLASH_CUDNN_MIN_WORK:
+        return False
+    if Q.dtype not in (torch.float16, torch.bfloat16) or K.dtype != Q.dtype or V.dtype != Q.dtype:
+        return False
+    # Sequence shards under context parallelism must not be length-padded.
+    if get_cp_manager() is not None:
+        return False
+    enable_gqa = True if kwargs.get("enable_gqa", False) else False
+    return _no_flash_cudnn_ok(
+        str(Q.device), Q.dtype, Q.shape[-1], Q.shape[1], K.shape[1], enable_gqa
+    )
 
 
 def _inference_sdpa(*args, **kwargs):
@@ -349,10 +413,27 @@ try:
     _CUDNN_CHOICE = (
         int(_SDPBackend.CUDNN_ATTENTION) if hasattr(_SDPBackend, "CUDNN_ATTENTION") else None
     )
+    _CUDNN_FIRST_BACKENDS = (
+        [_SDPBackend.CUDNN_ATTENTION, _SDPBackend.EFFICIENT_ATTENTION, _SDPBackend.MATH]
+        if _CUDNN_CHOICE is not None
+        else None
+    )
+    _CUDNN_FIRST_BY_INDEX = (
+        (None,)
+        + tuple(
+            [_SDPBackend.CUDNN_ATTENTION]
+            + [b for j, b in enumerate(_CUDNN_FIRST_BACKENDS[1:]) if i >> j & 1]
+            for i in range(4)
+        )
+        if _CUDNN_FIRST_BACKENDS is not None
+        else (None,) * 5
+    )
 except Exception:
     _rerouted_sdpa = scaled_dot_product_attention
     _CUDNN_FREE_BACKENDS = (None,) * 8
     _CUDNN_CHOICE = None
+    _CUDNN_FIRST_BACKENDS = None
+    _CUDNN_FIRST_BY_INDEX = (None,) * 5
 
 
 def _per_device_backends(capabilities):
@@ -391,6 +472,51 @@ def _no_cudnn_training_devices():
 
 
 _NO_CUDNN_TRAINING = _no_cudnn_training_devices()
+
+
+def _sdpa_kernel_takes_priority():
+    """sdpa_kernel(set_priority = ...) in eager and under dynamo (block-compiled decoder layers)."""
+    try:
+        import inspect
+        from torch.nn.attention import sdpa_kernel
+        from torch._dynamo.variables.ctx_manager import SDPAKernelVariable
+
+        return "set_priority" in inspect.signature(sdpa_kernel).parameters and (
+            "set_priority" in inspect.signature(SDPAKernelVariable.create).parameters
+        )
+    except Exception:
+        return False
+
+
+def _no_flash_cudnn_training_devices():
+    """sm_80+ devices running causal training SDPA cuDNN-first on flash-less builds (all Windows wheels).
+    Mem-efficient's backward is ~3x slower there (RTX 5090 Windows: 5.39 -> 1.79 ms fwd+bwd at 2 x 2048)."""
+    if os.environ.get("UNSLOTH_SDPA_NO_FLASH_CUDNN", "1").lower() in ("0", "false", "no", "off"):
+        return frozenset()
+    if torch.version.hip is not None or not torch.cuda.is_available():
+        return frozenset()
+    try:
+        if torch.backends.cuda.is_flash_attention_available():
+            return frozenset()
+        if not torch.backends.cudnn.is_available() or not hasattr(
+            torch.backends.cuda, "cudnn_sdp_enabled"
+        ):
+            return frozenset()
+    except Exception:
+        return frozenset()
+    if _CUDNN_FIRST_BACKENDS is None or not _sdpa_kernel_takes_priority():
+        return frozenset()
+    return frozenset(
+        i
+        for i, cap in enumerate(_visible_capabilities())
+        if cap[0] >= 8 and i not in _NO_CUDNN_TRAINING
+    )
+
+
+_NO_FLASH_CUDNN_TRAINING = _no_flash_cudnn_training_devices()
+# batch x query heads x length^2 below which cuDNN's per-call cost loses (RTX 5090 Windows, 32 heads:
+# 1 x 700 0.68x, 4 x 300 0.52x, 1 x 1024 2.15x, 4 x 512 1.88x vs mem-efficient fwd+bwd).
+_NO_FLASH_CUDNN_MIN_WORK = 1 << 25
 
 
 def _decode_no_cudnn_devices():
@@ -521,6 +647,8 @@ def _xformers_runs_on(index: int) -> bool:
     if index not in _XFORMERS_PROBED:
         if _compiling():
             return False  # never probe inside a traced region; SDPA is always valid
+        # Any failure latches, OOM included: a later flip would recompile traced blocks and could change the
+        # backend between a checkpointed forward and its recompute; re-probing syncs, which CUDA graph capture forbids.
         _XFORMERS_PROBED[index] = _xformers_runs_on_device(f"cuda:{index}", supports_bf16 = True)
     return _XFORMERS_PROBED[index]
 
@@ -822,7 +950,17 @@ def _constant_probe(fn):
     return probe
 
 
+def _cudnn_first_index():
+    cuda = torch.backends.cuda
+    if not cuda.cudnn_sdp_enabled():
+        return 0
+    return (
+        1 + (1 if cuda.mem_efficient_sdp_enabled() else 0) + (2 if cuda.math_sdp_enabled() else 0)
+    )
+
+
 _sdpa_backend_state = _constant_probe(_sdpa_backend_state)
+_cudnn_first_index = _constant_probe(_cudnn_first_index)
 _sdpa_masked_choice = _constant_probe(_sdpa_masked_choice)
 _cudnn_free_index = _constant_probe(_cudnn_free_index)
 
@@ -1170,7 +1308,7 @@ def _sdpa_packed_segments(
         if gqa:
             kwargs["enable_gqa"] = True
         K_run, V_run = kv(gqa)
-        out = (_training_sdpa if training else _inference_sdpa)(
+        out = (_segment_training_sdpa if training else _inference_sdpa)(
             *_rocm_training_contiguous(Q_run, split(K_run), split(V_run)), **kwargs
         )
         outs.append(out.transpose(1, 2).flatten(0, 1))
@@ -1561,6 +1699,62 @@ def _packed_varlen_ok_eager(
 
 
 _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
+
+
+_NO_FLASH_CUDNN_OK = {}
+
+
+def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
+    """True if cuDNN is SDPA's pick here and a real fwd+bwd matches mem-efficient; cached per shape."""
+    key = (device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa)
+    if key not in _NO_FLASH_CUDNN_OK:
+        from .hf_packed_attention import _no_saved_tensor_hooks
+
+        ok = False
+        # sdpa_kernel(set_priority) leaves disabled backends last on exit: restore the full order.
+        order = torch._C._get_sdp_priority_order()
+        with torch.inference_mode(False), torch.enable_grad(), _no_saved_tensor_hooks():
+            try:
+                if _CUDNN_CHOICE is not None and (enable_gqa or n_heads == n_kv_heads):
+                    gen = torch.Generator(device = device).manual_seed(0)
+                    shape = (1, n_heads, 256, head_dim)
+                    kv_shape = (1, n_kv_heads, 256, head_dim)
+                    q = torch.randn(shape, device = device, dtype = dtype, generator = gen)
+                    k = torch.randn(kv_shape, device = device, dtype = dtype, generator = gen)
+                    v = torch.randn(kv_shape, device = device, dtype = dtype, generator = gen)
+                    go = torch.randn(shape, device = device, dtype = dtype, generator = gen)
+                    kw = (
+                        {"is_causal": True, "enable_gqa": True}
+                        if enable_gqa
+                        else {"is_causal": True}
+                    )
+                    grads = []
+                    for backends in (_CUDNN_FIRST_BACKENDS, [_SDPBackend.EFFICIENT_ATTENTION]):
+                        leaves = [t.detach().requires_grad_() for t in (q, k, v)]
+                        with _sdpa_kernel(backends, set_priority = True):
+                            if (
+                                backends is _CUDNN_FIRST_BACKENDS
+                                and int(torch._fused_sdp_choice(*leaves, **kw)) != _CUDNN_CHOICE
+                            ):
+                                break
+                            out = scaled_dot_product_attention(*leaves, **kw)
+                            out.backward(go)
+                        grads.append([out.detach().float()] + [t.grad.float() for t in leaves])
+                    if len(grads) == 2:
+                        ok = all(
+                            bool(torch.isfinite(a).all())
+                            and float((a - b).norm()) <= 0.02 * float(b.norm()) + 1e-6
+                            for a, b in zip(*grads)
+                        )
+            except Exception:
+                ok = False
+            finally:
+                torch._C._set_sdp_priority_order(order)
+        _NO_FLASH_CUDNN_OK[key] = ok
+    return _NO_FLASH_CUDNN_OK[key]
+
+
+_no_flash_cudnn_ok = _constant_probe(_no_flash_cudnn_ok_eager)
 
 
 # Pre-Ampere CUDA (T4 / V100) has no flash varlen, so packed rows ran each block uncompiled. aten's

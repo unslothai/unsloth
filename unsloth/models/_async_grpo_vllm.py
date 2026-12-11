@@ -76,24 +76,42 @@ def _vllm_request_loader(model_ref, load_lora):
     return load
 
 
+# Caps the device staging per host transfer: an adapter can reach GBs (expert LoRA).
+_SNAPSHOT_PACK_BYTES = 64 << 20
+
+
 def _host_snapshot(tensors, dtype = None):
-    """Copies `tensors` to host memory with one device-to-host copy per dtype, so the version keeps its values
-    after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. Built outside
-    inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
+    """Snapshot built outside inference mode: vLLM scales LoRA B in place, which inference tensors refuse."""
     import torch
     with torch.inference_mode(False), torch.no_grad():
         groups = {}
         for name, tensor in tensors.items():
             tensor = tensor.detach()
-            if dtype is not None and tensor.is_floating_point():
-                tensor = tensor.to(dtype)
-            groups.setdefault((tensor.device, tensor.dtype), []).append((name, tensor))
+            target = dtype if dtype is not None and tensor.is_floating_point() else tensor.dtype
+            groups.setdefault((tensor.device, target), []).append((name, tensor))
         out = {}
-        for (device, _), items in groups.items():
-            # torch.cat already allocates a fresh buffer, so a CPU group needs no second copy.
-            flat = torch.cat([tensor.reshape(-1) for _, tensor in items])
-            if device.type != "cpu":
-                flat = flat.to("cpu")
+        for (device, target), items in groups.items():
+            if device.type == "cpu":
+                # torch.cat returns a fresh buffer, so the snapshot never aliases the live weights.
+                flat = torch.cat([tensor.reshape(-1).to(target) for _, tensor in items])
+            else:
+                total = sum(tensor.numel() for _, tensor in items)
+                limit = max(
+                    _SNAPSHOT_PACK_BYTES // target.itemsize,
+                    max(tensor.numel() for _, tensor in items),
+                )
+                flat = torch.empty(total, dtype = target, device = "cpu")
+                staging = torch.empty(min(limit, total), dtype = target, device = device)
+                start = size = 0
+                for _, tensor in items:
+                    if size + tensor.numel() > limit:
+                        flat[start : start + size].copy_(staging[:size])
+                        start, size = start + size, 0
+                    staging[size : size + tensor.numel()].view(tensor.shape).copy_(tensor)
+                    size += tensor.numel()
+                if size:
+                    flat[start : start + size].copy_(staging[:size])
+                del staging
             offset = 0
             for name, tensor in items:
                 size = tensor.numel()

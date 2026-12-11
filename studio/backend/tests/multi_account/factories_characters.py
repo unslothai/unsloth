@@ -60,6 +60,8 @@ def seed_character_chat(account) -> dict[str, str]:
 
 _IMAGE = "the matrix sends JSON, which is not an image, so the owner's answer is the image check"
 
+_CARD = "the matrix sends JSON, which is not a card file, so the owner's answer is the card check"
+
 FACTORIES = {
     "routes.characters:GET:/{character_id}": Factory("character", fragment = NAME, absent = NAME),
     "routes.characters:PATCH:/{character_id}": Factory(
@@ -75,6 +77,9 @@ FACTORIES = {
     ),
     "routes.characters:DELETE:/{character_id}/avatar": Factory(
         "character", fragment = '"hasAvatar":false'
+    ),
+    "routes.characters:POST:/{character_id}/replace": Factory(
+        "character", {}, success = 400, reason = _CARD
     ),
     "routes.characters:GET:/{character_id}/export": Factory("character", fragment = None),
     "routes.characters:GET:/{character_id}/chats": Factory("character", fragment = '"chats":[]'),

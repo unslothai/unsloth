@@ -14,7 +14,7 @@ const { chatLocalModelOptions } = await import(
   "../src/features/chat/local-model-options.ts"
 );
 
-const { loraOptionLabel } = await import(
+const { exportVariantLabels, loraOptionLabel } = await import(
   "../src/features/model-picker/components/model-selector/row-meta.ts"
 );
 
@@ -41,6 +41,62 @@ test("a training or exported run is still named by its run prefix", () => {
   assert.equal(
     loraOptionLabel({ name: "foo_123", source: "training" }),
     "foo_123",
+  );
+});
+
+test("a run's LoRA, merged and checkpoint exports are told apart by their folder", () => {
+  const run = "smol_project-demo_1796914299";
+  const exported = (id: string, name: string) => ({
+    id,
+    name,
+    source: "exported" as const,
+  });
+  const options = [
+    exported("/e/ckpt", `${run} / checkpoint-30-merged`),
+    exported("/e/merged", `${run} / ${run}-merged`),
+    exported("/e/adapter", `${run} / ${run}-adapter`),
+    exported("/e/gguf", `${run} / ${run}_gguf`),
+    exported("/e/same", `${run} / ${run}`),
+    exported("/e/solo", "other_run / other_run-adapter"),
+    exported("/e/flat", "flat-export"),
+    { id: "/o/run", name: run, source: "training" as const },
+    { id: "/m/a", name: "someuser/mymodel:latest", source: "local" as const },
+    { id: "/m/b", name: "someuser/mymodel:q8", source: "local" as const },
+  ];
+  assert.deepEqual(
+    [...exportVariantLabels(options)],
+    [
+      ["/e/ckpt", "checkpoint-30-merged"],
+      ["/e/merged", "merged"],
+      ["/e/adapter", "adapter"],
+      ["/e/gguf", "gguf"],
+      ["/e/same", run],
+    ],
+  );
+  assert.deepEqual(
+    [...new Set(options.slice(0, 5).map(loraOptionLabel))],
+    [run],
+  );
+  assert.equal(exportVariantLabels(options.slice(5)).size, 0);
+});
+
+test("the composer picker shows the export tag on its rows, its chip and its Delete text", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /variant: exportVariants\.get\(lora\.id\),/);
+  assert.match(picker, /\{row\.variant \? \(\s*<span[^>]*>\s*\{row\.variant\}/);
+  assert.match(
+    picker,
+    /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
+  );
+  assert.match(picker, /successMessage: `Deleted \$\{rowName\(row\)\}`,/);
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  assert.match(
+    page,
+    /<span className="truncate">\{target\.nameTag\.name\}<\/span>\s*<span className="[^"]*shrink-0[^"]*">\s*\{target\.nameTag\.tag\}/,
   );
 });
 

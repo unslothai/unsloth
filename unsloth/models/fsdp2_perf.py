@@ -6,6 +6,7 @@
 from dataclasses import dataclass, field
 from typing import Optional
 import os
+from types import SimpleNamespace
 
 import torch
 
@@ -395,13 +396,18 @@ def optimizer_state_bytes(
     model,
     optim,
     world = 1,
+    optim_args = None,
+    device = None,
 ):
     flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
+    args = None if optim_args is None else SimpleNamespace(optim = name, optim_args = optim_args)
     # None keeps the float32 AdamW charge; _static_bytes multiplies by numel, so return bytes per element.
-    total = _state_size_module().state_bytes_fn(name, model, world = world, sharded = True)
+    total = _state_size_module().state_bytes_fn(
+        name, model, args, world = world, sharded = True, device = device
+    )
     if total is None:
         return None
     return lambda p: total(p) / max(1, p.numel())
@@ -430,6 +436,7 @@ def auto_cpu_offload_units(
     prefetch = (0, 0),
     on_cpu = (),
     optim = None,
+    optim_args = None,
 ):
     """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
     ignored = set(ignored or ())
@@ -445,8 +452,10 @@ def auto_cpu_offload_units(
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
-    state = optimizer_state_bytes(model, optim, world)
-    whole_state = optimizer_state_bytes(model, optim) if world > 1 else state
+    state = optimizer_state_bytes(model, optim, world, optim_args, device = device)
+    whole_state = (
+        optimizer_state_bytes(model, optim, 1, optim_args, device = device) if world > 1 else state
+    )
     fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, whole_state)
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
 
