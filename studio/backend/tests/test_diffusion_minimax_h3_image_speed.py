@@ -515,3 +515,27 @@ def test_int8_qkv_fusion_returns_each_blocks_cache(monkeypatch):
     assert S._fuse_qkv(model, None) == 2
     # once per fused block, then once at the end of the pass
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("error, fused", [("oom", 2), ("other", 1)])
+def test_a_fuse_oom_is_retried_once(monkeypatch, error, fused):
+    model = _quantized_padded(_model())
+    calls, emptied = [], []
+    orig = A._fuse_parts
+
+    def fail_first(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise (
+                torch.OutOfMemoryError("CUDA out of memory")
+                if error == "oom"
+                else ValueError("bad")
+            )
+        return orig(*args)
+
+    monkeypatch.setattr(A, "_fuse_parts", fail_first)
+    monkeypatch.setattr(A, "_empty_cuda_cache", lambda: emptied.append(1))
+    assert S._fuse_qkv(model, None) == fused
+    assert len(calls) == (3 if error == "oom" else 2)
+    # oom: one empty before the retry, then one per fused block and one at the end
+    assert len(emptied) == (4 if error == "oom" else 2)
