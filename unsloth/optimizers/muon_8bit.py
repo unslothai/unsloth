@@ -248,6 +248,34 @@ def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
     return out
 
 
+# q8_read's pass: 256K values, about 1 MiB per float32 temporary (an out of memory retry is short on memory).
+_READ_BLOCKS = 1024
+
+
+def q8_read(grad, codes, absmax, beta, nesterov, out):
+    """q8_update's output from momentum it already advanced, written into out in bounded passes: the stored value,
+    Nesterov-mixed with the gradient, with the same float32 math as q8_update."""
+    if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
+        absmax = absmax.view(1, -1)
+    k, nb = absmax.shape
+    n = grad.numel() // k
+    g_all, c_all, o_all = grad.reshape(k, n), codes.reshape(k, n), out.view(k, n)
+    for j in range(k):
+        for b0 in range(0, nb, _READ_BLOCKS):
+            b1 = min(nb, b0 + _READ_BLOCKS)
+            lo, hi = b0 * BLOCK, min(n, b1 * BLOCK)
+            pad = (b1 - b0) * BLOCK - (hi - lo)
+            scale = (absmax[j, b0:b1].to(grad.device) / _LEVELS).unsqueeze(-1)
+            stored = c_all[j, lo:hi].to(grad.device, torch.float32)
+            stored = torch.nn.functional.pad(stored, (0, pad)).view(-1, BLOCK).mul_(scale)
+            stored = stored.view(-1)[: hi - lo]
+            if nesterov:
+                g = g_all[j, lo:hi].to(torch.float32)
+                stored = stored.sub_(g).mul_(beta).add_(g)
+            o_all[j, lo:hi] = stored
+    return out
+
+
 def q8_update(
     grad,
     codes,
