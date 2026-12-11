@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native EP sends a token only to ranks owning one of its valid experts: a masked id (num_experts) costs no
-all-to-all row, and outputs and gradients still match one process."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -26,20 +23,16 @@ E, PER, H, T, K, WORLD = 4, 2, 3, 3, 2, 2
 
 
 def _routes(case):
-    """Per rank ([T, K] ids, [T, K] slot weights); id E masks a slot."""
     ids = {
-        # Every slot valid.
         "all_valid": ([[0, 1], [0, 2], [1, 3]], [[2, 3], [0, 1], [2, 0]]),
-        # Masked slot beside a valid route to the last rank, a wholly masked row, a rank-0 only row.
         "masked": ([[3, E], [E, E], [0, E]], [[E, 1], [2, E], [E, 3]]),
-        # Rank 1 has no valid slot at all.
         "empty_sender": ([[0, 1], [0, 2], [1, 3]], [[E, E], [E, E], [E, E]]),
     }[case]
     out = []
     for rank in range(WORLD):
         g = torch.Generator().manual_seed(100 + rank)
         w = torch.rand(T, K, generator = g, dtype = torch.float64)
-        w[0, 0] = 0.0  # a valid slot with weight 0 keeps its route and its gradient
+        w[0, 0] = 0.0  # a valid slot at weight 0 must still route and get a gradient
         out.append((torch.tensor(ids[rank]), w))
     return out
 
@@ -56,7 +49,6 @@ def _stack():
 
 
 def _send_rows(case):
-    """Expected rows rank s sends to rank d: tokens with a valid expert owned by d."""
     rows = []
     for ids, _ in _routes(case):
         rows.append(
@@ -196,7 +188,7 @@ def test_ep_masked_expert_ids_are_not_dispatched(case):
     results = _spawn(case)
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("error"), res.get("trace"))
-    # Index, activation + weight and return exchanges all use the same valid-only split.
+    # Only the index exchange is checked; the rest share its valid-only split.
     sent = tuple(res["send"] for res in results)
     assert sent == _send_rows(case), (case, sent)
     if case == "empty_sender":

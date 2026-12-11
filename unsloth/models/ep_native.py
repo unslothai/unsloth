@@ -811,7 +811,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     shard.calls += 1
     # Each token goes once to every rank owning one of its experts.
     owner = torch.div(index, shard.per_rank, rounding_mode = "floor").clamp_(0, ep - 1)
-    # A masked slot (id num_experts, transformers 4.x gpt-oss) goes to a spare column: no rank receives it.
+    # Masked ids (num_experts, from transformers 4.x gpt-oss) go to spare column ep, sliced off below.
     owner.masked_fill_(index >= shard.experts, ep)
     need = _destinations(owner, ep + 1)[:, :ep]
     keep = _kept_rows(tokens, need.device, shard)
