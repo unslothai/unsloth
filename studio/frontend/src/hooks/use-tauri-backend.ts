@@ -41,6 +41,7 @@ import {
   getTauriAuthFailure,
   loadConnectionProfiles,
   readProfileSession,
+  saveConnectionProfiles,
   selectConnectionProfile,
   sessionAccount,
   verifyStudioHub,
@@ -128,9 +129,50 @@ type RemoteProfileSync = {
 };
 
 /** Native health check: works before a newly added origin is in the webview's CSP. */
-async function verifyRemoteHubNatively(hubUrl: string): Promise<void> {
+async function verifyRemoteHubNatively(
+  hubUrl: string,
+): Promise<{ studioRootId: string }> {
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("verify_remote_hub", { baseUrl: hubUrl });
+  return invoke<{ studioRootId: string }>("verify_remote_hub", { baseUrl: hubUrl });
+}
+
+function hubIdentityError(profile: ConnectionProfile): Error {
+  return new Error(
+    `The Studio hub at ${profile.hubUrl} is not the install this profile was paired with (its identity changed). Remove the profile and add the hub again to trust the new install.`,
+  );
+}
+
+/**
+ * The profile's saved session belongs to the install that was paired, not to
+ * whatever now answers at the URL: a reinstalled hub or a repointed tunnel
+ * must never silently inherit it. Profiles stored before pinning existed pin
+ * on their first verified connect instead.
+ */
+function assertProfileHubIdentity(
+  profile: ConnectionProfile,
+  studioRootId: string,
+): void {
+  if (profile.hubId && studioRootId !== profile.hubId) {
+    throw hubIdentityError(profile);
+  }
+}
+
+function pinProfileHubIdentity(
+  profile: ConnectionProfile,
+  studioRootId: string,
+): void {
+  if (profile.hubId || !studioRootId) return;
+  try {
+    const stored = loadConnectionProfiles();
+    if (!stored.profiles.some((candidate) => candidate.id === profile.id)) return;
+    saveConnectionProfiles(
+      stored.profiles.map((candidate) =>
+        candidate.id === profile.id ? { ...candidate, hubId: studioRootId } : candidate,
+      ),
+    );
+  } catch {
+    // Pinning is best effort: an unpinned profile verifies again next connect.
+  }
 }
 
 async function verifiedStoredHubUrls(
@@ -139,7 +181,11 @@ async function verifiedStoredHubUrls(
   const results = await Promise.all(
     profiles.map(async (profile) => {
       try {
-        await verifyRemoteHubNatively(profile.hubUrl);
+        const verified = await verifyRemoteHubNatively(profile.hubUrl);
+        // An install whose identity no longer matches the pin is not verified.
+        if (profile.hubId && verified?.studioRootId !== profile.hubId) {
+          return null;
+        }
         return profile.hubUrl;
       } catch {
         return null;
@@ -159,6 +205,16 @@ async function synchronizeVerifiedProfiles(
   return invoke<RemoteProfileSync>("sync_remote_profiles", {
     hubUrls: verified,
   });
+}
+
+/**
+ * Empty the native mirror when no profiles remain. Removal syncs best-effort,
+ * so a failed removal sync must not leave the last hub's origin mirrored
+ * forever: with no stored profiles there is nothing legitimate to mirror.
+ */
+async function clearRemoteProfileMirror(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("sync_remote_profiles", { hubUrls: [] });
 }
 
 function externalConflictMessage(preflight: DesktopPreflightResult) {
@@ -370,7 +426,9 @@ export function useTauriBackend() {
     setRemoteApiBase(profile.id, profile.hubUrl);
     setBackendStatus("checking");
     try {
-      await verifyStudioHub(profile.hubUrl);
+      const verified = await verifyStudioHub(profile.hubUrl);
+      assertProfileHubIdentity(profile, verified.studioRootId);
+      pinProfileHubIdentity(profile, verified.studioRootId);
       if (
         generation !== remoteGenerationRef.current ||
         startupProfileRef.current?.kind !== "remote" ||
@@ -505,7 +563,16 @@ export function useTauriBackend() {
     remoteHubHealthPollRef.current = setInterval(async () => {
       if (!pollIsCurrent()) return;
       try {
-        await verifyStudioHub(profile.hubUrl);
+        const verified = await verifyStudioHub(profile.hubUrl);
+        if (!pollIsCurrent()) return;
+        if (profile.hubId && verified.studioRootId !== profile.hubId) {
+          // Identity changes do not heal by retrying: stop trusting this hub.
+          remoteHubHealthFailedRef.current = true;
+          stopRemoteHubHealthPoll();
+          setBackendError(String(hubIdentityError(profile)));
+          return;
+        }
+        pinProfileHubIdentity(profile, verified.studioRootId);
       } catch (cause) {
         if (!pollIsCurrent()) return;
         // Keep the failed target remote: never fall back to loopback, and never
@@ -1175,6 +1242,10 @@ export function useTauriBackend() {
             await relaunchAfterMarking();
             return;
           }
+        } else if (isTauri) {
+          // No profiles remain: clear any origin a failed removal sync left
+          // in the mirror, so a removed hub's origin cannot outlive it.
+          await clearRemoteProfileMirror();
         }
       } catch (cause) {
         // Local startup retains its existing behavior. Remote startup fails closed with recovery.

@@ -183,6 +183,26 @@ test("hub verification refuses a health identity without a studio root id", asyn
   );
 });
 
+test("hub verification refuses an empty studio root id", async (t) => {
+  // A launcher-less backend reports "": there is no install identity to pin
+  // this profile's credentials to, so it is not a pairable hub.
+  mockFetch(t, async () =>
+    Response.json({
+      status: "healthy",
+      service: "Unsloth UI Backend",
+      studio_root_id: "",
+    }),
+  );
+
+  const { verifyStudioHub } = await import(
+    "../src/features/auth/remote-hub.ts"
+  );
+  await assert.rejects(
+    verifyStudioHub("https://studio.example.com"),
+    /not.*Studio/i,
+  );
+});
+
 test("hub verification asks for manual redirects and refuses a redirect answer", async (t) => {
   const requests: Array<{ url: string; init?: RequestInit }> = [];
   mockFetch(t, async (input, init) => {

@@ -70,6 +70,29 @@ function requireName(name: string): string {
   return trimmed;
 }
 
+/** The install identity a verification reported, when it reported one. */
+function verifiedHubIdOf(verified: unknown): string | null {
+  if (!verified || typeof verified !== "object") return null;
+  const id = (verified as { studioRootId?: unknown }).studioRootId;
+  return typeof id === "string" && id.trim() ? id : null;
+}
+
+/**
+ * Refuse a hub whose install identity is not the one this profile pinned.
+ * The saved session belongs to the install that was paired, not to whatever
+ * now answers at the URL — a reinstall or a repointed tunnel must surface
+ * here, never silently inherit the profile's tokens.
+ */
+function assertPinnedHubIdentity(profile: ConnectionProfile, verified: unknown): string | null {
+  const hubId = verifiedHubIdOf(verified);
+  if (profile.hubId && hubId && hubId !== profile.hubId) {
+    throw new Error(
+      `The hub at ${profile.hubUrl} is not the install this profile was paired with (its identity changed). Remove the profile and add the hub again to trust the new install.`,
+    );
+  }
+  return hubId;
+}
+
 export const INSECURE_HUB_CONFIRM_MESSAGE =
   "This hub uses plain HTTP to a non-loopback address, so your password and session token cross the network unencrypted. Continue only over a trusted private transport such as Tailscale or a VPN.";
 
@@ -103,15 +126,18 @@ export function createConnectionProfilesController(
     const hubUrl = normalizeHubUrl(input.hubUrl);
     const name = requireName(input.name);
     if (!(await confirmHubTransport(hubUrl, deps))) return false;
-    await deps.verifyHub(hubUrl);
+    const verified = await deps.verifyHub(hubUrl);
     // Only verified, user-selected public origins reach the native CSP mirror, and every
     // previously verified hub stays in it so another profile remains selectable after restart.
     const storedOrigins = await deps.verifiedStoredHubUrls(state.profiles);
     const sync = await deps.syncHubOrigins([...storedOrigins, hubUrl]);
+    const hubId = verifiedHubIdOf(verified);
     const profile: ConnectionProfile = {
       id: deps.createProfileId(),
       name,
       hubUrl,
+      // Pin the install identity at pairing; later connects must match it.
+      ...(hubId ? { hubId } : {}),
     };
     const profiles = [...state.profiles, profile];
     deps.persistProfiles(profiles);
@@ -131,7 +157,17 @@ export function createConnectionProfilesController(
     if (!profile) throw new Error(`Unknown connection profile: ${profileId}`);
     if (state.selectedProfileId === profile.id) return false;
     if (!(await confirmHubTransport(profile.hubUrl, deps))) return false;
-    await deps.verifyHub(profile.hubUrl);
+    const verified = await deps.verifyHub(profile.hubUrl);
+    const hubId = assertPinnedHubIdentity(profile, verified);
+    if (!profile.hubId && hubId) {
+      // A profile stored before pinning existed pins on this verified select.
+      const pinned = { ...profile, hubId };
+      const profiles = state.profiles.map((candidate) =>
+        candidate.id === profile.id ? pinned : candidate,
+      );
+      deps.persistProfiles(profiles);
+      state = { ...state, profiles };
+    }
     const storedOrigins = await deps.verifiedStoredHubUrls(
       state.profiles.filter((candidate) => candidate.id !== profile.id),
     );
@@ -205,14 +241,18 @@ async function verifyHubForProfile(hubUrl: string): Promise<unknown> {
   return invoke("verify_remote_hub", { baseUrl: hubUrl });
 }
 
-/** Verifies each stored hub; a hub that fails now is simply left out of the mirror. */
+/** Verifies each stored hub; a hub that fails now — or answers with a different
+ * install identity than the profile pinned — is simply left out of the mirror. */
 async function verifiedStoredHubUrls(
   profiles: readonly ConnectionProfile[],
 ): Promise<string[]> {
   const results = await Promise.all(
     profiles.map(async (profile) => {
       try {
-        await verifyHubForProfile(profile.hubUrl);
+        const verified = await verifyHubForProfile(profile.hubUrl);
+        if (profile.hubId && verifiedHubIdOf(verified) !== profile.hubId) {
+          return null;
+        }
         return profile.hubUrl;
       } catch {
         return null;

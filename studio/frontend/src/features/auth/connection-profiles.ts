@@ -13,6 +13,15 @@ export interface ConnectionProfile {
   id: string;
   name: string;
   hubUrl: string;
+  /**
+   * The hub's install identity (`studio_root_id`), pinned when the profile is
+   * added or first verified. A later connect that reports a different identity
+   * is refused: the URL alone does not prove the same install is behind it, and
+   * the profile's saved session must not carry over to a reinstalled hub or a
+   * repointed tunnel. Absent on profiles stored before pinning existed; those
+   * pin on their next verified connect.
+   */
+  hubId?: string;
 }
 
 export interface ConnectionProfileState {
@@ -56,6 +65,9 @@ function connectionProfileFrom(value: unknown): ConnectionProfile | null {
       id: profile.id,
       name: profile.name,
       hubUrl: normalizeHubUrl(profile.hubUrl),
+      ...(typeof profile.hubId === "string" && profile.hubId.trim()
+        ? { hubId: profile.hubId }
+        : {}),
     };
   } catch {
     return null;
@@ -106,6 +118,7 @@ export function saveConnectionProfiles(profiles: ConnectionProfile[]): void {
     id: profile.id,
     name: profile.name,
     hubUrl: normalizeHubUrl(profile.hubUrl),
+    ...(profile.hubId ? { hubId: profile.hubId } : {}),
   }));
   const ids = new Set<string>();
   for (const profile of normalized) {

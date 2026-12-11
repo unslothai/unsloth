@@ -8,7 +8,7 @@ import test, { after, type TestContext } from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-type Profile = { id: string; name: string; hubUrl: string };
+type Profile = { id: string; name: string; hubUrl: string; hubId?: string };
 type ProfileState = { profiles: Profile[]; selectedProfileId: string | null };
 type ApiTarget =
   | { kind: "local"; port: number }
@@ -283,6 +283,9 @@ function backendHarness(
         getTauriAuthFailure: () => null,
         CONNECTION_PROFILE_SELECTED_EVENT: "unsloth:connection-profile-selected",
         loadConnectionProfiles: () => storedState,
+        saveConnectionProfiles: (profiles: Profile[]) => {
+          storedState.profiles = profiles.map((profile) => ({ ...profile }));
+        },
         readProfileSession: () => ({ accessToken: null }),
         sessionAccount: () => null,
         selectConnectionProfile: (profileId: string | null) => {
@@ -375,6 +378,7 @@ function backendHarness(
     selected,
     intervals,
     hubVerifications,
+    storedProfiles: () => storedState.profiles,
     emitWindowEvent,
     unmount: () => runtime.unmount(),
     settle: () => runtime.settle(() => hook.useTauriBackend()),
@@ -590,6 +594,96 @@ test("a failed hub connect starts no health poll", async (t) => {
   assert.equal(result.status, "error");
   assert.deepEqual(run.intervals, [], "a never-healthy hub must not be polled");
   assert.equal(run.hubVerifications.length, 1);
+});
+
+test("a hub answering with a different install identity is refused at connect", async (t) => {
+  const run = backendHarness(t, {
+    profileState: {
+      profiles: [
+        {
+          id: "office",
+          name: "Office",
+          hubUrl: "https://studio.example.com/base",
+          hubId: "original-install",
+        },
+      ],
+      selectedProfileId: "office",
+    },
+    verify: async () => ({
+      service: "Unsloth UI Backend",
+      studioRootId: "reinstalled-install",
+    }),
+  });
+  const result = await run.settle();
+
+  // The saved session belongs to the paired install: a reinstalled hub or a
+  // repointed tunnel surfaces as an error, never as a silent reconnect.
+  assert.equal(result.status, "error");
+  assert.match(result.error ?? "", /not the install this profile was paired with/);
+  assert.deepEqual(run.intervals, [], "an identity-mismatched hub must not be polled");
+  assert.deepEqual(run.localTargets, [], "the refusal fell back to loopback");
+});
+
+test("an unpinned profile pins the identity of the first hub it verifies", async (t) => {
+  const run = backendHarness(t, { profileState: REMOTE_STATE });
+  const result = await run.settle();
+
+  assert.equal(result.status, "running");
+  assert.equal(
+    run.storedProfiles().find((profile) => profile.id === "office")?.hubId,
+    "root",
+  );
+});
+
+test("a health tick that reports a different identity stops the poll and surfaces the change", async (t) => {
+  let identity = "root";
+  const run = backendHarness(t, {
+    profileState: {
+      profiles: [
+        {
+          id: "office",
+          name: "Office",
+          hubUrl: "https://studio.example.com/base",
+          hubId: "root",
+        },
+      ],
+      selectedProfileId: "office",
+    },
+    verify: async () => ({
+      service: "Unsloth UI Backend",
+      studioRootId: identity,
+    }),
+  });
+  let result = await run.settle();
+  assert.equal(result.status, "running");
+  assert.equal(run.intervals.length, 1);
+
+  identity = "reinstalled-install";
+  await run.intervals[0].callback();
+  result = await run.settle();
+
+  assert.equal(result.status, "error");
+  assert.match(result.error ?? "", /identity changed/);
+  assert.equal(run.intervals.length, 0, "the poll must stop on an identity change");
+  assert.deepEqual(run.localTargets, [], "the identity change fell back to loopback");
+});
+
+test("hydration with no stored profiles clears the native hub mirror", async (t) => {
+  const run = backendHarness(t, {
+    profileState: { profiles: [], selectedProfileId: null },
+  });
+  await run.settle();
+
+  // A failed removal sync is best-effort; with no profiles left there is
+  // nothing legitimate to mirror, so hydration empties it explicitly.
+  assert.ok(
+    run.invocations.some(
+      (entry) =>
+        entry.command === "sync_remote_profiles" &&
+        JSON.stringify(entry.args) === JSON.stringify({ hubUrls: [] }),
+    ),
+    "hydration never cleared the mirror for an empty profile store",
+  );
 });
 
 test("a failing health tick surfaces the error without falling back or clearing the profile", async (t) => {
