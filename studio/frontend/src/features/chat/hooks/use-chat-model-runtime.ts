@@ -1618,7 +1618,12 @@ export function useChatModelRuntime() {
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
         // What /load would name: a Strata catalog row loads by repo id, not its snapshot path.
-        const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
+        const adoptPath = loadPathForEngine(
+          comparedConfig.engine,
+          modelId,
+          loadPath,
+          ggufVariant,
+        );
         // Hoisted to run twice: another tab can swap the resident model during the awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
@@ -2444,6 +2449,7 @@ export function useChatModelRuntime() {
                 engineForModel(loadEngineFields.engine, isGguf),
                 modelId,
                 loadPath,
+                ggufVariant,
               ),
               ...loadEngineFields,
               engine: engineForModel(loadEngineFields.engine, isGguf),
