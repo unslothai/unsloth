@@ -3868,12 +3868,12 @@ def _read_scale(header, info):
     return torch.from_numpy(np.array(data, dtype = np.float32))
 
 
-def _apply_weight_scales(quantizer, model):
-    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
-    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+def _weight_scale_targets(quantizer):
+    """({model parameter name: [(weight name, scale info, source pattern)]}, the renaming's converters) of the
+    file's `.scale` tensors."""
     scales = getattr(quantizer, "_unsloth_weight_scales", None)
     if not scales:
-        return 0
+        return {}, []
     import copy
 
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
@@ -3881,11 +3881,20 @@ def _apply_weight_scales(quantizer, model):
     mapping = copy.deepcopy(quantizer.mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
-    owners = quantizer._unsloth_tensor_owner
     targets = {}
     for weight_name, info in scales.items():
         param_name, pattern = rename_source_key(weight_name, renamings, converters)
         targets.setdefault(param_name, []).append((weight_name, info, pattern))
+    return targets, converters
+
+
+def _apply_weight_scales(quantizer, model):
+    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
+    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+    if not getattr(quantizer, "_unsloth_weight_scales", None):
+        return 0
+    owners = quantizer._unsloth_tensor_owner
+    targets, converters = _weight_scale_targets(quantizer)
     applied = 0
     for param_name, sources in targets.items():
         converter = next((c for c in converters if sources[0][2] in c.source_patterns), None)

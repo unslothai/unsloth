@@ -578,6 +578,22 @@ def _route_32bit(original):
     return optimizer_update_32bit
 
 
+def _fence_paged(optimizer):
+    """bitsandbytes' paged step fences the current device only: also fence the devices its weights stepped on, so the
+    host may read managed state right after step() as on one GPU. Nothing extra when they are the current device."""
+    if not torch.cuda.is_available():
+        return
+    current = torch.cuda.current_device()
+    devices = {
+        p.device
+        for g in optimizer.param_groups
+        for p in g["params"]
+        if p.grad is not None and p.is_cuda and p.device.index not in (None, current)
+    }
+    for device in devices:
+        torch.cuda.synchronize(device)
+
+
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
@@ -598,13 +614,16 @@ def _route_step(base2, base8):
                 self.check_overrides()
                 self.to_gpu()
                 self.initialized = True
-            # the device of the weights the launch would step (with gradients), for the decay-order probe
+            # the device of the weights the launch would step, for the decay-order probe. Paged: of the weights with
+            # gradients (the fence below needs it). Unpaged: the first CUDA weight's, as before, so a compiled
+            # caller does not guard on gradient presence.
+            paged = getattr(self, "is_paged", False)
             device = next(
                 (
                     p.device
                     for g in self.param_groups
                     for p in g["params"]
-                    if p.grad is not None and p.is_cuda
+                    if p.is_cuda and (not paged or p.grad is not None)
                 ),
                 None,
             )
@@ -619,6 +638,8 @@ def _route_step(base2, base8):
                     torch.cuda.synchronize(launched)
                 return loss
         base8.step(self)
+        if paged:
+            _fence_paged(self)
         return loss
 
     step.__dict__[_MARK] = True

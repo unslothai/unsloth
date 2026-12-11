@@ -290,6 +290,7 @@ from ._utils import (
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from ._utils import generation_checkpointing_mode
+from ._utils import eval_generate_state, restore_eval_generate_state
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
@@ -315,6 +316,7 @@ from .gguf_packed import (
     gguf_packed_planner_inputs,
     gguf_packed_offload_disk,
     gguf_offload_placement_message,
+    keep_gguf_int8_codes,
 )
 from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
 from .loader_utils import (
@@ -2854,6 +2856,28 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     return output
 
 
+_RELEASE_DECODE_ON_TRAIN = "_unsloth_release_decode_on_train"
+
+
+def _release_decode_graphs_on_train(model):
+    """The next model.train() (a trainer resuming) frees the decode graphs and buffers for training, as for_training
+    would: an eval loop's generates keep them in between. A flag on the model plus a check in its class's train()
+    (installed once per class); eval-mode train(False) calls and other models pass through."""
+    cls = type(model)
+    if not getattr(cls.train, "_unsloth_release_decode", False):
+        original = cls.train
+
+        @functools.wraps(original)
+        def train(self, mode = True):
+            if mode and self.__dict__.pop(_RELEASE_DECODE_ON_TRAIN, False):
+                _decode_graphs.release_for_training(self)
+            return original(self, mode)
+
+        train._unsloth_release_decode = True
+        cls.train = train
+    model.__dict__[_RELEASE_DECODE_ON_TRAIN] = True
+
+
 def _generate_restoring_training_mode(generate):
     @functools.wraps(generate)
     def restoring(self, *args, **kwargs):
@@ -2867,6 +2891,19 @@ def _generate_restoring_training_mode(generate):
             return generate(self, *args, **kwargs)
         # An eval callback calls model.eval() before generate(): the trainer's next model.train() flips .training back
         # but not checkpointing or use_cache, so those come back here while each module keeps its eval / train mode.
+        # Only what for_inference changed and training needs is put back (a full for_training costs a generate loop
+        # in an eval callback about 25 ms a call); the GGUF int8 codes are kept through the generate instead.
+        state = None if training else eval_generate_state(self)
+        if state is not None:
+            try:
+                with keep_gguf_int8_codes(True):
+                    return generate(self, *args, **kwargs)
+            finally:
+                restore_eval_generate_state(self, state, release_decode = False)
+                if _generic_decode_graphs._ATTR in self.__dict__:
+                    # Kept decode graphs speed up the next generate of an eval loop; they make way for training
+                    # only when it resumes (the trainer's model.train()), not after every generate.
+                    _release_decode_graphs_on_train(self)
         modes = None if training else [(m, m.training) for m in self.modules()]
         try:
             return generate(self, *args, **kwargs)
@@ -5671,7 +5708,7 @@ class FastBaseModel:
                 offload_embedding = False
             if not fast_inference:
                 # Prevent load_in_fp8 from being forwarded into HF internal model loading.
-                load_in_fp8 = kwargs.pop("load_in_fp8", None)
+                load_in_fp8 = kwargs.pop("load_in_fp8", load_in_fp8)
                 # Transformers 5.x @strict config classes reject unexpected kwargs, so move config-level attributes onto the config object directly.
                 _num_labels = kwargs.pop("num_labels", None)
                 if _num_labels is not None:
@@ -5794,7 +5831,9 @@ class FastBaseModel:
                         "Unsloth: dequantized 4-bit nn.MultiheadAttention out_proj weights."
                     )
                 _prepare_compressed_tensors_model(model, full_finetuning = full_finetuning)
-                quantize_moe_experts_if_requested(model, full_finetuning = full_finetuning)
+                quantize_moe_experts_if_requested(
+                    model, full_finetuning = full_finetuning, load_in_fp8 = load_in_fp8
+                )
                 if full_finetuning:
                     _dequantize_bitsandbytes_for_full_finetuning(model, torch_dtype, model_name)
                 elif fsdp2_requested():
