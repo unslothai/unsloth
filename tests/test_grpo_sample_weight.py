@@ -39,15 +39,18 @@ def _load():
             "_unsloth_grpo_sample_weight_mode",
             "_unsloth_grpo_sample_weight",
             "_unsloth_trl_masks_unscorable",
+            "_unsloth_grpo_zero_constant_objectives",
+            "_unsloth_patch_grpo_constant_objectives",
         )
     ]
-    assert len(nodes) in (2, 3)
-    ns = {"torch": torch}
+    assert len(nodes) >= 2
+    ns = {"torch": torch, "re": __import__("re")}
     exec(compile(ast.Module(nodes, []), str(SOURCE), "exec"), ns)
-    return ns["_unsloth_grpo_sample_weight"]
+    return ns
 
 
-sample_weight = _load()
+_NS = _load()
+sample_weight = _NS["_unsloth_grpo_sample_weight"]
 G = 4
 
 
@@ -310,3 +313,152 @@ def test_unscored_completion_counts_as_zero_on_trl_before_1_6(monkeypatch):
     assert _kept_groups(trainer, rpf, monkeypatch) == [True]
     monkeypatch.setattr(trl, "__version__", "1.6.0")
     assert _kept_groups(trainer, rpf, monkeypatch) == [False]
+
+
+# TRL's normalize_then_sum branch (grpo_trainer.py, TRL 1.19 / 1.20), as Unsloth's generated trainer carries it.
+_TRL_NORMALIZE_THEN_SUM = """
+            grouped = rewards_per_func.view(-1, num_generations, len(self.reward_funcs))
+            mean_k = torch.nanmean(grouped, dim=1, keepdim=True)
+            std_k = nanstd(grouped, dim=1, keepdim=True) if num_generations > 1 else torch.zeros_like(mean_k)
+            reward_k = (grouped - mean_k) / (std_k + 1e-4)
+            reward_k = reward_k.view(-1, len(self.reward_funcs))
+            rewards = (reward_k * self.reward_weights.to(device).unsqueeze(0)).nansum(dim=1)
+            rewards[unscorable_mask] = torch.nan
+            std_rewards = nanstd(rewards).expand_as(rewards) if rewards.numel() > 1 else torch.zeros_like(rewards)
+            advantages = (rewards - torch.nanmean(rewards)) / (std_rewards + 1e-4)
+"""
+
+
+def _trl_nanstd(
+    tensor,
+    dim = None,
+    keepdim = False,
+):
+    mean = torch.nanmean(tensor, dim = dim, keepdim = True)
+    variance = torch.nanmean((tensor - mean) ** 2, dim = dim, keepdim = True)
+    count = torch.sum(~torch.isnan(tensor), dim = dim, keepdim = True)
+    variance *= count / (count - 1)
+    if not keepdim:
+        variance = variance.squeeze(dim) if dim is not None else variance.squeeze()
+    return torch.sqrt(variance)
+
+
+def _advantages(block, rpf, num_generations, weights):
+    import textwrap
+
+    ns = {
+        "torch": torch,
+        "nanstd": _trl_nanstd,
+        "_unsloth_grpo_zero_constant_objectives": _NS.get("_unsloth_grpo_zero_constant_objectives"),
+        "self": SimpleNamespace(
+            reward_funcs = [None] * rpf.shape[1], reward_weights = torch.tensor(weights)
+        ),
+        "rewards_per_func": rpf,
+        "num_generations": num_generations,
+        "device": rpf.device,
+        "unscorable_mask": torch.isnan(rpf).all(dim = 1),
+    }
+    exec(textwrap.dedent(block), ns)
+    return torch.nan_to_num(ns["advantages"], nan = 0.0)
+
+
+def _patched_block():
+    patch = _NS.get("_unsloth_patch_grpo_constant_objectives")
+    return _TRL_NORMALIZE_THEN_SUM if patch is None else patch(_TRL_NORMALIZE_THEN_SUM)
+
+
+@pytest.mark.parametrize("generations", [6, 7, 12])
+def test_normalize_then_sum_constant_rewards_get_no_advantage(generations):
+    # Two prompts whose single reward is 0.3 and 0.9 for every completion: no signal. float32 nanmean of n copies of
+    # 0.3 need not be 0.3, and the per-objective (std + 1e-4) then the batch standardisation blow the residue up.
+    rpf = torch.tensor([[0.3]] * generations + [[0.9]] * generations)
+    advantages = _advantages(_patched_block(), rpf, generations, [1.0])
+    assert torch.equal(advantages, torch.zeros_like(advantages))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_normalize_then_sum_varying_rewards_are_bitwise_unchanged(seed):
+    gen = torch.Generator().manual_seed(seed)
+    rpf = torch.rand(24, 3, generator = gen)
+    rpf[1, 0] = torch.nan  # a missing reward keeps its NaN path
+    rpf[13] = torch.nan  # an unscorable completion
+    rpf[18:24, 2] = rpf[18, 2]  # one objective constant in the last group, the others varying
+    rpf[7, 1] = torch.nextafter(
+        rpf[6, 1], torch.tensor(2.0)
+    )  # a one-ULP difference is real variation
+    weights = [1.0, 0.5, 2.0]
+    patched = _advantages(_patched_block(), rpf, 6, weights)
+    reference = _advantages(_TRL_NORMALIZE_THEN_SUM, rpf, 6, weights)
+    # Varying groups: identical bits; the constant objective's (residue) contribution is the only change.
+    rpf_no_constant = rpf.clone()
+    rpf_no_constant[18:24, 2] = torch.linspace(0, 1, 6)
+    assert torch.equal(
+        _advantages(_patched_block(), rpf_no_constant, 6, weights),
+        _advantages(_TRL_NORMALIZE_THEN_SUM, rpf_no_constant, 6, weights),
+    )
+    torch.testing.assert_close(patched, reference, rtol = 0, atol = 1e-2)
+
+
+def test_patch_touches_only_the_normalize_then_sum_line():
+    patch = _NS["_unsloth_patch_grpo_constant_objectives"]
+    patched = patch(_TRL_NORMALIZE_THEN_SUM)
+    added = [
+        line for line in patched.splitlines() if line not in _TRL_NORMALIZE_THEN_SUM.splitlines()
+    ]
+    assert added == [
+        "            reward_k = _unsloth_grpo_zero_constant_objectives(grouped, reward_k)"
+    ]
+    # No branch (older TRL), or the default aggregation only: byte-identical.
+    other = "        advantages = rewards - mean_grouped_rewards\n"
+    assert patch(other) == other
+
+
+def test_trl_normalize_then_sum_anchor_matches_installed_trl():
+    trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
+    text = Path(trl_grpo.__file__).read_text(encoding = "utf-8")
+    if "normalize_then_sum" not in text:
+        pytest.skip("this TRL has no multi_objective_aggregation")
+    assert text.count("reward_k = (grouped - mean_k) / (std_k + 1e-4)\n") == 1
+
+
+def test_constant_objective_with_a_missing_reward_is_excluded(monkeypatch):
+    # Objective 0 is 0.3 wherever it was scored (one completion missing it), objective 1 is 0.9 everywhere: the
+    # group has no signal, but the float32 residues of the 6-value and 7-value means used to keep all 7 rows.
+    monkeypatch.setenv("UNSLOTH_GRPO_ZERO_VARIANCE_EXCLUDE", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "")
+    rpf = torch.tensor([[0.3, 0.9]] * 7)
+    rpf[2, 0] = torch.nan
+    trainer = _trainer("dapo", None)
+    trainer.num_generations = 7
+    trainer.reward_weights = torch.tensor([1.0, 1.0])
+    trainer.multi_objective_aggregation = "normalize_then_sum"
+    mask = torch.ones(7, 3, dtype = torch.long)
+    trainer.accelerator = _Acc(mask.sum(1).float())
+    w = sample_weight(trainer, "train", rpf, mask, None, slice(None))
+    assert torch.equal(w, torch.zeros_like(w))
+    assert trainer._metrics["train"]["frac_reward_zero_std_excluded"] == [1.0]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+@pytest.mark.parametrize("aggregation", ["normalize_then_sum", "sum_then_normalize"])
+def test_filter_weights_unchanged_for_varying_rewards(monkeypatch, seed, aggregation):
+    monkeypatch.setenv("UNSLOTH_GRPO_ZERO_VARIANCE_EXCLUDE", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "prompt")
+    gen = torch.Generator().manual_seed(seed)
+    rpf = torch.rand(4 * G, 2, generator = gen)
+    rpf[3, 1] = torch.nan
+    rpf[G : 2 * G] = torch.tensor([1.0, 2.0])  # an exactly flat group is excluded either way
+
+    def run(function):
+        trainer = _trainer("dapo", None)
+        trainer.multi_objective_aggregation = aggregation
+        mask = torch.ones(rpf.shape[0], 3, dtype = torch.long)
+        trainer.accelerator = _Acc(mask.sum(1).float())
+        return function(trainer, "train", rpf, mask, None, slice(None))
+
+    # The same filter without the constant-objective guard (the pre-change formula).
+    unguarded = dict(_NS, _unsloth_grpo_zero_constant_objectives = lambda grouped, reward_k: reward_k)
+    reference = type(sample_weight)(sample_weight.__code__, unguarded)
+    got = run(sample_weight)
+    assert torch.equal(got, run(reference))
+    assert got[G : 2 * G].eq(0).all() and got[:G].gt(0).all() and got[2 * G :].gt(0).all()

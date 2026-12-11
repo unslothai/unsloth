@@ -566,3 +566,63 @@ def test_small_lion_ademamix_weights_keep_bitsandbytes(env, monkeypatch):
         assert (own_calls, bnb_calls) == ((2, 0) if routed else (0, 2)), (n, own_calls, bnb_calls)
     # Adam's per-weight route is not size gated
     assert env.own.MIN_PER_WEIGHT_NUMEL == 1 << 16
+
+
+class _Paged(torch.Tensor):
+    """Stands in for bitsandbytes' paged state: a tensor flagged is_paged."""
+
+
+def _paged(t):
+    t = t.as_subclass(_Paged)
+    t.is_paged = True
+    return t
+
+
+def test_paged_state_reaches_the_kernel_through_a_device_alias(env, monkeypatch):
+    # A weight bitsandbytes steps alone (an FSDP2 / tensor parallel local shard, or a declined one-launch step)
+    # with paged state: the per-weight route hands Unsloth's kernel a device alias of the same managed memory.
+    own = env.own
+    aliases = {}
+
+    def alias(t, device):
+        aliases[id(t)] = t.as_subclass(torch.Tensor)  # same storage, no is_paged flag
+        return aliases[id(t)]
+
+    stand_in = own._stand_in()
+    stand_in._paged_on = lambda t, device: True
+    stand_in._concurrent_managed_access = lambda device: True
+    monkeypatch.setattr(own, "_paged_alias", alias)
+    p, g, ops = _operands()
+    state1, state2 = _paged(ops[0]), _paged(ops[1])
+    cuda = types.SimpleNamespace(type = "cuda", index = 0)
+    # the gate reads only the weight's type and device: a stand-in CUDA weight
+    monkeypatch.setattr(own, "_PLAIN", own._PLAIN + (types.SimpleNamespace,))
+    a = {"p": types.SimpleNamespace(device = cuda), "state1": state1, "state2": state2}
+    out = own._paged_on_device(a)
+    assert out is not a
+    assert out["state1"] is aliases[id(state1)] and out["state2"] is aliases[id(state2)]
+    assert not getattr(out["state1"], "is_paged", False)
+    # unpaged state is passed through untouched; no device alias without concurrent managed access
+    plain = {"p": a["p"], "state1": ops[0], "state2": ops[1]}
+    assert own._paged_on_device(plain) is plain
+    stand_in._concurrent_managed_access = lambda device: False
+    assert own._paged_on_device(a) is a
+    stand_in._concurrent_managed_access = lambda device: True
+    stand_in._paged_on = lambda t, device: False  # managed memory of another device
+    assert own._paged_on_device(a) is a
+    # a CPU weight never gets an alias
+    a_cpu = {"p": p, "state1": state1, "state2": state2}
+    stand_in._paged_on = lambda t, device: True
+    assert own._paged_on_device(a_cpu) is a_cpu
+
+
+def test_route_wrapper_maps_paged_state_before_the_route(env, monkeypatch):
+    own = env.own
+    got = []
+    monkeypatch.setitem(own._ROUTES_8BIT, "adam", (lambda a: got.append(a) or True, "8bit"))
+    marker = {"mapped": True}
+    monkeypatch.setattr(own, "_paged_on_device", lambda a: {**a, **marker})
+    p, g, ops = _operands()
+    env.F.optimizer_update_8bit_blockwise("adam", g, p, ops[0], ops[1], 0.9, 0.999, 0.0, 0.0, 1e-8, 1, 1e-3,
+                                          ops[2], ops[3], ops[4], ops[5])  # fmt: skip
+    assert got and got[0]["mapped"] is True
