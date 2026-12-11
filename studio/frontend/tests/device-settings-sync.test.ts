@@ -32,6 +32,7 @@ const empty = {
   spellcheck: null,
   translate: null,
   globalSystemPrompt: null,
+  keyboardShortcuts: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -56,6 +57,9 @@ const { PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
 const { useGlobalSystemPromptStore } = await import(
   "../src/features/chat/stores/global-system-prompt-store.ts"
 );
+const { useKeyboardShortcutsStore } = await import(
+  "../src/features/settings/stores/keyboard-shortcuts-store.ts"
+);
 const { useMaterialStore } = await import(
   "../src/features/chat-background/material.ts"
 );
@@ -78,6 +82,7 @@ function freshBrowser() {
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
   useMaterialStore.setState(useMaterialStore.getInitialState());
   useGlobalSystemPromptStore.setState(useGlobalSystemPromptStore.getInitialState());
+  useKeyboardShortcutsStore.setState({ overrides: {} });
   setTimeFormat("system");
   store.clear();
 }
@@ -385,6 +390,136 @@ test("a global system prompt saved before syncing is uploaded once", async () =>
   assert.deepEqual(puts, [
     { globalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
   ]);
+});
+
+test("keyboard shortcuts are saved to the account and follow it to another browser", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  let stop = startClientPreferencesSync();
+  await settle();
+  useKeyboardShortcutsStore
+    .getState()
+    .setBinding("searchChats", "primary", "Mod+KeyJ");
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } } },
+  ]);
+
+  freshBrowser();
+  account = {
+    ...empty,
+    saved: true,
+    keyboardShortcuts: {
+      searchChats: { primary: "Mod+KeyJ" },
+      bogusAction: { primary: "Mod+KeyZ" },
+    },
+  };
+  stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(useKeyboardShortcutsStore.getState().overrides, {
+    searchChats: { primary: "Mod+KeyJ" },
+  });
+  assert.deepEqual(puts, []);
+});
+
+test("keyboard shortcuts set on this device before first sync are kept and uploaded", async () => {
+  freshBrowser();
+  useKeyboardShortcutsStore
+    .getState()
+    .setBinding("renameChat", "primary", "Mod+Alt+KeyT");
+  account = {
+    ...empty,
+    saved: true,
+    keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } },
+  };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(useKeyboardShortcutsStore.getState().overrides, {
+    renameChat: { primary: "Mod+Alt+KeyT" },
+    searchChats: { primary: "Mod+KeyJ" },
+  });
+  assert.deepEqual(puts, [
+    { keyboardShortcuts: { renameChat: { primary: "Mod+Alt+KeyT" } } },
+  ]);
+});
+
+test("resetting a shortcut sends a tombstone and the reset follows to another browser", async () => {
+  freshBrowser();
+  account = {
+    ...empty,
+    saved: true,
+    keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } },
+  };
+  let stop = startClientPreferencesSync();
+  await settle();
+  assert.deepEqual(useKeyboardShortcutsStore.getState().overrides, {
+    searchChats: { primary: "Mod+KeyJ" },
+  });
+  useKeyboardShortcutsStore.getState().resetAction("searchChats");
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ keyboardShortcuts: { searchChats: null } }]);
+
+  freshBrowser();
+  useKeyboardShortcutsStore
+    .getState()
+    .setBinding("searchChats", "primary", "Mod+KeyJ");
+  account = {
+    ...empty,
+    saved: true,
+    keyboardShortcuts: { searchChats: null },
+  };
+  stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(useKeyboardShortcutsStore.getState().overrides, {});
+  assert.deepEqual(puts, []);
+});
+
+test("resetting a shortcut while its first upload is in flight still tombstones it", async () => {
+  freshBrowser();
+  let releasePut = () => {};
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve;
+  });
+  let gated = false;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT" && !gated) {
+      gated = true;
+      puts.push(JSON.parse(String(init.body)));
+      await putGate;
+      return new Response(JSON.stringify(account), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    useKeyboardShortcutsStore
+      .getState()
+      .setBinding("searchChats", "primary", "Mod+KeyJ");
+    account = { ...empty, saved: true };
+    const stop = startClientPreferencesSync();
+    await settle();
+    assert.deepEqual(puts, [
+      { keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } } },
+    ]);
+    useKeyboardShortcutsStore.getState().resetAction("searchChats");
+    releasePut();
+    await settle();
+    stop();
+    assert.deepEqual(puts, [
+      { keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } } },
+      { keyboardShortcuts: { searchChats: null } },
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("an edit sends only the fields it changed, so an open device keeps another's newer choices", async () => {

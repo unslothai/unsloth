@@ -13,6 +13,7 @@ export const PENDING_SECTIONS = [
   "timeFormat",
   "spellcheck",
   "globalSystemPrompt",
+  "keyboardShortcuts",
 ] as const;
 
 export type PendingSection = (typeof PENDING_SECTIONS)[number];

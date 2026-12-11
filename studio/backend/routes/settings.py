@@ -5730,6 +5730,36 @@ class ClientPreferencesPayload(BaseModel):
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
     globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+    keyboardShortcuts: Optional[dict[str, Any]] = Field(None, max_length = 256)
+
+    @field_validator("keyboardShortcuts")
+    @classmethod
+    def _validate_keyboard_shortcuts(cls, value):
+        if value is None:
+            return value
+        for action, entry in value.items():
+            if not action or len(action) > 64:
+                raise ValueError("invalid keyboard shortcut action")
+            # A null entry tombstones the action: resetting it on one device deletes it everywhere.
+            if entry is None:
+                continue
+            if (
+                not isinstance(entry, dict)
+                or not entry
+                or set(entry) - {"primary", "alternate", "disabled"}
+            ):
+                raise ValueError("invalid keyboard shortcut override")
+            for slot in ("primary", "alternate"):
+                binding = entry.get(slot)
+                if binding is not None and (
+                    not isinstance(binding, str) or not binding or len(binding) > 64
+                ):
+                    raise ValueError("invalid keyboard shortcut binding")
+            if "disabled" in entry and not isinstance(entry["disabled"], bool):
+                raise ValueError("invalid keyboard shortcut state")
+            if set(entry) == {"disabled"} and entry["disabled"] is False:
+                raise ValueError("invalid keyboard shortcut override")
+        return value
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):
@@ -5762,7 +5792,11 @@ def update_client_preferences_settings(
     if payload.globalSystemPrompt is not None:
         require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
-    return _client_preferences_response(update_client_preferences(changes))
+    try:
+        updated = update_client_preferences(changes)
+    except ValueError:
+        raise HTTPException(status_code = 422, detail = "invalid client preferences")
+    return _client_preferences_response(updated)
 
 
 _OnboardingPageId = Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")]
