@@ -444,12 +444,12 @@ async def create_chat_generation_run(
     from core.inference.api_monitor import override_claim
     from routes.inference import _enforce_token_limit, _request_used_api_key
 
+    sanitized[db.API_MONITOR_ORIGIN_FIELD] = _request_used_api_key(request)
     if await asyncio.to_thread(db.get_run_state, payload.runId) is None:
         await _enforce_token_limit(request)
         spent = getattr(getattr(request, "state", None), "token_limit_override", None)
         if spent:
             sanitized[db.TOKEN_LIMIT_OVERRIDE_FIELD] = spent
-    sanitized[db.API_MONITOR_ORIGIN_FIELD] = _request_used_api_key(request)
     if timezone_headers := _timezone_headers(request):
         sanitized[db.TIMEZONE_HEADERS_FIELD] = timezone_headers
     # Serialize with model lifecycle so a run never registers mid-swap.
