@@ -47,9 +47,7 @@ _TORCH_BUDGET = 1 << 26
 
 
 def _tracing():
-    """torch.compile, torch.jit.trace, or any other trace (make_fx incl. pre_dispatch, export, fake mode): a
-    dispatch mode is active. A Triton launch and a host-side branch are invisible to such a trace (its output would
-    replay as uninitialised memory or a stale branch), so the opaque op runs them."""
+    """True under torch.compile or any trace (dispatch mode active): Triton launches and host branches go unseen."""
     if torch.compiler.is_compiling() or _jit_tracing():
         return True
     return _dispatch_stack_len() > 0 or _pre_dispatch_stack_len() > 0
@@ -367,7 +365,6 @@ def _tie_kernel_ok(score):
 
 
 def _row_layout(score):
-    """Leading dims of ``score`` coalesced into (size, stride) pairs, size-1 dims dropped (a view never copies)."""
     dims = []
     for size, stride in zip(score.shape[:-1], score.stride()[:-1]):
         if size == 1:
@@ -383,7 +380,7 @@ def _launch_tie_kernel(score, picks, low, need, scratch):
     n, k1 = score.shape[-1], picks.shape[-1]
     dims = _row_layout(score)
     if len(dims) > 2:
-        # Leading dims that coalesce into more than two: one launch per leading index (no copy, no sync).
+        # The kernel addresses two coalesced dims: more means one launch per leading index (no copy, no sync).
         for i in range(score.shape[0]):
             _launch_tie_kernel(score[i], picks[i], low[i], need[i], scratch[i])
         return
@@ -413,7 +410,7 @@ def _next_power_of_2(x):
 
 def _fill_ties_on_device(score, picks, low, need, scratch):
     """Lowest-index ties fill the n-slots of ``picks`` in place: True if the kernel ran, False if it did not (picks
-    untouched), None if it raised (picks and scratch may be partly written). Any strided ``score`` runs in place."""
+    untouched), None if it raised (picks and scratch may be partly written)."""
     global _TIE_KERNEL
     if not (
         picks.is_contiguous()

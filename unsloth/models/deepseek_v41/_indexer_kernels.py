@@ -81,8 +81,6 @@ def _indexer_score_kernel(
     tl.static_assert(BLOCK_D >= HEAD_DIM)
 
 
-# Row r of SCORE starts at (r // size_b) * stride_a + (r % size_b) * stride_b (any strided layout whose leading
-# dims coalesce into two); size_b and stride_c stay specialized, so a dense score compiles to plain row offsets.
 @triton.jit(do_not_specialize = ["n", "stride_a", "stride_b"])
 def _fill_ties_kernel(
     SCORE,

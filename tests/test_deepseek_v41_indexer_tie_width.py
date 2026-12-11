@@ -298,7 +298,6 @@ def test_jit_trace_and_pre_dispatch_make_fx_keep_the_tie_check(monkeypatch):
 
 
 def test_indexer_score_backward_under_a_dispatch_mode():
-    # Any dispatch mode routes indexer_score through its custom op, which must keep the torch backward.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class Forward(TorchDispatchMode):
@@ -326,7 +325,6 @@ def test_indexer_score_backward_under_a_dispatch_mode():
 
 
 def test_tie_kernel_layout_never_copies_and_failures_stay_per_dtype(monkeypatch):
-    # Leading dims coalesce into (size, stride) pairs, so a strided score runs in place.
     x = torch.zeros(5, 6, 7, 33)
     assert indexer_score._row_layout(x) == [(210, 33)]
     assert indexer_score._row_layout(x.transpose(0, 1)) == [(6, 7 * 33), (5, 6 * 7 * 33), (7, 33)]
@@ -359,9 +357,9 @@ def test_cuda_strided_checked_path_has_no_host_sync_and_captures(monkeypatch, dt
     monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
     g = torch.Generator().manual_seed(7)
     layouts = (
-        lambda t: t[: 4097 * 1025].view(1025, 4097).T,  # transposed rows
-        lambda t: t.view(4097, 2, 1025).transpose(0, 1),  # leading dims out of order
-        lambda t: t.view(1025, 2, 4097).permute(1, 2, 0),  # both
+        lambda t: t[: 4097 * 1025].view(1025, 4097).T,
+        lambda t: t.view(4097, 2, 1025).transpose(0, 1),
+        lambda t: t.view(1025, 2, 4097).permute(1, 2, 0),
     )
     base = torch.randint(-2, 2, (2 * 4097 * 1025,), generator = g).to(dtype).cuda()
     for layout in layouts:
