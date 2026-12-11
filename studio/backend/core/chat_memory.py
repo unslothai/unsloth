@@ -206,13 +206,11 @@ def offer(thread_id):
     function = tool["function"]
     if project:
         function["description"] += (
-            " This chat belongs to a project. "
-            "Explicit user scope takes priority over inferred scope. "
-            "If the user explicitly requests project-only memory, "
-            "use project scope even for personal preferences. "
-            "Otherwise, infer the scope: user preferences are personal; "
-            "project-specific facts, conventions and decisions are project facts. "
-            "Do not ask the user to choose a memory scope."
+            " This chat belongs to a project. If the user names a scope (e.g. only for this "
+            "project, or for all chats), use it, even for a preference. Otherwise choose scope "
+            "yourself: user preferences (e.g. preferred editor or answer style) are personal, "
+            "even in a project chat; this project's stack, conventions and decisions are "
+            "project facts. Do not ask the user to choose a memory scope."
         )
     else:
         function["parameters"]["properties"]["scope"]["enum"] = ["personal"]

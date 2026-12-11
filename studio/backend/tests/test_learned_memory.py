@@ -519,8 +519,6 @@ def test_memory_does_not_restore_unsafe_launcher_tools(db, monkeypatch, ui_event
 
 
 def test_explicit_memory_scope_takes_priority(db):
-    tool = memory.offer("project-chat")[0]["function"]
-
-    description = tool["description"]
-
-    assert "Explicit user scope takes priority" in description
+    description = memory.offer("project-chat")[0]["function"]["description"]
+    assert "If the user names a scope" in description
+    assert "are personal, even in a project chat" in description
