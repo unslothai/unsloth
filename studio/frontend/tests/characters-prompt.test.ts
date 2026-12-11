@@ -460,6 +460,13 @@ test("a replayed reply with tools between its texts keeps their order", () => {
     tool,
     { type: "text", text: "Found it." },
   ]);
+  // Cleanup reaches every replayed part, as each part is cleaned on screen.
+  const trimmed = { role: "assistant", content: [{ type: "text", text: "Done. And then" }, tool, { type: "text", text: "Ok. but" }] };
+  assert.deepEqual(shapeReplayMessage(trimmed, "unused", "Bo", false, "Bo", { trimIncomplete: true }).content, [
+    { type: "text", text: "Done." },
+    tool,
+    { type: "text", text: "Ok." },
+  ]);
   const plain = { role: "assistant", content: [tool, { type: "text", text: "Bo: Hi" }] };
   assert.deepEqual(shapeReplayMessage(plain, "Bo: Hi.", "Bo", true).content, [tool, { type: "text", text: "Bo: Hi." }]);
 });
@@ -868,6 +875,12 @@ test("Settings > Characters options shape the prompt: examples, reply cleanup an
 test("trimming keeps a reply with no sentence end and ends on closing quotes or markup", () => {
   assert.equal(trimIncompleteSentence("no stop at all"), "no stop at all");
   assert.equal(trimIncompleteSentence('*She smiles.* "Hello there." and the'), '*She smiles.* "Hello there."');
+  // Apostrophes, opening quotes and decimals are not sentence ends.
+  assert.equal(trimIncompleteSentence("Hello. I’m going to"), "Hello.");
+  assert.equal(trimIncompleteSentence('Hello. "I am going to'), "Hello.");
+  assert.equal(trimIncompleteSentence("It costs 3.5 coins and"), "It costs 3.5 coins and");
+  assert.equal(trimIncompleteSentence("*She waves* and then"), "*She waves*");
+  assert.equal(trimIncompleteSentence("你好。我们"), "你好。");
   assert.equal(cleanReplyText("a\n\n\n\nb", { collapseBlankLines: true }), "a\n\nb");
 });
 
@@ -890,4 +903,11 @@ test("a group chat with no reply order of its own follows the Settings default",
   // The chat's own choice wins over the default.
   const own = { ...scene, settings: { replyOrder: "manual" as const } };
   assert.equal(resolveSpeaker({ scene: own, cast, messages: [user], defaults: { replyOrder: "list" } })?.plan?.length, 1);
+});
+
+test("swapping the name macros turns a card's self-description into a persona's", () => {
+  assert.equal(
+    applyNameMacros("{{char}} guides {{user}}; <BOT> waves at <USER>.", "{{user}}", "{{char}}"),
+    "{{user}} guides {{char}}; {{user}} waves at {{char}}.",
+  );
 });

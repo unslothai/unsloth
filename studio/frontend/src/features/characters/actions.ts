@@ -14,7 +14,7 @@ import { useCallback, useRef, useState } from "react";
 import * as charactersApi from "./api";
 import { resolvePersona } from "./persona";
 import { clipField, MAX_FIELD_CHARS } from "./draft";
-import { applyMacros } from "./prompt/macros";
+import { applyMacros, applyNameMacros } from "./prompt/macros";
 import { useCharactersStore } from "./store";
 import type { Character, Persona } from "./types";
 
@@ -195,23 +195,32 @@ async function replaceFromCard(character: Character, file: File, t: T): Promise<
 
 /** A new persona with the character's name, description and picture. */
 export async function makePersonaFromCharacter(character: Character, t: T): Promise<void> {
+  // A sign-out or account switch mid-way must not put this persona into the next session's list.
+  const epoch = getAuthSessionEpoch();
+  const sameSession = () => getAuthSessionEpoch() === epoch;
   try {
     const persona = await charactersApi.createPersona({
       name: character.name,
-      description: character.description,
+      // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card it came from.
+      description: applyNameMacros(character.description, "{{user}}", "{{char}}"),
     });
+    if (!sameSession()) return;
     const store = useCharactersStore.getState();
     store.upsertPersona(persona);
     if (character.hasAvatar) {
       try {
         const picture = await charactersApi.fetchAvatar("character", character.id, character.avatarRev);
-        store.upsertPersona(await charactersApi.uploadPersonaAvatar(persona.id, picture));
+        if (!sameSession()) return;
+        const withPicture = await charactersApi.uploadPersonaAvatar(persona.id, picture);
+        if (!sameSession()) return;
+        store.upsertPersona(withPicture);
       } catch {
         // The persona is still usable without a picture; the editor can add one.
       }
     }
     toast.success(t("characters.madePersona", { name: persona.name }));
   } catch (error) {
+    if (!sameSession()) return;
     toast.error(t("characters.makePersonaFailed"), { description: errorMessage(error) });
   }
 }

@@ -35,6 +35,10 @@ export function useScrollFades() {
   return {
     attach: setNode,
     onScroll: (e: UIEvent<HTMLElement>) => update(e.currentTarget),
+    /** Re-measures after content changes that resize neither the scroller nor its first child. */
+    refresh: useCallback(() => {
+      if (node) update(node);
+    }, [node, update]),
     className: cn(scrolled && "is-scrolled", moreBelow && "is-bottom-faded"),
   };
 }

@@ -198,8 +198,9 @@ function entryHits(entry: LorebookEntry, text: string, budget: LoreBudget): bool
 export function emptyLorebook(): Lorebook {
   return {
     name: "",
-    scan_depth: DEFAULT_SCAN_DEPTH,
-    token_budget: DEFAULT_LORE_BUDGET,
+    // 0: follow the Settings > Characters defaults until the book sets its own.
+    scan_depth: 0,
+    token_budget: 0,
     recursive_scanning: false,
     extensions: {},
     entries: [],

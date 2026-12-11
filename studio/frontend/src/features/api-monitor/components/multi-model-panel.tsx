@@ -154,8 +154,7 @@ export function MultiModelPanel(): ReactElement | null {
           />
         </SettingsRow>
         {on && panelOpen ? (
-          // Inset, so the options read as belonging to the switch above.
-          <div className="mb-3 rounded-2xl bg-[color-mix(in_oklab,var(--foreground)_calc(3%*var(--contrast-wash-gain,1)),transparent)] px-4 py-1">
+          <div className="mb-3 pl-4">
             <ModelAutoSwitchSection compact={true} />
           </div>
         ) : null}

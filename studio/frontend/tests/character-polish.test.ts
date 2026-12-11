@@ -32,7 +32,8 @@ test("the character reply chips sit inside the composer, not on a band above it"
 
 test("every play glyph is the shared play icon", () => {
   const icon = read("lib/play-icon.ts");
-  assert.match(icon, /Play icon by Kryston Schwarze, CC BY 4\.0\./);
+  assert.match(icon, /Play \(linear\) from the Solar icon set, CC BY 4\.0/);
+  assert.doesNotMatch(icon, /vectorEffect|transform:/);
   for (const file of [
     "features/chat/editor-preview/editor-preview-panel.tsx",
     "features/characters/chat/speaker-bar.tsx",
@@ -53,7 +54,7 @@ test("Settings has a Characters page wired to the character preferences", () => 
     assert.match(tab, new RegExp(`toggle\\("${key}"`), key);
   }
   for (const key of ["loreScanDepth", "loreBudget"]) assert.match(tab, new RegExp(`number\\("${key}"`), key);
-  assert.match(read("features/characters/chat-runtime.ts"), /options: characterPromptOptions\(\)/);
+  assert.match(read("features/characters/chat-runtime.ts"), /const options = characterPromptOptions\(\);[\s\S]*shapeReplayMessage\(.*recorded, options\)/);
   assert.match(read("features/characters/chat/write-my-reply.ts"), /options: characterPromptOptions\(\)/);
   assert.match(read("features/characters/components/character-card.tsx"), /square \? "aspect-square" : "aspect-\[2\/3\]"/);
   assert.match(read("features/characters/chat/message-parts.tsx"), /\{portraits \? portrait : null\}/);
