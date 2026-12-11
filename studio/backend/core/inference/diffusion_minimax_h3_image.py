@@ -2243,14 +2243,10 @@ def replan_for_encoder(
 
 
 class ModuleListStreamer:
-    """Streams the non-resident members of a ModuleList through the device from pageable host memory: a forward
-    pre-hook points each parameter / buffer at a fresh device copy of its host data, the post-hook points it back (no
-    device-to-host copy). The tensors keep their identity, as with the pinned prefetch streamer, so the routes keyed on
-    a Linear's own weight (the streamed int8 GEMM, the shared Q / K / V quant, the fused SwiGLU) serve both streamers
-    alike and a pageable render computes the pinned one's bytes. A plain tensor moves through ``.data``; a wrapper
-    subclass (torchao) is swapped whole each way, so it reports the device its payload is on and keeps its parameter
-    marker. A tensor that cannot be re-wrapped, has no strided storage, or appears twice (tied) falls back to a
-    device copy swapped into the module per call; ``keeps_parameters`` turns False when a parameter does."""
+    """Streams the non-resident members of a ModuleList from pageable host memory. Tensors keep their identity (plain
+    ones via ``.data``, torchao wrappers via ``swap_tensors``) so the int8 routes keyed on a Linear's weight engage as
+    with the pinned streamer; tied / unwrappable / non-strided tensors get a per-call swap and clear
+    ``keeps_parameters``."""
 
     def __init__(self, modules: Any, device: Any, resident: int) -> None:
         import torch
@@ -2261,7 +2257,7 @@ class ModuleListStreamer:
         self.keeps_parameters = True
         self._host: dict = {}
         self._blocks: dict = {}
-        # a streamed-GEMM Linear moved to the per-call swap at run time (it now takes torchao's stock path)
+        # GEMM Linears moved to the per-call swap at run time
         self.left_gemm = 0
         modules = list(modules)
         # host first: rebuilt after a spread pinned streamer, other blocks become resident, so free before placing
@@ -2285,8 +2281,7 @@ class ModuleListStreamer:
                     for name, tensor in table.items():
                         if tensor is None:
                             continue
-                        # a tied tensor (two owners, or two streamed blocks) would be pointed back by whichever
-                        # post-hook runs first: it keeps the per-call swap
+                        # tied: whichever post-hook ran first would point it back
                         host = _host_snapshot(tensor) if seen.get(id(tensor), 0) == 1 else None
                         entries.append([owner, kind, name, tensor, host])
             # only parameters key the int8 routes; a buffer on the per-call swap leaves them on
@@ -2304,7 +2299,6 @@ class ModuleListStreamer:
         from .diffusion_offload_prefetch import _to_device
         for owner, kind, name, tensor, host in self._host[id(module)]:
             if host is None:
-                # legacy: a per-call device copy replaces the entry, the host original comes back after the call
                 moved = tensor.to(self.device, non_blocking = True)
                 if kind == "p":
                     owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
@@ -2324,11 +2318,9 @@ class ModuleListStreamer:
         moved: Any,
         rehome: bool = False,
     ) -> None:
-        """A wrapper whose swap was refused (a weakref took hold): from now on it gets the per-call swap, this call
-        included, so it never reports one device over payloads on another. ``rehome``: refused on the way back, so
-        the original reports the device over host payloads; the slot (and every later post-hook / ``remove``) gets
-        a new host object over ``moved`` instead. A Linear the streamed int8 GEMM served leaves it with its weight:
-        it gets its row pad back for torchao's stock path."""
+        """A refused wrapper swap (weakref) moves the tensor to the per-call swap, this call included. ``rehome``:
+        refused on the way back, so the slot takes a new host object over ``moved``. GEMM Linears get their row pad
+        back."""
         import torch
 
         value = torch.nn.Parameter(moved, requires_grad = False) if kind == "p" else moved
@@ -2365,7 +2357,6 @@ class ModuleListStreamer:
             if host is None:
                 (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
             elif not _point_back(tensor, host, check = False):
-                # refused on the way back: a new host object takes the slot; it streams per call from now
                 self._to_legacy(owner, kind, name, host, rehome = True)
 
     def remove(self) -> None:
@@ -2382,9 +2373,7 @@ class ModuleListStreamer:
 
 
 def _host_snapshot(tensor: Any) -> Any:
-    """The host data ``tensor`` is pointed back at after each call, held apart from ``tensor`` itself: a plain view
-    of its storage, or a new wrapper over a wrapper subclass's inner tensors; None when it cannot be re-wrapped or a
-    leaf has no strided storage."""
+    """Host data ``tensor`` is pointed back at after each call, or None (not re-wrappable, or non-strided)."""
     import torch
 
     from .diffusion_offload_prefetch import _inner, _plain_leaves, _rewrap
@@ -2400,9 +2389,7 @@ def _host_snapshot(tensor: Any) -> Any:
 
 
 def _swap_into(tensor: Any, source: Any) -> bool:
-    """Swap wrapper ``source``'s contents into ``tensor`` (same object, now reporting ``source``'s device), keeping
-    its parameter marker. False when torch refuses (a weakref holds either): the caller falls back, since copying
-    only the inner tensors would leave the wrapper reporting the other device."""
+    """False when torch refuses (weakref): copying only the inner tensors would leave the wrapper on the wrong device."""
     import torch
 
     marker = tensor.__dict__.get("_is_param")
@@ -2429,9 +2416,7 @@ def _point_back(
     host: Any,
     check: bool = True,
 ) -> bool:
-    """``tensor`` reads ``host``'s data again; ``host`` is left untouched. ``check``: a no-op when it already does
-    (``remove``; the post-hook skips the pointer comparison). False when a wrapper swap was refused: the inner
-    tensors are restored, the wrapper still reports the device."""
+    """False when a wrapper swap was refused: inner tensors are restored, the wrapper still reports the device."""
     from .diffusion_offload_prefetch import _inner, _rewrap
 
     if (
