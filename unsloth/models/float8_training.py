@@ -6,6 +6,7 @@ torchao.float8.Float8LinearConfig); with native FSDP2 convert before sharding.""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import re
@@ -2294,6 +2295,31 @@ def _prepare_fp8_lora_loss(model):
                 replacement = types.MethodType(replacement, method.__self__)
             setattr(module, name, replacement)
     owner.__dict__["_unsloth_fp8_lora_loss_forwards"] = tuple(forwards)
+
+
+@contextlib.contextmanager
+def int8_nf4_masters_resident(model):
+    """Weight reads outside the training forward (merge, export): every 4-bit base on the int8 LoRA kernels has
+    its packed 4-bit master back on its GPU beside its quant state, then in host RAM again after. Readers that
+    decode the master themselves (unsloth_zoo's merge, PEFT's dequantize) never see a host copy or the int8 codes."""
+    restored = []
+    try:
+        owner = _fp8_lora_owner(model)
+        bases = (
+            owner.__dict__.get("_unsloth_fp8_lora_bases", ()) if hasattr(owner, "__dict__") else ()
+        )
+    except Exception:
+        bases = ()
+    try:
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if getattr(type(state), "_unsloth_int8_nf4", False) and state.offloaded:
+                if state.restore(module):
+                    restored.append((module, state))
+        yield
+    finally:
+        for module, state in restored:
+            state.offload(module)
 
 
 def restore_fp8_lora_for_inference(model):

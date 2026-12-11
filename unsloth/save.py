@@ -60,7 +60,7 @@ import functools
 from transformers.models.llama.modeling_llama import logger
 
 try:
-    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_master_parameters_bias
 except ImportError:
     # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
     def _lazy_kernel(name):
@@ -73,7 +73,7 @@ except ImportError:
 
     fast_dequantize = _lazy_kernel("fast_dequantize")
     QUANT_STATE = _lazy_kernel("QUANT_STATE")
-    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
+    get_lora_master_parameters_bias = _lazy_kernel("get_lora_master_parameters_bias")
 import subprocess
 import traceback
 import psutil
@@ -1011,7 +1011,8 @@ def _merge_lora(
 ):
     bias = getattr(layer, "bias", None)
     if isinstance(layer, (Bnb_Linear4bit, Peft_Linear4bit, Peft_Linear)):
-        W, quant_state, A, B, s, bias = get_lora_parameters_bias(layer)
+        # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
+        W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
@@ -8695,6 +8696,10 @@ def unsloth_generic_save(
             from unsloth.models.qat_expert_stacks import release_export_caches
             _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
+            from unsloth.models.float8_training import int8_nf4_masters_resident
+
+            # A 4-bit base on the int8 LoRA kernels: the merge decodes its 4-bit master, on its GPU.
+            _merge_stack.enter_context(int8_nf4_masters_resident(model))
             _gguf_resolver = (
                 None
                 if in_place
