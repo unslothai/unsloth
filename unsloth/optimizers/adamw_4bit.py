@@ -788,7 +788,7 @@ class AdamW4bit(torch.optim.Optimizer):
 
         groups = sorted({it[3] for it in items})
         slot = {gi: k for k, gi in enumerate(groups)}
-        key = ("32bit",) + tuple(
+        key = tuple(
             (
                 p.data_ptr(),
                 p.numel(),
@@ -798,11 +798,13 @@ class AdamW4bit(torch.optim.Optimizer):
             )
             for p, _, st, gi, _ in items
         )
-        plan = self._plans.get(key)
+        # Own cache: a float32 plan that keeps missing never evicts the 4-bit plans.
+        plans = self.__dict__.setdefault("_plans_32bit", {})
+        plan = plans.get(key)
         if plan is None:
-            if len(self._plans) >= _MAX_PLANS:
-                self._plans.clear()
-            plan = self._plans[key] = MultiTensorPlan32bit(
+            if len(plans) >= _MAX_PLANS:
+                plans.clear()
+            plan = plans[key] = MultiTensorPlan32bit(
                 [it[0] for it in items], [it[2] for it in items], [slot[it[3]] for it in items]
             )
         plan.set_grads([it[1] for it in items])
@@ -1161,6 +1163,7 @@ class AdamW4bit(torch.optim.Optimizer):
                     out = v.to(device = out.device, dtype = v.dtype)
                 self.state[p][k] = out
         self._plans.clear()
+        self.__dict__.pop("_plans_32bit", None)
         for hook in list(post_hooks.values()):
             hook(self)
 
