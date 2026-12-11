@@ -31,8 +31,10 @@ print("Downloaded TabbyAPI source")
 class TabbyAPI(ServerEngine):
     id = "tabbyapi"
     name = "ExLlamaV3"
-    version = "220bcaa"
-    commit = "220bcaaa04cd3ac13a4fc06eff0e99016e5ecb38"
+    version = "5c1dcef"
+    commit = "5c1dcef04a1049481a7f1aad4b27a51f396f51f1"
+    # The exllamav3 that this commit's pyproject.toml installs.
+    exllamav3 = "1.7.2"
     formats = ("exl3", "safetensors")
     systems = ("Linux", "Windows")
     exact_token_count = True
