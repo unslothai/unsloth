@@ -217,3 +217,29 @@ def test_cpu_loader_patches_after_load():
     source = (ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8")
     assert "_patch_cpu_rms_norms(model)" in source
     assert '"kernels", "cpu_rms_norm.py"' in source
+
+
+def test_traced_calls_do_not_guard_on_the_kernel_state(monkeypatch):
+    # The whole-model CPU compile traces the original forward; kernels appearing (or failing) mid run must not
+    # invalidate its graph.
+    monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    import torch._dynamo
+    from torch._dynamo.utils import counters
+
+    m = _load()
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3, dtype = torch.float32)
+    try:
+        m.patch_model_rms_norms(model)
+        torch._dynamo.reset()
+        counters.clear()
+        compiled = torch.compile(model, backend = "eager")
+        x = torch.randn(2, 64, 128)
+        for state in (None, (None, None), False):
+            m.STATE[1] = state
+            compiled(x)
+        assert counters["stats"]["unique_graphs"] == 1
+        assert m.ENGAGED[0] == 0
+    finally:
+        torch._dynamo.reset()
+        _restore(m)

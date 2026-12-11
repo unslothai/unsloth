@@ -201,7 +201,7 @@ class _FusedRMSNorm(torch.autograd.Function):
 
 
 def _usable(module, x):
-    if torch.compiler.is_compiling() or not isinstance(x, torch.Tensor) or x.device.type != "cpu":
+    if not isinstance(x, torch.Tensor) or x.device.type != "cpu":
         return False
     weight = getattr(module, "weight", None)
     if (
@@ -220,8 +220,11 @@ def _usable(module, x):
 
 def _make_forward(original):
     def forward(self, hidden_states, *args, **kwargs):
-        if args or kwargs or STATE[1] is False or not _usable(self, hidden_states):
+        # is_compiling() first: a traced call must not read STATE (a guard on it recompiles the whole model).
+        if torch.compiler.is_compiling() or args or kwargs or STATE[1] is False:
             return original(self, hidden_states, *args, **kwargs)
+        if not _usable(self, hidden_states):
+            return original(self, hidden_states)
         kernels = STATE[1]
         if kernels is None:
             if not PLAN["compile"] and _mode() != "always":
