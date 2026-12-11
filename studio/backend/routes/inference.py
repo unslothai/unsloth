@@ -9952,6 +9952,12 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     # Owner session only (as _refused_repo_cached_gguf); a native lease names one exact artifact.
     if not owner_session or getattr(request, "native_path_lease", None):
         return request
+    if getattr(request, "engine", None) == "strata":
+        from core.inference.engine_strata import is_qwen4_catalog_selection
+
+        # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
+        if is_qwen4_catalog_selection(identifier, request.gguf_variant):
+            return request
     wanted = f"{identifier}:{request.gguf_variant}" if request.gguf_variant else identifier
     try:
         resolved = resolve_local_gguf(wanted)

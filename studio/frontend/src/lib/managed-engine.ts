@@ -55,6 +55,20 @@ export function engineLoadsModel(
     : formats.includes("safetensors") || formats.includes("exl3");
 }
 
+const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
+
+/** Strata refuses a local copy of its Qwen4 catalog builds and links any cached shards itself, so
+ * a cached row of the official repo loads by repo id rather than by its snapshot path. */
+export function loadPathForEngine(
+  engine: unknown,
+  modelId: string,
+  loadPath: string,
+): string {
+  return engine === "strata" && modelId.toLowerCase() === STRATA_CATALOG_REPO
+    ? modelId
+    : loadPath;
+}
+
 /** vLLM / SGLang never load GGUF, so a stale pick falls back to Default. */
 export function engineForModel(
   engine: unknown,

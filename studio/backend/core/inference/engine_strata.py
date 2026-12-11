@@ -85,16 +85,28 @@ _READER = (
 )
 _FAMILY = "qwen4-35b-a3b"
 STRATA_CACHE_DIR = ".unsloth-strata"
+QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 
 
 def qwen4_catalog_build(model, gguf_file):
     """Only the official Hub selection may be resolved through Strata's signed catalog."""
-    if model != "unsloth/Qwen4-35B-A3B-GGUF":
+    # Hub repo ids are case-insensitive, and a cache folder can keep another spelling.
+    if not isinstance(model, str) or model.lower() != QWEN4_REPO.lower():
         return None
     for build in _QWEN4_SHARDS:
         if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
             return build
     return None
+
+
+def is_qwen4_catalog_selection(model, variant) -> bool:
+    """A repo id and quant that Strata loads through its catalog, never from a local path."""
+    return (
+        isinstance(model, str)
+        and model.lower() == QWEN4_REPO.lower()
+        and isinstance(variant, str)
+        and variant.upper() in _QWEN4_SHARDS
+    )
 
 
 def _saved_data_dir(env_path: Path) -> Path | None:
@@ -204,25 +216,65 @@ def _link_catalog_file(source: Path, dest: Path, size: int, digest: str, cancell
         )
 
 
-def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path) -> bool:
-    from hub.utils.gguf import iter_hf_cache_snapshots
+def _complete_copy(snapshot: Path, gguf_file: str, build: str) -> bool:
+    """Both shards at their pinned sizes, not an unfinished download. Hashes are checked on link."""
     from hub.utils.gguf_sources import cached_gguf_source_partial
 
+    first = snapshot / gguf_file
+    second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
+    try:
+        return (
+            first.stat().st_size == _QWEN4_SHARDS[build][0]
+            and second.stat().st_size == _TABLE[1]
+            and not cached_gguf_source_partial(QWEN4_REPO, build, snapshot)
+        )
+    except OSError:
+        return False
+
+
+def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | None:
+    """The first complete copy outside the active cache, from the remembered caches and scan
+    folders Studio searches for cached models. The whole check runs inside that search's
+    per-folder time budget, and only a finished check's answer is used."""
+    from core.inference.model_cache_search import find_in_hub_caches
+    from hub.utils.gguf import iter_hf_cache_snapshots
+
+    active = os.path.normcase(os.path.realpath(launch.hub_cache))
+
+    def complete_copy(hub_cache: Path) -> Path | None:
+        if os.path.normcase(os.path.realpath(hub_cache)) == active:
+            return None
+        for snapshot in iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache):
+            if _complete_copy(snapshot, gguf_file, build):
+                return snapshot
+        return None
+
+    try:
+        return find_in_hub_caches(QWEN4_REPO, complete_copy)
+    except Exception as exc:  # noqa: BLE001 - the active cache still counts
+        logging.getLogger(__name__).debug("Strata cache search failed: %s", exc)
+        return None
+
+
+def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path) -> bool:
+    from hub.utils.gguf import iter_hf_cache_snapshots
+
     folder = data / "models" / _FAMILY
-    model = launch.served_name
+
+    def copies():
+        for snapshot in iter_hf_cache_snapshots(QWEN4_REPO, root = launch.hub_cache):
+            if _complete_copy(snapshot, gguf_file, build):
+                yield snapshot
+        # Other locations only for a shard the active cache did not supply (absent, or a bad hash).
+        if not ((folder / Path(gguf_file).name).is_file() and (folder / _TABLE[0]).is_file()):
+            other = _other_cached_copy(launch, gguf_file, build)
+            if other is not None:
+                yield other
+
     reused = False
-    for snapshot in iter_hf_cache_snapshots(model, root = launch.hub_cache):
+    for snapshot in copies():
         first = snapshot / gguf_file
         second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
-        try:
-            if (
-                first.stat().st_size != _QWEN4_SHARDS[build][0]
-                or second.stat().st_size != _TABLE[1]
-                or cached_gguf_source_partial(model, build, snapshot)
-            ):
-                continue
-        except OSError:
-            continue
         _link_catalog_file(first, folder / first.name, *_QWEN4_SHARDS[build], launch.cancelled)
         _link_catalog_file(second, folder / _TABLE[0], *_TABLE[1:], launch.cancelled)
         for parent in (snapshot, first.parent):
