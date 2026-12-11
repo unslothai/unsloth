@@ -1002,11 +1002,6 @@ class ManagedEngine:
                     command, child_env, cwd = self._server_command(
                         info, env, gpu_ids, options, model, model_path, port, cancel_event
                     )
-                    if sys.platform == "win32":
-                        # Third-party engine CLIs may print Unicode (e.g. bullets) on Windows locales
-                        # like cp932; without UTF-8 stdio Python raises UnicodeEncodeError and exits.
-                        child_env.setdefault("PYTHONUTF8", "1")
-                        child_env.setdefault("PYTHONIOENCODING", "utf-8")
                     if self.engine == "strata" and sys.platform == "win32":
                         stdin = subprocess.PIPE
                 elif info.get("host") == "wsl":

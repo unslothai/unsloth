@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import io
 import os
 import subprocess
 import sys
@@ -277,59 +278,51 @@ def test_all_retained_attempts_are_resolvable_alongside_existing_sources(engine_
         assert debug_log_sources.resolve_source_id(source.id) == Path(source.realpath)
 
 
-def test_windows_server_engine_sets_utf8_stdio(monkeypatch, tmp_path):
+def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
+    # Strata prints its masked key with U+2022; a cp932 pipe made it exit (#22399).
+    import psutil  # noqa: F401  (refuses to import once sys.platform reads win32)
+
+    from core.inference import engine_strata
+
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(managed_engine, "installed", lambda _: {"path": str(tmp_path / "env")})
-    monkeypatch.setattr(managed_engine, "engine_lease", lambda _: nullcontext())
-    runner = managed_engine.ManagedEngine("stub")
-    runner.server = type("S", (), {"stop_timeout": 0})()
-    captured = {}
-
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows")
     monkeypatch.setattr(
-        runner,
-        "_server_command",
-        lambda *args, **kwargs: (
-            ["stub-server"],
-            {"EXISTING": "1", "PYTHONIOENCODING": "cp932"},
-            None,
-        ),
+        managed_engine, "installed", lambda _: {"path": str(tmp_path / "env"), "host": "native"}
     )
-
-    class DummyStdout:
-        def __iter__(self):
-            return iter(())
-
-        def close(self):
-            return None
-
-    class DummyProc:
-        pid = 12345
-        stdin = None
-        stdout = DummyStdout()
-
-        def poll(self):
-            return None
-
-        def wait(self, timeout = None):
-            return 0
-
-    def fake_popen(command, **kwargs):
-        captured["command"] = command
-        captured.update(kwargs)
-        return DummyProc()
-
+    monkeypatch.setattr(managed_engine, "engine_lease", lambda _: nullcontext())
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(managed_engine, "STARTUP_STALL_S", 0)
+    monkeypatch.setattr(managed_engine, "STARTUP_LIMIT_S", 0)
     monkeypatch.setattr("utils.process_lifetime.spawn_on_lifetime_thread", lambda fn: fn())
     monkeypatch.setattr("utils.process_lifetime.adopt_pid", lambda pid: None)
     monkeypatch.setattr("utils.process_lifetime.is_process_shutting_down", lambda: False)
+    monkeypatch.setattr("utils.process_lifetime.terminate_pid", lambda *a, **k: True)
+    captured = {}
+
+    def fake_popen(command, **kwargs):
+        captured.update(kwargs, command = command)
+        return SimpleNamespace(
+            pid = 2**22 + 12345,
+            stdin = io.StringIO(),
+            stdout = io.StringIO(),
+            poll = lambda: None,
+            wait = lambda timeout = None: 0,
+        )
+
     monkeypatch.setattr(managed_engine.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(managed_engine, "STARTUP_STALL_S", 0)
-    monkeypatch.setattr(managed_engine, "STARTUP_LIMIT_S", 0)
+    gguf = tmp_path / "model.gguf"
+    gguf.write_bytes(b"GGUF")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HF_HUB_CACHE": str(tmp_path / "hub"),
+        "PYTHONIOENCODING": "cp932",
+    }
 
     with pytest.raises(RuntimeError, match = "Engine startup timed out"):
-        runner.start("model", 1024, [0], dict(os.environ), options = {})
+        managed_engine.ManagedEngine("strata").start(
+            "org/model", 4096, [0], env, model_path = str(gguf)
+        )
 
-    assert captured["command"] == ["stub-server"]
-    assert captured["env"]["EXISTING"] == "1"
-    # setdefault: preserves an explicit encoding, but still ensures PYTHONUTF8 is set
-    assert captured["env"]["PYTHONIOENCODING"] == "cp932"
-    assert captured["env"]["PYTHONUTF8"] == "1"
+    assert captured["command"][4].endswith("strata.py")
+    assert captured["env"]["PYTHONIOENCODING"] == "utf-8"
