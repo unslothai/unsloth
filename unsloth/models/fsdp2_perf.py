@@ -275,9 +275,17 @@ def apply_fsdp2_prefetch(
     units,
     forward_depth = 1,
     backward_depth = 1,
+    model = None,
 ):
-    """Prefetch i+1..i+forward_depth ahead, i-1..i-backward_depth behind (NeMo defaults 1 / 2)."""
+    """Prefetch i+1..i+forward_depth ahead, i-1..i-backward_depth behind (NeMo defaults 1 / 2).
+
+    `model`: when it holds a verified fixed-loop decoder (fixed_loop_schedule), the lists follow the
+    execution order, repeated loop passes included (_apply_scheduled_prefetch)."""
     units = [u for u in units if hasattr(u, "set_modules_to_forward_prefetch")]
+    loop = fixed_loop_schedule(model, units) if model is not None else None
+    if loop is not None:
+        _apply_scheduled_prefetch(units, loop[0], loop[1], forward_depth, backward_depth)
+        return len(units)
     for i, unit in enumerate(units):
         ahead = units[i + 1 : i + 1 + forward_depth]
         behind = units[max(0, i - backward_depth) : i][::-1]
@@ -287,6 +295,144 @@ def apply_fsdp2_prefetch(
         if behind:
             unit.set_modules_to_backward_prefetch(behind)
     return len(units)
+
+
+# Decoders whose forward runs layers [loop_layer_index_start, loop_layer_index_end) loop_num_passes times in a row
+# before the layers after them (transformers' Inkling2LoopTextModel.forward, inkling2.inkling2_stage_layers).
+_FIXED_LOOP_MODEL_TYPES = ("inkling2_loop_text", "inkling2_loop")
+
+
+def fixed_loop_schedule(model, units):
+    """(order, decoder) for a verified fixed-loop decoder in `model`, else None.
+
+    `order` lists indices into `units` in forward execution order, each looped layer once per pass:
+    units A B C D with B C looped twice give [0, 1, 2, 1, 2, 3]. Verified means a known looping decoder
+    (_FIXED_LOOP_MODEL_TYPES with a message_input and integer loop bounds inside its layers) whose looped
+    layers are all units at consecutive positions, in layer order. Anything else returns None and keeps the
+    registration-order plan."""
+    found = []
+    for module in model.modules():
+        config = getattr(module, "config", None)
+        if getattr(config, "model_type", None) not in _FIXED_LOOP_MODEL_TYPES:
+            continue
+        if not hasattr(module, "message_input") or not isinstance(
+            getattr(module, "layers", None), torch.nn.ModuleList
+        ):
+            continue
+        bounds = [
+            getattr(config, k, None)
+            for k in ("loop_layer_index_start", "loop_layer_index_end", "loop_num_passes")
+        ]
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in bounds):
+            continue
+        found.append((module, *bounds))
+    if len(found) != 1:
+        return None
+    decoder, start, end, passes = found[0]
+    layers = list(decoder.layers)
+    if not (0 <= start < end <= len(layers)) or passes < 2:
+        return None
+    position = {id(u): i for i, u in enumerate(units)}
+    looped = [position.get(id(layer)) for layer in layers[start:end]]
+    if None in looped or looped != list(range(looped[0], looped[0] + len(looped))):
+        return None
+    first, last = looped[0], looped[-1] + 1
+    order = list(range(first)) + looped * passes + list(range(last, len(units)))
+    return order, decoder
+
+
+def _lookahead(order, at, depth):
+    """Up to `depth` units after position `at` of `order`, stopping at the unit itself or a repeat (a unit is
+    gathered once however often it is named)."""
+    seen = {order[at]}
+    out = []
+    for j in order[at + 1 :]:
+        if len(out) >= depth or j in seen:
+            break
+        seen.add(j)
+        out.append(j)
+    return out
+
+
+def _shared_prefix(lists):
+    out = []
+    for column in zip(*lists):
+        if any(c != column[0] for c in column):
+            break
+        out.append(column[0])
+    return out
+
+
+def _apply_scheduled_prefetch(units, order, decoder, forward_depth, backward_depth):
+    """Explicit prefetch along the execution order `order` (fixed_loop_schedule).
+
+    Backward runs `order` reversed. A unit run once (or whose occurrences all see the same units next) gets
+    that list, as on a plain stack. A looped unit whose occurrences see different units next:
+    backward gets only the prefix every occurrence shares, and none when that is empty, leaving FSDP2's
+    default (reverse post-forward order, which follows each occurrence); forward switches its list per
+    occurrence (_per_occurrence_forward_prefetch), counted from the decoder's own forward."""
+    rev = order[::-1]
+    occurrences = {}
+    for at, i in enumerate(order):
+        occurrences.setdefault(i, []).append(at)
+    rev_occurrences = {}
+    for at, i in enumerate(rev):
+        rev_occurrences.setdefault(i, []).append(at)
+    counters = []
+    for i, unit in enumerate(units):
+        ahead = [_lookahead(order, at, forward_depth) for at in occurrences[i]]
+        behind = _shared_prefix([_lookahead(rev, at, backward_depth) for at in rev_occurrences[i]])
+        if all(a == ahead[0] for a in ahead):
+            if ahead[0]:
+                targets = [units[j] for j in ahead[0]]
+                unit.set_modules_to_forward_prefetch(targets)
+                _skip_forward_prefetch_in_backward(unit, targets)
+        else:
+            counters.append(
+                _per_occurrence_forward_prefetch(unit, [[units[j] for j in a] for a in ahead])
+            )
+        if behind:
+            unit.set_modules_to_backward_prefetch([units[j] for j in behind])
+    if counters:
+
+        def _reset(module, args):
+            if not _in_backward():
+                for counter in counters:
+                    counter["n"] = 0
+
+        decoder.register_forward_pre_hook(_reset, prepend = True)
+
+
+def _per_occurrence_forward_prefetch(unit, lists):
+    """Forward prefetch list per occurrence of a looped unit: lists[k] on its k-th call of the decoder's
+    forward. A gradient checkpointing recompute (inside backward) neither counts nor prefetches, like
+    _skip_forward_prefetch_in_backward; UNSLOTH_FSDP2_RECOMPUTE_PREFETCH=1 leaves the list alone there."""
+    keep_in_backward = os.environ.get("UNSLOTH_FSDP2_RECOMPUTE_PREFETCH", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    unit.set_modules_to_forward_prefetch(lists[0])
+    unit._unsloth_occurrence_prefetch = lists
+    counter = getattr(unit, "_unsloth_occurrence_counter", None)
+    if counter is not None:  # already hooked: the hook reads the new lists
+        counter["n"] = 0
+        return counter
+    counter = unit._unsloth_occurrence_counter = {"n": 0}
+
+    def _pre_forward(module, args):
+        if _in_backward():
+            if not keep_in_backward:
+                module.set_modules_to_forward_prefetch([])
+            return
+        lists = module._unsloth_occurrence_prefetch
+        k = counter["n"] % len(lists)
+        counter["n"] += 1
+        module.set_modules_to_forward_prefetch(lists[k])
+
+    # prepend: runs before FSDP's own pre-forward hook, which issues the prefetch.
+    unit.register_forward_pre_hook(_pre_forward, prepend = True)
+    return counter
 
 
 def _in_backward():
@@ -589,12 +735,13 @@ def shard_model_layout(
     _wrap(model, False, _ignored(model), offload = not partial)
     if len(wrapped) > 1:
         if forward_prefetch > 0 or backward_prefetch > 0:
-            apply_fsdp2_prefetch(wrapped, forward_prefetch, backward_prefetch)
+            apply_fsdp2_prefetch(wrapped, forward_prefetch, backward_prefetch, model = model)
         elif layout.prefetch:
             apply_fsdp2_prefetch(
                 wrapped,
                 forward_depth = _env_int("UNSLOTH_FSDP2_PREFETCH_FWD", 1),
                 backward_depth = _env_int("UNSLOTH_FSDP2_PREFETCH_BWD", 1),
+                model = model,
             )
     model._unsloth_fsdp2_layout = layout.as_dict()
     return wrapped

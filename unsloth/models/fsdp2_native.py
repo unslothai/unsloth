@@ -3354,7 +3354,10 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 from .fsdp2_perf import apply_fsdp2_prefetch, sharded_prefetch_depths
                 forward_depth, backward_depth = sharded_prefetch_depths()
                 apply_fsdp2_prefetch(
-                    wrapped, forward_depth = forward_depth, backward_depth = backward_depth
+                    wrapped,
+                    forward_depth = forward_depth,
+                    backward_depth = backward_depth,
+                    model = model,
                 )
         model._unsloth_reshard_after_forward = False
     setattr(model, _NATIVE_FLAG, True)
