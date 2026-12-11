@@ -235,3 +235,43 @@ def test_cuda_checked_path_matches_without_a_host_sync(monkeypatch, dtype):
             torch.cuda.set_sync_debug_mode(0)
         assert torch.equal(got.cpu(), _stable_reference(score.float().cpu(), k))
     assert not indexer_score._TIE_KERNEL_BROKEN
+
+
+def test_make_fx_traces_the_top_k_as_one_opaque_op(monkeypatch):
+    # A Triton launch is invisible to a make_fx / export trace: the graph must hold the opaque op, which reruns it.
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    if indexer_score._LOWEST_INDEX_TOPK_OP is None:
+        pytest.skip("torch.library.custom_op is unavailable")
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    score = torch.zeros(3, 1025)
+    gm = make_fx(lambda x: indexer_score.lowest_index_topk(x, 4))(score)
+    assert any("dsv41_lowest_index_topk" in str(node.target) for node in gm.graph.nodes)
+    other = torch.randint(-2, 2, (3, 1025)).float()
+    assert torch.equal(gm(other), _stable_reference(other, 4))
+
+
+def test_tie_kernel_failing_after_a_write_falls_back_to_exact_picks(monkeypatch):
+    # A launch that raises may already have written the picks (``above`` itself without lens) and its scratch.
+    def write_then_fail(score, picks, low, need, scratch):
+        picks.fill_(0)
+        scratch.fill_(0)
+        return None
+
+    monkeypatch.setattr(indexer_score, "_UNIQUE_KEY_MAX", 0)
+    monkeypatch.setattr(indexer_score, "_tie_kernel_ok", lambda score: True)
+    monkeypatch.setattr(indexer_score, "_fill_ties_on_device", write_then_fail)
+    score = torch.zeros(2, 1025)
+    score[1, ::3] = 1.0
+    for lens in (None, torch.tensor([[1025], [700]])):
+        assert torch.equal(
+            indexer_score.lowest_index_topk(score, 4, lens), _stable_reference(score, 4)
+        )
+
+
+def test_tie_kernel_is_defined_at_module_scope():
+    # Triton before 3.4 resolves ``tl`` through the kernel's module globals only.
+    pytest.importorskip("triton")
+    from unsloth.models.deepseek_v41 import _indexer_kernels
+    for kernel in (_indexer_kernels._fill_ties_kernel, _indexer_kernels._indexer_score_kernel):
+        assert "tl" in kernel.fn.__globals__
