@@ -51,7 +51,10 @@ _OPTIMS = {
     "paged_lion_8bit": ("Lion", {"optim_bits": 8, "is_paged": True}, True),
     "ademamix_8bit": ("AdEMAMix", {"optim_bits": 8}, True),
     "ademamix_8bit_sched": ("AdEMAMix", {"optim_bits": 8, "t_alpha": 5, "t_beta3": 5}, True),
+    "ademamix_32bit": ("AdEMAMix", {"optim_bits": 32}, False),
 }
+# fp32 elementwise updates: the shards' result equals one process over the full tensors, bit for bit.
+_EXACT = ("lion_32bit", "ademamix_32bit")
 
 
 def _build(name, groups):
@@ -140,10 +143,12 @@ def _case_unit(rank, tmp, name):
         n: {k: list(v.shape) for k, v in full["state"][n].items() if k.startswith("state")}
         for n in local0
     }
-    if name == "lion_32bit":  # fp32 elementwise: the full state equals one process's, bit for bit
+    if name in _EXACT:  # fp32 elementwise: the full state equals one process's, bit for bit
         res["full_vs_single"] = max(
-            (full["state"][n]["state1"] - single_opt.state[single[n]]["state1"]).abs().max().item()
+            (full["state"][n][k] - single_opt.state[single[n]][k].cpu()).abs().max().item()
             for n in local0
+            for k in full["state"][n]
+            if k.startswith("state")
         )
     model2 = _Toy(mesh, 0)
     with torch.no_grad():
@@ -323,8 +328,8 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
         assert r["moved"] > 0.0, r
         assert r["dtype_w"] == ("torch.uint8" if eight_bit else "torch.float32"), r
         assert r["state_keys"] == (["state1", "state2"] if ademamix else ["state1"]), r
-        # one process: exact for fp32 Lion; the 8-bit blocks (and AdEMAMix's fp32 rounding order) differ.
-        assert r["vs_single_rel"] < (0.0 + 1e-12 if name == "lion_32bit" else 2e-2), r
+        # one process: exact for fp32; the 8-bit blocks differ.
+        assert r["vs_single_rel"] < (1e-12 if name in _EXACT else 2e-2), r
         assert r["reload_mismatch"] == [], r
         assert r["after_reload_step_diff"] == 0.0, r
     full = results[0]["full_shapes"]
@@ -333,7 +338,7 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
             {"state1": [2, *shape], "state2": list(shape)} if ademamix else {"state1": list(shape)}
         )
         assert full[n] == want, (n, full[n])
-    if name == "lion_32bit":
+    if name in _EXACT:
         assert results[0]["full_vs_single"] == 0.0, results[0]
 
 
