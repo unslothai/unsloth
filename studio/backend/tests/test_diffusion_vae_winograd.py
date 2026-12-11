@@ -1278,3 +1278,76 @@ def test_the_cached_warm_prepares_triton_before_the_capture_hold(monkeypatch, wi
     _fake_warm(monkeypatch, wino)
     wino.run_idle_job(wino._JOB[0])
     assert order[:2] == ["prepare", "hold"]
+
+
+# ---------------------------------------------------------------- seeded replay: one routing per load
+
+
+def _decode(wino, convs):
+    """One decode: every planned conv once, its route (Winograd output or cuDNN)."""
+    routes = []
+    for conv, _ in convs:
+        conv.weight.requires_grad_(False)
+        routes.append(wino.maybe_conv(conv, _X()))
+    return routes
+
+
+def test_a_race_landing_between_renders_binds_from_the_next_load(monkeypatch, wino):
+    """Fresh process: the first render decodes before the idle race; the race lands between renders. Every render of
+    this load keeps the first decode's cuDNN routing (same seed, same frames); the next load takes the verdict."""
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    store = _Store()
+    monkeypatch.setattr(wino, "_store", lambda: store)
+    _fake_cuda(monkeypatch, wino)
+    wino.bind_at_load(vae, start = False)
+    assert _decode(wino, convs) == [None, None]
+    won = {"winograd": True, "ms": {}}
+    monkeypatch.setattr(wino, "race_one", lambda *a, **k: dict(won))
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
+    wino.run_idle_job(wino._JOB[0])
+    assert all(getattr(c, wino._ATTR)[2] is not None for c, _ in convs)  # bound, and persisted
+    # a GPU host may also record the warm key (real Triton files on disk)
+    assert sorted(k for k in store.puts if not k.startswith("warm|")) == sorted(plan)
+    assert _decode(wino, convs) == [None, None]  # same load: the routing its first decode saw
+    wino.bind_at_load(vae, start = False)  # the next load reads the stored verdicts
+    assert _decode(wino, convs) == ["wino-out", "wino-out"]
+    assert _decode(wino, convs) == ["wino-out", "wino-out"]
+
+
+def test_a_warm_up_landing_after_the_first_decode_waits_for_the_next_load(
+    monkeypatch, wino, tmp_path
+):
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path, cached = False)
+    _fake_cuda(monkeypatch, wino)
+    wino.bind_at_load(vae, start = False)
+    assert _decode(wino, convs) == [None, None]
+    wino._WARM.add((0, "bfloat16"))  # the idle warm-up lands between renders
+    assert _decode(wino, convs) == [None, None]
+    wino.bind_at_load(vae, start = False)
+    assert _decode(wino, convs) == ["wino-out", "wino-out"]
+
+
+def test_the_first_decode_waits_for_a_cached_warm_in_flight(monkeypatch, wino, tmp_path):
+    """Returning process: the cached warm-up started at load is still running at the first decode; the decode waits
+    for it, so it routes like every other returning process."""
+    import threading
+
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
+    _fake_cuda(monkeypatch, wino)
+    out = wino.bind_at_load(vae, start = False)
+    assert out["warm"] == "now: kernels cached" and wino._JOB[0].fast
+    timer = threading.Timer(0.2, lambda: wino._WARM.add((0, "bfloat16")))
+    timer.start()
+    try:
+        assert _decode(wino, convs) == ["wino-out", "wino-out"]
+    finally:
+        timer.cancel()
+
+
+def test_a_conv_bound_without_a_load_keeps_live_routing(monkeypatch, wino):
+    _fake_cuda(monkeypatch, wino)
+    conv = _bound_conv(wino)
+    assert wino.maybe_conv(conv, _X()) is None
+    wino._WARM.add((0, "bfloat16"))
+    assert wino.maybe_conv(conv, _X()) == "wino-out"

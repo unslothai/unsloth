@@ -45,6 +45,7 @@ _BNB_AUX = (
     "new_max2",
     "gnorm_vec",
     "unorm_vec",
+    "_unsloth_gnorm_vec_unseeded",  # fsdp2_bnb_optim._GNORM_UNSEEDED
 )
 _BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
 _ID_BASE = 2**32  # slice maps: global rank * _ID_BASE + local flat index, exact in float64
@@ -394,9 +395,16 @@ def _like(value, shape):
     return value
 
 
-def _normalize_entry(entry, eps = 1e-8):
+def _normalize_entry(
+    entry,
+    eps = 1e-8,
+    adam = True,
+    stepped_on = None,
+):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
-    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
+    exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state).
+    adam = False (bitsandbytes Lion / AdEMAMix resumed as such): float32 state1 / state2 under their own keys.
+    stepped_on: the device the 8-bit codes were stepped on (AdEMAMix's absmax1 layout), default their own."""
     from .fsdp2_bnb_optim import _dequantize
 
     wrapped = entry.get(_BNB_WRAPPED)
@@ -404,7 +412,7 @@ def _normalize_entry(entry, eps = 1e-8):
         wrapped, dict
     ):  # bitsandbytes >= 0.48 nests the quantized state (FSDP compatibility)
         entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **wrapped}
-    if ("state1" in entry) != ("state2" in entry):
+    if adam and ("state1" in entry) != ("state2" in entry):
         return None
     if any(k + "_absmax" in entry for k in _TORCH_ADAM_KEYS.values()):
         from ..optimizers.cpu_offload_step import float_moments
@@ -425,10 +433,11 @@ def _normalize_entry(entry, eps = 1e-8):
             elif torch.is_tensor(value) and value.dtype == torch.uint8:
                 if f"qmap{key[-1]}" not in entry or f"absmax{key[-1]}" not in entry:
                     return None
-                value = _dequantize(entry, key, value.device)
+                value = _dequantize(entry, key, value.device, stepped_on = stepped_on)
             else:
                 value = value.float()
-            key = _TORCH_ADAM_KEYS[key]
+            if adam:
+                key = _TORCH_ADAM_KEYS[key]
         elif key == "step":
             if _is_dtensor(value):
                 value = value.to_local()
@@ -903,9 +912,21 @@ def as_named_state(model, inner, state_dict):
     named = _named_from_positional(model, inner, state_dict)
     shapes = {n: tuple(p.shape) for n, p in _named_parameters(model)}
     eps = {n: g.get("eps", 1e-8) for g in named["param_groups"] for n in g["params"]}
+    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer
+
+    # bitsandbytes Lion (state1 only) and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
+    adam = not (
+        is_local_shard_bnb_optimizer(inner)
+        and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
+    )
+    # AdEMAMix 8-bit codes carry their absmax1 layout; only an all-zero tail falls back to where this run steps.
+    stepped_on = next(
+        (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
+        None,
+    )
     state = {}
     for name, entry in named["state"].items():
-        entry = _normalize_entry(entry, eps.get(name, 1e-8))
+        entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
         if name in shapes:

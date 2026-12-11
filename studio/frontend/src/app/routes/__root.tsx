@@ -396,6 +396,8 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
     return true;
   if (pathname === "/data-recipes" || pathname.startsWith("/data-recipes/"))
     return true;
+  // Characters only need a chat model, which a chat-only host runs.
+  if (pathname === "/characters" || pathname.startsWith("/characters/")) return true;
   if (pathname === "/images" || pathname.startsWith("/images/")) return true;
   if (pathname === "/audio" || pathname.startsWith("/audio/")) return true;
   if (pathname === "/video" || pathname.startsWith("/video/")) return true;
@@ -473,14 +475,16 @@ function RootLayout() {
   const rawNew = typeof rawSearch?.new === "string" ? rawSearch.new : undefined;
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
+  const rawLive = rawSearch?.live === true ? true : undefined;
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
       compare: rawCompare,
       new: rawNew,
       project: rawProject,
+      live: rawLive,
     }),
-    [rawThread, rawCompare, rawNew, rawProject],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive],
   );
   // Seed search only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});

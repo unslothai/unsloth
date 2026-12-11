@@ -774,9 +774,14 @@ class Fp8LoRABaseState:
 
     @staticmethod
     def _weight_key(weight):
+        try:
+            version = weight._version
+        except RuntimeError:
+            # No version counter on an inference tensor: keyed by storage; the NF4 load hook re-quantizes.
+            version = None
         return (
             weight.data_ptr(),
-            weight._version,
+            version,
             weight.device,
             weight.dtype,
             tuple(weight.shape),

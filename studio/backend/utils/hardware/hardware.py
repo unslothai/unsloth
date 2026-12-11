@@ -6900,6 +6900,64 @@ def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
     return bool(target) and "fp8" not in str(target).lower()
 
 
+def _core_runs_prequantized_bnb() -> bool:
+    """Whether Core can load pre-quantized bitsandbytes weights here; unsure reads as no (16-bit sizing).
+    Core runs in a spawned worker, so its ALLOW_PREQUANTIZED_MODELS is visible only if this process imported it;
+    otherwise mirror its checks without importing torch or bitsandbytes."""
+    device_type = sys.modules.get("unsloth.device_type")
+    if device_type is not None and hasattr(device_type, "ALLOW_PREQUANTIZED_MODELS"):
+        return device_type.ALLOW_PREQUANTIZED_MODELS is True
+    try:
+        if importlib.util.find_spec("bitsandbytes") is None:
+            return False
+        if IS_ROCM:
+            # Below 0.49.2, AMD Instinct cannot run the blocksize 64 the pre-quantized uploads use.
+            from packaging.version import Version
+            return Version(pkg_version("bitsandbytes")) >= Version("0.49.2")
+    except Exception:
+        return False
+    return True
+
+
+def _prequantized_bnb_4bit(model_name: str, config, load_in_4bit: bool) -> bool:
+    """A bitsandbytes 4-bit checkpoint Core loads as named stays 4-bit whatever load_in_4bit says: transformers
+    applies its stored quantization_config. With 4-bit off, Core's mapper swaps a listed Unsloth -bnb-4bit repo for
+    its 16-bit original, and where Core cannot run pre-quantized weights it loads the 16-bit base instead."""
+    quant = _quant_dict(config)
+    if quant is None or str(quant.get("quant_method") or "").lower() != "bitsandbytes":
+        return False
+    if quant.get("load_in_4bit", quant.get("_load_in_4bit")) is not True:
+        return False
+    if not _core_runs_prequantized_bnb():
+        return False
+    if load_in_4bit:
+        return True
+    try:
+        from utils.models.unsloth_mirror import _mapper_tables
+        tables = _mapper_tables()
+    except Exception:
+        tables = None
+    if not tables:
+        return False  # cannot tell whether Core remaps it: keep the 16-bit sizing
+    lower = str(model_name).strip().lower()
+    return lower not in tables[0] and lower not in tables[2]
+
+
+def _stored_weight_bytes_for_load(
+    model_name: str,
+    config,
+    load_in_4bit: bool,
+    hf_token: Optional[str] = None,
+) -> Optional[int]:
+    """Stored bytes of an fp8 / ModelOpt checkpoint whose weights the load keeps as stored, else None."""
+    if config is None or _core_loads_other_repo(model_name, load_in_4bit):
+        return None
+    method = _stored_weight_quant_method(config)
+    if method is None or (method == "fp8_block" and load_in_4bit):
+        return None
+    return _prequantized_weight_bytes(model_name, config, hf_token = hf_token)
+
+
 def _prequantized_weight_bytes(
     model_name: str,
     config,
@@ -6909,6 +6967,11 @@ def _prequantized_weight_bytes(
     method = _stored_weight_quant_method(config)
     if method in (None, "dense") or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
         return None
+    return _stored_checkpoint_bytes(model_name, hf_token = hf_token)
+
+
+def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) -> Optional[int]:
+    """Safetensors bytes of a complete local or Hub checkpoint, else None."""
     if Path(model_name).is_dir():
         # A partial download would read as a small checkpoint: every shard its index names must be on disk.
         for index in Path(model_name).glob("*.safetensors.index.json"):
@@ -7169,8 +7232,34 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        if load_in_4bit:
+        stored_bytes = bnb_bytes = None
+        try:
+            estimate_model = _resolve_model_identifier_for_gpu_estimate(
+                model_name, hf_token = hf_token
+            )
+            config = _load_config_for_gpu_estimate(estimate_model, hf_token = hf_token)
+            if _prequantized_bnb_4bit(estimate_model, config, load_in_4bit):
+                load_in_4bit = True
+                metadata["prequantized_bnb_4bit"] = True
+                # Modules in llm_int8_skip_modules stay 16-bit, which the 4-bit factor below would discount.
+                bnb_bytes = _stored_checkpoint_bytes(estimate_model, hf_token = hf_token)
+            else:
+                stored_bytes = _stored_weight_bytes_for_load(
+                    estimate_model, config, load_in_4bit, hf_token = hf_token
+                )
+        except Exception as e:
+            logger.debug("Could not read the stored quantization of '%s': %s", model_name, e)
+        if stored_bytes:
+            stored_gb = int(stored_bytes) / (1024**3)
+            metadata["prequantized_weight_gb"] = round(stored_gb, 3)
+            required_gb = stored_gb + max(stored_gb * 0.3, min_buffer_gb)
+        elif load_in_4bit:
             base_4bit_gb = model_size_gb / QUANT_4BIT_FACTOR
+            if bnb_bytes:
+                # The frozen n-gram / engram tables stay off the GPU; bitsandbytes stores them 16-bit.
+                table = frozen_table_params(config) * 2
+                gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
+                base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
@@ -7213,7 +7302,14 @@ def estimate_required_model_memory_gb(
         # LoRA on an fp8 / ModelOpt checkpoint keeps its weights as stored, and Core drops 4-bit for all but block
         # fp8 (converted to NF4, which the qlora sizing models); when they dequantize, they load as 16 bit.
         method = None
-        if training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
+        if training_method == "lora" and _prequantized_bnb_4bit(
+            estimate_model, config, load_in_4bit
+        ):
+            # LoRA "16-bit" on a bitsandbytes checkpoint still trains on its 4-bit weights.
+            vram_config.training_method = "qlora"
+            vram_config.load_in_4bit = True
+            metadata["prequantized_bnb_4bit"] = True
+        elif training_method != "full" and not _core_loads_other_repo(estimate_model, load_in_4bit):
             method = _stored_weight_quant_method(config)
         stored_bytes = None
         if method is not None and not (method == "fp8_block" and load_in_4bit):
@@ -8550,6 +8646,12 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                 }
                 for td in torch_devices
             ]
+            if IS_ROCM:
+                # For the UI: training already skips these GPUs (#8792).
+                uncovered = rocm_gpu_ids_without_torch_kernels()
+                for dev in devices:
+                    if dev["index"] in uncovered:
+                        dev["no_torch_kernels"] = True
             if unrepaired_smi_result is not None and len(devices) < len(
                 unrepaired_smi_result.get("devices") or []
             ):

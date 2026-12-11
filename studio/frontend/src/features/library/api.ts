@@ -19,6 +19,7 @@ export interface LibraryItem {
   contentType: string;
   sizeBytes: number | null;
   storageBytes?: number;
+  sandboxBytes?: number;
   fingerprint?: string;
   createdAt: number;
   updatedAt: number;

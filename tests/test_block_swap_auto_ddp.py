@@ -158,6 +158,7 @@ def resolve(monkeypatch):
                 "_as_bytes",
                 "expert_lora_shortfall_note",
                 "_placement_report",
+                "_map_swapped_layers",
             ),
             (
                 "_TRUTHY",

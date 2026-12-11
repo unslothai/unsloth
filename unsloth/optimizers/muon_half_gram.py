@@ -4,11 +4,24 @@
 """Symmetric Gram for Muon's Newton-Schulz: X X^T and b A + c A A on upper-triangle tiles, mirrored (about half the
 multiply-adds of cuBLAS). Callers gate it via muon._use_half_gram."""
 
+import math
+
 import torch
 import triton
 import triton.language as tl
 
-__all__ = ["sym_gram", "newton_schulz_sym", "gram_newton_schulz_sym"]
+__all__ = ["sym_gram", "newton_schulz_sym", "gram_newton_schulz_sym", "GramPartial"]
+
+
+class GramPartial(RuntimeError):
+    """A Gram-space block failed after the first one (out of memory, most likely): the iterate after steps_done
+    steps was handed back in the box, so the caller finishes the rest on the direct path."""
+
+    def __init__(self, message, steps_done, oom):
+        super().__init__(message)
+        self.steps_done = steps_done
+        self.oom = oom
+
 
 _CONFIGS = [
     triton.Config({"BM": bm, "BK": bk}, num_warps = w, num_stages = s)
@@ -30,6 +43,7 @@ def _syrk(
     W,
     Y,
     C,
+    S,
     PAIRS,
     M,
     K,
@@ -50,6 +64,7 @@ def _syrk(
     beta,
     EPI: tl.constexpr,  # compile-time: alpha * X W^T + beta * Y when True, else alpha * X W^T
     SYM: tl.constexpr,  # compile-time: symmetrize diagonal tiles (X W^T with W != X is symmetric only exactly)
+    HAS_S: tl.constexpr,  # compile-time: times a per-matrix float32 scale S[b] as well (Gram-space kappa)
     BM: tl.constexpr,  # output tile side (autotuned), also the row block of X
     BK: tl.constexpr,  # reduction block along the columns of X (autotuned)
 ):
@@ -87,6 +102,8 @@ def _syrk(
         acc = alpha * acc + beta * y.to(tl.float32)
     else:
         acc = alpha * acc
+    if HAS_S:
+        acc = acc * tl.load(S + b)
     if SYM:
         # Off-diagonal tiles are mirrored; a diagonal tile of a rounded B R product is not symmetric, and the
         # Gram recurrence (P R P) amplifies that asymmetry.
@@ -120,9 +137,11 @@ def sym_gram(
     alpha = 1.0,
     beta = 0.0,
     W = None,
+    scale = None,
 ):
     """X: (B, M, K) CUDA -> alpha * X @ X^T (B, M, M); with Y (B, M, M): alpha * X X^T + beta * Y. Launched on X's device.
-    W (B, M, K): X @ W^T instead of X @ X^T, only for a symmetric product (X and W^T commuting symmetric matrices)."""
+    W (B, M, K): X @ W^T instead of X @ X^T, only for a symmetric product (X and W^T commuting symmetric matrices).
+    scale (B,) float32: every matrix of the result times its own factor too (only without Y)."""
     nb, M, K = X.shape
     if W is None:
         W = X
@@ -139,6 +158,7 @@ def sym_gram(
             W,
             Yt,
             C,
+            scale if scale is not None else C,
             _pairs_for(M, X.device),
             M,
             K,
@@ -159,6 +179,7 @@ def sym_gram(
             beta,
             EPI = Y is not None,
             SYM = W is not X,
+            HAS_S = scale is not None,
             enable_fp_fusion = True,
         )
     return C
@@ -204,6 +225,40 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
 # The float16 stack is held times this power of two (exact), so entries far below the largest stay out of float16's
 # subnormal range; the m x n products stay below ~50x of it (Q's gain over a block times the stack's spectral norm).
 _GRAM_SCALE = 512.0
+# A matrix of the stack with a norm far below 1 (a near-zero momentum: its norm was under Muon's eps, so normalizing
+# clamped) would sit in float16's subnormals or flush to zero. Each matrix is scaled by its own power of two kappa
+# (exact) to norm ~1 in float16, each R = Y Y^T is scaled back by 1 / kappa^2 in the Gram kernel's epilogue (its float16 rounding then drops only
+# the cross terms such a matrix's iteration does not see: the iteration is linear there), and the result by
+# 1 / kappa. Normalized matrices (norm within a factor 1.41 of 1) get kappa = 1 exactly: unchanged.
+# Below norm 1 the iteration grows a matrix by up to |a| per step until its singular values saturate near 1, so kappa
+# is capped to keep the scaled iterate's spectral norm (which bounds every entry) under _GRAM_SCALE * _KAPPA_HEADROOM:
+# a single-entry 1e-3 matrix lifted to norm 1 would otherwise reach 512 * 487 in float16 and overflow.
+# Entries below ~6e-11 of a matrix's norm flush to zero in float16 (bounded loss); per-row scaling breaks Gram symmetry.
+_KAPPA_LOG2_MAX = 100
+_KAPPA_HEADROOM = 64.0
+_KAPPA_SATURATION = 1.25  # bound on the iterate's spectral norm once a singular value has saturated
+
+
+def _kappa(X, growth = 1.0):
+    """(B, 1, 1) float32 powers of two, 1 for a normalized matrix, up to 2^_KAPPA_LOG2_MAX for a near-zero one.
+    growth: the iteration's gain on a tiny singular value (|a| ** steps)."""
+    dims = (-2, -1)
+    acc = torch.float64 if X.dtype == torch.float64 else torch.float32
+    norm = torch.linalg.vector_norm(X, dim = dims, keepdim = True, dtype = acc)
+    if acc == torch.float32:
+        # Squares of entries below ~1e-19 flush to zero in float32. With the largest entry under 2^-50 take the upper
+        # bound amax * sqrt(m n) instead: kappa can only come out smaller (no overflow), and a read-only pass is cheaper
+        # than a rescaled copy.
+        amax = torch.linalg.vector_norm(X, ord = float("inf"), dim = dims, keepdim = True, dtype = acc)
+        norm = torch.where(amax >= 2.0**-50, norm, amax * math.sqrt(X.size(-2) * X.size(-1)))
+    norm = norm.clamp(min = 2.0**-_KAPPA_LOG2_MAX)
+    peak = torch.clamp(norm * growth, max = _KAPPA_SATURATION)
+    log2 = torch.minimum(
+        torch.round(-torch.log2(norm)), torch.floor(torch.log2(_KAPPA_HEADROOM / peak))
+    )
+    return torch.exp2(log2.clamp(min = 0, max = _KAPPA_LOG2_MAX)).float()
+
+
 # The m x m matrices (R, B, T, Q) are held times this power of two, so their small cross terms stay out of float16's
 # subnormal range; the largest (Q, gain <= ~41 over even a 3-step block) stays below 41 * 256 ~ 10.5k.
 _GRAM_SQ_SCALE = 256.0
@@ -221,7 +276,9 @@ def gram_newton_schulz_sym(
     m <= n, out of box and returns it in its dtype. `inner` float16: 3 more mantissa bits than bfloat16 keep R's
     roundoff from growing ~a^2 per step; each block restarts from the new Y. The input stays intact until both kernel
     specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back, as does any
-    failure (out of memory, a later specialization failing to compile) anywhere in the first block."""
+    failure (out of memory, a later specialization failing to compile) anywhere in the first block. A failure in a
+    later block hands back the iterate of the blocks done and raises GramPartial: each block restarts from Y, so the
+    direct iteration can finish the remaining steps."""
     a, b, c = ns_coefficients
     X = box.pop()
     dtype = X.dtype
@@ -230,7 +287,9 @@ def gram_newton_schulz_sym(
         # Gram on a column-major layout and the later blocks on another, after the input is gone.
         # Scaled before the cast: X's small entries reach float16 intact.
         Y = torch.empty(X.shape, dtype = inner, device = X.device)
-        torch.mul(X, _GRAM_SCALE, out = Y)
+        kappa = _kappa(X, max(abs(a), 1.0) ** sum(blocks))
+        torch.mul(X, kappa * _GRAM_SCALE, out = Y)
+        inv_kappa2 = ((1.0 / kappa) ** 2).reshape(-1).contiguous()
     except BaseException:
         box.append(X)
         raise
@@ -238,7 +297,7 @@ def gram_newton_schulz_sym(
         del Y
         return X
     try:
-        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2)
+        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2, scale = inv_kappa2)
         B = sym_gram(R, R, alpha = c / _GRAM_SQ_SCALE, beta = b)
     except BaseException:
         _drop_tuner_args()
@@ -247,12 +306,13 @@ def gram_newton_schulz_sym(
     del X
     T = Q = None
     first = True
+    done = 0
     try:
         for index, steps in enumerate(blocks):
             for step in range(steps):
                 if index or step:
                     if step == 0:
-                        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2)
+                        R = sym_gram(Y, alpha = _GRAM_SQ_SCALE / _GRAM_SCALE**2, scale = inv_kappa2)
                     B = sym_gram(R, R, alpha = c / _GRAM_SQ_SCALE, beta = b)
                 if step + 1 < steps:
                     T = sym_gram(B, R, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = R)  # P R = a R + B R
@@ -270,19 +330,21 @@ def gram_newton_schulz_sym(
             Y = torch.baddbmm(Y, Q, Y, beta = 0, alpha = 1 / _GRAM_SQ_SCALE)
             Q = None
             first = False
+            done += steps
     except Exception as exc:
         # Out of memory, or a later specialization (the two-operand product) failing to compile or launch.
-        if not first:
-            raise
         failure = (isinstance(exc, torch.cuda.OutOfMemoryError), repr(exc))
     else:
-        return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)
-    # Out of the handler, so its traceback no longer holds the failed products' operands. The first block has not
-    # touched Y: hand the input back (exact from the scaled float16 copy down to ~1e-7 of the normalized stack) so
+        return Y.to(dtype).mul_((1.0 / _GRAM_SCALE) / kappa)
+    # Out of the handler, so its traceback no longer holds the failed products' operands. In the first block Y is still
+    # the input: hand it back (exact from the scaled float16 copy down to ~1e-7 of the normalized stack) so
     # the caller falls back to the direct iteration.
+    # A later block: Y is the iterate after `done` steps (a block replaces Y only when it completes).
     R = B = T = Q = None
     _drop_tuner_args()
-    box.append(Y.to(dtype).mul_(1.0 / _GRAM_SCALE))
+    box.append(Y.to(dtype).mul_((1.0 / _GRAM_SCALE) / kappa))
     del Y
     oom, message = failure
+    if not first:
+        raise GramPartial(message, done, oom)
     raise torch.cuda.OutOfMemoryError(message) if oom else RuntimeError(message)

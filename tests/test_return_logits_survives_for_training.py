@@ -126,6 +126,7 @@ def _fast_base_model():
         "restore_fp8_lora_for_inference": lambda model: None,
         # for_training frees kept decode graphs and their cache; none exist for these fakes.
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
+        "demote_for_training": lambda model: (0, 0),
     }
     # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
     relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
@@ -232,6 +233,7 @@ def _fast_llama_for_training():
         _decode_graphs = types.SimpleNamespace(
             release_for_training = lambda model: None
         ),  # no graphs held here
+        demote_for_training = lambda model: (0, 0),
     )
     module = ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = []))
     exec(compile(module, str(MODELS / "llama.py"), "exec"), namespace)

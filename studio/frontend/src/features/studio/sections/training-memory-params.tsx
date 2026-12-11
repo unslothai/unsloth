@@ -134,6 +134,7 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
   fp8_lora: "FP8 LoRA",
   fp8: "FP8",
   fp8_block: "FP8 block",
+  fp8_block_experts: "FP8 block + MoE",
   nvfp4: "NVFP4",
   mxfp4: "MXFP4",
   int4: "INT4",
@@ -367,7 +368,7 @@ export function TrainingMemoryParams(): ReactElement {
                 store.setLoraBasePrecision(value as LoraBasePrecision)
               }
             >
-              <SelectTrigger className="w-32" data-testid="lora-base-precision">
+              <SelectTrigger className="w-40" data-testid="lora-base-precision">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

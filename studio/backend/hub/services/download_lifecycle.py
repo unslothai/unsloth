@@ -171,7 +171,7 @@ def largest_download_file_bytes(
     if wanted:
         chosen = [s for s in siblings if getattr(s, "rfilename", None) in wanted]
     elif variant:
-        plan = resolve_variant_plan(siblings, variant)
+        plan = resolve_variant_plan(siblings, variant, repo_id)
         if plan is None:
             # An unresolvable variant is the worker's error to report, not a transport verdict.
             return None

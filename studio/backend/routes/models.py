@@ -262,6 +262,7 @@ try:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -296,6 +297,7 @@ except ImportError:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -3070,6 +3072,11 @@ async def delete_finetuned_model(
         if target_path.is_symlink() or target_path.is_file():
             target_path.unlink()
         else:
+            if source == "exported" and has_nested_export(target_path):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "This folder holds another exported model; delete that one first",
+                )
             shutil.rmtree(target_path)
 
         if target_path.exists() or target_path.is_symlink():
@@ -3626,6 +3633,22 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"inherited context unavailable: {e}")
                     n_ctx = be._context_length
+            if not _context_is_pinned and n_ctx:
+                # Auto launches a mean/CLS pooled model at the batch ceiling, not the header (#22358).
+                try:
+                    from core.inference.llama_cpp import _pooled_auto_ctx_cap
+                    n_ctx = (
+                        _pooled_auto_ctx_cap(
+                            getattr(be, "_pooling_type", None),
+                            n_ctx,
+                            n_batch if isinstance(n_batch, int) else None,
+                            n_ubatch if isinstance(n_ubatch, int) else None,
+                            None,
+                        )
+                        or n_ctx
+                    )
+                except Exception as e:
+                    logger.debug(f"pooled Auto context ceiling unavailable for '{repo_id}': {e}")
             if not n_ctx or n_ctx < 1:
                 return null
 
@@ -3751,14 +3774,14 @@ async def get_kv_cache_estimate(
                     # Import here: these names are local to _resolve_mtp_drafter.
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
-                        _is_dflash_drafter_path,
+                        _pick_dflash_sidecar,
                         _pick_dspark,
                         _snapshot_dir_of,
                     )
 
+                    # Same pick as the launch (root, or MTP/ for Qwen4, Q8_0 first), so estimate and load agree.
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        hits = sorted(f for f in candidates if _is_dflash_drafter_path(f))
-                        return hits[0] if hits else None
+                        return _pick_dflash_sidecar(candidates, Path(path).name, [repo_id, path])
 
                     _caps = be.probe_server_capabilities() or {}
                     if _snapshot_dir_of(path) is not None:
@@ -4127,6 +4150,7 @@ async def get_gguf_variants(
                 variants = [
                     GgufVariantDetail(
                         filename = v.filename,
+                        is_strata_ple = getattr(v, "is_strata_ple", False),
                         quant = v.quant,
                         cache_path = getattr(v, "cache_path", None),
                         context_length = context_lengths.get(

@@ -217,6 +217,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
+    "_merge_reads_live_4bit_base",
     # Inkling 2 merged_16bit routing; _gguf_packed_stub reports no fixture as packed.
     "_inkling2_writer_saves",
 )
@@ -712,7 +713,8 @@ def _adapter_save_environment(monkeypatch):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
-        _save_mtp_head_beside_adapter = lambda model, directory: None,
+        _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
+        time = types.SimpleNamespace(time = lambda: 0.0),
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
     ), uploads
