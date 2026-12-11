@@ -2,9 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """video_wan_fused on ROCm: the gate (measured arch, Triton 3.6 / 3.8+, kill switch, NVIDIA unchanged), the per-call
-card / kill-switch guard, the ROCm kernel build (no PTX; multiply and add separately rounded on gfx1151 and RDNA4,
-compiled offline with Triton's AMD backend) and the fused block against the stock block through the Triton
-interpreter."""
+card / kill-switch guard."""
 
 import os
 import re
@@ -64,7 +62,7 @@ def test_rocm_gfx1151_installs(rocm):
     assert wf.install(torch.float16, "cuda:0") is True
 
 
-# R9700, measured: self-check and per-block fused == stock bit for bit, Studio render faster
+# R9700, measured: fused == stock bit for bit, Studio render faster
 MEASURED_RDNA = ["gfx1201"]
 
 
@@ -248,7 +246,7 @@ def _amd_compile(
     monkeypatch,
     arch = "gfx1151",
 ):
-    """amdgcn assembly of each fused kernel for ``arch``, built offline by Triton's AMD backend (own cache dir: the
+    """Own cache dir (the
     two _mul_rn variants are closures, which Triton's on-disk cache key does not tell apart)."""
     monkeypatch.setenv("TRITON_CACHE_DIR", str(cache_dir))
     triton = pytest.importorskip("triton")
@@ -355,7 +353,6 @@ def _amd_compile(
     return out
 
 
-# GFX11 / GFX12 VOPD also dual-issues fma as v_dual_fmac / fmaak / fmamk_f32
 _F32_FMA = re.compile(r"\bv_(?:pk_|dual_)?fma(?:c|mk|ak)?_f32|\bv_(?:mac|mad)_f32")
 
 
