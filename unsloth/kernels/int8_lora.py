@@ -1521,6 +1521,11 @@ def _nf4_requantize_after_load(module, incompatible_keys):
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is not None and getattr(quant_state, "quant_type", "nf4") != "nf4":
         _quant_state_on(quant_state, state.device)
+        # PyTorch is iterating the post-load hooks: removing this one now would mutate that dict. It stays
+        # registered (inert without a state) until a reattach replaces it.
+        module.__dict__["_unsloth_nf4_inert_load_hook"] = module.__dict__.pop(
+            "_unsloth_fp8_lora_load_hook", None
+        )
         _fp8.detach_fp8_lora_base(module)
         return
     if weight.is_inference():
@@ -1541,6 +1546,9 @@ def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_nf4_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)
+        inert = module.__dict__.pop("_unsloth_nf4_inert_load_hook", None)
+        if inert is not None:
+            inert.remove()
         # A compiled forward skips refresh(): a loaded weight re-quantizes here, as for a 16-bit base.
         module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
             _nf4_requantize_after_load

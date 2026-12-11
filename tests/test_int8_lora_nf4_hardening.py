@@ -53,10 +53,25 @@ def test_an_fp4_weight_loaded_into_a_converted_layer_goes_back_to_4bit(monkeypat
     base, state = _attached(monkeypatch)
     state.offloaded = False
     quantized = state.quantizations
+    later = []
+    # A hook registered after ours still runs: ours must not mutate the hook dict PyTorch is iterating.
+    base.register_load_state_dict_post_hook(lambda module, keys: later.append(1))
     base.load_state_dict({"weight": _replacement(2, _HostQuantState("fp4"))}, assign = True)
+    assert later == [1]
     assert "_unsloth_fp8_lora" not in base.__dict__
     assert "forward" not in base.__dict__ and "_unsloth_fp8_lora_load_hook" not in base.__dict__
     assert state.quantizations == quantized
+    # A reattach drops the inert hook: one NF4 hook stays registered.
+    monkeypatch.setattr(
+        int8_lora, "Int8NF4BaseState", lambda weight: types.SimpleNamespace(offload = lambda m: None)
+    )
+    int8_lora.attach_int8_nf4_base(base, offload = False)
+    hooks = [
+        h
+        for h in base._load_state_dict_post_hooks.values()
+        if h is int8_lora._nf4_requantize_after_load
+    ]
+    assert len(hooks) == 1
 
 
 def test_an_adapter_only_load_keeps_the_int8_codes(monkeypatch):
