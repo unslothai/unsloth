@@ -184,7 +184,9 @@ def test_peft_builds_the_capped_rank_on_the_expert_parameters():
     import inspect
 
     if "target_parameters" not in inspect.signature(LoraConfig).parameters:
-        pytest.skip("this PEFT has no target_parameters")
+        pytest.skip(
+            reason = "PEFT < 0.17 has no LoraConfig.target_parameters to build expert adapters on"
+        )
     model = _Tiny()
     setattr(model, utils_mod.EXPERT_LORA_RANK_ATTR, 4)
     targets = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]

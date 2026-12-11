@@ -14621,7 +14621,7 @@ def cap_expert_lora_rank(
         if not _pattern_names(callers_alpha, name):
             alpha_pattern[key] = alpha
     print(
-        f"Unsloth: LoRA rank {r} requested, the expert stacks train at rank {cap} (lora_alpha {alpha}, the same "
+        f"Unsloth: LoRA rank {r} requested, the expert stacks train at rank {cap} (lora_alpha {alpha:.4g}, the same "
         f"update scale; every other adapter keeps rank {r}): offload_layers = 'auto' found no layer count with room "
         f"for rank {r} on them on this GPU. To force rank {r} there, load with a fixed offload_layers count (more "
         "layers offloaded, slower) instead of 'auto'."
