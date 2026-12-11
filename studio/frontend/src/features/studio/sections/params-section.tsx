@@ -74,8 +74,10 @@ export function ParamsSection({
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
-      isEmbedding:
-        state.isEmbeddingModel || state.modelType === "embeddings",
+      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
+      // The preview counts text only; image and audio rows expand in the processor.
+      isMultimodalDataset:
+        state.isDatasetImage === true || state.isDatasetAudio,
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
@@ -108,9 +110,10 @@ export function ParamsSection({
   const hasSelectedDataset = Boolean(
     store.datasetSource === "huggingface" ? store.dataset : store.uploadedFile,
   );
+  const autoDetectUnsupported = store.isEmbedding || store.isMultimodalDataset;
   const canAutoDetectContextLength =
     Boolean(store.selectedModel) &&
-    !store.isEmbedding &&
+    !autoDetectUnsupported &&
     hasSelectedDataset &&
     !detectingContextLength;
 
@@ -119,11 +122,24 @@ export function ParamsSection({
       return;
     }
     setDetectingContextLength(true);
+    const selection = (state = useTrainingConfigStore.getState()) =>
+      JSON.stringify([
+        state.selectedModel,
+        state.datasetSource,
+        state.dataset,
+        state.uploadedFile,
+        state.datasetSubset,
+        state.datasetSplit,
+      ]);
+    const requested = selection();
     try {
       const response = await fetchTokenPreview({
         config: useTrainingConfigStore.getState(),
         hfToken,
       });
+      if (selection() !== requested) {
+        return;
+      }
       const recommended = response.recommended_max_seq_length;
       const maxTokens = response.max_row_tokens;
       if (!recommended || !maxTokens) {
@@ -131,13 +147,18 @@ export function ParamsSection({
         return;
       }
       store.setContextLength(recommended);
-      setContextDraft({ contextLength: recommended, value: String(recommended) });
+      setContextDraft({
+        contextLength: recommended,
+        value: String(recommended),
+      });
       const formatArgs = {
         length: recommended.toLocaleString(),
         tokens: maxTokens.toLocaleString(),
       };
       if (maxTokens > recommended) {
-        toast.warning(t("studio.params.autoDetectTruncatedWarning", formatArgs));
+        toast.warning(
+          t("studio.params.autoDetectTruncatedWarning", formatArgs),
+        );
       } else {
         toast.success(t("studio.params.autoDetectSuccess", formatArgs));
       }
@@ -466,31 +487,33 @@ export function ParamsSection({
                     </TooltipContent>
                   </Tooltip>
                 </span>
-                <Tooltip disableHoverableContent={false}>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      data-testid="auto-detect-context-length"
-                      disabled={!canAutoDetectContextLength}
-                      onClick={() => void autoDetectContextLength()}
-                      className="inline-flex items-center gap-1 text-xs text-primary underline cursor-pointer disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
-                    >
-                      {detectingContextLength ? (
-                        <>
-                          <Spinner className="size-3" />
-                          {t("studio.params.autoDetecting")}
-                        </>
-                      ) : (
-                        t("studio.params.autoDetect")
-                      )}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {hasSelectedDataset
-                      ? t("studio.params.autoDetectTooltip")
-                      : t("studio.params.autoDetectNeedDataset")}
-                  </TooltipContent>
-                </Tooltip>
+                {autoDetectUnsupported ? null : (
+                  <Tooltip disableHoverableContent={false}>
+                    <TooltipTrigger asChild={true}>
+                      <button
+                        type="button"
+                        data-testid="auto-detect-context-length"
+                        disabled={!canAutoDetectContextLength}
+                        onClick={() => void autoDetectContextLength()}
+                        className="inline-flex items-center gap-1 text-xs text-primary underline cursor-pointer disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
+                      >
+                        {detectingContextLength ? (
+                          <>
+                            <Spinner className="size-3" />
+                            {t("studio.params.autoDetecting")}
+                          </>
+                        ) : (
+                          t("studio.params.autoDetect")
+                        )}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {hasSelectedDataset
+                        ? t("studio.params.autoDetectTooltip")
+                        : t("studio.params.autoDetectNeedDataset")}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
               </div>
               <div ref={contextAnchorRef}>
                 <Combobox
