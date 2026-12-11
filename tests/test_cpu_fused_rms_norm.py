@@ -6,6 +6,7 @@ enough steps left to repay the compile. Outputs and gradients match the module's
 
 import importlib.util
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ def _load():
     # By path: importing unsloth.kernels would import the GPU stack.
     spec = importlib.util.spec_from_file_location("_unsloth_cpu_rms_norm_under_test", MODULE)
     module = importlib.util.module_from_spec(spec)
+    # Registered as the CPU loader does: torch 2.6 Dynamo imports a traced function's module by name.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -113,7 +116,8 @@ def test_matches_module_forward_and_backward(fused, dtype, trainable, autocast):
         yb = _reference(model[1], _reference(model[0], xb))
     assert ya.dtype == yb.dtype and ya.shape == yb.shape
     # Same rounding points; only the order of the float32 row sum may differ (one input-dtype ulp, rarely).
-    tol = dict(atol = 1e-2, rtol = 1e-2) if dtype == torch.bfloat16 else dict(atol = 1e-5, rtol = 1e-5)
+    # bf16: rtol 1.6e-2 admits one ulp just above a power of two (2**-6 relative).
+    tol = dict(atol = 1e-2, rtol = 1.6e-2) if dtype == torch.bfloat16 else dict(atol = 1e-5, rtol = 1e-5)
     torch.testing.assert_close(ya, yb, **tol)
     if dtype == torch.bfloat16:  # float32: a one-ulp 1 / rms difference moves most of a row
         assert (ya != yb).float().mean() < 1e-3
