@@ -455,8 +455,6 @@ def test_spare_vram_also_serves_host_ram_layers(monkeypatch):
 
 
 def test_host_promotion_at_step_stays_under_the_load_max_memory(monkeypatch):
-    """A load given max_memory = {0: cap} keeps the first-step host promotion under that cap, like the constructor's
-    disk promotion: the budget is the cap less what the process holds, not the card's free memory."""
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     keep = _reserve(ns, model, 2) + 2 * GiB
     allocated = GiB
@@ -468,7 +466,6 @@ def test_host_promotion_at_step_stays_under_the_load_max_memory(monkeypatch):
     assert state.promoted == [{"cuda:0": GiB}]
     ns["_promote_host_layers_at_step"](trainer)
     assert state.host_promoted == [{"cuda:0": GiB}]
-    # A cap the process already fills leaves no room: nothing is copied.
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     ns["torch"].cuda.memory_allocated = lambda device = None: allocated
     model.base_model.model.__dict__["_unsloth_offload_max_memory"] = {0: allocated}

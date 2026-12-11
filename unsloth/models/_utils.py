@@ -15207,7 +15207,7 @@ def _promote_host_layers_at_step(trainer):
         "off",
     ):
         return 0
-    # Same budget as the constructor's plan: usable memory, under the load's per-GPU max_memory if it set one.
+    # Same budget as the constructor's plan (usable memory, under max_memory if set).
     free = _offload_free_bytes(model, _layer_devices(find_decoder_layers(model)))
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
