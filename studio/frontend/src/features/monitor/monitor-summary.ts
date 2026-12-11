@@ -30,7 +30,6 @@ function gpuLine(device: GpuDevice): string {
   return `- GPU: ${device.name ?? "unknown"}${parts.length > 0 ? `, ${parts.join(", ")}` : ""}`;
 }
 
-/** Plain text for an issue or a chat: the model's speed and the hardware it ran on. */
 export function monitorSummary({
   api,
   system,

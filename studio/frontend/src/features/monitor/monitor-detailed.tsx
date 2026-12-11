@@ -51,7 +51,6 @@ function temperatureTone(celsius: number | null): string | undefined {
       : undefined;
 }
 
-/** Temperature, power and VRAM history per card; a reading the card never reports gets no card. */
 export function SensorCards({
   devices,
   unified,
@@ -420,7 +419,6 @@ function formatBytes(bytes: number): string {
     : `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
-/** Versions and processes: rarely watched, so last on the page, but the first thing a bug report needs. */
 export function SystemSection({
   counters,
 }: {

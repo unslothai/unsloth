@@ -119,7 +119,6 @@ async function poll(intervalMs: number): Promise<void> {
     };
     return {
       samples: appendSample(state.samples, sample),
-      // A failed source keeps its last reading; the page dims it as stale.
       system: system ?? state.system,
       counters: counters ?? state.counters,
       api: api ?? state.api,
@@ -128,7 +127,6 @@ async function poll(intervalMs: number): Promise<void> {
   });
 }
 
-/** Polls every source together so one sample lines them up; never overlaps, stops while hidden. */
 export function useLiveMonitorPolling(
   intervalMs: number,
   paused: boolean,
@@ -197,7 +195,7 @@ export function useMonitorView(): [MonitorView, (view: MonitorView) => void] {
     try {
       window.localStorage.setItem(VIEW_KEY, next);
     } catch {
-      // Storage blocked: the choice lasts for this visit.
+      // Storage blocked: kept for this visit only.
     }
   }, []);
   return [view, choose];

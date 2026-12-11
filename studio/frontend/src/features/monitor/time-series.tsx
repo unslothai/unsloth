@@ -22,7 +22,6 @@ function xAt(t: number, end: number, windowMs: number): number {
 
 function yAt(value: number, max: number): number {
   const ratio = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
-  // A hair of headroom so a pegged line is not clipped by the frame.
   return VIEW_H - ratio * (VIEW_H - 2);
 }
 

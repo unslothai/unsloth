@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Live counters for the Monitor page: per-core CPU, disk and network throughput, Studio's process tree.
-
-Cheap psutil reads only; GPUs, memory and packages stay on /api/system. Rates are deltas between
-two samples shared by every caller, so a second tab cannot shrink the window to a noisy sliver.
-"""
+"""Monitor page counters: cheap psutil reads; rates come from one sample pair shared by every caller."""
 
 from __future__ import annotations
 
@@ -99,7 +95,6 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
 
 
 def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[float]]:
-    """Studio and its children (llama-server runs there), and when Studio started."""
     try:
         root = psutil.Process()
         tree = [root, *root.children(recursive = True)]
@@ -163,7 +158,6 @@ def _core_percents(
 
 @functools.cache
 def cpu_name() -> Optional[str]:
-    """Marketing name of the CPU, read once; None where the platform does not say."""
     try:
         if sys.platform == "darwin":
             result = subprocess.run(
@@ -228,7 +222,6 @@ def cpu_temperature_c() -> Optional[float]:
 
 @functools.cache
 def _nvidia_versions() -> tuple[Optional[str], Optional[str]]:
-    """Driver and the CUDA version it supports, from nvidia-smi's header; read once."""
     try:
         from utils.hardware import gpu_query
         from utils.hardware.nvidia import _nvidia_smi_executable
@@ -286,7 +279,7 @@ _software: Optional[tuple[float, dict[str, Optional[str]]]] = None
 
 
 def software_versions() -> dict[str, Optional[str]]:
-    """What a bug report asks for first. Rechecked every few minutes: an update swaps llama.cpp in place."""
+    # Rechecked every few minutes: an update swaps llama.cpp in place.
     global _software
     with _software_lock:
         if _software is not None and time.monotonic() - _software[0] < SOFTWARE_TTL_S:

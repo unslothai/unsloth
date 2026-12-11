@@ -76,7 +76,6 @@ export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
 export type MonitorWindowMs = (typeof MONITOR_WINDOWS_MS)[number];
 const RETAIN_MS = MONITOR_WINDOWS_MS[MONITOR_WINDOWS_MS.length - 1];
 
-/** Keeps the widest window, so switching windows never shows an empty chart. */
 export function appendSample(
   samples: readonly MonitorSample[],
   sample: MonitorSample,
@@ -126,11 +125,7 @@ function phasesSeen(
   return seen;
 }
 
-/**
- * Aggregate token rates at one poll: every running stream counts, and a request that finished
- * since the previous poll adds its final rate for each phase that poll never saw, so a reply
- * shorter than the interval still shows without doubling one that was already on the chart.
- */
+/** A reply that finished between polls adds its final rate only for phases the last poll never saw. */
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
@@ -274,7 +269,6 @@ export interface ContextFill {
   output: number;
 }
 
-/** The running request's window if one is in flight, else the latest that reported its usage. */
 export function contextFill(
   response: ApiMonitorResponse | null,
 ): ContextFill | null {
@@ -331,7 +325,6 @@ export function energyWh(
   return measured ? joules / 3600 : null;
 }
 
-/** A round ceiling for a chart's y axis, so the scale does not jitter with every sample. */
 export function niceCeiling(value: number, floor = 1): number {
   const target = Math.max(value, floor);
   const magnitude = 10 ** Math.floor(Math.log10(target));
@@ -473,7 +466,6 @@ export interface ModelRow {
   totals: RequestTotals;
 }
 
-/** Per-model figures from the recorded requests, busiest first. */
 export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
   const byModel = new Map<string, ApiMonitorEntry[]>();
   for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {

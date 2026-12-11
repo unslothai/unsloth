@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Monitor page counters: /api/system/live rates and the API monitor's live streaming rate."""
 
 from __future__ import annotations
 
@@ -68,7 +67,6 @@ def test_rates_are_deltas_over_the_window():
     assert reading["cpu"]["per_core_percent"] == [50.0, 0.0]
     assert reading["disk"] == {"read_bytes_per_s": 2000.0, "write_bytes_per_s": 0.0}
     assert reading["network"] == {"recv_bytes_per_s": 2000.0, "sent_bytes_per_s": 500.0}
-    # One CPU-second over two seconds on two logical cores is a quarter of the machine.
     assert reading["process"]["cpu_percent"] == 25.0
 
 
@@ -80,7 +78,6 @@ def test_processes_rate_per_pid_and_a_new_child_has_no_rate_yet():
         _sample(2.0, cores = [(1.0, 2.0), (1.0, 2.0)], cpu_s = 1.0, child = busier), before
     )
     rows = reading["process"]["processes"]
-    # Heaviest first; two CPU-seconds in one second on two cores is the whole machine.
     assert [(row["name"], row["cpu_percent"]) for row in rows] == [
         ("llama-server", 100.0),
         ("Unsloth Studio", 0.0),
@@ -141,7 +138,6 @@ def test_route_reads_real_counters_and_shares_one_window(client, monkeypatch):
     assert isinstance(second["cpu"]["per_core_percent"], list)
     assert all(0 <= value <= 100 for value in second["cpu"]["per_core_percent"])
 
-    # A second tab inside the window gets the same reading, not a sliver of its own.
     clock["now"] += 0.1
     assert client.get("/api/system/live").json() == second
 
@@ -195,7 +191,6 @@ def test_linux_cpu_temperature_prefers_the_package_sensor():
     assert read(_Sensors(intel)) == 64.0
     amd = {"nvme": [_Temp("Composite", 40.0)], "k10temp": [_Temp("Tctl", 55.5)]}
     assert read(_Sensors(amd)) == 55.5
-    # A board with only per-core sensors reports the hottest.
     assert read(_Sensors({"cpu_thermal": [_Temp("", 48.0), _Temp("", 51.0)]})) == 51.0
     assert read(_Sensors({"nvme": [_Temp("Composite", 40.0)]})) is None
     assert read(object()) is None
