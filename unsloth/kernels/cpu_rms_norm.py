@@ -147,16 +147,16 @@ def _compiled():
     if state is None:
         with _LOCK:
             if STATE[1] is None:
-                ok = _compile_possible()
-                options = {"emulate_precision_casts": True}
-                kernels = (
-                    (
-                        torch.compile(_forward, dynamic = True, options = options),
-                        torch.compile(_backward, dynamic = True, options = options),
-                    )
-                    if ok
-                    else False
-                )
+                kernels = False
+                if _compile_possible():
+                    options = {"emulate_precision_casts": True}
+                    try:  # torch without the option raises here
+                        kernels = (
+                            torch.compile(_forward, dynamic = True, options = options),
+                            torch.compile(_backward, dynamic = True, options = options),
+                        )
+                    except Exception:
+                        pass
                 STATE[1] = kernels and _rounds_like_eager(kernels)
         state = STATE[1]
     return state

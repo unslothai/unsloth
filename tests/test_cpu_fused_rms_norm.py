@@ -268,3 +268,18 @@ def test_self_check_rejects_kernels_that_move_the_rounding(monkeypatch):
 
     assert m._rounds_like_eager((drifted, m._backward)) is False
     assert m._rounds_like_eager((m._forward, broken)) is False
+
+
+def test_compiler_setup_failure_keeps_the_module_forward(fused, monkeypatch):
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3)
+    fused.patch_model_rms_norms(model)
+
+    def no_option(*args, **kwargs):
+        raise RuntimeError("Unexpected optimization option emulate_precision_casts")
+
+    monkeypatch.setattr(fused.torch, "compile", no_option)
+    x = torch.randn(2, 64, 128).to(torch.bfloat16).requires_grad_()
+    y = model(x)
+    assert fused.STATE[1] is False and fused.ENGAGED[0] == 0
+    torch.testing.assert_close(y, _reference(model[1], _reference(model[0], x)), atol = 0, rtol = 0)
