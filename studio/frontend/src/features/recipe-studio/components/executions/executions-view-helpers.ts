@@ -27,6 +27,11 @@ export type ModelUsageRow = {
 export const PREVIEW_DATASET_PAGE_SIZE = 20;
 export const TERMINAL_STICKY_BOTTOM_THRESHOLD_PX = 24;
 
+export function datasetColumnAccessor(name: string) {
+  // Accessor keys interpret dots as nested paths and turn dots into underscores for IDs.
+  return { id: name, accessorFn: (row: Record<string, unknown>) => row[name] };
+}
+
 export function formatTimestamp(value: number): string {
   return new Date(value).toLocaleString();
 }

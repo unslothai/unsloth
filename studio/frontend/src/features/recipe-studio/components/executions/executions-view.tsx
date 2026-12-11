@@ -35,6 +35,7 @@ import { PublishExecutionDialog } from "./publish-execution-dialog";
 import {
   PREVIEW_DATASET_PAGE_SIZE,
   TERMINAL_STICKY_BOTTOM_THRESHOLD_PX,
+  datasetColumnAccessor,
   formatCellValue,
   formatDuration,
   formatPercent,
@@ -151,7 +152,7 @@ export function ExecutionsView({
       return [];
     }
     return visibleDatasetColumnNames.map((name) => ({
-      accessorKey: name,
+      ...datasetColumnAccessor(name),
       header: name,
       cell: ({ getValue }) => {
         const rawValue = getValue();
