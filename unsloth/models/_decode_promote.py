@@ -89,8 +89,9 @@ def _bucket(n):
 
 
 def _kv_bytes(model, rows, tokens):
-    """KV cache bytes of a generate: full attention layers grow with every token, sliding ones up to their window,
-    linear attention ones keep a fixed state (inside the measured working set)."""
+    """KV cache bytes of a generate: attention layers grow with every token (sliding ones too: Unsloth's fast decode
+    buffers keep the whole sequence and only attend within the window), linear attention ones keep a fixed state
+    (inside the measured working set)."""
     config = getattr(model, "config", None)
     config = getattr(config, "text_config", None) or config
     if config is None:
@@ -107,13 +108,12 @@ def _kv_bytes(model, rows, tokens):
             1, int(getattr(config, "num_attention_heads", heads) or heads)
         )
     types = list(getattr(config, "layer_types", None) or ["full_attention"] * layers)
-    window = int(getattr(config, "sliding_window", None) or tokens)
     per_token = 2 * heads * int(head_dim or 0) * 2
     total = 0
     for kind in types[:layers] if layers else types:
         if "linear" in kind or "mamba" in kind:
             continue
-        total += per_token * (min(window, tokens) if "sliding" in kind else tokens)
+        total += per_token * tokens
     return total * rows
 
 

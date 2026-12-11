@@ -189,7 +189,7 @@ def test_headroom_follows_the_measured_working_set_by_shape(mod):
     del ids
 
 
-def test_kv_cache_counts_full_attention_layers_only(mod):
+def test_kv_cache_counts_every_attention_layer_at_full_length(mod):
     model = _Model(_Swapper())
     per_token_layer = 2 * 2 * 32 * 2
     assert mod._kv_bytes(model, rows = 3, tokens = 100) == 3 * 100 * per_token_layer
@@ -200,7 +200,8 @@ def test_kv_cache_counts_full_attention_layers_only(mod):
         "linear_attention",
     ]
     model.config.sliding_window = 10
-    assert mod._kv_bytes(model, rows = 1, tokens = 100) == per_token_layer * (10 + 100 + 100)
+    # Sliding layers count every token: the fast decode buffers hold the whole sequence.
+    assert mod._kv_bytes(model, rows = 1, tokens = 100) == per_token_layer * (100 + 100 + 100)
 
 
 def test_demote_for_training_is_cheap_without_promotions(mod):
