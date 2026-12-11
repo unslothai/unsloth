@@ -781,6 +781,7 @@ def _qwen4_rocm_plan(
     qwen4 = True,
     vendors = ("amd",),
     apu_ids = (),
+    classified = True,
 ):
     import utils.llama_cpp_path_settings as path_settings
 
@@ -796,6 +797,10 @@ def _qwen4_rocm_plan(
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: False))
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(apu_ids))
+    )
+    seen = {idx for idx, _free, _total in memory or _ROCM_32GB} if classified else None
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_classified_gpu_ids", staticmethod(lambda: seen), raising = False
     )
     if qwen4:
         monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
@@ -878,5 +883,12 @@ def test_the_rocm_f16_floor_follows_the_planned_card_beside_an_igpu(tmp_path, mo
 
 def test_the_rocm_f16_floor_skips_a_plan_on_an_apu(tmp_path, monkeypatch):
     cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, apu_ids = (0,))
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_the_rocm_f16_floor_needs_the_planned_gpu_classified(tmp_path, monkeypatch):
+    # No ROCm torch: an empty APU set is no evidence the card is discrete.
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, classified = False)
 
     assert _kv(cmd) == ("q8_0", "q8_0"), cmd
