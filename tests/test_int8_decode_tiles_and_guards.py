@@ -178,12 +178,13 @@ def test_generic_fingerprint_exempts_the_retained_host_master(monkeypatch):
     assert model.proj.weight.device.type == "cpu"
     monkeypatch.setattr(kernel_utils, "_INT8_DECODE", False)
     assert GG._fingerprint(model) is None
-    if not hasattr(kernel_utils, "_int8_decode_mod"):
-        from unsloth.kernels import int8_decode, int8_lora as lora_mod
-        monkeypatch.setattr(kernel_utils, "_int8_decode_mod", int8_decode, raising = False)
-        monkeypatch.setattr(
-            kernel_utils, "_Int8LoRABaseState", lora_mod.Int8LoRABaseState, raising = False
-        )
+    # utils imports _int8_decode_mod unconditionally, but _Int8LoRABaseState only with the flag set at import.
+    from unsloth.kernels import int8_decode, int8_lora as lora_mod
+
+    monkeypatch.setattr(kernel_utils, "_int8_decode_mod", int8_decode, raising = False)
+    monkeypatch.setattr(
+        kernel_utils, "_Int8LoRABaseState", lora_mod.Int8LoRABaseState, raising = False
+    )
     monkeypatch.setattr(kernel_utils, "_INT8_DECODE", True)
     fingerprint = GG._fingerprint(model)
     assert fingerprint is not None
