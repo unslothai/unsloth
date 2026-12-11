@@ -265,7 +265,7 @@ def test_the_pump_names_a_host_oom_kill(training_backend, monkeypatch):
 
     error = training_backend._progress.error
     assert error.startswith("Training process exited unexpectedly (pid=356, exitcode=-9). ")
-    assert "The OS killed training because host RAM ran out" in error
+    assert "The OS killed training because it ran out of memory" in error
     assert "0.2 GiB available of 15.5 GiB now" in error
 
 

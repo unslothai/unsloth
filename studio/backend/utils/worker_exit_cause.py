@@ -357,7 +357,9 @@ def describe_exit(
             detail.append(f"{kills} in Studio's memory cgroup during the run")
         if pid_named:
             detail.append("the kernel log names this process")
-        sentence = "The OS killed training because host RAM ran out (" + ", ".join(detail) + ")."
+        sentence = (
+            "The OS killed training because it ran out of memory (" + ", ".join(detail) + ")."
+        )
         if ram_summary:
             sentence += f" Host RAM: {ram_summary}."
         sentence += " Try a smaller model or batch size, or close other programs using RAM."

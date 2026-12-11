@@ -226,7 +226,8 @@ def unexpected_exit_message(
     """``cause``: optional sentences from ``utils.worker_exit_cause`` (host OOM kill, NVIDIA Xid)."""
     message = _unexpected_exit_reason(pid, exitcode, text)
     if cause:
-        return f"{message}. {cause}"
+        # A crash line may already end the sentence.
+        return f"{message} {cause}" if message.endswith((".", "!", "?")) else f"{message}. {cause}"
     return message
 
 

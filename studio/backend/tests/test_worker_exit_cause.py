@@ -205,7 +205,7 @@ def _explain(
 
 def test_sigkill_with_oom_increment_names_host_ram():
     cause = _explain(_baseline({"v2:oom_kill": 0}), SIGKILL, {"v2:oom_kill": 1})
-    assert cause.startswith("The OS killed training because host RAM ran out")
+    assert cause.startswith("The OS killed training because it ran out of memory")
     assert "an out-of-memory kill in Studio's memory cgroup" in cause
     assert "0.3 GiB available of 31.2 GiB now" in cause
     message = unexpected_exit_message(4242, SIGKILL, "", cause)
@@ -216,7 +216,7 @@ def test_kernel_log_naming_the_worker_pid_attributes_without_cgroup():
     now = time.time()
     lines = [(now - 5, "Out of memory: Killed process 4242 (python)")]
     cause = _explain(_baseline(None), SIGKILL, None, lines)
-    assert "host RAM ran out (the kernel log names this process)" in cause
+    assert "ran out of memory (the kernel log names this process)" in cause
 
 
 def test_oom_increment_without_sigkill_is_not_attributed():
@@ -285,3 +285,9 @@ def test_off_linux_nothing_is_sampled_simulated(monkeypatch):
     assert wec.oom_kill_counters() is None
     monkeypatch.setattr(wec.sys, "platform", "darwin")
     assert wec.capture_baseline([0]) is None
+
+
+def test_cause_after_a_crash_line_ending_in_a_period():
+    message = unexpected_exit_message(7, SIGKILL, "Fatal Python error: Aborted.\n", "Cause.")
+    assert "Aborted.." not in message
+    assert message.endswith("Fatal Python error: Aborted. Cause.")
