@@ -217,7 +217,8 @@ async def register_mesh_node(
 
     try:
         registration = nodes_db.register_node(
-            provider.id, (health.get("studio_root_id") or "").strip() or None,
+            provider.id,
+            (health.get("studio_root_id") or "").strip() or None,
         )
     except Exception:
         logger.exception("mesh.node_registration_failed", provider_id = provider.id)
