@@ -13089,6 +13089,19 @@ def _foreign_cuda_bytes(device):
         return 0
 
 
+def _shares_host_memory(device):
+    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
+    try:
+        if not getattr(torch.version, "hip", None) or device.type != "cuda":
+            return False
+        from unsloth_zoo.integrated_device import device_shares_host_memory
+
+        index = torch.cuda.current_device() if device.index is None else device.index
+        return bool(device_shares_host_memory(index))
+    except Exception:
+        return False
+
+
 def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
     vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
@@ -13772,6 +13785,7 @@ class _AutoCheckpointSkip:
 
         self.handles.append(hook(_seen))
         self.foreign = _foreign_cuda_bytes(device)
+        self.shared_host = _shares_host_memory(device)
         try:
             from torch.optim.optimizer import register_optimizer_step_post_hook
         except ImportError:
@@ -13787,7 +13801,20 @@ class _AutoCheckpointSkip:
                 return
             planner.forwards_seen = planner.forwards
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
-            if _foreign_cuda_bytes(device) - planner.foreign > margin:
+            grown = _foreign_cuda_bytes(device) - planner.foreign
+            if grown > margin and getattr(planner, "shared_host", False):
+                # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
+                planner.foreign += grown
+                planner.sizing["usable"] = max(0, planner.sizing["usable"] - grown)
+                planner.planned = min(planner.planned, planner.count_for(*planner.sizing["target"]))
+                if planner.applied > planner.planned:
+                    planner._apply(planner.planned)
+                if not planner.quiet:
+                    print(
+                        f'Unsloth: checkpoint_skip_layers = "auto": shared memory shrank by {grown / 2**30:.2f} GB, '
+                        f"so it now keeps at most {planner.planned} layers."
+                    )
+            elif grown > margin:
                 planner._stop_resizing(0)
                 if not planner.quiet:
                     print(
