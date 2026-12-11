@@ -252,42 +252,48 @@ def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
         validate_model(config, engine = "tabbyapi")
 
 
-def _tabbyapi_env_with_exllamav3(tmp_path, version):
+def _tabbyapi_env_with_exllamav3(tmp_path, version, architectures):
     site = tmp_path / "env" / "venv" / "lib" / "python3.12" / "site-packages"
     dist = site / f"exllamav3-{version}.dist-info"
     dist.mkdir(parents = True)
     (dist / "METADATA").write_text(
         f"Metadata-Version: 2.1\nName: exllamav3\nVersion: {version}\n", encoding = "utf-8"
     )
+    package = site / "exllamav3" / "architecture"
+    package.mkdir(parents = True)
+    for arch in architectures:
+        (package / f"{arch.lower()}.py").write_text(
+            f'class {arch}Config(Config):\n    arch_string = "{arch}"\n', encoding = "utf-8"
+        )
     return {"directory": "env-x", "version": "old", "path": str(tmp_path / "env")}
 
 
 @pytest.mark.parametrize(
-    "installed, made_with, refused",
+    "installed, architectures, arch, refused",
     [
-        ("1.6.7+cu128.torch2.9.0", "1.7.1", True),
-        ("1.6.7+cu128.torch2.9.0", "1.6.5", False),
-        ("1.7.2+cu128.torch2.9.0", "1.7.1", False),
-        ("1.7.2+cu128.torch2.9.0", "1.7.2", False),
-        (None, "1.7.1", False),
-        ("1.6.7", None, False),
+        ("1.6.7+cu128.torch2.9.0", ["Qwen3ForCausalLM"], "Qwen4MoeForConditionalGeneration", True),
+        # exllamav3 ignores the quant's version, so a known architecture still loads.
+        ("1.6.7+cu128.torch2.9.0", ["Qwen3ForCausalLM"], "Qwen3ForCausalLM", False),
+        ("1.6.7", [], "Qwen4MoeForConditionalGeneration", False),
+        ("1.7.2+cu128.torch2.9.0", ["Qwen3ForCausalLM"], "Qwen4MoeForConditionalGeneration", False),
+        (None, [], "Qwen4MoeForConditionalGeneration", False),
     ],
 )
-def test_tabbyapi_refuses_an_exl3_quant_newer_than_its_installed_exllamav3(
-    monkeypatch, tmp_path, installed, made_with, refused
+def test_tabbyapi_refuses_an_architecture_its_old_exllamav3_lacks(
+    monkeypatch, tmp_path, installed, architectures, arch, refused
 ):
     from core.inference.managed_engine import validate_model
 
-    info = _tabbyapi_env_with_exllamav3(tmp_path, installed) if installed else None
+    info = _tabbyapi_env_with_exllamav3(tmp_path, installed, architectures) if installed else None
     monkeypatch.setattr(engine_install, "installed", lambda engine: info)
-    quant = {"quant_method": "exl3", "bits": 4.0}
-    if made_with:
-        quant["version"] = made_with
     model = tmp_path / "model"
     model.mkdir()
     (model / "config.json").write_text(
         json.dumps(
-            {"architectures": ["Qwen4MoeForConditionalGeneration"], "quantization_config": quant}
+            {
+                "architectures": [arch],
+                "quantization_config": {"quant_method": "exl3", "version": "1.7.1", "bits": 4.0},
+            }
         ),
         encoding = "utf-8",
     )
@@ -297,7 +303,7 @@ def test_tabbyapi_refuses_an_exl3_quant_newer_than_its_installed_exllamav3(
         with pytest.raises(ValueError) as caught:
             validate_model(config, engine = "tabbyapi")
         message = str(caught.value)
-        assert "exllamav3 1.7.1" in message and "exllamav3 1.6.7." in message
+        assert "exllamav3 1.6.7," in message and arch in message
         assert "Update ExLlamaV3 in Settings" in message and "+cu128" not in message
     else:
         assert validate_model(config, engine = "tabbyapi")["model_format"] == "exl3"

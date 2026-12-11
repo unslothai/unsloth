@@ -78,9 +78,8 @@ class ServerEngine:
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
 
-    def check_quantization(self, quant: Optional[dict]) -> None:
-        """Raise ValueError when the installed engine is too old for the checkpoint's
-        quantization_config; nothing is unloaded before this."""
+    def check_config(self, config: dict) -> None:
+        """Raise ValueError when the installed engine cannot read this config.json; nothing is unloaded before this."""
 
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError

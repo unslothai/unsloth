@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ import os
 os.rename(os.path.join(target, root), os.path.join(target, "src"))
 print("Downloaded TabbyAPI source")
 """
+_ARCH_STRING = re.compile(r'^\s+arch_string\s*=\s*"(\w+)"', re.M)
 
 
 class TabbyAPI(ServerEngine):
@@ -110,8 +112,8 @@ class TabbyAPI(ServerEngine):
             ]
         )
 
-    def _installed_exllamav3(self) -> Optional[str]:
-        """The exllamav3 version in the installed engine environment, or None."""
+    def _installed_exllamav3(self) -> Optional[tuple[str, Path]]:
+        """Version and package directory of exllamav3 in the installed engine environment."""
         from importlib import metadata
         from .engine_install import installed
 
@@ -121,33 +123,38 @@ class TabbyAPI(ServerEngine):
         venv = Path(info["path"]) / "venv"
         for site in (*venv.glob("Lib/site-packages"), *venv.glob("lib/python*/site-packages")):
             for dist in metadata.distributions(name = "exllamav3", path = [str(site)]):
-                return dist.version
+                return dist.version, site / "exllamav3"
         return None
 
-    def check_quantization(self, quant: Optional[dict]) -> None:
-        # exllamav3 stamps the version that quantized an EXL3 checkpoint; an older one can
-        # lack its architecture and fail with a bare "Unknown architecture" assertion.
-        if not isinstance(quant, dict) or quant.get("quant_method") != "exl3":
+    def check_config(self, config: dict) -> None:
+        # exllamav3 asserts "Unknown architecture" at startup; it never checks the quant's version.
+        architectures = config.get("architectures")
+        if not (isinstance(architectures, list) and len(architectures) == 1):
+            return
+        found = self._installed_exllamav3()
+        if found is None:
             return
         from packaging.version import InvalidVersion, Version
 
-        made_with = quant.get("version")
-        installed = self._installed_exllamav3()
-        if not isinstance(made_with, str) or installed is None:
-            return
+        version, package = found
         try:
-            have = Version(installed).release
-            needed = Version(made_with).release
-            pinned = Version(self.exllamav3).release
+            if Version(version).release >= Version(self.exllamav3).release:
+                return
         except InvalidVersion:
             return
-        if have < needed and have < pinned:
-            raise ValueError(
-                f"This model was quantized with exllamav3 {made_with}, and the installed "
-                f"ExLlamaV3 engine has exllamav3 {Version(installed).public}. "
-                f"Update ExLlamaV3 in Settings (it brings exllamav3 {self.exllamav3}), "
-                "then load the model again."
-            )
+        known = set()
+        for source in (package / "architecture").glob("*.py"):
+            try:
+                known.update(_ARCH_STRING.findall(source.read_text(encoding = "utf-8")))
+            except (OSError, UnicodeDecodeError):
+                return
+        if not known or architectures[0] in known:
+            return
+        raise ValueError(
+            f"The installed ExLlamaV3 engine has exllamav3 {Version(version).public}, which does not "
+            f"support this model's architecture ({architectures[0]}). Update ExLlamaV3 in Settings "
+            f"(it brings exllamav3 {self.exllamav3}), then load the model again."
+        )
 
     def command(self, launch: Launch) -> Command:
         source = launch.env_path / "src"

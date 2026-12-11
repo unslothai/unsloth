@@ -276,7 +276,6 @@ def _validate_server_model(server, config, hf_token) -> dict:
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
     metadata = {}
-    quant = None
     if found != "gguf":
         try:
             if local is not None:
@@ -306,7 +305,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             "Choose a compatible engine for this model."
         )
     server.check_model(local, config)
-    server.check_quantization(quant if isinstance(quant, dict) else None)
+    server.check_config(metadata if isinstance(metadata, dict) else {})
     gguf_file = None
     if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
         gguf_file = _hub_gguf_filename(config, hf_token)
