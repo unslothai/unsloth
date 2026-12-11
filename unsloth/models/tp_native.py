@@ -3073,7 +3073,7 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         dense = _dense_routing(shard, slots, weights)
         index = slots
     if dense:
-        # Slot order before routing: replay keeps [tokens, top_k] per layer, not [tokens, E], until backward.
+        # Checkpoint replay holds [tokens, top_k] until backward, so narrow to slot order before routing.
         weights = _slot_weights(shard, index, weights)
     routing = _moe_checkpoint_routing()
     if routing is not None:

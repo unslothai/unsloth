@@ -799,7 +799,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     index = index.reshape(tokens, _route_width(index, tokens))
     dense = tpn._dense_routing(shard, index, weights)
     if dense:
-        # Slot order before routing: replay keeps [tokens, top_k] per layer, not [tokens, E], until backward.
+        # Checkpoint replay holds [tokens, top_k] until backward, so narrow to slot order before routing.
         weights = tpn._slot_weights(shard, index, weights)
     weights = weights.reshape(tokens, _route_width(weights, tokens))
     routing = tpn._moe_checkpoint_routing()

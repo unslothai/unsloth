@@ -1072,8 +1072,6 @@ def test_ep_checkpoint_replay_routing_shapes(layout, monkeypatch):
 
 
 def test_ep_dense_checkpoint_replay_keeps_top_k_scores(monkeypatch, tmp_path):
-    # Zoo's checkpoint frame keeps each call's routing weights until backward: [tokens, top_k], not [tokens, E].
-    # One gloo rank owns every expert; the replay routes in another slot order and matches the eager call.
     import types
     import torch.distributed as dist
 
@@ -1087,14 +1085,12 @@ def test_ep_dense_checkpoint_replay_keeps_top_k_scores(monkeypatch, tmp_path):
     T = B * S
     scale = torch.randn(E, H, dtype = torch.float64)
 
-    def whole(x, index, weights):  # dense [T, E] weights, read by expert id
+    def whole(x, index, weights):
         return sum(
             weights.gather(1, index[:, k : k + 1]) * x * scale[index[:, k]] for k in range(K)
         )
 
-    def local_experts(
-        x, index, weights
-    ):  # [rows, 1] local ids, weights widened to the local experts
+    def local_experts(x, index, weights):
         return weights.gather(1, index) * x * scale[index[:, 0]]
 
     x0 = torch.randn(B, S, H, dtype = torch.float64)

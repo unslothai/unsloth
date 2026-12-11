@@ -446,8 +446,6 @@ def test_checkpoint_replay_routing_shapes(layout, monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
 def test_dense_checkpoint_replay_keeps_top_k_scores(dtype, monkeypatch):
-    # Zoo's checkpoint frame keeps each call's routing weights until backward: [tokens, top_k], not [tokens, E].
-    # The replay routes in another slot order; values and gradients still match the eager whole call.
     import types
 
     gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
