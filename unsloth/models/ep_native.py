@@ -963,21 +963,18 @@ def _split_mesh(mesh):
     return mesh["ep"], mesh[names[0]]
 
 
-def apply_expert_parallel(model, mesh = None):
-    """Shard MoE blocks' routed experts by index over the ep ranks once LoRA is attached; mesh is
-    1-D ep over all ranks or 2-D (replicas, ep), whose groups are replicas (expert grads summed);
-    every rank is data parallel; blocks whose experts cannot be cut exactly stay whole."""
-    import torch.distributed as dist
+def _fsdp2():
+    from . import fsdp2_native
+    return fsdp2_native
 
+
+def _ep_setup_plan(model, mesh, world):
+    """Every check apply_expert_parallel makes before it changes a module, and the blocks it will shard.
+    Raises on a refusal; changes nothing."""
     tpn = _tpn()
-    if mesh is None:
-        mesh = tpn._world_mesh()
-    if is_expert_parallel(model):
-        return model
     ep_refuse_composition(model)
     ep_mesh, rep_mesh = _split_mesh(mesh)
     ep, rank = ep_mesh.size(), ep_mesh.get_local_rank()
-    world = dist.get_world_size()
     if ep * (rep_mesh.size() if rep_mesh is not None else 1) != world:
         raise NotImplementedError(
             f"Unsloth: expert parallel needs ep x replicas = the world size ({world}), got ep {ep}; "
@@ -1031,6 +1028,62 @@ def apply_expert_parallel(model, mesh = None):
             raise NotImplementedError(message)
         reasons = sorted({str(p) for _, p in kept})[:3]
         raise ValueError(f"Unsloth: expert parallel found no shardable MoE block ({reasons}).")
+    return ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists
+
+
+def _agree_on_ep_plan(ep, sharded, listed, fused_lists):
+    """Collective after a passing vote: every rank shards the same blocks the same way, else every rank
+    refuses alike (each block's expert exchange is a collective over the ep group)."""
+    import torch.distributed as dist
+
+    plan = (
+        ep,
+        tuple(type(b).__name__ for b in sharded),
+        tuple(type(b).__name__ for b in listed),
+        tuple(type(b).__name__ for b in fused_lists),
+    )
+    plans = [None] * dist.get_world_size()
+    dist.all_gather_object(plans, plan)
+    for r, other in enumerate(plans):
+        if other != plan:
+            raise ValueError(
+                f"Unsloth: apply_expert_parallel found different MoE blocks to shard on rank {r} "
+                f"(ep, sharded, per-expert lists, fused lists = {other}) than on rank {dist.get_rank()} "
+                f"({plan}); every rank must hold the same model."
+            )
+
+
+def apply_expert_parallel(model, mesh = None):
+    """Shard MoE blocks' routed experts by index over the ep ranks once LoRA is attached; mesh is
+    1-D ep over all ranks or 2-D (replicas, ep), whose groups are replicas (expert grads summed);
+    every rank is data parallel; blocks whose experts cannot be cut exactly stay whole."""
+    import torch.distributed as dist
+
+    tpn = _tpn()
+    if mesh is None:
+        mesh = tpn._world_mesh()
+    if is_expert_parallel(model):
+        return model
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    try:
+        ep_mesh, rep_mesh, ep, rank, sharded, kept, listed, fused_lists = _ep_setup_plan(
+            model, mesh, world
+        )
+        error = None
+    except Exception as exc:
+        error = exc
+    # One vote before any module changes: a rank whose plan raised (a stale preloaded layout on one rank
+    # only) would otherwise leave its peers sharding and waiting in collectives it never enters.
+    if world > 1:
+        fsdp2 = _fsdp2()
+        if not fsdp2._all_ranks_agree(error is None, None):
+            fsdp2._raise_agreed_failure(
+                error, None, "Unsloth: apply_expert_parallel was refused on another rank"
+            )
+    if error is not None:
+        raise error
+    if world > 1:
+        _agree_on_ep_plan(ep, sharded, listed, fused_lists)
     for block in sharded:
         for wrapper in tpn._experts_chain(block)[
             :-1
