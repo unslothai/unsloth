@@ -5,40 +5,62 @@ import type { LoadModelRequest } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 
-/** vLLM / SGLang launch options beyond precision and parallelism; unset means the engine default. */
+/** Managed engine launch options beyond precision and parallelism; unset means the engine default. */
 export type EngineLaunchFields = Required<
   Pick<
     LoadModelRequest,
-    "engine_kv_cache_dtype" | "engine_seed" | "engine_gpu_memory_utilization"
+    | "engine_kv_cache_dtype"
+    | "engine_seed"
+    | "engine_gpu_memory_utilization"
+    | "engine_mtp"
+    | "engine_parallel_requests"
   >
 >;
 
-export const DEFAULT_ENGINE_LAUNCH_FIELDS: EngineLaunchFields = {
+const STACK_LAUNCH_DEFAULTS = {
   engine_kv_cache_dtype: "auto",
   engine_seed: null,
   engine_gpu_memory_utilization: null,
+} as const;
+
+const STRATA_LAUNCH_DEFAULTS = {
+  engine_mtp: "auto",
+  engine_parallel_requests: null,
+} as const;
+
+export const DEFAULT_ENGINE_LAUNCH_FIELDS: EngineLaunchFields = {
+  ...STACK_LAUNCH_DEFAULTS,
+  ...STRATA_LAUNCH_DEFAULTS,
 };
 
 export function nonStackEngineFields(engine: unknown) {
+  const strata = engine === "strata" ? {} : STRATA_LAUNCH_DEFAULTS;
   return isManagedEngineId(engine) && !isStackEngine(engine)
     ? {
         engine_precision: "auto" as const,
         engine_parallelism: "tensor" as const,
-        ...DEFAULT_ENGINE_LAUNCH_FIELDS,
+        ...STACK_LAUNCH_DEFAULTS,
+        ...strata,
       }
-    : {};
+    : strata;
 }
 
 export function engineLaunchFieldsFromParams(
   params: Pick<
     InferenceParams,
-    "engineKvCacheDtype" | "engineSeed" | "engineGpuMemoryUtilization"
+    | "engineKvCacheDtype"
+    | "engineSeed"
+    | "engineGpuMemoryUtilization"
+    | "engineMtp"
+    | "engineParallelRequests"
   >,
 ): EngineLaunchFields {
   return {
     engine_kv_cache_dtype: params.engineKvCacheDtype ?? "auto",
     engine_seed: params.engineSeed ?? null,
     engine_gpu_memory_utilization: params.engineGpuMemoryUtilization ?? null,
+    engine_mtp: params.engineMtp ?? "auto",
+    engine_parallel_requests: params.engineParallelRequests ?? null,
   };
 }
 
@@ -51,5 +73,7 @@ export function engineLaunchFieldsFrom(
     engine_seed: response.engine_seed ?? null,
     engine_gpu_memory_utilization:
       response.engine_gpu_memory_utilization ?? null,
+    engine_mtp: response.engine_mtp ?? "auto",
+    engine_parallel_requests: response.engine_parallel_requests ?? null,
   };
 }

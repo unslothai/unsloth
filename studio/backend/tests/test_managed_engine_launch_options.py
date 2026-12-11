@@ -174,6 +174,8 @@ def test_seed_and_memory_ceiling_share_the_compile_cache():
         ("engine_kv_cache_dtype", "fp8"),
         ("engine_seed", 1),
         ("engine_gpu_memory_utilization", 0.5),
+        ("engine_mtp", "off"),
+        ("engine_parallel_requests", 4),
     ],
 )
 def test_a_changed_launch_option_reloads_the_resident_engine(field, value):
@@ -268,3 +270,88 @@ def test_sglang_refuses_an_fp8_kv_cache_on_mla_models(tmp_path, monkeypatch, eng
             validate_model(config, engine = engine, kv_cache_dtype = "fp8")["kv_cache_dtype"] == "fp8"
         )
     assert "kv_cache_dtype" not in validate_model(config, engine = engine)
+
+
+def _strata_argv(tmp_path, monkeypatch, system, options):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import SERVER_ENGINES, Launch
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    (tmp_path / "work").mkdir(exist_ok = True)
+    launch = Launch(
+        env_path = tmp_path / "env",
+        model_path = str(tmp_path / "m.gguf"),
+        served_name = "org/m-GGUF",
+        port = 40123,
+        key = "k",
+        context = 4096,
+        gpu_ids = [0],
+        workdir = tmp_path / "work",
+        options = options,
+    )
+    return [str(part) for part in SERVER_ENGINES["strata"].command(launch).argv]
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_launches_with_the_draft_layer_and_parallel_requests_picked(
+    tmp_path, monkeypatch, system
+):
+    default = _strata_argv(tmp_path, monkeypatch, system, {})
+    assert "--mtp" not in default and "--parallel" not in default
+    for mtp, parallel in (("off", 4), ("on", 1), ("auto", 64)):
+        argv = _strata_argv(
+            tmp_path, monkeypatch, system, {"mtp": mtp, "parallel_requests": parallel}
+        )
+        assert argv[: len(default)] == default
+        assert argv[len(default) :] == ["--mtp", mtp, "--parallel", str(parallel)]
+
+
+def test_strata_options_reach_only_strata_and_only_when_set(tmp_path):
+    from core.inference.managed_engine import validate_model
+
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    config = SimpleNamespace(
+        is_local = True,
+        path = str(model),
+        is_gguf = True,
+        gguf_file = "m.gguf",
+        identifier = "org/m-GGUF",
+        is_vision = False,
+    )
+    options = validate_model(config, engine = "strata")
+    assert not {"mtp", "parallel_requests"} & set(options)
+    options = validate_model(config, engine = "strata", mtp = "off", parallel_requests = 4)
+    assert (options["mtp"], options["parallel_requests"]) == ("off", 4)
+    options = validate_model(_config(tmp_path), engine = "vllm", mtp = "off", parallel_requests = 4)
+    assert not {"mtp", "parallel_requests"} & set(options)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("engine_parallel_requests", 0), ("engine_parallel_requests", 65), ("engine_mtp", "yes")],
+)
+def test_out_of_range_strata_options_are_refused(field, value):
+    from models.inference import LoadRequest, ValidateModelRequest
+    from pydantic import ValidationError
+    for model in (LoadRequest, ValidateModelRequest):
+        with pytest.raises(ValidationError):
+            model(model_path = "m", engine = "strata", **{field: value})
+
+
+def test_saved_strata_options_load_back():
+    from utils.openai_auto_switch_settings import (
+        model_override_load_kwargs,
+        normalize_model_override,
+    )
+
+    assert normalize_model_override(
+        {"engine": "strata", "engine_mtp": "auto", "engine_parallel_requests": None}
+    ) == {"engine": "strata"}
+    entry = normalize_model_override(
+        {"engine": "strata", "engine_mtp": "off", "engine_parallel_requests": 8}
+    )
+    assert entry == {"engine": "strata", "engine_mtp": "off", "engine_parallel_requests": 8}
+    assert normalize_model_override({"engine_parallel_requests": 65}) == {}
+    kwargs = model_override_load_kwargs(entry, is_gguf = True)
+    assert (kwargs["engine_mtp"], kwargs["engine_parallel_requests"]) == ("off", 8)

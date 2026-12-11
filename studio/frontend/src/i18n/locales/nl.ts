@@ -801,6 +801,13 @@ export const nl = {
     seedPlaceholder: "Standaard van engine",
     seedHelp:
       "Stelt de willekeurige seed van de engine in. Gelijktijdige chats kunnen gesamplede antwoorden nog steeds beïnvloeden.",
+    strataMtp: "Conceptlaag (MTP)",
+    strataAuto: "Automatisch",
+    strataOn: "Aan",
+    strataOff: "Uit",
+    strataMtpHelp: "Raadt meerdere tokens vooruit zodat antwoorden sneller komen. Uit gebruikt ongeveer 1 GB minder GPU-geheugen; kies daarna één keer Aan om hem terug te krijgen.",
+    strataParallel: "Parallelle verzoeken",
+    strataParallelHelp: "Hoeveel verzoeken Strata tegelijk beantwoordt. Automatisch stemt dit af op de GPU. Sommige modellen beantwoorden één verzoek tegelijk.",
     default: "Standaard",
     installRequired: "installatie vereist",
     ownerRequired:

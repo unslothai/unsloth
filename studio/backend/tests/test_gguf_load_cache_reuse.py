@@ -1180,6 +1180,8 @@ class TestLoadHubDownloadExclusion:
             "engine_kv_cache_dtype",
             "engine_seed",
             "engine_gpu_memory_utilization",
+            "engine_mtp",
+            "engine_parallel_requests",
             "requires_trust_remote_code",
             "speculative_type",
             "requested_parallel_slots",

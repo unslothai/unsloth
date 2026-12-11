@@ -801,6 +801,13 @@ export const pl = {
     seedPlaceholder: "Domyślne silnika",
     seedHelp:
       "Ustawia losowe ziarno silnika. Równoczesne czaty nadal mogą zmieniać próbkowane odpowiedzi.",
+    strataMtp: "Warstwa szkicu (MTP)",
+    strataAuto: "Automatycznie",
+    strataOn: "Włączona",
+    strataOff: "Wyłączona",
+    strataMtpHelp: "Odgaduje kilka tokenów naprzód, dzięki czemu odpowiedzi przychodzą szybciej. Wyłączona zużywa około 1 GB mniej pamięci GPU; potem wybierz raz Włączona, aby ją przywrócić.",
+    strataParallel: "Równoległe żądania",
+    strataParallelHelp: "Ile żądań Strata obsługuje jednocześnie. Automatycznie dopasowuje to do GPU. Niektóre modele odpowiadają na jedno żądanie naraz.",
     default: "Domyślny",
     installRequired: "wymaga instalacji",
     ownerRequired: "Poproś właściciela Unsloth o zainstalowanie tego silnika.",

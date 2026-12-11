@@ -797,6 +797,13 @@ export const tr = {
     seedPlaceholder: "Motor varsayılanı",
     seedHelp:
       "Motorun rastgele tohumunu ayarlar. Eşzamanlı sohbetler örneklenen yanıtları yine de değiştirebilir.",
+    strataMtp: "Taslak katmanı (MTP)",
+    strataAuto: "Otomatik",
+    strataOn: "Açık",
+    strataOff: "Kapalı",
+    strataMtpHelp: "Yanıtların daha hızlı gelmesi için birkaç token önceden tahmin eder. Kapalıyken yaklaşık 1 GB daha az GPU belleği kullanır; sonra geri getirmek için bir kez Açık seçin.",
+    strataParallel: "Paralel istekler",
+    strataParallelHelp: "Strata'nın aynı anda yanıtladığı istek sayısı. Otomatik, bunu GPU'ya göre ayarlar. Bazı modeller istekleri tek tek yanıtlar.",
     default: "Varsayılan",
     installRequired: "kurulum gerekli",
     ownerRequired: "Bu motoru kurması için Unsloth sahibine başvurun.",

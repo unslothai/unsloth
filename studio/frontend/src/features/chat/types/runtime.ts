@@ -11,6 +11,8 @@ export interface InferenceParams {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
+  engineMtp?: "auto" | "on" | "off";
+  engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only: quantize an unquantized Hugging Face checkpoint to 4 bits on load. Unset means on. */
   loadIn4bit?: boolean;
@@ -70,6 +72,8 @@ export type PersistedInferenceParams = Partial<
     | "engineKvCacheDtype"
     | "engineSeed"
     | "engineGpuMemoryUtilization"
+    | "engineMtp"
+    | "engineParallelRequests"
     | "loadIn4bit"
   >
 >;
