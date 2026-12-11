@@ -123,6 +123,7 @@ def update(
     *,
     expected_profile = None,
     message_id = None,
+    user_edit = False,
 ):
     if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key):
         raise ValueError("Use a short lowercase key with underscores.")
@@ -155,16 +156,24 @@ def update(
             )
             if key not in entries and not removed:
                 return current
+            if not removed:
+                memory_store._write_tombstone(
+                    conn, dict(scope = "project" if project_id else "personal", project_id = project_id, profile = profile),
+                    memory_store.fact_hash(entries[key]["value"]), permanent = True,
+                )
             # Forgetting can also remove legacy aliases of the same fact.
             _, entries = _scope_state(conn, project_id, profile)
             entries.pop(key, None)
             mirrored = None
         else:
             value = value.strip()
-            dog_name = extraction.dog_name(value)
+            kind = "project" if project_id else "personal"
             previous = memory_store._find_by_key(
-                conn, "project" if project_id else "personal", project_id, profile, key
+                conn, kind, project_id, profile, key
             )
+            if message_id and previous is None and memory_store.forget_epoch(conn, kind, project_id, profile):
+                value = extraction.requested_fact(conn, thread_id, message_id, kind, project_id) or value
+            dog_name = extraction.dog_name(value)
             previous_name = extraction.dog_name(previous["fact"]) if previous else None
             if previous_name and message_id:
                 correction = extraction.source_dog_correction(conn, thread_id, message_id)
@@ -189,6 +198,7 @@ def update(
                 thread_id = thread_id,
                 profile = profile,
                 message_ids = [message_id] if message_id else None,
+                user_edit = user_edit,
             )
         if mirrored is not None and mirrored.get("status") == "suppressed":
             # Keep the proposal and its conflict row so the manager can review
@@ -492,7 +502,7 @@ def apply_to_request(payload, resident_context_length = None):
             "Background capture, if enabled, runs separately after the chat is saved. "
             "You cannot confirm its results from this reply."
         )
-        block["text"] = f"{selected_text}\n\n{memory_guidance}" if selected_text else memory_guidance
+        block["text"] = f"{memory_guidance}\n\n{selected_text}" if selected_text else memory_guidance
     elif not selected_text:
         if (
             getattr(payload, "studio_tool_history", None) is True

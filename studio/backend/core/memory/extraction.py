@@ -240,15 +240,23 @@ def apply_operations(
     thread_id: str | None = None,
     provenance: str = "dreaming",
     actor: str = "dreaming",
-    allow_forgotten: bool = False,
 ) -> list[dict]:
     results: list[dict] = []
     for operation in operations:
         try:
-            target = _target(conn, operation, default_project_id = default_project_id)
             if operation.op == "NO_ACTION":
                 results.append(dict(ok = True, op = operation.op, record_id = None))
                 continue
+            store.ensure_schema(conn)
+            scope, project_id = store.normalize_scope(operation.scope, operation.project_id or default_project_id)
+            if operation.op in ("UPDATE", "MERGE", "ARCHIVE", "FORGET") or actor == "user":
+                store.require_current_source(
+                    conn, scope, project_id, operation.profile, thread_id, operation.source_message_ids,
+                    operation.fact,
+                )
+            target = _target(conn, operation, default_project_id = default_project_id)
+            if target and (target["scope"], target["project_id"]) != (scope, project_id):
+                raise ValueError("Memory belongs to a different scope.")
             if operation.op == "ARCHIVE":
                 if target is None:
                     raise ValueError("Memory not found to archive.")
@@ -262,7 +270,6 @@ def apply_operations(
                 store.forget_record(conn, target["id"], permanent = True, actor = actor)
                 results.append(dict(ok = True, op = operation.op, record_id = target["id"]))
                 continue
-            project_id = operation.project_id or default_project_id
             if operation.scope == "project" and project_id:
                 _require_project(conn, project_id)
             if operation.op == "UPDATE" and target is not None:
@@ -298,13 +305,14 @@ def apply_operations(
                 pinned = operation.pinned,
                 expires_at = operation.expires_at,
                 provenance = provenance,
-                allow_forgotten = allow_forgotten,
                 supersede = operation.op in ("ADD", "UPDATE", "SUPERSEDE"),
                 actor = actor,
             )
             results.append(
                 dict(ok = True, op = operation.op, record_id = record["id"], created = created)
             )
+        except store.StaleSource as exc:
+            results.append(dict(ok = False, op = operation.op, stale = True, error = str(exc)))
         except (ValueError, KeyError, sqlite3.Error) as exc:
             results.append(dict(ok = False, op = operation.op, error = str(exc)))
     return results
@@ -475,6 +483,7 @@ def extract_explicit(
     if not isinstance(text, str) or len(text) > 4000:
         return []
     text = _CODE_FENCE.sub("", text.strip())
+    text = re.sub(r"^correction:\s*", "", text, flags = re.I)
     if not text or text.startswith(("/", "!")):
         return []
     if any(pattern.search(text) for pattern in (_HYPOTHETICAL, _TEMPORARY, _THIRD_PARTY, _INJECTION)):
@@ -540,8 +549,13 @@ def apply_capture(conn, operations, *, thread_id, text):
             for row in rows
         ):
             continue
-        if store.is_forgotten(
-            conn, operation.fact, operation.scope, operation.project_id, operation.profile
+        # If a tool write cannot be mapped to an individual clause, any
+        # remaining candidate from that turn could duplicate it.
+        if any(
+            row["provenance"] == "update_memory" and row["source_thread_id"] == thread_id
+            and set(operation.source_message_ids).intersection(json.loads(row["source_message_ids"]))
+            and not any(_fact_identity(row["fact"]) == _fact_identity(op.fact) for op in operations)
+            for row in rows
         ):
             continue
         current = []
@@ -564,6 +578,8 @@ def apply_capture(conn, operations, *, thread_id, text):
                 if any(row["status"] == "active" and row["key"] == operation.key for row in rows):
                     continue
         applied = apply_operations(conn, [operation], thread_id = thread_id)
+        if applied[0].get("stale"):
+            continue
         results.extend(applied)
         if operation.key and operation.op == "SUPERSEDE" and applied[0]["ok"]:
             record = store.get(conn, applied[0]["record_id"])
@@ -575,6 +591,7 @@ def apply_capture(conn, operations, *, thread_id, text):
 
 
 def _dog_correction(text: str) -> re.Match | None:
+    text = re.sub(r"^correction:\s*", "", text, flags = re.I)
     for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
         name = dog_name(sentence)
         if name and previous_dog_name(name):
@@ -590,6 +607,31 @@ def _source_text(conn, thread_id, message_id):
         (message_id, thread_id),
     ).fetchone()
     return _message_text(row[0]) if row else ""
+
+
+def requested_fact(conn, thread_id, message_id, scope, project_id):
+    """Use the user's own declaration when a tool paraphrases one explicit request."""
+    text = _source_text(conn, thread_id, message_id)
+    if _PATTERNS[0][0].match(text):
+        candidates = extract_explicit(text, project_id = project_id)
+        if len(candidates) == 1 and candidates[0].scope == scope:
+            return candidates[0].fact
+    return None
+
+
+def verify_statement(conn, thread_id, message_ids, scope, project_id, fact, *, explicit):
+    """A new question in an old chat is not evidence for a model's answer."""
+    for mid in message_ids:
+        text = _source_text(conn, thread_id, mid)
+        candidates = extract_explicit(text, project_id = project_id)
+        if explicit:
+            if not candidates or not (_PATTERNS[0][0].match(text) or re.match(r"^correction:", text, re.I)):
+                continue
+            command = re.split(r"(?<=[.!?])\s+", text, maxsplit = 1)[0]
+            candidates = extract_explicit(command, project_id = project_id)
+        if any(op.scope == scope and _fact_identity(op.fact) == _fact_identity(fact) for op in candidates):
+            return
+    raise store.StaleSource("Memory was forgotten. Use a matching new 'Remember that ...' statement or Memory Manager.")
 
 
 def source_dog_correction(conn, thread_id, message_id) -> re.Match | None:

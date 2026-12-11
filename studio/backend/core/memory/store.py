@@ -25,7 +25,7 @@ import uuid
 
 from storage import studio_db
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_FACT_CHARS = 1200
 MAX_KEY_CHARS = 64
 MAX_RECORDS_PER_SCOPE = 2000
@@ -106,6 +106,8 @@ CREATE TABLE IF NOT EXISTS memory_tombstones (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_tombstone_lookup
     ON memory_tombstones(fact_hash, scope, project_id, profile);
+CREATE INDEX IF NOT EXISTS idx_memory_forget_epoch
+    ON memory_tombstones(scope, project_id, profile, id);
 
 CREATE TABLE IF NOT EXISTS memory_summaries (
     scope_key TEXT NOT NULL,
@@ -171,6 +173,28 @@ AFTER DELETE ON chat_projects BEGIN
     DELETE FROM memory_conflicts WHERE scope='project' AND project_id = old.id;
     DELETE FROM memory_tombstones WHERE scope='project' AND project_id = old.id;
     DELETE FROM memory_summaries WHERE scope_key = 'project:' || old.id;
+END;
+"""
+
+# Stamp only new user turns, in their insert transaction. An upsert of an
+# existing turn must never refresh its epoch. Missing stamps mean epoch zero.
+_SOURCE_EPOCHS = """
+CREATE TABLE IF NOT EXISTS memory_source_epochs (
+    message_id TEXT PRIMARY KEY,
+    epoch INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS memory_stamp_source
+AFTER INSERT ON chat_messages WHEN NEW.role='user' BEGIN
+    INSERT INTO memory_source_epochs(message_id, epoch)
+    SELECT NEW.id, id FROM memory_tombstones ORDER BY id DESC LIMIT 1
+    ON CONFLICT(message_id) DO NOTHING;
+END;
+-- Sync may prune and later reinsert the same id. Preserve only an id and
+-- a closed epoch, even for messages from before this table existed.
+CREATE TRIGGER IF NOT EXISTS memory_retire_source
+AFTER DELETE ON chat_messages WHEN OLD.role='user' BEGIN
+    INSERT INTO memory_source_epochs VALUES(OLD.id, 0)
+    ON CONFLICT(message_id) DO UPDATE SET epoch=0;
 END;
 """
 
@@ -258,6 +282,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     except sqlite3.OperationalError:
         pass
     conn.executescript(_SCHEMA)
+    if _table_exists(conn, "chat_messages"):
+        conn.executescript(_SOURCE_EPOCHS)
     try:
         conn.executescript(_FTS)
         _meta_set(conn, "fts_available", "1")
@@ -311,7 +337,7 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
                     pinned = 0,
                     expires_at = None,
                     provenance = "legacy",
-                    allow_forgotten = True,
+                    allow_forgotten = False,
                     supersede = False,
                     event_actor = "migration",
                     # Legacy facts were already accepted by the old store; a
@@ -561,6 +587,50 @@ def is_forgotten(conn, fact: str, scope: str, project_id: str | None, profile: s
     )
 
 
+class StaleSource(ValueError):
+    """Historical or unverifiable evidence after a forget."""
+
+
+def forget_epoch(conn, scope, project_id, profile):
+    return conn.execute(
+        "SELECT MAX(id) FROM memory_tombstones WHERE scope=? AND project_id IS ? AND profile=?",
+        (scope, project_id, profile),
+    ).fetchone()[0]
+
+
+def require_current_source(conn, scope, project_id, profile, thread_id, message_ids, fact = None):
+    # Hold the writer lock from validation through mutation, including for
+    # delayed operations submitted outside the normal dreaming transaction.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if thread_id:
+        binding = conn.execute(
+            "SELECT profile_id, can_write FROM memory_bindings WHERE subject_type='thread' AND subject_id=?",
+            (thread_id,),
+        ).fetchone()
+        if binding and (not binding[1] or binding[0] != profile):
+            raise ValueError("Memory profile changed or is read-only.")
+    cutoff = forget_epoch(conn, scope, project_id, profile)
+    if cutoff is None:
+        return
+    if not thread_id or not message_ids or not _table_exists(conn, "memory_source_epochs") or not all(
+        conn.execute(
+            "SELECT 1 FROM memory_source_epochs e JOIN chat_messages m ON m.id=e.message_id "
+            "WHERE m.id=? AND m.thread_id=? AND m.role='user' AND e.epoch>=?",
+            (mid, thread_id, cutoff),
+        ).fetchone()
+        for mid in message_ids
+    ):
+        raise StaleSource("Memory was forgotten. Ask the user for a new statement.")
+    if fact:
+        from core.memory.extraction import verify_statement
+
+        verify_statement(
+            conn, thread_id, message_ids, scope, project_id, fact,
+            explicit = is_forgotten(conn, fact, scope, project_id, profile),
+        )
+
+
 def _find_by_key(
     conn: sqlite3.Connection,
     scope: str,
@@ -663,7 +733,9 @@ def _insert_record(
     key = validate_key(key)
     category = category if category in CATEGORIES else "fact"
     digest = fact_hash(fact)
-    if not allow_forgotten and is_forgotten(conn, fact, scope, project_id, profile):
+    if message_ids or provenance not in ("explicit", "user", "legacy_editor") or event_actor != "user":
+        require_current_source(conn, scope, project_id, profile, thread_id, message_ids, fact)
+    elif not allow_forgotten and is_forgotten(conn, fact, scope, project_id, profile):
         raise ValueError("This fact was forgotten; ask the user before saving it again.")
     existing = _find_by_hash(conn, scope, project_id, profile, digest)
     # Same wording under a different key is a distinct fact: "work email" and
@@ -870,6 +942,7 @@ def upsert_legacy(
     thread_id: str | None,
     profile: str = DEFAULT_PROFILE,
     message_ids: list[str] | None = None,
+    user_edit: bool = False,
 ) -> dict | None:
     """Mirror one existing ``learned_memory`` write into structured storage."""
     ensure_schema(conn)
@@ -889,11 +962,10 @@ def upsert_legacy(
         message_ids = message_ids,
         confidence = 0.95,
         importance = 0.75 if scope == "project" else 0.65,
-        provenance = "update_memory",
-        # A tool write is model-driven, so it must not resurrect a fact the
-        # user forgot. The user can still re-add it in the memory manager.
-        allow_forgotten = False,
-        actor = "tool",
+        provenance = "legacy_editor" if user_edit else "update_memory",
+        # Model output alone cannot authorize relearning.
+        allow_forgotten = user_edit,
+        actor = "user" if user_edit else "tool",
     )
     return record
 
@@ -1078,6 +1150,10 @@ def clear_scope(
         clause += " AND profile=?"
         params.append(profile)
     rows = conn.execute(f"SELECT * FROM memory_records WHERE {clause}", params).fetchall()
+    if not rows and profile:
+        # Even an empty scope can have outstanding extraction work.
+        _write_tombstone(conn, dict(scope = scope, project_id = project_id, profile = profile),
+                         fact_hash(""), permanent = True)
     for row in rows:
         _forget_row(conn, row, permanent = True, actor = actor)
     # Upsert pending proposals (suppressed rows) may reference a different row

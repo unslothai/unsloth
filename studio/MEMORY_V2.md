@@ -13,7 +13,7 @@ compatibility layer.
 | Retrieval | recency order only | FTS5/BM25, optional local embeddings, RRF fusion, byte-bounded packing |
 | Lifecycle | add/delete by key | ADD, UPDATE, MERGE, SUPERSEDE, ARCHIVE, FORGET, NO_ACTION |
 | Correction safety | revision CAS | revision CAS + pinned/user facts are never auto-overwritten; conflicts are queued for review |
-| Forgetting | delete key | tombstones block automatic recreation; archival and supersession stay distinct |
+| Forgetting | delete key | scoped source epochs prevent replay of old messages alongside hash-only tombstones |
 | Background work | none | resumable checkpoints, bounded batches, per-account workers, manual "Consolidate now" |
 | UI | key/value editor | Memory manager: search, scope, profile, pin, archive, restore, edit, delete, summary, maintenance, clear |
 | Privacy | account DB | same account DB, no remote embedding calls, memory off by default |
@@ -28,7 +28,7 @@ same tools and API a view of their own structured records.
 
 ## Files
 
-- `backend/core/memory/store.py` - schema v2, migration, records, lifecycle,
+- `backend/core/memory/store.py` - schema v3, migration, records, lifecycle,
   FTS5 retrieval, ranking, context budgeting, profiles, tombstones, audit.
 - `backend/core/memory/extraction.py` - structured operation validation and
   conservative explicit-statement extraction.
@@ -56,8 +56,10 @@ revision, superseded_by, provenance, embedding, embedding_model`
 
 Related tables:
 
-- `memory_tombstones` - hash of facts the user deleted or rejected; blocks
-  automatic recreation until an explicit user write.
+- `memory_tombstones` - hashes of deleted or rejected facts. Monotonic IDs
+  give each profile and personal or project scope a deletion cutoff.
+- `memory_source_epochs` - user message IDs and the latest tombstone ID
+  at insertion. No message body, fact text or model output.
 - `memory_conflicts` - reviewable proposals that could not replace a pinned or
   user-edited fact. Deduplicated per profile/key/pending state.
 - `memory_summaries` - generated or user-edited compact summary per scope.
@@ -69,7 +71,7 @@ Related tables:
   insert/update/delete triggers.
 - `memory_meta` - `schema_version` and migration flags.
 
-`SCHEMA_VERSION = 2`. `ensure_schema()` upgrades v0/v1 databases in place. A
+`SCHEMA_VERSION = 3`. `ensure_schema()` upgrades v0/v1/v2 databases in place. A
 database stamped with a newer schema version is left untouched rather than
 partially rewritten, so a downgraded Studio cannot corrupt a newer one.
 
@@ -90,10 +92,11 @@ Later legacy writes are mirrored by `chat_memory.update()` inside the same
 `BEGIN IMMEDIATE` transaction. A rejected structured write rolls back the
 legacy write too, so the stores cannot silently diverge.
 
-No separate migration command is required. The new tables are additive and the
-legacy table stays intact, so downgrading keeps the old editor working with the
-data it had before the upgrade. Records created only in V2 are not visible to a
-downgraded build.
+Version 3 adds one small table, two chat message triggers and a scope index.
+No separate command, chat rewrite or history backfill is required. Existing
+tombstones apply immediately. A missing source stamp counts as zero. Older
+schema-aware builds refuse v3. Legacy-only builds can see the legacy table
+but lack replay protection and cannot see structured-only records.
 
 ## Identity model
 
@@ -211,6 +214,42 @@ files, FTS shadow pages, backups and filesystem snapshots may retain old bytes
 until checkpointed, vacuumed or rotated; this is an OS/SQLite limitation. V2
 provides logical forgetting, not a verified forensic erase of every copy.
 
+### Replay after deletion
+
+In a two-chat regression the tool stored “fictional dog is named Lumen”.
+After correction and deletion, consolidation first processed the original
+user turn and extracted “fictional dog's name is Lumen” under another key.
+Both the text hash and key changed. A checkpoint records progress and cannot
+prove authorization to write.
+
+SQLite now records the latest account-local tombstone ID when inserting a
+user message. Automatic inserts, confirmations, extracted updates and merges
+check every source against the latest tombstone in the destination profile
+and scope inside the write transaction. A stale, missing or unverifiable
+source after a deletion cannot create a record or update its legacy mirror.
+The same rule applies to delayed tools, retries and unprocessed messages
+after restart. Changing the text, key or checkpoint cannot refresh a stamp.
+Upserts keep the original stamp. Pruning retains an ID with epoch zero to
+prevent reinsertion from refreshing it. Forked ancestry and marked external
+imports receive zero. No source timestamps or model judgments decide ordering.
+
+This deliberately skips **pending** evidence in the affected scope, including
+unrelated clauses whose independence cannot be established. Already stored
+independent facts survive. Other profiles and projects keep their own cutoffs.
+After a cutoff, a proposed fact must also match a deterministic declaration
+in a current user turn. A new question in an old chat cannot authorize a
+model to copy its answer into memory. Richer phrasing may need manual entry.
+For a single explicit request the tool can save the parsed declaration
+instead of a paraphrase. An exact tombstone requires a matching new
+“Remember that …” command, supported explicit correction or human edit.
+Relearning leaves the old barrier in place.
+
+This protects attributed historical evidence. It cannot recognize every
+semantic alias, identify an unmarked copy submitted as a new declaration,
+or retroactively clean up unrelated-looking records already stored before
+deletion. Review and delete orphan aliases individually in Memory Manager.
+User-edited summaries and original chats are separate from active memory.
+
 ## Security and privacy
 
 - Backend authorization: every query goes through the account-scoped
@@ -227,10 +266,8 @@ provides logical forgetting, not a verified forensic erase of every copy.
   deterministic extractor.
 - Secrets are rejected by pattern before persistence, including summary text.
   Logs do not include memory facts.
-- Deleted memories cannot be recreated by dreaming or legacy fallback because
-  tombstones are checked on every automatic insert and the legacy blob is
-  mirrored on forget/clear. An explicit user write may override with fresh
-  authorization.
+- Forget and clear also remove matching default-profile legacy entries.
+  Generated summaries derive from active records.
 - Temporary chats do not retrieve or write persistent memory (existing
   `memory_disabled:<thread>` and incognito checks).
 - No cloud API is mandatory and no embedding model is loaded just for memory.
@@ -265,6 +302,31 @@ UI does not yet expose a per-chat binding picker; bindings remain a backend/API
 capability.
 
 ## Verification
+
+Replay correction, 2026-12-11, from `studio/backend` with isolated Studio Python
+
+```powershell
+python -B -X utf8 -m pytest -p no:cacheprovider -q --tb=short tests/test_memory_v2.py tests/test_learned_memory.py tests/test_scheduled_tasks.py tests/test_chat_history_storage.py -k "memory_v2 or learned_memory or memory or remembered_facts or sizes_facts or fork_chat_thread"
+python -B -X utf8 -m pytest -p no:cacheprovider -q --tb=short tests/multi_account -k "memory or completeness"
+```
+
+The focused suite passed 123 cases. The account selection passed 25 cases.
+The two-chat fixture preserves the original mismatched tool wording and key.
+It restarts before extraction. Other checks cover an intervening deletion
+from a second connection, replay with alternate keys and wording, compound
+facts, v2 upgrade, resync, forks and imports.
+
+Signed-in local Qwen4 checks on synthetic copies covered Lumen → Zircon,
+opt-out, forgetting and a separate Helix editor scenario. Repeated manual
+consolidation, refresh and restart left neither subject in SQLite records,
+Memory Manager, generated summary or ranked and legacy request context.
+The pending pre-delete preference was skipped. A new Tools-off preference
+was captured through dreaming. Two unrelated mirrored preferences survived.
+A new explicit Helix request then produced one record visible in both paths.
+
+### Earlier runs and benchmarks
+
+The following measurements predate the replay correction. Runs overlap.
 
 Backend (Studio Python, from `studio/backend`):
 
@@ -418,9 +480,9 @@ not a memory change.
 
 ## Known limitations
 
-- Free-text extraction without a model is conservative; recall is lower than an
-  LLM extractor by design. The existing `update_memory` tool covers richer
-  immediate capture.
+- Rule-based extraction accepts a limited set of statements. After a deletion
+  the same constraint applies to tool writes in that scope. Use Memory Manager
+  for facts the parser cannot verify.
 - Semantic contradiction detection is keyed/exact only. Paraphrased or
   near-duplicate facts can coexist beyond the deterministic wording recognized
   during capture. Ambiguous compounds stay in chat history. Embeddings rank

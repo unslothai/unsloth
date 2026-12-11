@@ -29,7 +29,7 @@ new service, a mandatory LLM or a cloud call.
 
 ### 3. Architecture
 
-- Structured `memory_records` in the same account `studio.db`, schema version 2.
+- Structured `memory_records` in the same account `studio.db`, schema version 3.
 - FTS5 external-content index with triggers; BM25 retrieval.
 - Optional reciprocal-rank fusion with the existing RAG embedder, only when it
   is already loaded locally. Remote embedders are not used for memory.
@@ -66,10 +66,18 @@ consolidation and recall in a new conversation. Deterministic coverage also
 exercises delayed capture, unsuccessful or unavailable tools, and a fresh
 process.
 
-The signed-in Qwen4 replay finished with two active preferences, zero
+The earlier signed-in Qwen4 replay finished with two active preferences, zero
 archived records, and zero new facts from consolidation. The browser summary,
 both memory context paths, and Qwen4's reply in a fresh chat excluded the
 forgotten names.
+
+A later two-chat test found that first-time extraction after deletion could
+recreate a fact with different wording and a new key. Hashes alone missed it.
+The fix checks the source message's deletion epoch at write time. Signed-in
+Qwen4 reruns with a fictional dog and a preferred editor verified SQLite,
+Memory Manager, summary and both request context paths after repeated
+consolidation and restart. A fresh Tools-off statement saved automatically.
+An explicit new request restored only the editor preference.
 
 ### 6. Privacy, deletion and isolation
 
@@ -78,8 +86,14 @@ forgotten names.
 - Id-based routes verify record ownership; list/conflict/clear are scoped to the
   active profile; `can_write=0` bindings are enforced server-side with 403.
 - Forget/clear purge related conflicts, proposals and summaries, write hash-only
-  tombstones and mirror the default-profile legacy blob, so fallback cannot
-  resurrect a deleted fact.
+  tombstones and remove matching default-profile legacy entries.
+- After deletion, automatic writes require current user sources in the
+  affected account, profile and personal or project scope. SQLite checks
+  source epochs and applies changes in the same transaction. Pending old
+  statements, including unrelated ones, can be skipped. Independently saved
+  preferences remain. A new declaration must match deterministic extraction.
+  An exact tombstone also requires an explicit request, supported correction
+  or manual edit. Existing orphan aliases may need individual removal.
 - In the reproduced dog-name case, forgetting also covers recognized keyed
   history and source-linked automatic overlap while retaining the unrelated
   programming-language and response-style preferences. Other paraphrases
@@ -92,10 +106,11 @@ forgotten names.
 
 ### 7. Migration and compatibility
 
-`ensure_schema()` is idempotent: create tables, import legacy rows once, stamp
-`schema_version=2`. Newer schema versions are left untouched. Downgrade keeps
-the legacy table and its data; V2-only records are not visible to old builds.
-No external migration step or dependency is added.
+`ensure_schema()` imports legacy rows once. Schema v3 adds a source epoch
+table, two triggers and an index without backfilling chat history. Missing
+stamps count as zero. Pruned message IDs retain a zero marker to prevent
+replay on resync. Older version-aware builds refuse v3. Legacy-only builds
+can read the mirror but lack replay protection. No external migration step.
 
 ### 8. Local inference
 
@@ -107,7 +122,7 @@ connection budget; drop that hunk if #22712 lands first.
 
 ### 9. Performance
 
-Local benchmark, 4096-byte budget, p95:
+Earlier local benchmark before the replay correction, 4096-byte budget, p95:
 
 | Records | Retrieval | Context |
 |---:|---:|---:|
@@ -122,6 +137,12 @@ probe, not a LongMemEval claim. No measured claim is made about end-to-end
 inference time.
 
 ### 10. Deterministic tests
+
+On the replay correction, 123 focused backend tests passed across memory,
+scheduled context and chat forks. The account selection passed 25 tests.
+Commands and signed-in results are in `studio/MEMORY_V2.md`.
+
+Earlier evidence follows. These runs overlap and predate the replay fix.
 
 - `pytest tests/test_memory_v2.py tests/test_learned_memory.py -q` -> **91
   passed**.
@@ -162,7 +183,7 @@ mobile. All content synthetic.
   tool-driven.
 - Contradiction detection is keyed/exact; paraphrased near-duplicates can
   coexist. Embeddings rank, never delete.
-- Extraction is probabilistic; model/prompt variation changes results.
+- Tool proposals vary by model and prompt. Background extraction is deterministic.
 - Temporal `valid_from`/`valid_to` exist but no as-of UI.
 - Profiles can be created in the manager; chat-to-profile binding is backend/API
   only.

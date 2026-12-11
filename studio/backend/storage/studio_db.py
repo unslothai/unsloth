@@ -5233,6 +5233,16 @@ class ExternalImportMark(NamedTuple):
     revision: str = ""
 
 
+def _mark_historical_memory_sources(conn, thread_id):
+    # Imported or forked history can have fresh IDs but is not new evidence.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_source_epochs'").fetchone():
+        conn.execute(
+            "UPDATE memory_source_epochs SET epoch=0 WHERE message_id IN "
+            "(SELECT id FROM chat_messages WHERE thread_id=?)",
+            (thread_id,),
+        )
+
+
 def sync_chat_messages(
     thread_id: str,
     messages: list[dict],
@@ -5439,6 +5449,7 @@ def sync_chat_messages(
             )
         _mark_chat_attachment_inventory_clean(conn)
         if external_import_mark is not None:
+            _mark_historical_memory_sources(conn, thread_id)
             _record_external_import_mark(conn, external_import_mark)
         _probe_chat_revisions(conn, thread_id, end = True)
         conn.commit()
@@ -5758,6 +5769,7 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
+        _mark_historical_memory_sources(conn, new_thread_id)
         # A character chat's fork keeps its cast and scene, or its hidden turns would reach the
         # model as plain text with no cards.
         conn.execute(

@@ -6832,7 +6832,7 @@ def put_learned_memory(
             else:
                 if "value" not in payload.model_fields_set:
                     raise ValueError("Provide a fact, or null to forget it.")
-                chat_memory.update(project_id, payload.key, payload.value, payload.revision, thread_id)
+                chat_memory.update(project_id, payload.key, payload.value, payload.revision, thread_id, user_edit = True)
         if payload.enabled is not None:
             studio_db.upsert_app_settings(
                 {"learned_memory_enabled": payload.enabled}, read_back = False
@@ -7124,14 +7124,7 @@ def clear_memory_scope(
         conn.execute("BEGIN IMMEDIATE")
         if payload.scope == "all":
             removed = store.clear_scope(conn, scope = "personal", profile = active_profile)
-            projects = [
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT project_id FROM memory_records "
-                    "WHERE scope='project' AND profile=? AND project_id IS NOT NULL",
-                    (active_profile,),
-                ).fetchall()
-            ]
+            projects = [row[0] for row in conn.execute("SELECT id FROM chat_projects")]
             for saved_project in projects:
                 removed += store.clear_scope(
                     conn, scope = "project", project_id = saved_project, profile = active_profile

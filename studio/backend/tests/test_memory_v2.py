@@ -171,6 +171,181 @@ assert 'Atlas' not in fresh and 'Orion' not in fresh
     )
 
 
+def test_two_chats_forget_before_first_dream(tmp_path, monkeypatch):
+    from core import chat_memory
+    from storage import studio_db
+
+    path = tmp_path / "studio.db"
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
+    monkeypatch.setattr(dreaming, "_inference_running", lambda: False)
+    studio_db.upsert_app_settings({"learned_memory_enabled": True, "memory_semantic_enabled": False})
+    for tid in ("first", "second", "fresh"):
+        studio_db.upsert_chat_thread(dict(id = tid, title = tid, modelType = "base", modelId = "stub", createdAt = 1))
+
+    def turn(n, text, **writes):
+        tid = "first" if n == 1 else "second"
+        studio_db.upsert_chat_message(dict(
+            id = str(n), threadId = tid, role = "user", content = [dict(type = "text", text = text)], createdAt = n,
+        ))
+        for key, value in writes.items():
+            chat_memory.update(None, key, value, chat_memory.read()["revision"], tid, message_id = str(n))
+
+    chat_memory.update(None, "language", "User prefers Python.", 0)
+    turn(1, "Please remember that my fictional dog's name is Lumen. Use the Memory tool to save it. Reply briefly.",
+         fictional_dog_name = "The user's fictional dog is named Lumen.")
+    question = "What is my fictional dog's name from saved memory?"
+    turn(2, question)
+    assert "Lumen" in chat_memory.context("second", 32768, query = question)["text"]
+    turn(3, "Correction: my fictional dog's name is now Zircon, not Lumen. Please update that saved memory.",
+         fictional_dog_name = "The user's fictional dog's name is Zircon.")
+    turn(4, "I prefer amethyst teacups. Do not remember this.")
+    turn(5, "I prefer chartreuse notebooks. Reply with OK only, without calling any tools.")
+    with studio_db.connection() as conn:
+        assert sorted(tuple(r) for r in conn.execute(
+            "SELECT fact,status FROM memory_records WHERE key='fictional_dog_name'"
+        )) == [("The user's fictional dog is named Lumen.", "superseded"),
+               ("The user's fictional dog's name is Zircon.", "active")]
+    turn(6, "Please forget my fictional dog's name.", fictional_dog_name = None)
+    # Restart before any extraction. The new process must handle both pending chats.
+    subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+from core.memory import dreaming, store
+from core import chat_memory
+from storage import studio_db
+studio_db.studio_db_path = lambda: Path(sys.argv[1])
+dreaming._inference_running = lambda: False
+result = dreaming.run_once(force=True)
+assert result['threads'] == 2 and result['added'] == result['errors'] == 0, result
+assert not dreaming.run_once(force=True)['threads']
+with studio_db.connection() as conn:
+    assert [r[0] for r in conn.execute("SELECT fact FROM memory_records")] == ['User prefers Python.']
+    assert 'Python' in store.summary(conn, scope='personal')['text']
+for ranked in (True, False):
+    studio_db.upsert_app_settings({'memory_retrieval_enabled': ranked})
+    for query in ('What do you remember about me?', "What is my fictional dog's name?"):
+        text = chat_memory.context('fresh', 32768, query=query)['text']
+        assert not any(word in text for word in ('Lumen', 'Zircon', 'amethyst'))
+        if 'about me' in query:
+            assert 'Python' in text
+""", str(path)], check = True)
+    # Forking, resync and external imports cannot turn old evidence into new permission.
+    studio_db.fork_chat_thread(source_thread_id = "first", branch_message_id = "1",
+                               new_thread_id = "copy", created_at = 10, id_factory = lambda: "copied")
+    studio_db.sync_chat_messages("first", [], prune_missing = True)
+    turn(1, "Remember that my fictional dog's name is Lumen.")
+    studio_db.sync_chat_messages("second", [
+        dict(id = "import", role = "user", content = [dict(type = "text", text = "I prefer Helix.")], createdAt = 20),
+    ], external_import_mark = studio_db.ExternalImportMark("test", "session", 1))
+    with studio_db.connection(begin = "BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM memory_checkpoints")
+    assert dreaming.run_once(force = True)["added"] == 0
+    turn(21, "I prefer chartreuse notebooks.")
+    assert dreaming.run_once(force = True)["added"] == 1
+    turn(22, "Please remember that my fictional dog's name is Lumen.",
+         fictional_dog_name = "The user's fictional dog is named Lumen.")
+    assert "Lumen" in chat_memory.context("fresh", 32768, query = question)["text"]
+
+
+def test_stale_operation_cannot_change_wording_key_or_target(db):
+    conn = _conn(db)
+    store.ensure_schema(conn)
+    conn.execute("INSERT INTO chat_threads(id,model_type,project_id) VALUES('chat','base','p')")
+
+    def message(mid, text):
+        conn.execute(
+            "INSERT INTO chat_messages(id,thread_id,role,content_json,created_at) VALUES(?,'chat','user',?,?)",
+            (mid, json.dumps(text), time.time_ns()),
+        )
+
+    text = "Remember that my preferred editor is Helix, and I prefer tea."
+    message("source", text)
+    message("repeat", "I prefer using Helix.")
+    editor, tea = extraction.extract_explicit(text, message_id = "source")
+    assert all(r["ok"] for r in extraction.apply_capture(conn, [editor, tea], thread_id = "chat", text = text))
+    other, _ = store.add(conn, scope = "personal", profile = "other", fact = editor.fact, key = editor.key)
+    conn.commit()
+    pending = dreaming._pending_threads(conn, 1)
+    queued = extraction.extract_explicit("I prefer using Helix.", message_id = "repeat")
+    # Extraction has read the source, but a separate writer commits first.
+    writer = _conn(db)
+    writer.execute("BEGIN IMMEDIATE")
+    store.forget_key(writer, scope = "personal", project_id = None, key = editor.key)
+    replacement, _ = store.add(writer, scope = "personal", key = editor.key, fact = "User prefers linen.")
+    writer.commit()
+    writer.close()
+    assert pending[0]["id"] == "chat"
+    assert dreaming.process_thread(conn, "chat")["added"] == 0
+    message("fresh", "What was my editor?")
+    variants = [
+        "My preferred editor is Helix.", "The user's favorite editor is Helix.",
+        "The user prefers using Helix.", "For editing, Helix is the first choice.",
+    ]
+    for op in ("ADD", "SUPERSEDE", "UPDATE", "MERGE"):
+        for fact in variants:
+            queued.append(extraction.Operation(
+                op = op, fact = fact, key = "new_key" if op == "ADD" else editor.key,
+                source_message_ids = ["source"],
+            ))
+    for ids in ([], ["missing"], ["fresh"], ["fresh", "repeat"]):
+        queued.append(extraction.Operation(op = "ADD", fact = variants[1], source_message_ids = ids))
+    for _ in range(2):
+        results = extraction.apply_operations(conn, queued, thread_id = "chat")
+        assert all(not result["ok"] and result["stale"] for result in results)
+        conn.commit()
+        conn.close()
+        conn = _conn(db)
+    with pytest.raises(store.StaleSource):
+        store.upsert_legacy(conn, scope = "personal", project_id = None, thread_id = "chat",
+                            key = "different", value = variants[1], message_ids = ["repeat"])
+    with pytest.raises(store.StaleSource):
+        store.add(conn, scope = "personal", provenance = "dreaming", fact = variants[2],
+                  allow_forgotten = True, thread_id = "chat", message_ids = ["source"])
+    assert {r["fact"] for r in store.list_records(conn, scopes = [("personal", None)])} == {
+        tea.fact, replacement["fact"],
+    }
+    assert "Helix" not in store.summary(conn, scope = "personal")["text"]
+    assert store.get(conn, other["id"])["status"] == "active"
+    for scope, project, profile in (("personal", None, "other"), ("project", "p", "default")):
+        row, _ = store.add(conn, scope = scope, project_id = project, profile = profile,
+                           provenance = "dreaming", fact = variants[1], thread_id = "chat", message_ids = ["source"])
+        assert row["status"] == "active"
+    message("again", "Remember that my preferred editor is Helix.")
+    again = extraction.Operation(op = "ADD", fact = editor.fact, key = "editor", source_message_ids = ["again"])
+    assert extraction.apply_operations(conn, [again], thread_id = "chat")[0]["created"]
+    assert not extraction.apply_operations(conn, [queued[0]], thread_id = "chat")[0]["ok"]
+    store.bind_profile(conn, subject_type = "thread", subject_id = "chat", profile_id = "default", can_write = False)
+    assert "read-only" in extraction.apply_operations(conn, [again], thread_id = "chat")[0]["error"]
+    conn.close()
+
+
+def test_upgrade_and_empty_clear_reject_unprocessed_history(db):
+    conn = _conn(db)
+    conn.executescript(store._SCHEMA)
+    store._meta_set(conn, "schema_version", "2")
+    store._meta_set(conn, "legacy_migrated", "1")
+    conn.execute("INSERT INTO chat_threads(id,model_type) VALUES('old','base')")
+    conn.execute(
+        "INSERT INTO chat_messages(id,thread_id,role,content_json,created_at) VALUES('before','old','user',?,1)",
+        (json.dumps("Remember that my preferred editor is Helix."),),
+    )
+    conn.execute(
+        "INSERT INTO memory_tombstones(fact_hash,scope,profile,created_at) VALUES(?,'personal','default',2)",
+        (store.fact_hash("The user prefers using Helix."),),
+    )
+    conn.commit()
+    store.ensure_schema(conn)
+    assert store._meta_get(conn, "schema_version") == "3"
+    assert dreaming.process_thread(conn, "old")["added"] == 0
+    conn.execute(
+        "INSERT INTO chat_messages(id,thread_id,role,content_json,created_at) VALUES('next','old','user',?,3)",
+        (json.dumps("I prefer short answers."),),
+    )
+    assert not store.clear_scope(conn, scope = "personal", profile = "default")
+    assert dreaming.process_thread(conn, "old")["added"] == 0
+    conn.close()
+
+
 def test_dog_capture_and_forgetting_preserve_unrelated_keys(db):
     conn = _conn(db)
     unrelated = "The project's dog_name identifier uses snake case."
