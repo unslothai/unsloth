@@ -71,7 +71,7 @@ INT8_LORA_STATS = {
     "fwd_int_mm": 0,
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
-    "nf4_tile_decode": 0,  # NF4 row chunks decoded one at a time while quantizing
+    "nf4_tile_decode": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -1080,7 +1080,7 @@ def int8_lora_dgrad(
     return _dgrad_mm(dyq, dys, wqt, delta, dy.dtype)
 
 
-QUANTIZE_ROWS = 4096  # rows per quantize_weight chunk
+QUANTIZE_ROWS = 4096
 
 
 def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = QUANTIZE_ROWS):
@@ -1096,8 +1096,6 @@ def _quantize_weight_rows(
     read_rows,
     rows_per_chunk: int = QUANTIZE_ROWS,
 ):
-    """quantize_weight over rows [r0, r1) that read_rows(r0, r1) returns one chunk at a time, so a
-    caller can decode each chunk just before it is quantized."""
     h = _hadamard_pm1(device, torch.float32) / math.sqrt(GROUP)
     q = torch.empty((N, K), device = device, dtype = torch.int8)
     s = torch.empty((N,), device = device, dtype = torch.float32)
@@ -1407,9 +1405,7 @@ def nf4_row_tiles(
     quant_state,
     rows_per_chunk: int = QUANTIZE_ROWS,
 ) -> bool:
-    """True when quantize_weight's row chunks of this NF4 weight can be decoded one at a time: the
-    weight is taller than one chunk and every chunk boundary falls on an NF4 quantization block, a
-    nested absmax block and a packed storage word. Otherwise the whole weight is decoded first."""
+    """True when the weight spans several chunks with edges on NF4-block, nested-absmax and storage-word boundaries."""
     if type(quant_state) is list or getattr(quant_state, "quant_type", "nf4") != "nf4":
         return False
     shape = tuple(getattr(quant_state, "shape", ()) or ())
@@ -1452,8 +1448,7 @@ def nf4_row_tiles(
 
 
 def _nf4_row_tile(weight, quant_state, r0, r1):
-    """(packed bytes, quant state) of rows [r0, r1) of a weight nf4_row_tiles accepts: views into the
-    packed storage and absmax, so decoding the tile matches the same rows of the whole decode."""
+    """Packed bytes and a copied quant state for rows [r0, r1): views into the packed storage and absmax."""
     import copy
 
     N, K = (int(x) for x in quant_state.shape)
@@ -1482,9 +1477,7 @@ def quantize_nf4_weight(
     device,
     rows_per_chunk: int = QUANTIZE_ROWS,
 ):
-    """quantize_weight of the decoded NF4 weight. When nf4_row_tiles accepts the layout, each row
-    chunk is decoded just before it is quantized, so only one chunk of 16-bit weights is live instead
-    of the whole [N, K] matrix; the codes and scales are the same bits either way."""
+    """quantize_weight of the decoded NF4 weight, chunk by chunk when nf4_row_tiles allows (same bits, less memory)."""
     N, K = (int(x) for x in quant_state.shape)
     if not nf4_row_tiles(weight, quant_state, rows_per_chunk):
         return quantize_weight(_nf4_dense(weight, quant_state, device), rows_per_chunk)

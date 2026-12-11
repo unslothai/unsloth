@@ -1230,7 +1230,6 @@ def _nf4_int8_growth(bases):
         weight = base.weight
         N, K = (int(x) for x in weight.quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        # The 16-bit decode: one row chunk at a time when the layout allows, else the whole weight.
         decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
         peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
     return grow, peak

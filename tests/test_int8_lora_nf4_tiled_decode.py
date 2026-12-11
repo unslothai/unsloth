@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The int8 NF4 base decodes its weight one quantize_weight row chunk at a time: the codes and
-scales must be the same bits as decoding the whole weight first (CPU, reference NF4 decoder)."""
-
 import types
 
 import pytest
@@ -46,7 +43,6 @@ def _absmax(quant_state):
 
 
 def _decode(packed, quant_state, device):
-    """Reference bitsandbytes NF4 decode of a flat packed weight (high nibble first)."""
     raw = packed.contiguous().view(-1).view(torch.uint8)
     codes = torch.stack(((raw >> 4) & 15, raw & 15), 1).view(-1).long()
     n = quant_state.shape[0] * quant_state.shape[1]
@@ -122,7 +118,7 @@ ROWS = int8_lora.QUANTIZE_ROWS
 @pytest.mark.parametrize("storage", [torch.uint8, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_tiled_codes_match_the_whole_decode(ref_decode, dtype, storage, nested, blocksize):
-    N, K = 2 * ROWS + 136, 128  # two full chunks and a tail
+    N, K = 2 * ROWS + 136, 128
     packed, qs = _nf4(N, K, dtype, storage, nested, blocksize)
     assert int8_lora.nf4_row_tiles(packed, qs)
     whole = int8_lora.quantize_weight(_decode(packed, qs, None))
@@ -134,7 +130,6 @@ def test_tiled_codes_match_the_whole_decode(ref_decode, dtype, storage, nested, 
 
 @pytest.mark.parametrize("nested", [False, True])
 def test_small_chunks_and_wide_rows(ref_decode, nested):
-    # Chunks of 24 rows, K 384: each chunk is 9216 elements, 36 blocks of 256 and 9 nested blocks of 4.
     N, K = 24 * 5 + 7, 384
     packed, qs = _nf4(N, K, torch.bfloat16, torch.float16, nested, 256, blocksize2 = 4)
     assert int8_lora.nf4_row_tiles(packed, qs, 24)
@@ -157,12 +152,11 @@ def test_small_chunks_and_wide_rows(ref_decode, nested):
 def test_unaligned_layouts_decode_the_whole_weight(ref_decode, case):
     rows, N, K, blocksize, storage, nested, blocksize2 = 24, 100, 128, 64, torch.uint8, False, 256
     if case == "block_straddles_chunk":
-        rows, blocksize = 3, 256  # 384 elements per chunk
+        rows, blocksize = 3, 256
     elif case == "nested_block_straddles_chunk":
-        nested, blocksize2 = True, 64  # 48 blocks per chunk
+        nested, blocksize2 = True, 64
     elif case == "storage_word_straddles_chunk":
-        # 8 elements per row are 4 bytes, half an 8-byte storage word (K is too narrow to quantize,
-        # and every K the int8 base takes packs whole words per row: only the layout check runs).
+        # K=8 is too narrow to quantize, so only the nf4_row_tiles layout check runs.
         rows, N, K, blocksize, storage = 1, 6, 8, 8, torch.float64
     elif case == "one_chunk":
         rows = N
@@ -197,7 +191,6 @@ def test_tiles_are_views_and_leave_the_quant_state_alone():
 
 
 def test_bitsandbytes_quantized_weight_tiles_bitwise(monkeypatch):
-    # A QuantState built by bitsandbytes itself, decoded by bitsandbytes on CPU in both arms.
     try:
         w = torch.randn(2 * ROWS + 40, 128, dtype = torch.bfloat16)
         packed, qs = bnb_functional.quantize_4bit(
