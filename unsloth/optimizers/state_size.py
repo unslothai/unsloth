@@ -74,6 +74,8 @@ _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
 _BNB_PAGED_MIN = 100_000
+# Device types whose AdEMAMix 8-bit kernel indexes absmax1 flat (fsdp2_bnb_optim._ADEMAMIX_FLAT_DEVICES).
+_BNB_ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
 
 
 def bnb_layout(label):
@@ -177,10 +179,12 @@ def state_bytes_fn(
     options = None,
     paged_on_host = False,
     sharded = False,
+    device = None,
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
-    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world."""
+    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world. device: where the shards step
+    (default each weight's own device), which decides AdEMAMix 8-bit's float32 fallback for ragged shards."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     kwargs_built = options is not None
     options = options or {}
@@ -195,9 +199,21 @@ def state_bytes_fn(
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
         embeddings = _bnb_embedding_ids(model) if eight else set()
 
+        # fsdp2_bnb_optim keeps an AdEMAMix 8-bit shard of numel % 256 != 0 in float32 where the kernel indexes
+        # absmax1 flat (CUDA, XPU): both EMAs would share one absmax slot.
+        ragged_fp32 = "ademamix" in name and (sharded or world > 1)
+        flat_type = None if device is None else torch.device(device).type
+
         def per_shard(p, shape, n):
             # Precision follows the full weight (fsdp2_bnb_optim picks it on the full size), bytes the shard.
             quantized = eight and id(p) not in embeddings and p.numel() >= min_8bit
+            if (
+                quantized
+                and ragged_fp32
+                and n % _BNB_BLOCK
+                and (flat_type or p.device.type) in _BNB_ADEMAMIX_FLAT_DEVICES
+            ):
+                quantized = False
             scales = states * (-(-n // _BNB_BLOCK)) * 4 if quantized else 0
             if paged and paged_on_host and n >= _BNB_PAGED_MIN:
                 return scales  # absmax stays on the device
