@@ -363,3 +363,34 @@ def test_a_layer_specific_caller_rank_keeps_its_scale():
     others = [v for (n, p), v in found.items() if not ("layers.0." in n and p == "gate_up_proj")]
     assert layer0_gate_up == [(2, 8.0)], found
     assert others and all(v == (8, 1.0) for v in others), found
+
+
+def test_bare_suffix_targets_resolve_to_the_expert_stacks():
+    pytest.importorskip("peft")
+    from peft import LoraConfig, get_peft_model
+
+    model = _Tiny()
+    setattr(model, utils_mod.EXPERT_LORA_RANK_ATTR, 8)
+    targets = ["gate_up_proj", "down_proj"]
+    rank, alpha = utils_mod.cap_expert_lora_rank(model, 16, 16, targets)
+    assert rank and set(rank.values()) == {8}
+    peft_model = get_peft_model(
+        model,
+        LoraConfig(
+            r = 16,
+            lora_alpha = 16,
+            target_modules = ["q_proj"],
+            target_parameters = targets,
+            rank_pattern = rank,
+            alpha_pattern = alpha,
+        ),
+    )
+    experts = [
+        (m.r["default"], m.scaling["default"])
+        for n, m in peft_model.named_modules()
+        if "experts" in n
+        and isinstance(getattr(m, "r", None), dict)
+        and "default" in m.r
+        and "lora_A" in dict(m.named_children())
+    ]
+    assert len(experts) == 4 and all(v == (8, 1.0) for v in experts), experts

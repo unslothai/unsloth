@@ -14580,6 +14580,24 @@ def _names_an_expert_stack(name):
     return any("expert" in part.lower() for part in str(name).split(".")[:-1])
 
 
+def _expert_stack_targets(model, target_parameters):
+    """The expert-stack entries of target_parameters; a bare suffix (`gate_up_proj`) becomes the expert parameter
+    paths it names, as PEFT suffix-matches it, so other parameters it may also name keep the requested rank."""
+    out, params = [], None
+    for target in map(str, target_parameters):
+        if _names_an_expert_stack(target):
+            out.append(target)
+            continue
+        if params is None:
+            params = [name for name, _ in model.named_parameters()]
+        out.extend(
+            name
+            for name in params
+            if (name == target or name.endswith("." + target)) and _names_an_expert_stack(name)
+        )
+    return list(dict.fromkeys(out))
+
+
 def _expert_lora_lower_rank_opted_in():
     return os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", "0").strip().lower() in (
         "1",
@@ -14649,8 +14667,8 @@ def cap_expert_lora_rank(
         return rank_pattern, alpha_pattern
     names = [
         t
-        for t in target_parameters
-        if _names_an_expert_stack(t) and not _pattern_names(rank_pattern, t)
+        for t in _expert_stack_targets(model, target_parameters)
+        if not _pattern_names(rank_pattern, t)
     ]
     if not names:
         return rank_pattern, alpha_pattern
