@@ -388,14 +388,16 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     assert patched["voice"] == voice
     # Other extensions are untouched by a voice change.
     assert patched["extensions"]["custom_tool"] == {"keep": 1}
-    assert client.patch(
-        f"/api/characters/{character_id}", json = {"voice": {"rate": 9}}
-    ).status_code == 422
+    assert (
+        client.patch(f"/api/characters/{character_id}", json = {"voice": {"rate": 9}}).status_code
+        == 422
+    )
 
     newer = json.loads(json.dumps(V2))
     newer["data"]["extensions"]["unsloth_voice"] = {"studioVoiceId": "from-card"}
     replaced = client.post(
-        f"/api/characters/{character_id}/replace?filename=m.json", content = json.dumps(newer).encode()
+        f"/api/characters/{character_id}/replace?filename=m.json",
+        content = json.dumps(newer).encode(),
     ).json()["character"]
     assert replaced["voice"] == voice
 
@@ -407,7 +409,8 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
     cleared = client.patch(f"/api/characters/{character_id}", json = {"clear": ["voice"]}).json()
     assert cleared["voice"] is None and cleared["extensions"]["custom_tool"] == {"keep": 1}
     created = client.post(
-        "/api/characters", json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}}
+        "/api/characters",
+        json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
     ).json()
     assert created["voice"] == {"providerVoice": "nova"}
 
