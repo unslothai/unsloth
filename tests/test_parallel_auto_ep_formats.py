@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import math
+import os
+import sys
+import types
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_parallel_auto import (  # noqa: E402
+    _GiB,
+    _MOE_CONFIGS,
+    _ep_env,
+    _ep_load,
+    clean,  # noqa: F401  (fixture)
+)
+
+QWEN = "Qwen/Qwen3-30B-A3B"
+C = _MOE_CONFIGS[QWEN]
+L, E, H, I = C["layers"], C["experts"], C["hidden"], C["inter"]
+PROJS = (("gate_proj", I, H), ("up_proj", I, H), ("down_proj", H, I))
+
+
+def _header(expert):
+    q, kv = C["heads"] * C["head_dim"], C["kv"] * C["head_dim"]
+    out = [
+        ("model.embed_tokens.weight", "BF16", (C["vocab"], H)),
+        ("lm_head.weight", "BF16", (C["vocab"], H)),
+        ("model.norm.weight", "BF16", (H,)),
+    ]
+    for i in range(L):
+        p = f"model.layers.{i}"
+        out += [
+            (f"{p}.self_attn.q_proj.weight", "BF16", (q, H)),
+            (f"{p}.self_attn.k_proj.weight", "BF16", (kv, H)),
+            (f"{p}.self_attn.v_proj.weight", "BF16", (kv, H)),
+            (f"{p}.self_attn.o_proj.weight", "BF16", (H, q)),
+            (f"{p}.input_layernorm.weight", "BF16", (H,)),
+            (f"{p}.post_attention_layernorm.weight", "BF16", (H,)),
+            (f"{p}.mlp.gate.weight", "BF16", (E, H)),
+        ]
+        for e in range(E):
+            for proj, n, k in PROJS:
+                out += expert(f"{p}.mlp.experts.{e}.{proj}", n, k)
+    return out
+
+
+def _fp8(prefix, n, k):
+    return [
+        (f"{prefix}.weight", "F8_E4M3", (n, k)),
+        (f"{prefix}.weight_scale_inv", "F32", (math.ceil(n / 128), math.ceil(k / 128))),
+    ]
+
+
+def _nvfp4(prefix, n, k):  # input_global_scale is never loaded, so not in _KEPT
+    return [
+        (f"{prefix}.weight_packed", "U8", (n, k // 2)),
+        (f"{prefix}.weight_scale", "F8_E4M3", (n, k // 16)),
+        (f"{prefix}.weight_global_scale", "F32", (1,)),
+        (f"{prefix}.input_global_scale", "F32", (1,)),
+    ]
+
+
+def _modelopt(prefix, n, k):
+    return [
+        (f"{prefix}.weight", "U8", (n, k // 2)),
+        (f"{prefix}.weight_scale", "F8_E4M3", (n, k // 16)),
+        (f"{prefix}.weight_scale_2", "F32", ()),
+        (f"{prefix}.input_scale", "F32", ()),
+    ]
+
+
+def _mxfp8(prefix, n, k):
+    return [(f"{prefix}.weight", "F8_E4M3", (n, k)), (f"{prefix}.weight_scale", "U8", (n, k // 32))]
+
+
+def _int4(prefix, n, k):
+    return [
+        (f"{prefix}.weight_packed", "I32", (n, k // 8)),
+        (f"{prefix}.weight_scale", "BF16", (n, k // 128)),
+    ]
+
+
+# Kept bytes per expert: codes + block scales, plus one fp32 global scale per nvfp4 projection.
+_KEPT = {
+    "fp8": sum(n * k + 4 * math.ceil(n / 128) * math.ceil(k / 128) for _, n, k in PROJS),
+    "nvfp4": sum(n * k // 2 + n * k // 16 + 4 for _, n, k in PROJS),
+    "mxfp8": sum(n * k + n * k // 32 for _, n, k in PROJS),
+}
+# One rank's widest bf16 stack (fused gate_up), which the dequant fallback decodes.
+_WORKSPACE = (E // 2) * 2 * I * H * 2
+
+_QUANT = {
+    "fp8": {"quant_method": "fp8", "weight_block_size": [128, 128], "fmt": "e4m3"},
+    "nvfp4": {"quant_method": "compressed-tensors", "format": "nvfp4-pack-quantized"},
+    "modelopt": {"quant_method": "modelopt", "quant_algo": "NVFP4", "group_size": 16},
+    "mxfp8": {"quant_method": "compressed-tensors", "format": "mxfp8-quantized"},
+    "int4": {"quant_method": "compressed-tensors", "format": "pack-quantized"},
+}
+_EXPERT = {"fp8": _fp8, "nvfp4": _nvfp4, "modelopt": _modelopt, "mxfp8": _mxfp8, "int4": _int4}
+
+
+def _setup(
+    mp,
+    auto,
+    kind,
+    budget_gib = 24,
+    packed_ready = True,
+    fp8_kept = True,
+):
+    _ep_env(mp, auto, QWEN, budget_gib = budget_gib)
+    header = _header(_EXPERT[kind])
+    config = types.SimpleNamespace(num_experts = E, quantization_config = dict(_QUANT[kind]))
+    mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: header)
+    mp.setattr(auto, "_config", lambda name, call, revision: config, raising = False)
+    mp.setattr(auto, "_fp8_kept_on_load", lambda: fp8_kept, raising = False)
+    # Host independent: an explicit load_in_4bit arms fp8 -> NF4 where bitsandbytes allows it (refused below).
+    mp.setattr(auto, "_fp8_to_nf4_armed", lambda explicit_4bit, config: False, raising = False)
+    mp.delenv("UNSLOTH_PACKED_EXPERTS", raising = False)
+    if hasattr(auto, "_packed_expert_loading_missing"):
+        missing = None if packed_ready else "this unsloth_zoo has no packed expert stacks"
+        mp.setattr(auto, "_packed_expert_loading_missing", lambda: missing)
+    return header
+
+
+def _probe(
+    auto,
+    header,
+    load_in_4bit = True,
+    fp8 = "kept",
+):
+    sizing = dict(load_in_4bit = load_in_4bit, load_in_8bit = False, full_finetuning = False, dtype_bytes = 2,
+                  skip_modules = [], hidden_size = H, fp8 = fp8)  # fmt: skip
+    weights, trainable = auto.checkpoint_estimate(header, **sizing)
+    probe = {}
+    auto._ep_probe(probe, {}, QWEN, None, header, ["qwen3_moe"], None, sizing, weights, trainable)
+    routed = [t for t in header if auto._is_routed_expert(t[0])]
+    expert_weights, expert_lora = auto.checkpoint_estimate(routed, **sizing)
+    # A rank's weights minus everything outside the routed experts (and the LoRA it drops) = its expert bytes.
+    rest = weights - expert_weights - 4 * (expert_lora - expert_lora // 2)
+    return probe, (probe["ep"]["weights"] - rest if "ep" in probe else None)
+
+
+@pytest.mark.parametrize(
+    "kind, fmt", [("nvfp4", "nvfp4"), ("modelopt", "nvfp4"), ("mxfp8", "mxfp8")]
+)
+def test_packed_per_expert_checkpoint_is_admitted_and_priced_as_stored(clean, kind, fmt):
+    mp, _, auto = clean
+    header = _setup(mp, auto, kind)
+    probe, local = _probe(auto, header)
+    assert "ep" in probe, probe.get("ep_why")
+    assert probe["ep"]["size"] == 2
+    assert local == L * (E // 2) * _KEPT[fmt] + _WORKSPACE, (local, L * (E // 2) * _KEPT[fmt])
+
+
+def test_block_fp8_checkpoint_is_admitted_and_priced_as_stored(clean):
+    mp, _, auto = clean
+    header = _setup(mp, auto, "fp8")
+    probe, local = _probe(auto, header, fp8 = "kept")
+    assert "ep" in probe, probe.get("ep_why")
+    assert local == L * (E // 2) * _KEPT["fp8"] + _WORKSPACE, local
+    # Dequantized on load (no FP8 compute): bf16 codes, no fallback workspace.
+    probe, local = _probe(auto, header, fp8 = "dequantized")
+    assert "ep" in probe and local >= L * (E // 2) * sum(2 * n * k for _, n, k in PROJS), local
+
+
+def test_packed_experts_kill_switch_prices_the_16_bit_stacks(clean):
+    mp, _, auto = clean
+    header = _setup(mp, auto, "nvfp4")
+    mp.setenv("UNSLOTH_PACKED_EXPERTS", "0")
+    probe, local = _probe(auto, header)
+    assert local == L * (E // 2) * sum(2 * n * k for _, n, k in PROJS), local
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4", "mxfp8"])
+def test_auto_picks_expert_parallel_for_quantized_qwen3_moe(clean, kind):
+    """DDP does not fit 36 GiB (39 to 53 GiB with the expert LoRA), half the experts do (25 to 33 GiB): auto now
+    takes ep=2 where it refused these checkpoints before."""
+    mp, _, auto = clean
+    _setup(mp, auto, kind, budget_gib = 36)
+    got, reason = _ep_load(auto, QWEN)
+    assert got == "ep", reason
+    assert os.environ["UNSLOTH_EP_SIZE"] == "2" and "64 of the 128 routed experts" in reason, reason
+
+
+@pytest.mark.parametrize(
+    "kind, setup, why",
+    [
+        (
+            "int4",
+            {},
+            "compressed-tensors routed experts are not one per-expert NVFP4 / MXFP8 format",
+        ),
+        ("nvfp4", {"packed_ready": False}, "this unsloth_zoo has no packed expert stacks"),
+    ],
+)
+def test_formats_the_loader_does_not_keep_per_rank_stay_refused(clean, kind, setup, why):
+    mp, _, auto = clean
+    header = _setup(mp, auto, kind, **setup)
+    probe, _ = _probe(auto, header)
+    assert "ep" not in probe and why in probe["ep_why"], probe
+
+
+def test_mixed_packed_and_fused_16_bit_experts_are_refused(clean):
+    mp, _, auto = clean
+    header = _setup(mp, auto, "nvfp4")
+    fused = "model.layers.0.mlp.experts."
+    header[:] = [t for t in header if not t[0].startswith(fused)] + [
+        (fused + "gate_up_proj", "BF16", (E, 2 * I, H)),
+        (fused + "down_proj", "BF16", (E, H, I)),
+    ]
+    probe, _ = _probe(auto, header)
+    assert "ep" not in probe, probe["ep"]
+    assert "fused expert stacks (model.layers.0.mlp.experts.down_proj)" in probe["ep_why"], probe
+
+
+def test_fp8_to_nf4_and_non_block_fp8_stay_refused(clean):
+    mp, _, auto = clean
+    header = _setup(mp, auto, "fp8")
+    probe, _ = _probe(auto, header, fp8 = "nf4")
+    assert "fp8 -> NF4 on load is not sized" in probe["ep_why"], probe
+    config = types.SimpleNamespace(
+        num_experts = E, quantization_config = {"quant_method": "fp8", "expert_dtype": "fp4"}
+    )
+    mp.setattr(auto, "_config", lambda name, call, revision: config)
+    probe, _ = _probe(auto, header)
+    assert "not block FP8" in probe["ep_why"], probe
+
+
+def test_gpt_oss_mxfp4_stays_refused(clean):
+    """_ep_packed_load cuts gpt-oss stacks only when zoo keeps them packed or they are dequantized; transformers'
+    own MXFP4 kernels keep them whole, and which one a load takes is not known from the headers."""
+    mp, _, auto = clean
+    _setup(mp, auto, "nvfp4")
+    header = [("model.layers.0.mlp.experts.gate_up_proj_blocks", "U8", (32, 5760, 90, 16)),
+              ("model.layers.0.mlp.experts.gate_up_proj_scales", "U8", (32, 5760, 90))]  # fmt: skip
+    config = types.SimpleNamespace(
+        num_local_experts = 32, quantization_config = {"quant_method": "mxfp4"}
+    )
+    mp.setattr(auto, "_config", lambda name, call, revision: config)
+    probe, _ = _probe(auto, header)
+    assert "MXFP4 experts may keep transformers' kernel layout" in probe["ep_why"], probe
+
+
+def test_unquantized_and_bitsandbytes_pricing_is_unchanged(clean):
+    """16-bit / bitsandbytes: a rank's experts are the whole estimate's routed bytes over ep, as before."""
+    mp, _, auto = clean
+    _ep_env(mp, auto, QWEN, budget_gib = 24)
+    header = auto._checkpoint_tensors(QWEN)
+    probe, local = _probe(auto, header)
+    routed = [t for t in header if auto._is_routed_expert(t[0])]
+    expert_weights, _ = auto.checkpoint_estimate(
+        routed, load_in_4bit = True, skip_modules = [], hidden_size = H
+    )
+    assert local == expert_weights // 2, (local, expert_weights)
+    assert probe["ep"]["weights"] < 10 * _GiB

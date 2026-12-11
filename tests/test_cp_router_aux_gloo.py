@@ -10,12 +10,19 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_parallel_cp_compose_gloo import _close, _same_rows, _spawn  # noqa: E402
+from test_parallel_cp_compose_gloo import (  # noqa: E402
+    _TRANSFORMERS_MAJOR,
+    _close,
+    _cp_moe_needs_fused_experts,
+    _same_rows,
+    _spawn,
+)
 
 _AUX = dict(arch = "qwen3_moe", aux_coef = 0.5)
 _NO_FUSED_FORWARD = {"UNSLOTH_FUSED_FORWARD": "0"}
 
 
+@_cp_moe_needs_fused_experts
 @pytest.mark.parametrize(
     "mode, world, env, kw",
     [
@@ -78,6 +85,7 @@ def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
         )
 
 
+@_cp_moe_needs_fused_experts
 def test_router_aux_loss_under_cp_with_reentrant_checkpointing_is_refused():
     """Reentrant checkpointing runs under no_grad, so the aux loss would get no gradient."""
     for res in _spawn("train", 2, bs = 2, cp = 2, router_aux = True, gc = "unsloth", **_AUX):
@@ -92,6 +100,7 @@ _ROUTES = {
 }
 
 
+@_cp_moe_needs_fused_experts
 @pytest.mark.parametrize("padding", ["right", "odd"], ids = ["right_pad", "cp_pad"])
 @pytest.mark.parametrize("route", list(_ROUTES))
 def test_router_aux_eval_loss_under_cp_matches_one_process(route, padding):
@@ -117,6 +126,7 @@ def test_router_aux_eval_loss_under_cp_matches_one_process(route, padding):
         )
 
 
+@_cp_moe_needs_fused_experts
 @pytest.mark.parametrize("padding", ["right", "odd"], ids = ["right_pad", "cp_pad"])
 def test_router_aux_eval_loss_under_cp_inside_no_grad_matches_one_process(padding):
     """evaluate() called under torch.no_grad() still drops the cp-appended token from the router statistics."""
@@ -147,6 +157,11 @@ _FAMILIES = {
     "gpt_oss": {"attn": "eager"},
 }
 _FAMILY_CELLS = [("lora", None), ("lora", "right"), ("lora", "odd"), ("full", None)]
+# transformers 4.x already fuses gpt_oss's experts, so only it runs under cp there.
+_FAMILY_ARCHS = [
+    arch if arch == "gpt_oss" else pytest.param(arch, marks = _cp_moe_needs_fused_experts)
+    for arch in _FAMILIES
+]
 
 
 @pytest.mark.parametrize(
@@ -154,7 +169,7 @@ _FAMILY_CELLS = [("lora", None), ("lora", "right"), ("lora", "odd"), ("full", No
     _FAMILY_CELLS,
     ids = ["lora-plain", "lora-right_pad", "lora-cp_pad", "full-plain"],
 )
-@pytest.mark.parametrize("arch", list(_FAMILIES))
+@pytest.mark.parametrize("arch", _FAMILY_ARCHS)
 def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding):
     """Per family, Ulysses cp 2 vs one process with the aux loss on (and changing the loss): losses, first-step
     gradients (1e-6) and the trained state. Full finetuning also checks the routers' own gradients."""
@@ -177,7 +192,22 @@ def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding
         _close(res, ref, what = (arch, mode, padding, rank), state_atol = 1e-5)
 
 
-@pytest.mark.parametrize("arch", list(_FAMILIES))
+_EVAL_ARCHS = [
+    pytest.param(
+        arch,
+        marks = pytest.mark.xfail(
+            _TRANSFORMERS_MAJOR < 5,
+            reason = "transformers 4.x prediction_step counts label position 0: the one process eval_loss is low",
+            strict = True,
+        ),
+    )
+    if arch == "gpt_oss"
+    else pytest.param(arch, marks = _cp_moe_needs_fused_experts)
+    for arch in _FAMILIES
+]
+
+
+@pytest.mark.parametrize("arch", _EVAL_ARCHS)
 def test_family_router_aux_eval_loss_under_cp_matches_one_process(arch):
     """evaluate() under cp 2 with a cp-appended token equals one process's eval loss, per family."""
     args = dict(bs = 2, ga = 1, steps = 2, eval_only = True, padding = "odd", arch = arch, aux_coef = 0.5)

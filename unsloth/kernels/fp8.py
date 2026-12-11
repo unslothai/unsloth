@@ -266,6 +266,30 @@ def _is_transposed_view(x):
     )
 
 
+def _block_size_tag(t):
+    """block_size tagged on `t`, or on its base: `W.t()` is a view and keeps no Python attributes."""
+    tag = getattr(t, "block_size", None)
+    base = getattr(t, "_base", None)
+    return tag if tag is not None or base is None else getattr(base, "block_size", None)
+
+
+def _one_column_block_grid(weight, scale):
+    """[b0, b1] if `scale` is a (ceil(out / b0), 1) block grid of `weight` (in_features <= b1), else None.
+    Untagged, a scale as long as the weight's columns keeps the transposed per-row reading."""
+    if scale.ndim != 2 or scale.shape[1] != 1 or scale.numel() == 1 or weight.dim() != 2:
+        return None
+    tag = _block_size_tag(scale) or _block_size_tag(weight)
+    block = tag or (128, 128)
+    if len(block) != 2 or int(block[0]) <= 1:
+        return None
+    m, n = weight.shape
+    if scale.shape[0] == m or scale.shape[0] != -(-m // int(block[0])) or n > int(block[1]):
+        return None
+    if tag is None and scale.shape[0] == n:
+        return None
+    return [int(block[0]), int(block[1])]
+
+
 def _has_fbgemm_rowwise():
     try:
         return hasattr(torch.ops.fbgemm, "quantize_fp8_per_row") and hasattr(
@@ -362,6 +386,9 @@ def weight_dequant(
     # Per-tensor scale: single value for entire weight matrix
     if s.numel() == 1:
         return _scale_mul(x, s.view(1, 1), dtype)
+    # Block scales with one column (in_features <= block_size[1]), not per-row scales.
+    elif (block := _one_column_block_grid(x, s)) is not None:
+        return _blockwise_weight_dequant_any_shape(x, s, block, dtype)
     # Row quantized weight: scale shape is (m, 1) or (n, 1)
     elif s.ndim == 2 and s.shape[1] == 1:
         if x.shape[0] == s.shape[0]:
@@ -380,6 +407,65 @@ def weight_dequant(
         )
 
 
+# Triton lowers fp32 -> e4m3 .to() on sm89 as rz -> f16 then rn -> e4m3 (double rounding, off torch's RNE near ties).
+_FP8_RN_CAST = not _is_rocm_torch(torch) and os.environ.get("UNSLOTH_FP8_RN_CAST", "1") != "0"
+
+
+def _fp8_rn_cast(tensor):
+    return _FP8_RN_CAST and tensor.device.type == "cuda"
+
+
+_FP8_ROWWISE_RN_CAST_BY_DEVICE = {}
+
+
+def _fp8_rowwise_rn_cast(device):
+    # Only sm_89 lowers .to(tl.float8e4nv) through fp16 (two roundings). sm_90+ already converts fp32 with one
+    # cvt.rn, so the rowwise kernel and the compiled quantizer stay as they were there.
+    rn = _FP8_ROWWISE_RN_CAST_BY_DEVICE.get(device)
+    if rn is None:
+        rn = _FP8_RN_CAST and tuple(torch.cuda.get_device_capability(device)) == (8, 9)
+        _FP8_ROWWISE_RN_CAST_BY_DEVICE[device] = rn
+    return rn
+
+
+if hasattr(torch._dynamo, "assume_constant_result"):
+    # The compiled per-row quantizer asks at trace time; the answer is fixed per device.
+    _fp8_rowwise_rn_cast = torch._dynamo.assume_constant_result(_fp8_rowwise_rn_cast)
+
+
+@triton.jit
+def _to_e4m3(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX, fixed per process
+    if RN_CAST:
+        packed = tl.inline_asm_elementwise(
+            "cvt.rn.satfinite.e4m3x2.f32 $0, $1, $1;",
+            constraints = "=h,f",
+            args = [x],
+            dtype = tl.uint16,
+            is_pure = True,
+            pack = 1,
+        )
+        return packed.to(tl.uint8).to(tl.float8e4nv, bitcast = True)
+    else:
+        return x.to(tl.float8e4nv)
+
+
+@triton.jit
+def _to_e4m3_paired(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX per two elements
+    if RN_CAST:
+        # cvt.e4m3x2 d, a, b puts b in the low byte: element 0 ($1) low, element 1 ($2) high.
+        packed = tl.inline_asm_elementwise(
+            "cvt.rn.satfinite.e4m3x2.f32 $0, $2, $1;",
+            constraints = "=h,f,f",
+            args = [x],
+            dtype = tl.uint8,
+            is_pure = True,
+            pack = 2,
+        )
+        return packed.to(tl.float8e4nv, bitcast = True)
+    else:
+        return x.to(tl.float8e4nv)
+
+
 # Copied from huggingface.co/deepseek-ai/DeepSeek-V3 inference/kernel.py
 @triton.jit
 def act_quant_kernel(
@@ -388,6 +474,7 @@ def act_quant_kernel(
     s_ptr,
     BLOCK_SIZE: tl.constexpr,  # fp8 quant block size
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid = tl.program_id(axis = 0)
     if LONG_INDEXING:
@@ -399,8 +486,7 @@ def act_quant_kernel(
     # All-zero row: keep scale at 1 so LoRA's zero dY does not become NaN (a deviation from the original
     # implementation).
     s = 1.0 if s == 0 else s
-    y = x / s
-    y = y.to(y_ptr.dtype.element_ty)
+    y = _to_e4m3(x / s, RN_CAST)
     tl.store(y_ptr + offs, y)
     tl.store(s_ptr + pid, s)
 
@@ -424,7 +510,13 @@ def act_quant(x: torch.Tensor, block_size: int = 128) -> tuple[torch.Tensor, tor
 
     with _fp8_triton_device_context(x):
         act_quant_kernel[grid](
-            x, y, s, BLOCK_SIZE = block_size, LONG_INDEXING = long_indexing(x), enable_fp_fusion = True
+            x,
+            y,
+            s,
+            BLOCK_SIZE = block_size,
+            LONG_INDEXING = long_indexing(x),
+            RN_CAST = _fp8_rn_cast(x),
+            enable_fp_fusion = True,
         )
     return y, s
 
@@ -755,6 +847,102 @@ def _fp8_tma_gemm_self_check(index):
     return ok
 
 
+# cuBLASLt 1x128 x 128x128 block-scaled FP8 GEMM via F.scaled_mm (torch >= 2.10, cuBLASLt >= 12.9); torch
+# refuses this recipe off sm_90. Below _MIN_M rows the Triton / torchao kernels are as fast or faster.
+_FP8_CUBLAS_BLOCKWISE = os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+_FP8_CUBLAS_BLOCKWISE_MIN_M = int(os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE_MIN_M", "1024"))
+_FP8_CUBLAS_BLOCKWISE_OFF = set()  # device indices where the cuBLASLt call failed once
+_SCALING_TYPE = getattr(F, "ScalingType", None)
+_HAS_CUBLAS_BLOCKWISE = callable(getattr(F, "scaled_mm", None)) and all(
+    hasattr(_SCALING_TYPE, name) for name in ("BlockWise1x128", "BlockWise128x128")
+)
+
+
+def _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
+    if not (_FP8_CUBLAS_BLOCKWISE and _HAS_CUBLAS_BLOCKWISE) or _is_rocm_torch(torch):
+        return False
+    index = _fp8_cublas_blockwise_device(A)
+    if index is None or index in _FP8_CUBLAS_BLOCKWISE_OFF:
+        return False
+    if block_size is None or list(block_size) != [128, 128]:
+        return False
+    if output_dtype not in (torch.bfloat16, torch.float16):
+        return False
+    if A.dtype != torch.float8_e4m3fn or B.dtype != torch.float8_e4m3fn or B.ndim != 2:
+        return False
+    N, K = B.shape
+    M = A.numel() // K if K else 0
+    # K % 512: the weight scale's column stride must be 16-byte aligned.
+    if M < max(_FP8_CUBLAS_BLOCKWISE_MIN_M, 1) or K % 512 or N % 16 or A.shape[-1] != K:
+        return False
+    if not B.is_contiguous() or tuple(Bs.shape) != ((N + 127) // 128, K // 128):
+        return False
+    if tuple(As.shape) != tuple(A.shape[:-1]) + (K // 128,) or As.dtype != torch.float32:
+        return False
+    return Bs.dtype in (torch.float32, torch.bfloat16, torch.float16)
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_cublas_blockwise_arch(index):
+    return torch.cuda.get_device_capability(index)[0] == 9
+
+
+def _fp8_cublas_blockwise_device(A):
+    # The CUDA index of A when it lives on an sm_90 GPU, else None.
+    if A.device.type != "cuda":
+        return None
+    index = A.device.index if A.device.index is not None else torch.cuda.current_device()
+    return index if _fp8_cublas_blockwise_arch(index) else None
+
+
+def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
+    """cuBLASLt block-scaled FP8 GEMM where it applies (see above), else None for the caller's kernel."""
+    if not _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
+        return None
+    N, K = B.shape
+    M = A.numel() // K
+    A2 = A.reshape(M, K)
+    As2 = As.reshape(M, K // 128)
+    # cuBLASLt rejects M % 4 != 0 and wants activation scales with stride exactly M: pad rows with zeros.
+    Mp = (M + 3) // 4 * 4
+    if Mp != M:
+        A_pad = A2.new_zeros(Mp, K)
+        A_pad[:M] = A2
+        A2 = A_pad
+        As_t = As2.new_ones(K // 128, Mp)
+        As_t[:, :M] = As2.t()
+    else:
+        As_t = As2.t().contiguous()
+    try:
+        out = F.scaled_mm(
+            A2,
+            B.t(),
+            As_t.t(),
+            _SCALING_TYPE.BlockWise1x128,
+            Bs.float().contiguous().t(),
+            _SCALING_TYPE.BlockWise128x128,
+            output_dtype = output_dtype,
+        )
+    except Exception as error:
+        if _fp8_gemm_must_raise(error):
+            raise
+        index = _fp8_cublas_blockwise_device(A)
+        _FP8_CUBLAS_BLOCKWISE_OFF.add(index)
+        logger.warning(
+            f"Unsloth: cuBLASLt block FP8 GEMM disabled on cuda:{index} "
+            f"({type(error).__name__}: {str(error)[:200]}); using the Triton kernels."
+        )
+        return None
+    if Mp != M:
+        out = out[:M]
+    return out.reshape(A.shape[:-1] + (N,))
+
+
 @_opaque_under_compile(
     "fp8_block_matmul_triton",
     lambda A, B, As, Bs, block_size, output_dtype = torch.float32: A.new_empty(
@@ -770,6 +958,9 @@ def w8a8_block_fp8_matmul_triton(
     output_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
     """Block-wise FP8 matmul."""
+    C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
+    if C is not None:
+        return C
     if block_size is None:
         block_n, block_k = 128, 128
     else:
@@ -862,6 +1053,7 @@ def _w8a8_block_fp8_small_m(
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     SPLIT_K: tl.constexpr,  # split-K factor
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid_n = tl.program_id(axis = 0)
     pid_k = tl.program_id(axis = 1)
@@ -883,7 +1075,7 @@ def _w8a8_block_fp8_small_m(
         x = tl.load(x_ptrs + k0, mask = m_mask[:, None], other = 0.0).to(tl.float32)
         a_s = tl.max(tl.abs(x), axis = 1) / 448.0
         a_s = tl.where(a_s == 0, 1.0, a_s)
-        a = (x / a_s[:, None]).to(B.dtype.element_ty)
+        a = _to_e4m3(x / a_s[:, None], RN_CAST)
         b = tl.load(b_ptrs + k0, mask = n_mask[None, :], other = 0.0)
         b_s = tl.load(bs_ptrs + kb * stride_Bs_k, mask = n_mask, other = 0.0)
         accumulator += tl.dot(a, b) * a_s[:, None] * b_s[None, :]
@@ -999,6 +1191,7 @@ def fp8_block_small_m_linear(X, weight, weight_scale):
             BLOCK_SIZE_N = block_n,
             BLOCK_SIZE_K = 128,
             SPLIT_K = split_k,
+            RN_CAST = _fp8_rn_cast(X),
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = True,
@@ -1024,6 +1217,11 @@ def torchao_block_matmul(
     # It also reads the weight scale with block_size[1] along N, writes bf16 only (fp16 outputs would
     # round through bf16), and is slower on some GPUs (_prefer_triton_block_matmul_at).
     # Empty inputs (an MoE expert that got no tokens) too: torchao buckets M with log2(M).
+    out = _fp8_cublas_blockwise_matmul(
+        act_q, weight_q, act_scale, weight_scale, block_size, output_dtype
+    )
+    if out is not None:
+        return out
     if (
         act_q.numel() == 0
         or output_dtype != torch.bfloat16
@@ -1126,6 +1324,24 @@ def _fp8_device_lacks_kernel(device):
     if _is_rocm_torch(torch):
         return not _rocm_fp8e4nv_kernel_supported(device)
     return torch.cuda.get_device_capability(device) < (8, 9)
+
+
+@functools.lru_cache(maxsize = None)
+def _rocm_fp8_mma_arch(device):
+    # CDNA3 / CDNA4 (gfx94x / gfx950) and RDNA4 (gfx12) have fp8 matrix cores; every other gfx arch emulates.
+    try:
+        arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0].lower()
+    except Exception:
+        return False
+    return arch.startswith(("gfx94", "gfx95", "gfx12"))
+
+
+def _fp8_device_lacks_mma(device):
+    # Triton 3.5+ emulates fp8e4nv on every ROCm arch; torchao's block GEMM then autotunes per new row count and a
+    # training step never finishes (gfx1100 / gfx1151), so these dequantize as below sm89.
+    if _fp8_device_lacks_kernel(device):
+        return True
+    return _is_rocm_torch(torch) and not _rocm_fp8_mma_arch(device)
 
 
 # gfx11: byte decoder measured 7.5x faster than the torch loop on gfx1151, bit-identical for bf16 / fp32.
@@ -1849,6 +2065,7 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
         or n % block_size[1] != 0
         or block_size[0] != block_size[1]
         or kernel_fp8_unsupported
+        or not (weight.is_cuda or weight.device.type == "xpu")
     ):
         # Uneven tiling, rectangular blocks, or an uncompilable fp8 dtype: the triton kernel uses one
         # BLOCK_SIZE for both axes, so it mis-indexes when block_size[0] != [1].
@@ -1907,8 +2124,12 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         if not weight.is_contiguous():
             weight = weight.contiguous()
 
-        if X.shape[-1] % block_size[1] != 0 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
-            # Odd hidden dim or pre-sm89 fp8 skips act_quant and gemm: dequant plus matmul, keeping the un-expanded scale
+        if (
+            X.shape[-1] % block_size[1] != 0
+            or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
+            or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
+        ):
+            # Odd hidden dim, pre-sm89 or no fp8 matrix cores: dequant plus matmul, keeping the un-expanded scale
             W_deq = _blockwise_weight_dequant_any_shape(
                 weight, original_weight_scale, block_size, X.dtype
             )
@@ -1965,7 +2186,20 @@ def _quantize_fp8_per_row(x, scale_ub = None):
     if scale_ub is not None:
         row_max = torch.minimum(row_max, scale_ub.float())
     scale = torch.clamp(row_max / 448.0, min = 1.0 / (448.0 * 512.0))
-    return (x.float() / scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn), scale
+    y = (x.float() / scale).clamp(-448.0, 448.0)
+    # Inductor emits .to(tl.float8e4nv), which on sm_89 rounds toward zero to fp16 and then to nearest e4m3 (two
+    # roundings, as the direct path's kernel did before its RN cast). Setting the fp16 sticky bit makes that first
+    # step round to odd, so the pair rounds once to nearest even; any single RN cast gives the same bytes.
+    if torch.compiler.is_compiling() and x.is_cuda and _fp8_rowwise_rn_cast(x.device):
+        y = _fp16_sticky_bit(y)
+    return y.to(torch.float8_e4m3fn), scale
+
+
+def _fp16_sticky_bit(y):
+    # float32 bit 13 is the fp16 last bit for |y| >= 2**-14 (smaller values cast to 0 either way). Adding 0x1FFF
+    # carries into bit 13 exactly when a lower bit is set, so this ORs in (low 13 bits != 0) with three integer ops.
+    bits = y.view(torch.int32)
+    return (bits | ((bits + 0x1FFF) & 0x2000)).view(torch.float32)
 
 
 def _clear_failed_probe(device):
@@ -2494,6 +2728,7 @@ def _fp8_act_quant_per_row_kernel(
     HAS_UB: tl.constexpr,  # scale upper bound present
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (sm_89 only; fixed per device)
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
     row = tl.program_id(0).to(tl.int64)
@@ -2523,14 +2758,14 @@ def _fp8_act_quant_per_row_kernel(
     if ONE_BLOCK:
         y = tl.maximum(x / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
         y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
-        tl.store(y_row + offs, y.to(tl.float8e4nv), mask = offs < K)
+        tl.store(y_row + offs, _to_e4m3_paired(y, RN_CAST), mask = offs < K)
     else:
         for k in range(0, K, BLOCK_K):
             mask = k + offs < K
             xk = tl.load(x_row + k + offs, mask = mask, other = 0.0).to(tl.float32)
             y = tl.maximum(xk / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
             y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
-            tl.store(y_row + k + offs, y.to(tl.float8e4nv), mask = mask)
+            tl.store(y_row + k + offs, _to_e4m3_paired(y, RN_CAST), mask = mask)
     tl.store(s_ptr + row + tl.arange(0, 1), scale)
 
 
@@ -2630,6 +2865,7 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 HAS_UB = scale_ub is not None,
                 BLOCK_K = block_k,
                 ONE_BLOCK = block_k >= K,
+                RN_CAST = _fp8_rowwise_rn_cast(X.device),  # route: CUDA, not ROCm
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
@@ -2954,9 +3190,21 @@ def fp8_linear(
 ):
     # Transposed block view (LoRA_MLP backward's downW.t()): the block kernel re-orients rectangular scale grids
     # from the shapes, but a square grid (or non-square blocks) is ambiguous, so dequantize the stored layout.
-    if (
-        _is_transposed_view(weight)
-        and weight_scale.ndim == 2
+    transposed = _is_transposed_view(weight)
+    # One-column block grid (in_features <= block): dequantize with the resolved block size, since a view drops it.
+    stored = weight.t() if transposed else weight
+    one_column = _one_column_block_grid(stored, weight_scale)
+    if one_column is not None:
+        W = _blockwise_weight_dequant_any_shape(stored, weight_scale, one_column, X.dtype)
+        out = torch.matmul(X, W if transposed else W.t())
+        # Autocast returns its own dtype: add the bias in the wider of it and X.dtype (either alone can overflow
+        # fp16), then return X.dtype, where callers accumulate the LoRA term in place.
+        if bias is not None:
+            acc = torch.promote_types(out.dtype, X.dtype)
+            out = out.to(acc) + bias.to(acc)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
+    if transposed and (
+        weight_scale.ndim == 2
         and weight_scale.shape[1] > 1
         and (
             weight_scale.shape[0] == weight_scale.shape[1]
@@ -2999,7 +3247,8 @@ def module_forward_patch(forward_function, scale_attr = "weight_scale"):
             and getattr(weight, "block_size", None) is None
             and getattr(weight_scale, "block_size", None) is None
         ):
-            weight.block_size = list(module_block_size)
+            # On the scale too: a weight view made under torch.compile loses the weight's tag.
+            weight.block_size = weight_scale.block_size = list(module_block_size)
         out = forward_function(X, weight, weight_scale)
         # The kernels take no bias, so a biased Linear (Qwen2-style q/k/v) adds it here; fbgemm keeps it fp32.
         bias = self._parameters.get("bias")
@@ -3020,6 +3269,9 @@ if FP8Linear is not None:
 # the checkpoint no-grad forward and its recompute match.
 if FP8GroupedLinear is not None:
     _fp8_grouped_forward_orig = FP8GroupedLinear.forward
+    _assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or (
+        torch._dynamo.assume_constant_result
+    )
 
     def _fp8_to_local(t):
         dt = getattr(getattr(torch, "distributed", None), "tensor", None)
@@ -3041,51 +3293,180 @@ if FP8GroupedLinear is not None:
             out_per = W.shape[0] // n_groups
             xg = x.reshape(-1, n_groups, hidden).transpose(0, 1)
             y = torch.bmm(xg, W.view(n_groups, out_per, hidden).transpose(1, 2))
+            # Under autocast bmm runs in the autocast dtype, not x's: backward multiplies in the same dtype.
+            mm_dtype = y.dtype
             y = y.transpose(0, 1).reshape(*x.shape[:-2], n_groups, out_per)
             if bias is not None:
                 y = y + bias.view(n_groups, out_per)
             ctx.save_for_backward(weight, scale_inv)
             ctx.n_groups, ctx.out_per, ctx.x_shape = n_groups, out_per, x.shape
             ctx.dtype, ctx.has_bias, ctx.block_size = x.dtype, bias is not None, block_size
+            ctx.mm_dtype = mm_dtype
             return y
 
         @staticmethod
         def backward(ctx, grad_y):
             weight, scale_inv = ctx.saved_tensors
             ng, out_per, hidden = ctx.n_groups, ctx.out_per, ctx.x_shape[-1]
-            W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).view(
-                ng, out_per, hidden
-            )
+            # Same weight bits as the forward (dequant to x.dtype, autocast to mm_dtype); fp32 or mm_dtype x is
+            # one rounding of the dequant's fp32 math, so decode straight to mm_dtype in one buffer.
+            if ctx.dtype == torch.float32 or ctx.dtype == ctx.mm_dtype:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.mm_dtype)
+            else:
+                W = _fp8_grouped_dequant(weight, scale_inv, ctx.block_size, ctx.dtype).to(
+                    ctx.mm_dtype
+                )
+            W = W.view(ng, out_per, hidden)
             gy = grad_y.reshape(-1, ng, out_per).transpose(0, 1)
-            grad_x = torch.bmm(gy, W).transpose(0, 1).reshape(ctx.x_shape)
+            grad_x = (
+                torch.bmm(gy.to(ctx.mm_dtype), W).transpose(0, 1).reshape(ctx.x_shape).to(ctx.dtype)
+            )
             grad_bias = gy.sum(1).reshape(-1) if ctx.has_bias else None
             return grad_x, None, None, None, None, grad_bias
 
-    def _fp8_grouped_eval_kernel_ok():
-        """Whether transformers' grouped fp8 eval kernel is usable; newer releases need the optional `kernels` package."""
-        try:
-            import transformers.integrations.finegrained_fp8 as _ff8
+    def _fp8_grouped_eval_kernel_loader():
+        import transformers.integrations.finegrained_fp8 as _ff8
 
-            if "lazy_load_kernel" not in inspect.getsource(_ff8):
+        if "lazy_load_kernel" not in inspect.getsource(_ff8):
+            return None
+        # 5.11+ call the public wrapper; 5.9 and 5.10.x only have the private loader, which raises on failure.
+        loader = getattr(_ff8, "load_finegrained_fp8_kernel", None)
+        if loader is not None:
+            return lambda: loader() is not None
+        loader = getattr(_ff8, "_load_finegrained_fp8_kernel", None)
+        if loader is not None:
+
+            def _load_private():
+                loader()
+                return True
+
+            return _load_private
+        from transformers.integrations.hub_kernels import lazy_load_kernel
+
+        return lambda: lazy_load_kernel("finegrained-fp8") is not None
+
+    def _fp8_hub_offline():
+        try:
+            import huggingface_hub
+
+            if hasattr(huggingface_hub, "is_offline_mode"):
+                return bool(huggingface_hub.is_offline_mode())
+            from huggingface_hub import constants
+
+            return bool(constants.HF_HUB_OFFLINE)
+        except Exception:
+            return os.environ.get("HF_HUB_OFFLINE", "0").upper() in ("1", "ON", "YES", "TRUE")
+
+    def _fp8_grouped_eval_load_error_is_permanent(e):
+        if isinstance(e, (ImportError, AttributeError)):
+            return True
+        if type(e).__name__ in ("OfflineModeIsEnabled", "LocalEntryNotFoundError"):
+            return True
+        return _fp8_hub_offline()
+
+    _FP8_OOM_ERRORS = tuple(
+        {
+            t
+            for t in (
+                getattr(torch, "OutOfMemoryError", None),
+                getattr(torch.cuda, "OutOfMemoryError", None),
+            )
+            if isinstance(t, type)
+        }
+    )
+
+    def _fp8_grouped_eval_kernel_ok():
+        try:
+            loader = _fp8_grouped_eval_kernel_loader()
+            if loader is None:
                 return True
             from transformers.integrations.hub_kernels import is_kernels_available
 
-            return bool(is_kernels_available())
-        except Exception:
-            return False
+            if not is_kernels_available():
+                return False
+            return bool(loader())
+        except _FP8_OOM_ERRORS:
+            # The dequant path materialises the whole grouped weight, so do not trade an OOM for a bigger one.
+            raise
+        except Exception as e:
+            permanent = _fp8_grouped_eval_load_error_is_permanent(e)
+            logger.info(
+                "Unsloth: grouped FP8 eval uses the dequant path, its kernel did not load"
+                f"{'' if permanent else ' (will retry)'}: {e}"
+            )
+            return False if permanent else None
 
-    # Read once at import: inspect.getsource inside the forward cannot be traced (fullgraph compiles fail).
-    _FP8_GROUPED_EVAL_KERNEL_OK = _fp8_grouped_eval_kernel_ok()
+    from threading import Lock as _fp8_lock, Timer as _fp8_timer
+    from time import monotonic as _fp8_monotonic
+
+    _FP8_KERNEL_RETRY_WAIT = "retry_wait"
+    _FP8_GROUPED_EVAL_KERNEL_OK = None
+    _FP8_GROUPED_EVAL_KERNEL_FAILURES = 0
+    _FP8_GROUPED_EVAL_KERNEL_RETRY_AT = 0.0
+    _FP8_GROUPED_EVAL_KERNEL_MAX_FAILURES = 4
+    _FP8_GROUPED_EVAL_KERNEL_BACKOFF_S = 30.0
+    _FP8_GROUPED_EVAL_KERNEL_LOCK = _fp8_lock()
+
+    def _fp8_grouped_eval_kernel_rearm():
+        global _FP8_GROUPED_EVAL_KERNEL_OK
+        with _FP8_GROUPED_EVAL_KERNEL_LOCK:
+            if _FP8_GROUPED_EVAL_KERNEL_OK == _FP8_KERNEL_RETRY_WAIT:
+                _FP8_GROUPED_EVAL_KERNEL_OK = None
+
+    # Dynamo runs this eagerly while tracing and bakes in the result, so the Hub load never lands in a graph.
+    @_assume_constant_result
+    def _fp8_grouped_eval_kernel_ready():
+        global \
+            _FP8_GROUPED_EVAL_KERNEL_OK, \
+            _FP8_GROUPED_EVAL_KERNEL_FAILURES, \
+            _FP8_GROUPED_EVAL_KERNEL_RETRY_AT
+        state = _FP8_GROUPED_EVAL_KERNEL_OK
+        if state is True or state is False:
+            return state
+        if state == _FP8_KERNEL_RETRY_WAIT and _fp8_monotonic() < _FP8_GROUPED_EVAL_KERNEL_RETRY_AT:
+            return False
+        with _FP8_GROUPED_EVAL_KERNEL_LOCK:
+            state = _FP8_GROUPED_EVAL_KERNEL_OK
+            # Another caller may have settled it (a success is never overwritten) or still be backing off.
+            if state is True or state is False:
+                return state
+            if (
+                state == _FP8_KERNEL_RETRY_WAIT
+                and _fp8_monotonic() < _FP8_GROUPED_EVAL_KERNEL_RETRY_AT
+            ):
+                return False
+            ok = _fp8_grouped_eval_kernel_ok()
+            if ok is not None:
+                _FP8_GROUPED_EVAL_KERNEL_OK = ok
+                return ok
+            _FP8_GROUPED_EVAL_KERNEL_FAILURES += 1
+            if _FP8_GROUPED_EVAL_KERNEL_FAILURES >= _FP8_GROUPED_EVAL_KERNEL_MAX_FAILURES:
+                _FP8_GROUPED_EVAL_KERNEL_OK = False
+                return False
+            delay = _FP8_GROUPED_EVAL_KERNEL_BACKOFF_S * 4 ** (
+                _FP8_GROUPED_EVAL_KERNEL_FAILURES - 1
+            )
+            _FP8_GROUPED_EVAL_KERNEL_RETRY_AT = _fp8_monotonic() + delay
+            _FP8_GROUPED_EVAL_KERNEL_OK = _FP8_KERNEL_RETRY_WAIT
+        # Timer re-arms the probe for compiled graphs; if it cannot start, eager calls still retry by the clock.
+        try:
+            timer = _fp8_timer(delay, _fp8_grouped_eval_kernel_rearm)
+            timer.daemon = True
+            timer.start()
+        except Exception:
+            pass
+        return False
 
     def _fp8_grouped_forward(self, x):
         # The upstream eval path runs its own fp8e4nv kernels (Hub kernels on newer transformers), so pre-sm89 and
         # an install without `kernels` use the dequant path here too, not only while training.
-        if self.weight.element_size() > 1 or (
-            not self.training
-            and not _fp8_kernel_unsupported(self.weight, torch.float8_e4m3fn)
-            and _FP8_GROUPED_EVAL_KERNEL_OK
-        ):
+        if self.weight.element_size() > 1:
             return _fp8_grouped_forward_orig(self, x)
+        if not self.training and not _fp8_kernel_unsupported(self.weight, torch.float8_e4m3fn):
+            _fp8_grouped_eval_kernel_ready()
+            # Read after the probe: Dynamo guards this global; a dequant graph traced in backoff is dropped on change.
+            if _FP8_GROUPED_EVAL_KERNEL_OK is True:
+                return _fp8_grouped_forward_orig(self, x)
         bias = self.bias if self.has_bias else None
         return _FP8GroupedMM.apply(
             x,

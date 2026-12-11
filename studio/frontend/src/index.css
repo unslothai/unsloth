@@ -71,6 +71,59 @@
 }
 
 @layer components {
+	.context-row-label {
+		position: relative;
+		display: block;
+		padding-inline-start: calc(4 * var(--spacing));
+	}
+	summary.context-row-label {
+		list-style: none;
+	}
+	summary.context-row-label::-webkit-details-marker {
+		display: none;
+	}
+	.context-row-marker,
+	summary.context-row-label::before {
+		position: absolute;
+		inset-inline-start: 0;
+		inset-block-start: 0.5lh;
+		width: calc(2 * var(--spacing));
+		height: calc(2 * var(--spacing));
+		translate: 0 -50%;
+	}
+	summary.context-row-label::before {
+		content: "";
+		background-color: var(--muted-foreground);
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+	}
+	summary.context-row-label:dir(rtl)::before {
+		scale: -1 1;
+	}
+	details[open] > summary.context-row-label::before {
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+
+	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
+	.shortcut-kbd {
+		display: inline-flex;
+		align-items: center;
+		height: 1.6em;
+		padding-inline: 0.5em;
+		border-radius: 9999px;
+		background: rgb(0 0 0 / calc(0.07 * var(--contrast-wash-gain, 1)));
+		font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+		font-size: 1em !important;
+		font-weight: 500;
+		line-height: 1;
+		letter-spacing: 0.04em;
+		white-space: nowrap;
+		color: inherit;
+		font-variant-ligatures: none;
+	}
+	.dark .shortcut-kbd {
+		background: rgb(255 255 255 / calc(0.16 * var(--contrast-wash-gain, 1)));
+	}
+
 	.media-header-layout {
 		/* Header column, settings rail and resize handle share this boundary. */
 		--media-header-min-width: calc(14rem * var(--ui-space-scale, 1) + var(--studio-chat-header-right-inset, var(--studio-window-control-inset, 0px)));
@@ -1895,11 +1948,11 @@ html.dark.render-linux:not(.no-font-smoothing):not([data-chat-font]):not([data-u
 }
 
 /* WebKitGTK's compositor wobbles a rotating <svg> by a pixel or more when it sits off the device pixel grid;
-   turn its contents instead. CSS animates SVG children from WebKitGTK 2.40, which the app already needs. */
-html.tauri.render-linux svg.animate-spin {
+   turn its contents instead. Without compositing nothing wobbles, and turning the path re-lays out the icon every frame (#20376). */
+html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin {
 	animation: none;
 }
-html.tauri.render-linux svg.animate-spin > * {
+html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 	animation: spin 1s linear infinite;
 	transform-box: view-box;
 	transform-origin: center;
@@ -2348,6 +2401,11 @@ html[data-chat-font] .aui-root {
 		border-radius: 2px;
 	}
 
+	/* Edge/WebView2 draws its own reveal eye; hide it only where the app renders a toggle. */
+	input[type="password"][data-own-reveal]::-ms-reveal {
+		display: none;
+	}
+
 	input[type="number"] {
 		appearance: textfield;
 		-moz-appearance: textfield;
@@ -2773,6 +2831,15 @@ html[data-chat-font] .aui-root {
 	/* Queue hints must not block menu actions. */
 	[data-radix-popper-content-wrapper]:has(> .prompt-queue-option-tooltip) {
 		pointer-events: none;
+	}
+
+	/* Keep the Files list under the pointer when its side preview opens or closes. */
+	[data-radix-popper-content-wrapper]:has(> .chat-files-popover) {
+		@variant sm {
+			--chat-files-expanded-width: min(calc(45rem * var(--ui-space-scale, 1)), calc(100vw - 2rem));
+			width: var(--chat-files-expanded-width);
+			pointer-events: none;
+		}
 	}
 
 	.dialog-soft-surface {
@@ -3514,10 +3581,35 @@ html[data-chat-font] .aui-root {
 		@apply relative flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:bg-muted-foreground/15 disabled:cursor-not-allowed disabled:opacity-40;
 	}
 
-	/* The pills' hover label, kept off while the menu it opens is showing. */
-	.unsloth-composer-plus[data-pill-label]:not([data-state="open"]):hover::after {
-		content: attr(data-pill-label);
-		@apply pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-50 -translate-x-1/2 rounded-full bg-(--tooltip-bg) px-2.5 py-1.5 text-ui-11 font-medium leading-snug whitespace-nowrap text-(--tooltip-fg) shadow-(--tooltip-shadow);
+	.unsloth-composer-plus[data-hint] {
+		@apply bg-muted-foreground/15;
+		animation: composer-plus-hint 2s ease-out infinite;
+	}
+
+	@keyframes composer-plus-hint {
+		0% {
+			box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 45%, transparent);
+		}
+		70%,
+		100% {
+			box-shadow: 0 0 0 10px color-mix(in oklab, var(--primary) 0%, transparent);
+		}
+	}
+
+	[data-model-picker-announcement] {
+		transition: opacity 200ms ease;
+	}
+
+	[data-model-picker-announcement][data-under-hint] {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.unsloth-composer-plus[data-hint] {
+			animation: none;
+			box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent);
+		}
 	}
 
 	.unsloth-composer-plus[data-state="open"] {
@@ -4812,7 +4904,8 @@ html[data-chat-font] .aui-root {
 		max-width: calc(100% + 1.25rem * var(--ui-space-scale, 1));
 	}
 
-	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"] {
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"],
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > [data-streamdown="code-block"] {
 		margin-left: 0;
 		margin-right: calc(-1.25rem * var(--ui-space-scale, 1));
 	}
@@ -5032,6 +5125,28 @@ html[data-chat-font] .aui-root {
 
 [data-sonner-toast][data-styled='true']:has([data-button]):has([data-icon]) [data-button] {
 	grid-column: 2;
+}
+
+/* Two actions share one row instead of stacking. The class is set where the toast is shown, so no :has(). */
+[data-sonner-toast][data-styled='true'].toast-action-pair {
+	grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-content] {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-button] {
+	grid-column: 1;
+	grid-row: 2;
+}
+
+[data-sonner-toast][data-styled='true'].toast-action-pair [data-cancel] {
+	grid-column: 2;
+	grid-row: 2;
+	justify-self: start;
+	margin: 0 !important;
 }
 
 [data-sonner-toast][data-styled='true']:has([data-close-button]) {
@@ -6025,24 +6140,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	}
 }
 
-/* An unregistered custom property always inherits, so writing
-   --aui-scroll-stabilizer on the scroll container dirties inherited style for
-   every descendant and the next scrollHeight read restyles the whole thread.
-   inherits:false confines that to the viewport element: over a 51,608-element
-   thread, 20 writes restyle 51,601 elements each (3,466 ms) without this rule
-   and 1 element each (2.1 ms) with it.
-
-   Safe because the only consumer is the padding-bottom declaration below, on
-   the same element, and initial-value 0px reproduces the `var(..., 0px)`
-   fallback, so an unset property still computes to 0px and removeProperty()
-   still releases the padding.
-
-   The stabilizer writes rarely (content shrinking inside the follow window,
-   mostly at stream finalisation), but those writes are most of the cost of
-   ending a stream in a long thread.
-
-   Engines without @property (Firefox below 128) ignore this block and keep the
-   inherited behaviour: slower, still correct. */
+/* Written on a leaf spacer, so a write restyles one element; on the scroll container an inherited
+   value restyled the whole thread. initial-value 0px matches the var() fallback. */
 @property --aui-scroll-stabilizer {
 	syntax: "<length>";
 	inherits: false;
@@ -6073,10 +6172,11 @@ html.dark .translate-page .hub-tab-toggle-pill {
    reused elsewhere for shared scrollbar styling on non-streaming scroll
    areas; the stabilizer must only attach to viewports the
    useIntentAwareAutoScroll hook actually drives. */
-.aui-stream-viewport {
-	/* Padding equal to any content shrink while following keeps scrollHeight monotonic, so scrollTop
-	   never clamps (e.g. shiki re-highlighting at stream end). Released on real growth or detach. */
-	padding-bottom: var(--aui-scroll-stabilizer, 0px);
+.aui-stream-viewport > .aui-scroll-stabilizer {
+	/* Any content shrink while following, so scrollHeight stays monotonic and scrollTop never clamps.
+	   Not inherited from the viewport: WebKitGTK resolves a stylesheet `inherit` of it to 0px. */
+	flex: none;
+	height: var(--aui-scroll-stabilizer, 0px);
 }
 
 
@@ -6988,14 +7088,15 @@ html[data-chat-compare] :is([data-wallpaper-workspace], [data-chat-content-root]
   background: transparent;
 }
 /* The header is see-through here, so the thread fades out under it; the second layer keeps a classic scrollbar's strip. */
-:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *),
-html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *, .character-novel-dialogue *),
+html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   mask-image:
     linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem)),
     linear-gradient(#000, #000);
   mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
   mask-position: 0 0, right;
   mask-repeat: no-repeat;
+  --thread-masked-header-offset: var(--thread-header-offset, -1.5rem);
 }
 /* Non-inheriting so per-frame dock writes restyle only the viewport, not every message. */
 @property --thread-composer-clip {
@@ -7022,31 +7123,88 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
 	syntax: "*";
 	inherits: false;
 }
+@property --thread-tool-status-clip {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-start {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-end {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-reveal {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 1;
+}
+/* Share the queue's insets with the tool status immediately above it. */
+:where(.aui-composer-root, [data-queue-frame]) {
+  --prompt-queue-margin: --spacing(3);
+  --prompt-queue-padding: --spacing(1.5);
+  --prompt-queue-handle-width: --spacing(4);
+
+  @variant sm {
+    --prompt-queue-margin: --spacing(5);
+    --prompt-queue-padding: --spacing(2);
+  }
+
+  @variant pointer-coarse {
+    --prompt-queue-handle-width: --spacing(8);
+  }
+}
+
+[data-slot="composer-tool-status"]:has(+ [data-queue-frame]) {
+  /* Match the drag SVG's leading edge, including the wider touch target. */
+  padding-inline-start: calc(
+    var(--prompt-queue-margin) + 1px + var(--prompt-queue-padding)
+    + (var(--prompt-queue-handle-width) - --spacing(4)) / 2
+  );
+}
+
+/* The raised status is transparent. Fade the transcript before it can paint underneath the row. */
+html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
+  --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
+  --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
+  --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
+  --thread-composer-reveal: 0;
+  mask-image:
+    linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
+    linear-gradient(#000, #000);
+  mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
+  mask-position: 0 0, right;
+  mask-repeat: no-repeat;
+}
 /* Masks the thread only inside the composer's rounded box; side strips and top-corner layers keep text beside it. */
-:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *) {
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   --fade: var(--thread-composer-fade, 0px);
   --radius: var(--thread-composer-radius, 0px);
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 calc(100% - var(--thread-composer-clip, 0px)), transparent calc(100% - var(--thread-composer-clip, 0px) + var(--fade))),
+    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 min(calc(100% - var(--thread-composer-clip, 0px)), var(--tool-status-mask-start, 100%)), transparent min(calc(100% - var(--thread-composer-clip, 0px) + var(--fade)), var(--tool-status-mask-end, 100%))),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     radial-gradient(circle at 100% 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
-    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px));
+    radial-gradient(circle at 0 100%, transparent var(--radius), #000 calc(var(--radius) + 1px)),
+    linear-gradient(#000, #000);
   mask-size:
     100% 100%,
     min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%,
-    var(--thread-composer-left, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
-    var(--thread-composer-right, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
-    var(--radius) var(--radius),
-    var(--radius) var(--radius);
+    calc(var(--thread-composer-left, 0px) * var(--thread-composer-reveal)) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    calc(var(--thread-composer-right, 0px) * var(--thread-composer-reveal)) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    calc(var(--radius) * var(--thread-composer-reveal)) var(--radius),
+    calc(var(--radius) * var(--thread-composer-reveal)) var(--radius),
+    min(var(--thread-scrollbar-gutter, 10px), var(--thread-composer-right, 0px)) var(--thread-composer-bottom, 0px);
   mask-position:
     0 0,
     right,
     left 0 bottom var(--thread-composer-bottom, 0px),
     right 0 bottom var(--thread-composer-bottom, 0px),
     left var(--thread-composer-left, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
-    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius));
+    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
+    right bottom;
 }
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
@@ -7055,8 +7213,8 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-fade {
   visibility: hidden;
 }
-/* On the root, not the masked viewport, so the header strip gets the same shade. */
-html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) {
+/* On the root, not the masked viewport, so the header strip gets the same shade. The visual novel panel brings its own rounded glass. */
+html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *, .character-novel-dialogue *) {
   background: color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent);
 }
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
@@ -7370,14 +7528,12 @@ html[data-glass="liquid-3d"] {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .149), rgb(255 255 255 / .02) 30%, transparent 55%, rgb(255 255 255 / .02) 80%, rgb(255 255 255 / .089));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .347);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .06), transparent 55%, transparent 75%, rgb(255 255 255 / .044));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .297), rgb(255 255 255 / .069) 62%, rgb(255 255 255 / .139));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .396), inset 0 -1px 0 rgb(255 255 255 / .149), inset 0 0 0 1px rgb(255 255 255 / .099);
 }
 html.dark[data-glass="liquid-3d"] {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .059), rgb(255 255 255 / .01) 30%, transparent 55%, rgb(255 255 255 / .01) 80%, rgb(255 255 255 / .035));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .109);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .018), transparent 55%, transparent 75%, rgb(255 255 255 / .009));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .099), rgb(255 255 255 / .02) 62%, rgb(255 255 255 / .04));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .139), inset 0 -1px 0 rgb(255 255 255 / .03), inset 0 0 0 1px rgb(255 255 255 / .035);
 }
 /* The composer and files panel keep the full sheen. */
@@ -7393,14 +7549,12 @@ html[data-glass="liquid-3d"] :is(.unsloth-composer-surface, .unsloth-files-panel
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .165), rgb(255 255 255 / .022) 30%, transparent 55%, rgb(255 255 255 / .022) 80%, rgb(255 255 255 / .099));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .385), inset 0 0 0 1px color-mix(in srgb, var(--foreground) 9%, transparent);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .066), transparent 55%, transparent 75%, rgb(255 255 255 / .049));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .33), rgb(255 255 255 / .077) 62%, rgb(255 255 255 / .154));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .44), inset 0 -1px 0 rgb(255 255 255 / .165), inset 0 0 0 1px rgb(255 255 255 / .11);
 }
 html.dark[data-glass="liquid-3d"] :is(.unsloth-composer-surface, .unsloth-files-panel, .wallpaper-preview-composer, .toast-surface, .glass-card) {
   --glass-edge: linear-gradient(135deg, rgb(255 255 255 / .066), rgb(255 255 255 / .011) 30%, transparent 55%, rgb(255 255 255 / .011) 80%, rgb(255 255 255 / .039));
   --glass-rim: inset 0 1px 0 rgb(255 255 255 / .121);
   --glass-sheen: linear-gradient(160deg, rgb(255 255 255 / .019), transparent 55%, transparent 75%, rgb(255 255 255 / .01));
-  --glass-bead: radial-gradient(120% 120% at 30% 12%, rgb(255 255 255 / .11), rgb(255 255 255 / .022) 62%, rgb(255 255 255 / .044));
   --glass-bead-rim: inset 0 1px 0 rgb(255 255 255 / .154), inset 0 -1px 0 rgb(255 255 255 / .033), inset 0 0 0 1px rgb(255 255 255 / .039);
 }
 /* The sheen fades a few percent of white out across half the surface. Chromium dithers that gradient smooth;
@@ -7491,10 +7645,6 @@ html[data-glass="liquid-3d"] .wallpaper-preview-composer::before {
   background: var(--glass-edge);
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
-}
-html[data-glass="liquid-3d"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface .unsloth-composer-plus:not(:hover, [data-state="open"], :focus-visible) {
-  background-image: var(--glass-bead);
-  box-shadow: var(--glass-bead-rim);
 }
 html[data-glass="liquid-3d"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface :is(.composer-pill-btn, .unsloth-thinking-pill)[data-active="true"]:not([data-state="open"], :focus-visible) {
   background-image: linear-gradient(180deg, color-mix(in srgb, var(--primary) 20%, rgb(255 255 255 / .3)), color-mix(in srgb, var(--primary) 12%, rgb(255 255 255 / .072)));
@@ -7891,6 +8041,9 @@ html[data-glass^="liquid"][data-glass-menus] :is(.find-bar-surface, .glass-float
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {
   --browser-menu-surface: var(--glass-menu-fill);
   --accent: var(--glass-hover);
+}
+html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
+  --browser-menu-surface: color-mix(in srgb, var(--popover) 98%, transparent);
 }
 /* The base dropdown shadows are !important inside @layer utilities, which beats any unlayered !important; only a more specific rule in that layer wins. */
 @layer utilities {
@@ -8340,6 +8493,145 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   display: none;
 }
 
+/* Character chats, visual novel view: figures fade into the dialogue panel and breathe while speaking. */
+.character-novel-figure {
+  /* Tailwind's scale utility sets the scale property, so it is listed alongside transform. */
+  transition: scale 650ms cubic-bezier(.2,.8,.2,1), transform 650ms cubic-bezier(.2,.8,.2,1), opacity 450ms ease, filter 650ms ease;
+  filter: drop-shadow(0 26px 34px rgb(0 0 0 / .32));
+}
+.character-novel-figure-picture {
+  -webkit-mask-image: linear-gradient(to bottom, #000 58%, transparent 97%), linear-gradient(to right, transparent, #000 7%, #000 93%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to bottom, #000 58%, transparent 97%), linear-gradient(to right, transparent, #000 7%, #000 93%, transparent);
+  mask-composite: intersect;
+}
+/* The dialogue panel's size and the figure strip's top, shared by the panel and the solo figure's fit. */
+.character-novel {
+  --character-novel-panel-h: 52%;
+  --character-novel-panel-min: calc(440px * var(--ui-space-scale, 1));
+  --character-novel-strip-top: 3.5rem;
+}
+/* Solo figure: ~1.85x the scene above the panel, clamped. */
+@media (min-width: 768px) {
+  .character-novel-figures-solo {
+    bottom: clamp(4%, calc(100% - var(--character-novel-strip-top) - 1.85 * (100% - max(var(--character-novel-panel-h), var(--character-novel-panel-min)) - var(--character-novel-strip-top))), 34%);
+  }
+  .character-novel-figures-solo .character-novel-figure {
+    max-width: 60%;
+  }
+}
+/* Group scenes name the figure in front just above the dialogue panel, which hides its base:
+   the panel's top (its height, at least the minimum) less the figure strip's bottom. */
+.character-novel-figure-name {
+  bottom: calc(max(52cqh, var(--character-novel-panel-min)) - 34cqh + 0.75rem);
+}
+@media (max-width: 767.98px) {
+  .character-novel-figure-name {
+    bottom: calc(max(58cqh, var(--character-novel-panel-min)) - 44cqh + 0.75rem);
+  }
+}
+/* Waiting characters stand a step back, shaded rather than see-through. */
+.character-novel-figure-waiting {
+  filter: drop-shadow(0 20px 26px rgb(0 0 0 / .28)) brightness(.78) saturate(.75);
+}
+.character-novel-figure-waiting:hover {
+  filter: drop-shadow(0 20px 26px rgb(0 0 0 / .28)) brightness(.95) saturate(1);
+}
+/* The dialogue panel: messages fade in under its top edge and out above the speaker bar (one 2.625rem row over
+   the composer), so none show through the bar or the composer. The second layer keeps a classic scrollbar's strip. */
+.character-novel-dialogue .aui-thread-viewport {
+  --novel-dock: calc(var(--thread-composer-clip, 0px) + 2.625rem);
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent 0, #000 1.25rem, #000 calc(100% - var(--novel-dock) - 1rem), transparent calc(100% - var(--novel-dock))),
+    linear-gradient(#000, #000);
+  mask-image:
+    linear-gradient(to bottom, transparent 0, #000 1.25rem, #000 calc(100% - var(--novel-dock) - 1rem), transparent calc(100% - var(--novel-dock))),
+    linear-gradient(#000, #000);
+  -webkit-mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
+  mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
+  -webkit-mask-position: 0 0, right;
+  mask-position: 0 0, right;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+.character-novel-dialogue .thread-bottom-fade {
+  display: none;
+}
+/* Short panel: give back the composer gap so the last reply ends at the speaker bar. */
+.character-novel-dialogue .aui-thread-bottom-spacer {
+  margin-top: -24px;
+  pointer-events: none;
+}
+.character-novel-dialogue .aui-thread-viewport-footer {
+  margin-top: calc(-28px * var(--ui-space-scale, 1));
+}
+/* A short window can't fit the panel's minimum: keep its share of the height so the composer stays visible. */
+@media (max-height: 560px) {
+  .character-novel-dialogue {
+    min-height: 0;
+  }
+}
+/* A cut-out picture stands in the scene: no card or side fades, so its own outline casts the shadow. */
+.character-novel-figure-picture[data-cutout] {
+  border-radius: 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 97%);
+  mask-image: linear-gradient(to bottom, #000 62%, transparent 97%);
+}
+.character-stage-figure[data-cutout] img {
+  filter: drop-shadow(0 22px 28px rgb(0 0 0 / .3));
+}
+.character-novel-figure:focus-visible .character-novel-figure-picture {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+.character-novel-figure-speaking {
+  animation: character-novel-figure-breathe 3.2s ease-in-out infinite;
+}
+@keyframes character-novel-figure-breathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-5px) scale(1.006); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .character-novel-figure { transition: none; }
+  .character-novel-figure-speaking { animation: none; }
+}
+
+/* Keep the 0x0 keyboard stop off its own line after a frame. */
+.character-reply + .aui-assistant-reveal-sentinel,
+.character-user + .aui-user-reveal-sentinel {
+  display: block;
+}
+
+/* The bar brings its own backdrop where the composer fade turns clear. */
+.character-speaker-bar::before {
+  content: "";
+  position: absolute;
+  inset: -0.75rem -0.5rem -0.5rem;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--background) 72%, transparent);
+}
+/* The novel panel fades its messages out above the bar instead: a backdrop would read as a band on its glass. */
+.character-novel-dialogue .character-speaker-bar::before {
+  display: none;
+}
+
+/* Stage view: keep the conversation centered beside the docked picture when there's room.
+   100cqw is the chat area; the picture is clamp(240px, 30%, 440px). */
+@media (min-width: 768px) {
+  .character-stage-layout .aui-thread-viewport,
+  .character-stage-layout .aui-thread-composer-dock {
+    --stage-picture: clamp(240px, 30cqw, 440px);
+    --stage-recenter: min(var(--stage-picture), max(0px, 100cqw - var(--stage-picture) - var(--thread-max-width, 48rem) - 2.5rem));
+  }
+  .character-stage-layout .aui-thread-viewport {
+    padding-right: calc(1.25rem + var(--stage-recenter));
+  }
+  .character-stage-layout .aui-thread-composer-dock {
+    right: calc(var(--thread-scrollbar-gutter, 10px) + var(--stage-recenter));
+  }
+}
+
 /* MessagePrimitive's slack helper clears inline flex-shrink on viewport updates.
    Keep measured placeholders and reconnected display:contents bodies at natural height. */
 .aui-thread-viewport [data-message-windowed] {
@@ -8625,3 +8917,31 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
   --glass-glow: linear-gradient(rgb(255 255 255 / .06), rgb(255 255 255 / .016) 12px, transparent 26px), linear-gradient(to top, rgb(255 255 255 / .032), transparent 24px);
 }
 
+
+@keyframes prompt-enhance-breathe {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+.unsloth-composer-input[data-enhancing] {
+	animation: prompt-enhance-breathe 1.4s ease-in-out infinite;
+	cursor: progress;
+}
+@media (prefers-reduced-motion: reduce) {
+	.unsloth-composer-input[data-enhancing] {
+		animation: none;
+		opacity: 0.6;
+	}
+}
+
+/* ListScrollbar draws the thumb; !important beats the global `* { scrollbar-width: thin }`. */
+.prompt-enhance-scroll {
+	scrollbar-width: none !important;
+}
+.prompt-enhance-scroll::-webkit-scrollbar {
+	display: none !important;
+}

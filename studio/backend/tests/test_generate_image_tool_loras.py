@@ -255,3 +255,131 @@ def test_the_loads_own_adapters_stay_pickable(engine):
     assert _props(status)["loras"]["items"]["properties"]["id"]["enum"] == ["org/tarot-lora"]
     request = tool._build_request({"loras": [{"id": "org/tarot-lora", "weight": 0.3}]}, "p", status)
     assert [(s.id, s.weight) for s in request.loras] == [("org/tarot-lora", 0.3)]
+
+
+class _HubSeam:
+    def __init__(
+        self,
+        tmp_path,
+        cached = True,
+    ):
+        self.calls: list[bool] = []
+        self.cached = cached
+        self.tmp_path = tmp_path
+
+    def __call__(
+        self,
+        repo_id,
+        filename,
+        token = None,
+        *,
+        local_files_only = False,
+        **_kwargs,
+    ):
+        from huggingface_hub.errors import LocalEntryNotFoundError
+
+        self.calls.append(bool(local_files_only))
+        if local_files_only and not self.cached:
+            raise LocalEntryNotFoundError("Cannot find the requested files in the disk cache.")
+        path = self.tmp_path / filename
+        path.write_bytes(b"\0" * 16)
+        return str(path)
+
+
+def _resolving_engine(
+    engine,
+    monkeypatch,
+    tmp_path,
+    *,
+    cached = True,
+):
+    seam = _HubSeam(tmp_path, cached = cached)
+    monkeypatch.setattr(diffusion_lora, "hf_hub_download_with_xet_fallback", seam)
+    monkeypatch.setattr(tool, "_hub_lora_cached", lambda entry: True)
+    engine.status_dict.update(supports_lora = True, family = "krea-2")
+    plain_generate = engine.generate
+
+    def generate(**kwargs):
+        if kwargs.get("loras"):
+            diffusion_lora.resolve_specs(kwargs["loras"], family = "krea-2")
+        return plain_generate(**kwargs)
+
+    monkeypatch.setattr(engine, "generate", generate)
+    return seam
+
+
+_HUB_LORA = "krea/Krea-2-LoRA-neondrip"
+
+
+def test_a_chat_picked_hub_lora_resolves_cache_only(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    seam = _resolving_engine(engine, monkeypatch, tmp_path)
+    result = _run({"prompt": "neon city", "loras": [{"id": _HUB_LORA}]}, monkeypatch, tmp_path)
+    assert result.startswith("Generated a 1024x1024 image"), result
+    assert seam.calls == [True]
+
+
+def test_a_chat_picked_hub_lora_missing_from_the_cache_is_refused_without_a_download(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    seam = _resolving_engine(engine, monkeypatch, tmp_path, cached = False)
+    result = _run({"prompt": "neon city", "loras": [{"id": _HUB_LORA}]}, monkeypatch, tmp_path)
+    assert seam.calls == [True]
+    assert not result.startswith("Generated"), result
+    assert _HUB_LORA in result and "not downloaded" in result, result
+
+
+def test_images_page_requests_still_resolve_online(engine, keepwarm, monkeypatch, tmp_path):
+    import asyncio
+
+    from models.inference import DiffusionGenerateRequest
+    from routes.inference import _generate_diffusion_image_core
+
+    seam = _resolving_engine(engine, monkeypatch, tmp_path)
+    request = DiffusionGenerateRequest(prompt = "neon city", loras = [{"id": _HUB_LORA, "weight": 1.0}])
+    asyncio.run(_generate_diffusion_image_core(request))
+    assert seam.calls == [False]
+    assert diffusion_lora.resolve_specs([(_HUB_LORA, 1.0)], family = "krea-2")
+    assert seam.calls == [False, False]
+
+
+def _install_adapter(stem: str, keys) -> None:
+    from safetensors.torch import save_file
+
+    import torch
+
+    path = _install(stem)
+    save_file({k: torch.zeros(2, 2) for k in keys}, str(path))
+
+
+TP_INT8 = {**LORA_STATUS, "transformer_quant": "int8", "tp_lora": True}
+_PLAIN = (
+    "transformer.blocks.0.attn.to_q.lora_A.weight",
+    "transformer.blocks.0.attn.to_q.lora_B.weight",
+)
+
+
+def test_a_tp_int8_load_offers_side_branch_adapters_without_a_reload(engine):
+    _install_adapter("plain", _PLAIN)
+    _install_adapter(
+        "kron", ("transformer.blocks.0.attn.to_q.lokr_w1", "transformer.blocks.0.attn.to_q.lokr_w2")
+    )
+    _install_adapter("dora", (*_PLAIN, "transformer.blocks.0.attn.to_q.lora_magnitude_vector"))
+    _install_adapter("biased", (*_PLAIN, "transformer.blocks.0.attn.to_q.lora_B.bias"))
+    _install("broken")
+    assert _props(TP_INT8)["loras"]["items"]["properties"]["id"]["enum"] == ["plain"]
+    assert "loras" not in _props({**TP_INT8, "tp_lora": False})
+    request = tool._build_request({"loras": [{"id": "plain", "weight": 0.5}]}, "p", TP_INT8)
+    assert [(s.id, s.weight) for s in request.loras] == [("plain", 0.5)]
+    with pytest.raises(
+        ValueError, match = "cannot run on this two-card tensor-parallel load: it is a LoKR adapter"
+    ):
+        tool._build_request({"loras": [{"id": "kron"}]}, "p", TP_INT8)
+
+
+def test_a_tp_load_with_only_unfit_adapters_says_why(engine):
+    _install_adapter("dora", (*_PLAIN, "transformer.blocks.0.attn.to_q.dora_scale"))
+    assert "loras" not in _props(TP_INT8)
+    with pytest.raises(ValueError, match = "tensor-parallel load: it is a DoRA adapter"):
+        tool._build_request({"loras": [{"id": "dora"}]}, "p", TP_INT8)

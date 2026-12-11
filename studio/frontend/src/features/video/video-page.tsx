@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { modelErrorParts } from "@/lib/model-error-message";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import {
@@ -864,24 +869,29 @@ function LoadedBuildSummary({ status }: { status: VideoStatus | null }) {
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
-    toast.error(MULTI_MODEL_REFUSAL_TITLE, { description: text || fallback, action: modelMemorySettingsAction() });
+    trackLoadFailureToast(toast.error(MULTI_MODEL_REFUSAL_TITLE, {
+      description: text || fallback,
+      action: modelMemorySettingsAction(),
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
   if (text && isPrecisionRefusal(text)) {
-    toast.error(PRECISION_REFUSAL_TITLE, { description: text });
+    trackLoadFailureToast(toast.error(PRECISION_REFUSAL_TITLE, { description: text, duration: LOAD_FAILURE_TOAST_DURATION }));
     return;
   }
   if (isGuardrailInstallRefusal(text)) {
     // Owner only: the install writes into Studio's own environment.
-    toast.error(COSMOS_GUARDRAIL_TITLE, {
+    trackLoadFailureToast(toast.error(COSMOS_GUARDRAIL_TITLE, {
       description: text,
       action: isAccountOwner()
         ? { label: "Install guardrail", onClick: () => void installCosmosGuardrail() }
         : undefined,
-    });
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
-  modelErrorToast(text || fallback);
+  trackLoadFailureToast(modelErrorToast(text || fallback, { duration: LOAD_FAILURE_TOAST_DURATION }));
 }
 
 const COSMOS_GUARDRAIL_TITLE = "The Cosmos safety checker needs cosmos-guardrail";
@@ -2995,6 +3005,7 @@ function VideoGenerator({
         setStatusIfNewest(ticket, loaded);
         const evicted = pendingEvicted.current;
         pendingEvicted.current = [];
+        dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
@@ -4701,11 +4712,8 @@ function VideoGenerator({
       >
         <DialogContent className="max-w-lg rounded-3xl">
           <DialogHeader>
-            <DialogTitle>Choose how MiniMax H3 should generate</DialogTitle>
-            <DialogDescription>
-              MiniMax H3 uses a separate denoiser for reference generation. Choose the mode you
-              want to load now. Shared components already on disk are reused.
-            </DialogDescription>
+            <DialogTitle>MiniMax H3 mode</DialogTitle>
+            <DialogDescription>Each mode loads its own model.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <Button
@@ -4715,9 +4723,9 @@ function VideoGenerator({
               onClick={() => chooseH3Task("fl2va")}
             >
               <span className="grid gap-1">
-                <span className="font-medium">Text and frames</span>
+                <span className="font-medium">Text / frames to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Generate from text, with optional first and last frame images.
+                  A prompt, plus optional first and last frames.
                 </span>
               </span>
             </Button>
@@ -4728,9 +4736,9 @@ function VideoGenerator({
               onClick={() => chooseH3Task("ref2va")}
             >
               <span className="grid gap-1">
-                <span className="font-medium">References</span>
+                <span className="font-medium">Reference to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Generate from reference pictures, videos and audio tracks.
+                  Images, videos or audio as references.
                 </span>
               </span>
             </Button>
@@ -4911,7 +4919,7 @@ function VideoGenerator({
                     ? "Generate a video from a prompt, or from a start and end frame"
                     : supportsFirstFrame
                       ? "Generate a video from a prompt, or animate a start frame"
-                      : "Generate a video from a prompt"}
+                      : "Generate videos from prompts"}
               </p>
             </div>
 

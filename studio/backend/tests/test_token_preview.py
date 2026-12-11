@@ -77,16 +77,16 @@ def test_samples_are_drawn_by_seed():
 
 
 def test_recommend_max_seq_length_picks_smallest_covering_bucket():
-    assert token_preview_worker._recommend_max_seq_length([]) is None
-    assert token_preview_worker._recommend_max_seq_length([120, 340]) == 512
-    assert token_preview_worker._recommend_max_seq_length([512]) == 512
-    assert token_preview_worker._recommend_max_seq_length([513, 900]) == 1024
-    assert token_preview_worker._recommend_max_seq_length([1450]) == 2048
-    assert token_preview_worker._recommend_max_seq_length([3100]) == 4096
-    capped_tok = types.SimpleNamespace(model_max_length = 2048)
-    assert token_preview_worker._recommend_max_seq_length([3100], capped_tok) == 2048
-    sentinel_tok = types.SimpleNamespace(model_max_length = int(1e30))
-    assert token_preview_worker._recommend_max_seq_length([3100], sentinel_tok) == 4096
+    recommend = token_preview_worker._recommend_max_seq_length
+    assert recommend([]) is None
+    assert recommend([120, 340]) == 512
+    assert recommend([512]) == 512
+    assert recommend([513, 900]) == 1024
+    assert recommend([3100]) == 4096
+    assert recommend([300000]) == 262144
+    assert recommend([3100], types.SimpleNamespace(model_max_length = 2048)) == 2048
+    # No-limit sentinel is ignored.
+    assert recommend([3100], types.SimpleNamespace(model_max_length = int(1e30))) == 4096
 
 
 def test_continued_pretraining_trains_every_token(captured):
@@ -640,6 +640,26 @@ def test_pretokenized_rows_show_their_own_ids_and_labels(monkeypatch):
     assert sample["truncated_from"] == 5 and out["masking"]["applied"] is False
 
 
+def test_the_recommendation_covers_the_whole_pool_not_just_the_samples(monkeypatch):
+    import utils.datasets as datasets_pkg
+    from utils.datasets import chat_templates
+
+    rows = [{"input_ids": list(range(1, 11))} for _ in range(20)]
+    rows[7] = {"input_ids": list(range(1, 701))}
+    monkeypatch.setattr(
+        datasets_pkg,
+        "format_and_template_dataset",
+        lambda dataset, **kwargs: {"dataset": dataset, "final_format": "pretokenized"},
+    )
+    monkeypatch.setattr(chat_templates, "get_training_chat_template", lambda tok, *args: tok)
+    out = token_preview_worker._preview(
+        _IdTokenizer(), {"model_name": "m"}, {"rows": rows, "num_samples": 1, "seed": 0}
+    )
+    assert all(sample["num_tokens"] == 10 for sample in out["samples"])
+    assert out["max_row_tokens"] == 700
+    assert out["recommended_max_seq_length"] == 1024
+
+
 @pytest.mark.parametrize("typed", [False, True])
 @pytest.mark.parametrize("dataset_template", [None, "alpaca"])
 def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkeypatch):
@@ -679,3 +699,30 @@ def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkey
     args["train_on_completions"] = True
     result = token_preview_worker._preview(Tokenizer(), {"model_name": "test/model"}, args)
     assert result["samples"][0]["num_trained"] == 1
+
+
+@pytest.mark.parametrize(
+    "folders, succeeds",
+    [([None, "LLM"], True), ([None, "LLM", "tokenizer-compat"], True), ([None, "LLM"], False)],
+)
+def test_preview_uses_only_authorized_tokenizer_fallbacks(monkeypatch, folders, succeeds):
+    from unittest.mock import Mock, call
+
+    from transformers import AutoTokenizer
+
+    tokenizer = object()
+    root_error = ValueError("`trust_remote_code=True`" if succeeds else "bad tokenizer JSON")
+    llm = tokenizer if succeeds and len(folders) == 2 else OSError("missing LLM tokenizer")
+    load = Mock(side_effect = [root_error, llm, tokenizer])
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", load)
+    config = {"model_name": "org/qwen4", "hf_token": "test-token"}
+    if succeeds:
+        assert token_preview_worker._load_tokenizer(config) is tokenizer
+    else:
+        with pytest.raises(ValueError) as exc:
+            token_preview_worker._load_tokenizer(config)
+        assert exc.value is root_error
+    kwargs = {"token": "test-token", "trust_remote_code": False}
+    expected = [call("org/qwen4", **kwargs)]
+    expected += [call("org/qwen4", subfolder = folder, **kwargs) for folder in folders[1:]]
+    assert load.call_args_list == expected

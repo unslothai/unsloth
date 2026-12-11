@@ -534,6 +534,40 @@ def test_seeded_requests_join_a_batch_only_when_opted_in(studio, monkeypatch, pa
     ]
 
 
+def test_a_seed_the_images_page_drew_batches_and_is_kept_but_a_picked_one_does_not(
+    studio, monkeypatch
+):
+    monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED", raising = False)
+    app, backend, saved = studio
+    path = "/api/inference/images/generate"
+
+    async def run(drawn):
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            backend.rendering = True
+            sent = []
+            for account, prompt, seed in (("alice", "a fox", 11), ("bob", "a cat", 22)):
+                body = _create(prompt, seed = seed, seed_is_random = drawn)
+                post = client.post(path, json = body, headers = {"x-test-account": account})
+                sent.append(asyncio.ensure_future(post))
+                await asyncio.sleep(0.2)
+            backend.rendering = False
+            return await asyncio.gather(*sent)
+
+    assert all(r.status_code == 200 for r in asyncio.run(run(False)))
+    assert _batched_calls(backend) == []
+
+    backend.calls.clear()
+    saved.clear()
+    assert all(r.status_code == 200 for r in asyncio.run(run(True)))
+    [call] = backend.calls
+    assert call["seeds"] == [11, 22] and call["prompts"] == ["a fox", "a cat"]
+    assert sorted((r["account"], r["seed"], r["image"]) for r in saved) == [
+        ("alice", 11, "a fox#11"),
+        ("bob", 22, "a cat#22"),
+    ]
+
+
 def _queued(engine) -> int:
     with engine._generation_cancel_lock:
         return len(engine._queued_generate_cancels)

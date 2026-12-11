@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
+import json
 import os
 import queue
 import sys
 import traceback
 import types
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -25,56 +29,69 @@ _EXAMPLE_CONVERSATION = [
     {"role": "assistant", "content": "The capital of Hungary is Budapest."},
 ]
 
-_STANDARD_CONTEXT_LENGTHS = (
-    512,
-    1024,
-    2048,
-    4096,
-    8192,
-    16384,
-    32768,
-    65536,
-    131072,
-    262144,
-)
+
+_STANDARD_CONTEXT_LENGTHS = (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
 
 
 def _recommend_max_seq_length(lengths: list[int], tokenizer: Any = None) -> int | None:
-    """Smallest standard context length bucket covering the longest sampled dataset row (#18236)."""
+    """Smallest standard context length covering the longest row, capped at a real tokenizer limit."""
     valid = [int(n) for n in lengths if isinstance(n, (int, float)) and n > 0]
     if not valid:
         return None
-    max_tokens = max(valid)
-    model_cap = getattr(tokenizer, "model_max_length", None)
+    longest = max(valid)
+    cap = getattr(tokenizer, "model_max_length", None)
+    # Tokenizers without a limit report int(1e30).
     if (
-        not isinstance(model_cap, int)
-        or isinstance(model_cap, bool)
-        or model_cap < _STANDARD_CONTEXT_LENGTHS[0]
-        or model_cap > _STANDARD_CONTEXT_LENGTHS[-1]
+        not isinstance(cap, int)
+        or isinstance(cap, bool)
+        or not (_STANDARD_CONTEXT_LENGTHS[0] <= cap <= _STANDARD_CONTEXT_LENGTHS[-1])
     ):
-        model_cap = _STANDARD_CONTEXT_LENGTHS[-1]
-    for bucket in _STANDARD_CONTEXT_LENGTHS:
-        if bucket >= max_tokens:
-            return min(bucket, model_cap)
-    return min(_STANDARD_CONTEXT_LENGTHS[-1], model_cap)
+        cap = _STANDARD_CONTEXT_LENGTHS[-1]
+    bucket = next(
+        (b for b in _STANDARD_CONTEXT_LENGTHS if b >= longest), _STANDARD_CONTEXT_LENGTHS[-1]
+    )
+    return min(bucket, cap)
+
+
+def _load_gguf_tokenizer(gguf_file: str):
+    """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
+    from transformers import AutoTokenizer
+    from unsloth._gguf_load import _packed_config_scope, load_gguf_tokenizer_if_missing
+
+    folder, name = os.path.split(gguf_file)
+    # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
+    with _packed_config_scope() or contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
+    if tokenizer is None:
+        tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
+    return tokenizer
 
 
 def _load_tokenizer(config: dict):
     from transformers import AutoTokenizer
 
+    if config.get("gguf_file"):
+        return _load_gguf_tokenizer(config["gguf_file"])
     source = config.get("tokenizer_source") or config["model_name"]
     token = config.get("hf_token")
     try:
         return AutoTokenizer.from_pretrained(source, token = token, trust_remote_code = False)
     except Exception as root_error:
-        # Spark-TTS keeps its tokenizer under LLM/, as _spark_tts_tokenizer_kwargs reads it for training. No
-        # adapter base fallback: that repo comes from the adapter's own config, which the route never authorized.
+        # Spark-TTS keeps its tokenizer under LLM/. Skip the adapter base because the route never authorized it.
         try:
             return AutoTokenizer.from_pretrained(
                 source, token = token, trust_remote_code = False, subfolder = "LLM"
             )
         except Exception:
-            raise root_error from None
+            pass
+        if isinstance(root_error, ValueError) and "`trust_remote_code=True`" in str(root_error):
+            try:
+                return AutoTokenizer.from_pretrained(
+                    source, token = token, trust_remote_code = False, subfolder = "tokenizer-compat"
+                )
+            except Exception:
+                pass
+        raise root_error from None
 
 
 def _byte_level_decoder() -> dict:
@@ -226,35 +243,95 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     """IDs, labels, full lengths and masking for pre-tokenized rows, as training prepares them: truncated by
     prepare_pretokenized_dataset, trained where the rows' own labels say, else masked from input_ids."""
     from datasets import Dataset
-    from utils.datasets.pretokenized import has_custom_labels, prepare_pretokenized_dataset
+    from utils.datasets.pretokenized import (
+        _checked_masks,
+        effective_labels,
+        has_custom_labels,
+        prepare_pretokenized_dataset,
+        resolve_completion_only_loss,
+    )
 
     # Lengths after masked padding is trimmed, so only a real max_seq_length cut reads as truncation.
     dataset = prepare_pretokenized_dataset(Dataset.from_list(rows), max_seq_length = None)
     full_lengths = [len(ids) for ids in dataset["input_ids"]]
     dataset = prepare_pretokenized_dataset(dataset, max_seq_length = max_length)
     input_ids = [list(ids) for ids in dataset["input_ids"]]
-    if has_custom_labels(dataset):
-        return (
-            input_ids,
-            [list(row) for row in dataset["labels"]],
-            full_lengths,
-            {"applied": False, "notes": []},
-        )
-    if request.get("train_on_completions"):
+    custom = has_custom_labels(dataset)
+    if not custom and request.get("train_on_completions"):
         labels, masking = _mask(tokenizer, model_name, {"input_ids": input_ids})
         return input_ids, labels, full_lengths, masking
+    completion_only = resolve_completion_only_loss(dataset, request.get("completion_only_loss"))
+    if custom or _checked_masks(dataset.column_names, completion_only):
+        labels = [effective_labels(row, completion_only) for row in dataset]
+        return input_ids, labels, full_lengths, {"applied": False, "notes": []}
     return input_ids, [None] * len(input_ids), full_lengths, {"applied": False, "notes": []}
 
 
-def _sample_indices(total: int, count: int, seed: int) -> list[int]:
-    import random
-    if total <= count:
-        return list(range(total))
-    return random.Random(seed).sample(range(total), count)
+_FORMAT_MEMO_SIZE = 4
+_FORMAT_MEMO: OrderedDict = OrderedDict()
+# Every setting _format_rows reads; a missing one would serve stale memo hits.
+_FORMAT_KEYS = (
+    "model_name",
+    "raw_text",
+    "is_cpt",
+    "format_type",
+    "dataset_name",
+    "custom_format_mapping",
+)
+_PLAIN_SCALARS = (str, int, float, bool, type(None))
+
+
+def _plain(value) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        kind = type(item)
+        if kind is dict:
+            if any(type(key) is not str for key in item):
+                return False
+            stack.extend(item.values())
+        elif kind is list:
+            stack.extend(item)
+        elif kind not in _PLAIN_SCALARS:
+            return False
+    return True
+
+
+def _format_memo_key(config: dict, rows: list) -> str | None:
+    from utils.datasets.format_detection import _is_file_name_column
+
+    settings = [config.get(name) for name in _FORMAT_KEYS]
+    if type(rows) is not list or not _plain(rows) or not _plain(settings):
+        return None
+    if any(type(row) is not dict for row in rows):
+        return None
+    if any(_is_file_name_column(column) for row in rows for column in row):
+        return None
+    payload = json.dumps([settings, rows], ensure_ascii = False, separators = (",", ":"))
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+    key = _format_memo_key(config, rows)
+    hit = _FORMAT_MEMO.get(key) if key is not None else None
+    if hit is not None and hit[0] is tokenizer:
+        _FORMAT_MEMO.move_to_end(key)
+        return copy.deepcopy(hit[1])
+    # Copy the tokenizer: templates mutate it.
+    result = _format_rows(copy.deepcopy(tokenizer), config, rows)
+    if key is not None:
+        _FORMAT_MEMO[key] = (tokenizer, copy.deepcopy(result))
+        _FORMAT_MEMO.move_to_end(key)
+        while len(_FORMAT_MEMO) > _FORMAT_MEMO_SIZE:
+            _FORMAT_MEMO.popitem(last = False)
+    return result
 
 
 def _sample(texts: list, count: int, seed: int) -> list:
-    return [texts[i] for i in _sample_indices(len(texts), count, seed)]
+    import random
+    if len(texts) <= count:
+        return texts
+    return random.Random(seed).sample(texts, count)
 
 
 def _preview(tokenizer, config: dict, request: dict) -> dict:
@@ -262,8 +339,7 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
     from utils.datasets.online_tokenization import resolve_add_special_tokens
 
     model_name = config["model_name"]
-    pool_rows = None
-    sample_indices: list[int] | None = None
+    pool = None
     if request.get("text") and request.get("raw_text"):
         texts, final_format, dataset_template = _format_rows(
             tokenizer, request, [{"text": request["text"]}]
@@ -278,15 +354,13 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         )
         first_text = texts[0]
     else:
-        # Copy the tokenizer: templates mutate it; the pool decides raw-text and BOS rules.
-        pool_rows, final_format, dataset_template = _format_rows(
-            copy.deepcopy(tokenizer), {**config, **request}, request["rows"]
+        # The pool decides raw-text and BOS rules.
+        texts, final_format, dataset_template = _format_pool(
+            tokenizer, {**config, **request}, request["rows"]
         )
-        first_text = pool_rows[0] if pool_rows else None
-        sample_indices = _sample_indices(
-            len(pool_rows), int(request.get("num_samples") or 3), request.get("seed") or 0
-        )
-        texts = [pool_rows[i] for i in sample_indices]
+        pool = texts
+        first_text = texts[0] if texts else None
+        texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
     if not getattr(tokenizer, "chat_template", None):
         tokenizer = copy.deepcopy(tokenizer)
     tokenizer = get_training_chat_template(tokenizer, model_name, final_format)
@@ -294,51 +368,34 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
     max_length = int(request.get("max_seq_length") or 2048)
     if final_format == PRETOKENIZED_FORMAT:
         add_special_tokens = False
-        if pool_rows is not None and sample_indices is not None:
+        all_ids, labels, full_lengths, masking = _pretokenized(
+            tokenizer, model_name, texts, max_length, request
+        )
+        pool_lengths = full_lengths
+        if pool:
             from datasets import Dataset
-            from utils.datasets.pretokenized import has_custom_labels, prepare_pretokenized_dataset
+            from utils.datasets.pretokenized import prepare_pretokenized_dataset
 
-            pool_ds = prepare_pretokenized_dataset(
-                Dataset.from_list(pool_rows), max_seq_length = None
-            )
-            pool_lengths = [len(ids) for ids in pool_ds["input_ids"]]
-            sampled_ds = prepare_pretokenized_dataset(
-                pool_ds.select(sample_indices), max_seq_length = max_length
-            )
-            full_lengths = [pool_lengths[i] for i in sample_indices]
-            all_ids = [list(ids) for ids in sampled_ds["input_ids"]]
-            if has_custom_labels(sampled_ds):
-                labels = [list(row) for row in sampled_ds["labels"]]
-                masking = {"applied": False, "notes": []}
-            elif request.get("train_on_completions"):
-                labels, masking = _mask(tokenizer, model_name, {"input_ids": all_ids})
-            else:
-                labels = [None] * len(all_ids)
-                masking = {"applied": False, "notes": []}
-        else:
-            all_ids, labels, full_lengths, masking = _pretokenized(
-                tokenizer, model_name, texts, max_length, request
-            )
-            pool_lengths = list(full_lengths)
+            pool_ids = prepare_pretokenized_dataset(Dataset.from_list(pool), max_seq_length = None)
+            pool_lengths = [len(ids) for ids in pool_ids["input_ids"]]
         texts = [tokenizer.decode(ids) for ids in all_ids]
     else:
         add_special_tokens = resolve_add_special_tokens(tokenizer, first_text)
-        if pool_rows is not None and sample_indices is not None:
-            pool_ids = tokenizer(pool_rows, add_special_tokens = add_special_tokens)["input_ids"]
+        encoded = tokenizer(
+            texts, truncation = True, max_length = max_length, add_special_tokens = add_special_tokens
+        )
+        all_ids = encoded["input_ids"]
+        full_lengths = [
+            len(ids) for ids in tokenizer(texts, add_special_tokens = add_special_tokens)["input_ids"]
+        ]
+        pool_lengths = full_lengths
+        if pool:
+            pool_ids = tokenizer(pool, add_special_tokens = add_special_tokens)["input_ids"]
             pool_lengths = [len(ids) for ids in pool_ids]
-            full_lengths = [pool_lengths[i] for i in sample_indices]
-            all_ids = [list(pool_ids[i][:max_length]) for i in sample_indices]
-            encoded = {"input_ids": all_ids}
-        else:
-            full_ids = tokenizer(texts, add_special_tokens = add_special_tokens)["input_ids"]
-            pool_lengths = [len(ids) for ids in full_ids]
-            full_lengths = pool_lengths
-            all_ids = [list(ids[:max_length]) for ids in full_ids]
-            encoded = {"input_ids": all_ids}
         masking = {"applied": False, "notes": []}
         labels = [None] * len(texts)
         if request.get("train_on_completions") and final_format != "raw_text" and any(texts):
-            labels, masking = _mask(tokenizer, model_name, encoded, dataset_template)
+            labels, masking = _mask(tokenizer, model_name, dict(encoded), dataset_template)
 
     samples = []
     for text, input_ids, row_labels, full_length in zip(texts, all_ids, labels, full_lengths):
@@ -354,9 +411,6 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         except Exception:
             example_text = None
 
-    max_row_tokens = max(pool_lengths) if pool_lengths else None
-    recommended_max_seq_length = _recommend_max_seq_length(pool_lengths, tokenizer)
-
     return {
         "samples": samples,
         "masking": masking,
@@ -371,8 +425,9 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         "bos_token": getattr(tokenizer, "bos_token", None),
         "eos_token": getattr(tokenizer, "eos_token", None),
         "example_text": example_text,
-        "max_row_tokens": max_row_tokens,
-        "recommended_max_seq_length": recommended_max_seq_length,
+        # Over the whole pool, not just the shown samples: what Auto-detect sizes the context to.
+        "max_row_tokens": max(pool_lengths, default = None),
+        "recommended_max_seq_length": _recommend_max_seq_length(pool_lengths, tokenizer),
     }
 
 
@@ -408,7 +463,13 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
         from utils.transformers_version import activate_transformers_for_subprocess
         from utils.transformers_backports import install as guard_transformers_parsing
 
-        activate_transformers_for_subprocess(config["model_name"], config.get("hf_token"))
+        if config.get("gguf_file"):
+            from utils.transformers_version import activate_transformers_for_gguf_training
+
+            # The GGUF sidecar training uses: the default transformers may not read this architecture.
+            activate_transformers_for_gguf_training(config["gguf_file"])
+        else:
+            activate_transformers_for_subprocess(config["model_name"], config.get("hf_token"))
         # The unsloth import below comes too late: the tokenizer load parses the repo's config.json.
         guard_transformers_parsing()
         tokenizer = _load_tokenizer(config)

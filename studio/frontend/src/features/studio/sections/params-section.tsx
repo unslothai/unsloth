@@ -26,7 +26,6 @@ import {
   useMaxStepsEpochsToggle,
   useTrainingConfigStore,
 } from "@/features/training";
-import { resolveRecommendedContextLength } from "@/features/training/api/token-preview-api";
 import {
   llmStepGuidance,
   rowsAfterAutomaticEvalHoldout,
@@ -75,6 +74,8 @@ export function ParamsSection({
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
+      isEmbedding:
+        state.isEmbeddingModel || state.modelType === "embeddings",
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
@@ -107,11 +108,15 @@ export function ParamsSection({
   const hasSelectedDataset = Boolean(
     store.datasetSource === "huggingface" ? store.dataset : store.uploadedFile,
   );
+  // Same models the token preview serves: embeddings train no chat tokens.
   const canAutoDetectContextLength =
-    Boolean(store.selectedModel) && hasSelectedDataset && !detectingContextLength;
+    Boolean(store.selectedModel) &&
+    !store.isEmbedding &&
+    hasSelectedDataset &&
+    !detectingContextLength;
 
   const autoDetectContextLength = async () => {
-    if (!store.selectedModel || !hasSelectedDataset || detectingContextLength) {
+    if (!canAutoDetectContextLength) {
       return;
     }
     setDetectingContextLength(true);
@@ -120,21 +125,19 @@ export function ParamsSection({
         config: useTrainingConfigStore.getState(),
         hfToken,
       });
-      const resolved = resolveRecommendedContextLength(response);
-      if (!resolved) {
+      const recommended = response.recommended_max_seq_length;
+      const maxTokens = response.max_row_tokens;
+      if (!recommended || !maxTokens) {
         toast.error(t("studio.params.autoDetectFailed"));
         return;
       }
-      store.setContextLength(resolved.recommended);
-      setContextDraft({
-        contextLength: resolved.recommended,
-        value: String(resolved.recommended),
-      });
+      store.setContextLength(recommended);
+      setContextDraft({ contextLength: recommended, value: String(recommended) });
       const formatArgs = {
-        length: resolved.recommended.toLocaleString(),
-        tokens: resolved.maxTokens.toLocaleString(),
+        length: recommended.toLocaleString(),
+        tokens: maxTokens.toLocaleString(),
       };
-      if (resolved.maxTokens > resolved.recommended) {
+      if (maxTokens > recommended) {
         toast.warning(t("studio.params.autoDetectTruncatedWarning", formatArgs));
       } else {
         toast.success(t("studio.params.autoDetectSuccess", formatArgs));

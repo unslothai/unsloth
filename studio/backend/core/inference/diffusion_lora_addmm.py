@@ -10,14 +10,19 @@ pipe, the first render after a change) that is every step. Here the sum and the 
 at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0 GGUF +20.9% -> +10.4%, bf16 resident
 (group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
 
-Only the plain case is taken: one or more vanilla adapters (no dropout, DoRA, LoRA bias, variant), float scales,
-no mixed batch, nothing merged or disabled, adapters, input, base output and any autocast dtype all one dtype, no
-autograd. Anything else runs PEFT's own forward. UNSLOTH_DIFFUSION_LORA_ADDMM=0 disables."""
+A stack, or a 0-d tensor scale (baked LoRAs pin theirs so a weight change keeps the compiled graphs), runs as one
+adapter of the summed rank: scales applied in fp32 on the [rows, rank] intermediate, one ``addmm`` with ``B_cat``.
+
+Only the plain case is taken: one or more vanilla adapters (no dropout, DoRA, LoRA bias, variant), float or 0-d
+tensor scales on the input's device, no mixed batch, nothing merged or disabled, adapters, input, base output and any
+autocast dtype all one dtype, no autograd. Anything else runs PEFT's own forward. UNSLOTH_DIFFUSION_LORA_ADDMM=0
+disables."""
 
 from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
@@ -27,10 +32,8 @@ _ENABLED = [True]
 
 
 def _count(path: int) -> None:
-    import torch
-
     # a traced write to a global is guarded on its value: every compiled call would recompile
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         CALLS[path] += 1
 
 
@@ -41,8 +44,7 @@ def enabled() -> bool:
 
 
 def _enabled_now() -> bool:
-    import torch
-    return _ENABLED[0] if torch.compiler.is_compiling() else enabled()
+    return _ENABLED[0] if _thread_compiling() else enabled()
 
 
 def _hooked(module: Any) -> bool:
@@ -74,7 +76,16 @@ def _plain_adapters(layer: Any, x: Any) -> Any:
             getattr(layer, "lora_bias", None) or {}
         ).get(a):
             return None
-        if not isinstance(layer.scaling[a], (int, float)):
+        scale = layer.scaling[a]
+        if isinstance(scale, torch.Tensor):
+            if (
+                scale.dim() != 0
+                or not scale.dtype.is_floating_point
+                or scale.device != x.device
+                or scale.requires_grad
+            ):
+                return None
+        elif not isinstance(scale, (int, float)) or isinstance(scale, bool):
             return None
         if _hooked(layer.lora_A[a]) or _hooked(layer.lora_B[a]):
             return None
@@ -130,9 +141,34 @@ def _forward(original: Any) -> Any:
         _count(0)
         x2 = x.reshape(-1, x.shape[-1])
         out = result.reshape(-1, result.shape[-1])
+        first = active[0]
+        if len(active) == 1 and not isinstance(self.scaling[first], torch.Tensor):
+            h = x2 @ self.lora_A[first].weight.t()
+            out = torch.addmm(
+                out, h, self.lora_B[first].weight.t(), alpha = float(self.scaling[first])
+            )
+            return out.view(result.shape)
+        # a tensor scale is read at run time, so a weight change neither recompiles nor recaptures
+        if len(active) == 1:
+            a_cat, b_cat = self.lora_A[first].weight, self.lora_B[first].weight
+        else:
+            a_cat = torch.cat([self.lora_A[a].weight for a in active])
+            b_cat = torch.cat([self.lora_B[a].weight for a in active], dim = 1)
+        scales = []
         for a in active:
-            h = x2 @ self.lora_A[a].weight.t()
-            out = torch.addmm(out, h, self.lora_B[a].weight.t(), alpha = float(self.scaling[a]))
+            s = self.scaling[a]
+            rank = self.lora_A[a].weight.shape[0]
+            if isinstance(s, torch.Tensor):
+                scales.append(s.to(torch.float32).reshape(1).expand(rank))
+            else:
+                scales.append(torch.full((rank,), float(s), dtype = torch.float32, device = x.device))
+        scale = scales[0] if len(scales) == 1 else torch.cat(scales)
+        h = x2 @ a_cat.t()
+        if h.dtype == torch.float16:
+            # h * scale can pass fp16's 65504 where PEFT's scaled delta does not: fold the scale into B instead
+            out = torch.addmm(out, h, (b_cat.float() * scale).to(h.dtype).t())
+        else:
+            out = torch.addmm(out, (h.float() * scale).to(h.dtype), b_cat.t())
         return out.view(result.shape)
 
     setattr(forward, _PATCHED, True)

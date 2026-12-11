@@ -80,6 +80,7 @@ def test_model_load_error_is_logged_with_its_traceback(monkeypatch, error):
     monkeypatch.setattr(trainer_module, "hf_env_offline", lambda: False)
     trainer = object.__new__(UnslothTrainer)
     trainer.model = trainer.tokenizer = trainer.trainer = None
+    trainer.gguf_file = None
     progress_errors = []
     trainer._update_progress = (
         lambda **kw: progress_errors.append(kw["error"]) if kw.get("error") else None

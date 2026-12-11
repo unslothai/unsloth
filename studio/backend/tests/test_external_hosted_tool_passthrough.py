@@ -35,6 +35,9 @@ class FakeExternalClient:
     async def served_context_window(self, model):
         return None
 
+    async def served_engine(self, model):
+        return None, None
+
     def __init__(self, **kwargs):
         FakeExternalClient.last = {"ctor": kwargs, "passthrough": None}
         self.provider_type = kwargs.get("provider_type")
@@ -55,6 +58,9 @@ class FakeExternalClient:
         return False
 
     async def served_model_reads_images(self, model):
+        return None
+
+    async def openrouter_model_inputs(self, model):
         return None
 
     async def close(self):

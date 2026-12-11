@@ -1101,3 +1101,27 @@ def test_hidream_standalone_llama_slot_refused_by_name():
         C.assign_components(
             [(ref, header)], None, {"text_encoder_4": "LlamaForCausalLM"}, family = "hidream-i1"
         )
+
+
+def test_resolve_hub_all_fetches_every_hub_file_in_one_call(tmp_path, monkeypatch):
+    vae = _save(
+        tmp_path / "hub" / "ae.safetensors",
+        {k: torch.zeros(shape) for k, shape in _ldm_vae_header().items()},
+    )
+    monkeypatch.setattr(C, "quant_layers", lambda path: {})
+    calls = []
+
+    def _all(refs):
+        calls.append([(r.repo_id, r.filename) for r in refs])
+        return [vae for _ in refs]
+
+    out = C.plan_component_overrides(
+        text_encoder_files = [],
+        vae_file = "unsloth/R/ae.safetensors",
+        model_path = None,
+        model_index = {"vae": ["diffusers", "AutoencoderKL"]},
+        resolve_hub = lambda ref: pytest.fail("per-file resolve used"),
+        resolve_hub_all = _all,
+    )
+    assert calls == [[("unsloth/R", "ae.safetensors")]]
+    assert out.paths[C.COMPONENT_VAE] == vae

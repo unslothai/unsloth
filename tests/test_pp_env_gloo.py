@@ -975,6 +975,29 @@ def test_pp_env_gradient_accumulation_and_microbatches(ga, bs, mb, schedule, arc
         _same_tensors(res["adapter"] or ref["adapter"], ref["adapter"], atol = 5e-5)
 
 
+@needs_pipelining
+def test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process():
+    """pp2 x dp2 (DDP-style replicas, 4 ranks) on interleaved1f1b: every rank keeps stages r and r + 2 of its
+    replica, both replicas train on their own rows, losses and grads match one process over all rows."""
+    ref = _ref(4, ga = 2, steps = 2, evaluate = False, post = False)
+    env = {
+        "UNSLOTH_PP_SIZE": "2",
+        "UNSLOTH_PP_SCHEDULE": "interleaved1f1b",
+        "UNSLOTH_PP_MICROBATCHES": "2",
+        "UNSLOTH_PP_KEEP_REPLICA": "0",
+    }
+    results = _spawn("env", 4, env, bs = 2, ga = 2, steps = 2, evaluate = False, post = False)
+    seen = {}
+    for rank, res in enumerate(results):
+        assert res["step_schedules"] == ["ScheduleInterleaved1F1B"], (rank, res["step_schedules"])
+        assert res["local_stages"] in ((0, 2), (1, 3)), (rank, res["local_stages"])
+        assert "DistributedDataParallel" not in res["wrapped"]
+        seen.setdefault(rank % 2, []).append(res["seen"])
+        _close(res, ref, what = rank)
+    assert all(s == v[0] for v in seen.values() for s in v)  # every stage of a replica: same rows
+    assert seen[0][0] != seen[1][0]  # the two replicas: different rows
+
+
 @pytest.fixture
 def checkout_unsloth():
     """`import unsloth` from this checkout in the pytest process, then put the module table back.

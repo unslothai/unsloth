@@ -41,6 +41,7 @@ export function chatLocalModelOptions(
   for (const model of rows) {
     // Image and video checkpoints belong to Images / Video.
     if (
+      model.partial ||
       !CHAT_LOCAL_SOURCES.has(model.source) ||
       seen.has(model.id) ||
       isDiffusionTask(model.task)

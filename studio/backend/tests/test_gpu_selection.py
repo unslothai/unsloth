@@ -1821,7 +1821,8 @@ class TestRouteErrors(unittest.TestCase):
             patch.object(
                 training_route,
                 "_reject_untrainable_model_request",
-                return_value = SimpleNamespace(
+                # The route's own result type, so a field it gains later has its default here too.
+                return_value = training_route._ModelPreflightResult(
                     model_name = "unsloth/test",
                     model_local_path = None,
                     cached_model_pin = None,

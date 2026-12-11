@@ -1734,6 +1734,41 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     assert research_db.retry("run-1") == "planning"
 
 
+@pytest.mark.parametrize(
+    "model,recovers,attempts,expected_status",
+    [
+        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
+        ("Marco-DeepResearch-8B", False, 2, "failed"),
+        ("local-model", True, 1, "failed"),
+    ],
+)
+def test_planner_retries_marco_placeholder_steps(
+    research_home, monkeypatch, model, recovers, attempts, expected_status
+):
+    supervisor, _ = _shared_setup_1()
+    planning = research_db.claim_next(supervisor.worker_id)
+    planning["config"]["inferenceRequest"]["model"] = model
+    prompts = []
+
+    async def fake_completion(run, messages, **kwargs):
+        prompts.append(messages[1]["content"])
+        if len(prompts) == 2 and recovers:
+            return json.dumps(_plan()), "", "stop", None
+        return '{"title":":","steps":[{"title":":","query":":"}]}', "", "stop", None
+
+    monkeypatch.setattr(supervisor, "_stream_completion", fake_completion)
+    asyncio.run(supervisor._process(planning))
+    planned = research_db.get_run("run-1")
+
+    assert len(prompts) == attempts
+    assert planned["status"] == expected_status
+    if attempts == 2:
+        assert prompts[1].startswith(prompts[0])
+        assert "Do not use punctuation placeholders." in prompts[1]
+    if expected_status == "awaiting_approval":
+        assert planned["plan"] == _plan()
+
+
 def test_planner_prompt_shields_untrusted_conversation(research_home, monkeypatch):
     from core import research_runs as worker
 

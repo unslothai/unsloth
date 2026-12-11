@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -565,6 +567,27 @@ class LoraSelectionError(ValueError):
     """A LoRA selection the loaded model cannot take; the caller's to fix."""
 
 
+_CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "diffusion_lora_cache_only", default = False
+)
+
+
+@contextlib.contextmanager
+def cache_only_loras():
+    token = _CACHE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _CACHE_ONLY.reset(token)
+
+
+def _not_cached_message(spec_id: str) -> str:
+    return (
+        f"LoRA '{spec_id}' is not downloaded on this machine, and the chat only uses adapters that "
+        "are. Download it on the Images page, or pick an installed adapter."
+    )
+
+
 # X-Unsloth-Refusal / OpenAI error code, so a client can offer the reload instead of a failure.
 LORA_RELOAD_REFUSAL = "lora-reload"
 LORA_RELOAD_OPENAI_CODE = "lora_reload_required"
@@ -595,6 +618,7 @@ def resolve_one(
     local_files_only: bool = False,
 ) -> ResolvedLora:
     """Enforces family tags here, not only in the picker, so direct API calls cannot skip them."""
+    local_files_only = local_files_only or _CACHE_ONLY.get()
     # An empty token triggers an auth error instead of anonymous access; normalise to None.
     hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
     entry = (_catalog_by_id() if catalog is None else catalog).get(spec_id)
@@ -728,9 +752,12 @@ def resolve_specs(
         EntryNotFoundError,
         GatedRepoError,
         RepositoryNotFoundError,
+        LocalEntryNotFoundError,
         RevisionNotFoundError,
     )
 
+    cache_only = _CACHE_ONLY.get()
+    local_files_only = local_files_only or cache_only
     out: list[ResolvedLora] = []
     # One custom-folder scan per request, not one per stacked LoRA.
     catalog = _catalog_by_id() if any(weight != 0 for _, weight in specs) else {}
@@ -738,8 +765,8 @@ def resolve_specs(
         for spec_id, weight in specs:
             if weight == 0:
                 continue
-            out.append(
-                resolve_one(
+            try:
+                resolved = resolve_one(
                     spec_id,
                     weight,
                     family = family,
@@ -748,7 +775,11 @@ def resolve_specs(
                     catalog = catalog,
                     local_files_only = local_files_only,
                 )
-            )
+            except LocalEntryNotFoundError as exc:
+                if not cache_only:
+                    raise
+                raise LoraSelectionError(_not_cached_message(spec_id)) from exc
+            out.append(resolved)
     except (
         FileNotFoundError,
         RepositoryNotFoundError,

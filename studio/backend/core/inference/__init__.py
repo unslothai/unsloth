@@ -29,6 +29,15 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
+# Same Windows ROCm runtime defaults as main.py, for entries that skip it; must precede HIP init.
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_runtime_defaults as _apply_windows_rocm_runtime_defaults,
+    )
+    _apply_windows_rocm_runtime_defaults()
+except Exception:  # noqa: BLE001
+    pass
+
 __all__ = [
     "InferenceBackend",
     "InferenceOrchestrator",

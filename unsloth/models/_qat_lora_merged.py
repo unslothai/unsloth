@@ -31,8 +31,8 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
-int4 on NVIDIA runs the step after the merge as one bitwise-equal Triton pass (kernels/qat_int4.py) instead of
-about 15 eager fp32 passes; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
+int4, int8 / cactus and fp8-int4 on NVIDIA run the step after the merge as one bitwise-equal Triton pass
+(kernels/qat_int4.py); UNSLOTH_QAT_LORA_FUSED=0 turns it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
@@ -67,6 +67,7 @@ _ENV = "UNSLOTH_QAT_LORA_MODE"
 _LEGACY_ENV = "UNSLOTH_QAT_LORA_MERGED"
 _FLAG = "_unsloth_qat_lora_merged"
 _TEACHER = "_unsloth_qat_teacher"
+_CHECKED = "_unsloth_qat_merged_checked"
 _MERGE_ROUNDING_ENV = "UNSLOTH_MERGE_ROUNDING"
 _COMPILE_ENV = "UNSLOTH_QAT_LORA_MERGED_COMPILE"
 _STATS = {"layers": 0, "microscaling": 0, "calls": 0}
@@ -279,7 +280,6 @@ _FUSED = {"calls": 0, "fallbacks": 0, "off": False}
 
 
 def fused_stats():
-    """Calls of the fused int4 residual kernel, and the residuals that took the eager path instead."""
     return dict(_FUSED)
 
 
@@ -293,12 +293,110 @@ def _int4_group_size(quantizer):
     return getattr(getattr(quantizer, "config", None), "group_size", None)
 
 
-def _fused_tail(merged, W, quantizer):
-    """The int4 quantize + residual step as one Triton pass (kernels/qat_int4.py), bitwise the eager one; None
-    when it does not apply (other recipes, ROCm / CPU, other dtypes) or UNSLOTH_QAT_LORA_FUSED=0."""
+def _intx_symmetric_group_size(quantizer, dtype = None):
+    """(group size, low precision scale, bits) of a symmetric int4 / int8 quantizer, else None; group 0 = PerAxis(0)."""
+    if "forward" in quantizer.__dict__ or not getattr(quantizer, "enabled", True):
+        return None
+    config = getattr(quantizer, "config", None)
+    try:
+        from torchao.quantization.granularity import PerAxis, PerGroup
+        from torchao.quantization.qat.fake_quantizer import IntxFakeQuantizer
+        from torchao.quantization.quant_primitives import MappingType, ZeroPointDomain
+
+        if not isinstance(quantizer, IntxFakeQuantizer):
+            return None
+        mro = type(quantizer).__mro__
+        for name in ("forward", "_per_channel_or_group_forward"):
+            if next(c for c in mro if name in c.__dict__) is not IntxFakeQuantizer:
+                return None
+        granularity = getattr(config, "granularity", None)
+        bits = {torch.int4: 4, torch.int8: 8}.get(getattr(config, "dtype", None))
+        ok = (
+            bits is not None
+            and getattr(config, "mapping_type", None) == MappingType.SYMMETRIC
+            and (
+                type(granularity) is PerGroup
+                or (type(granularity) is PerAxis and getattr(granularity, "axis", None) == 0)
+            )
+            and getattr(config, "scale_precision", 0) in (None, torch.float32, dtype)
+            and getattr(config, "zero_point_domain", None) == ZeroPointDomain.INT
+            and getattr(config, "is_dynamic", False) is True
+            and not getattr(config, "range_learning", True)
+            and getattr(config, "eps", 0) is None
+        )
+    except Exception:
+        return None
+    if not ok:
+        return None
+    group_size = granularity.group_size if type(granularity) is PerGroup else 0
+    return group_size, config.scale_precision in (None, dtype), bits
+
+
+def _fp8_int4_group_size(quantizer):
+    if (
+        "forward" in quantizer.__dict__
+        or "_fp8_activations_forward" in quantizer.__dict__
+        or not getattr(quantizer, "enabled", True)
+    ):
+        return None
+    config = getattr(quantizer, "config", None)
+    group_size = getattr(config, "group_size", None)
+    if getattr(config, "activation_dtype", None) != torch.float8_e4m3fn or not isinstance(
+        group_size, int
+    ):
+        return None
+    try:
+        from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+
+        from ._qat_fp8_ste import _int4_fp8_activations_forward
+    except Exception:
+        return None
+    if not isinstance(quantizer, Int4WeightFakeQuantizer):
+        return None
+    mro = type(quantizer).__mro__
+    for name in ("forward", "_fp8_activations_forward"):
+        if next(c for c in mro if name in c.__dict__) is not Int4WeightFakeQuantizer:
+            return None
+    if (
+        Int4WeightFakeQuantizer.__dict__["_fp8_activations_forward"]
+        is not _int4_fp8_activations_forward
+    ):
+        return None  # UNSLOTH_QAT_FP8_STE=0: torchao's own stage (zero row scales give NaN there)
+    forward = Int4WeightFakeQuantizer.__dict__["forward"]
+    while getattr(forward, "_unsloth_qat_weight_memo", False):
+        forward = forward.__wrapped__
+    if not getattr(forward, "__module__", "").startswith("torchao."):
+        return None
+    return group_size
+
+
+@functools.lru_cache(maxsize = None)
+def _intx_default_eps(dtype):
+    """torchao's default group-scale eps in `dtype`: finfo.eps up to torchao 0.17, smallest_normal from 0.18."""
+    from torchao.quantization.utils import get_group_qparams_symmetric
+
+    scale, _ = get_group_qparams_symmetric(torch.zeros(1, 32, dtype = dtype), 4, 32, None)
+    return float(scale.reshape(-1)[0])
+
+
+def _fused_tail(
+    merged,
+    W,
+    quantizer,
+    quantized = False,
+):
     if _FUSED["off"] or not W.is_cuda:
         return None
     group_size = _int4_group_size(quantizer)
+    symmetric = None
+    fp8_int4 = False
+    if group_size is None:
+        symmetric = _intx_symmetric_group_size(quantizer, W.dtype)
+        if symmetric is not None:
+            group_size, lowp_scale, bits = symmetric
+        elif quantized:
+            group_size = _fp8_int4_group_size(quantizer)
+            fp8_int4 = group_size is not None
     if group_size is None or os.environ.get(_FUSED_ENV, "1").strip().lower() in (
         "0",
         "false",
@@ -315,7 +413,15 @@ def _fused_tail(merged, W, quantizer):
         _FUSED["fallbacks"] += 1
         return None
     try:
-        out = qat_int4.int4_residual(merged, W, group_size)
+        if fp8_int4:
+            out = qat_int4.fp8_int4_quantized(merged, W, group_size)
+        elif symmetric is not None:
+            eps = _intx_default_eps(W.dtype)
+            out = qat_int4.intx_symmetric(
+                merged, W, group_size, lowp_scale, eps, bits, quantized = quantized
+            )
+        else:
+            out = qat_int4.int4_residual(merged, W, group_size, quantized = quantized)
     except torch.OutOfMemoryError:
         raise
     except Exception as exc:
@@ -359,8 +465,8 @@ def _residual_eager(
 # storage and version counters of W, A and B (an optimizer step bumps A and B). Each call returns a clone, so
 # autograd and the compiler never hold the cached buffer itself: one weight-sized temporary per layer, plus the
 # cached copy. Nothing is cached before the first optimizer step (it shows the run's own peak memory), nor past
-# 90% of the device (the first step's peak plus the cache), nor while a CUDA graph is captured. A CUDA out of
-# memory error turns it off. UNSLOTH_QAT_WEIGHT_MEMO=0 turns it off, =1 lifts the memory limit.
+# 90% of the device (the first step's peak plus the cache), nor while a CUDA graph is captured or a cudagraph tree
+# warms up. A CUDA out of memory error turns it off. UNSLOTH_QAT_WEIGHT_MEMO=0 turns it off, =1 lifts the memory limit.
 _CACHE = {}
 _CACHE_STATE = {
     "steps": 0,
@@ -371,8 +477,19 @@ _CACHE_STATE = {
     "stores": 0,
     "skips": 0,
     "computes": 0,
+    "resharded": 0,
 }
 _CACHE_DEVICE_FRACTION = 0.90
+# FSDP2 re-gathers freed base weights at new addresses with no version bump, so their cached merges never hit.
+_RESHARDED = weakref.WeakSet()
+_ADDRESSES = weakref.WeakKeyDictionary()
+
+
+def _mark_resharded(storage):
+    _RESHARDED.add(storage)
+    for slot, entry in list(_CACHE.items()):
+        if entry[3][0]() is storage:
+            clear_merged_weight_cache_slot(slot)
 
 
 def _memo_mode():
@@ -381,6 +498,10 @@ def _memo_mode():
 
 def _on_optimizer_step(optimizer, args, kwargs):
     _CACHE_STATE["steps"] += 1
+    for entry in list(_CACHE.values()):
+        storage = entry[3][0]()
+        if storage is not None and storage.nbytes() == 0:
+            _mark_resharded(storage)
 
 
 def _install_cache_hook():
@@ -418,8 +539,12 @@ def _cache_usable(W):
         if _CACHE:
             clear_merged_weight_cache()
         return False
-    if W.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
-        return False
+    if W.device.type == "cuda":
+        from ..kernels.dequant_cache import on_graph_tree_stream
+        index = W.device.index if W.device.index is not None else torch.cuda.current_device()
+        # A tree warmup allocates into the tree's private pool, which may hold only graph outputs.
+        if torch.cuda.is_current_stream_capturing() or on_graph_tree_stream(index):
+            return False
     return mode in ("1", "true", "on") or _armed()
 
 
@@ -471,6 +596,9 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
         float(scale),
     )
     storages = (W.untyped_storage(), A.untyped_storage(), B.untyped_storage())
+    if storages[0] in _RESHARDED:
+        _CACHE_STATE["resharded"] += 1
+        return compute()
     entry = out = None
     try:
         entry = _CACHE.get(slot)
@@ -484,6 +612,14 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
             return entry[1].clone()
         if entry is not None:
             clear_merged_weight_cache_slot(slot)
+            evicted = entry[3][0]()
+            if evicted is not None and evicted is not storages[0] and evicted.nbytes() == 0:
+                _mark_resharded(evicted)
+        address = _ADDRESSES.get(storages[0])
+        if address is not None and address != storages[0].data_ptr():
+            _mark_resharded(storages[0])
+            _CACHE_STATE["resharded"] += 1
+            return compute()
         out = compute()
         nbytes = out.untyped_storage().nbytes()
         if _cache_fits(W.device, nbytes):
@@ -494,6 +630,7 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
                 weakref.ref(storages[2]),
             )
             _CACHE[slot] = (tag, out, nbytes, refs)
+            _ADDRESSES[storages[0]] = storages[0].data_ptr()
             _CACHE_STATE["bytes"][W.device] = _CACHE_STATE["bytes"].get(W.device, 0) + nbytes
             _CACHE_STATE["stores"] += 1
             return out.clone()
@@ -525,8 +662,22 @@ def merged_weight_cache_stats():
     return {
         "entries": len(_CACHE),
         "bytes": sum(_CACHE_STATE["bytes"].values()),
-        **{k: _CACHE_STATE[k] for k in ("computes", "hits", "stores", "skips", "steps", "off")},
+        **{
+            k: _CACHE_STATE[k]
+            for k in ("computes", "hits", "stores", "skips", "resharded", "steps", "off")
+        },
     }
+
+
+def _no_autocast(W):
+    """fp16 autocast runs torchao's int4 reciprocal in fp32: eager weights moved off the fused kernels and export."""
+    device_type = W.device.type
+    available = getattr(torch.amp, "is_autocast_available", None)
+    if device_type not in ("cuda", "cpu", "xpu") and (
+        available is None or not available(device_type)
+    ):
+        return contextlib.nullcontext()
+    return torch.autocast(device_type, enabled = False)
 
 
 @torch.library.custom_op("unsloth::qat_lora_merged_residual_v1", mutates_args = ())
@@ -537,7 +688,7 @@ def _residual_op(
 
     def compute():
         try:
-            with torch.no_grad():
+            with torch.no_grad(), _no_autocast(W):
                 return _residual_eager(W, A, B, scale, quantizer, key)
         finally:
             _drop_qparams(quantizer)
@@ -558,8 +709,13 @@ def _quantized_op(
 
     def compute():
         try:
-            with torch.no_grad():
-                return quantizer(_merged_fp32(W, A, B, scale).to(W.dtype))
+            with torch.no_grad(), _no_autocast(W):
+                merged = _merged_fp32(W, A, B, scale)
+                out = _fused_tail(merged, W, quantizer, quantized = True)
+                if out is not None:
+                    return out
+                merged = merged.to(W.dtype)
+                return quantizer(merged)
         finally:
             _drop_qparams(quantizer)
 
@@ -587,14 +743,41 @@ def _active_adapter(layer):
     """(A, B, scale) of the single active adapter, or None when the base alone runs."""
     if layer.disable_adapters or layer.merged:
         return None
-    for adapter in layer.active_adapters:
-        if adapter in layer.lora_A:
-            return (
-                layer.lora_A[adapter].weight,
-                layer.lora_B[adapter].weight,
-                layer.scaling[adapter],
+    active = [adapter for adapter in layer.active_adapters if adapter in layer.lora_A]
+    if not active:
+        return None
+    if len(active) > 1:
+        raise RuntimeError(
+            f"Unsloth: merged QAT-LoRA trains one adapter per layer, but {len(active)} are active "
+            f"({', '.join(map(str, active))}). Activate one adapter at a time."
+        )
+    adapter = active[0]
+    # add_adapter skips the install check. Eval dropout is the identity, so only training refuses it.
+    # The verdict lives on lora_A so a deleted and re-added adapter of the same name is checked again.
+    factor = layer.lora_A[adapter]
+    key = layer.training
+    checked = factor.__dict__.get(_CHECKED)
+    if checked is None or key not in checked:
+        reason = _adapter_refusal(layer, adapter, dropout_counts = layer.training)
+        if reason is not None:
+            raise RuntimeError(
+                f"Unsloth: merged QAT-LoRA cannot run adapter {adapter!r}: it {reason}. Train it with "
+                "qat_lora_mode = 'base', or add a plain LoRA adapter (lora_dropout = 0, no DoRA, no lora_bias)."
             )
-    return None
+        if not torch.compiler.is_compiling():
+            factor.__dict__.setdefault(_CHECKED, set()).add(key)
+    return (
+        factor.weight,
+        layer.lora_B[adapter].weight,
+        layer.scaling[adapter],
+    )
+
+
+def _plain_kwargs(kwargs):
+    """Drop an explicit adapter_names=None: PEFT's forward would add the adapter on top of Q(W + s B A)."""
+    if "adapter_names" in kwargs and kwargs["adapter_names"] is None:
+        kwargs = {k: v for k, v in kwargs.items() if k != "adapter_names"}
+    return kwargs
 
 
 class MergedLoRAWeightFakeQuantizer(torch.nn.Module):
@@ -647,10 +830,13 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     weight quantizer returns Q(W + s B A) here, is bit for bit the exported layer; the adapter branch is added with
     value exactly 0 to carry the straight-through LoRA gradients, on a detached input so dX comes from the base."""
     base = self.get_base_layer()
-    adapter = _active_adapter(self)
+    kwargs = _plain_kwargs(kwargs)
     quantizer = base._modules.get("weight_fake_quantizer")
-    # A switched-off quantizer returns the plain base weight, and an export strips it: the adapter adds its value.
-    if adapter is None or args or kwargs or quantizer is None or not quantizer.enabled:
+    # Quantizer off: the export strips it, so plain LoRA (any adapter count) is the exported model.
+    if args or kwargs or quantizer is None or not quantizer.enabled:
+        return type(self).forward(self, x, *args, **kwargs)
+    adapter = _active_adapter(self)
+    if adapter is None:
         return type(self).forward(self, x, *args, **kwargs)
     A, _, scale = adapter
     out = base(x)
@@ -704,9 +890,12 @@ def _merged_microscaling_forward(self, x, *args, **kwargs):
     the adapter branch with value exactly 0 that carries the straight-through LoRA gradients. The adapter reads
     a detached input, so dX = G Q(W + s B A) comes from the base alone."""
     base = self.get_base_layer()
-    adapter = None if base.__dict__.get(_TEACHER, False) else _active_adapter(self)
+    kwargs = _plain_kwargs(kwargs)
     # "weight_config": still a torchao NVFP4 / MX QAT linear (an export strips it to nn.Linear).
-    if adapter is None or args or kwargs or "weight_config" not in base.__dict__:
+    if args or kwargs or "weight_config" not in base.__dict__ or base.__dict__.get(_TEACHER, False):
+        return type(self).forward(self, x, *args, **kwargs)
+    adapter = _active_adapter(self)
+    if adapter is None:
         return type(self).forward(self, x, *args, **kwargs)
     A, B, scale = adapter
     if not torch.compiler.is_compiling():
@@ -718,23 +907,36 @@ def _merged_microscaling_forward(self, x, *args, **kwargs):
     return out + (lora - lora.detach()).to(out.dtype)
 
 
-def _refusal(layer, name):
-    if len(layer.lora_A) != 1:
-        return f"{name} has {len(layer.lora_A)} adapters; merged QAT-LoRA trains one"
-    adapter = next(iter(layer.lora_A))
-    dropout = layer.lora_dropout[adapter] if adapter in layer.lora_dropout else None
+def _adapter_refusal(
+    layer,
+    adapter,
+    dropout_counts = True,
+):
+    """Why `adapter` of `layer` cannot be merged into Q(W + s B A), or None."""
+    dropout = (
+        layer.lora_dropout[adapter] if dropout_counts and adapter in layer.lora_dropout else None
+    )
     if dropout is not None and not isinstance(dropout, torch.nn.Identity):
         if float(getattr(dropout, "p", 0.0)) > 0.0:
-            return f"{name} uses lora_dropout = {dropout.p}; merged QAT-LoRA needs lora_dropout = 0"
+            return f"uses lora_dropout = {dropout.p}; merged QAT-LoRA needs lora_dropout = 0"
     if adapter in (getattr(layer, "lora_variant", None) or {}) or (
         getattr(layer, "use_dora", None) or {}
     ).get(adapter, False):
-        return f"{name} uses DoRA or another LoRA variant; merged QAT-LoRA supports plain LoRA"
+        return "uses DoRA or another LoRA variant; merged QAT-LoRA supports plain LoRA"
     for factor in (layer.lora_A[adapter], layer.lora_B[adapter]):
         if getattr(factor, "bias", None) is not None:
-            return f"{name} uses lora_bias; merged QAT-LoRA supports adapters without a bias"
+            return "uses lora_bias; merged QAT-LoRA supports adapters without a bias"
         if factor._modules.get("weight_fake_quantizer") is not None:
-            return f"{name} fake quantizes its adapter weights (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1)"
+            return "fake quantizes its adapter weights (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1)"
+    return None
+
+
+def _refusal(layer, name):
+    if len(layer.lora_A) != 1:
+        return f"{name} has {len(layer.lora_A)} adapters; merged QAT-LoRA trains one"
+    reason = _adapter_refusal(layer, next(iter(layer.lora_A)))
+    if reason is not None:
+        return f"{name} {reason}"
     base = layer.get_base_layer()
     weight = base._parameters.get("weight")
     if weight is None or type(weight.data) is not torch.Tensor or weight.device.type == "meta":

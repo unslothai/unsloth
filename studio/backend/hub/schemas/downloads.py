@@ -60,6 +60,12 @@ class DownloadModelRequest(BaseModel):
         "Omitted -> the Models folder.",
     )
 
+    update_cache_path: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "An installed GGUF copy's path or cache reference. Pins updates to its known cache.",
+    )
+
 
 class CancelDownloadRequest(BaseModel):
     repo_id: str = Field(..., description = "HuggingFace repo ID")

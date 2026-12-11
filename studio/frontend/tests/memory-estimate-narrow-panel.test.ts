@@ -155,10 +155,10 @@ test("the title and figures occupy separate rows", () => {
   const html = render();
   const button = html.match(/<button\b[^>]*>([\s\S]*?)<\/button>/)?.[1];
   assert.ok(button);
-  assert.match(button, /Estimated Memory Usage/);
+  assert.match(button, /Max Memory Usage/);
   assert.doesNotMatch(button, /GiB/);
   assert.match(html, />GPU<\/span>/);
-  assert.match(html, />Total<\/span>/);
+  assert.match(html, />GPU\+RAM<\/span>/);
   assert.match(html, /4\.75 GiB/);
   assert.match(html, /5\.50 GiB/);
 });
@@ -206,7 +206,7 @@ test("a shared pool shows the total without a duplicate GPU figure", () => {
   const html = render({ singleMemoryPool: true, isUnifiedMemory: true });
   assert.match(html, />Unified<\/span>/);
   assert.match(html, /5\.50 GiB/);
-  assert.doesNotMatch(html, />GPU<\/span>|>Total<\/span>|4\.75 GiB/);
+  assert.doesNotMatch(html, />GPU<\/span>|>GPU\+RAM<\/span>|4\.75 GiB/);
 });
 
 test("an unavailable estimate stays hidden", () => {
@@ -225,14 +225,14 @@ test("a RAM-only load shows one figure with CPU-appropriate guidance", () => {
   assert.match(html, />RAM<\/span>/);
   assert.match(html, /aria-label="RAM: 5\.50 GiB"/);
   assert.match(html, /Fits system RAM, but little is free right now/);
-  assert.doesNotMatch(html, />GPU<\/span>|>Total<\/span>|fewer CPU layers/);
+  assert.doesNotMatch(html, />GPU<\/span>|>GPU\+RAM<\/span>|fewer CPU layers/);
 });
 
 test("zero free VRAM keeps the GPU figure and its warning", () => {
   const html = render({ freeGpuCapacityGb: 0, freeGpuCapacityKnown: true });
   assert.match(html, />GPU<\/span>/);
-  assert.match(html, />Total<\/span>/);
-  assert.match(html, /little VRAM is free right now/);
+  assert.match(html, />GPU\+RAM<\/span>/);
+  assert.match(html, /VRAM is free right now/);
 });
 
 test("memory figures are keyboard targets with the full value as their name", () => {
@@ -243,7 +243,7 @@ test("memory figures are keyboard targets with the full value as their name", ()
   );
   assert.match(
     html,
-    /<button[^>]*type="button"[^>]*aria-label="Total: 5\.50 GiB"/,
+    /<button[^>]*type="button"[^>]*aria-label="GPU\+RAM: 5\.50 GiB"/,
   );
 });
 
@@ -303,11 +303,11 @@ test("the first fetch keeps the row's frame instead of rendering nothing", () =>
   for (const expanded of [false, true]) {
     const html = render({ estimate: null, loading: true, expanded });
     assert.match(html, /data-memory-estimate=""/);
-    assert.match(html, /Estimated Memory Usage/);
+    assert.match(html, /Max Memory Usage/);
     assert.match(html, /data-memory-placeholder=""/);
     assert.match(html, />GPU<\/span>/);
     // A split pool loads with GPU and Total, so both lines are held.
-    assert.match(html, />Total<\/span>/);
+    assert.match(html, />GPU\+RAM<\/span>/);
     assert.equal(html.match(/data-memory-placeholder=""/g)?.length, 2);
     assert.match(html, /Weights[\s\S]*KV cache[\s\S]*Compute buffers/);
     assert.ok(html.includes(`aria-expanded="${expanded}"`));

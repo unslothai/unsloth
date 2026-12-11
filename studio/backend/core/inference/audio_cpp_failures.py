@@ -136,7 +136,7 @@ def attach_failure(exc: BaseException, failure: Optional[AudioCppFailure]) -> Ba
 # Generic lines serve unmeasured families; a lower CUDA line would OOM a held-out measured one.
 _GENERIC_PROFILE = (2.5, 1.5)
 _VULKAN_GENERIC_PROFILE = (1.85, 4.5)
-# Peak keeps growing with the input, so no line fit to peaks holds: the CUDA fallback everywhere.
+# Peak keeps growing with the input: past its measured sizes, the CUDA fallback everywhere.
 _UNBOUNDED_FAMILIES = frozenset({"vibevoice"})
 # family -> (per_weight, fixed, largest package measured): audio.cpp v0.9.3 CUDA peak plus at least
 # 0.9 GiB, at default options and each family's generation cap; a raised token cap can exceed it.
@@ -158,6 +158,8 @@ _MEASURED_PROFILES = {
     # Steeper than the tightest fit so 0.6B Q8_0 (7.2 GB) stays loadable on an 8 GB card.
     "qwen3_tts": (1.5, 4.44, 4.3),
     "stable_audio": (1.5, 1.17, 5.5),
+    # Covers a 600-word script (about 3 min of audio, v0.9.6) on CUDA and Vulkan; longer can OOM.
+    "vibevoice": (1.84, 3.2, 9.86),
     # Kept from #16514 (whole-device peaks above these runs); also covers Vulkan, so no entry there.
     "voxcpm2": (2.2, 4.7, 8.9),
     "voxtral_tts": (1.0, 2.0, 7.5),

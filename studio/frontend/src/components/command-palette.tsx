@@ -48,6 +48,7 @@ import {
   TestTube01Icon,
   ApiIcon,
   Clock01Icon,
+  WinkingIcon,
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
@@ -163,6 +164,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   connections: "settings.tabs.connections",
   library: "shell.navigation.library",
   data: "settings.tabs.data",
+  "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
@@ -347,6 +349,13 @@ function PaletteContent() {
           >
             <HugeiconsIcon icon={AiTranslateIcon} strokeWidth={1.75} />
             <span>{t("shell.navigation.translate")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/characters" }))}
+            keywords={["characters", "roleplay", "persona", "card", "group chat"]}
+          >
+            <HugeiconsIcon icon={WinkingIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.characters")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}

@@ -399,3 +399,27 @@ def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
         _bitwise(on[rank], off[rank])
         assert on[rank]["marked"] == _MARKED
         assert on[rank]["stats"]["half_gathers"] > 0
+
+
+def test_offload_shadow_freshness_is_not_keyed_on_version_or_pointer():
+    import types
+
+    half = _half_module()
+    data = torch.full((8,), 0.5)
+    fp = types.SimpleNamespace(
+        _sharded_param_data = data,
+        sharded_param = torch.nn.Parameter(data.clone()),
+        offload_to_cpu = True,
+        device = torch.device("cpu"),
+    )
+    lazy = half._STATS["lazy_refreshes"]
+    assert torch.equal(half._half_input(fp)[0], data.half())
+    data.mul_(1.0)
+    data.set_(data.clone())
+    fp._sharded_param_data = data
+    half._half_input(fp)
+    assert half._STATS["lazy_refreshes"] == lazy
+    data.fill_(0.25)
+    getattr(half, "invalidate_offload_half_shadows", lambda: None)()
+    assert torch.equal(half._half_input(fp)[0], data.half())
+    assert half._STATS["lazy_refreshes"] == lazy + 1

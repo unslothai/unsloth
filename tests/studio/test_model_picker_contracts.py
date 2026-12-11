@@ -257,15 +257,15 @@ def test_model_config_page_floors_the_context_ceiling():
     assert "normalizeMaxSeqLength(modelMaxPosition.maxPositionEmbeddings)" not in src
 
 
-def test_auto_offload_context_matches_picker_custom_seed():
-    """Custom's safe seed must track the backend Auto offload context."""
+def test_the_auto_editor_seeds_no_guessed_offload_context():
+    """Before a load the backend has not fitted Auto, so the editor must not seed a stand-in like 8192."""
     frontend = _read("features/model-picker/components/model-config-page.tsx")
     backend = _read_backend("core/inference/llama_cpp.py")
-    frontend_value = re.search(r"\bAUTO_OFFLOAD_CONTEXT_LENGTH\s*=\s*(\d+)", frontend)
-    backend_value = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
-    assert frontend_value is not None
-    assert backend_value is not None
-    assert frontend_value.group(1) == backend_value.group(1)
+    offload = re.search(r"\b_AUTO_OFFLOAD_CTX\s*=\s*(\d+)", backend)
+    assert offload is not None
+    assert "AUTO_OFFLOAD_CONTEXT_LENGTH" not in frontend
+    assert not re.search(rf"\b{offload.group(1)}\b", frontend)
+    assert re.search(r"activeLoadedContext != null\s*\?[^:]*:\s*null", frontend)
 
 
 def test_ui_safe_zone_anchor_tracks_the_auto_offload_context():
@@ -465,11 +465,17 @@ def test_active_model_config_round_trips_gpu_fields():
         assert field in src, field
     flat = " ".join(src.split())
     assert "if (!isGguf) {" in flat and ": base; }" in flat
-    managed = flat.split('engine === "vllm" || engine === "sglang" ? { ...base,', 1)
+    managed = flat.split("isManagedEngineId(engine) ? { ...base,", 1)
     assert len(managed) == 2
     assert "selectedGpuIds, selectedGpuIndexKind" in managed[1].split("}", 1)[0]
     assert "loadedLlamaExtraArgs != null" in src
     assert "llamaExtraArgs: [...loadedLlamaExtraArgs]" in src
+    assert (
+        '"auto"'
+        in _read("lib/managed-engine.ts")
+        .split("export function isManagedEngineId", 1)[1]
+        .split("}", 1)[0]
+    )
     assert "useActiveModelConfig(" in _read("features/chat/chat-page.tsx")
     shared = _read("features/model-picker/model-config/config-signature.ts")
     assert "export function gpuFieldsSignature" in shared
@@ -635,7 +641,7 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "isVision: meta?.isVision" in page
     assert "isKnownTextOnlySelection(" in page
     assert "selection,\n                contextKey:" in page
-    assert "{ ...pending.selection, isDownloaded: true }" in page
+    assert "{ ...pending.selection, isDownloaded: true, engramStaged: true }" in page
 
 
 def test_local_picker_rows_require_chat_capability():
@@ -2578,8 +2584,11 @@ def test_a_native_leased_gguf_is_not_mirrored_to_the_server():
     assert (
         "return display_model_id, (None if native_grant_backed else model_id)" in inference
     ), "why the checkpoint is only a display name"
-    models = _read_backend("routes/models.py")
-    assert "display_name = gguf_file.stem," in models, "why the name is never an index key"
+    common = _read_backend("hub/services/models/common.py")
+    assert (
+        "display_name = display_name or (scan_path.stem if scan_path.is_file() else scan_path.name),"
+        in common
+    ), "why the name is never an index key"
 
 
 def test_evicted_local_configs_drop_their_server_overrides():

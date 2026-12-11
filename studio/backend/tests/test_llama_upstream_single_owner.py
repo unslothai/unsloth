@@ -46,6 +46,9 @@ class _Backend:
     def _request_reasoning_kwargs(self, *_args, **_kwargs):
         return None
 
+    def _window_thinking_budget(self, *_args, **_kwargs):
+        return None
+
     def count_chat_tokens(self, *_args, **_kwargs):
         return 2
 

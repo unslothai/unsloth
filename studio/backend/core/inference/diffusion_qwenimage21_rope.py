@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from .diffusion_autoopt.patches import source_digest
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 REAL_ROPE_ENV = "UNSLOTH_DIFFUSION_Q21_REAL_ROPE"
 
@@ -177,7 +178,7 @@ def _make_rope(stock: Any, armed: Any = None) -> Any:
         if (
             (armed is None or armed[0])
             and not use_real
-            and torch.compiler.is_compiling()
+            and _thread_compiling()
             and x.device.type == "cuda"
             and getattr(freqs_cis, "dtype", None) == torch.complex64
             and x.shape[-1] % 2 == 0
