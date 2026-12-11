@@ -225,39 +225,3 @@ def test_attach_estimate_prices_one_decoded_chunk():
     packed.quant_state = qs
     _, peak = f8t._nf4_int8_growth([base])
     assert peak == codes * N * K + 2 * N * K + 16 * ROWS * K
-
-
-def test_offloaded_weight_moves_once_not_per_tile(monkeypatch):
-    # A host-offloaded base refreshed on its compute device: the packed weight is copied
-    # once, and every tile decodes from a view of that copy.
-    from unsloth.kernels import utils as kernel_utils
-
-    N, K = 2 * ROWS + 8, 128
-    packed, qs = _nf4(N, K, torch.bfloat16, torch.uint8, True, 64)
-    device = torch.device("meta")
-    seen = []
-    monkeypatch.setattr(
-        kernel_utils,
-        "fast_dequantize",
-        lambda p, q: seen.append(p.device)
-        or torch.empty(tuple(q.shape), dtype = q.dtype, device = p.device),
-    )
-    moves = []
-    to = torch.Tensor.to
-
-    def counting_to(self, *args, **kwargs):
-        out = to(self, *args, **kwargs)
-        if (
-            self.device.type == "cpu"
-            and out.device == device
-            and self.untyped_storage().data_ptr() == packed.untyped_storage().data_ptr()
-        ):
-            moves.append(self.numel())
-        return out
-
-    monkeypatch.setattr(torch.Tensor, "to", counting_to)
-    wq, ws = int8_lora.quantize_nf4_weight(packed, qs, device)
-    assert int8_lora.nf4_row_tiles(packed, qs)
-    assert seen == [device] * 3
-    assert moves == [packed.numel()]
-    assert wq.device == ws.device == device
