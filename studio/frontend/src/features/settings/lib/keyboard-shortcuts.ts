@@ -40,6 +40,7 @@ export type ShortcutId =
   | "findInPage"
   | "newBrowserTab"
   | "toggleBrowserFullView"
+  | "toggleEditorPreview"
   | "toggleApiMonitor"
   | "toggleSidebar"
   | "openMcpServers"
@@ -181,6 +182,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   // Bookmarks in Chrome and Firefox, but cancellable.
   def("newBrowserTab", "Mod+Shift+KeyB"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
+  def("toggleEditorPreview", "Mod+Shift+KeyE"),
   // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
   def("toggleApiMonitor", "Ctrl+Shift+KeyU", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyM",
@@ -300,6 +302,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     "openSettings",
     "newBrowserTab",
     "toggleBrowserFullView",
+    "toggleEditorPreview",
     "toggleApiMonitor",
     "openMcpServers",
     "logOut",

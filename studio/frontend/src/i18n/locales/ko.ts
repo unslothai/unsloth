@@ -224,7 +224,8 @@ export const ko = {
     tabs: "브라우저 탭",
     newTab: "새 탭",
     newTabFullView: "전체 보기로 새 탭",
-    newTabFloating: "플로팅 창에서 새 탭",
+    editorPreview: "편집기 미리보기",
+    editorPreviewDescription: "3D 장면을 실시간으로 보기",
     closeTab: "탭 닫기",
     close: "브라우저 닫기",
     show: "브라우저 표시",
@@ -547,6 +548,7 @@ export const ko = {
       history: "방문 기록",
       downloads: "다운로드",
       bookmarks: "북마크",
+      editor: "편집기 미리보기",
       search: "검색",
       today: "오늘",
       yesterday: "어제",
@@ -1613,6 +1615,10 @@ export const ko = {
         toggleBrowserFullView: {
           label: "브라우저 전체 보기 전환",
           description: "브라우저를 창 전체에 표시하고 채팅을 그 위에 띄웁니다",
+        },
+        toggleEditorPreview: {
+          label: "편집기 미리보기 전환",
+          description: "채팅 옆에 실시간 편집기 뷰포트를 표시하거나 숨깁니다",
         },
         openSettings: {
           label: "설정 열기",

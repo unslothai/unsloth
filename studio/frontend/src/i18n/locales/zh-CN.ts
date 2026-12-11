@@ -224,7 +224,8 @@ export const zhCN = {
     tabs: "浏览器标签页",
     newTab: "新标签页",
     newTabFullView: "在全屏视图中新建标签页",
-    newTabFloating: "在浮动窗口中新建标签页",
+    editorPreview: "编辑器预览",
+    editorPreviewDescription: "实时查看你的 3D 场景",
     closeTab: "关闭标签页",
     close: "关闭浏览器",
     show: "显示浏览器",
@@ -547,6 +548,7 @@ export const zhCN = {
       history: "历史记录",
       downloads: "下载",
       bookmarks: "书签",
+      editor: "编辑器预览",
       search: "搜索",
       today: "今天",
       yesterday: "昨天",
@@ -1610,6 +1612,10 @@ export const zhCN = {
         toggleBrowserFullView: {
           label: "切换浏览器全屏视图",
           description: "在整个窗口中显示浏览器，聊天浮于其上",
+        },
+        toggleEditorPreview: {
+          label: "切换编辑器预览",
+          description: "在聊天旁显示或隐藏实时编辑器视口",
         },
         openSettings: {
           label: "打开设置",

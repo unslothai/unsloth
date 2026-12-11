@@ -224,7 +224,8 @@ export const hi = {
     tabs: "ब्राउज़र टैब",
     newTab: "नया टैब",
     newTabFullView: "पूरे व्यू में नया टैब",
-    newTabFloating: "फ़्लोटिंग विंडो में नया टैब",
+    editorPreview: "एडिटर पूर्वावलोकन",
+    editorPreviewDescription: "अपना 3D दृश्य लाइव देखें",
     closeTab: "टैब बंद करें",
     close: "ब्राउज़र बंद करें",
     show: "ब्राउज़र दिखाएँ",
@@ -547,6 +548,7 @@ export const hi = {
       history: "हिस्ट्री",
       downloads: "डाउनलोड",
       bookmarks: "बुकमार्क",
+      editor: "एडिटर पूर्वावलोकन",
       search: "खोजें",
       today: "आज",
       yesterday: "कल",
@@ -1628,6 +1630,10 @@ export const hi = {
         toggleBrowserFullView: {
           label: "ब्राउज़र पूर्ण दृश्य टॉगल करें",
           description: "ब्राउज़र को पूरी विंडो में दिखाएँ, चैट उसके ऊपर तैरती रहे",
+        },
+        toggleEditorPreview: {
+          label: "एडिटर पूर्वावलोकन टॉगल करें",
+          description: "चैट के पास लाइव एडिटर व्यूपोर्ट दिखाएँ या छिपाएँ",
         },
         openSettings: {
           label: "सेटिंग्स खोलें",
