@@ -524,6 +524,7 @@ from routes import (
     video_router,
     video_openai_router,
     youtube_router,
+    three_d_router,
 )
 import routes.browser as _browser_routes
 from routes.llama import router as llama_router
@@ -2393,6 +2394,8 @@ app.include_router(inference_studio_router, prefix = "/api/inference", tags = ["
 app.include_router(video_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_restyle_router, prefix = "/api/inference", tags = ["inference"])
+# Unsloth-only image-to-3D endpoints; not exposed on the /v1 OpenAI-compat prefix.
+app.include_router(three_d_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
