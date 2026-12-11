@@ -220,3 +220,43 @@ def test_many_types_and_dtypes_stay_compiled(fresh):
                 dtype,
             )
         assert callable(ref._CPU_DECODERS[t][1]), name
+
+
+def test_table_types_return_the_tile_and_store_eagerly(fresh):
+    # IQ4_NL / IQ4_XS decode slower fused with the store: their graph takes only the blocks.
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        def run(*args):
+            calls.append(len(args))
+            return fn(*args)
+
+        return run
+
+    fresh.setattr(torch, "compile", fake_compile)
+    for name, n_args in (("IQ4_XS", 1), ("Q4_K", 2)):
+        t = ref.GGML_TYPE_IDS[name]
+        packed = _blocks(name, 64, 512)
+        calls.clear()
+        fast = ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16, fast_cpu = True)
+        assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16))
+        assert calls and set(calls) == {n_args}, (name, calls)
+
+
+def test_tables_are_built_before_the_first_compile(fresh):
+    # A table built while tracing breaks the graph (torch 2.6 then recompiles the store on every call).
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    fresh.setattr(ref, "_TABLES", {})
+    seen = []
+
+    def fake_compile(fn, **kwargs):
+        seen.append(set(ref._TABLES))
+        return fn
+
+    fresh.setattr(torch, "compile", fake_compile)
+    t = ref.GGML_TYPE_IDS["IQ3_XXS"]
+    packed = _blocks("IQ3_XXS", 64, 512)
+    ref.dequantize_gguf(packed, t, (64, 512), torch.bfloat16, fast_cpu = True)
+    cpu = torch.device("cpu")
+    assert seen and {(name, cpu) for name in ref._TABLE_BUILDERS} <= seen[0]
