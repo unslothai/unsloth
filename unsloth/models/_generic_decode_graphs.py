@@ -1994,11 +1994,11 @@ def _int8_host_masters(model):
     return out
 
 
-def _param_devices(model, masters = None):
+def _param_devices(model):
     # An input embedding offloaded to the host is looked up outside the graph: its device does not count.
     host = _offloaded_input_embedding(model)
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
-    exempt.update(_int8_host_masters(model) if masters is None else masters)
+    exempt.update(_int8_host_masters(model))
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
 
@@ -2034,7 +2034,7 @@ def _fingerprint(model, state = None):
         codes = masters.get(id(p)) if masters else None
         if codes is not None:
             items.append(codes)
-    devices = _param_devices(model, masters)
+    devices = _param_devices(model)
     if not devices or any(d.type != _BACKEND.device_type for d in devices):
         if state is not None:
             state.fp_reason = "not one CUDA device / adapters"
