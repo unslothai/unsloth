@@ -309,3 +309,98 @@ def test_the_batch_verdict_key_names_the_pageable_stream(h3i, speed, monkeypatch
     paged = br.verdict_key(state, 1024, 1024, 6, 2)
     assert pinned.endswith("#i8s") and paged.endswith("#i8s#pg")
     pageable.remove()
+
+
+def _wrapper_blocks(h3i, monkeypatch):
+    import copy
+
+    import torch
+
+    from core.inference import diffusion_offload_prefetch as op
+
+    blocks = _blocks(quant = True)
+    w = blocks[0].proj.weight
+    if h3i._host_snapshot(w) is None or type(w) in (torch.Tensor, torch.nn.Parameter):
+        pytest.skip("this torchao gives no wrapper weight")
+    real = op._to_device
+    monkeypatch.setattr(
+        op,
+        "_to_device",
+        lambda src, device: real(src, device) if op._inner(src) else copy.deepcopy(src),
+    )
+    return blocks
+
+
+def _consistent(t, device):
+    from core.inference.diffusion_offload_prefetch import _plain_leaves
+    return t.device.type == device and all(x.device.type == device for x in _plain_leaves(t))
+
+
+def test_a_weakref_taken_mid_forward_leaves_a_consistent_host_weight(h3i, monkeypatch):
+    """The upload swap succeeds, then a weakref taken during the call refuses the swap back: the slot gets a host
+    wrapper that reports the host (never the device wrapper over host payloads), the weight streams per call from
+    then on, and remove() leaves a host weight."""
+    import weakref
+
+    blocks = _wrapper_blocks(h3i, monkeypatch)
+    w = blocks[0].proj.weight
+    streamer = h3i.ModuleListStreamer(blocks, "meta", 0)
+    assert streamer.keeps_parameters
+    streamer._onload(blocks[0], ())
+    assert blocks[0].proj.weight is w and _consistent(w, "meta")
+    ref = weakref.ref(w)
+    streamer._offload(blocks[0], (), None)
+    assert not streamer.keeps_parameters
+    assert _consistent(blocks[0].proj.weight, "cpu")
+    for _ in range(2):
+        streamer._onload(blocks[0], ())
+        assert _consistent(blocks[0].proj.weight, "meta")
+        streamer._offload(blocks[0], (), None)
+        assert _consistent(blocks[0].proj.weight, "cpu")
+    streamer._onload(blocks[0], ())
+    streamer.remove()
+    assert _consistent(blocks[0].proj.weight, "cpu")
+    assert ref() is w
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_gemm_linear_that_falls_back_mid_render_gets_its_row_pad_back(
+    h3i, speed, monkeypatch, late
+):
+    """A streamed-GEMM Linear (row pad removed at install) whose weight falls back to the per-call swap at run time
+    leaves the GEMM: it is padded again for torchao's stock path, and the batch verdict stops being the pure GEMM
+    one. A Linear the GEMM never took keeps its shape."""
+    import weakref
+
+    import torch
+
+    from core.inference import diffusion_batch_race as race
+    from core.inference import diffusion_int8_gemm as gemm
+    from core.inference import diffusion_minimax_h3_image_batch_race as br
+
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    blocks = _wrapper_blocks(h3i, monkeypatch)
+    linear = blocks[0].proj
+    linear.__dict__[gemm._REC] = ("v2", None, False, linear.weight, True)
+    streamer = h3i.ModuleListStreamer(blocks, "meta", 0)
+    streamer._unsloth_role = "transformer"
+    pipe = types.SimpleNamespace(_unsloth_h3_streamers = [streamer])
+    setattr(pipe, speed.LEVERS_ATTR, ("h3_int8_gemm_streamed",))
+    state = types.SimpleNamespace(pipe = pipe)
+    before = br.verdict_key(state, 1024, 1024, 6, 2)
+    assert before.endswith("#i8s#pg")
+    w = linear.weight
+    if late:
+        streamer._onload(blocks[0], ())
+        ref = weakref.ref(w)
+        streamer._offload(blocks[0], (), None)
+    else:
+        ref = weakref.ref(w)
+        streamer._onload(blocks[0], ())
+        streamer._offload(blocks[0], (), None)
+    assert type(blocks[0].proj).__name__ == "H3ImageRowPad" and blocks[0].proj.inner is linear
+    assert type(blocks[1].proj).__name__ != "H3ImageRowPad"
+    after = br.verdict_key(state, 1024, 1024, 6, 2)
+    assert after != before
+    streamer.remove()
+    assert ref() is w and isinstance(blocks[0].proj.inner.weight, torch.Tensor)

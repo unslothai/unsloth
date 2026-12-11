@@ -2260,6 +2260,9 @@ class ModuleListStreamer:
         self.streamed = 0
         self.keeps_parameters = True
         self._host: dict = {}
+        self._blocks: dict = {}
+        # a streamed-GEMM Linear moved to the per-call swap at run time (it now takes torchao's stock path)
+        self.left_gemm = 0
         modules = list(modules)
         # host first: rebuilt after a spread pinned streamer, other blocks become resident, so free before placing
         for module in modules[max(0, int(resident)) :]:
@@ -2290,6 +2293,7 @@ class ModuleListStreamer:
             if any(host is None and kind == "p" for _o, kind, _n, _t, host in entries):
                 self.keeps_parameters = False
             self._host[id(module)] = entries
+            self._blocks[id(module)] = module
             self.handles.append(module.register_forward_pre_hook(self._onload))
             self.handles.append(module.register_forward_hook(self._offload))
             self.streamed += 1
@@ -2312,29 +2316,57 @@ class ModuleListStreamer:
             if not _point(tensor, moved):
                 self._to_legacy(owner, kind, name, moved)
 
-    def _to_legacy(self, owner: Any, kind: str, name: str, moved: Any) -> None:
+    def _to_legacy(
+        self,
+        owner: Any,
+        kind: str,
+        name: str,
+        moved: Any,
+        rehome: bool = False,
+    ) -> None:
         """A wrapper whose swap was refused (a weakref took hold): from now on it gets the per-call swap, this call
-        included, so it never reports one device over payloads on another."""
+        included, so it never reports one device over payloads on another. ``rehome``: refused on the way back, so
+        the original reports the device over host payloads; the slot (and every later post-hook / ``remove``) gets
+        a new host object over ``moved`` instead. A Linear the streamed int8 GEMM served leaves it with its weight:
+        it gets its row pad back for torchao's stock path."""
         import torch
 
+        value = torch.nn.Parameter(moved, requires_grad = False) if kind == "p" else moved
         for entries in self._host.values():
             for entry in entries:
                 if entry[0] is owner and entry[2] == name:
                     entry[4] = None
+                    if rehome:
+                        entry[3] = value
+        (owner._parameters if kind == "p" else owner._buffers)[name] = value
         if kind == "p":
             self.keeps_parameters = False
-            owner._parameters[name] = torch.nn.Parameter(moved, requires_grad = False)
-        else:
-            owner._buffers[name] = moved
+            self._repad(owner)
+
+    def _repad(self, owner: Any) -> None:
+        from .diffusion_int8_gemm import _REC
+        if _REC not in owner.__dict__:
+            return
+        for block in self._blocks.values():
+            for fqn, child in block.named_modules():
+                if child is owner and fqn:
+                    parent_name, _, leaf = fqn.rpartition(".")
+                    parent = block.get_submodule(parent_name) if parent_name else block
+                    if type(parent).__name__ == "H3ImageRowPad":
+                        return
+                    try:
+                        self.left_gemm += wrap_row_multiple(parent, [leaf])
+                    except Exception:  # noqa: BLE001 - the stock path still runs, unpadded
+                        pass
+                    return
 
     def _offload(self, module: Any, args: Any, output: Any) -> None:
         for owner, kind, name, tensor, host in self._host[id(module)]:
             if host is None:
                 (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
             elif not _point_back(tensor, host, check = False):
-                # refused on the way back: its payloads are the host's again; it streams per call from now
-                self._to_legacy(owner, kind, name, host)
-                (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
+                # refused on the way back: a new host object takes the slot; it streams per call from now
+                self._to_legacy(owner, kind, name, host, rehome = True)
 
     def remove(self) -> None:
         for handle in self.handles:
@@ -2345,8 +2377,8 @@ class ModuleListStreamer:
             for owner, kind, name, tensor, host in entries:
                 if host is None:
                     (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
-                else:
-                    _point_back(tensor, host)
+                elif not _point_back(tensor, host):
+                    self._to_legacy(owner, kind, name, host, rehome = True)
 
 
 def _host_snapshot(tensor: Any) -> Any:

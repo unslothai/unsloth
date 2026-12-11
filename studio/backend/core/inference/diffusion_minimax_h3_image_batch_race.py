@@ -108,6 +108,12 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
         pipe = getattr(state, "pipe", None)
         if "h3_int8_gemm_streamed" in (speed_levers(pipe) or ()):
             i8 = "#i8s"
+            # a Linear left the GEMM mid-session (its weight fell back to the per-call swap): a mixed route
+            if any(
+                int(getattr(s, "left_gemm", 0) or 0) > 0
+                for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()
+            ):
+                i8 = "#i8sx"
         # the pageable DiT stream copies on the compute stream: its timing is not the pinned prefetch's
         from .diffusion_minimax_h3_image import ModuleListStreamer
 
