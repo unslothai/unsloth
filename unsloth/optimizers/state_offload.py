@@ -1495,6 +1495,10 @@ class _StateOffloader:
                 self.restore(params)
                 self.last_params = params
             return
+        # Each chunk's step sees only its own grads: check every weight's overrides once, before any chunk steps.
+        preflight = getattr(optimizer, "_unsloth_preflight_overrides", None)
+        if preflight is not None:
+            preflight()
         # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
         step = _unhooked_step(optimizer)
         if _group_replay_step(optimizer):
