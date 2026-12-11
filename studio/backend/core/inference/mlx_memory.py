@@ -890,7 +890,6 @@ def _entries(cache, quantized = None) -> list:
 _DEFERRED_EVAL = threading.local()
 _DEFERRABLE_LOCK = threading.Lock()
 _EVALUATORS = ("eval", "async_eval")
-# Weightless forwards open in any thread, and what each evaluator was before they wrapped it.
 _DEFERRING = {"active": 0, "installed": []}
 
 
@@ -905,8 +904,7 @@ def _deferrable(evaluate):
 
 @contextlib.contextmanager
 def weightless_forward():
-    """Defers mx.eval and async_eval in this thread during weightless towers, which would materialize random
-    weights. Other threads evaluate as normal, and the originals are back once no weightless forward is open."""
+    """Defers mx.eval and async_eval in this thread, so weightless towers don't materialize random weights."""
     import mlx.core as mx
 
     with _DEFERRABLE_LOCK:

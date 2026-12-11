@@ -101,7 +101,6 @@ def test_studio_skips_the_fused_runtime_the_bare_patch_serves(monkeypatch, packs
         monkeypatch.setenv(Q.FUSED_ENV, value)
         install_mlx_model_aliases()
         assert Q._is_fused(sys.modules[_PACKAGE]) is fused
-    # A model card's patch_qwen4_moe(), on an mlx-vlm without its own qwen4_moe.
     monkeypatch.delenv(Q.FUSED_ENV)
     monkeypatch.setattr(
         V, "MODEL_REMAPPING", {k: v for k, v in V.MODEL_REMAPPING.items() if k != "qwen4_moe"}

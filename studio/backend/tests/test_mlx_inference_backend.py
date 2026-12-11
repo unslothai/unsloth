@@ -403,10 +403,9 @@ def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
     held = backend._model
     assert backend.load_model(config)
     first = backend._model
-    assert backend.load_model(config)  # a load over a held model unfreezes it before loading
+    assert backend.load_model(config)
     second = backend._model
     assert backend.unload_model("fake/text")
-    # Each freeze follows a collection, and the unload's collection follows its unfreeze.
     assert [e for e in events if e[0] != "collect"] == [
         ("unfreeze", held),
         ("freeze", first),

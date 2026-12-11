@@ -488,7 +488,6 @@ _VLM_PACKAGES: dict = {}
 
 
 def fused_qwen4_enabled(default: bool = True) -> bool:
-    """UNSLOTH_MLX_QWEN4_FUSED=0 keeps mlx-vlm's own qwen4_exp, any other value serves the fused one; unset, ``default``."""
     value = os.environ.get(FUSED_ENV)
     if value is None:
         return default
@@ -893,5 +892,4 @@ def _patch_mlx_vlm(fused_default: bool = True) -> bool:
 
 
 def patch_qwen4_moe(fused_default: bool = True) -> dict:
-    """Serves Qwen4 on mlx-lm and mlx-vlm; ``fused_default`` picks the vendored fused runtime when FUSED_ENV is unset."""
     return {"mlx_lm": _patch_mlx_lm(), "mlx_vlm": _patch_mlx_vlm(fused_default)}
