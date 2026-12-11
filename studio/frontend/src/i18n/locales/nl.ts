@@ -232,7 +232,8 @@ export const nl = {
     tabs: "Browsertabbladen",
     newTab: "Nieuw tabblad",
     newTabFullView: "Nieuw tabblad in volledige weergave",
-    newTabFloating: "Nieuw tabblad in zwevend venster",
+    editorPreview: "Editorvoorbeeld",
+    editorPreviewDescription: "Live weergave uit Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "Tabblad sluiten",
     close: "Browser sluiten",
     show: "Browser weergeven",
@@ -595,6 +596,7 @@ export const nl = {
       history: "Geschiedenis",
       downloads: "Downloads",
       bookmarks: "Bladwijzers",
+      editor: "Editorvoorbeeld",
       search: "Zoeken",
       today: "Vandaag",
       yesterday: "Gisteren",
@@ -1775,6 +1777,10 @@ export const nl = {
           label: "Volledige browserweergave aan/uit",
           description:
             "De browser over het hele venster weergeven, met de chat erboven zwevend",
+        },
+        toggleEditorPreview: {
+          label: "Editorvoorbeeld in- of uitschakelen",
+          description: "De live editorweergave naast de chat tonen of verbergen",
         },
         openSettings: {
           label: "Instellingen openen",

@@ -95,6 +95,7 @@ import {
   SmartPhone01Icon,
   StarIcon,
   Tablet01Icon,
+  ThreeDViewIcon,
   UndoIcon,
   ViewIcon,
   VolumeMute02Icon,
@@ -363,6 +364,7 @@ const INTERNAL_PAGE_ICONS = {
   history: Clock01Icon,
   downloads: Download01Icon,
   bookmarks: StarIcon,
+  editor: ThreeDViewIcon,
 } as const;
 
 function TabIcon({ tab }: { tab: BrowserTab }) {

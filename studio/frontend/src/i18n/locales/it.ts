@@ -221,7 +221,8 @@ export const it = {
     tabs: "Schede del browser",
     newTab: "Nuova scheda",
     newTabFullView: "Nuova scheda a schermo intero",
-    newTabFloating: "Nuova scheda in finestra mobile",
+    editorPreview: "Anteprima editor",
+    editorPreviewDescription: "Vista dal vivo da Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "Chiudi scheda",
     close: "Chiudi browser",
     show: "Mostra browser",
@@ -544,6 +545,7 @@ export const it = {
       history: "Cronologia",
       downloads: "Download",
       bookmarks: "Segnalibri",
+      editor: "Anteprima editor",
       search: "Cerca",
       today: "Oggi",
       yesterday: "Ieri",
@@ -1477,6 +1479,10 @@ export const it = {
         toggleBrowserFullView: {
           label: "Attiva/disattiva vista completa del browser",
           description: "Mostra il browser su tutta la finestra, con la chat sovrapposta",
+        },
+        toggleEditorPreview: {
+          label: "Attiva/disattiva anteprima editor",
+          description: "Mostra o nascondi la vista dal vivo dell’editor accanto alla chat",
         },
         openSettings: {
           label: "Apri le impostazioni",

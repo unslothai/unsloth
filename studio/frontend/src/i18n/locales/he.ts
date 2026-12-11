@@ -225,7 +225,8 @@ export const he = {
     tabs: "כרטיסיות דפדפן",
     newTab: "כרטיסייה חדשה",
     newTabFullView: "כרטיסייה חדשה בתצוגה מלאה",
-    newTabFloating: "כרטיסייה חדשה בחלון צף",
+    editorPreview: "תצוגה מקדימה של העורך",
+    editorPreviewDescription: "תצוגה חיה מ־Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "סגור כרטיסייה",
     close: "סגור דפדפן",
     show: "הצג דפדפן",
@@ -557,6 +558,7 @@ export const he = {
       history: "היסטוריה",
       downloads: "הורדות",
       bookmarks: "סימניות",
+      editor: "תצוגה מקדימה של העורך",
       search: "חיפוש",
       today: "היום",
       yesterday: "אתמול",
@@ -1667,6 +1669,10 @@ export const he = {
         toggleBrowserFullView: {
           label: "החלפת תצוגה מלאה של הדפדפן",
           description: "הצג את הדפדפן על פני כל החלון, כשהצ'אט צף מעליו",
+        },
+        toggleEditorPreview: {
+          label: "הצגה או הסתרה של תצוגה מקדימה של העורך",
+          description: "הצגה או הסתרה של חלון העורך החי לצד הצ׳אט",
         },
         openSettings: {
           label: "פתח הגדרות",

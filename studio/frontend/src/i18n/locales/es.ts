@@ -224,7 +224,8 @@ export const es = {
     tabs: "Pestañas del navegador",
     newTab: "Nueva pestaña",
     newTabFullView: "Nueva pestaña en vista completa",
-    newTabFloating: "Nueva pestaña en ventana flotante",
+    editorPreview: "Vista previa del editor",
+    editorPreviewDescription: "Vista en directo de Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "Cerrar pestaña",
     close: "Cerrar navegador",
     show: "Mostrar navegador",
@@ -547,6 +548,7 @@ export const es = {
       history: "Historial",
       downloads: "Descargas",
       bookmarks: "Marcadores",
+      editor: "Vista previa del editor",
       search: "Buscar",
       today: "Hoy",
       yesterday: "Ayer",
@@ -1632,6 +1634,10 @@ export const es = {
         toggleBrowserFullView: {
           label: "Alternar vista completa del navegador",
           description: "Mostrar el navegador en toda la ventana, con el chat flotando encima",
+        },
+        toggleEditorPreview: {
+          label: "Alternar vista previa del editor",
+          description: "Mostrar u ocultar la vista en directo del editor junto al chat",
         },
         openSettings: {
           label: "Abrir ajustes",

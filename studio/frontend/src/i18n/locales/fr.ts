@@ -224,7 +224,8 @@ export const fr = {
     tabs: "Onglets du navigateur",
     newTab: "Nouvel onglet",
     newTabFullView: "Nouvel onglet en plein écran",
-    newTabFloating: "Nouvel onglet en fenêtre flottante",
+    editorPreview: "Aperçu de l’éditeur",
+    editorPreviewDescription: "Vue en direct depuis Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "Fermer l’onglet",
     close: "Fermer le navigateur",
     show: "Afficher le navigateur",
@@ -547,6 +548,7 @@ export const fr = {
       history: "Historique",
       downloads: "Téléchargements",
       bookmarks: "Marque-pages",
+      editor: "Aperçu de l’éditeur",
       search: "Rechercher",
       today: "Aujourd’hui",
       yesterday: "Hier",
@@ -1636,6 +1638,10 @@ export const fr = {
         toggleBrowserFullView: {
           label: "Basculer le plein écran du navigateur",
           description: "Afficher le navigateur dans toute la fenêtre, avec le chat par-dessus",
+        },
+        toggleEditorPreview: {
+          label: "Afficher ou masquer l’aperçu de l’éditeur",
+          description: "Afficher ou masquer la vue en direct de l’éditeur à côté du chat",
         },
         openSettings: {
           label: "Ouvrir les paramètres",

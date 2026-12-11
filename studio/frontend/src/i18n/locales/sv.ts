@@ -222,7 +222,8 @@ export const sv = {
     tabs: "Webbläsarflikar",
     newTab: "Ny flik",
     newTabFullView: "Ny flik i helvy",
-    newTabFloating: "Ny flik i flytande fönster",
+    editorPreview: "Redigerarförhandsvisning",
+    editorPreviewDescription: "Livevy från Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "Stäng flik",
     close: "Stäng webbläsaren",
     show: "Visa webbläsaren",
@@ -559,6 +560,7 @@ export const sv = {
       history: "Historik",
       downloads: "Hämtade filer",
       bookmarks: "Bokmärken",
+      editor: "Redigerarförhandsvisning",
       search: "Sök",
       today: "I dag",
       yesterday: "I går",
@@ -1704,6 +1706,10 @@ export const sv = {
         toggleBrowserFullView: {
           label: "Växla webbläsarens helvy",
           description: "Visa webbläsaren i helfönster med chatten ovanpå",
+        },
+        toggleEditorPreview: {
+          label: "Växla redigerarförhandsvisning",
+          description: "Visa eller dölj redigerarens livevy bredvid chatten",
         },
         openSettings: {
           label: "Öppna inställningar",

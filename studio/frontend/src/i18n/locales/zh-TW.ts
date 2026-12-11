@@ -228,7 +228,8 @@ export const zhTW = {
     tabs: "瀏覽器分頁",
     newTab: "新分頁",
     newTabFullView: "以完整檢視開啟新分頁",
-    newTabFloating: "在浮動視窗中開新分頁",
+    editorPreview: "編輯器預覽",
+    editorPreviewDescription: "來自 Blender, Godot, Unity, Unreal, Roblox Studio 的即時視窗",
     closeTab: "關閉分頁",
     close: "關閉瀏覽器",
     show: "顯示瀏覽器",
@@ -572,6 +573,7 @@ export const zhTW = {
       history: "記錄",
       downloads: "下載",
       bookmarks: "書籤",
+      editor: "編輯器預覽",
       search: "搜尋",
       today: "今天",
       yesterday: "昨天",
@@ -1672,6 +1674,10 @@ export const zhTW = {
         toggleBrowserFullView: {
           label: "切換瀏覽器全畫面檢視",
           description: "讓瀏覽器佔滿整個視窗，聊天則浮動於其上",
+        },
+        toggleEditorPreview: {
+          label: "切換編輯器預覽",
+          description: "在聊天旁顯示或隱藏即時編輯器視窗",
         },
         openSettings: {
           label: "開啟設定",

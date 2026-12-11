@@ -232,7 +232,8 @@ export const id = {
     tabs: "Tab browser",
     newTab: "Tab baru",
     newTabFullView: "Tab baru dalam tampilan penuh",
-    newTabFloating: "Tab baru di jendela mengambang",
+    editorPreview: "Pratinjau editor",
+    editorPreviewDescription: "Viewport langsung dari Blender, Godot, Unity, Unreal, Roblox Studio",
     closeTab: "Tutup tab",
     close: "Tutup browser",
     show: "Tampilkan browser",
@@ -593,6 +594,7 @@ export const id = {
       history: "Riwayat",
       downloads: "Unduhan",
       bookmarks: "Bookmark",
+      editor: "Pratinjau editor",
       search: "Cari",
       today: "Hari ini",
       yesterday: "Kemarin",
@@ -1758,6 +1760,10 @@ export const id = {
           label: "Alihkan tampilan penuh browser",
           description:
             "Tampilkan browser di seluruh jendela, dengan chat mengambang di atasnya",
+        },
+        toggleEditorPreview: {
+          label: "Alihkan pratinjau editor",
+          description: "Tampilkan atau sembunyikan viewport editor langsung di samping chat",
         },
         openSettings: {
           label: "Buka pengaturan",

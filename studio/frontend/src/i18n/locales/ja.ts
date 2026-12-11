@@ -225,7 +225,8 @@ export const ja = {
     tabs: "ブラウザのタブ",
     newTab: "新しいタブ",
     newTabFullView: "全画面表示で新しいタブ",
-    newTabFloating: "フローティングウィンドウで新しいタブ",
+    editorPreview: "エディタープレビュー",
+    editorPreviewDescription: "Blender, Godot, Unity, Unreal, Roblox Studio のライブビューポート",
     closeTab: "タブを閉じる",
     close: "ブラウザを閉じる",
     show: "ブラウザを表示",
@@ -548,6 +549,7 @@ export const ja = {
       history: "履歴",
       downloads: "ダウンロード",
       bookmarks: "ブックマーク",
+      editor: "エディタープレビュー",
       search: "検索",
       today: "今日",
       yesterday: "昨日",
@@ -1614,6 +1616,10 @@ export const ja = {
         toggleBrowserFullView: {
           label: "ブラウザの全画面表示を切り替え",
           description: "ブラウザをウィンドウ全体に表示し、チャットをその上に重ねます",
+        },
+        toggleEditorPreview: {
+          label: "エディタープレビューの切り替え",
+          description: "チャットの横にエディターのライブビューポートを表示または非表示にします",
         },
         openSettings: {
           label: "設定を開く",

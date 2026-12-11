@@ -239,7 +239,8 @@ export const en = {
     tabs: "Browser tabs",
     newTab: "New tab",
     newTabFullView: "New tab in full view",
-    newTabFloating: "New tab in floating window",
+    editorPreview: "Editor preview",
+    editorPreviewDescription: "Live viewport from Blender, Godot, Unity, Unreal or Roblox Studio",
     closeTab: "Close tab",
     close: "Close browser",
     show: "Show browser",
@@ -544,6 +545,7 @@ export const en = {
       history: "History",
       downloads: "Downloads",
       bookmarks: "Bookmarks",
+      editor: "Editor preview",
       search: "Search",
       today: "Today",
       yesterday: "Yesterday",
@@ -1631,6 +1633,10 @@ export const en = {
         toggleBrowserFullView: {
           label: "Toggle browser full view",
           description: "Show the browser across the whole window, with the chat floating over it",
+        },
+        toggleEditorPreview: {
+          label: "Toggle editor preview",
+          description: "Show or hide the live editor viewport beside the chat",
         },
         openSettings: {
           label: "Open settings",
