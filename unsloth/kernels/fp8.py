@@ -415,6 +415,24 @@ def _fp8_rn_cast(tensor):
     return _FP8_RN_CAST and tensor.device.type == "cuda"
 
 
+_FP8_ROWWISE_RN_CAST_BY_DEVICE = {}
+
+
+def _fp8_rowwise_rn_cast(device):
+    # Only sm_89 lowers .to(tl.float8e4nv) through fp16 (two roundings). sm_90+ already converts fp32 in one
+    # cvt.rn, where the packed native cast is faster than the one-element PTX, so its kernel stays as it was.
+    rn = _FP8_ROWWISE_RN_CAST_BY_DEVICE.get(device)
+    if rn is None:
+        rn = _FP8_RN_CAST and tuple(torch.cuda.get_device_capability(device)) == (8, 9)
+        _FP8_ROWWISE_RN_CAST_BY_DEVICE[device] = rn
+    return rn
+
+
+if hasattr(torch._dynamo, "assume_constant_result"):
+    # The compiled per-row quantizer asks at trace time; the answer is fixed per device.
+    _fp8_rowwise_rn_cast = torch._dynamo.assume_constant_result(_fp8_rowwise_rn_cast)
+
+
 @triton.jit
 def _to_e4m3(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX, fixed per process
     if RN_CAST:
@@ -427,6 +445,23 @@ def _to_e4m3(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX, fixed per pr
             pack = 1,
         )
         return packed.to(tl.uint8).to(tl.float8e4nv, bitcast = True)
+    else:
+        return x.to(tl.float8e4nv)
+
+
+@triton.jit
+def _to_e4m3_paired(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX per two elements
+    if RN_CAST:
+        # cvt.e4m3x2 d, a, b puts b in the low byte: element 0 ($1) low, element 1 ($2) high.
+        packed = tl.inline_asm_elementwise(
+            "cvt.rn.satfinite.e4m3x2.f32 $0, $2, $1;",
+            constraints = "=h,f,f",
+            args = [x],
+            dtype = tl.uint8,
+            is_pure = True,
+            pack = 2,
+        )
+        return packed.to(tl.float8e4nv, bitcast = True)
     else:
         return x.to(tl.float8e4nv)
 
@@ -2151,7 +2186,19 @@ def _quantize_fp8_per_row(x, scale_ub = None):
     if scale_ub is not None:
         row_max = torch.minimum(row_max, scale_ub.float())
     scale = torch.clamp(row_max / 448.0, min = 1.0 / (448.0 * 512.0))
-    return (x.float() / scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn), scale
+    y = (x.float() / scale).clamp(-448.0, 448.0)
+    # Inductor emits .to(tl.float8e4nv), which on sm_89 rounds toward zero to fp16 and then to nearest e4m3 (two
+    # roundings, as the direct path's kernel did before its RN cast). Setting the fp16 sticky bit makes that first
+    # step round to odd, so the pair rounds once to nearest even; any single RN cast gives the same bytes.
+    if torch.compiler.is_compiling() and x.is_cuda and _fp8_rowwise_rn_cast(x.device):
+        y = _fp16_sticky_bit(y)
+    return y.to(torch.float8_e4m3fn), scale
+
+
+def _fp16_sticky_bit(y):
+    # float32 bit 13 is the fp16 last bit for |y| >= 2**-14 (smaller values cast to 0 either way).
+    bits = y.view(torch.int32)
+    return (bits | (((bits & 0x1FFF) != 0).to(torch.int32) << 13)).view(torch.float32)
 
 
 def _clear_failed_probe(device):
@@ -2710,14 +2757,14 @@ def _fp8_act_quant_per_row_kernel(
     if ONE_BLOCK:
         y = tl.maximum(x / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
         y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
-        tl.store(y_row + offs, _to_e4m3(y, RN_CAST), mask = offs < K)
+        tl.store(y_row + offs, _to_e4m3_paired(y, RN_CAST), mask = offs < K)
     else:
         for k in range(0, K, BLOCK_K):
             mask = k + offs < K
             xk = tl.load(x_row + k + offs, mask = mask, other = 0.0).to(tl.float32)
             y = tl.maximum(xk / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
             y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
-            tl.store(y_row + k + offs, _to_e4m3(y, RN_CAST), mask = mask)
+            tl.store(y_row + k + offs, _to_e4m3_paired(y, RN_CAST), mask = mask)
     tl.store(s_ptr + row + tl.arange(0, 1), scale)
 
 
@@ -2817,7 +2864,9 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 HAS_UB = scale_ub is not None,
                 BLOCK_K = block_k,
                 ONE_BLOCK = block_k >= K,
-                RN_CAST = _FP8_RN_CAST,  # the route already requires a CUDA (non-ROCm) X
+                RN_CAST = _fp8_rowwise_rn_cast(
+                    X.device
+                ),  # the route already requires a CUDA (non-ROCm) X
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
