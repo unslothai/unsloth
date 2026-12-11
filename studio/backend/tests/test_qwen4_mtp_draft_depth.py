@@ -1329,7 +1329,6 @@ def test_spilled_moe_draft_depth_env_override(monkeypatch, raw, expected):
     else:
         monkeypatch.setenv(lc._SPILLED_MOE_MTP_DRAFT_N_MAX_ENV, raw)
     assert lc._spilled_moe_mtp_draft_n_max_from_env() == expected
-    # The same override sets the Qwen4 depth; an absent or invalid one keeps its default of 3.
     qwen4 = expected if raw is not None and raw.strip() in ("3", "1") else 3
     assert lc._spilled_moe_mtp_draft_n_max_from_env(3) == qwen4
 

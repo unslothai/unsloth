@@ -6945,21 +6945,11 @@ _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
-# Auto promotes a DFlash sidecar only where a Qwen4 target is predicted to spill its routed experts mildly on CUDA
-# (12-11). Spill ratio = predicted GPU bytes / free VRAM, Studio tool loop vs MTP depth 3:
-#   0.80 (5090, resident): DFlash2 0.92-0.93x, so MTP 3;
-#   1.05 (4090 / 3090, UD-Q4_K_XL): DFlash2 n3 +7% turn 1, tie turn 2 (plain chat +3-16%), so DFlash2;
-#   1.59 (16 GB 5070 Ti): DFlash2 n3 -3% / -19%, so MTP 3 (_SPILLED_QWEN4_MTP_DRAFT_N_MAX).
-# Unset = that band rule, UNSLOTH_AUTO_DFLASH=1 = always (fetch the sidecar and prefer it), 0 = never. The
-# dropdown's DFlash always uses it.
 _AUTO_DFLASH_ENV = "UNSLOTH_AUTO_DFLASH"
-# Predicted spill: the target's device bytes (GGUF minus host-pinned lookup tables, plus the projector and a KV
-# floor) times this margin exceed the free VRAM of the GPUs Studio may pick. The margin keeps a target that fits
-# with ~10% to spare on MTP; a 24 GB card with Qwen4-35B-A3B UD-Q4_K_XL is predicted to spill, a 32 GB one is not.
 _AUTO_DFLASH_SPILL_MARGIN = 1.1
 _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
-# Above this spill ratio Auto keeps MTP. NOT a measured edge: it sits between the two measured points (1.05 won,
-# 1.59 lost); 20 GB-class cards and ratios in between are untested.
+# Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
+# Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 
 
@@ -6974,12 +6964,10 @@ def _auto_dflash_mode() -> str:
 
 
 def _auto_dflash_enabled() -> bool:
-    """Auto prefers a DFlash sidecar on every load (UNSLOTH_AUTO_DFLASH=1)."""
     return _auto_dflash_mode() == "on"
 
 
 def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
-    """A mild predicted spill: over the margin, at most _AUTO_DFLASH_MAX_SPILL_RATIO."""
     free = sum(max(0, int(f)) for f in free_mib) * 1024 * 1024
     if free <= 0 or device_bytes <= 0:
         return False
@@ -9548,10 +9536,8 @@ _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
 # spilled card measured, flat in context; 3 lost low-acceptance prose on a 3090.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
-# Qwen4 (12-11): 3 beat 2 on both turns of Studio's tool loop, +11% / +21% on a spilled 16 GB 5070 Ti and
-# +9% / +2% on a spilled 4090 (prose single prompts were 4% behind on 16 GB).
+# Qwen4 (12-11): 3 beat 2 on both turns of Studio's tool loop on spilled 4090 and 16 GB cards.
 _SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT = 3
-# Sets both depths above.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
 
 
@@ -14483,7 +14469,6 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         extra_args: Optional[list[str]] = None,
     ) -> bool:
-        """Unset UNSLOTH_AUTO_DFLASH: a Qwen4 target predicted to spill mildly on CUDA (_auto_dflash_spill_predicted)."""
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:

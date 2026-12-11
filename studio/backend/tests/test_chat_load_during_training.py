@@ -1922,8 +1922,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                     return self.route._estimate_gguf_required_gb(chosen, **kw)
 
             unset = _estimate(None, speculative_type = "auto")
-            # The loader picks DFlash for a Qwen4 target only on a mild predicted spill; the estimate
-            # reads no device, so it charges the larger of the two drafters for any Qwen4 target.
             unset_qwen4 = _estimate(None, qwen4 = True, speculative_type = "auto")
             unset_qwen4_big_dflash = _estimate(None, qwen4 = qwen4_big_cfg, speculative_type = "auto")
             off = _estimate("0", qwen4 = True, speculative_type = "auto")

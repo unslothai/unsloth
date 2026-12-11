@@ -15288,9 +15288,7 @@ def _estimate_gguf_required_gb(
             and not _draft_pinned_to_cpu
         )
         # Auto skips DFlash when extras own --spec-type or name their own drafter; the loader uses that one.
-        # Auto prices DFlash where the loader may prefer it: UNSLOTH_AUTO_DFLASH=1, or (unset) a Qwen4 target, which
-        # the loader moves to DFlash when its experts are predicted to spill mildly on CUDA. That call reads free VRAM,
-        # and this estimate touches no device, so it charges the larger of the two drafters (_auto_dflash_undecided).
+        # Unset Qwen4 may load DFlash by free VRAM, which this estimate can't read: charge the larger drafter.
         _auto_dflash = (
             _spec_mode == "auto"
             and not _extra_args_own_spec
