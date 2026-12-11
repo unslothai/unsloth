@@ -743,7 +743,9 @@ def run_drafter_phase(
         from datasets import Dataset
 
         train_dataset = Dataset.from_list(examples)
-        seed = int(config.get("random_seed") or 3407)
+        # 0 is a valid seed; only a missing or None one takes the default (as the fine-tune does).
+        _raw_seed = config.get("random_seed")
+        seed = 3407 if _raw_seed is None else int(_raw_seed)
         steps = int(cfg.get("draft_steps") or 3)
         ckpt_dir = os.path.join(output_dir, "drafter_tmp")
         callback = _progress_callback(event_queue, strategy, should_stop)
