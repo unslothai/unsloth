@@ -70,17 +70,18 @@ def test_legacy_q4_requantizer_matches_ggml_on_edge_blocks(ggml_type):
     assert hashlib.sha256(blocks.numpy().tobytes()).hexdigest() == _GGML_LEGACY_Q4_EDGES[ggml_type]
 
 
-# quantize_row_q4_K_ref sha256 for three blocks whose Q4_K / Q5_K bytes move when av_x = sqrt(...) is 1 ulp off.
+# quantize_row_q{4,5}_K_ref sha256 for blocks whose bytes move when av_x = sqrt(...) is 1 ulp off:
+# the first three move Q4_K, the last moves Q5_K.
 _GGML_SQRT_EDGES = {
-    12: "adccfe7bf96d8af72533d0e553b76b91f0fc92b4d26b9f901d6232ede9c6a44b",
-    13: "0d900c444aa59a342af321c8c4c8f537f0ad5c7166437a8a34ebccd6272f1e2a",
+    12: "1ea193e91a3ac466eade55e03bdf72d9a18a8c37ca06cd6c96e8dc35bad3adad",
+    13: "81b4407ff0f3a6ab98caaccbf94f3857df74f7b532653cc59171953caff8daff",
 }
 
 
 def _sqrt_edge_input():
-    rng = np.random.default_rng(3)
-    x = (rng.standard_normal((32768, 256)) * 0.02).astype(np.float32)
-    return torch.from_numpy(x[[1121, 12390, 18951]])
+    q4 = (np.random.default_rng(3).standard_normal((18952, 256)) * 0.02).astype(np.float32)
+    q5 = (np.random.default_rng(4).standard_normal((5593, 256)) * 0.02).astype(np.float32)
+    return torch.from_numpy(np.concatenate([q4[[1121, 12390, 18951]], q5[[5592]]]))
 
 
 @pytest.mark.parametrize("ggml_type", sorted(_GGML_SQRT_EDGES))
