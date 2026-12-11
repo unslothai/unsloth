@@ -74,7 +74,6 @@ _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
 _BNB_PAGED_MIN = 100_000
-# Device types whose AdEMAMix 8-bit kernel indexes absmax1 flat (fsdp2_bnb_optim._ADEMAMIX_FLAT_DEVICES).
 _BNB_ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
 
 
@@ -183,8 +182,7 @@ def state_bytes_fn(
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
-    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world. device: where the shards step
-    (default each weight's own device), which decides AdEMAMix 8-bit's float32 fallback for ragged shards."""
+    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     kwargs_built = options is not None
     options = options or {}
@@ -199,8 +197,7 @@ def state_bytes_fn(
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
         embeddings = _bnb_embedding_ids(model) if eight else set()
 
-        # fsdp2_bnb_optim keeps an AdEMAMix 8-bit shard of numel % 256 != 0 in float32 where the kernel indexes
-        # absmax1 flat (CUDA, XPU): both EMAs would share one absmax slot.
+        # As fsdp2_bnb_optim does: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
         ragged_fp32 = "ademamix" in name and (sharded or world > 1)
         flat_type = None if device is None else torch.device(device).type
 

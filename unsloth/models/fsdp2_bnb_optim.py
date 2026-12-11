@@ -186,18 +186,12 @@ def _shard_alias(local):
 _CHUNK_BLOCKS = 16384
 
 
-# Device types whose bitsandbytes AdEMAMix 8-bit kernel indexes absmax1 flat: the CUDA (and ROCm) csrc kernel and
-# the Triton kernel XPU registers both place the second EMA's absmax at absmax1.view(-1)[n // 256 + i].
 _ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
 
 
 @functools.lru_cache(maxsize = None)
 def _ademamix_flat_absmax(device_type):
-    """Whether bitsandbytes' AdEMAMix 8-bit kernel on this device type indexes absmax1 flat: its CUDA and Triton
-    (XPU) kernels read and write the second EMA's block i at absmax1.view(-1)[(n + i * 256) // 256], so with
-    n % 256 != 0 that EMA starts at slot n // 256 (sharing it with the first EMA's last block); the CPU kernel
-    keeps one row per EMA. Probed once with one step on a 300-element parameter (slot 3 is only written by the
-    row layout); a failed probe keeps the layout those kernels are known to use."""
+    """Whether this device's AdEMAMix 8-bit kernel indexes absmax1 flat: second EMA's block i at slot n // 256 + i."""
     if device_type not in _ADEMAMIX_FLAT_DEVICES:
         return False
     try:
@@ -221,11 +215,8 @@ def _ademamix_second_offset(n, blocks, device):
 
 
 def _ademamix_saved_offset(absmax, n, device):
-    """The second EMA's first slot in a saved absmax1 (2, blocks): the layout of the kernel on `device`, the
-    device type the codes are stepped on. Only one fact is read from the data: the flat layout never writes the
-    last slot, so a nonzero last slot is the row layout (a CPU checkpoint read on CUDA). A zero last slot proves
-    nothing (the row layout leaves it zero whenever the slow EMA's last block is zero, even with a nonzero fast
-    EMA beside it), so the device decides."""
+    """Second EMA's first slot in a saved absmax1 (2, blocks), by `device`'s kernel layout. A nonzero last slot proves
+    the row layout (flat never writes it); a zero one proves nothing, as the row layout can zero it too."""
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
@@ -332,9 +323,6 @@ def _quantize_into(
 
 
 def _quantize_ademamix_into(values, code, out_codes, out_absmax, chunk_blocks, device):
-    """AdEMAMix 8-bit state1 (2, *shape) into codes and absmax1 (2, blocks) laid out as the kernel reads them. With
-    the flat CUDA / XPU layout and n % 256 != 0 the first EMA's last block and the second EMA's first block share
-    one absmax slot: both are quantized with the larger of their two scales."""
     blocks = out_absmax.shape[1]
     n = out_codes[0].numel()
     offset = _ademamix_second_offset(n, blocks, device or out_codes.device)
@@ -414,8 +402,7 @@ class _LocalShardMixin:
             and tensor.numel() % _BLOCKSIZE
             and _ademamix_flat_absmax(tensor.device.type)
         ):
-            # bitsandbytes' CUDA / XPU AdEMAMix 8-bit kernel gives both EMAs one absmax slot when numel % 256 != 0
-            # (the second EMA's first block is off by orders of magnitude): keep such a tensor's state in 32-bit.
+            # Flat CUDA/XPU kernels share an absmax slot between EMAs when numel % 256 != 0: keep 32-bit.
             config["min_8bit_size"] = tensor.numel() + 1
         return config
 
@@ -498,8 +485,7 @@ class _LocalShardMixin:
         p,
         dtype = torch.float32,
     ):
-        # bitsandbytes' AdEMAMix pages its (2, *shape) EMA buffer from 100,000 elements with no CPU check, and its
-        # paged allocator needs CUDA managed memory; its own get_state_buffer keeps CPU state unpaged: do the same.
+        # bnb pages AdEMAMix's buffer from 100k elements with no CPU check: keep CPU buffers unpaged.
         if p.device.type == "cpu":
             return torch.zeros((2, *p.size()), dtype = dtype, device = p.device)
         return super()._get_state_double_buffer(p, dtype = dtype)

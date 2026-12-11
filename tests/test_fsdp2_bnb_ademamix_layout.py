@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes AdEMAMix under FSDP2's local-shard optimizer (fsdp2_bnb_optim), on the CPU kernels:
-
-* the absmax1 layout of saved 8-bit state follows the kernel of the device it steps on, not the data: a CPU
-  (row layout) state whose slow EMA's last block is zero while the fast EMA's is not exports and resumes exactly;
-* the CUDA and XPU (Triton) kernels share the flat layout, so XPU gets the same float32 fallback for ragged shards;
-* paged AdEMAMix steps CPU shards of 100,000+ elements (its double buffer is not paged on the CPU);
-* the FSDP2 planner prices the float32 fallback of ragged AdEMAMix 8-bit shards as allocated."""
-
 import os
 import sys
 
@@ -40,8 +32,7 @@ def _grad(tail):
 
 
 def _cancelled_slow_tail(localize):
-    # Two steps whose last element's slow EMA cancels to zero (0.75 * 0.25 + 0.25 * -0.75) while its fast EMA does
-    # not: the slow EMA's last absmax slot is zero and the fast one's is not, as the flat layout would leave them.
+    # Two steps cancel the last element's slow EMA to zero but not its fast EMA (the zero-slow-tail case).
     bo = _bo()
     p = torch.nn.Parameter(torch.zeros(_N))
     opt = bnb.optim.AdEMAMix8bit([p], lr = 1e-3, betas = _BETAS, min_8bit_size = 0)
@@ -86,8 +77,6 @@ def test_localized_cpu_save_and_resume_with_zero_slow_tail_is_exact():
 
 
 def test_xpu_kernel_layout_is_flat_like_cuda():
-    # bitsandbytes' Triton kernel (registered for XPU) places the second EMA's absmax at slot n // 256 + i, as the
-    # CUDA kernel: XPU takes the same flat-layout handling (float32 fallback for ragged shards).
     bo = _bo()
     bo._ademamix_flat_absmax.cache_clear()
     try:
@@ -123,7 +112,6 @@ def test_planner_prices_ragged_ademamix_8bit_fallback(device, monkeypatch):
     weight = net.weight
     price = fsdp2_perf.optimizer_state_bytes(net, "ademamix_8bit", device = device)
     flat = device != "cpu"
-    # the optimizer, its kernel layout set as on `device`, stepped on the CPU
     monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: flat)
     opt = bnb.optim.AdEMAMix8bit([weight], lr = 1e-3)
     assert bo.localize_bnb_optimizer(opt)
