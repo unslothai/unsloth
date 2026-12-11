@@ -15062,6 +15062,8 @@ def _demote_host_layers_before_eval(trainer):
                     pass
                 return method(owner, *args, **kwargs)
 
+            # Layer-major gradient accumulation keeps its batches with these instance wrappers in place.
+            wrapper._unsloth_layer_major_safe = True
             return wrapper
 
         trainer.__dict__[name] = _make(method)

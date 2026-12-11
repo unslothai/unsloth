@@ -511,6 +511,11 @@ def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
     assert "predict" not in trainer.__dict__
     ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 1
+    # Marked so layer-major gradient accumulation still accepts the trainer.
+    assert (
+        trainer.__dict__["predict"]._unsloth_layer_major_safe
+        and trainer.__dict__["evaluate"]._unsloth_layer_major_safe
+    )
     assert trainer.predict("ds") == "ds" and trainer.calls[-1] == ("predict", 1)
     # Already given back: a second call demotes nothing more.
     assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)

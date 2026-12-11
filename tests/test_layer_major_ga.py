@@ -1328,6 +1328,12 @@ def test_only_known_setup_wrappers_may_shadow_trainer_methods(ga):
     assert mod._instance_overrides(stub) is None
     stub._prepare_inputs = types.MethodType(transformers.Trainer._prepare_inputs, stub)
     assert mod._instance_overrides(stub) == "_prepare_inputs"
+    del stub._prepare_inputs
+    # offload_layers' evaluate / predict demotion wrappers (marked) keep the trainer eligible; an unmarked one does not.
+    stub.evaluate = lambda *a, **k: None
+    assert mod._instance_overrides(stub) == "evaluate"
+    stub.evaluate._unsloth_layer_major_safe = True
+    assert mod._instance_overrides(stub) is None
 
 
 # ---------------------------------------------------------------- round 5 review fixes (each fails without its fix)
