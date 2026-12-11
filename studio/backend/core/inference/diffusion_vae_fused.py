@@ -593,13 +593,34 @@ def _rocm_triton_ok() -> bool:
         return False
 
 
+def _diffusers_offload_hooked(module: Any) -> bool:
+    hooks = getattr(getattr(module, "_diffusers_hook", None), "hooks", None) or {}
+    return any("offload" in str(name) for name in hooks)
+
+
 def _has_offload_hook(module: Any) -> bool:
-    """An accelerate hook (sequential / leaf offload) owns this module's forward slot: leave it stock."""
-    return any(getattr(m, "_hf_hook", None) is not None for m in module.modules())
+    """An accelerate hook (sequential / leaf offload) or a diffusers offload hook (group / leaf offload) owns a
+    forward slot or the weights' placement under this module: leave it stock."""
+    return any(
+        getattr(m, "_hf_hook", None) is not None or _diffusers_offload_hooked(m)
+        for m in module.modules()
+    )
 
 
-def rocm_runtime_ok() -> bool:
-    """ROCm torch on a measured arch + a usable Triton, unless UNSLOTH_VAE_FUSED=0 or UNSLOTH_VAE_FUSED_ROCM=0."""
+def _module_card(module: Any) -> Optional[int]:
+    """The CUDA / HIP card holding the module's first on-card parameter, or None (not placed yet)."""
+    try:
+        for p in module.parameters():
+            if p.is_cuda:
+                return p.device.index
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def rocm_runtime_ok(index: Optional[int] = None) -> bool:
+    """ROCm torch with card ``index`` (default the current one) on a measured arch + a usable Triton, unless
+    UNSLOTH_VAE_FUSED=0 or UNSLOTH_VAE_FUSED_ROCM=0."""
     if fused_vae_disabled() or os.environ.get(ROCM_ENV, "").strip().lower() in _FALSE:
         return False
     try:
@@ -609,7 +630,7 @@ def rocm_runtime_ok() -> bool:
     if (
         not torch.cuda.is_available()
         or not is_rocm_torch(torch)
-        or _gfx_arch(torch) not in _ROCM_ARCHS
+        or _gfx_arch(torch, index) not in _ROCM_ARCHS
     ):
         return False
     return _rocm_triton_ok() and _toolchain_ok() and _kernels() is not None
@@ -624,7 +645,14 @@ def _rms_nchw_fusable(x: Any, norm: Any) -> bool:
         )
         and _rms_nchw_shape_ok(x, norm)
         # stock returns a differentiable result there; this kernel does not
-        and not (torch.is_grad_enabled() and (x.requires_grad or norm.gamma.requires_grad))
+        and not (
+            torch.is_grad_enabled()
+            and (
+                x.requires_grad
+                or norm.gamma.requires_grad
+                or (isinstance(norm.bias, torch.Tensor) and norm.bias.requires_grad)
+            )
+        )
     )
 
 
@@ -643,9 +671,15 @@ def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
         # same dtype and card as x: stock promotes mixed dtypes (bf16 x, fp32 gamma -> fp32 out)
         and norm.gamma.dtype == x.dtype
         and norm.gamma.device == x.device
+        # one affine element per channel: stock broadcasts a shorter gamma / bias, the kernel indexes by channel
+        and norm.gamma.numel() == x.shape[1]
         and (
             not isinstance(norm.bias, torch.Tensor)
-            or (norm.bias.dtype == x.dtype and norm.bias.device == x.device)
+            or (
+                norm.bias.dtype == x.dtype
+                and norm.bias.device == x.device
+                and norm.bias.numel() == x.shape[1]
+            )
         )
     )
 
@@ -677,12 +711,11 @@ def rms_norm_act_nchw(
 
 
 def rocm_will_install(vae: Any) -> bool:
-    return (
-        vae is not None
-        and type(vae).__name__ in _ROCM_VAES
-        and not _has_offload_hook(getattr(vae, "decoder", None) or vae)
-        and rocm_runtime_ok()
-    )
+    """The decoder's own card when it is placed (a mixed-GPU host may have another card current), else the current one."""
+    if vae is None or type(vae).__name__ not in _ROCM_VAES:
+        return False
+    dec = getattr(vae, "decoder", None) or vae
+    return not _has_offload_hook(dec) and rocm_runtime_ok(_module_card(dec))
 
 
 def install_rocm(vae: Any, logger: Any = None) -> int:
@@ -1741,10 +1774,22 @@ def uninstall(vae: Any) -> None:
     for attr in ("tiled_decode", "blend_v", "blend_h", "blend_t", "_unsloth_wide_stock_decode"):
         if getattr(vae.__dict__.get(attr), "_unsloth_vae_fused", False):
             delattr(vae, attr)
+    marked = [
+        m
+        for m in vae.modules()
+        if getattr(getattr(m, "forward", None), "_unsloth_vae_fused", False)
+        or getattr(m, "_unsloth_vae_fused", False)
+    ]
+    if any(hasattr(m.__dict__.get("forward"), "__wrapped__") for m in marked):
+        # an offload hook wrapped a fused forward after install (functools.update_wrapper copies the marker):
+        # deleting it would drop the hook. Keep every forward (a folded SiLU stays paired with its norm) and send
+        # each guarded one to its stock path, which applies the SiLU itself.
+        for m in marked:
+            m._unsloth_vae_fused_failed = True
+        marked = []
+    marked_ids = {id(m) for m in marked}
     for module in vae.modules():
-        if getattr(getattr(module, "forward", None), "_unsloth_vae_fused", False) or getattr(
-            module, "_unsloth_vae_fused", False
-        ):
+        if id(module) in marked_ids:
             try:
                 del module.forward
             except AttributeError:

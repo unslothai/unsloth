@@ -302,9 +302,20 @@ _KERNEL_CHILD = textwrap.dedent(
 )
 
 
+def _version(mod) -> tuple:
+    import re
+    m = re.match(r"(\d+)\.(\d+)", str(getattr(mod, "__version__", "")))
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
 def test_rms_nchw_kernel_matches_stock_module_interpreted(tmp_path):
-    pytest.importorskip("triton")
-    pytest.importorskip("diffusers")
+    triton = pytest.importorskip("triton")
+    pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_qwenimage21")
+    import numpy
+
+    if _version(triton) < (3, 8) and _version(numpy) >= (2, 4):
+        # the interpreter's loop bounds hit NumPy 2.4's array-to-scalar TypeError (triton#9171, fixed by #9172)
+        pytest.skip("Triton interpreter before 3.8 with NumPy >= 2.4")
     script = tmp_path / "child.py"
     script.write_text(_KERNEL_CHILD, encoding = "utf-8")
     env = {
@@ -321,3 +332,84 @@ def test_rms_nchw_kernel_matches_stock_module_interpreted(tmp_path):
         timeout = 600,
     )
     assert r.returncode == 0 and "OK" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]
+
+
+def test_install_rocm_skips_diffusers_offload_hooked_decoder(rocm, monkeypatch):
+    hooks = pytest.importorskip("diffusers.hooks.hooks")
+    _fake_kernel(monkeypatch)
+    vae = _qwen21()
+    norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
+    # diffusers leaf group offload: the hook owns the norm's forward slot (no accelerate `_hf_hook`)
+    hooks.HookRegistry.check_if_exists_or_initialize(norm).register_hook(
+        hooks.ModelHook(), "group_offloading"
+    )
+    hooked = norm.forward
+    assert not F.rocm_will_install(vae)
+    assert F.install(vae) == 0 and norm.forward is hooked
+
+
+def test_uninstall_keeps_a_hook_added_after_install(rocm, monkeypatch):
+    import functools
+
+    vae = _qwen21()
+    z = torch.randn(1, 8, 1, 6, 5)
+    with torch.inference_mode():
+        ref = vae.decode(z, return_dict = False)[0]
+    calls = _fake_kernel(monkeypatch)
+    assert F.install(vae) > 0
+    norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
+    seen = []
+
+    def hooked_forward(
+        module, *args, **kwargs
+    ):  # accelerate / diffusers style: onload, then the old forward
+        seen.append(module)
+        return old(*args, **kwargs)
+
+    old = norm.forward
+    norm.forward = functools.update_wrapper(functools.partial(hooked_forward, norm), old)
+    wrapper = norm.forward
+    F.uninstall(vae)
+    assert norm.forward is wrapper  # the hook stays in the call chain
+    calls.clear()
+    with torch.inference_mode():
+        out = vae.decode(z, return_dict = False)[0]
+    assert seen and not calls  # the hook ran, the kept fused forward took the stock path
+    assert torch.equal(out, ref)
+
+
+def test_rocm_trainable_bias_runs_stock(rocm, monkeypatch):
+    diffusers = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_qwenimage21")
+    norm = diffusers.QwenImage21RMS_norm(8, images = False, bias = True)
+    norm.gamma.requires_grad_(False)
+    x = torch.randn(1, 8, 1, 4, 6)
+    monkeypatch.setattr(F, "_rocm_device_ok", lambda _i: True)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda _s: True))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    with torch.no_grad():
+        assert F._rms_nchw_fusable(x, norm)
+    with torch.enable_grad():
+        assert not F._rms_nchw_fusable(x, norm)  # stock keeps the bias gradient
+
+
+def test_rocm_affine_length_must_match_channels(rocm):
+    diffusers = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_qwenimage21")
+    norm = diffusers.QwenImage21RMS_norm(1, images = False, bias = True)
+    x = torch.randn(
+        1, 16, 1, 4, 6
+    )  # stock broadcasts a one-element gamma / bias; the kernel would read past it
+    assert not F._rms_nchw_shape_ok(x, norm)
+    assert F._rms_nchw_shape_ok(torch.randn(1, 1, 1, 4, 6), norm)
+
+
+def test_rocm_install_reads_the_decoders_card(rocm, monkeypatch):
+    archs = {0: "gfx942", 1: "gfx1151"}
+    monkeypatch.setattr(F, "_gfx_arch", lambda _t, index = None: archs[0 if index is None else index])
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    vae = _qwen21()
+    monkeypatch.setattr(
+        F, "_module_card", lambda _m: 1
+    )  # decoder on the gfx1151, another card current
+    assert F.rocm_will_install(vae)
+    archs[0], archs[1] = "gfx1151", "gfx942"  # decoder on the unmeasured card, gfx1151 current
+    assert not F.rocm_will_install(vae)
