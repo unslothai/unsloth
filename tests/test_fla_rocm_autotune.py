@@ -48,7 +48,7 @@ def fake_fla(monkeypatch):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.setitem(sys.modules, "fla.ops.utils.cache", mod)
     monkeypatch.delenv("UNSLOTH_FLA_AUTOTUNE", raising = False)
-    monkeypatch.setattr(U, "_is_rdna_gpu", lambda: True)
+    monkeypatch.setattr(U, "_fla_rocm_configs_measured_here", lambda: True)
     return CachedAutotuner
 
 
@@ -103,7 +103,7 @@ def test_cuda_and_opt_out_keep_full_autotune(fake_fla, monkeypatch, device, env)
 
 def test_cdna_keeps_full_autotune(fake_fla, monkeypatch):
     monkeypatch.setattr(U, "DEVICE_TYPE", "hip")
-    monkeypatch.setattr(U, "_is_rdna_gpu", lambda: False)
+    monkeypatch.setattr(U, "_fla_rocm_configs_measured_here", lambda: False)
     U.patch_fla_rocm_autotune()
     assert len(fake_fla(DHU).prune_configs({})) == len(_configs())
 

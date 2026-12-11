@@ -7004,7 +7004,8 @@ def _unsloth_cache_reuses_one_config(cache):
 # goes through the LLVM AMDGPU backend serially in the training process (10-18 s for one dhu config
 # on gfx1151), so a cold first step spends most of its time there. These are the configs full
 # autotune picks on gfx1151 for Qwen3.5 gated-delta-rule shapes (K = V = 128), stable across runs.
-# Only RDNA (gfx11 / gfx12, wave32 like gfx1151) is narrowed; CDNA keeps full autotune. A kernel not
+# Only gfx115x (Strix Halo / Strix Point, where these picks were measured) is narrowed; other RDNA
+# (gfx110x, gfx12) and CDNA keep full autotune until their picks are measured. A kernel not
 # listed here, or whose listed config fla's own pruning rejects for the shape at hand, keeps full
 # autotune. UNSLOTH_FLA_AUTOTUNE=1 restores full autotune for every kernel.
 _FLA_ROCM_CONFIGS = {
@@ -7039,12 +7040,12 @@ def _fla_rocm_preferred(autotuner, configs):
     return None
 
 
-def _is_rdna_gpu():
+def _fla_rocm_configs_measured_here():
     try:
         arch = str(torch.cuda.get_device_properties(0).gcnArchName)
     except Exception:
         return False
-    return arch.startswith(("gfx11", "gfx12"))
+    return arch.startswith("gfx115")
 
 
 def patch_fla_rocm_autotune():
@@ -7053,7 +7054,7 @@ def patch_fla_rocm_autotune():
     full autotune selects on gfx1151, so the same numerics; UNSLOTH_FLA_AUTOTUNE=1 opts out."""
     if DEVICE_TYPE != "hip" or os.environ.get("UNSLOTH_FLA_AUTOTUNE", "0") == "1":
         return
-    if not _is_rdna_gpu():
+    if not _fla_rocm_configs_measured_here():
         return
     try:
         import fla.ops.utils.cache as fla_cache
