@@ -326,17 +326,11 @@ export function useTauriBackend() {
   }
 
   async function connectRemote(profile: ConnectionProfile) {
-    const generation = ++remoteGenerationRef.current;
-    // Effects schedule async connection work; a profile switch before that work runs wins.
-    await Promise.resolve();
-    if (
-      generation !== remoteGenerationRef.current ||
-      startupProfileRef.current?.kind !== "remote" ||
-      startupProfileRef.current.profile.id !== profile.id
-    ) {
-      return;
-    }
-    // Retry and the startup effect can both request the same reconnect; the first one owns it.
+    // Retry and the startup effect can both request the same reconnect; the first one
+    // owns it. The coalescing check must run before the generation bump below: a call
+    // that deferred to the in-flight attempt and still bumped the generation would
+    // invalidate that attempt's result, stranding the status at "checking" with no
+    // owner left to settle it.
     const currentTarget = getApiTarget();
     if (
       statusRef.current === "running" &&
@@ -354,6 +348,16 @@ export function useTauriBackend() {
       currentTarget.profileId === profile.id
     ) {
       // A connect for this profile is already verifying; it starts the poll on success.
+      return;
+    }
+    const generation = ++remoteGenerationRef.current;
+    // Effects schedule async connection work; a profile switch before that work runs wins.
+    await Promise.resolve();
+    if (
+      generation !== remoteGenerationRef.current ||
+      startupProfileRef.current?.kind !== "remote" ||
+      startupProfileRef.current.profile.id !== profile.id
+    ) {
       return;
     }
     stopExternalServerPoll();
@@ -434,12 +438,27 @@ export function useTauriBackend() {
     }
   }
 
-  /** Another hub needs the old account-scoped state gone before its first request. */
-  async function activateRemoteProfile(profile: ConnectionProfile) {
+  /** Another hub needs the old account-scoped state gone before its first request:
+   * activating the startup profile hands that to the startup effect, which reconciles
+   * the browser account in connectRemoteAtStartup before connecting. */
+  function activateRemoteProfile(profile: ConnectionProfile) {
     stopRemoteHubHealthPoll();
     mountedRef.current = false;
     setProfileHydrationError(null);
     setError(null);
+    activateStartupProfile({ kind: "remote", profile });
+  }
+
+  /**
+   * Every remote activation routes through here: retire the previous account's
+   * browser state before connecting. This must live at activation, not only in the
+   * selection announcement — a relaunch after selecting a saved hub never announces
+   * the switch, so without this the new process would auto-auth into the hub while
+   * the browser-account marker still names the old account, leaving its drafts and
+   * account-keyed state active under the new hub's session. When the marker already
+   * names this hub's account the check is a no-op and the connect proceeds.
+   */
+  async function connectRemoteAtStartup(profile: ConnectionProfile) {
     try {
       if (
         await switchBrowserAccountProfile(
@@ -448,14 +467,15 @@ export function useTauriBackend() {
           "/login",
         )
       ) {
-        // The reset navigates; startup hydration reconnects the selected hub.
+        // The reset navigates; the next startup hydration connects with the marker set.
         return;
       }
     } catch (cause) {
+      // Do not connect under the previous account's browser state.
       setBackendError(String(cause));
       return;
     }
-    activateStartupProfile({ kind: "remote", profile });
+    await connectRemote(profile);
   }
 
   function stopRemoteHubHealthPoll() {
@@ -1184,7 +1204,7 @@ export function useTauriBackend() {
         setBackendError(profileHydrationError);
         return;
       }
-      void connectRemote(startupProfile.profile);
+      void connectRemoteAtStartup(startupProfile.profile);
       return;
     }
 
@@ -1197,18 +1217,19 @@ export function useTauriBackend() {
     checkInstallAndStart();
   }, [tauriEventsReady, startupProfile, profileHydrationError]);
 
+  // The selection listener is registered in every client, not only in Tauri: in the
+  // browser client it is the only live-target switch there is, and without it a
+  // verified hub selection changed the saved label but not the target until a reload.
   useEffect(() => {
-    if (!isTauri) return;
-    const cleanup: (() => void)[] = [];
-    let disposed = false;
-
-    // Settings already verified the hub and synchronized its public origin. This moves the
-    // live target only after account-scoped browser state is retired for the new profile.
+    // Settings already verified the hub and synchronized its public origin. This moves
+    // the live target only after account-scoped browser state is retired for the new
+    // profile.
     function onConnectionProfileSelected(event: Event) {
       const detail = (event as CustomEvent<{ profileId?: unknown }>).detail;
       const profileId =
         typeof detail?.profileId === "string" ? detail.profileId : null;
-      // Fence any in-flight hub connection or local publication before awaiting the reset.
+      // Fence any in-flight hub connection or local publication before awaiting the
+      // reset.
       ++remoteGenerationRef.current;
       stopExternalServerPoll();
       stopRemoteHubHealthPoll();
@@ -1228,14 +1249,20 @@ export function useTauriBackend() {
       CONNECTION_PROFILE_SELECTED_EVENT,
       onConnectionProfileSelected,
     );
-    cleanup.push(() => {
+    return () => {
       if (typeof window !== "undefined") {
         window.removeEventListener(
           CONNECTION_PROFILE_SELECTED_EVENT,
           onConnectionProfileSelected,
         );
       }
-    });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    const cleanup: (() => void)[] = [];
+    let disposed = false;
 
     import("@tauri-apps/api/event").then(({ listen }) => {
       const registrations: Promise<void>[] = [];
