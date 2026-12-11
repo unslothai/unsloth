@@ -27,7 +27,6 @@ def _no_search_beyond_the_test_cache(monkeypatch):
     # A Strata catalog launch also searches the machine's other caches and scan folders, where a
     # real Qwen4 copy would be hashed. A test that wants other locations supplies them.
     from core.inference import model_cache_search
-
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: None)
 
 
@@ -1317,7 +1316,12 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         assert not (folder / reader).exists()
 
 
-def _strata_copy(hub, build, first = b"part1", second = b"part2"):
+def _strata_copy(
+    hub,
+    build,
+    first = b"part1",
+    second = b"part2",
+):
     snapshot = hub / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
     shard = snapshot / build / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
     shard.parent.mkdir(parents = True)
