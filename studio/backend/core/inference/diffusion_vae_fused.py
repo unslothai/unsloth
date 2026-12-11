@@ -558,10 +558,9 @@ _ROCM_BLOCK_S = 128
 _ROCM_BLOCK_C = 16
 
 
-_ROCM_MIN_TRITON = (
-    3,
-    8,
-)  # the measured stack; 3.7.x miscompiles runtime-bounded loops on gfx1151 (triton#11378)
+# Measured stacks: Triton 3.6 (Linux ROCm 7.13 wheels) and 3.8+ (Windows ROCm 7.14). 3.7.x miscompiles
+# runtime-bounded loops on gfx1151 (triton#11378, fixed in 3.8), so it stays stock.
+_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
 
 
 def _gfx_arch(torch: Any, index: Optional[int] = None) -> str:
@@ -588,7 +587,8 @@ def _rocm_triton_ok() -> bool:
         import triton
 
         m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
-        return bool(m) and (int(m.group(1)), int(m.group(2))) >= _ROCM_MIN_TRITON
+        v = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+        return v == _ROCM_TRITON_MEASURED[0] or v >= _ROCM_TRITON_MEASURED[1]
     except Exception:  # noqa: BLE001
         return False
 

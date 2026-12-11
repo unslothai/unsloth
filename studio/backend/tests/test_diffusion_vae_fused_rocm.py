@@ -79,8 +79,15 @@ def test_rocm_gate_needs_the_measured_triton(rocm, monkeypatch):
     assert (
         not _REAL_ROCM_TRITON_OK.__wrapped__()
     )  # 3.7.x: runtime-bounded loops miscompile on gfx1151
-    Triton.__version__ = "3.8.0"
-    assert _REAL_ROCM_TRITON_OK.__wrapped__()
+    for ok, version in (
+        (True, "3.8.0"),
+        (True, "3.10.1"),
+        (True, "3.6.0+rocm7.13.0"),
+        (False, "3.5.1"),
+        (False, "3.7.0"),
+    ):
+        Triton.__version__ = version
+        assert _REAL_ROCM_TRITON_OK.__wrapped__() is ok, version
 
 
 def test_rocm_device_check_reads_the_operand_card(monkeypatch):
