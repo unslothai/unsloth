@@ -6804,7 +6804,7 @@ def get_learned_memory(
     from core import chat_memory
     from storage import studio_db
     return {
-        **chat_memory.read(project_id),
+        **chat_memory.read(project_id, thread_id),
         "enabled": chat_memory.enabled(),
         "thread_enabled": not studio_db.get_app_setting("memory_disabled:" + thread_id, False)
         if thread_id
@@ -7013,14 +7013,14 @@ def put_memory_record(
     conn = studio_db.get_connection()
     try:
         store.ensure_schema(conn)
-        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
-        _memory_can_write(can_write)
         conn.commit()
         conn.execute("BEGIN IMMEDIATE")
+        active_profile, can_write = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        _memory_can_write(can_write)
         if payload.id:
             if payload.revision is None:
                 raise ValueError("Reload the memory before editing it.")
-            _memory_record_or_404(conn, payload.id, profile = active_profile)
+            previous = _memory_record_or_404(conn, payload.id, profile = active_profile)
             patch = {
                 key: value
                 for key, value in dict(
@@ -7037,6 +7037,8 @@ def put_memory_record(
             record = store.update_record(
                 conn, payload.id, patch, revision = payload.revision
             )
+            if previous["key"] != record["key"]:
+                store.mirror_legacy_forget(conn, {**previous, "fact": None})
         else:
             if not payload.fact:
                 raise ValueError("Provide a fact to remember.")

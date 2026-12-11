@@ -16,11 +16,15 @@ compatibility layer.
 | Forgetting | delete key | tombstones block automatic recreation; archival and supersession stay distinct |
 | Background work | none | resumable checkpoints, bounded batches, per-account workers, manual "Consolidate now" |
 | UI | key/value editor | Memory manager: search, scope, profile, pin, archive, restore, edit, delete, summary, maintenance, clear |
-| Privacy | account DB | same account DB; no cloud calls, no new service, memory off by default |
+| Privacy | account DB | same account DB, no remote embedding calls, memory off by default |
 
-Legacy key/value entries stay readable and writable. Every legacy write is
-mirrored into structured records in the same transaction, so existing tool
-calls, tests and settings keep working.
+Selected facts are sent with the chat prompt to the active inference provider.
+Facts are quoted and delimited as untrusted context. Prompt wording alone
+cannot guarantee that a model ignores instructions in a stored fact.
+
+Default-profile legacy entries stay readable and writable. Legacy writes and
+their structured counterparts share a transaction. Other profiles give the
+same tools and API a view of their own structured records.
 
 ## Files
 
@@ -31,7 +35,8 @@ calls, tests and settings keep working.
 - `backend/core/memory/dreaming.py` - checkpoints, dedupe, expiry,
   consolidation, per-account workers.
 - `backend/core/chat_memory.py` - existing facade; mirrors writes, uses V2
-  context when retrieval is enabled, legacy fallback.
+  context when retrieval is enabled. Legacy fallback is limited to the default
+  profile. Other profiles use their own recent facts when ranking is disabled.
 - `backend/routes/settings.py` - `/api/settings/memory/*` endpoints.
 - `backend/routes/inference.py` - `_connection_memory_window`, the context
   budget fix mirrored from upstream PR #22712.
@@ -274,11 +279,11 @@ Multi-account isolation (Studio Python):
 python -m pytest tests/multi_account -q -k "memory or completeness"
 ```
 
-Result after adding `tests/multi_account/factories_memory.py`: **27 passed**.
-The full multi-account matrix ran earlier at **1,219 passed, 1 failed
-(completeness)** before the memory factories existed; it has not been re-run in
-full since, so the scoped result above is the current evidence for memory route
-isolation.
+Independent review ran all 1,382 collected cases on the original V2 commit.
+After rerunning four setup-blocked cases in an equivalent writable test copy,
+1,379 passed. The remaining cases failed on Windows symlink permissions, a
+legacy auth database byte comparison reproduced on the baseline, and a
+pre-memory warm-path assertion. All six object-route batches passed.
 
 Frontend:
 
@@ -320,18 +325,19 @@ laptop vary by roughly 1.5x, so treat these as a local regression baseline.
 
 ## Live verification
 
-Ten scenarios were run against a live local `qwen4` server
-(`http://127.0.0.1:8090/v1`) with a temporary `UNSLOTH_STUDIO_HOME`, never the
-user's Studio data. Synthetic identities and facts only.
+The historical harness sent synthetic conversations to a local `qwen4` server
+and called Studio's memory functions directly. It used a temporary database.
+Scenario H was deterministic. Scenario J combined parser checks and a request
+to an unused port. No live generation was repeated during independent review.
 
 | Scenario | Result |
 |---|---|
 | A. Recall across conversations | two synthetic facts injected and recalled verbatim |
 | B. Correction | outdated handle replaced; old value gone |
 | C. Pinned conflict | tool write refused, answer explains review path, conflict queued |
-| D. Forget + dreaming + restart | forgotten fact absent after maintenance and process restart |
+| D. Forget + dreaming + restart | forgotten fact absent after maintenance and a fresh harness process |
 | E. Profile isolation | other-profile query returns UNKNOWN |
-| F. Exact duplicate consolidation | duplicate merged; one active record remains |
+| F. Exact duplicate consolidation | exact duplicate archived, separate wording of the same preference remained active |
 | G. Hypothetical/fictional rejection | no record created |
 | H. Disabled memory | no tools offered, no retrieval, dreaming skipped |
 | I. Irrelevant query | no facts injected |

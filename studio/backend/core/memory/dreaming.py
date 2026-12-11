@@ -254,6 +254,7 @@ def consolidate_scope(
                 "UPDATE memory_records SET status='archived', updated_at=?, revision=revision+1 WHERE id=?",
                 (stamp, row["id"]),
             )
+            store.mirror_legacy_forget(conn, {**row, "fact": None})
             store._event(conn, row["id"], "expire", "dreaming", {})
             changed += 1
             continue

@@ -605,6 +605,124 @@ def test_read_only_binding_blocks_the_legacy_clear(db):
     conn.close()
 
 
+@pytest.mark.parametrize("retrieval", [False, True])
+def test_non_default_chat_and_legacy_api_keep_default_memory_separate(db, monkeypatch, retrieval):
+    from core import chat_memory
+    from routes.settings import get_learned_memory
+
+    thread = {"id": "t1", "projectId": None}
+    monkeypatch.setattr(chat_memory.studio_db, "get_chat_thread", lambda _: thread)
+    db[1]["memory_retrieval_enabled"] = retrieval
+    chat_memory.update(None, "editor", "You prefer Vim.", 0)
+    conn = _conn(db)
+    store.upsert_profile(conn, "private", "Private")
+    store.bind_profile(conn, subject_type = "thread", subject_id = "t1", profile_id = "private")
+    conn.commit()
+    conn.close()
+
+    assert get_learned_memory(thread_id = "t1")["entries"] == {}
+    assert chat_memory.context("t1", 8192, query = "preferred editor")["text"] == ""
+    assert chat_memory.offer("t1")
+    assert chat_memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Emacs."}, "t1"
+    ).startswith("Memory updated:")
+    assert chat_memory.read()["entries"]["editor"]["value"] == "You prefer Vim."
+    assert "Emacs" in chat_memory.context("t1", 8192)["text"]
+    assert "Vim" not in chat_memory.context("t1", 8192)["text"]
+
+    chat_memory.offer("t1")
+    assert chat_memory.execute(
+        {"scope": "personal", "key": "editor", "value": None}, "t1"
+    ).startswith("Memory updated:")
+    assert get_learned_memory(thread_id = "t1")["entries"] == {}
+    state = chat_memory.read(thread_id = "t1")
+    chat_memory.clear(None, state["revision"], "t1")
+    assert chat_memory.read()["entries"]["editor"]["value"] == "You prefer Vim."
+
+
+def test_query_compatibility_does_not_swallow_an_internal_type_error(monkeypatch):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest, ChatMessage
+
+    calls = []
+
+    def broken_context(thread_id, limit, scheduled, *, query = None):
+        calls.append(query)
+        raise TypeError("internal() got an unexpected keyword argument 'query'")
+
+    monkeypatch.setattr(chat_memory, "context", broken_context)
+    payload = ChatCompletionRequest(
+        model = "test", messages = [ChatMessage(role = "user", content = "Synthetic query")]
+    )
+    with pytest.raises(TypeError, match = r"internal\(\)"):
+        chat_memory.apply_to_request(payload)
+    assert calls == ["Synthetic query"]
+
+
+def test_editing_a_legacy_key_drops_the_old_fact(db):
+    from core import chat_memory
+    from routes.settings import MemoryRecordPatch, put_memory_record
+
+    chat_memory.update(None, "editor", "You prefer Vim.", 0)
+    conn = _conn(db)
+    row = store.list_records(conn, scopes = [("personal", None)])[0]
+    conn.close()
+    put_memory_record(MemoryRecordPatch(
+        id = row["id"], revision = row["revision"], key = "preferred_editor", fact = "You prefer Emacs."
+    ))
+    entries = chat_memory.read()["entries"]
+    assert set(entries) == {"preferred_editor"}
+    assert entries["preferred_editor"]["value"] == "You prefer Emacs."
+
+
+def test_chat_tool_forgets_structured_only_memory(db, monkeypatch):
+    from core import chat_memory
+
+    monkeypatch.setattr(chat_memory.studio_db, "get_chat_thread", lambda _: {"projectId": None})
+    conn = _conn(db)
+    store.add(conn, scope = "personal", fact = "You prefer Vim.", key = "editor", provenance = "dreaming")
+    conn.commit()
+    assert chat_memory.read()["entries"] == {}
+    assert chat_memory.offer("t1")
+    assert chat_memory.execute(
+        {"scope": "personal", "key": "editor", "value": None}, "t1"
+    ).startswith("Memory updated:")
+    assert store.list_records(conn, scopes = [("personal", None)]) == []
+    conn.close()
+
+
+def test_dreaming_removes_expired_facts_from_legacy_memory(db):
+    from core import chat_memory
+
+    chat_memory.update(None, "temporary", "You use synthetic workspace A.", 0)
+    conn = _conn(db)
+    row = store.list_records(conn, scopes = [("personal", None)])[0]
+    store.update_record(conn, row["id"], {"expires_at": store.now_ns() - 1})
+    assert dreaming.consolidate_scope(conn, scope = "personal") == 1
+    conn.commit()
+    conn.close()
+    assert chat_memory.read()["entries"] == {}
+
+
+def test_an_over_budget_legacy_mirror_drops_the_outdated_value(db):
+    from core import chat_memory
+    from routes.settings import MemoryRecordPatch, put_memory_record
+
+    chat_memory.update(None, "padding_a", "a" * 975, 0)
+    chat_memory.update(None, "padding_b", "b" * 975, 1)
+    chat_memory.update(None, "editor", "You prefer Vim.", 2)
+    conn = _conn(db)
+    row = next(
+        row for row in store.list_records(conn, scopes = [("personal", None)])
+        if row["key"] == "editor"
+    )
+    conn.close()
+    put_memory_record(MemoryRecordPatch(
+        id = row["id"], revision = row["revision"], fact = "You prefer Emacs. " + "x" * 100
+    ))
+    assert set(chat_memory.read()["entries"]) == {"padding_a", "padding_b"}
+
+
 
 def test_legacy_injection_path_escapes_the_wrapper(db):
     from core import chat_memory
@@ -784,7 +902,9 @@ def test_a_newer_schema_version_is_left_untouched(db):
         "ON CONFLICT(key) DO UPDATE SET value='99'"
     )
     conn.commit()
-    store.ensure_schema(conn)
+    with pytest.raises(ValueError, match = "newer Studio memory version"):
+        store.add(conn, scope = "personal", fact = "A synthetic fact.")
+    assert conn.execute("SELECT COUNT(*) FROM memory_records").fetchone()[0] == 0
     version = conn.execute(
         "SELECT value FROM memory_meta WHERE key='schema_version'"
     ).fetchone()[0]

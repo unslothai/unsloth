@@ -231,6 +231,10 @@ def fts_available(conn: sqlite3.Connection) -> bool:
     return _meta_get(conn, "fts_available") == "1"
 
 
+class UnsupportedSchemaVersion(ValueError):
+    """The memory tables were written by a newer Studio version."""
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Create tables, indexes, FTS triggers and import legacy entries once."""
     try:
@@ -239,12 +243,11 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         stored = None
     if stored is not None:
         try:
-            if int(stored) > SCHEMA_VERSION:
-                # A newer build wrote this database. Do not rewrite its schema
-                # or migrate on top of data this code does not understand.
-                return
+            version = int(stored)
         except ValueError:
-            pass
+            version = 0
+        if version > SCHEMA_VERSION:
+            raise UnsupportedSchemaVersion("This database requires a newer Studio memory version.")
     try:
         if (
             stored == str(SCHEMA_VERSION)
@@ -436,6 +439,9 @@ def mirror_legacy_record(conn: sqlite3.Connection, record: dict) -> None:
         source_thread_id = record.get("source_thread_id"),
     )
     if _legacy_size(updated) > 2048:
+        if record["key"] in entries:
+            del entries[record["key"]]
+            _legacy_save(conn, scope_key, record.get("project_id"), revision + 1, entries)
         return
     _legacy_save(conn, scope_key, record.get("project_id"), revision + 1, updated)
 

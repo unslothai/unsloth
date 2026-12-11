@@ -37,8 +37,8 @@ new service, a mandatory LLM or a cloud call.
   `<remembered_facts>` wrapper.
 - Tombstones (hash only), conflicts, summaries, profiles, bindings, bounded
   audit events and dreaming checkpoints as sibling tables.
-- Legacy `learned_memory` stays authoritative for compatibility: migration is
-  one-shot and every legacy write is mirrored in the same transaction.
+- The default profile keeps a transactional `learned_memory` mirror for
+  compatibility. Migration is one-shot. Other profiles use structured storage.
 
 ### 4. User-facing improvements
 
@@ -107,6 +107,12 @@ inference time.
   passed**.
 - Memory multi-account subset -> **27 passed** after adding
   `tests/multi_account/factories_memory.py`.
+- Independent review on the original V2 commit ran all 1,382 account cases.
+  After rerunning four setup-blocked cases, 1,379 passed. The three remaining
+  failures involved Windows symlinks, the legacy auth byte comparison and a
+  pre-memory warm-path expectation. All six object-route batches passed.
+- Follow-up verification -> **107 passed** for memory lifecycle, scheduled
+  memory and direct inference passthrough, including the new regressions.
 - `npm run typecheck`, `npm run build`, memory frontend tests -> pass.
 - Full frontend suite: 18,837/18,850, 11 skipped, 2 failures caused by missing
   files in this sparse worktree (`.github/workflows/model-catalog-network-check.yml`,
@@ -115,13 +121,15 @@ inference time.
 
 ### 11. Live-model evidence
 
-Ten scenarios (A-J) on a local quantized `qwen4` via `127.0.0.1:8090`, isolated
-`UNSLOTH_STUDIO_HOME`, synthetic facts: recall, correction, pinned conflict,
-forget + dreaming + restart, profile isolation, exact duplicate consolidation,
-hypothetical rejection, disabled behavior, irrelevant-query suppression,
-malformed/unavailable inference. All passed. G/H/J include deterministic backend
-checks; the rest include real generation. Smoke-level evidence on one model, not
-a guarantee across models.
+Historical smoke evidence used synthetic facts, a local quantized `qwen4` model
+and direct calls to Studio memory functions. Model responses covered recall,
+correction, pinned conflict, forgetting, profile separation and fictional or
+hypothetical prompts. Forgetting was checked again after maintenance in a fresh
+harness process. The exact duplicate was archived and a separately worded fact
+remained active. An unrelated query included only the pinned fact. Disabled
+memory and malformed payloads were checked deterministically. An unavailable
+endpoint was simulated using an unused port. Independent review reused the
+recorded generations.
 
 ### 12. Screenshots
 
@@ -140,12 +148,14 @@ mobile. All content synthetic.
   only.
 - In-process daemon worker; no OS supervision.
 - No forensic erasure guarantee (WAL/backups).
+- Selected facts travel with prompts sent to the configured inference provider.
+  Quoting and delimiters reduce prompt-injection risk. Model compliance varies.
 
 ### 14. Overlapping upstream work
 
 - #16906 (bounded memory) is merged and preserved.
-- #22697 edits the memory `offer()` path; this branch keeps the same call shape
-  but adds conflict handling, so expect a small merge decision there.
+- #22697 merged upstream with explicit project memory scope guidance. Preserve
+  that guidance when integrating `offer()`.
 - #22712 edits the connection memory budget; `_connection_memory_window` here
   mirrors it and should be dropped if #22712 merges first.
 - No dependency on #22530 or #22531. This branch applies alone.
