@@ -85,7 +85,6 @@ def test_recommend_max_seq_length_picks_smallest_covering_bucket():
     assert recommend([3100]) == 4096
     assert recommend([300000]) == 262144
     assert recommend([3100], types.SimpleNamespace(model_max_length = 2048)) == 2048
-    # No-limit sentinel is ignored.
     assert recommend([3100], types.SimpleNamespace(model_max_length = int(1e30))) == 4096
 
 

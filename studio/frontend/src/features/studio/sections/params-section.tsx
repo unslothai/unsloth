@@ -108,7 +108,6 @@ export function ParamsSection({
   const hasSelectedDataset = Boolean(
     store.datasetSource === "huggingface" ? store.dataset : store.uploadedFile,
   );
-  // Same models the token preview serves: embeddings train no chat tokens.
   const canAutoDetectContextLength =
     Boolean(store.selectedModel) &&
     !store.isEmbedding &&

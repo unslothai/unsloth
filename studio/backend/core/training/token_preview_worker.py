@@ -34,7 +34,6 @@ _STANDARD_CONTEXT_LENGTHS = (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 1
 
 
 def _recommend_max_seq_length(lengths: list[int], tokenizer: Any = None) -> int | None:
-    """Smallest standard context length covering the longest row, capped at a real tokenizer limit."""
     valid = [int(n) for n in lengths if isinstance(n, (int, float)) and n > 0]
     if not valid:
         return None
@@ -425,7 +424,6 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         "bos_token": getattr(tokenizer, "bos_token", None),
         "eos_token": getattr(tokenizer, "eos_token", None),
         "example_text": example_text,
-        # Over the whole pool, not just the shown samples: what Auto-detect sizes the context to.
         "max_row_tokens": max(pool_lengths, default = None),
         "recommended_max_seq_length": _recommend_max_seq_length(pool_lengths, tokenizer),
     }
