@@ -320,7 +320,6 @@ class _Ops(TorchDispatchMode):
 @pytest.mark.parametrize("K", [65, 127, 154, 1495])
 @pytest.mark.parametrize("wide_a", [True, False])
 def test_eager_tail_reads_last_tokens_in_place(ktail, K, wide_a):
-    # Eager tail: one masked copy of the smaller operand's last 64 tokens, no fills, two GEMMs.
     ktail(True)
     g = torch.Generator().manual_seed(K)
     M, N = (96, 8) if wide_a else (8, 96)
@@ -336,12 +335,11 @@ def test_eager_tail_reads_last_tokens_in_place(ktail, K, wide_a):
 
 
 def test_eager_tail_misaligned_view_falls_back(ktail):
-    # A view that would start off a 16-byte boundary takes the zero-padded copies instead.
     ktail(True)
     K, M, N = 101, 3, 5
     g = torch.Generator().manual_seed(1)
     a = torch.randn(K, M, generator = g).t()
-    b = torch.randn(K, N, generator = g)  # b tail is the view: 37 * 5 * 4 bytes is off 16
+    b = torch.randn(K, N, generator = g)
     assert b[K - 64 :].data_ptr() % 16
     out = torch.empty((M, N))
     with _Ops() as rec:
@@ -351,7 +349,6 @@ def test_eager_tail_misaligned_view_falls_back(ktail):
 
 
 def test_tail_mask_cached_outside_inference_mode(ktail, monkeypatch):
-    # A mask first built under inference_mode must stay usable by later autograd-tracked calls.
     monkeypatch.setattr(fast_lora, "_KTAIL_KEEP", {})
     with torch.inference_mode():
         keep = fast_lora._ktail_keep(5, torch.device("cpu"))

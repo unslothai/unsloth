@@ -488,9 +488,6 @@ def _tokens_addmm_(out, a, b, alpha):
     K = a.shape[1]
     K0 = K - K % _KTAIL
     if K0 and not _is_compiling():
-        # Eager: the tail GEMM reads the last 64 tokens in place, overlapping the main GEMM; only
-        # the smaller operand's tail is copied, with the overlapping tokens zeroed (one launch
-        # instead of two fills and two copies). The in-place view must start 16-byte aligned.
         tail_a, tail_b = a[:, K - _KTAIL :], b[K - _KTAIL :]
         copy_a = a.shape[0] <= b.shape[1]
         if (tail_b if copy_a else tail_a).data_ptr() % 16 == 0:
