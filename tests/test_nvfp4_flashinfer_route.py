@@ -90,8 +90,6 @@ def test_a_flashinfer_refusal_turns_the_route_off(N, monkeypatch):
 
 
 def _shape_cached_mm(N, capturing, message):
-    # Stands in for FlashInfer's native runner: compiled entries are per shape, and a cold shape
-    # refuses to compile while the stream is capturing (raised before any launch).
     compiled, calls = set(), []
     dense = _fake_mm(N, [])
 
@@ -123,13 +121,13 @@ def test_a_cold_shape_during_capture_keeps_the_route(N, monkeypatch, message):
     run = lambda M: N._nvfp4_matmul_fwd_flashinfer(
         torch.randn(M, 256, dtype = torch.bfloat16), packed, scale, gs
     )
-    assert run(1) is not None  # eager: compiles M=1
+    assert run(1) is not None
     capturing[0] = True
-    assert run(2) is None  # cold M=2 during capture: this call falls back
+    assert run(2) is None
     assert N._FLASHINFER is mm
-    assert run(1) is not None  # warmed M=1 still takes the native route during capture
+    assert run(1) is not None
     capturing[0] = False
-    assert run(2) is not None  # an eager call warms M=2
+    assert run(2) is not None
     assert calls == [1, 1, 2] and N._FLASHINFER is mm
 
 

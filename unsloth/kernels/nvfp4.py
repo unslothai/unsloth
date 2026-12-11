@@ -1124,8 +1124,7 @@ def _capturing_on(X):
 
 
 def _flashinfer_capture_refusal(error, X):
-    # The native runner raises "Warm ... before (graph) capture" when a CUDA graph captures a shape it has
-    # not compiled yet. Nothing launched, and an eager call at that shape compiles it, so the route stays on.
+    # Matches FlashInfer's refusal for a cold shape captured in a CUDA graph; an eager call warms it.
     if type(error) is not RuntimeError:
         return False
     message = str(error)
@@ -1160,7 +1159,7 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
         if _raw_launch_declined(X, packed, sf, alpha):
             raise
         if _flashinfer_capture_refusal(error, X):
-            return None  # this shape is cold; fall back for this call and keep the route for warmed shapes
+            return None
         # Refusals raise before any launch, so falling back is safe; any other error disables the route.
         _FLASHINFER = False
         print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")
