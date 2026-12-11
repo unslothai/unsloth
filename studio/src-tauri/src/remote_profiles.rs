@@ -21,6 +21,12 @@ use url::Url;
 const MIRROR_FILE: &str = "remote-hub-origins-v1.json";
 const MIRROR_VERSION: u32 = 1;
 pub const HUB_URLS_ENV: &str = "UNSLOTH_STUDIO_HUB_URLS";
+/// The launcher-provided `HUB_URLS_ENV` value, recorded before the mirror is merged in.
+/// A relaunched process inherits the merged environment its predecessor set, so without
+/// this record the predecessor's mirrored origins are indistinguishable from explicit
+/// launcher configuration — a removed hub would return to the CSP, and an emptied
+/// mirror would leave the inherited value standing.
+const HUB_URLS_LAUNCHER_ENV: &str = "UNSLOTH_STUDIO_HUB_URLS_LAUNCHER";
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(8);
 const STUDIO_SERVICE: &str = "Unsloth UI Backend";
 
@@ -128,17 +134,36 @@ fn merged_environment_value(existing: &str, mirrored: &[String]) -> String {
     sanitize_origins(configured.into_iter().chain(mirrored.iter().cloned())).join(";")
 }
 
+/// The environment update for one launch: the value `HUB_URLS_ENV` should hold, and
+/// the launcher value to record for a relaunched successor. `recorded_launcher` is
+/// present only when a previous process already merged the mirror into `inherited`;
+/// when it is absent, `inherited` is the launcher's own configuration.
+fn planned_environment(
+    inherited: Option<&str>,
+    recorded_launcher: Option<&str>,
+    mirrored: &[String],
+) -> (Option<String>, String) {
+    let launcher = recorded_launcher.or(inherited).unwrap_or_default().to_string();
+    let merged = merged_environment_value(&launcher, mirrored);
+    let value = if merged.is_empty() { None } else { Some(merged) };
+    (value, launcher)
+}
+
 /// Called by main before the Tauri builder creates any webview.
 pub fn load_hub_urls_into_environment(config_dir: &Path) {
     let mirrored = read_origins(config_dir);
-    if mirrored.is_empty() {
-        return;
+    let inherited = std::env::var(HUB_URLS_ENV).ok();
+    let recorded_launcher = std::env::var(HUB_URLS_LAUNCHER_ENV).ok();
+    let (value, launcher) = planned_environment(
+        inherited.as_deref(),
+        recorded_launcher.as_deref(),
+        &mirrored,
+    );
+    match value {
+        Some(value) => std::env::set_var(HUB_URLS_ENV, value),
+        None => std::env::remove_var(HUB_URLS_ENV),
     }
-    let existing = std::env::var(HUB_URLS_ENV).unwrap_or_default();
-    let merged = merged_environment_value(&existing, &mirrored);
-    if !merged.is_empty() {
-        std::env::set_var(HUB_URLS_ENV, merged);
-    }
+    std::env::set_var(HUB_URLS_LAUNCHER_ENV, launcher);
 }
 
 fn synchronize_with_launch(
@@ -362,5 +387,42 @@ mod tests {
             ),
             "http://studio.tail1234.ts.net:8000;https://legacy.example.com;https://studio.example.com"
         );
+    }
+
+    #[test]
+    fn a_relaunch_does_not_resurrect_removed_mirror_origins() {
+        // First launch: no launcher configuration, the mirror holds hub A.
+        let (value, launcher) = planned_environment(None, None, &["https://a.example.com".to_string()]);
+        assert_eq!(value.as_deref(), Some("https://a.example.com"));
+        assert_eq!(launcher, "");
+        // The user removes A and adds B. The relaunch inherits the merged value,
+        // but the recorded launcher value (empty) identifies it as self-set, so
+        // only the current mirror applies.
+        let (value, _) = planned_environment(
+            value.as_deref(),
+            Some(&launcher),
+            &["https://b.example.com".to_string()],
+        );
+        assert_eq!(value.as_deref(), Some("https://b.example.com"));
+        // Removing every hub clears the variable instead of leaving B behind.
+        let (value, _) = planned_environment(value.as_deref(), Some(""), &[]);
+        assert_eq!(value, None);
+    }
+
+    #[test]
+    fn explicit_launcher_configuration_survives_relaunches() {
+        let (value, launcher) = planned_environment(
+            Some("hub.example.com"),
+            None,
+            &["https://a.example.com".to_string()],
+        );
+        assert_eq!(launcher, "hub.example.com");
+        assert_eq!(
+            value.as_deref(),
+            Some("https://a.example.com;https://hub.example.com")
+        );
+        // A later relaunch with an emptied mirror keeps only the launcher's origin.
+        let (value, _) = planned_environment(value.as_deref(), Some(&launcher), &[]);
+        assert_eq!(value.as_deref(), Some("https://hub.example.com"));
     }
 }
