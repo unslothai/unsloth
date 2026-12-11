@@ -74,7 +74,6 @@ export interface ParallelOverride {
   gpuIds: number[] | null;
   /** Only sent with "custom", e.g. "dp=2,tp=2". */
   spec: string;
-  /** Only sent with "fsdp2". */
   rowShardedEmbedding?: boolean;
 }
 
