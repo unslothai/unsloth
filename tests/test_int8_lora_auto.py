@@ -465,3 +465,32 @@ def test_recorded_fraction_applies_to_the_current_device(monkeypatch):
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 0.25)
     assert _utils._memory_fraction(None) == 0.25
+
+
+def _per_block_swapped(model):
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    return model
+
+
+def test_per_block_block_swap_keeps_the_automatic_int8_base_off(geforce, capsys):
+    model = _per_block_swapped(_model())
+    assert f8t.int8_lora_auto_reason(model) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
+    assert f8t.int8_lora_from_env(model) is None
+    out = capsys.readouterr().out
+    assert "automatic int8 LoRA base is off" in out and "UNSLOTH_LORA_BASE_INT8=1" in out
+    wrapper = types.SimpleNamespace(base_model = types.SimpleNamespace(model = model))
+    assert f8t.int8_lora_auto_reason(wrapper) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
+
+
+def test_single_buffer_block_swap_keeps_the_automatic_int8_decision(geforce):
+    assert f8t.int8_lora_auto_reason(_model()) is None
+    assert f8t.int8_lora_from_env(_model()) == "int8_lora_rotated"
+    model = _model()
+    model.__dict__["_unsloth_block_swap_per_block"] = False
+    assert f8t.int8_lora_auto_reason(model) is None
+
+
+def test_per_block_block_swap_leaves_an_explicit_int8_request_alone(geforce, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    model = _per_block_swapped(_model())
+    assert f8t.int8_lora_from_env(model) == "int8_lora_rotated"

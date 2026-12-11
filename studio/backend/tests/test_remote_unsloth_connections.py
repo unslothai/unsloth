@@ -175,6 +175,7 @@ def _route(
     provider_type: str,
     handshake = HANDSHAKE,
     ui_events: bool = True,
+    private: Optional[dict] = None,
     **fields,
 ) -> str:
     def relayed(*args, **kwargs):
@@ -197,6 +198,8 @@ def _route(
             enable_tools = True,
             **{"permission_mode": "off", **fields},
         )
+        for name, value in (private or {}).items():
+            setattr(payload, name, value)
 
         async def go() -> None:
             try:
@@ -221,6 +224,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
     assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
     assert _route(monkeypatch, remote, compact_context = True) == "local"
+    scoped = {"_scheduled_mcp_server_ids": frozenset({"srv-1"})}
+    assert _route(monkeypatch, remote, mcp_enabled = True, private = scoped) == "local"
     assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
     assert _route(monkeypatch, remote, permission_mode = "full") == "local"
     assert _route(monkeypatch, remote, sandbox_level = "low") == "local"

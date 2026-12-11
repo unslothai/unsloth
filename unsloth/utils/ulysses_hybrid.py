@@ -859,16 +859,16 @@ def _flash_int32_groups(module, implementation, seq_info, cu, total, local_heads
     return groups
 
 
-def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups):
-    """Exact: documents attend only inside themselves."""
-    cu = kwargs["cu_seq_lens_q"]
+def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups, offsets):
+    """Exact: documents attend only inside themselves. `offsets` is the [2, N] Q / K cu_seqlens pair."""
     outs = []
     for first, end, start, stop, longest in groups:
-        group_cu = cu[first : end + 1] - start
+        # One subtraction keeps Q / K distinct tensors (Flash rejects a duplicate input under compile).
+        group_cu = offsets[:, first : end + 1] - start
         group_kwargs = {
             **kwargs,
-            "cu_seq_lens_q": group_cu,
-            "cu_seq_lens_k": group_cu,
+            "cu_seq_lens_q": group_cu[0],
+            "cu_seq_lens_k": group_cu[1],
             "max_length_q": longest,
             "max_length_k": longest,
         }
@@ -948,19 +948,23 @@ def _ulysses_hf_attention(
 
     window = _sliding_window(module, kwargs)
     chunk_rows = 0
-    int32_groups = None
+    int32_groups = offsets = None
     if _is_flash(implementation):
         # Flash takes the window and the softcap as arguments, and documents as cu_seqlens.
         mask = None
         if cu_seqlens is not None:
-            from .packing import cover_padded_cu_seqlens
+            from .packing import cover_padded_cu_seqlens_qk
 
             # Padding to the cp multiple sits after the last document: its own segment. Host lengths, cached
             # per batch: no device read per layer.
-            cu, longest = cover_padded_cu_seqlens(seq_info, total)
-            cu = cu.to(device = query.device, dtype = torch.int32)
+            offsets, longest = cover_padded_cu_seqlens_qk(seq_info, total)
+            offsets = offsets.to(device = query.device, dtype = torch.int32)
+            cu = offsets[0]
             kwargs.update(
-                cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest
+                cu_seq_lens_q = cu,
+                cu_seq_lens_k = offsets[1],
+                max_length_q = longest,
+                max_length_k = longest,
             )
             # flash-attn < 2.8 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
             int32_groups = _flash_int32_groups(
@@ -991,7 +995,9 @@ def _ulysses_hf_attention(
             chunk_rows,
         )
     elif int32_groups is not None:
-        out = _flash_document_groups(shard, query, key, value, attention_fn, kwargs, int32_groups)
+        out = _flash_document_groups(
+            shard, query, key, value, attention_fn, kwargs, int32_groups, offsets
+        )
     else:
         out, _ = attention_fn(shard, query, key, value, mask, **kwargs)
     # [B, T, H / N, D] -> [B, T / N, H, D]

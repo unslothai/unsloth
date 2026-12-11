@@ -10,6 +10,17 @@ const FALLBACK_NAMES: Record<string, string> = {
   sglang: "SGLang",
 };
 
+const ENGINE_STAGES: Record<string, "alpha" | "beta"> = {
+  strata: "alpha",
+  tabbyapi: "alpha",
+  vllm: "beta",
+  sglang: "beta",
+};
+
+export function engineStage(id: ManagedEngineId): "alpha" | "beta" | undefined {
+  return Object.hasOwn(ENGINE_STAGES, id) ? ENGINE_STAGES[id] : undefined;
+}
+
 export function isManagedEngineId(value: unknown): value is ManagedEngineId {
   return typeof value === "string" && value.trim() !== "" && value !== "auto";
 }
@@ -55,6 +66,21 @@ export function engineForModel(
 
 export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
   return isGguf && engineForModel(engine, true) !== "auto";
+}
+
+/** A GGUF pick is checked against llama.cpp's cards: a Vulkan build numbers them differently, and a CPU-only build pins none. */
+export function engineGpusPickable(
+  isGguf: boolean,
+  system: {
+    gpu?: { gguf_gpu_ids_supported?: boolean } | null;
+    inference_gpu?: { backend?: string | null } | null;
+  },
+): boolean {
+  return (
+    !isGguf ||
+    (system.inference_gpu?.backend !== "vulkan" &&
+      system.gpu?.gguf_gpu_ids_supported !== false)
+  );
 }
 
 export function templateOverrideForEngine(

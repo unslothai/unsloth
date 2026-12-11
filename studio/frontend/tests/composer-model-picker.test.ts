@@ -255,7 +255,7 @@ test("Run settings open inside the composer picker, not the header picker", () =
   assert.match(picker, /<ModelRowMenu/);
   assert.match(
     picker,
-    /openConfig\(modelConfigTarget\(row\.id, meta, row\.label\)\)/,
+    /openConfig\(modelConfigTarget\(row\.id, meta, row\.label, row\.variant\)\)/,
   );
   assert.match(picker, /<ModelConfigPage/);
   assert.match(picker, /forceReload: true/);
@@ -429,9 +429,19 @@ test("a quant still resolving never overrides a newer pick", () => {
   );
   assert.match(
     picker,
-    /if \(list\.length === 1\) \{\s+if \(pickSeq\.current === seq\)/,
+    /if \(list\.length === 1 && !list\[0\]\.is_strata_ple\) \{\s+if \(pickSeq\.current === seq\)/,
   );
   assert.match(picker, /const seq = supersede\(\);/);
+});
+
+test("arrow keys step over disabled lookup-table quants in both pickers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /"\[data-row-index\], \[data-quant-option\]:not\(:disabled\)"/);
+  const pickers = readSrc("features/model-picker/components/model-selector/pickers.tsx");
+  assert.match(pickers, /return el instanceof HTMLButtonElement && el\.disabled;/);
+  assert.match(pickers, /while \(isDisabledOption\(optionKeys\[nextIndex\]\)\) \{/);
 });
 
 test("composer search keeps Mac-native repos, as the header picker did", () => {
@@ -579,7 +589,7 @@ test("the composer picker carries the header picker's remaining row actions", ()
   // Load times are stamped here now that Chat has no header picker.
   assert.match(
     picker,
-    /useModelLoadTimes\(loadStampId\(checkpoint, source\?\.loaded\)\)/,
+    /useModelLoadTimes\(\s*loadStampId\(checkpoint, isExternalModelId\(checkpoint\) \|\| source\?\.loaded\),?\s*\)/,
   );
 });
 
@@ -1105,6 +1115,19 @@ test("the Connected tab lists every connection's models, favorites then newest f
       .map((r) => r.key)
       .slice(0, 2),
     ["gpt-5.4", "gpt-6-astra"],
+  );
+  // Last used leads its connection, behind favorites.
+  const usedAt = (r: PickerRow) => (r.key === "gpt-5.5" ? 2 : r.key === "gpt-5.4-mini" ? 1 : -1);
+  assert.deepEqual(
+    sortConnectedRows(gpt, (r) => r.key === "gpt-5.4", usedAt)
+      .map((r) => r.key)
+      .slice(0, 4),
+    ["gpt-5.4", "gpt-5.5", "gpt-5.4-mini", "gpt-6-astra"],
+  );
+  assert.deepEqual(
+    sortConnectedRows(connected, undefined, (r) => (r.key === "gpt-5" ? 9 : r.key === "claude-haiku" ? 5 : -1))
+      .map((r) => r.key),
+    ["claude-haiku", "claude-opus", "gpt-5"],
   );
   // Each connection keeps its own tab too.
   assert.deepEqual(
