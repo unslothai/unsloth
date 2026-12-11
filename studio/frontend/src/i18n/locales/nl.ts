@@ -1490,6 +1490,10 @@ export const nl = {
       active: "Ingeschakeld",
       inactive: "Uitgeschakeld",
       regenerate: "Installatiecode opnieuw genereren",
+      setupPending: "Openstaand",
+      setupWaiting: "Heeft nog niet ingelogd met de installatiecode.",
+      setupExpired: "De installatiecode is verlopen. Gebruik Installatiecode opnieuw genereren om een nieuwe te maken.",
+      setupPasswordNotSet: "Heeft de installatiecode gebruikt maar nog geen wachtwoord gekozen. Gebruik Installatiecode opnieuw genereren als inloggen niet lukt.",
       resetTitle: "Wachtwoord van {username} resetten?",
       resetDescription:
         "Als je de installatiecode opnieuw genereert, wordt het wachtwoord van {username} vervangen, wordt deze persoon uitgelogd en worden de bijbehorende API-sleutels ingetrokken. Geef de nieuwe code door, zodat er opnieuw een wachtwoord kan worden gekozen.",

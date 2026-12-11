@@ -1478,6 +1478,10 @@ export const cs = {
       active: "Aktivní",
       inactive: "Deaktivováno",
       regenerate: "Znovu vygenerovat kód nastavení",
+      setupPending: "Čeká",
+      setupWaiting: "Ještě se nepřihlásil pomocí kódu nastavení.",
+      setupExpired: "Platnost kódu nastavení vypršela. Nový vytvoříte pomocí Znovu vygenerovat kód nastavení.",
+      setupPasswordNotSet: "Kód nastavení byl použit, ale heslo zatím nebylo zvoleno. Pokud se nemůže přihlásit, použijte Znovu vygenerovat kód nastavení.",
       resetTitle: "Obnovit heslo účtu {username}?",
       resetDescription:
         "Opětovným vygenerováním kódu nastavení se nahradí heslo účtu {username}, uživatel bude odhlášen a jeho klíče API budou odvolány. Předejte mu nový kód, aby si mohl znovu zvolit heslo.",

@@ -1484,6 +1484,10 @@ export const es419 = {
       active: "Activada",
       inactive: "Desactivada",
       regenerate: "Regenerar código de configuración",
+      setupPending: "Pendiente",
+      setupWaiting: "Aún no inició sesión con el código de configuración.",
+      setupExpired: "El código de configuración venció. Usa Regenerar código de configuración para crear uno nuevo.",
+      setupPasswordNotSet: "Usó el código de configuración pero no eligió una contraseña. Si no puede entrar, usa Regenerar código de configuración.",
       resetTitle: "¿Restablecer la contraseña de {username}?",
       resetDescription:
         "Regenerar el código de configuración reemplaza la contraseña de {username}, cierra sus sesiones y revoca sus claves de API. Dale el código nuevo para que vuelva a elegir una contraseña.",

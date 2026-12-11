@@ -1486,6 +1486,10 @@ export const pl = {
       active: "Włączone",
       inactive: "Wyłączone",
       regenerate: "Wygeneruj nowy kod konfiguracji",
+      setupPending: "Oczekuje",
+      setupWaiting: "Jeszcze nie zalogowano się kodem konfiguracji.",
+      setupExpired: "Kod konfiguracji wygasł. Użyj opcji Wygeneruj nowy kod konfiguracji, aby utworzyć nowy.",
+      setupPasswordNotSet: "Kod konfiguracji został użyty, ale hasło nie zostało wybrane. Jeśli logowanie nie działa, użyj opcji Wygeneruj nowy kod konfiguracji.",
       resetTitle: "Zresetować hasło użytkownika {username}?",
       resetDescription:
         "Wygenerowanie nowego kodu konfiguracji zastąpi hasło użytkownika {username}, wyloguje go i unieważni jego klucze API. Przekaż mu nowy kod, aby mógł ponownie wybrać hasło.",

@@ -1415,6 +1415,10 @@ export const zhTW = {
       active: "已啟用",
       inactive: "已停用",
       regenerate: "重新產生設定碼",
+      setupPending: "待設定",
+      setupWaiting: "尚未使用設定碼登入。",
+      setupExpired: "設定碼已過期。使用「重新產生設定碼」建立新的設定碼。",
+      setupPasswordNotSet: "已使用設定碼但尚未設定密碼。如果無法登入，請使用「重新產生設定碼」。",
       resetTitle: "要重設 {username} 的密碼嗎？",
       resetDescription:
         "重新產生設定碼會取代 {username} 的密碼、將其登出，並撤銷其 API 金鑰。請將新設定碼交給對方，讓對方重新設定密碼。",

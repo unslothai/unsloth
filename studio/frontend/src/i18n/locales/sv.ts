@@ -1425,6 +1425,10 @@ export const sv = {
       active: "Aktiverat",
       inactive: "Inaktiverat",
       regenerate: "Generera ny konfigurationskod",
+      setupPending: "Väntar",
+      setupWaiting: "Har inte loggat in med konfigurationskoden än.",
+      setupExpired: "Konfigurationskoden har gått ut. Använd Generera ny konfigurationskod för att skapa en ny.",
+      setupPasswordNotSet: "Har använt konfigurationskoden men inte valt något lösenord. Använd Generera ny konfigurationskod om inloggningen inte fungerar.",
       resetTitle: "Återställa lösenordet för {username}?",
       resetDescription:
         "En ny konfigurationskod ersätter lösenordet för {username}, loggar ut användaren och återkallar dess API-nycklar. Ge användaren den nya koden så att ett nytt lösenord kan väljas.",
