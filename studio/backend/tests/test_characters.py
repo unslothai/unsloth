@@ -356,6 +356,20 @@ def test_replace_from_card_keeps_identity_favorite_and_picture(client):
     ).status_code == 404
 
 
+def test_a_book_without_limits_keeps_them_unset_so_settings_defaults_apply(client):
+    character = _import(client, json.dumps(V2).encode(), "mira.json").json()["character"]
+    book = character["characterBook"]
+    assert book["scan_depth"] == 0 and book["token_budget"] == 0
+    exported = client.get(f"/api/characters/{character['id']}/export?format=json").json()
+    assert "scan_depth" not in exported["data"]["character_book"]
+    assert "token_budget" not in exported["data"]["character_book"]
+
+    own = json.loads(json.dumps(V2))
+    own["data"]["character_book"].update({"scan_depth": 7, "token_budget": 500})
+    kept = _import(client, json.dumps(own).encode(), "own.json").json()["character"]["characterBook"]
+    assert kept["scan_depth"] == 7 and kept["token_budget"] == 500
+
+
 def test_create_validates_and_uploads_a_portrait(client):
     assert client.post("/api/characters", json = {"name": "  "}).status_code == 422
     created = client.post("/api/characters", json = {"name": "Rowan", "firstMes": "Yo."}).json()

@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import {
   BubbleChatIcon,
@@ -61,9 +62,8 @@ export function CharacterActionsMenu({
   const [deleting, setDeleting] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const copyName = () =>
-    void navigator.clipboard.writeText(character.name).then(
-      () => toast.success(t("characters.actions.nameCopied")),
-      () => toast.error(t("characters.actions.copyFailed")),
+    void copyToClipboard(character.name).then((copied) =>
+      copied ? toast.success(t("characters.actions.nameCopied")) : toast.error(t("characters.actions.copyFailed")),
     );
   return (
     <>

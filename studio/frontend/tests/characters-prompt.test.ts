@@ -868,6 +868,12 @@ test("Settings > Characters options shape the prompt: examples, reply cleanup an
 test("trimming keeps a reply with no sentence end and ends on closing quotes or markup", () => {
   assert.equal(trimIncompleteSentence("no stop at all"), "no stop at all");
   assert.equal(trimIncompleteSentence('*She smiles.* "Hello there." and the'), '*She smiles.* "Hello there."');
+  // Apostrophes, opening quotes and decimals are not sentence ends.
+  assert.equal(trimIncompleteSentence("Hello. I’m going to"), "Hello.");
+  assert.equal(trimIncompleteSentence('Hello. "I am going to'), "Hello.");
+  assert.equal(trimIncompleteSentence("It costs 3.5 coins and"), "It costs 3.5 coins and");
+  assert.equal(trimIncompleteSentence("*She waves* and then"), "*She waves*");
+  assert.equal(trimIncompleteSentence("你好。我们"), "你好。");
   assert.equal(cleanReplyText("a\n\n\n\nb", { collapseBlankLines: true }), "a\n\nb");
 });
 
