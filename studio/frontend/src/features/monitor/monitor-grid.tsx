@@ -164,6 +164,16 @@ function WidgetFrame({
   const shown = draft ?? size;
   const span = shown?.span ?? widget.span;
   const height = shown?.height;
+  const stopDrag = useRef<(() => void) | null>(null);
+
+  // Leaving edit mode or unmounting mid-drag removes the overlay, and with it
+  // the pointerup that would stop the frame loop.
+  useEffect(() => {
+    if (!editing) {
+      stopDrag.current?.();
+    }
+  }, [editing]);
+  useEffect(() => () => stopDrag.current?.(), []);
 
   // Pointer events, not HTML5 drag and drop: Tauri's native file-drop
   // handler (dragDropEnabled, on by default) intercepts HTML5 drags.
@@ -177,8 +187,6 @@ function WidgetFrame({
       return;
     }
     event.preventDefault();
-    const overlay = event.currentTarget;
-    overlay.setPointerCapture(event.pointerId);
     const box = frame.getBoundingClientRect();
     const grab = { x: event.clientX - box.left, y: event.clientY - box.top };
     const pointer = { x: event.clientX, y: event.clientY };
@@ -219,19 +227,23 @@ function WidgetFrame({
         raf = window.requestAnimationFrame(tick);
       }
     };
+    // On window: reordering moves the card's DOM node, which drops pointer
+    // capture, so events stop reaching the overlay mid-drag.
     const end = (): void => {
-      overlay.removeEventListener("pointermove", move);
-      overlay.removeEventListener("pointerup", end);
-      overlay.removeEventListener("pointercancel", end);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
       window.cancelAnimationFrame(raf);
       frame.style.transform = "";
+      stopDrag.current = null;
       if (active) {
         onDragEnd();
       }
     };
-    overlay.addEventListener("pointermove", move);
-    overlay.addEventListener("pointerup", end);
-    overlay.addEventListener("pointercancel", end);
+    stopDrag.current = end;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   }
 
   function startResize(

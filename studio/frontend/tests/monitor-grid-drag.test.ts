@@ -16,11 +16,22 @@ test("monitor cards reorder with pointer events, not HTML5 drag and drop", () =>
   assert.doesNotMatch(grid, /onDragStart=\{\(event\)/);
   assert.doesNotMatch(grid, /dataTransfer/);
   assert.match(grid, /onPointerDown=\{startDrag\}/);
-  assert.match(grid, /setPointerCapture\(event\.pointerId\)/);
+  // Window listeners: the reorder moves the dragged node, which drops capture.
+  assert.match(grid, /window\.addEventListener\("pointermove", move\)/);
+  assert.match(grid, /window\.addEventListener\("pointerup", end\)/);
   assert.match(grid, /elementsFromPoint\(pointer\.x, pointer\.y\)/);
+  // A drag cut short by leaving edit mode or unmounting stops its frame loop.
+  assert.match(grid, /if \(!editing\) \{\n\s+stopDrag\.current\?\.\(\);/);
+  assert.match(
+    grid,
+    /useEffect\(\(\) => \(\) => stopDrag\.current\?\.\(\), \[\]\);/,
+  );
   // The hide button must not start a drag.
   assert.match(grid, /closest\("\[data-no-drag\]"\)/);
-  assert.match(grid, /aria-label=\{`Hide \$\{widget\.title\}`\}[\s\S]{0,400}data-no-drag=\{true\}/);
+  assert.match(
+    grid,
+    /aria-label=\{`Hide \$\{widget\.title\}`\}[\s\S]{0,400}data-no-drag=\{true\}/,
+  );
 });
 
 test("the move and hide pill shows only on the hovered or focused card", () => {
