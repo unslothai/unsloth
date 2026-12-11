@@ -121,6 +121,7 @@ def _pipeline_decision(
     integrated,
     available,
     variant = None,
+    cast_cached = (),
 ):
     from core.inference import diffusion as dif
 
@@ -139,7 +140,13 @@ def _pipeline_decision(
     target = types.SimpleNamespace(device = "cuda", backend = backend, torch_device = "cuda")
     return (
         dif.DiffusionBackend()._small_host_decision(
-            str(tmp_path), {}, target, torch.float16, lora_active = False, variant = variant
+            str(tmp_path),
+            {},
+            target,
+            torch.float16,
+            lora_active = False,
+            variant = variant,
+            cast_cached = cast_cached,
         ),
         records,
     )
@@ -164,3 +171,10 @@ def test_pipeline_load_on_a_rocm_apu_is_left_to_the_unified_planner(monkeypatch,
 def test_pipeline_load_of_a_selected_fp16_variant_is_not_refused(monkeypatch, tmp_path):
     d, _ = _pipeline_decision(monkeypatch, tmp_path, "rocm", False, POD_AVAILABLE, variant = "fp16")
     assert d == sh.SmallHostDecision(False, "not a CUDA load")
+
+
+def test_pipeline_load_with_a_cast_cached_dit_prices_only_the_encoder(monkeypatch, tmp_path):
+    d, _ = _pipeline_decision(
+        monkeypatch, tmp_path, "rocm", False, POD_AVAILABLE, cast_cached = ("transformer",)
+    )
+    assert d.refuse is None and d.dense_host_mib == int(7672 * 1.15)
