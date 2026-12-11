@@ -546,7 +546,8 @@ def _traced(x: Any) -> bool:
     to check, the kernels drop tangents, and the self-check must not cache a verdict."""
     import torch
 
-    if torch.compiler.is_compiling():
+    # This thread only: a background compile on another thread must not drop this render to the stock path.
+    if _thread_compiling():
         return True
     try:
         functorch = getattr(torch._C, "_functorch", None)

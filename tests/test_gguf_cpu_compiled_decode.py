@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+"""Packed GGUF on CPU: block decoders switch to an Inductor-compiled copy once their eager decodes cost more than a
+compile, with bitwise equal weights, and stay eager when switched off or when compiling fails."""
+
+import numpy as np
+import pytest
+import torch
+
+from unsloth.kernels import gguf_reference as ref
+from unsloth.models import gguf_packed as gp
+
+_F16_FIELDS = {
+    "Q4_K": (0, 2),
+    "Q5_K": (0, 2),
+    "Q6_K": (208,),
+    "Q8_0": (0,),
+    "Q4_0": (0,),
+    "IQ4_XS": (0,),
+    "IQ3_XXS": (0,),
+}
+
+
+def _blocks(
+    name,
+    rows,
+    cols,
+    seed = 0,
+):
+    t = ref.GGML_TYPE_IDS[name]
+    elems, size = ref.GGML_BLOCK[t]
+    rng = np.random.default_rng(seed)
+    raw = rng.integers(0, 256, size = (rows * cols // elems, size), dtype = np.uint8)
+    scale = np.array([0.01], dtype = np.float16).view(np.uint8)
+    for offset in _F16_FIELDS[name]:
+        raw[:, offset : offset + 2] = scale
+    return torch.from_numpy(raw.reshape(rows, ref.row_bytes(t, cols)).copy())
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    monkeypatch.setattr(ref, "_CPU_DECODERS", {})
+    # 64 / 16 K-quant blocks per compiled slice: full, quarter and padded slices and the small eager decode all run.
+    monkeypatch.setattr(ref, "_CPU_COMPILE_ELEMS", 16384)
+    monkeypatch.delenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", raising = False)
+    monkeypatch.delenv("UNSLOTH_CPU_COMPILE", raising = False)
+    return monkeypatch
+
+
+def _compiles():
+    try:
+        torch.compile(lambda t: t * 2, dynamic = True)(torch.ones(4))
+        return True
+    except Exception:
+        return False
+
+
+@pytest.mark.parametrize("name", sorted(_F16_FIELDS))
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float32))
+def test_compiled_decode_is_bitwise_equal(fresh, name, dtype):
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")  # compile on the first call
+    t = ref.GGML_TYPE_IDS[name]
+    for rows, cols in ((64, 512), (33, 256), (1, 256)):
+        packed = _blocks(name, rows, cols, seed = rows)
+        eager = ref.dequantize_gguf(packed, t, (rows, cols), dtype)
+        fast = ref.dequantize_gguf(packed, t, (rows, cols), dtype, fast_cpu = True)
+        assert torch.equal(eager, fast), (name, rows, cols)
+    assert callable(ref._CPU_DECODERS[t][1])
+
+
+def test_single_block_stays_eager_and_keeps_the_compiled_decoder(fresh):
+    # A one-block decode (tiny weight, chunk tail) reads fields at odd byte offsets; compiled, IQ3_XXS raised there
+    # and the type lost its compiled decoder for the rest of the process.
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here")
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["IQ3_XXS"]
+    for rows in (8, 1, 8):
+        packed = _blocks("IQ3_XXS", rows, 256, seed = rows)
+        eager = ref.dequantize_gguf(packed, t, (rows, 256), torch.float32)
+        fast = ref.dequantize_gguf(packed, t, (rows, 256), torch.float32, fast_cpu = True)
+        assert torch.equal(eager, fast), rows
+    assert callable(ref._CPU_DECODERS[t][1])
+
+
+def test_default_slices_match_eager(monkeypatch):
+    if not _compiles():
+        pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
+    monkeypatch.setattr(ref, "_CPU_DECODERS", {})
+    monkeypatch.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q4_K"]
+    # 3072 x 1024 is three full slices; 3072 x 1280 adds a zero padded tail.
+    for rows, cols in ((3072, 1024), (3072, 1280)):
+        packed = _blocks("Q4_K", rows, cols)
+        eager = ref.dequantize_gguf(packed, t, (rows, cols), torch.bfloat16)
+        fast = ref.dequantize_gguf(packed, t, (rows, cols), torch.bfloat16, fast_cpu = True)
+        assert torch.equal(eager, fast), (rows, cols)
+    assert callable(ref._CPU_DECODERS[t][1])
+
+
+def test_compiles_only_after_eager_cost(fresh):
+    calls = []
+    fresh.setattr(ref.torch, "compile", lambda fn, **kw: calls.append(kw) or fn)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "1000")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    packed = _blocks("Q8_0", 8, 256)
+    for _ in range(3):
+        ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
+    assert calls == [] and ref._CPU_DECODERS[t][1] is None and ref._CPU_DECODERS[t][0] > 0
+    ref._CPU_DECODERS[t][0] = 1000.0
+    ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
+    assert calls == [{"dynamic": False}]
+
+
+@pytest.mark.parametrize("switch", ("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "UNSLOTH_CPU_COMPILE"))
+def test_switched_off_stays_eager(fresh, switch):
+    fresh.setattr(ref.torch, "compile", lambda *a, **k: pytest.fail("compiled"))
+    fresh.setenv(switch, "0")
+    if switch == "UNSLOTH_CPU_COMPILE":
+        fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q4_K"]
+    packed = _blocks("Q4_K", 4, 256)
+    for _ in range(2):
+        out = ref.dequantize_gguf(packed, t, (4, 256), torch.float32, fast_cpu = True)
+    assert torch.equal(out, ref.dequantize_gguf(packed, t, (4, 256), torch.float32))
+
+
+def test_compile_failure_falls_back_to_eager(fresh):
+    def broken(*args, **kwargs):
+        raise RuntimeError("no C++ compiler")
+
+    fresh.setattr(ref.torch, "compile", lambda fn, **kw: broken)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q6_K"]
+    packed = _blocks("Q6_K", 4, 256)
+    out = ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16, fast_cpu = True)
+    assert torch.equal(out, ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16))
+    assert ref._CPU_DECODERS[t][1] is False
+
+
+def test_default_reference_dequantize_never_compiles(fresh):
+    fresh.setattr(ref.torch, "compile", lambda *a, **k: pytest.fail("compiled"))
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    ref.dequantize_gguf(_blocks("Q8_0", 4, 256), t, (4, 256))
+    assert ref._CPU_DECODERS == {}
+
+
+def test_packed_linear_forward_and_dx_take_the_fast_decode(fresh):
+    seen = []
+    original = ref.dequantize_gguf
+    fresh.setattr(
+        ref, "dequantize_gguf", lambda *a, **k: seen.append(k.get("fast_cpu")) or original(*a, **k)
+    )
+    t = ref.GGML_TYPE_IDS["Q4_K"]
+    packed = _blocks("Q4_K", 8, 256)
+    x = torch.randn(3, 256)
+    y = gp._reference_linear(x, packed, t, (8, 256))
+    dx = gp._reference_linear_backward_input(torch.randn(3, 8), packed, t, (8, 256))
+    assert y.shape == (3, 8) and dx.shape == (3, 256) and seen == [True, True]
+
+
+def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
+    # A `with torch.device(...)` / set_default_device elsewhere must not move the decoded CPU weight.
+    fresh.setattr(ref.torch, "compile", lambda fn, **kw: fn)
+    fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
+    t = ref.GGML_TYPE_IDS["Q4_K"]
+    packed = _blocks("Q4_K", 64, 256)
+    with torch.device("meta"):
+        fast = ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16, fast_cpu = True)
+    assert fast.device.type == "cpu"
+    assert torch.equal(fast, ref.dequantize_gguf(packed, t, (64, 256), torch.bfloat16))

@@ -211,6 +211,8 @@ class _FakeX:
 def _reaches_later_checks(monkeypatch, x):
     reached = []
     monkeypatch.setattr(torch, "is_tensor", lambda t: True)
+    # _traced reads the same per-thread probe first; a plain eager call is not traced, so only the later check counts.
+    monkeypatch.setattr(wf, "_traced", lambda x: False)
     monkeypatch.setattr(wf, "_thread_compiling", lambda: reached.append(True) or True)
     assert wf._eligible(torch.nn.Module(), x, None, None) is False
     return bool(reached)

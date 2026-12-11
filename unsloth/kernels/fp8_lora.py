@@ -1120,7 +1120,9 @@ def attach_fp8_lora_base(module, offload: Optional[bool] = None) -> Fp8LoRABaseS
 
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
-        state = Fp8LoRABaseState(module.weight)
+        state = unpark_fp8_lora_base(module, offload_supported() if offload is None else offload)
+        if state is None:
+            state = Fp8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_fp8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)
@@ -1147,8 +1149,214 @@ def restore_fp8_lora_master(module) -> bool:
     return state.restore(module) if state is not None else False
 
 
-def detach_fp8_lora_base(module):
+# UNSLOTH_FP8_LORA_ROLLOUT_PARK: auto (default), gpu (codes stay on GPU: faster, more peak memory), 0 (off).
+_PARKED = "_unsloth_fp8_lora_parked"
+_PARK_STATS = {
+    "parked": 0,
+    "reused": 0,
+    "codes_on_gpu": 0,
+    "codes_on_host": 0,
+    "codes_dropped": 0,
+    "host_copies": 0,
+    "mismatch": 0,
+}
+
+
+def rollout_park_mode() -> Optional[str]:
+    value = os.environ.get("UNSLOTH_FP8_LORA_ROLLOUT_PARK", "1").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return None
+    return value if value in ("gpu", "host") else "auto"
+
+
+def rollout_park_enabled() -> bool:
+    return rollout_park_mode() is not None
+
+
+def _master_checksum(weight):
+    # Wrapping int32 sum of the raw bits: no cast copy, and unlike a float sum it is order independent.
+    flat = weight.detach().reshape(-1)
+    if flat.element_size() == 4 or (flat.element_size() == 2 and flat.numel() % 2 == 0):
+        return flat.view(torch.int32).sum(dtype = torch.int32)
+    return None
+
+
+def verify_parked_fp8_lora(modules):
+    by_device = {}
+    for module in modules:
+        parked = module.__dict__.get(_PARKED)
+        if parked is None:
+            continue
+        weight = module.weight
+        checksum = None
+        try:
+            if parked["state"]._weight_key(weight) == parked["key"]:
+                checksum = _master_checksum(weight)
+        except Exception:
+            checksum = None
+        if checksum is None:
+            parked["verified"] = False
+            continue
+        by_device.setdefault(checksum.device, []).append((parked, checksum))
+    for items in by_device.values():
+        now = torch.stack([checksum for _, checksum in items])
+        then = torch.stack([parked["sum"] for parked, _ in items])
+        for (parked, _), same in zip(items, (now == then).tolist()):
+            parked["verified"] = bool(same)
+
+
+def _state_tensors(state):
+    return [
+        name
+        for name, value in vars(state).items()
+        if isinstance(value, torch.Tensor) and value.is_cuda
+    ]
+
+
+def parked_code_bytes(module) -> int:
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if not _parkable(state) or _cached_host_codes(state) is not None:
+        return 0
+    return sum(
+        getattr(state, name).numel() * getattr(state, name).element_size()
+        for name in _state_tensors(state)
+    )
+
+
+def parked_master_bytes(module) -> int:
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if not _parkable(state):
+        return 0
+    return module.weight.numel() * module.weight.element_size()
+
+
+def _parkable(state):
+    # Only the plain fp8 / int8 states: their codes are a pure function of the 16-bit master.
+    from . import int8_lora
+    return (
+        state is not None
+        and type(state) in (Fp8LoRABaseState, int8_lora.Int8LoRABaseState)
+        and state.offloaded
+    )
+
+
+_HOST_CODES = "_unsloth_host_codes"
+_HOST_CODES_AT = "_unsloth_host_codes_at"
+
+
+def _cached_host_codes(state):
+    # Valid only for the quantization it copied: a later refresh() (load hook, PEFT merge) makes new codes.
+    if state.__dict__.get(_HOST_CODES_AT) != state.quantizations:
+        return None
+    return state.__dict__.get(_HOST_CODES)
+
+
+def _host_codes(state, names):
+    cache = _cached_host_codes(state)
+    if (
+        cache is not None
+        and set(cache) == set(names)
+        and all(
+            cache[name].shape == getattr(state, name).shape
+            and cache[name].dtype == getattr(state, name).dtype
+            for name in names
+        )
+    ):
+        return cache
+    state.__dict__.pop(_HOST_CODES, None)
+    cache = {}
+    for name in names:
+        value = getattr(state, name)
+        try:
+            copy = torch.empty_like(value, device = "cpu", pin_memory = True)
+        except RuntimeError:
+            return None
+        copy.copy_(value, non_blocking = True)
+        cache[name] = copy
+    state.__dict__[_HOST_CODES] = cache
+    state.__dict__[_HOST_CODES_AT] = state.quantizations
+    _PARK_STATS["host_copies"] += 1
+    return cache
+
+
+def _park(module, state, host, codes_to):
+    weight = module.weight
+    checksum = _master_checksum(weight)
+    if checksum is None:
+        return
+    names = [] if codes_to == "gpu" else _state_tensors(state)
+    cache = _host_codes(state, names) if codes_to == "host" and names else None
+    dropped = bool(names) and cache is None
+    if dropped:
+        state.__dict__.pop(_HOST_CODES, None)
+    for name in names:
+        setattr(state, name, None)
+    module.__dict__[_PARKED] = {
+        "state": state,
+        "host": host,
+        "key": state._weight_key(weight),
+        "sum": checksum,
+        "moved": [] if dropped else names,
+        "requantize": dropped,
+    }
+    _PARK_STATS["parked"] += 1
+    _PARK_STATS[
+        "codes_dropped" if dropped else ("codes_on_gpu" if codes_to == "gpu" else "codes_on_host")
+    ] += 1
+
+
+def unpark_fp8_lora_base(module, offload = True):
+    parked = module.__dict__.pop(_PARKED, None)
+    if parked is None:
+        return None
+    state, weight = parked["state"], module.weight
+    same = parked.get("verified")
+    if same is None:
+        try:
+            same = state._weight_key(weight) == parked["key"]
+            if same:
+                checksum = _master_checksum(weight)
+                same = checksum is not None and bool(torch.equal(checksum, parked["sum"]))
+        except Exception:
+            same = False
+    if not same:
+        _PARK_STATS["mismatch"] += 1
+        return None
+    with torch.inference_mode(False), torch.no_grad():
+        cache = _cached_host_codes(state) or {}
+        for name in parked["moved"]:
+            setattr(state, name, cache[name].to(state.device, non_blocking = True))
+        state.offloaded = False
+        if parked["requantize"]:
+            state._key = None
+            state.refresh(weight)
+        if offload:
+            weight.data = parked["host"]
+            state.offloaded = True
+    state._key = state._weight_key(weight)
+    _PARK_STATS["reused"] += 1
+    return state
+
+
+def drop_parked_fp8_lora(model):
+    for module in model.modules():
+        module.__dict__.pop(_PARKED, None)
+
+
+def detach_fp8_lora_base(
+    module,
+    park = False,
+    codes_to = "host",
+):
+    """Back to a 16-bit layer. park: the next attach undoes it; codes_to: gpu, host or drop (requantized on attach)."""
+    module.__dict__.pop(_PARKED, None)
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    host = None
+    if park and _parkable(state) and module.weight.device.type == "cpu":
+        host = module.weight.data
     restore_fp8_lora_master(module)
+    if host is not None:
+        _park(module, state, host, codes_to)
     module.__dict__.pop("_unsloth_fp8_lora", None)
     hook = module.__dict__.pop("_unsloth_fp8_lora_load_hook", None)
     if hook is not None:

@@ -1361,8 +1361,13 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
     if state is None:
         why = eligible_base(module)
         if why is not None:
+            module.__dict__.pop(_fp8._PARKED, None)
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
-        state = Int8LoRABaseState(module.weight)
+        state = _fp8.unpark_fp8_lora_base(
+            module, offload_supported() if offload is None else offload
+        )
+        if state is None:
+            state = Int8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)

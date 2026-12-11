@@ -157,8 +157,9 @@ def _full_value(
     p,
     value,
     layouts = None,
+    dst = None,
 ):
-    """Collective over the group sharding `p`: the 1-GPU tensor of `value`, laid out as `p` is."""
+    """Collective over `p`'s group: `value` as a 1-GPU tensor laid out as `p`; for EP `p`, only `dst` receives it."""
     if _is_dtensor(p):
         from .tp_native import _dtensor_api, _full
 
@@ -180,7 +181,11 @@ def _full_value(
         return _full(value, p, layouts().get(id(p))).detach()
     if _ep_layout(p) is not None:
         from .ep_native import _gather_expert, _mesh
-        return _gather_expert(p, _mesh(model).get_group(), value = value.to(p.device))
+
+        group = _mesh(model).get_group()
+        if dst is not None and dst not in _dist().get_process_group_ranks(group):
+            return None
+        return _gather_expert(p, group, value = value.to(p.device), dst = dst)
     return value.detach()
 
 
@@ -643,7 +648,8 @@ def portable_optimizer_state(model, optimizer):
         )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
-    # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
+    # keeps only its own, then sends them one parameter at a time.
+    # An expert parallel tensor gathers onto its owner only (same owner on every rank).
     merged, held = {}, {}
     layouts = _layouts_of(model)
     for n, p in _trainables(model):
@@ -659,7 +665,13 @@ def portable_optimizer_state(model, optimizer):
                     value = torch.zeros(
                         _local(p).shape, dtype = torch.float32, device = _local(p).device
                     )
-                value = _full_value(model, p, value, layouts)
+                value = _full_value(
+                    model,
+                    p,
+                    value,
+                    layouts,
+                    dst = owner[n] if dist is not None and _ep_layout(p) is not None else None,
+                )
             else:
                 value = entry.get(key)
                 if value is None:

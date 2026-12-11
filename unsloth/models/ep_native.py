@@ -1733,6 +1733,22 @@ def _gather_expert(
     byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
     if byte_dtype is not None:
         local = local.view(torch.uint8)
+    if dim == 0 and groups == 1:
+        # Rank order is already the 1-GPU expert order: gather straight into the result.
+        receives = dst is None or dist.get_rank() == dst
+        full = local.new_empty((ep * local.shape[0], *local.shape[1:])) if receives else None
+        if dst is None:
+            # all_gather_into_tensor warns FutureWarning on torch >= 2.14 (renamed all_gather_single).
+            gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
+            gather_into(full, local, group = group)
+        else:
+            parts = list(full.chunk(ep)) if receives else None
+            dist.gather(local, parts, dst = dst, group = group)
+            if not receives:
+                return None
+        if byte_dtype is not None:
+            full = full.view(byte_dtype)
+        return _tpn()._trim_expert_pad(full, dim, groups, E, E_pad, per)
     if dst is None:
         parts = [torch.empty_like(local) for _ in range(ep)]
         dist.all_gather(parts, local, group = group)
