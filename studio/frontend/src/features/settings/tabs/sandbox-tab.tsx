@@ -48,6 +48,11 @@ import {
 } from "../api/sandbox-isolation";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
 import {
+  addAllowedCommand,
+  loadCommandAllowlist,
+  removeAllowedCommand,
+} from "../api/terminal-command-allowlist";
+import {
   appendTrustedFolder,
   loadTrustedToolFolders,
   parseTrustedFolders,
@@ -357,6 +362,162 @@ function SelectedOptionDescription({ name, detail }: { name: string; detail: str
 const ROW_ICON_CLASS =
   "me-1.5 mt-[calc(0.2rem*var(--ui-font-scale,1))] size-[calc(22px*var(--ui-space-scale,1))]";
 
+/** The user's own allowlist: terminal commands that skip the approval prompt in Ask and Auto modes.
+ *  Installation-global and owner-managed, like the trusted folders further down. */
+function CommandAllowlistSection() {
+  const t = useT();
+  const [commands, setCommands] = useState<string[] | null>(null);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  // The state flag flips only after a re-render; the ref makes the guard true within this tick.
+  const savingRef = useRef(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // useT is memoized per locale (useCallback), so the [t] dep below re-runs this on a language
+  // change only — not on every render.
+  useEffect(() => {
+    let live = true;
+    loadCommandAllowlist(t("settings.sandbox.commandListLoadError"))
+      .then((entries) => {
+        if (!live) return;
+        setCommands(entries);
+        setError(null);
+      })
+      .catch((loadError) => {
+        // An older backend simply has no such route: the section stays hidden.
+        if (!live || isSettingsRouteAbsent(loadError)) return;
+        setError(loadError instanceof Error ? loadError.message : String(loadError));
+      });
+    return () => {
+      live = false;
+    };
+  }, [t]);
+
+  const mutate = (run: () => Promise<string[]>, clearDraftAfter = false) => {
+    if (saving || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    run()
+      .then((entries) => {
+        if (!mounted.current) return;
+        setCommands(entries);
+        // Only an add consumes the draft; a Remove must not wipe what is being typed.
+        if (clearDraftAfter) setDraft("");
+        setError(null);
+      })
+      .catch((saveError) => {
+        if (!mounted.current) return;
+        setError(saveError instanceof Error ? saveError.message : String(saveError));
+      })
+      .finally(() => {
+        savingRef.current = false;
+        if (mounted.current) setSaving(false);
+      });
+  };
+
+  if (commands === null && error === null) return null;
+
+  return (
+    <SettingsSection title={t("settings.sandbox.commandListTitle")}>
+      <SettingsRow
+        label={t("settings.sandbox.commandListLabel")}
+        description={t("settings.sandbox.commandListDescription")}
+        className="pb-2"
+      />
+      <div className="flex flex-col gap-2 pb-3">
+        {commands !== null && commands.length === 0 ? (
+          <p className="text-xs text-muted-foreground" data-testid="command-list-empty">
+            {t("settings.sandbox.commandListEmpty")}
+          </p>
+        ) : null}
+        {commands !== null && commands.length > 0 ? (
+          <div
+            className="flex flex-col divide-y divide-border/60 rounded-2xl border border-border/80 px-4"
+            data-testid="command-list"
+          >
+            {commands.map((command) => (
+              <div
+                key={command}
+                className="flex items-center justify-between gap-4 py-2"
+                data-settings-label={command}
+              >
+                <span className="min-w-0 truncate font-mono text-xs text-foreground">{command}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={saving}
+                  aria-label={t("settings.sandbox.commandListRemove", { command })}
+                  onClick={() =>
+                    mutate(() => removeAllowedCommand(command, t("settings.sandbox.commandListSaveError")))
+                  }
+                >
+                  {t("settings.sandbox.commandListRemoveButton")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex items-center gap-2">
+          <Input
+            value={draft}
+            disabled={saving || commands === null}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-label={t("settings.sandbox.commandListLabel")}
+            placeholder={t("settings.sandbox.commandListPlaceholder")}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              if (error) setError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              const command = draft.trim();
+              if (!command) return;
+              mutate(
+                () => addAllowedCommand(command, t("settings.sandbox.commandListSaveError")),
+                true,
+              );
+            }}
+            className="font-mono text-xs"
+            data-testid="command-list-input"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || commands === null || draft.trim().length === 0}
+            onClick={() =>
+              mutate(
+                () => addAllowedCommand(draft.trim(), t("settings.sandbox.commandListSaveError")),
+                true,
+              )
+            }
+            data-testid="command-list-add"
+          >
+            {t("settings.sandbox.commandListAdd")}
+          </Button>
+        </div>
+        {error ? (
+          <p role="alert" className="break-words text-xs text-destructive" data-testid="command-list-error">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </SettingsSection>
+  );
+}
+
 /** Per account, so every account sees it; the OS sandbox sections below are the owner's. */
 function PermissionsSection() {
   const t = useT();
@@ -509,6 +670,8 @@ export function SandboxTab() {
       </header>
       <PermissionsSection />
       <SandboxLevelSection />
+      {/* The two "runs without asking" lists sit together: commands, then folders. */}
+      {isOwner ? <CommandAllowlistSection /> : null}
       {isOwner ? <TrustedFoldersSection /> : null}
       {/* Not mounted for managed accounts, so none of the owner-only sandbox routes are called. */}
       {isOwner ? (
