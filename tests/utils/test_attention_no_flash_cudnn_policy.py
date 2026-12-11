@@ -440,3 +440,15 @@ def test_compiled_node_declining_policy_is_not_padded(monkeypatch):
         assert seen[-1] == 129
     finally:
         torch._dynamo.reset()
+
+
+def test_compiled_node_declining_policy_keeps_cudnn_length_buckets(monkeypatch):
+    # A cuDNN-only caller declines cuDNN-first, but its pick is still cuDNN: the buckets stay.
+    bucketed, plain = [], []
+    monkeypatch.setattr(ad, "_cudnn_length_bucket_applies", lambda *a, **k: True)
+    monkeypatch.setattr(ad, "_cudnn_length_bucketed_sdpa", lambda *a, **k: bucketed.append(1))
+    monkeypatch.setattr(ad, "scaled_dot_product_attention", lambda *a, **k: plain.append(1))
+    with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
+        assert ad._cudnn_first_orders() is None
+        ad._cudnn_first_graph_node(*_qkv(q_len = 129), is_causal = True)
+    assert bucketed == [1] and plain == []

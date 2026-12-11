@@ -282,9 +282,12 @@ def _cudnn_free_retry(*args, **kwargs):
 def _cudnn_first_graph_node(*args, **kwargs):
     """One graph node (allow_in_graph): reads the caller's policy at run time, and restores the order
     even when tracing or the call raises (paired enter / exit nodes leaked it on a failed trace).
-    A declining policy runs the call as given: no length bucket padding under, say, sdpa_kernel(MATH)."""
+    A declining policy takes the eager fallthrough: bucketed only if the caller's pick is cuDNN, so
+    sdpa_kernel(MATH) runs unpadded and sdpa_kernel(CUDNN_ATTENTION) keeps its length buckets."""
     orders = _cudnn_first_orders()
     if orders is None:
+        if len(args) >= 3 and _cudnn_length_bucket_applies(*args[:3], **kwargs):
+            return _cudnn_length_bucketed_sdpa(*args, **kwargs)
         return scaled_dot_product_attention(*args, **kwargs)
     torch._C._set_sdp_priority_order(orders[1])
     try:
