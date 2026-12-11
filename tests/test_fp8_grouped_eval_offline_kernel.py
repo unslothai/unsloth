@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Grouped fp8 eval must not need the Hub kernel inside forward: offline with an empty kernels cache
-(or any load error) it takes the dequant path, also under torch.compile; when the kernel loads it is kept."""
 
 import pytest
 
@@ -26,9 +24,7 @@ def _setup(monkeypatch, loader):
 
     monkeypatch.setattr(hk, "is_kernels_available", lambda: True)
     monkeypatch.setattr(ff8, "load_finegrained_fp8_kernel", loader)
-    # CPU stands in for an sm89+ GPU: the grouped eval path is then decided by the kernel check alone.
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *a, **k: False)
-    # The value an import with `kernels` installed and the loader above leaves (unresolved on newer code).
     monkeypatch.setattr(
         fp8,
         "_FP8_GROUPED_EVAL_KERNEL_OK",
@@ -97,7 +93,7 @@ def test_loadable_kernel_keeps_the_upstream_eval_path(monkeypatch):
     fp8 = _setup(monkeypatch, lambda: object())
     reached = []
 
-    def _upstream(layer, x):  # traceable stand-in for transformers' eval kernel
+    def _upstream(layer, x):
         reached.append(1)
         return x * 2
 

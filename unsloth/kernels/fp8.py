@@ -3275,8 +3275,7 @@ if FP8GroupedLinear is not None:
             return grad_x, None, None, None, None, grad_bias
 
     def _fp8_grouped_eval_kernel_ok():
-        """Whether transformers' grouped fp8 eval kernel is usable. Newer releases fetch it from the Hub
-        (`kernels` package) on first use, which fails offline with an empty cache, so load it here once."""
+        """Whether the grouped fp8 eval kernel loads; newer transformers fetch it from the Hub, which fails offline."""
         try:
             import transformers.integrations.finegrained_fp8 as _ff8
 
@@ -3294,7 +3293,6 @@ if FP8GroupedLinear is not None:
             )
             return False
 
-    # None until first needed; tests and callers may pin True / False.
     _FP8_GROUPED_EVAL_KERNEL_OK = None
 
     # Dynamo runs this eagerly while tracing and bakes in the result, so the Hub load never lands in a graph.
