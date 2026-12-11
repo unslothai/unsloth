@@ -20,7 +20,13 @@ from auth.authentication import get_current_subject
 from routes import chat_history, chat_watch
 from routes.chat_watch import chat_watch_frames
 from storage import studio_db
-from utils.account_context import AccountContext, bind_account, current_account, reset_account, run_as
+from utils.account_context import (
+    AccountContext,
+    bind_account,
+    current_account,
+    reset_account,
+    run_as,
+)
 
 THREAD_ID = "watch-thread"
 
@@ -258,10 +264,7 @@ def test_watch_frames_read_the_pinned_account_across_the_thread_hop():
             reset_account(token)
 
     frame = asyncio.run(first_frame())
-    assert _payload(frame) == {
-        "revision": alice_snapshot[0],
-        "threads": alice_snapshot[1],
-    }
+    assert _payload(frame) == {"revision": alice_snapshot[0], "threads": alice_snapshot[1]}
 
 
 def test_watch_caps_concurrent_streams_and_frees_on_close(monkeypatch):

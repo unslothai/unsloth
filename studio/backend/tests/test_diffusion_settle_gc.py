@@ -382,9 +382,7 @@ def test_an_unexempt_post_still_counts_as_work(full_collections):
     asyncio.run(main())
 
 
-def test_an_exempt_path_under_a_root_path_stays_open_without_holding_the_settle(
-    full_collections,
-):
+def test_an_exempt_path_under_a_root_path_stays_open_without_holding_the_settle(full_collections):
     _join_settle_thread()
     settle.register_work_exempt_path("/api/chat/watch")
     settle.arm_after_load(None)
