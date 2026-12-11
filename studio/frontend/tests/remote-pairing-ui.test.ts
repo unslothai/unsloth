@@ -1258,7 +1258,9 @@ test("switching to another hub retires account-scoped state even for identical o
   run.fireSelection("tailnet");
   result = await run.settle();
 
+  // Startup reconciles the persisted hub first; the announced switch follows it.
   assert.deepEqual(run.accountSwitches, [
+    { profileId: "office", username: "unsloth" },
     { profileId: "tailnet", username: "unsloth" },
   ]);
   assert.equal(result.status, "running");
@@ -1276,7 +1278,11 @@ test("an explicit local selection retires account-scoped state before preflight"
   run.fireSelection(null);
   result = await run.settle();
 
-  assert.deepEqual(run.accountSwitches, [{ profileId: null, username: "unsloth" }]);
+  // Startup reconciles the persisted hub first; the local selection follows it.
+  assert.deepEqual(run.accountSwitches, [
+    { profileId: "office", username: "unsloth" },
+    { profileId: null, username: "unsloth" },
+  ]);
   assert.deepEqual(run.selected, [null]);
   assert.equal(result.status, "not-installed");
   assert.equal(
