@@ -422,6 +422,10 @@ async def _connection_decide(
         )
     if not config["is_enabled"]:
         raise _error(503, "api_usage_error", f"Connection '{config['display_name']}' is disabled.")
+    from routes.inference import _enforce_token_limit
+
+    # A connection generates tokens, so a reached allowance refuses it as it refuses chat.
+    await _enforce_token_limit(None)
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
