@@ -1225,7 +1225,6 @@ def auto_plan_expert_lora_note():
 
 
 def auto_block_swap_last_plan():
-    """The BlockSwapPlan of the last resolve_auto_block_swap (budgets, reserve), or None when it planned nothing."""
     return _LAST_AUTO_PLAN.get("plan")
 
 

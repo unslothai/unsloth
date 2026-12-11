@@ -107,8 +107,6 @@ class ModelArchConfig:
     hidden_size_per_layer_input: int = 0
     quantization_skip_modules: list = field(default_factory = list)
     quant_4bit_factor: float = QUANT_4BIT_FACTOR
-    # Unsloth's NF4 load of a hybrid MoE keeps all but the routed experts in 16 bit (unsloth/models/nf4_hybrid.py):
-    # the elements of those linears, which a 4-bit load then holds in 16 bit.
     nf4_kept_16bit_elements: int = 0
     moe_has_dense_mlp: bool = False
     dense_layer_indices: tuple = ()
@@ -241,9 +239,7 @@ _NF4_EXPERTS_ONLY_MODEL_TYPE_PREFIXES = ("qwen4_moe", "qwen4_exp")
 
 
 def _nf4_hybrid_kept_elements(text_config) -> int:
-    """Elements of the linears a hybrid MoE's NF4 load keeps in 16 bit: full attention (gated q_proj, k / v / o
-    and the sparse indexer's index_qk_proj), Gated DeltaNet linear attention, the shared expert and the PLE
-    key / value projections."""
+    """Elements of the linears a hybrid MoE keeps in 16 bit: attention, linear attention, shared expert, PLE."""
 
     def get(name, default = 0):
         value = getattr(text_config, name, None)
@@ -263,7 +259,6 @@ def _nf4_hybrid_kept_elements(text_config) -> int:
     key_dim = get("linear_num_key_heads") * get("linear_key_head_dim")
     value_heads = get("linear_num_value_heads")
     value_dim = value_heads * get("linear_value_head_dim")
-    # in_proj_qkv, in_proj_z, in_proj_b + in_proj_a, out_proj
     linear = hd * (2 * key_dim + value_dim) + hd * value_dim + 2 * hd * value_heads + value_dim * hd
     layer_types = list(get("layer_types", None) or [])[:n_layers]
     layer_types += ["full_attention"] * (n_layers - len(layer_types))
@@ -277,10 +272,7 @@ def _nf4_hybrid_kept_elements(text_config) -> int:
 
 
 def _nf4_experts_only_default(hf_config, text_config, quantization_config) -> bool:
-    """True when a 4-bit load of this checkpoint quantizes only its routed experts: a hybrid MoE in 16 bit with
-    UNSLOTH_NF4_HYBRID_EXPERTS_ONLY not set to 0, or its block-FP8 release, whose FP8 -> NF4 load keeps the
-    checkpoint's 16-bit linears (the same modules) unless UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT=1. Another
-    pre-quantized checkpoint brings its own skip list."""
+    """True when a 4-bit load keeps the hybrid MoE's 16-bit linears (not for non-FP8 pre-quantized checkpoints)."""
     if quantization_config:
         if quantization_config.get("quant_method") != "fp8":
             return False
@@ -960,7 +952,7 @@ def compute_model_weights_bytes(
         )
 
         quantized = total_quantizable - skipped_quantizable
-        # Hybrid MoE: what NF4 keeps in 16 bit beyond the routed experts, on top of the 4-bit estimate.
+        # The kept linears already count at 4 bit in quantized: add only their rise to 16 bit.
         kept_16bit = arch.nf4_kept_16bit_elements * 2 * (1 - 1 / arch.quant_4bit_factor)
         return int(
             quantized * 2 / arch.quant_4bit_factor

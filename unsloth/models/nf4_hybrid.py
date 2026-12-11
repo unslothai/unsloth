@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NF4 on hybrid MoE models quantizes only the routed experts by default.
-
-Qwen4 MoE (Qwen4-35B-A3B) and Qwen4 Exp (Qwen3.8-Flash-Next) mix full attention (with a sparse indexer and PLE
-projections), Gated DeltaNet linear attention, a shared expert and routed experts. NF4 on every linear costs
-measurable loss on these, while NF4 on the routed experts alone tracks BF16 closely; the experts hold almost all
-of the bytes, so the rest costs little to keep in 16 bit. This is also what the official FP8 checkpoints and
-Unsloth's MoE-only bnb-4bit uploads of these models keep in 16 bit.
-
-Only Unsloth's own BitsAndBytesConfig gets the list: a caller's quantization_config or llm_int8_skip_modules is
-used as given, and UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0 quantizes every linear again. The 16-bit modules are kept
-only when the load still fits fully resident on as many GPUs as the old NF4 load: if either load would offload
-anything (offload_layers = "auto" decides from its own plan) or the new one needs more cards, the old list is
-used and one line says why, so nothing gets slower. UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 keeps them regardless.
-"""
+"""NF4 on hybrid MoE models quantizes only the routed experts by default: NF4 on their other linears costs measurable
+quality, while the experts hold nearly all the bytes, so keeping the rest in 16 bit is cheap."""
 
 import os
 
@@ -32,13 +20,9 @@ __all__ = [
 
 NF4_HYBRID_EXPERTS_ONLY_ENV = "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"
 
-# Hybrid MoE families whose NF4 load keeps everything but the routed experts in 16 bit.
 _MODEL_TYPE_PREFIXES = ("qwen4_moe", "qwen4_exp")
 
-# The text-model names the MoE-only bnb-4bit uploads of these models list (the MTP head is not part of the
-# loaded model). Parent names ("self_attn", "linear_attn", "shared_expert") match by component on transformers
-# 4.x and in the size estimators; transformers 5 matches a key from the start of a module path or as its suffix,
-# which the leaf names cover. None of them names a routed expert stack (`mlp.experts`), so those stay NF4.
+# Parent names match on transformers 4.x, leaf names as suffixes on 5.x; none names mlp.experts, so those stay NF4.
 NF4_HYBRID_SKIP_MODULES = (
     "self_attn",
     "linear_attn",
@@ -65,8 +49,7 @@ _FORCE = ("1", "on", "true", "yes", "force")
 
 
 def nf4_hybrid_experts_only_mode():
-    """ "off" (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0: NF4 on every linear, as before), "force" (=1: no fit check) or
-    "auto" (unset: on unless the 16-bit modules would not fit where the old load did)."""
+    """Mode from the env var: "off" (=0, NF4 on every linear), "force" (=1, no fit check) or "auto" (fit check)."""
     value = os.environ.get(NF4_HYBRID_EXPERTS_ONLY_ENV, "").strip().lower()
     if value in _OFF:
         return "off"
@@ -82,7 +65,6 @@ def nf4_hybrid_experts_only_applies(model_types):
 
 
 def nf4_hybrid_skip_modules(model_types):
-    """The extra 16-bit modules of Unsloth's own NF4 config for this model, [] when off or not a hybrid MoE."""
     if nf4_hybrid_experts_only_mode() == "off" or not nf4_hybrid_experts_only_applies(model_types):
         return []
     return list(NF4_HYBRID_SKIP_MODULES)
@@ -98,9 +80,7 @@ def nf4_hybrid_load_skip_modules(
     load_in_16bit = False,
     full_finetuning = False,
 ):
-    """The loader's gate: the hybrid list only joins the BitsAndBytesConfig Unsloth builds itself for an
-    on-the-fly NF4 load. A caller's quantization_config or llm_int8_skip_modules, a pre-quantized (or FP8)
-    checkpoint, which brings its own list, and a packed GGUF load all keep what they had."""
+    """The hybrid list only joins Unsloth's own on-the-fly NF4 config, never a caller's or a checkpoint's."""
     if (
         not load_in_4bit
         or user_quantization_config is not None
@@ -157,8 +137,6 @@ def _placement_devices(device_map, device_count, current):
 
 
 def _max_memory_budgets(max_memory, devices):
-    """{cuda index: bytes} from a caller's max_memory, or None when none was given. Devices it leaves out get
-    no budget (the planner and accelerate do not place weights there)."""
     if not max_memory:
         return None
     from accelerate.utils import convert_file_size_to_int
@@ -173,8 +151,7 @@ def _max_memory_budgets(max_memory, devices):
 
 
 def _cards_needed(weights, free):
-    """Fewest leading cards (primary first) that hold `weights` plus max(2 GiB, 20% of their free memory), the
-    share the device-map planner keeps for activations; None when even all of them do not."""
+    """Fewest leading cards (primary first) holding `weights` and max(2 GiB, 20%) activation room; None if none."""
     total = 0
     for k, f in enumerate(free, 1):
         total += f
@@ -184,8 +161,7 @@ def _cards_needed(weights, free):
 
 
 def nf4_hybrid_resident_decision(old, new, free):
-    """(keep, reason): keep the 16-bit modules only when the new load fits fully resident on as many cards as the
-    old one, so nothing is offloaded or spread that was not before."""
+    """(keep, reason): keep the 16-bit modules only if they fit resident on as many cards as the old NF4 load."""
     old_cards, new_cards = _cards_needed(old, free), _cards_needed(new, free)
     if new_cards is not None and new_cards == old_cards:
         return True, None
@@ -231,8 +207,7 @@ def _compute_header_sizes(
     variant,
     dtype_bytes = 2,
 ):
-    """(old, new) weight bytes of the NF4 load without and with the 16-bit modules, from the safetensors headers.
-    A downloaded snapshot answers from disk; only a checkpoint not on disk yet asks the Hub."""
+    """(old, new) weight bytes from the safetensors headers, read from disk before the Hub is asked."""
     from ..parallel_auto import _checkpoint_tensors, checkpoint_estimate
 
     hub = dict(
@@ -248,7 +223,6 @@ def _compute_header_sizes(
         if local_files_only:
             raise
         tensors = _checkpoint_tensors(model_name, local_files_only = False, **hub)
-    # The kept modules load in the model dtype (4 bytes for a float32 load), as do the old list's.
     old, _ = checkpoint_estimate(
         tensors, load_in_4bit = True, dtype_bytes = dtype_bytes, skip_modules = list(base)
     )
@@ -270,7 +244,7 @@ def nf4_hybrid_prefetch_sizes(
     variant = None,
     dtype_bytes = 2,
 ):
-    """Start the header sizing on a daemon thread, so it overlaps the loader's planning instead of adding to it."""
+    """Start the header sizing on a daemon thread so it overlaps the loader's planning."""
     import threading
 
     key = _sizes_key(
@@ -346,9 +320,6 @@ def nf4_hybrid_experts_only_fits(
     max_memory = None,
     dtype_bytes = 2,
 ):
-    """(keep, extra_bytes, reason) for a load without offload_layers = "auto", sized from the checkpoint's
-    safetensors headers: keep only when the load with the 16-bit modules fits fully resident on as many cards
-    as the old NF4 load (nf4_hybrid_resident_decision). A load it cannot size falls back to the old list."""
     if nf4_hybrid_experts_only_mode() == "force":
         return True, None, None
     try:
@@ -360,7 +331,7 @@ def nf4_hybrid_experts_only_fits(
         if isinstance(device_map, dict) and any(v in ("cpu", "disk") for v in device_map.values()):
             return False, None, "the device map already offloads part of the model"
         if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
-            devices = [current]  # each rank holds what it loads on its own card
+            devices = [current]
         else:
             devices = _placement_devices(device_map, torch.cuda.device_count(), current)
         if not devices:
@@ -387,9 +358,6 @@ def nf4_hybrid_experts_only_fits(
 
 
 def nf4_hybrid_auto_offload_decision(old_plan):
-    """offload_layers = "auto", from the block swap planner's plan of the old NF4 load `(layers, device_map,
-    embedding)`: (False, reason) when it already offloads anything (a layer or the embedding), else (True, None)
-    and the 16-bit modules still need nf4_hybrid_auto_resident_fits."""
     layers, _, embedding = old_plan
     if layers or embedding:
         what = f"{layers} decoder layers" if layers else "the input embedding"
@@ -411,10 +379,8 @@ def nf4_hybrid_auto_resident_fits(
     variant = None,
     dtype_bytes = 2,
 ):
-    """(keep, extra_bytes, reason) once the planner placed the old NF4 load fully resident: no second planning
-    pass, only the safetensors headers of both lists against the planner's own per-card budgets and training
-    reserve. One card: the new weights, a quarter of the added bytes as margin and the reserve must fit its
-    budget. More cards: the same card count as the old load, each card's budget less the reserve."""
+    """(keep, extra_bytes, reason) once the planner placed the old NF4 load fully resident: the new weights, plus a
+    quarter of the added bytes, must fit the planner's budgets less the reserve, on the same number of cards."""
     try:
         if not budgets:
             return False, None, "the planner reported no GPU budget"
@@ -430,7 +396,6 @@ def nf4_hybrid_auto_resident_fits(
         if new + extra // 4 + int(reserve_bytes or 0) <= cards[0]:
             return True, extra, None
         return False, extra, 'offload_layers = "auto" would then have to offload part of the model'
-    # Same rule per card as one card: the planner keeps the training reserve on every card it uses.
     room = [max(0, c - int(reserve_bytes or 0)) for c in cards]
 
     def needed(weights):

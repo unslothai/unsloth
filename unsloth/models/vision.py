@@ -5325,7 +5325,6 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
-        # NF4 on a hybrid MoE quantizes only the routed experts unless the caller chose the quantization (nf4_hybrid.py).
         _nf4_hybrid_skip = nf4_hybrid_load_skip_modules(
             model_types,
             load_in_4bit,
@@ -5339,12 +5338,10 @@ class FastBaseModel:
             full_finetuning = full_finetuning,
         )
         _nf4_hybrid_extra = None
-        # The kept modules load in the model dtype: a float32 load holds them at 4 bytes.
         _nf4_hybrid_dtype_bytes = (
             torch_dtype.itemsize if isinstance(torch_dtype, torch.dtype) else 2
         )
         if _nf4_hybrid_skip and nf4_hybrid_experts_only_mode() != "force":
-            # The header sizing runs beside the planning below instead of after it.
             nf4_hybrid_prefetch_sizes(
                 model_name,
                 SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
@@ -5399,8 +5396,7 @@ class FastBaseModel:
             return _nf4_hybrid_skip, ([] if check else _nf4_hybrid_skip)
 
         def _nf4_hybrid_after_auto_plan(wanted, layers, planned_map, embedding):
-            # The 16-bit modules join only when the plan of the old NF4 load offloads nothing and the safetensors
-            # headers fit them in the planner's own budgets: the offload plan and load time stay what they were.
+            # The 16-bit modules join only if the old NF4 plan offloads nothing and their headers fit its budgets.
             nonlocal _nf4_hybrid_extra
             if not wanted or _nf4_hybrid_skip:
                 if _nf4_hybrid_skip:
@@ -5523,7 +5519,6 @@ class FastBaseModel:
                 if _gguf_packed_load
                 else ({}, None)
             )
-            # A hybrid MoE NF4 load plans once, for the old NF4 list (_nf4_hybrid_after_auto_plan).
             _nf4_hybrid_wanted, _nf4_hybrid_skip = _nf4_hybrid_before_auto_plan()
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(

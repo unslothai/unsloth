@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NF4 on hybrid MoE models (Qwen4 MoE / Qwen4 Exp) quantizes only the routed experts by default.
-
-The census runs the skip list the loader builds through transformers' real bitsandbytes quantizer (with
-unsloth_zoo's expert-stack patch) on tiny meta-device models, and records which modules end up NF4."""
+"""NF4 on hybrid MoE models quantizes only the routed experts by default (census via the real bnb quantizer)."""
 
 import collections
 import os
@@ -84,7 +81,7 @@ def _config(model_type):
         return AutoConfig.for_model(
             model_type, text_config = dict(_TEXT), vision_config = dict(_VISION)
         )
-    if model_type == "qwen3_5_text":  # dense hybrid: Gated DeltaNet + gated attention, no experts
+    if model_type == "qwen3_5_text":
         text = {
             k: v
             for k, v in _TEXT.items()
@@ -133,8 +130,7 @@ def _loader_skip_list(model_types, user_quantization_config = None):
 
 
 def _census(model_type, user_skip = None):
-    """{"NF4" | "16bit": {module path with layer indices as N}} after the bitsandbytes quantizer's
-    before-weight-loading pass, the step that picks the modules a 4-bit load quantizes."""
+    """{"NF4" | "16bit": {module path with layer indices as N}} after the quantizer's before-weight-loading pass."""
     import bitsandbytes as bnb
     from transformers import BitsAndBytesConfig
     from transformers.quantizers.auto import AutoHfQuantizer
@@ -225,7 +221,6 @@ def test_kill_switch_restores_nf4_on_every_linear(env, model_type, off):
     env(off)
     census = _census(model_type)
     assert _ROUTED | _KEPT_16BIT <= census["NF4"]
-    # What stayed 16 bit before still does (routers, hyper-connections, the output head, the vision tower).
     assert not any(
         k.endswith(
             ("shared_expert_gate", "lm_head", "input_mix_weight_down", "block_inject_weight")
@@ -236,10 +231,8 @@ def test_kill_switch_restores_nf4_on_every_linear(env, model_type, off):
 
 @pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_exp"])
 def test_user_quantization_config_keeps_full_control(env, model_type):
-    # A caller's own list is used as given (plus the architecture skips it always got): attention quantizes.
     census = _census(model_type, user_skip = ["lm_head"])
     assert _ROUTED | _KEPT_16BIT <= census["NF4"]
-    # A caller who lists only the experts' neighbours gets exactly that.
     census = _census(model_type, user_skip = ["lm_head", "linear_attn.in_proj_qkv"])
     assert "model.language_model.layers.N.linear_attn.in_proj_qkv" in census["16bit"]
     assert "model.language_model.layers.N.self_attn.q_proj" in census["NF4"]
@@ -270,15 +263,13 @@ def test_gate():
     assert nf4_hybrid_load_skip_modules(mts, True, full_finetuning = True) == []
     assert nf4_hybrid_load_skip_modules(["qwen4", "qwen4_text"], True) == []
     assert nf4_hybrid_load_skip_modules(["qwen3_5_moe"], True) == []
-    # No key names a routed expert stack, under either matching rule.
     for key in full:
         assert key not in "model.language_model.layers.0.mlp.experts.gate_up_proj"
         assert key not in "model.language_model.layers.0.mlp.experts.down_proj"
 
 
 def test_parallel_auto_selects_on_the_old_list(env):
-    # UNSLOTH_PARALLEL=auto picks DDP / FSDP2 / streaming from the old NF4 list, so the 16-bit modules never change
-    # that choice; each rank's loader then keeps them only if they fit its card (the WORLD_SIZE case below).
+    # UNSLOTH_PARALLEL=auto picks DDP / FSDP2 / streaming from the old NF4 list, so the 16-bit modules stay out of it.
     from unsloth.parallel_auto import _quant_skip_modules
 
     mts = ["qwen4_moe", "qwen4_moe_text"]
@@ -319,40 +310,39 @@ def _mock_sizes(monkeypatch, free, old, new):
     )
 
 
-# Not offload_layers = "auto": sized from the safetensors headers (weights + max(2 GiB, 20%) per card set).
 @pytest.mark.parametrize(
     "free, old, new, keep, why",
     [
-        ([40 * GIB], 20 * GIB, 22 * GIB, True, None),  # fits resident on one card either way
-        ([24 * GIB], 17 * GIB, 21 * GIB, False, "would not fit"),  # old fits, new does not
+        ([40 * GIB], 20 * GIB, 22 * GIB, True, None),
+        ([24 * GIB], 17 * GIB, 21 * GIB, False, "would not fit"),
         (
             [24 * GIB],
             30 * GIB,
             34 * GIB,
             False,
             "either way",
-        ),  # neither fits: old list, no more offload
+        ),
         (
             [24 * GIB, 24 * GIB],
             17 * GIB,
             21 * GIB,
             False,
             "2 GPUs instead of 1",
-        ),  # new needs 2 cards
+        ),
         (
             [24 * GIB, 24 * GIB],
             30 * GIB,
             34 * GIB,
             True,
             None,
-        ),  # both need the same 2 cards, resident
+        ),
         (
             [24 * GIB, 24 * GIB],
             34 * GIB,
             40 * GIB,
             False,
             "would not fit",
-        ),  # old fits 2 cards, new none
+        ),
     ],
 )
 def test_fit_guard_resident(env, monkeypatch, free, old, new, keep, why):
@@ -361,14 +351,13 @@ def test_fit_guard_resident(env, monkeypatch, free, old, new, keep, why):
     got_keep, extra, reason = nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth")
     assert (got_keep, extra) == (keep, new - old)
     assert (reason is None) if keep else (why in reason)
-    env("1")  # forced: no check
+    env("1")
     assert nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth") == (True, None, None)
 
 
 def test_fit_guard_unknowns_fall_back(env, monkeypatch):
     _mock_sizes(monkeypatch, [40 * GIB], 20 * GIB, 22 * GIB)
     hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
-    # A map that already offloads, a map it cannot size, a checkpoint it cannot read: the old list.
     assert not nf4_hybrid_experts_only_fits("m", [], hybrid, {"a": 0, "b": "cpu"})[0]
     assert not nf4_hybrid_experts_only_fits("m", [], hybrid, "mps")[0]
     import unsloth.parallel_auto as pa
@@ -376,7 +365,6 @@ def test_fit_guard_unknowns_fall_back(env, monkeypatch):
     monkeypatch.setattr(pa, "_checkpoint_tensors", lambda *a, **k: (_ for _ in ()).throw(OSError()))
     keep, _, reason = nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")
     assert not keep and "OSError" in reason
-    # A distributed rank sizes its own card.
     _mock_sizes(monkeypatch, [40 * GIB, 8 * GIB], 20 * GIB, 22 * GIB)
     monkeypatch.setenv("WORLD_SIZE", "2")
     assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
@@ -384,13 +372,11 @@ def test_fit_guard_unknowns_fall_back(env, monkeypatch):
 
 def test_fit_guard_explicit_placement(env, monkeypatch):
     hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
-    # An explicit map over two cards keeps its per-module placement: pooled memory cannot vouch for each card.
     _mock_sizes(monkeypatch, [24 * GIB, 24 * GIB], 30 * GIB, 34 * GIB)
     keep, _, reason = nf4_hybrid_experts_only_fits("m", [], hybrid, {"a": 0, "b": 1})
     assert not keep and "several GPUs" in reason
     _mock_sizes(monkeypatch, [40 * GIB, 40 * GIB], 20 * GIB, 22 * GIB)
     assert nf4_hybrid_experts_only_fits("m", [], hybrid, {"a": 0, "b": 0})[0]
-    # A caller's max_memory bounds each card below its free memory, and cards it leaves out are not used.
     _mock_sizes(monkeypatch, [40 * GIB], 20 * GIB, 22 * GIB)
     assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
     keep, _, reason = nf4_hybrid_experts_only_fits(
@@ -405,7 +391,6 @@ def test_fit_guard_explicit_placement(env, monkeypatch):
 
 
 def test_fit_guard_sizes_the_load_dtype(env, monkeypatch):
-    # A float32 load holds the kept modules at 4 bytes: 20 / 22 GiB at bf16 become 40 / 44 GiB.
     _mock_sizes(monkeypatch, [48 * GIB], 20 * GIB, 22 * GIB)
     hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
     assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
@@ -414,7 +399,6 @@ def test_fit_guard_sizes_the_load_dtype(env, monkeypatch):
 
 
 def test_auto_resident_fits_keeps_the_reserve_on_every_card(env, monkeypatch):
-    # Two 24 GiB budgets with a 10 GiB reserve each leave 28 GiB for weights: 26 / 30 GiB must not pass.
     from unsloth.models.nf4_hybrid import nf4_hybrid_auto_resident_fits
 
     _mock_sizes(monkeypatch, [24 * GIB, 24 * GIB], 26 * GIB, 30 * GIB)
@@ -427,8 +411,7 @@ def test_auto_resident_fits_keeps_the_reserve_on_every_card(env, monkeypatch):
 
 
 def test_armed_fp8_conversion_keeps_its_own_list():
-    # The FP8 -> NF4 converter parks the checkpoint config under this attribute: the loader passes it as the
-    # checkpoint's quantization, so UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT=1 still quantizes every linear.
+    # The loader must get the parked FP8 config: its converter, not the hybrid switch, owns the 16-bit list.
     import ast
 
     path = os.path.join(
@@ -451,17 +434,16 @@ def test_armed_fp8_conversion_keeps_its_own_list():
     )
 
 
-# offload_layers = "auto": one planner pass, for the old NF4 list. Its plan (layers, device_map, embedding) first:
 @pytest.mark.parametrize(
     "old_plan, keep, why",
     [
-        ((0, "unsloth", False), True, None),  # old load resident: the headers decide next
+        ((0, "unsloth", False), True, None),
         (
             (26, {"": 0}, True),
             False,
             "26 decoder layers",
-        ),  # old load offloads (neither fits): old list, same plan
-        ((0, {"": 0}, True), False, "input embedding"),  # old load moves the embedding to host RAM
+        ),
+        ((0, {"": 0}, True), False, "input embedding"),
     ],
 )
 def test_auto_offload_decision(old_plan, keep, why):
@@ -470,11 +452,10 @@ def test_auto_offload_decision(old_plan, keep, why):
     assert (reason is None) if keep else (why in reason)
 
 
-# then, when the old plan is resident, the headers of both lists against the planner's budgets and reserve.
 @pytest.mark.parametrize(
     "budgets, reserve, old, new, keep, why",
     [
-        ({0: 40 * GIB}, 3 * GIB, 20 * GIB, 22 * GIB, True, None),  # fits resident
+        ({0: 40 * GIB}, 3 * GIB, 20 * GIB, 22 * GIB, True, None),
         (
             {0: 24 * GIB},
             3 * GIB,
@@ -482,7 +463,7 @@ def test_auto_offload_decision(old_plan, keep, why):
             21.5 * GIB,
             False,
             "offload part",
-        ),  # old fits, new does not
+        ),
         (
             {0: 24 * GIB, 1: 24 * GIB},
             3 * GIB,
@@ -490,7 +471,7 @@ def test_auto_offload_decision(old_plan, keep, why):
             21 * GIB,
             False,
             "2 GPUs instead of 1",
-        ),  # new needs 2
+        ),
         (
             {0: 24 * GIB, 1: 24 * GIB},
             3 * GIB,
@@ -498,7 +479,7 @@ def test_auto_offload_decision(old_plan, keep, why):
             33 * GIB,
             True,
             None,
-        ),  # same 2 cards, resident
+        ),
     ],
 )
 def test_auto_resident_fits(monkeypatch, budgets, reserve, old, new, keep, why):
@@ -509,7 +490,6 @@ def test_auto_resident_fits(monkeypatch, budgets, reserve, old, new, keep, why):
     got, extra, reason = nf4_hybrid_auto_resident_fits("m", ["lm_head"], hybrid, budgets, reserve)
     assert (got, extra) == (keep, int(new) - int(old))
     assert (reason is None) if keep else (why in reason)
-    # No budget from the planner, or an unreadable checkpoint: the old list.
     assert not nf4_hybrid_auto_resident_fits("m", [], hybrid, None, reserve)[0]
     import unsloth.parallel_auto as pa
 
@@ -518,7 +498,6 @@ def test_auto_resident_fits(monkeypatch, budgets, reserve, old, new, keep, why):
 
 
 def test_auto_path_plans_once():
-    """vision.py runs the block swap planner once per load (no second pass when the default falls back)."""
     import ast
     import inspect
 
@@ -531,7 +510,6 @@ def test_auto_path_plans_once():
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "resolve_auto_block_swap"
     ]
     assert len(calls) == 1
-    # and plans the old NF4 list when the check is on: the 16-bit modules join only after the plan.
     src = inspect.getsource(vision)
     plan_at = src.index("_embedding_needed = resolve_auto_block_swap(")
     assert src.rindex("_nf4_hybrid_before_auto_plan()", 0, plan_at) < plan_at
@@ -539,7 +517,6 @@ def test_auto_path_plans_once():
 
 
 def test_resident_decision_never_adds_offload_or_cards():
-    """Over a grid of sizes: whenever it keeps the 16-bit modules, the new load is resident on as many cards."""
     from unsloth.models.nf4_hybrid import _cards_needed
     for cards in ([24 * GIB], [16 * GIB, 16 * GIB], [80 * GIB]):
         for old in range(4, 90, 3):
@@ -562,7 +539,6 @@ def test_placement_devices():
 
 
 def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):
-    """The estimator's 16-bit element count equals the tiny model's linears the default keeps in 16 bit."""
     import sys
 
     studio = os.path.join(
@@ -589,13 +565,10 @@ def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):
         assert arch_off.nf4_kept_16bit_elements == 0
         off = ve.compute_model_weights_bytes(arch_off, "qlora", True)
         assert on - off == pytest.approx(kept * 2 * (1 - 1 / arch.quant_4bit_factor), abs = 2)
-        # A pre-quantized checkpoint brings its own skip list.
         config.quantization_config = {"quant_method": "bitsandbytes", "load_in_4bit": True}
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == 0
-        # The block-FP8 release's FP8 -> NF4 load keeps the checkpoint's 16-bit linears: the same modules.
         config.quantization_config = {"quant_method": "fp8", "weight_block_size": [128, 128]}
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == kept
-        # The hybrid kill switch does not reach the FP8 converter, which keeps them on its own switch.
         monkeypatch.setenv(NF4_HYBRID_EXPERTS_ONLY_ENV, "0")
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == kept
         monkeypatch.delenv(NF4_HYBRID_EXPERTS_ONLY_ENV)
@@ -605,7 +578,6 @@ def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):
 
 
 def test_prefetched_sizes_are_used_once(monkeypatch):
-    """nf4_hybrid_prefetch_sizes reads the headers on a thread; the check then joins it instead of reading again."""
     import unsloth.parallel_auto as pa
     from unsloth.models.nf4_hybrid import nf4_hybrid_auto_resident_fits, nf4_hybrid_prefetch_sizes
 
@@ -615,7 +587,6 @@ def test_prefetched_sizes_are_used_once(monkeypatch):
     hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
     nf4_hybrid_prefetch_sizes("m", ["lm_head"], hybrid)
     assert nf4_hybrid_auto_resident_fits("m", ["lm_head"], hybrid, {0: 40 * GIB}, 3 * GIB)[0]
-    # The snapshot on disk answered (local_files_only first): one read, by the thread.
     assert len(calls) == 1 and calls[0]["local_files_only"] is True
     nf4_hybrid_auto_resident_fits("m", ["lm_head"], hybrid, {0: 40 * GIB}, 3 * GIB)
     assert len(calls) == 2  # not prefetched again: read in line
