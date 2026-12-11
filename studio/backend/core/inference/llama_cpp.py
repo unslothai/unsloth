@@ -38111,6 +38111,12 @@ class LlamaCppBackend:
                         self._n_cpu_moe = 0
                     if tensor_split:
                         _split_gpus = self._effective_gpu_count(gpu_indices)
+                        _named_devices = self._effective_device_ids(extra_args, os.environ)
+                        _named_gpus = (
+                            None
+                            if _named_devices is None
+                            else len({d.lower() for d in _named_devices} - _CPU_DEVICE_VALUES)
+                        )
                         if (
                             gpu_indices is None
                             and _split_gpus == 0
@@ -38119,12 +38125,8 @@ class LlamaCppBackend:
                             # A torch-free install can still see GPUs through the launcher's
                             # memory probe, which already accounts for visibility masks.
                             _split_gpus = len(_detected_gpus)
-                            _named_devices = self._effective_device_ids(extra_args, os.environ)
-                            if _named_devices is not None:
-                                _named_gpus = {
-                                    d.lower() for d in _named_devices
-                                } - _CPU_DEVICE_VALUES
-                                _split_gpus = min(_split_gpus, len(_named_gpus))
+                            if _named_gpus is not None:
+                                _split_gpus = min(_split_gpus, _named_gpus)
                         _sanitized_split = self._sanitize_tensor_split(tensor_split)
                         _split_total = sum(_sanitized_split)
                         # llama.cpp silently zero-pads short lists.
@@ -38137,7 +38139,10 @@ class LlamaCppBackend:
                                 ["--tensor-split", ",".join(f"{x:g}" for x in _sanitized_split)]
                             )
                             self._tensor_split = _sanitized_split
-                            manual_tensor_split_emitted = True
+                            # --device names compact ids, so re-pinning the mask would move a subset.
+                            manual_tensor_split_emitted = _named_gpus is None or _named_gpus >= len(
+                                _detected_gpus
+                            )
                         else:
                             logger.warning(
                                 "Dropping manual --tensor-split (entries: %d, detected GPUs: "

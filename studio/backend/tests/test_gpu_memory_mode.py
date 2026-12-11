@@ -1628,6 +1628,47 @@ def test_manual_split_without_torch(
         assert any("Dropping manual --tensor-split" in call.args[0] for call in warn.call_args_list)
 
 
+@pytest.mark.parametrize(
+    ("extra_args", "expected_mask"),
+    [
+        (["--device", "CUDA0,CUDA1"], "2,0,1"),
+        ([], "0,1,2"),
+    ],
+)
+def test_manual_split_keeps_mask_for_named_subset(tmp_path, monkeypatch, extra_args, expected_mask):
+    from test_llama_cpp_placement import _backend, _launch
+    import utils.hardware as hardware
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0,1")
+    monkeypatch.setattr(LlamaCppBackend, "_mig_snapshot_rows", staticmethod(lambda: None))
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {
+            "available": True,
+            "index_kind": "physical",
+            "devices": [{"index": i} for i in (0, 1, 2)],
+        },
+    )
+    backend, gguf = _backend(
+        tmp_path, vulkan = False, memory = [(i, 16_000, 16_384) for i in (2, 0, 1)]
+    )
+    split = [57, 43] if extra_args else [40, 30, 30]
+    captured = _launch(
+        backend,
+        gguf,
+        gpu_memory_mode = "manual",
+        gpu_layers = 42,
+        n_ctx = 4096,
+        tensor_split = split,
+        extra_args = extra_args,
+    )
+    assert "--tensor-split" in captured["cmd"]
+    assert captured["env"]["CUDA_VISIBLE_DEVICES"] == expected_mask
+
+
 def test_manual_auto_layers_does_not_judge_a_rewrite_that_never_happens():
     """Auto layers drop the ratio, so the route must not judge a rewrite that never happens."""
     route_src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
