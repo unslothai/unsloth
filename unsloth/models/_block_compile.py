@@ -594,6 +594,7 @@ def _new_cudagraph_state():
         "notes": set(),
         "auto": _new_auto_state(),
         "kept": weakref.WeakSet(),
+        "gc_kinds": weakref.WeakSet(),
     }
 
 
@@ -628,6 +629,34 @@ _SHAPES_NOTE = (
     "lengths). Pad every batch to one length (padding='max_length') to keep them, or raise "
     "UNSLOTH_BLOCK_CUDAGRAPHS_MAX_SHAPES."
 )
+
+
+_MIXED_KEEP_NOTE = (
+    "Unsloth: block CUDA graphs turned off: some decoder layers keep their activations while others "
+    "recompute them (gradient checkpointing keeps part of the model), which graphed blocks cannot replay "
+    "safely. UNSLOTH_GC_KEEP_LAYERS = 0 (recompute every layer) keeps them on."
+)
+
+
+def _gc_kind(layer):
+    if not layer.training:
+        return None
+    if layer.__dict__.get("_unsloth_skip_checkpoint", False):
+        return "kept"
+    return "recompute" if getattr(layer, "gradient_checkpointing", False) else None
+
+
+def _checkpoint_keep_mixed(layer):
+    """True when the training-mode blocks seen so far, read now, both keep activations and recompute them.
+    Graphed blocks next to kept layers re-record or replay over live outputs (Qwen3-8B, RTX 5090,
+    torch 2.14: 7-11x slower steps or "accessing tensor output of CUDAGraphs that has been overwritten")."""
+    seen = _CUDAGRAPH_STATE["gc_kinds"]
+    try:
+        seen.add(layer)
+        kinds = {_gc_kind(m) for m in list(seen)}
+    except TypeError:
+        return False
+    return "kept" in kinds and "recompute" in kinds
 
 
 _PACKED_STOCK_NOTE = (
@@ -1697,6 +1726,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
         return "non-reentrant checkpointing"
+    if _checkpoint_keep_mixed(layer):
+        return "some layers keep activations, others recompute them"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
     if _graphs_unsafe_int8(layer, note = False):
@@ -3894,7 +3925,9 @@ def _wrap(
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
                     shape = tuple(hidden_states.shape)
-                    if _packed_kwargs(kwargs):
+                    if _checkpoint_keep_mixed(self):
+                        _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
+                    elif _packed_kwargs(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
                         if len(graph_shapes) >= _CUDAGRAPH_MAX_SHAPES:
