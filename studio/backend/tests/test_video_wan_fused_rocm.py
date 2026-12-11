@@ -605,3 +605,21 @@ def test_rocm_hooked_children_keep_stock(child):
     blk = types.SimpleNamespace(**{n: torch.nn.Module() for n in names})
     getattr(blk, child)._hf_hook = object()  # accelerate add_hook_to_module
     assert wf._hooked_attention(blk)
+
+
+def test_rocm_global_and_nested_hooks_keep_stock():
+    blk = torch.nn.Module()
+    blk.ffn = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    blk.register_forward_hook(
+        lambda *a: None
+    )  # the block's own hooks run around the patched forward: fine
+    assert not wf._hooked_attention(blk)
+    h = blk.ffn[0].register_forward_hook(lambda *a: None)
+    assert wf._hooked_attention(blk)
+    h.remove()
+    g = torch.nn.modules.module.register_module_forward_hook(lambda *a: None)
+    try:
+        assert wf._hooked_attention(blk)
+    finally:
+        g.remove()
+    assert not wf._hooked_attention(blk)

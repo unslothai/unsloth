@@ -561,10 +561,21 @@ def _traced(x: Any) -> bool:
 
 
 def _hooked_attention(block: Any) -> bool:
-    """A child the fused path calls around or not at all (norm1-3, attn1 / attn2) carries a hook (torch, diffusers,
-    accelerate) or a sequence-parallel processor: the fused path and the sliced self-check would skip or desync it."""
-    for name in ("norm1", "norm2", "norm3", "attn1", "attn2"):
-        mod = getattr(block, name, None)
+    """A global module hook, or any child (the fused path skips the norms, calls attention around its module, and
+    the first-call self-check runs the children twice more) carrying a hook (torch, diffusers, accelerate) or a
+    sequence-parallel processor: stock, so every hook runs exactly as diffusers would run it."""
+    import torch
+
+    m = torch.nn.modules.module
+    if getattr(m, "_global_forward_hooks", None) or getattr(m, "_global_forward_pre_hooks", None):
+        return True
+    children = getattr(block, "modules", None)
+    mods = (
+        list(children())[1:]
+        if callable(children)
+        else [getattr(block, n, None) for n in ("norm1", "norm2", "norm3", "attn1", "attn2", "ffn")]
+    )
+    for mod in mods:
         if mod is None:
             continue
         if (
