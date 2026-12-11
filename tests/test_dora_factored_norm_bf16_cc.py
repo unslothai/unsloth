@@ -102,8 +102,9 @@ def test_bf16_mm_out_dtype_is_compile_clean(mod):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA required")
 @pytest.mark.parametrize("w_dtype", [torch.float16, torch.bfloat16])
 def test_cuda_pre_ampere_skips_bf16_mm_out_dtype(mod, monkeypatch, w_dtype):
+    if not mod._MM_OUT_DTYPE:
+        pytest.skip("torch.mm out_dtype unavailable on this build/device")
     # Force past _dora_cross_kernel (sm >= 8.0) and simulate a T4 (sm_75) on any CUDA device.
-    monkeypatch.setattr(mod, "_MM_OUT_DTYPE", True)
     monkeypatch.setattr(mod, "_fp16_accumulation", lambda: False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (7, 5))
     calls = []
