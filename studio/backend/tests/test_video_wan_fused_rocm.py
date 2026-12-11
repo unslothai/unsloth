@@ -87,6 +87,15 @@ def test_rocm_triton_versions(rocm, version, ok):
     assert wf.install(torch.bfloat16, "cuda") is ok
 
 
+@pytest.mark.parametrize("version, ok", [((3, 6), False), ((3, 8), True)])
+def test_rocm_windows_needs_triton_3_8(rocm, monkeypatch, version, ok):
+    # Windows triton 3.6 ships no HIP headers: every JIT would fail, so only 3.8+ fuses there
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(wf, "_rocm_toolchain_ok", lambda: True)
+    rocm["triton"] = version
+    assert wf.install(torch.bfloat16, "cuda") is ok
+
+
 def test_triton_version_parse(monkeypatch):
     for text, want in (
         ("3.6.0", (3, 6)),

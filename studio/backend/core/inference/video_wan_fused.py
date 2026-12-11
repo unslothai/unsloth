@@ -367,8 +367,12 @@ def _triton_version() -> tuple:
 
 
 def _rocm_triton_ok() -> bool:
+    import sys
     v = _triton_version()
-    return v == _ROCM_TRITON_MEASURED[0] or v >= _ROCM_TRITON_MEASURED[1]
+    # Windows triton 3.6 wheels ship no HIP headers (setup.ps1 pairs ROCm torch with 3.8+)
+    return (
+        v == _ROCM_TRITON_MEASURED[0] and sys.platform != "win32"
+    ) or v >= _ROCM_TRITON_MEASURED[1]
 
 
 def _rocm_toolchain_ok() -> bool:
