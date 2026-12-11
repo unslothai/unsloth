@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs next to a partial gradient checkpointing keep: when some decoder layers keep their
-activations (checkpoint_skip_layers "auto" with a VRAM budget smaller than the whole model) and the others
-recompute them, graphed blocks either re-record every call (Qwen3-8B QLoRA on an RTX 5090, torch 2.14:
-0.46 -> 3.7-5.3 s/step) or replay over outputs a later block still reads ("accessing tensor output of
-CUDAGraphs that has been overwritten"). Only the recomputed layers replay graphs then (the default),
-the kept layers run the compiled region without them; the reverse and a full graphs-off fallback stay
-selectable. A run that keeps every layer, or recomputes every layer, graphs every block. Timing and the device checks are stubbed, so this runs on CPU."""
-
 import importlib.util
 import os
 import sys
@@ -89,7 +81,6 @@ def _harness(
 
 
 def _keep(layer):
-    """What _utils._mark_layer_kept leaves behind: the flag reads False, the layer is marked kept."""
     layer.gradient_checkpointing = False
     layer.__dict__["_unsloth_skip_checkpoint"] = True
 
@@ -112,7 +103,7 @@ def _kinds(layers):
 def test_auto_graphs_only_one_kind_once_some_layers_keep_activations(monkeypatch, policy):
     monkeypatch.setattr(bc, "_MIXED_GRAPHS", policy)
     layers, calls = _harness(monkeypatch)
-    _step(layers, calls)  # step 1: every layer recomputes, then the keep planner marks some
+    _step(layers, calls)
     _keep(layers[1])
     _keep(layers[3])
     for _ in range(6):

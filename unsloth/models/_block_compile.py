@@ -637,9 +637,7 @@ _MIXED_KEEP_NOTE = (
 )
 
 
-# A partial keep graphs one kind of layer only: "recompute" (the default: checkpointed layers replay graphs,
-# layers that keep their activations run the compiled region without graphs), "kept" (the reverse; crashed on
-# L4 with graphs forced on from the first step) or "off" (no block graphs at all once the keep is partial).
+# Partial keep: only one layer kind graphs. "recompute" (default), "kept" (crashed on L4 with graphs forced on).
 _MIXED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", "recompute").strip().lower()
 if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
     _MIXED_GRAPHS = "recompute"
@@ -654,9 +652,7 @@ def _gc_kind(layer):
 
 
 def _checkpoint_keep_mixed(layer):
-    """True when the training-mode blocks seen so far, read now, both keep activations and recompute them.
-    Graphed blocks next to kept layers re-record or replay over live outputs (Qwen3-8B, RTX 5090,
-    torch 2.14: 7-11x slower steps or "accessing tensor output of CUDAGraphs that has been overwritten")."""
+    """True when blocks seen so far, read now, mix kept and recomputed layers (graphs next to kept ones slow or break)."""
     seen = _CUDAGRAPH_STATE["gc_kinds"]
     try:
         seen.add(layer)
@@ -671,8 +667,7 @@ def _checkpoint_keep_mixed(layer):
 
 
 def _mixed_keep_plain(layer):
-    """Partial keep: this layer is not of the graphed kind. The graphed kind only registers itself, so every
-    recomputed block replay of an all-checkpointed run (the common case) skips the O(layers) scan."""
+    """Graphed-kind layers skip the mix check (they only register, so no O(layers) scan)."""
     if _gc_kind(layer) != _MIXED_GRAPHS:
         return _checkpoint_keep_mixed(layer)
     try:
