@@ -34,9 +34,7 @@ def _payload(enabled_tools):
 
 
 def _selected_names(payload):
-    tools = asyncio.run(
-        routes_mod._select_request_tools(payload, tools_on = True, mcp_allowed = False)
-    )
+    tools = asyncio.run(routes_mod._select_request_tools(payload, tools_on = True, mcp_allowed = False))
     return [tool["function"]["name"] for tool in tools]
 
 
