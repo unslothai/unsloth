@@ -69,7 +69,8 @@ def _train(
 
 def _dtypes():
     out = [torch.float32]
-    if torch.cuda.get_device_capability()[0] >= 8:
+    # collected on CPU-only hosts too, where the capability query raises
+    if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
         out.append(torch.bfloat16)
     return out
 
