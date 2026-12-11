@@ -288,3 +288,22 @@ def test_replayable_is_the_decode_graphs_check():
     assert not _decode_promote._replayable({"streamer": object()})
     assert _decode_promote._replayable({"max_new_tokens": 4})
     assert _generic_decode_graphs.replayable is not None
+
+
+def test_an_out_of_memory_retry_samples_as_the_failed_attempt_started(mod):
+    sw = _Swapper()
+    model = _Model(sw)
+    draws = []
+    state = {"fail": 1}
+
+    def generate(self, *args, **kwargs):
+        draws.append(torch.rand(4))
+        if state["fail"]:
+            state["fail"] -= 1
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return "tokens"
+
+    torch.manual_seed(0)
+    gen = mod.generate_with_decode_promote(generate)
+    assert gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 32) == "tokens"
+    assert len(draws) == 2 and torch.equal(draws[0], draws[1])

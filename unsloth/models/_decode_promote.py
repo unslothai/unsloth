@@ -187,6 +187,22 @@ def _replayable(kwargs):
     return replayable(kwargs)
 
 
+def _rng_state(device):
+    """Host + card RNG, so a retry samples as the failed attempt started (as the decode graphs' eager redo does)."""
+    try:
+        cuda = torch.cuda.get_rng_state(device)
+    except Exception:
+        cuda = None
+    return torch.get_rng_state(), cuda, device
+
+
+def _set_rng_state(saved):
+    host, cuda, device = saved
+    torch.set_rng_state(host)
+    if cuda is not None:
+        torch.cuda.set_rng_state(cuda, device)
+
+
 def _training_state(model):
     """What a generate's own restore puts back on success (training mode, checkpointing, module modes): a generate
     that raises skips it, so the out-of-memory retry starts from it instead of the inference state left behind."""
@@ -244,6 +260,7 @@ def generate_with_decode_promote(generate, for_training = None):
             if for_training is not None and swapper.__dict__.get("_vram_demotable")
             else None
         )
+        rng = _rng_state(device) if swapper.__dict__.get("_vram_demotable") else None
         hook = self.register_forward_hook(record)
         out_of_memory = False
         try:
@@ -274,6 +291,8 @@ def generate_with_decode_promote(generate, for_training = None):
                 "and the generate runs again without them; generate leaves offload_layers disk layers on disk from "
                 "here on."
             )
+            if rng is not None:
+                _set_rng_state(rng)
             return generate(self, *args, **kwargs)
         # The working set without the KV cache (estimated separately per request).
         high = torch.cuda.max_memory_allocated(device)
