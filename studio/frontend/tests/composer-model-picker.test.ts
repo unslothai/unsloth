@@ -578,7 +578,7 @@ test("the composer picker carries the header picker's remaining row actions", ()
   // Load times are stamped here now that Chat has no header picker.
   assert.match(
     picker,
-    /useModelLoadTimes\(loadStampId\(checkpoint, source\?\.loaded\)\)/,
+    /useModelLoadTimes\(\s*loadStampId\(checkpoint, isExternalModelId\(checkpoint\) \|\| source\?\.loaded\),?\s*\)/,
   );
 });
 
