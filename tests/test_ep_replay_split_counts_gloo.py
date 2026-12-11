@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A checkpoint replay of native EP reuses its first pass's split counts: no count all_to_all, the same loss and
-bitwise the same router and expert grads as exchanging the counts again (UNSLOTH_EP_REPLAY_COUNTS=0), with
-asymmetric routes (a rank's tokens sent mostly to one rank, some twice to one expert) over two steps."""
-
 import multiprocessing
 import os
 
@@ -12,7 +8,7 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
     or getattr(multiprocessing.current_process(), "_inheriting", False)
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -33,8 +29,7 @@ def _skewed(ep_native, rank):
     experts = ep_native._ep_experts
 
     def routed(shard, prior, hidden, index, weights):
-        # Rank 0: every route on rank 0's experts, some tokens twice on one expert. Rank 1: even tokens as routed,
-        # odd tokens on rank 1's experts. Deterministic, so the first pass and the replay agree.
+        # Deterministic, so the replay routes the same rows as the first pass.
         if rank == 0:
             index = index % shard.per_rank
         else:
@@ -185,7 +180,6 @@ def test_ep_checkpoint_replay_reuses_split_counts():
     reused, exchanged = _spawn(True), _spawn(False)
     for rank in range(2):
         a, b = reused[rank], exchanged[rank]
-        # 2 layers x 2 steps, each a first pass and a replay.
         assert a["calls"] == b["calls"] == 8, (a["calls"], b["calls"])
         assert b["stats"] == {"counts_stored": 0, "counts_reused": 0}, b["stats"]
         assert a["stats"] == {"counts_stored": 4, "counts_reused": 4}, a["stats"]

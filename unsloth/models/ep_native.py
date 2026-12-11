@@ -537,9 +537,7 @@ _PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
 EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
 _LIVE_MASKS = threading.local()
 _PAD_KEEP = weakref.WeakKeyDictionary()
-# (send, recv) row counts of each first-pass experts call of a checkpoint routing frame, by entry: its replay routes
-# the same rows to the same ranks, so it skips the count all_to_all and both host syncs. Every rank records and
-# replays the same calls (the frame entries follow the model's call order), so all issue the same collectives.
+# Replays reuse the first pass's (send, recv) counts; all ranks must record and replay the same calls in order.
 _SPLIT_COUNTS = weakref.WeakKeyDictionary()
 _REPLAY_COUNTS_ENV = "UNSLOTH_EP_REPLAY_COUNTS"
 EP_REPLAY_STATS = {"counts_stored": 0, "counts_reused": 0}
