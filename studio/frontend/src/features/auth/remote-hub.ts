@@ -34,15 +34,22 @@ export async function verifyStudioHub(
     const payload = response.ok
       ? ((await response.json().catch(() => null)) as StudioHealthResponse | null)
       : null;
+    if (payload?.status !== "healthy" || payload.service !== STUDIO_SERVICE) {
+      throw new Error("The selected URL is not a healthy Unsloth Studio hub.");
+    }
     if (
-      payload?.status !== "healthy" ||
-      payload.service !== STUDIO_SERVICE ||
       typeof payload.studio_root_id !== "string" ||
       !payload.studio_root_id.trim()
     ) {
-      // An empty id is a launcher-less backend with no install identity: there
-      // is nothing to pin this profile's credentials to, so it cannot be a hub.
-      throw new Error("The selected URL is not a healthy Unsloth Studio hub.");
+      // A healthy Studio backend with no install identity (a launcher-less
+      // backend) cannot be pinned to a profile's credentials. The coded error
+      // lets callers treat this as an identity refusal — retire the stored
+      // session — rather than as a transport failure, which keeps it.
+      const error = new Error(
+        "The Studio hub at this URL did not report an install identity, so it cannot hold a paired session.",
+      ) as Error & { code?: string };
+      error.code = "hub-identity-missing";
+      throw error;
     }
     return { service: payload.service, studioRootId: payload.studio_root_id };
   } catch (cause) {

@@ -298,6 +298,54 @@ test("selecting a hub whose install identity changed is refused before any sync 
   assert.equal(world.state().selectedProfileId, "home");
 });
 
+test("pairing and selecting fail closed when verification reports no identity", async () => {
+  const panel = loadPanel();
+
+  // Pairing: a verify result without an identity creates no profile and
+  // syncs no origin.
+  const addWorld = controllerHarness({ profiles: [], selectedProfileId: null });
+  addWorld.setVerify(async () => {
+    addWorld.calls.push("verify");
+    return { service: "Unsloth UI Backend" };
+  });
+  const addController = panel.createConnectionProfilesController(addWorld.state(), addWorld.deps);
+  await assert.rejects(
+    addController.addHub({ name: "Office", hubUrl: "https://studio.example.com" }),
+    /did not report an install identity/,
+  );
+  assert.deepEqual(addWorld.calls, ["verify"]);
+  assert.deepEqual(addWorld.state().profiles, []);
+
+  // Selecting: a pinned profile whose verification carries no identity is
+  // refused the same way as a changed one.
+  const selectWorld = controllerHarness({
+    profiles: [
+      {
+        id: "office",
+        name: "Office",
+        hubUrl: "https://studio.example.com",
+        hubId: "original-install",
+      },
+      { id: "home", name: "Home", hubUrl: "https://home.example.com" },
+    ],
+    selectedProfileId: "home",
+  });
+  selectWorld.setVerify(async () => {
+    selectWorld.calls.push("verify");
+    return { service: "Unsloth UI Backend" };
+  });
+  const selectController = panel.createConnectionProfilesController(
+    selectWorld.state(),
+    selectWorld.deps,
+  );
+  await assert.rejects(
+    selectController.selectHub("office"),
+    /not the install this profile was paired with/,
+  );
+  assert.deepEqual(selectWorld.calls, ["verify"]);
+  assert.equal(selectWorld.state().selectedProfileId, "home");
+});
+
 test("selecting an unpinned hub pins the identity it verified with", async () => {
   const panel = loadPanel();
   const world = controllerHarness({

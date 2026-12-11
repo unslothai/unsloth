@@ -153,6 +153,15 @@ function isHubIdentityError(cause: unknown): boolean {
   );
 }
 
+function isHubIdentityRefusal(cause: unknown): boolean {
+  if (isHubIdentityError(cause)) return true;
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    (cause as { code?: unknown }).code === "hub-identity-missing"
+  );
+}
+
 /**
  * The profile's saved session belongs to the install that was paired, not to
  * whatever now answers at the URL: a reinstalled hub or a repointed tunnel
@@ -451,7 +460,7 @@ export function useTauriBackend() {
       startRemoteHubHealthPoll(profile);
     } catch (cause) {
       if (generation !== remoteGenerationRef.current) return;
-      if (isHubIdentityError(cause)) {
+      if (isHubIdentityRefusal(cause)) {
         // The paired install is gone: retire its stored session so no later
         // request can present the old install's tokens to the new one. The
         // target stays remote — an identity change never falls back either.
@@ -464,6 +473,7 @@ export function useTauriBackend() {
   }
 
   async function signInRemote(profile: ConnectionProfile) {
+    const generation = ++remoteGenerationRef.current;
     if (profile.hubId) {
       // Recovery sign-in must not bypass an identity refusal: a pinned
       // profile signs in only to the install it was paired with. Other
@@ -473,14 +483,18 @@ export function useTauriBackend() {
         const verified = await verifyStudioHub(profile.hubUrl);
         assertProfileHubIdentity(profile, verified.studioRootId);
       } catch (cause) {
-        if (isHubIdentityError(cause)) {
-          clearProfileSession(profile.id);
-          setBackendError(String(cause));
+        if (isHubIdentityRefusal(cause)) {
+          if (generation === remoteGenerationRef.current) {
+            clearProfileSession(profile.id);
+            setBackendError(String(cause));
+          }
           return;
         }
       }
+      // A profile switch during verification supersedes this sign-in; the
+      // newer activation owns the target and status now.
+      if (generation !== remoteGenerationRef.current) return;
     }
-    ++remoteGenerationRef.current;
     ++remoteActivationRef.current;
     setRemoteApiBase(profile.id, profile.hubUrl);
     setError(null);
@@ -611,6 +625,16 @@ export function useTauriBackend() {
         pinProfileHubIdentity(profile, verified.studioRootId);
       } catch (cause) {
         if (!pollIsCurrent()) return;
+        if (isHubIdentityRefusal(cause)) {
+          // A healthy Studio backend reporting no identity is an identity
+          // refusal, not a transport failure: stop trusting it and retire
+          // the paired session, exactly like a changed identity.
+          remoteHubHealthFailedRef.current = true;
+          stopRemoteHubHealthPoll();
+          clearProfileSession(profile.id);
+          setBackendError(String(cause));
+          return;
+        }
         // Keep the failed target remote: never fall back to loopback, and never
         // clear the session tokens for a transport failure.
         remoteHubHealthFailedRef.current = true;
