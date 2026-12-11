@@ -180,7 +180,11 @@ export function useExportRuntimeLifecycle(): void {
       }
       statusPolling = true;
       try {
-        const status = await getExportStatus();
+        // Ask for the followed run by id: a newer run may already be the latest.
+        const { isExporting, opId } = store.getState();
+        const status = await getExportStatus(
+          isExporting && opId ? opId : undefined,
+        );
         if (disposed) return;
         store.getState().applyBackendStatus(status);
         if (store.getState().isExporting) {

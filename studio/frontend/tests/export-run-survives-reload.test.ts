@@ -143,6 +143,21 @@ test("a reloaded page shows why the run failed, or that it was cancelled", () =>
   assert.equal(other.state().isExporting, false);
 });
 
+test("a followed run that failed while the next run starts shows its own failure", () => {
+  const page = reloadedPage();
+  page.poll(status(true));
+  // The next run already holds the worker; this page still gets its own run's record.
+  page.poll({
+    is_export_active: true,
+    last_op_kind: "cleanup",
+    last_op_status: "success",
+    run: run({ phase: "error", error: "Out of disk" }),
+  } as unknown as Status);
+  assert.equal(page.state().phase, "error");
+  assert.equal(page.state().error, "Out of disk");
+  assert.equal(page.state().isExporting, false);
+});
+
 test("a page opened after a run ended stays on the plain export form", () => {
   const page = reloadedPage();
   page.poll(status(false, { phase: "success", outputs: [{ output_path: "run-a/merged" }] }));

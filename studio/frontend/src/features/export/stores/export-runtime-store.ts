@@ -389,6 +389,33 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
             state.isExporting && state.startedAt ? state.startedAt : Date.now(),
         };
       }
+      // A followed run settles from its own record, never from a later op's legacy status.
+      if (
+        run !== null &&
+        !runPhase &&
+        state.isExporting &&
+        !state.ownsRun &&
+        run.id === state.opId
+      ) {
+        if (run.phase === "success") {
+          return {
+            ...base,
+            isExporting: false,
+            phase: "success" as const,
+            quantIndex: runQuantIndex(run, state.method, state.quantTotal),
+            result: runResult(run, state.summary),
+          };
+        }
+        if (run.phase === "cancelled") {
+          return { ...base, isExporting: false, phase: "canceled" as const };
+        }
+        return {
+          ...base,
+          isExporting: false,
+          phase: "error" as const,
+          error: run.error ?? "Export failed",
+        };
+      }
       if (status.is_export_active && !state.isExporting && !state.ownsRun) {
         return {
           ...base,
@@ -399,26 +426,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         };
       }
       if (!status.is_export_active && state.isExporting && !state.ownsRun) {
-        if (run !== null && run.id === state.opId) {
-          if (run.phase === "success") {
-            return {
-              ...base,
-              isExporting: false,
-              phase: "success" as const,
-              quantIndex: runQuantIndex(run, state.method, state.quantTotal),
-              result: runResult(run, state.summary),
-            };
-          }
-          if (run.phase === "cancelled") {
-            return { ...base, isExporting: false, phase: "canceled" as const };
-          }
-          return {
-            ...base,
-            isExporting: false,
-            phase: "error" as const,
-            error: run.error ?? "Export failed",
-          };
-        }
         // A standalone load_checkpoint must never settle as a finished export.
         const wasExport =
           !!status.last_op_kind && status.last_op_kind !== "load_checkpoint";
