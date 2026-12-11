@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A multi-token suffix over a filled KV cache stays causal on the unmasked SDPA route.
-
-Query i of a q_len suffix sits at position filled - q_len + i. SDPA's is_causal is top-left
-aligned, so the route must build that mask itself (and shift any window mask by the same offset)
-instead of letting earlier suffix queries read later suffix keys."""
-
 from __future__ import annotations
 
 import pytest
@@ -96,12 +90,11 @@ def _attention_module(arch, n_kv_heads):
 
 @pytest.fixture
 def cpu_kernels(monkeypatch):
-    # The Triton RoPE / RMSNorm kernels need a GPU; the cache concat and dispatch are unchanged.
     monkeypatch.setattr(llama_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rms_layernorm", _rms_ref)
     monkeypatch.setattr(qwen3_module._qk_norm_rope, "QK_NORM_ROPE_ENABLED", False)
-    # Pin the unmasked route under test: no flash-attn or xformers takes the call instead.
+    # Pin SDPA: flash-attn or xformers would otherwise take this call.
     monkeypatch.setattr(llama_module, "select_attention_backend", lambda *a, **k: SDPA)
     monkeypatch.setattr(qwen3_module, "select_attention_backend", lambda *a, **k: SDPA)
     ad._WINDOW_MASK_CACHE.clear()
@@ -205,14 +198,14 @@ def _qkv(
 @pytest.mark.parametrize(
     "q_len, k_len, filled, window",
     [
-        (2, 5, 5, None),  # cached suffix, no window
-        (3, 8, 8, 4),  # cached suffix inside a sliding window
-        (2, 8, 5, None),  # spare preallocated columns after the filled keys
-        (2, 8, 6, 3),  # spare columns and a window: the band must follow the filled end
-        (1, 8, 5, None),  # one-token decode over spare columns
+        (2, 5, 5, None),
+        (3, 8, 8, 4),
+        (2, 8, 5, None),
+        (2, 8, 6, 3),
+        (1, 8, 5, None),
         (1, 8, 6, 3),
-        (2, 8, 2, None),  # prefill into a preallocated cache: offset 0, spare columns
-        (1, 8, 1, None),  # first token into a preallocated cache
+        (2, 8, 2, None),
+        (1, 8, 1, None),
     ],
 )
 def test_dispatcher_places_queries_at_the_filled_end(n_groups, q_len, k_len, filled, window):
@@ -238,7 +231,7 @@ def test_window_mask_cache_keys_on_the_offset():
     b = ad._windowed_causal_mask(2, 8, 3, cpu, 4)
     assert a is not b and not torch.equal(a, b)
     assert ad._windowed_causal_mask(2, 8, 3, cpu, 4) is b
-    # The default offset is still the end of storage.
+    # Default offset: k_len - q_len = 6.
     assert torch.equal(
         ad._windowed_causal_mask(2, 8, 3, cpu), ad._windowed_causal_mask(2, 8, 3, cpu, 6)
     )
@@ -249,9 +242,9 @@ def test_window_mask_cache_keys_on_the_offset():
 @pytest.mark.parametrize(
     "q_len, k_len, window, kwargs",
     [
-        (6, 6, None, {"attn_mask": None, "is_causal": True}),  # square prefill: native causal
-        (1, 6, None, {"attn_mask": None, "is_causal": False}),  # one-token decode: no mask
-        (1, 6, 8, {"attn_mask": None, "is_causal": False}),  # decode inside the window
+        (6, 6, None, {"attn_mask": None, "is_causal": True}),
+        (1, 6, None, {"attn_mask": None, "is_causal": False}),
+        (1, 6, 8, {"attn_mask": None, "is_causal": False}),
     ],
 )
 def test_hot_paths_build_no_mask(monkeypatch, n_groups, q_len, k_len, window, kwargs):

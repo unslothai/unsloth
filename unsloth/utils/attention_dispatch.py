@@ -1695,8 +1695,7 @@ def _windowed_causal_mask(
     device,
     q_offset = None,
 ) -> Tensor:
-    """Causal band mask of shape (1, 1, q_len, k_len). Read-only: callers must not mutate it.
-    Query i sits at q_offset + i (default k_len - q_len); sliding_window None means no band."""
+    """Causal band mask (1, 1, q_len, k_len), cached and shared: callers must not mutate it."""
     if q_offset is None:
         q_offset = k_len - q_len
     params = (q_len, k_len, sliding_window, q_offset)
@@ -2730,7 +2729,7 @@ def _run_attention(
             and 1 < q_len < kv_seq_len == K.shape[-2]
             and hasattr(xformers.attn_bias, "LowerTriangularFromBottomRightMask")
         ):
-            # A cached multi-token suffix: queries are the last q_len keys, as in SDPA's mask.
+            # Queries are the last q_len keys: bottom-right aligned, unlike SDPA's top-left is_causal.
             base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
         attn_bias = build_xformers_block_causal_mask(
             context.seq_info,
@@ -2919,9 +2918,8 @@ def _run_attention(
                         local_mask = local_mask | no_allowed
 
             if local_mask is None and context.is_causal:
-                # SDPA's is_causal is top-left aligned and has no window. Square prefill and one-token
-                # decode over all filled keys inside the window need no mask; a cached multi-token
-                # suffix or spare K columns place each query at q_offset + i instead.
+                # SDPA's is_causal is top-left aligned and has no window, so only square prefill or
+                # one-token decode over all keys can skip the mask.
                 windowed = sliding_window is not None and k_len_local > sliding_window
                 native = q_offset_local + q_len_local == k_len_local and (
                     q_offset_local == 0 or q_len_local == 1
