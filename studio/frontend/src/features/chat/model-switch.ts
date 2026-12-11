@@ -50,7 +50,6 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
   };
 }
 
-/** A quant is compared only when both replies recorded one. */
 export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
   if (a.modelId !== b.modelId) return false;
   return (

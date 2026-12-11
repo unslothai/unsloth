@@ -184,7 +184,6 @@ test("rebuilding the rows on each streamed chunk keeps every caption's object, s
     reply("a2", GEMMA),
     user("u3"),
   ];
-  // Each chunk is a new list with a new object for the streaming reply; its stamp is unchanged.
   const chunk = (text: string) => [
     ...earlier,
     { ...reply("a3", { ...GPT }), content: [{ type: "text", text }] },
