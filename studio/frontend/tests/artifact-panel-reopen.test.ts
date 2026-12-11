@@ -125,7 +125,9 @@ test("a browser-use question re-opens the panel even when it is already open, so
 test("opening the browser closes Research, which would otherwise hide it in the side pane", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   assert.match(page, /if \(handledBrowserOpenRef\.current === browserOpenSequence\) return;/);
-  assert.match(page, /if \(showResearchPanel && browserOpen && !browserOverlaid\) closeResearchPanel\(\);/);
+  assert.match(page, /if \(!browserOpen \|\| browserOverlaid\) return;/);
+  assert.doesNotMatch(page, /showEditorPreview/);
+  assert.match(page, /if \(researchMatchesThread && !isMobile\) closeResearchPanel\(\);/);
 });
 
 test("Request edits stays in overlays, staging the prompt for the visible composer", () => {

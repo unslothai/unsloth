@@ -1543,6 +1543,212 @@ class TestProseCloseTagAfterClosedFunctionCall:
         calls = parse_tool_calls_from_text(text, enabled_tool_names = {"web_search", "python"})
         assert [c["function"]["name"] for c in calls] == ["web_search", "python"], calls
 
+    @pytest.mark.parametrize("allow_incomplete", [True, False])
+    @pytest.mark.parametrize(
+        "text, expected_name, expected_args",
+        [
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>doc = "<tool_call>hello</tool_call>"\nline2</parameter>\n'
+                "<parameter=path>demo.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {"content": 'doc = "<tool_call>hello</tool_call>"\nline2', "path": "demo.py"},
+                id = "literal_end_tool_call_preserves_value_and_following_param",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=python>\n"
+                '<parameter=code>tag = "<|end_message|>"</parameter>\n'
+                "</function>\n"
+                "</tool_call>",
+                "python",
+                {"code": 'tag = "<|end_message|>"'},
+                id = "literal_end_message_stays_data",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>tpl = "<parameter=x>1</parameter>"</parameter>\n'
+                "<parameter=path>demo.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {"content": 'tpl = "<parameter=x>1</parameter>"', "path": "demo.py"},
+                id = "literal_parameter_tag_inside_open_parameter_stays_data",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                "<parameter=content>Example:\n"
+                "<tool_call>\n<function=foo>\n<parameter=a>1</parameter>\n"
+                "<parameter=b>2</parameter>\n</function>\n</tool_call>\n"
+                "</parameter>\n"
+                "<parameter=path>demo.md</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {
+                    "content": "Example:\n<tool_call>\n<function=foo>\n<parameter=a>1</parameter>\n"
+                    "<parameter=b>2</parameter>\n</function>\n</tool_call>",
+                    "path": "demo.md",
+                },
+                id = "example_tool_call_inside_open_parameter_stays_data",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=terminal>\n"
+                '<parameter=command>echo "<parameter=x>"</parameter>'
+                "<parameter=workdir>/tmp</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "terminal",
+                {"command": 'echo "<parameter=x>"', "workdir": "/tmp"},
+                id = "lone_literal_parameter_opener_keeps_peer_parameter",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=browser_edit_file>\n"
+                "<parameter=old_text><function=foo><parameter=x></parameter>\n"
+                "<parameter=new_text></parameter></parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "browser_edit_file",
+                {"old_text": "<function=foo><parameter=x>", "new_text": "</parameter>"},
+                id = "incomplete_quoted_call_stays_in_its_own_parameter",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>a = "<tool_call>1</tool_call> <parameter=x>1</parameter>"\n'
+                'b = "<tool_call>2</tool_call> <parameter=y>2</parameter> </function>"</parameter>\n'
+                "<parameter=path>t.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {
+                    "content": 'a = "<tool_call>1</tool_call> <parameter=x>1</parameter>"\n'
+                    'b = "<tool_call>2</tool_call> <parameter=y>2</parameter> </function>"',
+                    "path": "t.py",
+                },
+                id = "literal_tags_on_several_lines_stay_data",
+            ),
+        ],
+    )
+    def test_literal_wrapper_close_and_param_tag_inside_open_parameter(
+        self, allow_incomplete, text, expected_name, expected_args
+    ):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(
+                text,
+                allow_incomplete = allow_incomplete,
+                enabled_tool_names = {expected_name},
+            )
+            assert [c["function"]["name"] for c in calls] == [expected_name], calls
+            assert json.loads(calls[0]["function"]["arguments"]) == expected_args
+
+        msg = {"role": "assistant", "content": text}
+        changed = ph.heal_openai_message(
+            msg,
+            allowed_tools = {expected_name},
+            allow_incomplete = allow_incomplete,
+        )
+        assert changed is True
+        assert msg.get("content") is None
+        assert [c["function"]["name"] for c in msg["tool_calls"]] == [expected_name]
+        assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == expected_args
+
+    def test_dropped_parameter_close_before_line_start_opener_still_splits(self):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        text = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>a.py\n"
+            "<parameter=content>x = 1</parameter>\n</function>\n</tool_call>"
+        )
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(text, enabled_tool_names = {"write_file"})
+            assert json.loads(calls[0]["function"]["arguments"]) == {
+                "path": "a.py",
+                "content": "x = 1",
+            }
+        assert tool_healing.parse_tool_calls_from_text(text, allow_incomplete = False) == []
+        msg = {"role": "assistant", "content": text}
+        assert (
+            ph.heal_openai_message(msg, allowed_tools = {"write_file"}, allow_incomplete = False)
+            is False
+        )
+        assert msg["content"] == text
+
+    def test_wrapper_closed_truncated_call_keeps_its_boundary_before_a_later_call(self):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        text = (
+            "<tool_call><function=python><parameter=code>print(1)</tool_call>\n"
+            "<tool_call><function=python><parameter=code>print(2)</parameter></function></tool_call>"
+        )
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(text, enabled_tool_names = {"python"})
+            assert json.loads(calls[0]["function"]["arguments"]) == {"code": "print(1)"}
+        msg = {"role": "assistant", "content": text}
+        assert (
+            ph.heal_openai_message(msg, allowed_tools = {"python"}, allow_incomplete = False) is False
+        )
+
+    def test_dropped_close_call_keeps_its_boundary_before_a_literal_close_in_a_later_call(self):
+        from core import tool_healing
+
+        text = (
+            "<tool_call>\n<function=terminal>\n<parameter=command>ls\n"
+            "<parameter=workdir>/tmp</parameter>\n</function>\n</tool_call>\n"
+            '<tool_call>\n<function=python>\n<parameter=code>print("</parameter>")</parameter>\n'
+            "</function>\n</tool_call>"
+        )
+        later = {"code": 'print("</parameter>")'}
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            healed = parser_fn(text, enabled_tool_names = {"terminal", "python"})
+            assert [json.loads(c["function"]["arguments"]) for c in healed] == [
+                {"command": "ls", "workdir": "/tmp"},
+                later,
+            ]
+            strict = parser_fn(
+                text, allow_incomplete = False, enabled_tool_names = {"terminal", "python"}
+            )
+            assert [json.loads(c["function"]["arguments"]) for c in strict] == [later]
+
+    def test_streamed_example_call_is_never_promoted_truncated(self):
+        from core.inference.passthrough_healing import StreamToolCallHealer
+
+        text = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>p.html</parameter>\n"
+            "<parameter=content><tool_call><function=foo><parameter=x>1</parameter>"
+            "</function></tool_call>\nmore</parameter>\n</function>\n</tool_call>"
+        )
+        healer = StreamToolCallHealer({"write_file"})
+        events = []
+        for ch in text:
+            events += healer.feed(ch)
+        events += healer.finalize()
+        for kind, payload in events:
+            if kind == "tool_call":
+                assert json.loads(payload["function"]["arguments"])["content"].endswith("more")
+
+    def test_truncated_function_closed_only_by_tool_call_wrapper(self):
+        from core import tool_healing
+        text = "<tool_call><function=python><parameter=code>print(1)</tool_call>"
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            healed = parser_fn(text, allow_incomplete = True, enabled_tool_names = {"python"})
+            assert [c["function"]["name"] for c in healed] == ["python"], healed
+            assert json.loads(healed[0]["function"]["arguments"]) == {"code": "print(1)"}
+            strict = parser_fn(text, allow_incomplete = False, enabled_tool_names = {"python"})
+            assert strict == [], strict
+
 
 class TestEnabledNameJsonAnswerIsContent:
     """A JSON answer naming an enabled tool but lacking call shape is content; keep it visible."""

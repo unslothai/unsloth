@@ -226,11 +226,17 @@ def _flag(cmd, name):
     return cmd[len(cmd) - 1 - cmd[::-1].index(name) + 1] if name in cmd else None
 
 
-def test_a_spilled_qwen4_keeps_embedded_mtp_at_one_drafted_token(tmp_path):
+def test_a_spilled_qwen4_keeps_embedded_mtp_at_the_spilled_depth(tmp_path):
     backend, cmd = _spilled_hybrid_launch(tmp_path / "q", "unsloth/Qwen4-GGUF")
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
-    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX)
+    # Routed experts spilled draft deeper than a dense hybrid's stepped KV (this fake target has no MoE layers).
+    expected = (
+        lc._spilled_moe_mtp_draft_n_max(("unsloth/Qwen4-GGUF",))
+        if backend.n_moe_layers > 0
+        else lc._SPILLED_DENSE_MTP_DRAFT_N_MAX
+    )
+    assert _flag(cmd, "--spec-draft-n-max") == str(expected)
     assert backend.spec_fallback_reason is None
     # The depth is Studio's pick, not a requested one, so an unchanged reload still matches.
     assert backend._spec_draft_n_max is None
@@ -842,8 +848,8 @@ def test_a_refused_pin_keeps_the_expert_cache_on_a_mapped_load_ram_holds(
 def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
     tmp_path, _moe_cache_host, monkeypatch, gate
 ):
-    # The mapped cache was measured on CUDA only: UNSLOTH_MOE_CACHE_MMAP=off and a ROCm build
-    # keep the refused pin without the cache, as before.
+    # UNSLOTH_MOE_CACHE_MMAP=off, and a ROCm build whose libllama re-uploads pageable experts for
+    # every prompt batch (no reuse change here), keep the refused pin without the cache.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
     if gate == "kill_switch":
         monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
@@ -994,3 +1000,57 @@ def test_a_torchless_cuda_install_keeps_the_pin_for_cache(
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd), cmd
     assert (_flag(cmd, "--load-mode") == "none") is pin_fits, cmd
+
+
+def _qwen4_on_24gb(tmp_path, free_mib):
+    """A 16 GB Qwen4 (14 GB routed experts) on a 24 GB card, Auto context, q8_0 KV."""
+    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, free_mib, 24_576)])
+    backend._get_gguf_size_bytes = lambda _path: int(16 * GIB)
+    backend._n_layers = 40
+    backend._n_experts = 256
+    backend._leading_dense_block_count = 0
+    backend._context_length = 262144
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 40 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: (
+        "qwen4exp",
+        {"token_embd.weight": int(0.5 * GIB), "output.weight": int(0.5 * GIB)},
+        int(14 * GIB),
+    )
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    return placement._launch(
+        backend,
+        gguf,
+        model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+        n_ctx = 0,
+        cache_type_kv = "q8_0",
+    )["cmd"]
+
+
+@pytest.mark.parametrize(
+    "free_mib, resident_ctx, spills",
+    [
+        (22_500, 11520, True),
+        (23_000, 24320, True),
+        (23_330, 32768, True),
+        (23_340, 33024, False),
+        (23_500, 37120, False),
+        (24_000, 49920, False),
+    ],
+)
+def test_qwen4_spills_a_short_resident_plan_only_when_the_capped_spill_doubles_it(
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, resident_ctx, spills
+):
+    monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, "off")
+    (tmp_path / "off").mkdir()
+    assert _ctx(_qwen4_on_24gb(tmp_path / "off", free_mib)) == resident_ctx
+    monkeypatch.delenv(lc._QWEN4_CTX_POLICY_ENV)
+    (tmp_path / "on").mkdir()
+    cmd = _qwen4_on_24gb(tmp_path / "on", free_mib)
+    if spills:
+        assert _ctx(cmd) == lc._QWEN4_SPILL_CTX_CAP and placement._has_moe_cache(cmd), cmd
+    else:
+        assert _ctx(cmd) == resident_ctx and not placement._has_moe_cache(cmd), cmd

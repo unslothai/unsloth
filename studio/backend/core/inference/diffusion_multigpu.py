@@ -395,21 +395,71 @@ def models_kept_loaded() -> bool:
         return False
 
 
+def _rocm_mask_var() -> Optional[str]:
+    """The visibility variable HIP applies on ROCm: HIP_VISIBLE_DEVICES, else ROCR_VISIBLE_DEVICES (Linux only), else
+    CUDA_VISIBLE_DEVICES (the order of hardware._get_parent_visible_gpu_spec)."""
+    for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        if name == "ROCR_VISIBLE_DEVICES" and sys.platform == "win32":
+            continue
+        if os.environ.get(name) is not None:
+            return name
+    return None
+
+
+def _masked_host_reason() -> Optional[str]:
+    """Why Automatic stays on one card when the visibility mask shows one card of a host nvidia-smi (amd-smi on ROCm)
+    counts several on, else None. Cached device, mask and count only."""
+    try:
+        from utils.hardware import hardware as hw
+
+        if hw.IS_ROCM:
+            name, kind = _rocm_mask_var(), "ROCm"
+        else:
+            name, kind = "CUDA_VISIBLE_DEVICES", "CUDA"
+        mask = os.environ.get(name) if name is not None else None
+        if mask is None or hw.get_device() != hw.DeviceType.CUDA:
+            return None
+        visible = hw.get_parent_visible_gpu_ids()
+        if len(visible) != 1:
+            return None
+        physical = int(hw.get_physical_gpu_count())
+        if not hw._physical_gpu_count_from_smi or physical < 2:
+            return None
+        return (
+            f"only 1 of the {physical} {kind} cards on this host is visible to Studio "
+            f"({name}={mask.strip()}); Automatic placement can use another card only when it is visible"
+        )
+    except Exception:  # noqa: BLE001 -- informational only
+        return None
+
+
 def automatic_selection(primary: Optional[int]) -> Optional[MultiGpuSelection]:
     """The selection of an automatic load: the ranked card (or the current one) plus every other parent-visible CUDA
-    card. None on one GPU, ROCm, XPU, MPS and CPU (the same cheap gate automatic ranking uses)."""
+    card. None on one GPU, XPU, MPS and CPU (the same cheap gate automatic ranking uses); a ROCm host with several
+    cards selects its discrete cards around the current one (no ranking)."""
     return automatic_selection_and_reason(primary)[0]
 
 
 def automatic_selection_and_reason(
     primary: Optional[int],
 ) -> tuple[Optional[MultiGpuSelection], Optional[str]]:
-    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card."""
+    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card.
+
+    A ROCm host with several parent-visible cards passes too (:func:`_rocm_automatic_host`): card ranking stays off
+    there (the primary is the current device), but its discrete cards are selected like NVIDIA ones."""
     if multigpu_mode() == "off":
         return None, None
+    rocm = False
     try:
         from .diffusion_device import auto_cuda_ranking_possible, resolve_diffusion_device_target
-        if not auto_cuda_ranking_possible() or resolve_diffusion_device_target().device != "cuda":
+        if not auto_cuda_ranking_possible():
+            rocm = _rocm_automatic_host()
+            if not rocm:
+                masked = _masked_host_reason()
+                if masked is None or resolve_diffusion_device_target().device != "cuda":
+                    return None, None
+                return None, masked
+        if resolve_diffusion_device_target().device != "cuda":
             return None, None
     except Exception:  # noqa: BLE001 -- an unreadable host keeps one card
         return None, None
@@ -420,7 +470,52 @@ def automatic_selection_and_reason(
         count = int(torch.cuda.device_count())
     except Exception as exc:  # noqa: BLE001 -- an unreadable host keeps one card
         return None, f"the CUDA card count could not be read ({type(exc).__name__})"
-    return selection_and_reason(primary, range(count), automatic = True)
+    ordinals: Sequence[int] = range(count)
+    if rocm:
+        ordinals, why = _rocm_discrete_ordinals(int(primary), count)
+        if why is not None:
+            return None, why
+    return selection_and_reason(primary, ordinals, automatic = True)
+
+
+def _rocm_automatic_host() -> bool:
+    """A ROCm host Automatic may spread over: AMD CUDA device with 2+ parent-visible cards (cached device, mask and
+    count only, like the ranking gate). Never raises."""
+    try:
+        from utils.hardware import hardware as hw
+
+        device = hw.get_device()
+        if not hw.IS_ROCM or device != hw.DeviceType.CUDA:
+            return False
+        return len(hw.get_parent_visible_gpu_ids()) >= 2
+    except Exception:  # noqa: BLE001 -- unknown host keeps one card
+        return False
+
+
+def _rocm_discrete_ordinals(primary: int, count: int) -> tuple[tuple[int, ...], Optional[str]]:
+    """The discrete cards of a ROCm host for an Automatic load, or why it stays on one card. An APU's memory is the
+    host pool (its free reading would outbid a discrete card), and an unclassifiable card is kept out too; the
+    explicit gpu_ids path keeps its own rules."""
+    from .host_pinning import device_integrated_status
+
+    status = {o: device_integrated_status(o) for o in range(int(count))}
+    if status.get(int(primary)) is not False:
+        kind = (
+            "an integrated GPU" if status.get(int(primary)) else "not classified as a discrete card"
+        )
+        return (), (
+            f"cuda:{int(primary)} is {kind}; Automatic placement spreads only over discrete AMD cards "
+            f"(pick the cards with gpu_ids to use them)"
+        )
+    kept = tuple(o for o, integrated in status.items() if integrated is False)
+    left = [
+        f"cuda:{o} left out: {'integrated GPU (its memory is the host pool)' if integrated else 'not classified as a discrete card'}"
+        for o, integrated in status.items()
+        if integrated is not False
+    ]
+    if len(kept) < 2 and left:
+        return (), "; ".join(left)
+    return kept, None
 
 
 def _capability(ordinal: int) -> Optional[tuple[int, int]]:
@@ -2463,6 +2558,8 @@ def refine_plan_for_multigpu(
     if not sizes:
         return one_card_plan("component sizes are unreadable")
     mode = getattr(plan, "requested_mode", None)
+    if plan.estimates.get("fast_fell_back_to_auto"):
+        mode = "fast"
     secondary = best_secondary(selection, mode = mode)
     if secondary is None:
         return one_card_plan("no second card")
@@ -4768,6 +4865,7 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
@@ -5160,6 +5258,12 @@ class CfgParallelRouter:
             why = "positional or opaque inputs"
         if why is None:
             why = sp.call_refusal(module, kwargs)
+        edit = why is None and sp.tail_call(module, kwargs)
+        if edit and self.edit_split_off is not None:
+            why = self.edit_split_off
+        if edit and self.replica is None:
+            # an edit splits only on a replica already built: it never builds one, as on main
+            why = "an edit split needs the replica built"
         if why is None:
             why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
         if why is None:
@@ -5194,6 +5298,9 @@ class CfgParallelRouter:
         try:
             r_kwargs = self._to_replica(kwargs)
         except Exception as exc:  # noqa: BLE001 - e.g. no room on the replica card: this step runs whole
+            if edit:
+                self._edit_split_failed(exc)
+                return None
             self.disable(f"replica input copy failed: {type(exc).__name__}: {exc}")
             return None
         finally:
@@ -5216,6 +5323,11 @@ class CfgParallelRouter:
         except Exception as exc:  # noqa: BLE001 - the step reruns whole on the source; no later step splits
             from .diffusion_batched import is_oom_error
 
+            if edit:
+                self._edit_split_failed(exc)
+                self.prev_latent = latent
+                self.branch = 0
+                return None
             cause = exc.__cause__ if isinstance(exc, sp.SequenceParallelError) else None
             shown = cause if cause is not None else exc
             self.sequence_split_off = f"a split call failed ({type(shown).__name__}: {shown})"[:300]
@@ -5248,6 +5360,29 @@ class CfgParallelRouter:
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
         return out
+
+    def _edit_split_failed(self, exc: BaseException) -> None:
+        """A failed edit split: later edits run whole on the source; the replica and text-to-image split stay."""
+        from . import diffusion_sequence_parallel as sp
+        from .diffusion_batched import is_oom_error
+
+        cause = exc.__cause__ if isinstance(exc, sp.SequenceParallelError) else None
+        shown = cause if cause is not None else exc
+        self.edit_split_off = f"an edit split failed ({type(shown).__name__}: {shown})"[:300]
+        self.stats["sequence_split_skip"] = self.edit_split_off
+        if is_oom_error(exc):
+            with contextlib.suppress(Exception):
+                from .diffusion_cuda_graph import outside_capture
+                for card in (self.secondary, self.primary):
+                    if card.type == "cuda":
+                        with outside_capture(), _device_context(card):
+                            _empty_cache_synced()
+        if self.logger is not None:
+            self.logger.warning(
+                "diffusion.multigpu: an edit split failed (%s); this load's edits run whole on %s",
+                exc,
+                self.primary,
+            )
 
     def run_pair(
         self,

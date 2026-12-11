@@ -79,12 +79,15 @@ def _reference(world):
     return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
 
-def _run(native, fit, rank):
+def _run(native, fit, rank, param_dtype):
     from torch.distributed.tensor import DTensor
 
     os.environ["UNSLOTH_FSDP2_GA_SYNC"] = "skip"
     model = _model()
-    native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, fit_layout = fit))
+    if param_dtype == "auto":
+        model.config.torch_dtype = torch.bfloat16
+        param_dtype = None
+    native.shard_model(model, native.FSDP2Config(param_dtype = param_dtype, fit_layout = fit))
     for i in range(MICRO):
         _set(model, USES[rank][i])
         ids = _ids(rank, i)
@@ -98,12 +101,20 @@ def _run(native, fit, rank):
     }
 
 
-def _worker(rank, world, port, out, path, fit):
+def _worker(
+    rank,
+    world,
+    port,
+    out,
+    path,
+    fit,
+    dtype = "float32",
+):
     import datetime
     dist = _init(rank, world, port)
     try:
         native = _load_native()
-        grads = _run(native, fit, rank)
+        grads = _run(native, fit, rank, dtype if dtype == "auto" else getattr(torch, dtype))
         dist.monitored_barrier(timeout = datetime.timedelta(seconds = 60))
         if rank == 0:
             torch.save({"grads": grads, "ref": _reference(world)}, path)
@@ -114,21 +125,35 @@ def _worker(rank, world, port, out, path, fit):
         dist.destroy_process_group()
 
 
-@pytest.mark.parametrize("fit", [False, True])
-def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit):
+@pytest.mark.parametrize(
+    "fit,dtype",
+    [
+        (False, "float32"),
+        (True, "float32"),
+        (False, "float16"),
+        (True, "float16"),
+        (True, "auto"),
+    ],
+    ids = ["sharded", "fit", "sharded-fp16", "fit-fp16", "fit-bf16-config"],
+)
+def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit, dtype):
+    """fp16 cases: float32 weights under a float16 param_dtype; fit must not replicate the float32 base.
+    fit-bf16-config: a bfloat16 config over float32 weights and masters keeps float32 compute."""
+    half = dtype == "float16"
     pytest.importorskip("transformers")
     path = str(tmp_path / "cond.pt")
-    payloads = _spawn(_worker, path, fit)
+    payloads = _spawn(_worker, path, fit, dtype)
     assert payloads == ["ok"], payloads
     res = torch.load(path)
     ref, got = res["ref"], res["grads"]
     assert any("adapter_proj" in n for n in ref)
     assert not any("unused_proj" in n for n in ref)
+    rtol, atol = (2e-2, 1e-3) if half else (1e-4, 1e-6)
     bad = []
     for n in sorted(ref):
         if n not in got:
             bad.append((n, "no gradient"))
-        elif not torch.allclose(got[n], ref[n], rtol = 1e-4, atol = 1e-6):
+        elif not torch.allclose(got[n], ref[n], rtol = rtol, atol = atol):
             bad.append((n, (got[n] - ref[n]).abs().max().item()))
     bad += [(n, "gradient for a module no rank ran") for n in set(got) - set(ref)]
     assert not bad, bad[:10]

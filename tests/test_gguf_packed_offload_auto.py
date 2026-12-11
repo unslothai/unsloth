@@ -49,6 +49,7 @@ def _write_llama_gguf(
     types = None,
     scaled = (),
     norm_dtype = np.float32,
+    scale = 1.0,
 ):
     types = {**_TYPES, **(types or {})}
     gguf = pytest.importorskip("gguf")
@@ -80,7 +81,7 @@ def _write_llama_gguf(
         for leaf, (rows, cols) in _SHAPES.items():
             quantized(f"blk.{layer}.{leaf}.weight", rows, cols, types[leaf], 10 * layer + len(leaf))
             if leaf in scaled:
-                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.ones(1, dtype = np.float32))
+                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.full(1, scale, dtype = np.float32))
         for norm in ("attn_norm", "ffn_norm"):
             writer.add_tensor(
                 f"blk.{layer}.{norm}.weight",
@@ -485,9 +486,10 @@ def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, dis
 
 
 def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
-    """Packed loads have no disk tier, so offload_layers = 'auto' sizes the swapped layers against host RAM at plan
+    """Packed loads without a disk tier (UNSLOTH_GGUF_OFFLOAD_DISK=0) size the swapped layers against host RAM at plan
     time: a count host RAM cannot hold is refused before any weight loads, not halfway through the load."""
     _needs_packed_loading()
+    monkeypatch.setenv("UNSLOTH_GGUF_OFFLOAD_DISK", "0")
     block_swap = pytest.importorskip("unsloth_zoo.block_swap")
     if not hasattr(block_swap, "host_offload_budget_bytes"):
         pytest.skip(

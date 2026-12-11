@@ -25,6 +25,7 @@ _TRITON_STATE: dict = {"kernel": None, "failed": None}
 _BF16_NAN: dict = {}
 # Specialisations launched once in eager, so a CUDA-graph capture may replay-record them.
 _WARM: set = set()
+_PREWARMED: set = set()
 _FMT_ID = {None: 0, "float8_e4m3fn": 1, "float8_e5m2": 2}
 
 
@@ -88,6 +89,60 @@ def launch_triton(codes: Any, scale: Any, out: Any, fmt: Optional[str]) -> None:
         num_warps = 4,
         enable_fp_fusion = False,
     )
+
+
+def prewarm_triton(device: Any, dtype: Any, fmts: Any) -> bool:
+    import threading
+
+    import torch
+
+    if not fused_dequant_enabled() or _TRITON_STATE["failed"] is not None:
+        return False
+    try:
+        device = torch.device(device)
+        if device.type != "cuda" or not torch.cuda.is_available():
+            return False
+        if dtype not in (torch.bfloat16, torch.float16, torch.float32):
+            return False
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        nan = _bf16_nan(torch.device("cuda", index)) if dtype == torch.bfloat16 else 0
+    except Exception:  # noqa: BLE001 - the first launch compiles as before
+        return False
+    todo = [(index, dtype, fmt) for fmt in sorted({f for f in fmts if _FMT_ID.get(f)})]
+    todo = [key for key in todo if key not in _PREWARMED]
+    if not todo:
+        return False
+    _PREWARMED.update(todo)
+
+    def run() -> None:
+        try:
+            kernel = _TRITON_STATE["kernel"]
+            if kernel is None:
+                kernel = _TRITON_STATE["kernel"] = _build_kernel()
+            with torch.cuda.device(index):
+                for _index, out_dtype, fmt in todo:
+                    # same specialisation as launch_triton: uint8 codes, fp32 scale, cols % 16 == 0
+                    kernel.warmup(
+                        torch.uint8,
+                        torch.float32,
+                        out_dtype,
+                        _TRITON_BLOCK,
+                        FMT = _FMT_ID[fmt],
+                        BF16 = out_dtype == torch.bfloat16,
+                        BF16_NAN = nan,
+                        BLOCK = _TRITON_BLOCK,
+                        num_warps = 4,
+                        enable_fp_fusion = False,
+                        grid = (1,),
+                    )
+        except Exception as exc:  # noqa: BLE001 - the first launch compiles (or falls back) as before
+            import logging
+            logging.getLogger(__name__).debug(
+                "diffusion.fp8_dequant: widen prewarm skipped: %s", exc
+            )
+
+    threading.Thread(target = run, name = "unsloth-fp8-widen-prewarm", daemon = True).start()
+    return True
 
 
 def _triton_ok(codes: Any, dtype: Any) -> bool:

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4, tiled_scale_numel
-from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled
+from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled, prewarm_triton
 from .diffusion_grouped_int8 import GROUPED_BITS, grouped_conf, grouped_layer_problem
 from .diffusion_init_buffers import is_fp32_init_table
 from .diffusion_single_file_converters import host_ram_budget_scope
@@ -30,6 +30,11 @@ PLAIN_FP8_ENV = "UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE"
 FP8_STORAGE_ENV = "UNSLOTH_DIFFUSION_FP8_STORAGE"
 # Header metadata our own converter writes (base model, scheme); ComfyUI ignores it.
 CONVERSION_RECORD_KEY = "unsloth_comfy_conversion"
+# ``1``: declared full_precision_matrix_mult layers a runtime would take stay compact, widened per forward. Off by
+# default: compiled, the bf16 matmul loses to the fp8 runtime (L4 Qwen-Image fp8mixed 1.63 vs 1.06 s/step).
+FULL_PRECISION_MM_ENV = "UNSLOTH_DIFFUSION_COMFY_FULL_PRECISION_MM"
+FULL_PRECISION_MM_KEY = "full_precision_matrix_mult"
+FULL_PRECISION_ATTR = "_unsloth_full_precision_mm"
 
 INT8_TENSORWISE = "int8_tensorwise"
 # Unpacked, a ConvRot W4A4 layer is an int8_tensorwise ConvRot layer (run with int8 activations, not int4).
@@ -83,6 +88,8 @@ class ComfyQuantLayer:
     packed_format: str = ""
     # A plain fp8 file's layer: no scale tensor in the file, the codes are the weights (scale 1.0).
     unit_scale: bool = False
+    # Declared ``full_precision_matrix_mult``: the matmul runs in the compute dtype on the widened weight.
+    full_precision_mm: bool = False
 
 
 @dataclass
@@ -176,6 +183,19 @@ def unpack_int4_rows(packed: Any) -> Any:
     lo = torch.where(lo >= 8, lo - 16, lo)
     hi = torch.where(hi >= 8, hi - 16, hi)
     return torch.stack((lo, hi), dim = -1).reshape(packed.shape[0], -1).to(torch.int8)
+
+
+def full_precision_mm_honored() -> bool:
+    return (os.environ.get(FULL_PRECISION_MM_ENV) or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    )
+
+
+def _full_precision_mm(raw: Any) -> bool:
+    return isinstance(raw, dict) and bool(raw.get(FULL_PRECISION_MM_KEY, False))
 
 
 def _layer_conf(raw: Any) -> tuple[Optional[str], bool, int]:
@@ -319,9 +339,13 @@ def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optiona
         scan.legacy_scaled_fp8 = True
         marker = str(header[marker_key].get("dtype", ""))
         fmt = "float8_e5m2" if marker == "F8_E5M2" else "float8_e4m3fn"
+        legacy = {"format": fmt}
+        if _numel(header[marker_key]) == 2:
+            # legacy convention: a 2-element marker declares every layer of the file full precision
+            legacy[FULL_PRECISION_MM_KEY] = True
         for key in keys:
             if key.endswith(".scale_weight"):
-                declared.setdefault(key[: -len(".scale_weight")], {"format": fmt})
+                declared.setdefault(key[: -len(".scale_weight")], dict(legacy))
     elif not declared and not raw_meta and any(k.endswith(".scale_weight") for k in keys):
         fmt, problems = _unmarked_scaled_fp8(header, keys)
         if problems:
@@ -378,6 +402,7 @@ def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optiona
                     packed_bits = int(bits),
                     group_size = int(group),
                     packed_format = fmt,
+                    full_precision_mm = _full_precision_mm(raw),
                 )
             continue
         if fmt == CONVROT_W4A4:
@@ -386,7 +411,12 @@ def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optiona
                 scan.problems.append(f"{name}: {why}")
             else:
                 scan.layers[name] = ComfyQuantLayer(
-                    name, INT8_TENSORWISE, True, _w4a4_group(raw), packed_int4 = True
+                    name,
+                    INT8_TENSORWISE,
+                    True,
+                    _w4a4_group(raw),
+                    packed_int4 = True,
+                    full_precision_mm = _full_precision_mm(raw),
                 )
             continue
         if fmt is None:
@@ -435,7 +465,13 @@ def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optiona
         if why:
             scan.problems.append(f"{name}: {why}")
             continue
-        scan.layers[name] = ComfyQuantLayer(name, fmt, convrot, int(group) if convrot else 0)
+        scan.layers[name] = ComfyQuantLayer(
+            name,
+            fmt,
+            convrot,
+            int(group) if convrot else 0,
+            full_precision_mm = _full_precision_mm(raw),
+        )
     for fmt, count in sorted(unsupported.items()):
         scan.problems.append(f"{count} layer(s) in ComfyUI format {fmt!r}")
     return scan
@@ -1049,10 +1085,13 @@ def _apply_key_map(
     grouped_conv: Optional[dict] = None,
     source_dtype: Optional[dict] = None,
     dense_dtype: Optional[dict] = None,
+    full_precision: Optional[set] = None,
+    full_precision_sources: Any = (),
+    lazy_rows: Optional[dict] = None,
 ) -> dict:
     """``state`` (file keys) renamed and row-split by ``key_map``; kept layers become ``(codes, scale, group, format)``.
     A packed W4A8 / W6A8 source (``grouped_src``, by index into ``kept``) also lands in ``grouped_conv`` row-split
-    the same way. Row selections are views where they are one contiguous run, so no layer is copied except a
+    the same way; ``full_precision`` collects the new names of the sources indexed in ``full_precision_sources``. Row selections are views where they are one contiguous run, so no layer is copied except a
     reordered one."""
     import torch
 
@@ -1077,8 +1116,7 @@ def _apply_key_map(
             return parts[0]
         from .diffusion_single_file_converters import charge_host_ram
 
-        # a reordered selection (H3's [gate; value] fc1) is a full copy of the rows it joins
-        charge_host_ram(_nbytes(parts))
+        charge_host_ram(_nbytes(p for p in parts if not p.is_meta))
         return torch.cat(parts)
 
     converted: dict = {}
@@ -1093,6 +1131,12 @@ def _apply_key_map(
                 raise ValueError(f"{key}: row selection {rows} outside its {rows_total} rows")
             converted[new_key] = take(value, rows)
             index = index_of.get(key)
+            if lazy_rows is not None and isinstance(value, tuple) and value[0].is_meta:
+                lazy_rows[new_key] = [
+                    (index, int(r), int(n)) for r, n in (rows or [(0, rows_total)])
+                ]
+            if full_precision is not None and index in full_precision_sources:
+                full_precision.add(new_key)
             if dense_dtype is not None and source_dtype and source_dtype.get(index) is not None:
                 dense_dtype[new_key] = source_dtype[index]
             if grouped_conv is not None and grouped_src and index in grouped_src:
@@ -1228,6 +1272,14 @@ def fp8_stored_layers(model: Any) -> int:
     """Count of fp8-stored Linears (they cannot carry a LoRA)."""
     try:
         return int(getattr(model, FP8_STORED_ATTR, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def full_precision_layers(model: Any) -> int:
+    """Count of layers declared full_precision_matrix_mult kept compact (stored / packed, no LoRA)."""
+    try:
+        return int(getattr(model, FULL_PRECISION_ATTR, 0) or 0)
     except (TypeError, ValueError):
         return 0
 
@@ -1393,6 +1445,8 @@ def load_comfy_prequant(
         fast_accum = fast_accum,
         min_features = min_features,
         finalize = False,
+        # a prequant runs its scheme's runtime: full-precision layers are not stored here
+        full_precision_storage = False,
         logger = logger,
     )
     kept = (getattr(model, "_unsloth_comfy_quant", None) or {}).get(scheme, 0)
@@ -1428,6 +1482,7 @@ def load_comfy_quant_transformer(
     fp8_widen_chosen: bool = False,
     grouped_packed: Optional[bool] = None,
     grouped_reason: Optional[str] = None,
+    full_precision_storage: Optional[bool] = None,
 ) -> Any:
     """Build ``transformer_cls`` from the ComfyUI-quantized ``path``.
 
@@ -1451,8 +1506,11 @@ def load_comfy_quant_transformer(
         diffusers single-file converter passes ``key_map(key, shape)`` (or registers it in ``original_layout``):
         ``[(diffusers key, rows)]`` per file key, ``rows`` None (the whole tensor) or ``[(first row, n rows), ...]``;
         ``prepare_model(model)`` reshapes the freshly built model before the weights load, and ``keep_dtype(key)``
-        names a dtype a file tensor keeps instead of the compute dtype. Raises ``ValueError`` for a checkpoint it
-        must refuse."""
+        names a dtype a file tensor keeps instead of the compute dtype. A layer declared
+        ``full_precision_matrix_mult`` that a runtime would take stays compact instead (fp8 stored, nvfp4 / mxfp8 packed)
+        and widens per forward, so its matmul runs in the compute dtype at no more resident memory than the runtime;
+        ``full_precision_storage`` (None: ``comfy_fp8_storage(target)``; a LoRA load passes False) allows that, else the
+        layer keeps its runtime. Raises ``ValueError`` for a checkpoint it must refuse."""
     import torch
     from safetensors.torch import load_file
 
@@ -1544,6 +1602,27 @@ def load_comfy_quant_transformer(
         NVFP4: nvfp4_backend,
         MXFP8: mxfp8_backend,
     }
+    if full_precision_storage is None:
+        full_precision_storage = comfy_fp8_storage(target)
+    honor_full_precision = full_precision_mm_honored() and bool(full_precision_storage)
+
+    def _full_precision(layer: Any) -> bool:
+        # Declared full precision and a compact form to widen from exists: fp8 stored, or a block format packed.
+        # Without a runtime the layer widens at load anyway; where no compact form runs, the runtime keeps it.
+        if not (honor_full_precision and layer.full_precision_mm and backends.get(layer.format)):
+            return False
+        if layer.format in FP8_FORMATS:
+            return True
+        return (
+            layer.format in BLOCK_SIZES
+            and key_map is None
+            and packed_block_enabled()
+            and packed_block_runs_on(layer.format, target)
+        )
+
+    def _runtime(layer: Any) -> Optional[str]:
+        return None if _full_precision(layer) else backends.get(layer.format)
+
     # Without a runtime (fp8 below sm_89) layers widen to ``dtype`` in host RAM: refuse before an OOM.
     from .diffusion_single_file_converters import (
         HostRamBudget,
@@ -1557,7 +1636,7 @@ def load_comfy_quant_transformer(
     # merely defers the dtype choice; the layer is still expanded) and, for a block format, no key map.
     # nvfp4 headers describe packed uint8 (K / 2 columns); the dense weight is N x K.
     header_shapes = {}
-    if fp8_storage:
+    if fp8_storage or any(_full_precision(layer) for layer in scan.layers.values()):
         try:
             _hdr, _ = _read_header(str(path))
             header_shapes = {
@@ -1569,7 +1648,7 @@ def load_comfy_quant_transformer(
     def _stored(layer: Any) -> bool:
         shape = header_shapes.get(layer.name + ".weight")
         return (
-            bool(fp8_storage)
+            (bool(fp8_storage) or (_full_precision(layer) and layer.format in FP8_FORMATS))
             and shape is not None
             and fp8_stored_by_header(layer.format, shape, layer.name, keep_fp32)
         )
@@ -1577,9 +1656,9 @@ def load_comfy_quant_transformer(
     def _packed(layer: Any) -> bool:
         shape = header_shapes.get(layer.name + ".weight")
         return (
-            packed
+            (packed or (_full_precision(layer) and layer.format in BLOCK_SIZES))
             and shape is not None
-            and not backends.get(layer.format)
+            and not _runtime(layer)
             and packed_block_runs_on(layer.format, target)
             and packed_block_by_header(layer.format, shape, layer.name, keep_fp32)
         )
@@ -1594,7 +1673,7 @@ def load_comfy_quant_transformer(
                 else 1
             )
             if not (
-                backends.get(layer.format)
+                _runtime(layer)
                 or _stored(layer)
                 or _packed(layer)
                 or (layer.packed_bits and grouped_packed)
@@ -1607,7 +1686,7 @@ def load_comfy_quant_transformer(
     _stored_scale_bytes = sum(
         4 * int(header_shapes[layer.name + ".weight"][0])
         for layer in scan.layers.values()
-        if (_stored(layer) or _packed(layer)) and not backends.get(layer.format)
+        if (_stored(layer) or _packed(layer)) and not _runtime(layer)
     )
     # The header estimate refuses early; the budget it activates is charged by every allocating helper
     # below, so a layer the estimate cannot see (runtime filters, nibble swaps) still cannot OOM the host.
@@ -1638,6 +1717,40 @@ def load_comfy_quant_transformer(
     # source index -> (packed codes, fp8 step bytes, codebook) of a W4A8 / W6A8 source a packed keep can hold
     grouped_src: dict = {}
     source_dtype: dict = {}  # source index -> the dtype ``keep_dtype`` names for its file key, if any
+    lazy_rows: dict = {}
+    lazy_src: dict = {}
+    lazy_refs: dict = {}
+
+    def _decode_lazy(index: int, first: int, n: int) -> Any:
+        from .diffusion_grouped_int8 import decode_host_bytes, decode_int8_torch
+
+        layer, qdata, steps, codebook = lazy_src[index]
+        charge_host_ram(decode_host_bytes(n, int(steps.shape[1]) * layer.group_size))
+        return decode_int8_torch(
+            qdata[first : first + n],
+            steps[first : first + n],
+            codebook,
+            layer.group_size,
+            layer.packed_bits,
+        )
+
+    def _release_lazy(name: str) -> Optional[list]:
+        segments = lazy_rows.pop(name, None)
+        for index in {i for i, _r, _n in segments or ()}:
+            lazy_refs[index] -= 1
+            if not lazy_refs[index]:
+                del lazy_refs[index], lazy_src[index]
+        return segments
+
+    def _lazy_codes(name: str) -> Any:
+        segments = lazy_rows[name]
+        parts = [_decode_lazy(i, r, n) for i, r, n in segments]
+        _release_lazy(name)
+        if len(parts) == 1:
+            return parts[0]
+        charge_host_ram(_nbytes(parts))
+        return torch.cat(parts)
+
     dequantized = 0
     for layer in scan.layers.values():
         codes = state.pop(layer.name + ".weight")
@@ -1651,12 +1764,20 @@ def load_comfy_quant_transformer(
             if codebook is not None:
                 codebook = codebook.to(torch.float32)
             packed_parts = (codes, s_rel.view(torch.uint8), codebook)
-            from .diffusion_grouped_int8 import decode_host_bytes
-
-            charge_host_ram(
-                decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
-            )
-            codes = decode_int8_torch(codes, s_rel, codebook, layer.group_size, layer.packed_bits)
+            if grouped_packed:
+                codes = torch.empty(
+                    (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
+                    dtype = torch.int8,
+                    device = "meta",
+                )
+            else:
+                from .diffusion_grouped_int8 import decode_host_bytes
+                charge_host_ram(
+                    decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
+                )
+                codes = decode_int8_torch(
+                    codes, s_rel, codebook, layer.group_size, layer.packed_bits
+                )
         elif layer.unit_scale:
             scale = torch.ones(1, dtype = torch.float32)
         else:
@@ -1690,6 +1811,7 @@ def load_comfy_quant_transformer(
         ) and not (extra is not None and key_map is not None):
             if packed_parts is not None and grouped_packed:
                 grouped_src[len(sources)] = packed_parts
+                lazy_src[len(sources)] = (layer, *packed_parts)
             if keep_dtype is not None:
                 # a quantized layer the family keeps at full precision (H3's fp32 heads) widens to that dtype
                 source_dtype[len(sources)] = keep_dtype(layer.name + ".weight")
@@ -1768,6 +1890,9 @@ def load_comfy_quant_transformer(
             if len(kinds) != 1:
                 raise ValueError(f"{name}: rows from layers of different formats or ConvRot groups")
             fmt, group = kinds.pop()
+            if any(_full_precision(sources[i][0]) for i, _r, _n in segments):
+                # rows of a full-precision layer make the whole weight they land in full precision
+                full_precision.add(name)
             if fmt in BLOCK_SIZES:
                 blocks = [
                     (sources[i][1][r : r + n], sources[i][2][r : r + n], sources[i][3])
@@ -1781,12 +1906,22 @@ def load_comfy_quant_transformer(
                 out[name] = _BlockWeight(fmt, blocks)
                 continue
             parts = [sources[i][1][r : r + n] for i, r, n in segments]
+            if any(p.is_meta for p in parts):
+                if all(p.is_meta for p in parts):
+                    lazy_rows[name] = [(i, r, n) for i, r, n in segments]
+                else:
+                    parts = [
+                        _decode_lazy(i, r, n) if p.is_meta else p
+                        for p, (i, r, n) in zip(parts, segments)
+                    ]
             scale_parts = [
                 sources[i][2].reshape(-1, 1).expand(sources[i][1].shape[0], 1)[r : r + n]
                 for i, r, n in segments
             ]
-            # A split or rename is a row slice (no copy); a reorder copies the kept codes.
-            charge_host_ram((_nbytes(parts) if len(parts) > 1 else 0) + _nbytes(scale_parts))
+            charge_host_ram(
+                (_nbytes(p for p in parts if not p.is_meta) if len(parts) > 1 else 0)
+                + _nbytes(scale_parts)
+            )
             codes = parts[0] if len(parts) == 1 else torch.cat(parts)
             scale = torch.cat(scale_parts)
             if name in wanted and tuple(wanted[name].shape) != tuple(codes.shape):
@@ -1806,10 +1941,23 @@ def load_comfy_quant_transformer(
 
     grouped_conv: dict = {}  # converted weight name -> GroupedInt8Linear buffers for a packed keep
     dense_dtype: dict = {}  # converted weight name -> the full-precision dtype its dequant widens to
+    full_precision: set = (
+        set()
+    )  # converted weight names declared full precision, compact form available
+    honored = 0  # of them, the layers kept compact and widened per forward
     if key_map is not None:
         # Rows move whole (no float64 tags: a 21 GB file would need ~5x that in tags)
         converted = _apply_key_map(
-            state, sources, key_map, grouped_src, grouped_conv, source_dtype, dense_dtype
+            state,
+            sources,
+            key_map,
+            grouped_src,
+            grouped_conv,
+            source_dtype,
+            dense_dtype,
+            full_precision,
+            {i for i, (layer, *_rest) in enumerate(sources) if _full_precision(layer)},
+            lazy_rows,
         )
         for name, value in converted.items():
             if isinstance(value, tuple) and name in wanted:
@@ -1828,8 +1976,17 @@ def load_comfy_quant_transformer(
             # (8 bytes per weight element) before any checked helper runs: check that before retrying.
             charge_host_ram(8 * sum(int(codes.numel()) for _layer, codes, *_rest in sources))
             grouped_conv.clear()
+            full_precision.clear()
+            lazy_rows.clear()
             converted = _convert_tagged(None)
     del state
+    for segments in lazy_rows.values():
+        for index in {i for i, _r, _n in segments}:
+            lazy_refs[index] = lazy_refs.get(index, 0) + 1
+    for index in [i for i in lazy_src if i not in lazy_refs]:
+        del lazy_src[index]
+    sources.clear()
+    grouped_src.clear()
     if fp16_keep:
         for key, value in list(converted.items()):
             if torch.is_tensor(value) and value.is_floating_point():
@@ -1860,8 +2017,17 @@ def load_comfy_quant_transformer(
             fqn = name[: -len(".weight")] if name.endswith(".weight") else name
             module = modules.get(fqn)
             runtime = _block_runtime_args(value)
+            packable = (
+                (packed or name in full_precision)
+                and packed_block_runs_on(fmt, target)
+                and isinstance(module, torch.nn.Linear)
+                and name.endswith(".weight")
+                and _dtype_for(name) == dtype
+                and not any(m in fqn.split(".") for m in keep_fp32)
+            )
             if (
                 backends.get(fmt) is not None
+                and not (name in full_precision and packable)
                 and runtime is not None
                 and isinstance(module, torch.nn.Linear)
                 and name.endswith(".weight")
@@ -1876,22 +2042,14 @@ def load_comfy_quant_transformer(
                 del converted[name]
                 built[schemes[fmt]] += 1
             else:
-                args = (
-                    packed_block_args(value.parts)
-                    if packed
-                    and packed_block_runs_on(fmt, target)
-                    and isinstance(module, torch.nn.Linear)
-                    and name.endswith(".weight")
-                    and _dtype_for(name) == dtype
-                    and not any(m in fqn.split(".") for m in keep_fp32)
-                    else None
-                )
+                args = packed_block_args(value.parts) if packable else None
                 if args is not None:
                     bias = converted.get(fqn + ".bias")
                     if torch.is_tensor(bias):
                         bias = bias.to(dtype)
                     block_packed[fqn] = (fmt, *args, bias)
                     del converted[name]
+                    honored += name in full_precision
                     continue
                 converted[name] = _dequant_parts(fmt, value.parts, _dtype_for(name))
                 dequantized += 1
@@ -1904,8 +2062,19 @@ def load_comfy_quant_transformer(
         fqn = name[: -len(".weight")] if name.endswith(".weight") else name
         module = modules.get(fqn)
         weight = None
+        storable = (
+            fmt in FP8_FORMATS
+            and not group
+            and isinstance(module, torch.nn.Linear)
+            and name.endswith(".weight")
+            and _dtype_for(name) == dtype
+            and not any(m in fqn.split(".") for m in keep_fp32)
+        )
+        # a declared full-precision fp8 layer is stored and widened per forward instead of the fp8 GEMM
+        marked = name in full_precision and storable
         keep = (
             backend is not None
+            and not marked
             and module is not None
             and name.endswith(".weight")
             and filters[fmt](module, fqn)
@@ -1925,8 +2094,11 @@ def load_comfy_quant_transformer(
                 bias = bias.to(dtype)
             grouped_keep[fqn] = (qdata, s_rel, scale, codebook, bits, group_size, group, bias)
             del converted[name]
+            _release_lazy(name)
             built[scheme] += 1
             continue
+        if codes.is_meta:
+            codes = _lazy_codes(name)
         if keep:
             if backend == "native":
                 native[fqn] = (codes, scale, group, scheme)
@@ -1937,18 +2109,10 @@ def load_comfy_quant_transformer(
                 weight = _int8_tensor(name, codes, scale, dtype)
             else:
                 weight = _fp8_tensor(name, codes, scale, dtype, fast_accum)
-        if (
-            weight is None
-            and fp8_storage
-            and fmt in FP8_FORMATS
-            and not group
-            and isinstance(module, torch.nn.Linear)
-            and name.endswith(".weight")
-            and _dtype_for(name) == dtype
-            and not any(m in fqn.split(".") for m in keep_fp32)
-        ):
+        if weight is None and (fp8_storage or marked) and storable:
             # forward widen must match ``_dequant``
             stored[fqn] = (codes, scale.reshape(-1, 1).expand(codes.shape[0], 1))
+            honored += marked
             del converted[name]
             continue
         if weight is None:
@@ -1985,12 +2149,11 @@ def load_comfy_quant_transformer(
             setattr(parent, leaf, layer)
             converted[fqn + ".weight_q"] = layer.weight_q
             converted[fqn + ".weight_scale"] = layer.weight_scale
+        # fp32 row scales, charged once: each charge reads live host memory. Codes stay as read (views).
+        charge_host_ram(4 * sum(int(codes.shape[0]) for codes, _scale in stored.values()))
         for fqn, (codes, scale) in stored.items():
             parent_name, _, leaf = fqn.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
-            charge_host_ram(
-                4 * int(codes.shape[0])
-            )  # the fp32 row scale; the codes stay as read (a view)
             layer = cls(getattr(parent, leaf).to(dtype), TQ_FP8, codes = codes, scale = scale)
             setattr(parent, leaf, layer)
             converted[fqn + ".weight_q"] = layer.weight_q
@@ -2141,6 +2304,10 @@ def load_comfy_quant_transformer(
         schemes[v[0]] for v in block_native.values()
     }
     on_torchao = {s for s, count in built.items() if count and s not in native_schemes}
+    if TQ_FP8 in on_torchao:
+        # Bypasses _make_quant_config: cards without row-wise fp8 _scaled_mm (Windows) fail at step 1 without it.
+        from .diffusion_transformer_quant import _install_fp8_unit_scale, _resolve_fast_accum
+        _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
     if finalize:
         from .diffusion_transformer_quant import apply_small_m_padding, apply_zero_row_guard
         for scheme in sorted(on_torchao):
@@ -2162,6 +2329,20 @@ def load_comfy_quant_transformer(
         attach_own_controller(model)
     model.eval()
     convrot = len(rotated) + sum(1 for v in native.values() if v[2]) + len(grouped_keep)
+    if stored:
+        prewarm_triton(
+            getattr(target, "torch_device", None) or getattr(target, "device", None) or "cpu",
+            dtype,
+            {str(codes.dtype).replace("torch.", "") for codes, _scale in stored.values()},
+        )
+    if honored and logger is not None:
+        logger.info(
+            "diffusion.comfy_quant: %d layer(s) declared full_precision_matrix_mult kept compact, matmul in %s "
+            "(%s=1)",
+            honored,
+            str(dtype).replace("torch.", ""),
+            FULL_PRECISION_MM_ENV,
+        )
     if logger is not None:
         logger.info(
             "diffusion.comfy_quant: %s loaded from a ComfyUI checkpoint (%s): %d int8 layers kept as "
@@ -2199,6 +2380,9 @@ def load_comfy_quant_transformer(
         if stored:
             info["fp8_stored"] = len(stored)
             setattr(model, FP8_STORED_ATTR, len(stored))
+        if honored:
+            info["full_precision_mm"] = honored
+            setattr(model, FULL_PRECISION_ATTR, honored)
         if grouped_keep:
             from .diffusion_grouped_int8 import GROUPED_PACKED_ATTR
             info["grouped_packed"] = len(grouped_keep)

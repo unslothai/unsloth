@@ -247,6 +247,7 @@ export interface LoadModelResponse {
   is_vision: boolean;
   is_lora: boolean;
   is_gguf?: boolean;
+  gguf_variant?: string | null;
   is_local_model?: boolean;
   /** Unknown-typed so an older backend cannot render "undefined GB"; see parseCarveoutAdvice. */
   carveout_advice?: unknown;
@@ -288,6 +289,7 @@ export interface LoadModelResponse {
   reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -424,6 +426,8 @@ export interface InferenceStatusResponse {
   serving_quants?: (string | null)[];
   resident_mib?: number | null;
   resident_on_gpu?: boolean | null;
+  /** A Vulkan llama.cpp's buffers, MiB by Vulkan ordinal. */
+  resident_vulkan_mib?: Record<string, number> | null;
   /** Keep multiple models loaded, as saved on the server. Absent from older servers. */
   multi_model_mode?: "off" | "fit" | "always";
   inference?: {
@@ -454,6 +458,7 @@ export interface InferenceStatusResponse {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -645,6 +650,7 @@ export type OpenAIMessageContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } }
   | { type: "input_audio"; input_audio: { data: string }; studio_replay: true }
+  | { type: "video_url"; video_url: { url: string } }
   | OpenAIReasoningContentPart
   | OpenAIImageGenerationCallContentPart
   | ProviderCompactionContentPart;
@@ -683,6 +689,8 @@ export interface OpenAIChatCompletionsRequest {
   repetition_penalty?: number;
   presence_penalty?: number;
   seed?: number;
+  /** Stop sequences; character chats stop a reply at another speaker's line. */
+  stop?: string[];
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
@@ -704,6 +712,7 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
+  tool_choice?: "auto" | "none";
   mcp_enabled?: boolean;
   mcp_image?: string;
   studio_tool_history?: boolean;
@@ -738,6 +747,7 @@ export interface OpenAIChatCompletionsRequest {
   compaction_headroom_ratio?: number;
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
+  background_tool_calls?: boolean;
   session_id?: string;
   /** The user message that started this turn; keys the turn's file checkpoints for /rewind. */
   user_message_id?: string;
@@ -749,6 +759,7 @@ export interface OpenAIChatCompletionsRequest {
   provider_base_url?: string | null;
   provider_api_type?: "chat_completions" | "responses";
   provider_reasoning_config?: CustomReasoningConfig;
+  provider_request_usage?: boolean;
   /** Boolean toggle for OpenAI/Anthropic ephemeral cache_control. For Gemini the backend also accepts
    *  a cached-content resource name, forwarded as `generationConfig.cachedContent`. */
   enable_prompt_caching?: boolean | string | null;
@@ -768,6 +779,7 @@ export interface OpenAIChatDelta {
   role?: string;
   /** Magistral streams structured content parts: read through extractDeltaText. */
   content?: string | unknown[] | null;
+  refusal?: string | null;
   tool_calls?: OpenAIToolCallPart[];
   extra_content?: Record<string, unknown>;
 }

@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export type { RenderContextUsage } from "./components/context-usage-bar";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
+export {
+  BACKGROUND_TAIL_LINES,
+  backgroundHandoffOutput,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
+  backgroundTaskSummary,
+  formatTaskDuration,
+  formatTaskDurationLong,
+  stopBackgroundTask,
+  useBackgroundTask,
+  type BackgroundTask,
+  type BackgroundTaskLookup,
+} from "./background-tasks";
 export { listMcpServers, type McpServerConfig } from "./api/mcp-servers-api";
 export {
   loadChatPage,
@@ -130,6 +144,7 @@ export {
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
+export { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 export { SandboxSetupDialog } from "./sandbox-setup-dialog";
 export {
   type SandboxSetupAction,
@@ -191,6 +206,7 @@ export {
   useCompactRequestStore,
 } from "./stores/compact-request-store";
 export { countContext } from "./api/context-breakdown";
+export { studioAnswerTokens } from "./api/generation-length";
 export {
   contextReportBranch,
   shownContextReport,

@@ -106,10 +106,16 @@ def test_collected_heap_still_freezes(scope):
 
 def test_caller_frozen_heap_left_alone(scope):
     gc.freeze()
-    before = gc.get_freeze_count()
-    with scope.unsloth_gc_load_scope():
-        pass
-    assert gc.get_freeze_count() >= before > 0
+    assert scope._heap_frozen()
+    # Frozen objects can die mid-scope, so assert no freeze / unfreeze call, not the count.
+    calls, freeze, unfreeze = [], gc.freeze, gc.unfreeze
+    gc.freeze, gc.unfreeze = (lambda: calls.append("freeze")), (lambda: calls.append("unfreeze"))
+    try:
+        with scope.unsloth_gc_load_scope():
+            assert scope._frozen_count is None
+    finally:
+        gc.freeze, gc.unfreeze = freeze, unfreeze
+    assert calls == [] and scope._heap_frozen()
 
 
 def test_freeze_inside_load_is_kept(scope):

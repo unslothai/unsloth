@@ -18,6 +18,11 @@ if str(_BACKEND_ROOT) not in sys.path:
 
 from core.inference import mxc_policy, mxc_probe, os_sandbox, tools
 
+try:
+    from ._symlinks import skip_without_symlinks
+except ImportError:
+    from _symlinks import skip_without_symlinks
+
 BASH = r"C:\Program Files\Git\bin\bash.exe"
 
 
@@ -248,6 +253,542 @@ def test_cmd_isolated_refuses_multiline(windows, monkeypatch, tmp_path):
     plan, result = _exec(monkeypatch, tmp_path, "echo one\necho two")
     assert plan is None
     assert result == tools._CMD_MULTILINE_REFUSED
+
+
+def _more_files(monkeypatch, tmp_path):
+    work = tmp_path / "more-work"
+    lines = "line 1\nline 2\nline 3\n"
+    for name, text in {
+        "a.txt": lines,
+        "b.txt": lines,
+        "c.txt": lines,
+        "a b.txt": lines,
+        "x.one": lines,
+        "empty.txt": "",
+        "sub/s1.txt": lines,
+        "sub/s2.txt": lines,
+        "urensoftware/index.html": "<html>\n</html>\n",
+        "urensoftware/reports.html": "<html>\n</html>\n",
+    }.items():
+        (work / name).parent.mkdir(parents = True, exist_ok = True)
+        (work / name).write_text(text)
+    monkeypatch.setattr(tools, "_tool_workdir_for_guard", lambda _session: str(work))
+
+
+# Each case matches what cmd.exe did on Windows 11, plain and inside MXC.
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"more urensoftware\index.html urensoftware\reports.html",
+        "more a.txt b.txt c.txt",
+        "MORE.COM a.txt b.txt",
+        r"C:\Windows\System32\more.com a.txt b.txt",
+        '"more" "a b.txt" c.txt',
+        "more /E /S a.txt b.txt",
+        "more/E a.txt b.txt",
+        "more/e/s a.txt b.txt",
+        "more +1 a.txt b.txt",
+        "more a.txt a.txt",
+        "more *.txt",
+        r"more sub\*",
+        "more a.txt nonexist.txt",
+        "more a.txt empty.txt",
+        "more a.txt sub",
+        "more a.txt nul",
+        "more a.txt con",
+        "more a.txt b.txt > out.txt",
+        "more a.txt b.txt 2>nul",
+        "more a.txt b.txt < nul",
+        "echo x | more a.txt b.txt",
+        "more a.txt b.txt | findstr x",
+        "dir & more a.txt b.txt",
+        "@more a.txt b.txt",
+        "if exist a.txt more a.txt b.txt",
+        "if exist a.txt (more a.txt b.txt) else (echo no)",
+        "for %f in (a.txt) do @more %f b.txt",
+        'cmd /c "more a.txt b.txt"',
+        "cmd /s /c more a.txt b.txt",
+        "cmd /c sort a.txt ^& more a.txt b.txt",
+        r"cd sub & more s1.txt s2.txt",
+        "type con",
+        "type CON",
+        "type con:",
+        "type a.txt con",
+        "type CONIN$",
+        "copy con x.txt",
+        "copy con: x.txt",
+        "copy con",
+        "copy /b con x.txt",
+        "copy a.txt+con x.txt",
+        "sort con",
+        "sort < con",
+        "more < con",
+        "findstr x < con",
+        'find "x" < con',
+        "set /p v=<con",
+        "set /p v= < con",
+        "sort /o out.txt con",
+        "copy con: x.txt",
+        r"cd sub & more s1.txt s2.txt",
+        r"cd nowhere & more a.txt b.txt",
+        "pushd sub && more *.txt",
+        "for %f in (a.txt) do @more %f a.txt",
+        "cmd /c findstr line < CONIN$",
+        'cmd /c "cmd /c more < con"',
+        "cmd /c set /p v= < con",
+        r"type a.txt | cd sub & more sub\*",
+        "more nul a.txt && cd sub & more +3 *.txt",
+        "more a.txt b.txt < c.txt",
+        r"cd sub & more +1 *.txt < ..\a.txt",
+        r"more/E sub\* a.txt,b.txt < a.txt",
+        "cmd /c type nul ^& more a.txt b.txt",
+        'cmd /c "call copy /y con: "a b.txt" < a.txt"',
+        'cmd /c "cmd /c more "a b.txt" b.txt & echo x"',
+        r"cd sub & more /S sub\* < con",
+        r"more nodir\*.txt < con",
+        "echo x & call type con",
+        "call call type con",
+        "if exist a.txt (echo x) else type con",
+        "if exist a.txt (echo x) else call type con",
+        "for %f in (a.txt) do call type con",
+        "if not exist nope.txt if exist a.txt call more a.txt b.txt",
+        "(type con)",
+        "more O'Brien.txt b.txt",
+        'if exist "a b.txt" more a.txt b.txt',
+        '@if "%x%"=="y z" @type con',
+        "echo x & @more a.txt b.txt",
+        "(if exist a.txt more a.txt b.txt)",
+        "if exist a.txt (if exist b.txt (more a.txt b.txt))",
+        "for %f in (a) do (call type con)",
+        "if exist x (echo) else (type con)",
+        'more "/E" a.txt b.txt',
+        "more a.txt\tb.txt",
+        "echo ^^& type con",
+        'copy "a.txt"+con out.txt',
+        'echo ^" & type con',
+        "copy a.txt+con out.txt",
+        "type.bat con",
+        "more.com a.txt b.txt",
+        "ty^pe c^on",
+        "for /f %l in ('type a.txt') do more a.txt b.txt",
+        "echo x & (more a.txt b.txt)",
+        "(echo x) & (type con)",
+        "((more a.txt b.txt))",
+        "echo x | (more a.txt b.txt)",
+    ],
+)
+def test_cmd_refuses_a_command_that_waits_for_a_key(windows, monkeypatch, tmp_path, command):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    plan, result = _exec(monkeypatch, tmp_path, command)
+    assert plan is None
+    assert result == tools._CMD_KEYPRESS_REFUSED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "more a.txt",
+        r"more big\file.log",
+        "more /E +5 a.txt",
+        "more < a.txt",
+        "type a.txt | more",
+        "type a.txt b.txt",
+        "type a.txt b.txt | more",
+        "more nul a.txt",
+        "more con",
+        "more con a.txt",
+        "more a.txt,b.txt",
+        "more a.txt;b.txt",
+        "more /?",
+        "copy a.txt con",
+        "copy a.txt b.txt",
+        "type con.txt",
+        r"type .\con",
+        "findstr x con",
+        "findstr con a.txt",
+        'find "x" con',
+        'find "con" a.txt',
+        'findstr /c:"x" a.txt b.txt',
+        "sort /o con a.txt",
+        "echo x < con",
+        "dir /b < con",
+        "more a.txt > con",
+        "echo hi > con",
+        "for %f in (a.txt b.txt) do @more %f",
+        "echo more a.txt b.txt",
+        'echo "more a.txt b.txt"',
+        'echo "a & more a.txt b.txt"',
+        "echo a ^& more a.txt b.txt",
+        "echo ^(more a.txt b.txt^)",
+        "rem more a.txt b.txt",
+        "findstr more a.txt b.txt",
+        "start more a.txt b.txt",
+        "copy",
+        "copy con a.txt b.txt",
+        "copy /b *.one con con:",
+        "copy con: a.txt,b.txt",
+        "sort con a.txt",
+        "sort /o out.txt con a.txt",
+        "type a.txt & type b.txt",
+        "cmd /c findstr line a.txt < con",
+        'cmd /c "type nul ^& more a.txt b.txt"',
+        r"more +3 sub\nonexist.txt",
+        "more a.txt < con",
+        "more nonexist.txt < con",
+        "more +1 con a.txt < con",
+        "type a.txt | cmd /c findstr line",
+        "echo call type con > view.cmd",
+        "echo if exist a.txt type con",
+        "echo for %f in (a.txt) do type con",
+        "echo else more a.txt b.txt",
+        "echo x call more a.txt b.txt",
+        "echo (type con) > view.cmd",
+        "more O'Brien.txt",
+        'if exist "a b.txt" echo "x & more a.txt b.txt"',
+        'if "%x%"=="y z" echo "x & type con"',
+        "type @con",
+        "echo @ more a.txt b.txt",
+        "echo (if exist a.txt more a.txt b.txt) > view.cmd",
+        "echo (call type con)",
+        "echo x(for %f in (a) do type con)",
+        "echo (@type con)",
+        'more "/E" a.txt',
+        'more "+5" a.txt',
+        "more a\u00a0b.txt",
+        "type co^^n",
+        'copy "a+con+b.txt" out.txt',
+        'echo ^" > quote.txt & echo "a & more a.txt b.txt" > view.cmd',
+        'copy "a,con" out.txt',
+        "more.cmd a.txt b.txt",
+        'type "co^n"',
+        'echo "^" & type a.txt',
+        "type 'a b.txt'",
+        "echo (more a.txt b.txt)",
+        "echo x (copy con y)",
+        'echo "(" & echo )',
+    ],
+)
+def test_cmd_runs_commands_that_never_wait_for_a_key(windows, monkeypatch, tmp_path, command):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    plan, result = _exec(monkeypatch, tmp_path, command)
+    assert result != tools._CMD_KEYPRESS_REFUSED
+    assert plan.argv == (tools._windows_system_cmd(), "/c", command)
+
+
+_NEEDS_A_LOOK = [
+    "more *.one",
+    "more *.none",
+    "more a.txt *.none",
+    "more nonexist.txt a.txt",
+    "more nonexist.txt nonexist2.txt",
+    "more empty.txt a.txt",
+    "more +5 a.txt b.txt",
+    "more sub a.txt",
+    "cd sub & more nonexist.txt s1.txt",
+    "cd sub & more *.one",
+    "more ^< a.txt",
+    "cd sub & cd sub & more a.txt,b.txt con:",
+    "more a.txt b.txt < missing.txt",
+    "more *.none < con",
+    r"more nodir\*.txt",
+]
+
+
+@pytest.mark.parametrize("command", _NEEDS_A_LOOK)
+def test_more_over_files_it_cannot_see_is_refused_in_every_mode(
+    windows, monkeypatch, tmp_path, command
+):
+    windows(bash = None, cmd_cap = _cap(False))
+    _more_files(monkeypatch, tmp_path)
+    _plan, result = _exec(monkeypatch, tmp_path, command, disable_sandbox = True)
+    assert result == tools._CMD_KEYPRESS_REFUSED
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _plan, result = _exec(monkeypatch, tmp_path, command)
+    assert result == tools._CMD_KEYPRESS_REFUSED
+
+
+def test_the_cmd_fallback_also_refuses_more_over_several_files(windows, monkeypatch, tmp_path):
+    windows(bash = None, cmd_cap = _cap(False))
+    assert tools._terminal_profile() == "cmd_fallback"
+    _more_files(monkeypatch, tmp_path)
+    _plan, result = _exec(monkeypatch, tmp_path, "more a.txt b.txt")
+    assert result == tools._CMD_KEYPRESS_REFUSED
+
+
+@pytest.mark.parametrize(
+    "command, refused",
+    [
+        ("start more a.txt b.txt", True),
+        ('start "" /b more a.txt b.txt', True),
+        ("start more a.txt", False),
+        ("start notepad a.txt", False),
+        ("sort con", True),
+        ("sort < con", True),
+        ("sort /o out.txt con", True),
+        ('find "x" < con', False),
+        ("findstr x < con", True),
+        ("type con", True),
+    ],
+)
+def test_the_host_cmd_fallback_follows_host_console_reads(
+    windows, monkeypatch, tmp_path, command, refused
+):
+    windows(bash = None, cmd_cap = _cap(False))
+    assert tools._terminal_profile() == "cmd_fallback"
+    _more_files(monkeypatch, tmp_path)
+    _plan, result = _exec(monkeypatch, tmp_path, command)
+    assert (result == tools._CMD_KEYPRESS_REFUSED) is refused
+
+
+def test_mxc_has_no_console_for_start_to_open(windows, monkeypatch, tmp_path):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    _plan, result = _exec(monkeypatch, tmp_path, "start more a.txt b.txt")
+    assert result != tools._CMD_KEYPRESS_REFUSED
+
+
+def _outside_name(tmp_path):
+    # On a POSIX host cmd's C:\outside resolves against the cwd, through a C: link to tmp_path.
+    return r"C:\outside" if os.name != "nt" else str(tmp_path / "outside")
+
+
+def _drive_relative(tmp_path, text):
+    if os.name != "nt":
+        (tmp_path / "C:notes.txt").write_text(text)
+
+
+def _outside(tmp_path, lines):
+    outside = tmp_path / "outside"
+    outside.mkdir(exist_ok = True)
+    drive = tmp_path / "C:"
+    if os.name != "nt" and not drive.is_symlink():
+        drive.symlink_to(tmp_path, target_is_directory = True)
+    notes = outside / "notes.txt"
+    if lines is None:
+        notes.unlink(missing_ok = True)
+    else:
+        notes.write_text("x\n" * lines)
+    return outside
+
+
+def _link_outside(tmp_path, probe):
+    work = tmp_path / "more-work"
+    os.link(tmp_path / "outside" / "hard.txt", work / "hard.txt")
+    if "link" not in probe:
+        return
+    skip_without_symlinks(tmp_path)
+    (work / "link.txt").symlink_to(tmp_path / "outside" / "notes.txt")
+    (work / "linkdir").symlink_to(tmp_path / "outside", target_is_directory = True)
+
+
+_OUTSIDE_PROBES = [
+    r"more +{n} {out}\notes.txt b.txt",
+    r"more +{n} ..\outside\notes.txt b.txt",
+    r"more +{n} sub\..\..\outside\notes.txt b.txt",
+    r"cd .. & more +{n} outside\notes.txt b.txt",
+    r"cd {out} & more +{n} notes.txt b.txt",
+    r"more +{n} C:notes.txt b.txt",
+    r"more +{n} \\server\share\notes.txt b.txt",
+    r"more +{n} {out}\*.txt",
+    "more +{n} link.txt b.txt",
+    r"more +{n} linkdir\notes.txt b.txt",
+    r"more +{n} linkdir\*.txt",
+    r"cd linkdir & more +{n} notes.txt b.txt",
+    "more +{n} hard.txt b.txt",
+    "more +{n} %UNSLOTH_TEST_NOTES% b.txt",
+    r"more a.txt b.txt < {out}\notes.txt",
+    r'cmd /c "more +{n} {out}\notes.txt b.txt"',
+]
+
+
+@pytest.mark.parametrize("probe", _OUTSIDE_PROBES)
+def test_cmd_never_looks_at_a_path_the_sandbox_may_not_read(windows, monkeypatch, tmp_path, probe):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    outside = _outside(tmp_path, 3)
+    (outside / "hard.txt").write_text("x\n" * 3)
+    _link_outside(tmp_path, probe)
+    monkeypatch.chdir(tmp_path)
+    _drive_relative(tmp_path, "x\n")
+    monkeypatch.setenv("UNSLOTH_TEST_NOTES", "a.txt")
+    touched = []
+    watching = [False]
+    for name in ("open", "stat", "lstat", "scandir", "listdir"):
+        real = getattr(os, name)
+
+        def spy(
+            path,
+            *args,
+            _real = real,
+            _name = name,
+            **kwargs,
+        ):
+            if watching[0]:
+                touched.append((_name, path))
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, spy)
+    preflight = tools._cmd_waits_for_a_key
+
+    def watched(*args, **kwargs):
+        watching[0] = True
+        try:
+            return preflight(*args, **kwargs)
+        finally:
+            watching[0] = False
+
+    monkeypatch.setattr(tools, "_cmd_waits_for_a_key", watched)
+    command = probe.format(n = 0, out = _outside_name(tmp_path))
+    _plan, result = _exec(monkeypatch, tmp_path, command)
+    assert touched == []
+    assert result == tools._CMD_KEYPRESS_REFUSED
+
+
+@pytest.mark.parametrize("probe", _OUTSIDE_PROBES)
+def test_cmd_refusal_says_nothing_about_a_file_outside_the_sandbox(
+    windows, monkeypatch, tmp_path, probe
+):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    outside = _outside(tmp_path, 0)
+    (outside / "hard.txt").write_text("")
+    _link_outside(tmp_path, probe)
+    monkeypatch.chdir(tmp_path)
+    seen = set()
+    for lines in (None, 0, 1, 3):
+        _outside(tmp_path, lines)
+        (outside / "hard.txt").write_text("x\n" * (lines or 0))
+        if lines is None:
+            monkeypatch.delenv("UNSLOTH_TEST_NOTES", raising = False)
+            _drive_relative(tmp_path, "")
+        else:
+            monkeypatch.setenv("UNSLOTH_TEST_NOTES", "a.txt" if lines else "empty.txt")
+            _drive_relative(tmp_path, "x\n" * lines)
+        for skip in range(5):
+            _plan, result = _exec(
+                monkeypatch, tmp_path, probe.format(n = skip, out = _outside_name(tmp_path))
+            )
+            seen.add(result == tools._CMD_KEYPRESS_REFUSED)
+    assert seen == {True}
+
+
+@pytest.mark.parametrize("mode", ["isolated", "fallback", "full"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "more a.txt b.txt",
+        "more +5 a.txt b.txt",
+        "more nonexist.txt a.txt",
+        "more *.txt",
+        r"more sub\*",
+        r"cd sub & more s1.txt s2.txt",
+        "pushd sub && more *.txt",
+        "more a.txt b.txt < c.txt",
+        'cmd /c "more a.txt b.txt"',
+        "start more a.txt b.txt",
+        "type con",
+    ],
+)
+def test_the_check_never_touches_the_disk(windows, monkeypatch, tmp_path, command, mode):
+    if mode == "isolated":
+        windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    else:
+        windows(bash = None, cmd_cap = _cap(False))
+    _more_files(monkeypatch, tmp_path)
+    touched = []
+    watching = [False]
+    for name in ("open", "stat", "lstat", "scandir", "listdir"):
+        real = getattr(os, name)
+
+        def spy(
+            path,
+            *args,
+            _real = real,
+            _name = name,
+            **kwargs,
+        ):
+            if watching[0]:
+                touched.append((_name, path))
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, spy)
+    preflight = tools._cmd_waits_for_a_key
+
+    def watched(*args, **kwargs):
+        watching[0] = True
+        try:
+            return preflight(*args, **kwargs)
+        finally:
+            watching[0] = False
+
+    monkeypatch.setattr(tools, "_cmd_waits_for_a_key", watched)
+    _exec(monkeypatch, tmp_path, command, disable_sandbox = mode == "full")
+    assert touched == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo " + "(for " * 6400,
+        "(if " * 6400,
+        "call " * 6400,
+        "cmd /c " * 1000 + "more a.txt b.txt",
+        'cmd /c "' * 2000,
+        "more " + "a.txt " * 1300,
+        "cd sub & " * 900,
+        "more a.txt b.txt & rem " + "x" * tools._CMD_MAX_LINE,
+        "if exist " + '"a' * 4000,
+        "if " + '"x' * 4000 + "==",
+        "if " + "a==" * 2500,
+        "(@" * 4000,
+    ],
+)
+def test_the_key_press_check_stays_fast_on_any_line(windows, monkeypatch, tmp_path, command):
+    import time
+
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    started = time.perf_counter()
+    tools._cmd_waits_for_a_key(command, True)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_deep_cmd_nesting_is_refused_not_walked(windows, monkeypatch, tmp_path):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    _more_files(monkeypatch, tmp_path)
+    _plan, result = _exec(monkeypatch, tmp_path, "cmd /c " * 40 + "echo hi")
+    assert result == tools._CMD_KEYPRESS_REFUSED
+    _plan, result = _exec(monkeypatch, tmp_path, "cmd /c " * 3 + "echo hi")
+    assert result != tools._CMD_KEYPRESS_REFUSED
+
+
+@pytest.mark.parametrize("var", ["HF_TOKEN", "USERPROFILE", "TEMP", "UNSLOTH_TEST_DIR"])
+def test_cmd_never_expands_a_variable_from_the_server_env(windows, monkeypatch, tmp_path, var):
+    windows(bash = None, cmd_cap = _cap(False))
+    _more_files(monkeypatch, tmp_path)
+    host = tmp_path / "host"
+    host.mkdir()
+    command = f"more %{var}%\\notes.txt b.txt"
+    seen = set()
+    for value, lines in ((None, 0), (str(host), 0), (str(host), 3), ("sub", 0)):
+        (host / "notes.txt").write_text("x\n" * lines)
+        if value is None:
+            monkeypatch.delenv(var, raising = False)
+        else:
+            monkeypatch.setenv(var, value)
+        for full in (False, True):
+            _plan, result = _exec(monkeypatch, tmp_path, command, disable_sandbox = full)
+            seen.add(result == tools._CMD_KEYPRESS_REFUSED)
+    assert seen == {True}
+
+
+def test_bash_profile_runs_more_over_several_files(windows, monkeypatch, tmp_path):
+    windows(bash_cap = _cap(True), cmd_cap = _cap(True))
+    plan, result = _exec(monkeypatch, tmp_path, "more a.txt b.txt")
+    assert result != tools._CMD_KEYPRESS_REFUSED
+    assert plan.argv == (BASH, "-c", "more a.txt b.txt")
 
 
 def test_bash_profile_keeps_multiline_and_bash_argv(windows, monkeypatch, tmp_path):

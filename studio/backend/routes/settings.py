@@ -253,6 +253,7 @@ from utils.lan_access_settings import (
 from utils.remote_access_settings import (
     DEFAULT_REMOTE_ACCESS_AUTO_START,
     remote_access_status,
+    set_remote_access_allowed,
     set_remote_access_auto_start,
     start_remote_access,
     stop_remote_access,
@@ -3666,11 +3667,13 @@ def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
     return name == base or name in {f"{base}-gguf", f"{base}_gguf", f"{base}.gguf"}
 
 
-def _pick_downloadable_gguf(names: list[str]) -> Optional[list[str]]:
+def _pick_downloadable_gguf(
+    names: list[str], *, repo_id: Optional[str] = None
+) -> Optional[list[str]]:
     """Pick the loader's preferred GGUF, skipping torn split families."""
     from core.rag.embed_llama_server import LlamaServerBackend
 
-    _picked, files = LlamaServerBackend._pick_complete_gguf(names)
+    _picked, files = LlamaServerBackend._pick_complete_gguf(names, repo_id = repo_id)
     return files or None
 
 
@@ -3714,7 +3717,9 @@ def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[
         ):
             continue
         try:
-            files = _pick_downloadable_gguf(_list_repo_files_bounded(hit.id, hf_token))
+            files = _pick_downloadable_gguf(
+                _list_repo_files_bounded(hit.id, hf_token), repo_id = hit.id
+            )
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             continue
         if files:
@@ -3767,7 +3772,7 @@ def _remote_embedding_gguf_plan(
         except Exception:  # noqa: BLE001 - missing/gated repo: try the next
             continue
         try:
-            files = _pick_downloadable_gguf(names)
+            files = _pick_downloadable_gguf(names, repo_id = candidate)
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             files = None
         if files:
@@ -4549,12 +4554,21 @@ class RemoteAccessAutoStartPayload(BaseModel):
     enabled: StrictBool
 
 
+class RemoteAccessAllowPayload(BaseModel):
+    tools: Optional[StrictBool] = None
+    mcp: Optional[StrictBool] = None
+
+
 class RemoteAccessResponse(BaseModel):
     state: Literal["off", "starting", "online", "stopping", "error"]
     url: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
     default_auto_start: bool = DEFAULT_REMOTE_ACCESS_AUTO_START
+    # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
+    allow_tools: bool = False
+    allow_mcp: bool = False
+    tool_calls_paused: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool
@@ -4633,6 +4647,23 @@ def update_remote_access_auto_start(
         "settings.remote_access_auto_start_updated subject=%s enabled=%s",
         current_subject,
         payload.enabled,
+    )
+    return _remote_access_response(request)
+
+
+@_owner_settings_router.put("/remote-access/allow", response_model = RemoteAccessResponse)
+def update_remote_access_allow(
+    request: Request,
+    payload: RemoteAccessAllowPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> RemoteAccessResponse:
+    set_remote_access_allowed(tools = payload.tools, mcp = payload.mcp)
+    logger.info(
+        "settings.remote_access_allow_updated subject=%s tools=%s mcp=%s",
+        current_subject,
+        payload.tools,
+        payload.mcp,
     )
     return _remote_access_response(request)
 
@@ -5311,6 +5342,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "api": False,
     "tasks": False,
     "translate": False,
+    "characters": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5355,6 +5387,7 @@ SidebarNavItemId = Literal[
     "api",
     "tasks",
     "translate",
+    "characters",
 ]
 
 

@@ -79,13 +79,14 @@ def _divs_around(source, marker):
 
 def test_remote_access_card_can_shrink():
     source = REMOTE_ACCESS.read_text(encoding = "utf-8")
-    assert "<RemoteUrlPanel url={status?.url ?? null} />" in source
+    assert re.search(r"<RemoteUrlPanel\b[^>]*\bstatus=\{status\}", source)
     panel = source[source.index("function RemoteUrlPanel") :]
     panel = panel[: panel.index("\n}\n")]
-    assert "<UrlPill url={url} />" in panel, "the remote URL is no longer shown through UrlPill"
+    pill_use = re.search(r"<UrlPill\b[^>]*\burl=\{status\.url\}", panel)
+    assert pill_use, "the remote URL is no longer shown through UrlPill"
     # A long URL wraps only if every flex row around the pill may shrink below its content (min-w-0);
     # a column stretches its children to its own width (#21951 stacks the card as one column).
-    for classes in _divs_around(panel, "<UrlPill url={url} />"):
+    for classes in _divs_around(panel, pill_use.group()):
         words = classes.split()
         if "flex" in words and "flex-col" not in words:
             assert "min-w-0" in words, f"the URL sits in a flex row that cannot shrink: {classes!r}"

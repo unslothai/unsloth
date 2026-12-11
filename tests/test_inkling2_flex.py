@@ -482,3 +482,50 @@ def test_mask_interface_is_marked_eager_for_compiled_builders(fx):
     from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
     fx._register()
     assert ALL_MASK_ATTENTION_FUNCTIONS[fx.ATTN_KEY]._unsloth_eager_mask_builder is True
+
+
+def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
+    # Under ATTN_KEY the residual still runs eager attention, so the message checkpoint must engage, exact to stock.
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_inkling2", _ROOT / "unsloth" / "models" / "inkling2.py"
+    )
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert fx.ATTN_KEY in m._MESSAGE_EAGER_ATTENTION
+    model = _tiny(True)
+    model.train()
+    assert fx.enable_inkling2_flex(model, verbose = False), fx._FAILED
+    assert model.config.text_config._attn_implementation == fx.ATTN_KEY
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    inputs, valid = _inputs("padded", 30)
+
+    def run():
+        saved = [0]
+
+        def pack(t):
+            saved[0] += t.numel() * t.element_size()
+            return t
+
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+            logits, grads = _forward_backward(model, inputs, valid)
+        return logits, grads, saved[0]
+
+    stock_logits, stock_grads, stock_saved = run()
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    calls = []
+    math = m._message_input_math
+    monkeypatch.setattr(m, "_message_input_math", lambda *a: calls.append(1) or math(*a))
+    # Short rows keep the stock residual under flex (the recompute only pays off on long rows).
+    run()
+    assert calls == []
+    monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS", "60")
+    fx.reset_stats()
+    logits, grads, saved = run()
+    # 6 message calls, each forward + recompute.
+    assert len(calls) == 12, len(calls)
+    assert fx.stats()["flex"] > 0
+    assert saved < stock_saved
+    assert torch.equal(logits, stock_logits)
+    assert grads.keys() == stock_grads.keys()
+    for n in stock_grads:
+        torch.testing.assert_close(grads[n], stock_grads[n], rtol = 0, atol = 0, equal_nan = True, msg = n)

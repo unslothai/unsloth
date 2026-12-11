@@ -34,8 +34,40 @@ def _load(*names):
         ns["trl"], ns["Version"] = trl, Version
     except Exception:  # pragma: no cover - only used by the integration tests
         pass
+    _bind_relative_imports(tree, wanted, ns)
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(SRC_PATH), "exec"), ns)
     return ns
+
+
+def _bind_relative_imports(tree, wanted, ns):
+    """Bind the names trainer.py takes from `from .x import y` at module level and these functions read.
+
+    A relative import cannot run in a bare namespace, so each such module is loaded by file path, as
+    trainer.py's own import would resolve it. Without this, a module-level name a later PR reads
+    inside one of these functions (#22743's _NVTX_ENABLED) fails every test here with a NameError.
+    """
+    import importlib.util
+
+    read = {
+        node.id
+        for function in wanted
+        for node in ast.walk(function)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+    for node in tree.body:
+        if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+            continue
+        names = [
+            a for a in node.names if (a.asname or a.name) in read and (a.asname or a.name) not in ns
+        ]
+        if not names:
+            continue
+        path = SRC_PATH.parent.joinpath(*node.module.split(".")).with_suffix(".py")
+        spec = importlib.util.spec_from_file_location(f"_trainer_guard_{node.module}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for alias in names:
+            ns[alias.asname or alias.name] = getattr(module, alias.name)
 
 
 GUARD = _load("_ensure_warnings_issued")["_ensure_warnings_issued"]

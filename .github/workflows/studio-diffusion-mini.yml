@@ -321,7 +321,9 @@ jobs:
   verdict:
     name: diffusion mini verdict
     needs: [plan, shard]
-    if: always() && github.event_name != 'push'
+    # Not always(): a cancelled run (a newer push, a cleared queue) has nothing to judge and must not
+    # leave a red verdict on the PR. A plan that failed or timed out still reaches the VOID step.
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

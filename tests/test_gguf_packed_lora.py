@@ -1399,3 +1399,76 @@ def test_gguf_only_folder_config_comes_from_the_gguf(tmp_path, packed):
     # After the load, the folder is a plain path again: the GGUF scope must not leak.
     with pytest.raises(Exception):
         AutoConfig.from_pretrained(str(tmp_path))
+
+
+def _gguf_header(
+    path,
+    arch,
+    array_first = False,
+):
+    import struct
+
+    def text(value):
+        data = value.encode()
+        return struct.pack("<Q", len(data)) + data
+
+    kvs = []
+    if array_first:  # an array before the architecture: the reader gives up
+        kvs.append(text("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 1) + text("a"))
+    kvs.append(text("general.architecture") + struct.pack("<I", 8) + text(arch))
+    kvs.append(text("general.alignment") + struct.pack("<II", 4, 32))
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs))
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_packed_gate_names_the_inkling2_minimum_on_old_transformers(monkeypatch, tmp_path, arch):
+    # Below the packed minimum an Inkling 2 GGUF needs 5.24.0, not the generic packed 5.18.0.
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+    _gguf_header(tmp_path / "m.gguf", arch)
+    kwargs = {"gguf_packed": True, "gguf_file": "m.gguf"}
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"') as info:
+        gp.check_gguf_packed_request(dict(kwargs), model_name = str(tmp_path))
+    assert info.value._unsloth_transformers_minimum
+
+
+@pytest.mark.parametrize("arch, array_first", [("llama", False), ("inkling2", True)])
+def test_packed_gate_keeps_the_generic_minimum(monkeypatch, tmp_path, arch, array_first):
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+    _gguf_header(tmp_path / "m.gguf", arch, array_first)
+    with pytest.raises(RuntimeError, match = "needs transformers >= "):
+        gp.check_gguf_packed_request(
+            {"gguf_packed": True, "gguf_file": "m.gguf"}, model_name = str(tmp_path)
+        )
+    with pytest.raises(
+        RuntimeError, match = "needs transformers >= "
+    ):  # no model name: unread, generic
+        gp.check_gguf_packed_request({"gguf_packed": True, "gguf_file": "m.gguf"})
+
+
+def test_header_probe_stays_local_when_asked(monkeypatch):
+    import huggingface_hub
+
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "HfFileSystem", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match = "needs transformers >= "):
+        gp.check_gguf_packed_request(
+            {"gguf_packed": True, "gguf_file": "m.gguf", "local_files_only": True},
+            model_name = "org/not-cached",
+        )
+    assert calls == []
+
+
+def test_header_reader_matches_the_gguf_writer(tmp_path):
+    gguf = pytest.importorskip("gguf")
+    path = tmp_path / "w.gguf"
+    writer = gguf.GGUFWriter(str(path), "inkling2_loop")
+    writer.add_block_count(1)
+    writer.add_token_list(["a", "b"])
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.close()
+    with open(path, "rb") as file:
+        assert gp._read_gguf_arch(file) == "inkling2_loop"

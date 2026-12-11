@@ -1737,7 +1737,14 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     elif optim == "adamw_4bit_unsloth":
         A = _load("_test_auto_fit_adamw_4bit", "unsloth/optimizers/adamw_4bit.py")
         args = {"optim": "adamw_torch", "optim_args": "unsloth_adamw_4bit=1"}
-        make = lambda m: A.AdamW4bit(m.parameters(), lr = 1e-3)
+
+        def make(m):
+            # The Trainer's optim name path: embeddings matched by element count keep 8-bit state.
+            A.AdamW4bitFromTrainer._embedding_numels = (m.get_input_embeddings().weight.numel(),)
+            try:
+                return A.AdamW4bitFromTrainer([{"params": list(m.parameters())}], lr = 1e-3)
+            finally:
+                A.AdamW4bitFromTrainer._embedding_numels = ()
     else:
         torchao_optim = pytest.importorskip("torchao.optim")
         cls = torchao_optim.AdamW8bit if optim == "adamw_torch_8bit" else torchao_optim.AdamW4bit
@@ -1830,12 +1837,18 @@ def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
     )
 
 
+@pytest.mark.parametrize(
+    "embedding", ["embedding_32bit=true", "embedding_bits=8", "embedding_bits=4", ""]
+)
 @pytest.mark.parametrize("min_4bit_numel", [4096, 65537])
-def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
-    """embedding_32bit / min_4bit_numel keep those weights' moments in float32; the plan must charge them so."""
+def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel, embedding):
+    """embedding_32bit / min_4bit_numel keep those weights' moments in float32, embeddings default to 8-bit state;
+    the plan must charge them so."""
     A = _load("_test_auto_fit_adamw_4bit_args", "unsloth/optimizers/adamw_4bit.py")
     model = _PricedModel()
-    optim_args = f"unsloth_adamw_4bit=1,embedding_32bit=true,min_4bit_numel={min_4bit_numel}"
+    optim_args = ",".join(
+        x for x in ("unsloth_adamw_4bit=1", embedding, f"min_4bit_numel={min_4bit_numel}") if x
+    )
     hf = dict(learning_rate = 1e-3, adam_beta1 = 0.9, adam_beta2 = 0.999, adam_epsilon = 1e-8)
     cls, kwargs = A.get_adamw_4bit_cls_and_kwargs(
         _Args(optim = "adamw_torch", optim_args = optim_args, **hf)
@@ -1852,13 +1865,16 @@ def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
 
 
 def test_sharded_state_is_priced_per_local_shard():
-    """torchao / Unsloth 4-bit pick their layout from the FSDP2 shard: an 8192-element weight over 4 ranks is
-    2048-element shards, under the 4096-element threshold, so each keeps two full moments."""
+    """torchao picks its layout from the FSDP2 shard: an 8192-element weight over 4 ranks is 2048-element shards,
+    under the 4096-element threshold, so each keeps two full moments. Unsloth's AdamW4bit picks 4-bit on the full
+    weight (AdamW4bit._bits) and only needs each shard to be whole 128-element blocks."""
     S = _load("_test_state_size_shard", "unsloth/optimizers/state_size.py")
     w = torch.nn.Parameter(torch.zeros(64, 128))
-    for name in ("adamw_torch_8bit", "adamw_torch_4bit", "adamw_4bit_unsloth"):
+    for name in ("adamw_torch_8bit", "adamw_torch_4bit"):
         assert S.state_bytes_fn(name, world = 4)(w) == 4 * 2 * 2048 * 4, name
         assert S.state_bytes_fn(name, world = 1)(w) < 2 * 8192 * 4, name
+    # Per shard: 2048 code bytes, two float32 scales per 128 elements, 128 float32 column scales.
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 4)(w) == 4 * (2048 + 2 * 16 * 4 + 128 * 4)
     big = torch.nn.Parameter(torch.zeros(256, 256))
     # torchao 8-bit: each of 4 shards (16384 elements) keeps its own codes, scales and 256-entry code map.
     assert S.state_bytes_fn("adamw_torch_8bit", world = 4)(big) == 4 * 2 * (16384 + 64 * 4 + 256 * 4)
@@ -1887,11 +1903,12 @@ def test_muon_plan_budgets_the_newton_schulz_workspace(af):
 
 def test_uneven_shards_are_priced_by_the_costliest_rank():
     """63 x 128 over 2 ranks: a 4096-element shard (quantized) and a 3968-element one under torchao's threshold,
-    which keeps two dense float32 moments (31744 B). Every rank is charged that."""
+    which keeps two dense float32 moments (31744 B). Every rank is charged that. Unsloth's AdamW4bit quantizes both
+    (the full weight is above its threshold, both shards are whole blocks): the 4096-element shard costs most."""
     S = _load("_test_state_size_uneven", "unsloth/optimizers/state_size.py")
     w = torch.nn.Parameter(torch.zeros(63, 128))
     assert S.state_bytes_fn("adamw_torch_4bit", world = 2)(w) == 2 * 31744
-    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 2)(w) == 2 * 8 * 3968
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 2)(w) == 2 * (4096 + 2 * 32 * 4 + 128 * 4)
 
 
 def test_planned_state_honours_optimizer_cls_and_kwargs(af):

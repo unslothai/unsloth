@@ -311,7 +311,12 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-const KV_CACHE_DTYPE_DEFAULT = "f16";
+const KV_CACHE_DTYPE_AUTO = "auto";
+
+function kvCacheAutoLabel(inUse: string | null | undefined): string {
+  return inUse ? `Auto (${inUse})` : "Auto";
+}
+
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
   string
@@ -794,7 +799,12 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion);
+  // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const gpuContext = pinnableGpuContext(
+    gpuDevices,
+    isDiffusion,
+    !ggufOnManagedEngine(true, config.engine),
+  );
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
@@ -973,7 +983,7 @@ function GpuMemorySettings({
               {showSplit &&
                 (splitIsPercent
                   ? " The number beside each is its share of every layer, in percent (--tensor-split)."
-                  : " The numbers set the relative layer split (--tensor-split). Estimated Memory Usage shows the resulting placement when available.")}
+                  : " The numbers set the relative layer split (--tensor-split). Max Memory Usage shows the resulting placement when available.")}
             </InfoHint>
             {showSplit && splitIsCustom && (
               <button
@@ -2248,6 +2258,7 @@ function GgufAdvancedSettings({
   focusParallelSlots: boolean;
   /** Null unless this page is the loaded model. */
   served: {
+    kvCacheDtype: string | null;
     parallelSlots: number | null;
     nBatch: number | null;
     nUbatch: number | null;
@@ -2267,7 +2278,11 @@ function GgufAdvancedSettings({
   const ubatchExceedsBatch =
     config.nUbatch != null && config.nUbatch > effectiveBatch;
   const showGpuPicker =
-    (pinnableGpuContext(gpuDevices, isDiffusion).ids?.length ?? 0) > 1;
+    (pinnableGpuContext(
+      gpuDevices,
+      isDiffusion,
+      !ggufOnManagedEngine(true, config.engine),
+    ).ids?.length ?? 0) > 1;
   return (
     <>
       {(!isDiffusion || showGpuPicker) && (
@@ -2277,14 +2292,15 @@ function GgufAdvancedSettings({
         <div className="flex min-w-0 items-center gap-1.5">
           <span className={LABEL_CLASS}>KV Cache Dtype</span>
           <InfoHint>
-            Lower KV cache precision to save VRAM, at some cost to quality. f16
-            is the default; q8_0 through iq4_nl are quantized.
+            Lower KV cache precision to save VRAM, at some cost to quality.
+            Auto normally uses f16 and may choose q8_0 to save VRAM. Pick f16
+            to always keep it; q8_0 through iq4_nl are quantized.
           </InfoHint>
         </div>
         <Select
-          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_AUTO}
           onValueChange={(v) =>
-            update({ kvCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v })
+            update({ kvCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v })
           }
         >
           <SelectTrigger
@@ -2296,9 +2312,10 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-              {KV_CACHE_DTYPE_DEFAULT}
+            <SelectItem value={KV_CACHE_DTYPE_AUTO}>
+              {kvCacheAutoLabel(served?.kvCacheDtype)}
             </SelectItem>
+            <SelectItem value="f16">f16</SelectItem>
             {kvCacheDtypeOptions(llamaBackend, config.kvCacheDtype).map((dtype) => (
               <SelectItem key={dtype} value={dtype}>
                 {dtype}
@@ -2413,15 +2430,16 @@ function GgufAdvancedSettings({
             <span className={LABEL_CLASS_WRAP}>Spec Decoding KV Cache Dtype</span>
             <InfoHint>
               KV cache precision for the draft model's own context, separate
-              from the KV Cache Dtype above. f16 is the default; quantizing it
-              saves VRAM on a drafter the target verifies anyway.
+              from the KV Cache Dtype above. Auto uses f16 (on Vulkan, the main
+              KV type); quantizing it saves VRAM on a drafter the target
+              verifies anyway.
             </InfoHint>
           </div>
           <Select
-            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_AUTO}
             onValueChange={(v) =>
               update({
-                specDraftCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v,
+                specDraftCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v,
               })
             }
           >
@@ -2434,9 +2452,8 @@ function GgufAdvancedSettings({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-                {KV_CACHE_DTYPE_DEFAULT}
-              </SelectItem>
+              <SelectItem value={KV_CACHE_DTYPE_AUTO}>Auto</SelectItem>
+              <SelectItem value="f16">f16</SelectItem>
               {kvCacheDtypeOptions(
                 llamaBackend,
                 config.specDraftCacheDtype,
@@ -2676,6 +2693,9 @@ function GgufAdvancedSettings({
   );
 }
 
+// A Select value no adapter path can equal.
+const OTHER_LORA_PATH = "__other_lora_path__";
+
 const LORA_ADAPTER_HINT = "A LoRA adapter GGUF from this base model, applied with --lora.";
 
 /** Edits the same extra args the load sends, so reload and saved settings follow. */
@@ -2694,12 +2714,23 @@ function LoraAdapterRow({
   const available = choices.filter((c) => !attachedPaths.has(c.path));
   const [pathDraft, setPathDraft] = useState("");
   const [pickEpoch, setPickEpoch] = useState(0);
+  // The dropdown's "Other path to LoRA" swaps it for the path field.
+  const [otherOpen, setOtherOpen] = useState(false);
+  const hasChoices = choices.length > 0;
+  // Nothing left to pick from: the field stands in for the dropdown, whose only entry would be this one.
+  const pathMode = available.length === 0 || otherOpen;
+  const pathPlaceholder = hasChoices ? "Other path to LoRA" : "Path to LoRA";
   const attach = (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) {
       return;
     }
     update({ llamaExtraArgs: withLoraAdapter(config.llamaExtraArgs, trimmed) });
+  };
+  const attachDraft = () => {
+    attach(pathDraft);
+    setPathDraft("");
+    setOtherOpen(false);
   };
   return (
     <div className="space-y-2" data-lora-adapter-row="">
@@ -2709,71 +2740,77 @@ function LoraAdapterRow({
           <InfoHint>{LORA_ADAPTER_HINT}</InfoHint>
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-        {available.length > 0 ? (
-        <Select
-          key={pickEpoch}
-          onValueChange={(value) => {
-            attach(value);
-            setPickEpoch((epoch) => epoch + 1);
-          }}
-          disabled={available.length === 0}
-        >
-          <SelectTrigger
-            animateRadius={false}
-            icon={ChevronDownStandardIcon}
-            iconClassName="size-3.5"
-            className={SELECT_TRIGGER_CLASS}
-            aria-label="Add a LoRA adapter GGUF"
-          >
-            <SelectValue
-              placeholder={
-                available.length > 0
-                  ? "Add adapter"
-                  : choices.length > 0
-                    ? "All attached"
-                    : "None found"
-              }
-            />
-          </SelectTrigger>
-          <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            {available.map((choice) => (
-              <SelectItem key={choice.path} value={choice.path} title={choice.path}>
-                {choice.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        ) : null}
-        <input
-          type="text"
-          value={pathDraft}
-          spellCheck={false}
-          placeholder={loraAdapterPathPlaceholder(deviceType)}
-          title={loraAdapterPathPlaceholder(deviceType)}
-          aria-label="LoRA adapter GGUF path"
-          onChange={(event) => setPathDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              attach(pathDraft);
-              setPathDraft("");
-            }
-          }}
-          className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
-        />
-        {pathDraft.trim() ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              attach(pathDraft);
-              setPathDraft("");
-            }}
-          >
-            Attach
-          </Button>
-        ) : null}
+          {pathMode ? (
+            <>
+              <input
+                type="text"
+                value={pathDraft}
+                spellCheck={false}
+                // The dropdown's last entry opens this field, so a focus here is always a request to type.
+                autoFocus={otherOpen}
+                placeholder={pathPlaceholder}
+                title={loraAdapterPathPlaceholder(deviceType)}
+                aria-label="LoRA adapter GGUF path"
+                onChange={(event) => setPathDraft(event.target.value)}
+                onBlur={() => {
+                  if (!pathDraft.trim()) {
+                    setOtherOpen(false);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    attachDraft();
+                  } else if (event.key === "Escape" && hasChoices) {
+                    event.preventDefault();
+                    setPathDraft("");
+                    setOtherOpen(false);
+                  }
+                }}
+                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+              />
+              {pathDraft.trim() ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={attachDraft}
+                >
+                  Attach
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <Select
+              key={pickEpoch}
+              onValueChange={(value) => {
+                if (value === OTHER_LORA_PATH) {
+                  setOtherOpen(true);
+                } else {
+                  attach(value);
+                }
+                setPickEpoch((epoch) => epoch + 1);
+              }}
+            >
+              <SelectTrigger
+                animateRadius={false}
+                icon={ChevronDownStandardIcon}
+                iconClassName="size-3.5"
+                className={SELECT_TRIGGER_CLASS}
+                aria-label="Add a LoRA adapter GGUF"
+              >
+                <SelectValue placeholder="Add adapter" />
+              </SelectTrigger>
+              <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
+                {available.map((choice) => (
+                  <SelectItem key={choice.path} value={choice.path} title={choice.path}>
+                    {choice.label}
+                  </SelectItem>
+                ))}
+                <SelectItem value={OTHER_LORA_PATH}>Other path to LoRA</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
         </div>
       </div>
       {attached.length > 0 && (
@@ -3007,6 +3044,8 @@ export function ModelConfigPage({
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
   const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
+  const effectiveKv = useChatRuntimeStore((s) => s.loadedEffectiveKvCacheDtype);
+  const specFallbackReason = useChatRuntimeStore((s) => s.specFallbackReason);
   const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
   const loadedIsDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
@@ -3794,6 +3833,7 @@ export function ModelConfigPage({
   const runtimeGpuMemoryMode =
     runtimeConfig.gpuMemoryMode ?? gpuMemoryModeFallback;
   // Read the classification as a tri-state: an unclassified GGUF may be DiffusionGemma.
+  const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
@@ -3811,7 +3851,8 @@ export function ModelConfigPage({
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
           nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
-          cacheTypeKv: runtimeConfig.kvCacheDtype,
+          engramPrecision: runtimeConfig.engramPrecision ?? null,
+          cacheTypeKv: (pricingResident ? effectiveKv : null) ?? runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
             ? null
             : resolveEstimateContext(savedContextPin(config)),
@@ -3827,11 +3868,10 @@ export function ModelConfigPage({
           // Same substitution as applyPerModelConfigToRuntime: no per-model override sends null
           // (read as Auto) while the selector shows the global fallback, so a global Off row
           // charged an 11 GB DSpark sidecar.
-          speculativeType: resolveSpeculativeType(
-            runtimeConfig.speculativeType,
-            speculativeFallback,
-            targetIsMlx,
-          ),
+          speculativeType:
+            pricingResident && specFallbackReason
+              ? "off"
+              : resolveSpeculativeType(runtimeConfig.speculativeType, speculativeFallback, targetIsMlx),
           specDraftNMax: runtimeConfig.specDraftNMax,
           specDraftModel: targetIsMlx ? (runtimeConfig.specDraftModel ?? null) : null,
           specDraftCacheType: runtimeConfig.specDraftCacheDtype ?? null,
@@ -4851,6 +4891,8 @@ export function ModelConfigPage({
                 served={
                   isActiveModel
                     ? {
+                        kvCacheDtype:
+                          loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                         parallelSlots:
                           loadedConfig?.nParallel == null ? loadedParallelSlots : null,
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
@@ -4957,7 +4999,7 @@ export function ModelConfigPage({
           </>
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>
 

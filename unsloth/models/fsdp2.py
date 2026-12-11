@@ -18,6 +18,7 @@ __all__ = [
     "install_fsdp2_policy_provenance",
     "install_fsdp2_prepare_hook",
     "install_fsdp2_no_sync",
+    "install_fsdp2_offload_clip",
     "install_fsdp2_peft_full_state_dict",
 ]
 
@@ -342,6 +343,14 @@ def _gate_fused_lora(
     from .llama import _decline_fused_lora_for_fsdp, _fused_lora_modules
 
     fused = _fused_lora_modules(model)
+    # GGUF int8 codes on bases outside fused kernels (UNSLOTH_GGUF_LORA_INT8=1) would stay whole on every rank.
+    try:
+        from .gguf_packed import drop_gguf_int8_outside_fused
+        drop_gguf_int8_outside_fused(model)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception:
+        pass
     if not fused or os.environ.get("UNSLOTH_FORCE_FUSED_LORA", "0") == "1":
         model._unsloth_fsdp2_fused_lora = len(fused)
         return len(fused)
@@ -723,7 +732,7 @@ def _localize_or_refuse_bnb(objects):
         if not localize_bnb_optimizer(inner):
             raise ValueError(
                 f"Unsloth: FSDP2 shards parameters as DTensors, which bitsandbytes' {name} cannot step "
-                f"(only bitsandbytes Adam / AdamW step local shards). {_BNB_ALTERNATIVE}"
+                f"(only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards). {_BNB_ALTERNATIVE}"
             )
         _print_rank0(
             f"Unsloth: FSDP2 keeps the bitsandbytes optimizer ({name}): it steps each rank's local "
@@ -786,6 +795,50 @@ def install_fsdp2_no_sync():
     no_sync.__doc__ = original.__doc__
     setattr(no_sync, _PATCHED, True)
     Accelerator.no_sync = no_sync
+    return True
+
+
+def _offloaded_dtensor_grads(parameters):
+    try:
+        from torch.distributed.tensor import DTensor
+    except ImportError:
+        return False
+    for param in parameters:
+        grad = getattr(param, "grad", None)
+        if isinstance(grad, DTensor):
+            local = getattr(grad, "_local_tensor", None)
+            if local is not None and local.device.type == "cpu":
+                return True
+    return False
+
+
+def install_fsdp2_offload_clip():
+    """Offloaded grads take the native clip: accelerate's CPU DTensor all-reduce fails on NCCL-only groups."""
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = Accelerator.clip_grad_norm_
+    if getattr(original, _PATCHED, False):
+        return True
+
+    @functools.wraps(original)
+    def clip_grad_norm_(
+        self,
+        parameters,
+        max_norm,
+        norm_type = 2,
+    ):
+        if getattr(self, "is_fsdp2", False):
+            parameters = list(parameters)
+            if _offloaded_dtensor_grads(parameters):
+                from .fsdp2_native import native_clip_grad_norm_
+                self.unscale_gradients()
+                return native_clip_grad_norm_(parameters, max_norm, norm_type)
+        return original(self, parameters, max_norm, norm_type = norm_type)
+
+    setattr(clip_grad_norm_, _PATCHED, True)
+    Accelerator.clip_grad_norm_ = clip_grad_norm_
     return True
 
 
@@ -861,6 +914,7 @@ def install_fsdp2_hooks():
     install_fsdp2_policy_provenance()
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 
@@ -875,6 +929,7 @@ def fsdp2_trainer_setup(trainer):
         return False, None
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()
+    install_fsdp2_offload_clip()
     install_fsdp2_peft_full_state_dict()
     from .fsdp2_save import install_dcp_bnb_state_dict
 

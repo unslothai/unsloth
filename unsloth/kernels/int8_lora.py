@@ -47,6 +47,9 @@ __all__ = [
     "INT8_LORA_STATS",
     "Int8LoRABaseState",
     "attach_int8_lora_base",
+    "attach_int8_nf4_base",
+    "Int8NF4BaseState",
+    "nf4_eligible_base",
     "eligible_base",
     "int8_lora_fwd",
     "int8_lora_dgrad",
@@ -68,6 +71,7 @@ INT8_LORA_STATS = {
     "fwd_int_mm": 0,
     "dgrad_int_mm": 0,
     "dgrad_int_mm_chunked": 0,
+    "nf4_tile_decode": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -75,6 +79,17 @@ _MIN_ROWS = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_ROWS", "2048"))
 # Models narrower than this convert nothing: at hidden size 1024 (Qwen3-0.6B) every layer measured slower than
 # bf16 even at 16k tokens, since the quantization pass is not amortized over enough output columns.
 MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2048"))
+# AMD RDNA4: Qwen3-1.7B (hidden 2048) ran 0.96x bf16 on an R9700 and 0.90x on an RX 9060 XT, Qwen3-4B (2560) 1.46x on
+# the R9700, so a model on an AMD GPU converts from 2560.
+ROCM_MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", "2560"))
+
+
+def min_hidden(device = None) -> int:
+    """The narrowest hidden size that converts for a model on `device` (an AMD GPU needs ROCM_MIN_HIDDEN)."""
+    on_amd = device is not None and torch.device(device).type == "cuda" and is_rocm_torch(torch)
+    return ROCM_MIN_HIDDEN if on_amd else MIN_HIDDEN
+
+
 _SHARE_XQ = os.environ.get("UNSLOTH_INT8_LORA_SHARE_XQ", "1") != "0"
 # Keep the transposed int8 weight for the input gradient (+1 byte per weight) instead of transposing per call.
 _CACHE_T = os.environ.get("UNSLOTH_INT8_LORA_CACHE_T", "0") == "1"
@@ -104,6 +119,19 @@ _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
 # sm_75 int8 input gradient (torch._int_mm + a register Walsh-Hadamard un-rotation); 0 = 16-bit GEMM on the weight.
 _SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
+# AMD RDNA4 (gfx12): the sm_75 route, its GEMMs on hipBLASLt torch._int_mm (exact, faster than bf16 there).
+# 0 turns ROCm off. Other AMD GPUs stay off: gfx1151 measured slower than bf16 (see the recipe's rocm gate).
+_ROCM_INT8 = os.environ.get("UNSLOTH_INT8_LORA_ROCM", "1") != "0"
+_ROCM = is_rocm_torch(torch)
+
+
+def _rocm_arch_name(device) -> str:
+    """gcnArchName of an AMD device without the feature suffix (gfx1201:sramecc-:xnack- -> gfx1201), else ''."""
+    try:
+        name = getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or ""
+    except Exception:
+        return ""
+    return name.split(":")[0].strip().lower()
 
 
 def _triton_version():
@@ -159,11 +187,19 @@ def _arch_for(cap) -> _Arch:
 _ARCH = {}
 
 
+# ROCm: every GEMM on torch._int_mm, the rotation and quantization in the two-pass Triton kernel, one-pass row
+# quantization.
+_ROCM_ARCH = _Arch((False, _DGRAD_TILE, True, False, True))
+
+
 def _arch(device) -> _Arch:
     index = device.index if device.index is not None else torch.cuda.current_device()
     arch = _ARCH.get(index)
     if arch is None:
-        arch = _ARCH[index] = _arch_for(torch.cuda.get_device_capability(index))
+        # ROCm reports gfx12 as capability 12.x: never read it as an NVIDIA sm_12x.
+        arch = _ARCH[index] = (
+            _ROCM_ARCH if _ROCM else _arch_for(torch.cuda.get_device_capability(index))
+        )
     return arch
 
 
@@ -220,8 +256,10 @@ def int8_lora_supported(device) -> Optional[str]:
     device = torch.device(device)
     if triton is None:
         return "Triton is not installed (on Windows: pip install triton-windows)"
-    if device.type != "cuda" or is_rocm_torch(torch):
-        return f"needs an NVIDIA GPU (got {device})"
+    if device.type != "cuda":
+        return f"needs an NVIDIA GPU or an AMD RDNA4 (gfx12) GPU (got {device})"
+    if is_rocm_torch(torch):
+        return _rocm_refusal(device)
     capability = tuple(torch.cuda.get_device_capability(device))
     if capability == (7, 5):
         if not _SM75:
@@ -234,6 +272,21 @@ def int8_lora_supported(device) -> Optional[str]:
     if capability[0] >= 10 and _triton_version() < _blackwell_triton_floor(capability):
         floor = ".".join(map(str, _blackwell_triton_floor(capability)))
         return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton {floor}+)"
+    return None
+
+
+def _rocm_refusal(device) -> Optional[str]:
+    arch = _rocm_arch_name(device)
+    # RDNA4 only (gfx1200 / gfx1201); gfx1250 is an Instinct part, unmeasured.
+    if not arch.startswith("gfx120"):
+        return f"on AMD GPUs it needs RDNA4 (gfx12), got {arch or 'an unknown architecture'}"
+    if not _ROCM_INT8:
+        return "the ROCm int8 path is off (UNSLOTH_INT8_LORA_ROCM=0)"
+    # Measured on Linux only; some Windows ROCm torch builds crash inside torch._int_mm.
+    if os.name == "nt":
+        return "on AMD GPUs it is measured on Linux only, not on Windows ROCm"
+    if not hasattr(torch, "_int_mm"):
+        return "needs torch._int_mm (hipBLASLt int8 GEMM)"
     return None
 
 
@@ -250,6 +303,26 @@ def _hadamard_pm1(device, dtype):
             m = torch.cat([torch.cat([m, m], 1), torch.cat([m, -m], 1)], 0)
         h = _HADAMARD[key] = m.to(device = device, dtype = dtype).contiguous()
     return h
+
+
+# ROCm: no fused multiply-add into _rint's offset add, so codes are rint of the rounded fp32 product, as on CUDA.
+_FP_FUSION = not _ROCM
+
+
+if triton is not None and _ROCM:
+
+    @triton.jit
+    def _rint(x):
+        # Round half to even without libdevice (the ROCm wheels' Triton 3.6 has no hip rint, and
+        # tl.extra.cuda.libdevice does not lower on AMD): adding and removing 1.5 * 2**23 keeps only the fp32 add's
+        # own rounding, exact for |x| <= 2**22. Every caller rounds codes of at most 127.
+        return (x + 12582912.0) - 12582912.0
+
+elif triton is not None:
+
+    @triton.jit
+    def _rint(x):
+        return tl.extra.cuda.libdevice.rint(x)
 
 
 if triton is not None:
@@ -289,7 +362,7 @@ if triton is not None:
                 x_ptr + rows[:, None] * stride_x + (k0 + g)[None, :], mask = rmask[:, None], other = 0.0
             )
             xr = tl.dot(x, H)
-            y = tl.extra.cuda.libdevice.rint(xr * mul[:, None])
+            y = _rint(xr * mul[:, None])
             y = tl.minimum(tl.maximum(y, -127.0), 127.0)
             tl.store(
                 q_ptr + rows[:, None] * K + (k0 + g)[None, :], y.to(tl.int8), mask = rmask[:, None]
@@ -323,7 +396,7 @@ if triton is not None:
         xr = tl.reshape(tl.dot(tl.reshape(x, (ROWS * NB, G)), H), (ROWS, NB * G))
         amax = tl.maximum(tl.max(tl.abs(xr), axis = 1), 1e-30)
         nans = tl.sum((xr != xr).to(tl.int32), axis = 1)
-        y = tl.extra.cuda.libdevice.rint(xr * (127.0 / amax)[:, None])
+        y = _rint(xr * (127.0 / amax)[:, None])
         y = tl.reshape(tl.minimum(tl.maximum(y, -127.0), 127.0).to(tl.int8), (ROWS, NB, G))
         tl.store(q_ptr + rows[:, None, None] * K + cols, y, mask = mask)
         # tl.max drops NaN: a NaN row scale makes the whole output row NaN, as the 16-bit GEMM would.
@@ -357,7 +430,7 @@ if triton is not None:
             mask = n0 + offs < N
             x = tl.load(x_ptr + row * stride_x + n0 + offs, mask = mask, other = 0.0).to(tl.float32)
             c = tl.load(c_ptr + n0 + offs, mask = mask, other = 0.0)
-            y = tl.extra.cuda.libdevice.rint(x * c * mul)
+            y = _rint(x * c * mul)
             y = tl.minimum(tl.maximum(y, -127.0), 127.0)
             tl.store(q_ptr + row * N + n0 + offs, y.to(tl.int8), mask = mask)
         tl.store(s_ptr + row, tl.where(tl.sum(nans, axis = 0) > 0, float("nan"), rmax / 127.0))
@@ -384,7 +457,7 @@ if triton is not None:
         xc = x * tl.load(c_ptr + offs, mask = offs < N, other = 0.0)[None, :]
         rmax = tl.maximum(tl.max(tl.abs(xc), axis = 1), 1e-30)
         nans = tl.sum((xc != xc).to(tl.int32), axis = 1)
-        y = tl.extra.cuda.libdevice.rint(xc * (127.0 / rmax)[:, None])
+        y = _rint(xc * (127.0 / rmax)[:, None])
         y = tl.minimum(tl.maximum(y, -127.0), 127.0)
         tl.store(q_ptr + rows[:, None] * N + offs[None, :], y.to(tl.int8), mask = mask)
         tl.store(s_ptr + rows, tl.where(nans > 0, float("nan"), rmax / 127.0), mask = rows < M)
@@ -602,7 +675,9 @@ def quantize_rotated_rows(x: torch.Tensor):
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
-    if _arch(x.device).cublas:
+    if _arch(x.device).cublas and not _ROCM:
+        # sm_75 (fp16 only): the rotation as a cuBLAS GEMM. ROCm keeps the Triton kernel below, whose fp32
+        # accumulation does not round the rotated bf16 values before they are quantized.
         return _quantize_rotated_rows_cublas(x)
     q = torch.empty((M, K), device = x.device, dtype = torch.int8)
     s = torch.empty((M,), device = x.device, dtype = torch.float32)
@@ -624,6 +699,7 @@ def quantize_rotated_rows(x: torch.Tensor):
                     "NB": nb,
                 },
                 x.device.index,
+                enable_fp_fusion = _FP_FUSION,
                 num_warps = 8,
             )
         return q, s
@@ -635,6 +711,7 @@ def quantize_rotated_rows(x: torch.Tensor):
             4,
             {"G": GROUP, "INV_SCALE": 1.0 / (127.0 * math.sqrt(GROUP)), "BLOCK_M": _ROTQ_ROWS},
             x.device.index,
+            enable_fp_fusion = _FP_FUSION,
             num_warps = 4,
         )
     return q, s
@@ -687,6 +764,7 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
                 4,
                 {"ROWS": rows, "BLOCK": block},
                 x.device.index,
+                enable_fp_fusion = _FP_FUSION,
                 num_warps = 8,
             )
         return q, s
@@ -698,6 +776,7 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
             4,
             {"BLOCK": 2048},
             x.device.index,
+            enable_fp_fusion = _FP_FUSION,
             num_warps = 8,
         )
     return q, s
@@ -988,7 +1067,8 @@ def int8_lora_dgrad(
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
     if _arch(dy.device).cublas:
-        if _SM75_INT8_DGRAD:
+        # UNSLOTH_INT8_LORA_SM75_DGRAD applies to sm_75 only; ROCm keeps its int8 dgrad.
+        if _SM75_INT8_DGRAD or _ROCM:
             _count("dgrad_int_mm")
             return _dgrad_cublas(dy, wq, ws, wqt, delta)
         # UNSLOTH_INT8_LORA_SM75_DGRAD=0: 16-bit GEMM on the dequantized weight.
@@ -1000,14 +1080,27 @@ def int8_lora_dgrad(
     return _dgrad_mm(dyq, dys, wqt, delta, dy.dtype)
 
 
-def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = 4096):
+QUANTIZE_ROWS = 4096
+
+
+def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = QUANTIZE_ROWS):
     """W [N, K] -> (int8 codes of W @ H / sqrt(128) per row [N, K], fp32 row scales [N]), in row chunks."""
     N, K = weight.shape
-    h = _hadamard_pm1(weight.device, torch.float32) / math.sqrt(GROUP)
-    q = torch.empty((N, K), device = weight.device, dtype = torch.int8)
-    s = torch.empty((N,), device = weight.device, dtype = torch.float32)
+    return _quantize_weight_rows(N, K, weight.device, lambda r0, r1: weight[r0:r1], rows_per_chunk)
+
+
+def _quantize_weight_rows(
+    N,
+    K,
+    device,
+    read_rows,
+    rows_per_chunk: int = QUANTIZE_ROWS,
+):
+    h = _hadamard_pm1(device, torch.float32) / math.sqrt(GROUP)
+    q = torch.empty((N, K), device = device, dtype = torch.int8)
+    s = torch.empty((N,), device = device, dtype = torch.float32)
     for r0 in range(0, N, rows_per_chunk):
-        w = weight[r0 : r0 + rows_per_chunk].float()
+        w = read_rows(r0, min(N, r0 + rows_per_chunk)).float()
         wr = (w.view(-1, K // GROUP, GROUP) @ h).view(-1, K)
         amax = wr.abs().amax(1).clamp_min(1e-30)
         q[r0 : r0 + rows_per_chunk] = (
@@ -1017,10 +1110,22 @@ def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = 4096):
     return q, s
 
 
-def dequantize_weight(wq: torch.Tensor, ws: torch.Tensor, dtype):
-    """The weight the int8 GEMMs use: (wq * ws) @ H.T, in `dtype`."""
+def dequantize_weight(
+    wq: torch.Tensor,
+    ws: torch.Tensor,
+    dtype,
+    torch_only: bool = False,
+):
+    """The weight the int8 GEMMs use: (wq * ws) @ H.T, in `dtype`. torch_only: no raw launch (fake / traced
+    callers)."""
     N, K = wq.shape
-    if dtype in (torch.float16, torch.bfloat16) and triton is not None and _arch(wq.device).cublas:
+    if (
+        not torch_only
+        and wq.is_cuda
+        and dtype in (torch.float16, torch.bfloat16)
+        and triton is not None
+        and _arch(wq.device).cublas
+    ):
         wr = torch.empty((N, K), device = wq.device, dtype = dtype)
         block = 2048
         with _device_ctx(wq):
@@ -1100,6 +1205,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return (
             not _arch(dY.device).cublas
             or _SM75_INT8_DGRAD
+            or _ROCM
             or (W is None or self.offloaded or W.device != self.device)
         )
 
@@ -1221,7 +1327,7 @@ def _device_refusal(device) -> Optional[str]:
         return why
     from ..precision import get_recipe, gpu_class
 
-    cls = gpu_class(torch.cuda.get_device_capability(device))
+    cls = gpu_class(torch.cuda.get_device_capability(device), hip = _ROCM)
     gate = get_recipe("int8_lora_rotated").gate(cls)
     return f"{cls} ({device}): {gate.reason}" if gate.status == "refused" else None
 
@@ -1265,6 +1371,289 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         )
     if offload is None:
         offload = offload_supported()
+    if offload:
+        state.offload(module)
+    return state
+
+
+def _is_bnb_4bit_weight(weight) -> bool:
+    return (
+        type(weight).__name__ == "Params4bit" and getattr(weight, "quant_state", None) is not None
+    )
+
+
+def _quant_state_on(quant_state, device):
+    """Move the quant state's scales to `device` in place: the CUDA decoder reads them where the packed bytes are."""
+    absmax = getattr(quant_state, "absmax", None)
+    if (
+        isinstance(absmax, torch.Tensor)
+        and absmax.device != device
+        and callable(getattr(quant_state, "to", None))
+    ):
+        quant_state.to(device)
+    return quant_state
+
+
+def _nf4_dense(weight, quant_state, device):
+    from .utils import fast_dequantize
+    packed = weight if weight.device == device else weight.to(device)
+    return fast_dequantize(packed, quant_state)
+
+
+def nf4_row_tiles(
+    weight,
+    quant_state,
+    rows_per_chunk: int = QUANTIZE_ROWS,
+) -> bool:
+    """True when the weight spans several chunks with edges on NF4-block, nested-absmax and storage-word boundaries."""
+    if type(quant_state) is list or getattr(quant_state, "quant_type", "nf4") != "nf4":
+        return False
+    shape = tuple(getattr(quant_state, "shape", ()) or ())
+    absmax = getattr(quant_state, "absmax", None)
+    blocksize = getattr(quant_state, "blocksize", None)
+    if len(shape) != 2 or not isinstance(absmax, torch.Tensor) or not blocksize:
+        return False
+    N, K = (int(x) for x in shape)
+    blocksize = int(blocksize)
+    if N <= rows_per_chunk or K <= 0 or absmax.dim() != 1:
+        return False
+    if (
+        not isinstance(weight, torch.Tensor)
+        or weight.dim() != 2
+        or weight.shape[1] != 1
+        or not weight.is_contiguous()
+        or weight.numel() * weight.element_size() * 2 != N * K
+    ):
+        return False
+    step = rows_per_chunk * K
+    if step % blocksize or (step // 2) % weight.element_size():
+        return False
+    blocks = -(-N * K // blocksize)
+    if absmax.numel() != blocks:
+        return False
+    state2 = getattr(quant_state, "state2", None) if getattr(quant_state, "nested", False) else None
+    if state2 is not None:
+        absmax2 = getattr(state2, "absmax", None)
+        blocksize2 = int(getattr(state2, "blocksize", 0) or 0)
+        if (
+            not isinstance(absmax2, torch.Tensor)
+            or blocksize2 <= 0
+            or (step // blocksize) % blocksize2
+            or absmax2.numel() != -(-blocks // blocksize2)
+        ):
+            return False
+    elif getattr(quant_state, "nested", False):
+        return False
+    return True
+
+
+def _nf4_row_tile(weight, quant_state, r0, r1):
+    """Packed bytes and a copied quant state for rows [r0, r1): views into the packed storage and absmax."""
+    import copy
+
+    N, K = (int(x) for x in quant_state.shape)
+    blocksize = int(quant_state.blocksize)
+    item = weight.element_size()
+    e0, e1 = r0 * K, r1 * K
+    flat = weight.view(-1)
+    packed = flat[e0 // 2 // item : (flat.numel() if r1 == N else e1 // 2 // item)].view(-1, 1)
+    b0, b1 = e0 // blocksize, -(-e1 // blocksize)
+    tile = copy.copy(quant_state)
+    tile.shape = torch.Size((r1 - r0, K))
+    tile.absmax = quant_state.absmax[b0:b1]
+    if "_unsloth_nf4_plan" in getattr(tile, "__dict__", {}):
+        tile._unsloth_nf4_plan = None
+    state2 = quant_state.state2 if getattr(quant_state, "nested", False) else None
+    if state2 is not None:
+        blocksize2 = int(state2.blocksize)
+        tile.state2 = copy.copy(state2)
+        tile.state2.absmax = state2.absmax[b0 // blocksize2 : -(-b1 // blocksize2)]
+    return packed, tile
+
+
+def quantize_nf4_weight(
+    weight,
+    quant_state,
+    device,
+    rows_per_chunk: int = QUANTIZE_ROWS,
+):
+    """quantize_weight of the decoded NF4 weight, chunk by chunk when nf4_row_tiles allows (same bits, less memory)."""
+    N, K = (int(x) for x in quant_state.shape)
+    if not nf4_row_tiles(weight, quant_state, rows_per_chunk):
+        return quantize_weight(_nf4_dense(weight, quant_state, device), rows_per_chunk)
+
+    def read_rows(r0, r1):
+        _count("nf4_tile_decode")
+        return _nf4_dense(*_nf4_row_tile(weight, quant_state, r0, r1), device)
+
+    return _quantize_weight_rows(N, K, device, read_rows, rows_per_chunk)
+
+
+class Int8NF4BaseState(Int8LoRABaseState):
+    _unsloth_int8_nf4 = True
+
+    def __init__(self, weight: torch.Tensor):
+        quant_state = weight.quant_state
+        self.quant_state = quant_state
+        self.dtype = quant_state.dtype
+        self.device = weight.device
+        self.shape = tuple(int(x) for x in quant_state.shape)
+        self.wq = self.ws = self.wqt = None
+        self.scaling = "int8_rotated"
+        self.offloaded = False
+        self._key = None
+        self.quantizations = 0
+        N, K = self.shape
+        # Stride (0, 1): `_is_transposed` reads it as the forward orientation and its .t() as the input gradient.
+        self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
+            (N, K), (0, 1)
+        )
+        self.refresh(weight)
+
+    def refresh(self, weight: torch.Tensor):
+        if _compiling():
+            return self
+        key = self._weight_key(weight)
+        if key == self._key:
+            return self
+        self.quant_state = getattr(weight, "quant_state", None) or self.quant_state
+        if not self.offloaded and weight.device != self.device:
+            self.device = weight.device
+            N, K = self.shape
+            self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
+                (N, K), (0, 1)
+            )
+        if self.device.type != "cuda" or getattr(self.quant_state, "quant_type", "nf4") != "nf4":
+            # Off the GPU, or FP4 (the int8 base was measured on NF4 only): the 4-bit kernels.
+            self.wq = self.ws = self.wqt = None
+            self._key = key
+            return self
+        with torch.inference_mode(False), torch.no_grad():
+            _quant_state_on(self.quant_state, self.device)
+            self.wq, self.ws = quantize_nf4_weight(weight.detach(), self.quant_state, self.device)
+            self.wqt = _fp8.fp8_transpose(self.wq) if _CACHE_T else None
+        self._key = key
+        self.quantizations += 1
+        _count("quantize")
+        return self
+
+    def _dense(self, W):
+        dense = dequantize_weight(self.wq, self.ws, self.dtype if W is None else W.dtype)
+        return dense.t() if W is not None and _is_transposed(W) else dense
+
+    def dequantize(
+        self,
+        W = None,
+        dtype = None,
+    ):
+        return self._dense(W)
+
+    def _int8_dgrad(self, dY, W):
+        return self._use_fp8(dY)
+
+    def _use_fp8(self, X):
+        return X.dtype in (torch.bfloat16, torch.float16)
+
+    def resident_bytes(self, module = None):
+        nbytes = sum(
+            t.numel() * t.element_size() for t in (self.wq, self.ws, self.wqt) if t is not None
+        )
+        out = {"fp8": nbytes, "int8": nbytes, "master_device": 0, "master_host": 0}
+        if module is not None:
+            w = module.weight
+            size = w.numel() * w.element_size()
+            out["master_host" if w.device.type == "cpu" else "master_device"] = size
+        return out
+
+
+def _int8_nf4_base_forward(self, x):
+    state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
+    if state.wq is None:
+        return type(self).forward(self, x)
+    if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
+        dtype = torch.get_autocast_dtype(x.device.type)
+        x = x if x.dtype == dtype else x.to(dtype)
+    if not state._use_fp8(x):
+        _count("fwd_16bit")
+        y = torch.nn.functional.linear(x, state._dense(None).to(x.dtype))
+    else:
+        y = _Int8FrozenLinear.apply(x, state.proxy, state.wq, state.ws, state.wqt)
+    if self.bias is not None:
+        y = y + self.bias.to(y.dtype)
+    return y
+
+
+def nf4_eligible_base(module) -> Optional[str]:
+    weight = getattr(module, "weight", None)
+    if not _is_bnb_4bit_weight(weight):
+        return "not a bitsandbytes 4-bit weight"
+    if not weight.is_cuda:
+        return f"weight on {weight.device}"
+    if weight.requires_grad:
+        return "the base weight is trained"
+    quant_type = getattr(weight.quant_state, "quant_type", "nf4")
+    if quant_type != "nf4":
+        return f"4-bit quant type {quant_type} is not nf4"
+    dtype = getattr(weight.quant_state, "dtype", None)
+    if dtype not in (torch.bfloat16, torch.float16):
+        return f"4-bit compute dtype {dtype} is not 16 bit"
+    why = _device_refusal(weight.device)
+    if why is not None:
+        return why
+    shape = tuple(getattr(weight.quant_state, "shape", ()) or ())
+    if len(shape) != 2:
+        return "unknown 4-bit weight shape"
+    N, K = (int(x) for x in shape)
+    if K % GROUP:
+        return f"in_features {K} is not a multiple of {GROUP}"
+    if N < GROUP:
+        return f"out_features {N} is below {GROUP}"
+    if max(N, K) > _INT32_SAFE_REDUCE:
+        return f"{max(N, K)} features exceed the int32-safe reduction width {_INT32_SAFE_REDUCE}"
+    return None
+
+
+def _nf4_requantize_after_load(module, incompatible_keys):
+    """Re-quantize only when a load changed the packed weight: PyTorch runs this hook on adapter-only loads too."""
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None:
+        return
+    weight = module.weight
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is not None and getattr(quant_state, "quant_type", "nf4") != "nf4":
+        _quant_state_on(quant_state, state.device)
+        # PyTorch is iterating the post-load hooks: removing this one now would mutate that dict. It stays
+        # registered (inert without a state) until a reattach replaces it.
+        module.__dict__["_unsloth_nf4_inert_load_hook"] = module.__dict__.pop(
+            "_unsloth_fp8_lora_load_hook", None
+        )
+        _fp8.detach_fp8_lora_base(module)
+        return
+    if weight.is_inference():
+        # No version counter to catch an in-place copy under inference_mode(): re-quantize.
+        state._key = None
+    state.refresh(weight)
+
+
+def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
+    import types
+
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is None:
+        why = nf4_eligible_base(module)
+        if why is not None:
+            raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
+        state = Int8NF4BaseState(module.weight)
+        module.__dict__["_unsloth_fp8_lora"] = state
+        module.forward = types.MethodType(_int8_nf4_base_forward, module)
+        module._apply = types.MethodType(_fp8_base_apply, module)
+        inert = module.__dict__.pop("_unsloth_nf4_inert_load_hook", None)
+        if inert is not None:
+            inert.remove()
+        # A compiled forward skips refresh(): a loaded weight re-quantizes here, as for a 16-bit base.
+        module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
+            _nf4_requantize_after_load
+        )
     if offload:
         state.offload(module)
     return state

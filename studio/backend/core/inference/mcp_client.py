@@ -448,16 +448,28 @@ def _session_log_id(url: str) -> str:
     return f"{exe}#{digest}"
 
 
+def _remote_pauses_local_mcp() -> bool:
+    """A LAN listener always pauses local-command MCP servers; a public tunnel does until the owner allows them."""
+    from utils.host_policy import lan_connector_active, tunnel_connector_active
+
+    if lan_connector_active():
+        return True
+    if tunnel_connector_active():
+        from utils.remote_access_settings import remote_access_allows_mcp
+        return not remote_access_allows_mcp()
+    return False
+
+
 def stdio_mcp_enabled() -> bool:
     """Stdio MCP spawns local processes outside the sandbox: loopback only via UNSLOTH_STUDIO_ALLOW_STDIO_MCP; Colab and network binds off unless set."""
     if _managed_mcp_restricted():
         return False
     if os.environ.get("UNSLOTH_STUDIO_ALLOW_STDIO_MCP") != "1":
         return False
-    from state.tool_policy import get_tool_policy
-    from utils.host_policy import loopback_default_active, remote_connector_active
+    from state.tool_policy import get_cli_tool_policy
+    from utils.host_policy import loopback_default_active
 
-    if loopback_default_active() and (remote_connector_active() or get_tool_policy() is False):
+    if loopback_default_active() and (_remote_pauses_local_mcp() or get_cli_tool_policy() is False):
         return False
     return True
 
@@ -466,17 +478,17 @@ def stdio_mcp_disabled_reason() -> str:
     """Must name the actual cause: the env var would enable local commands on a published API."""
     if _managed_mcp_restricted():
         return "Only the installation owner may register local-command MCP servers."
-    from state.tool_policy import get_tool_policy
-    from utils.host_policy import loopback_default_active, remote_connector_active
+    from state.tool_policy import get_cli_tool_policy
+    from utils.host_policy import loopback_default_active
 
     if os.environ.get("UNSLOTH_STUDIO_ALLOW_STDIO_MCP") == "1" and loopback_default_active():
-        if remote_connector_active():
+        if _remote_pauses_local_mcp():
             return (
                 "Local commands are disabled while Remote Access is on, because the "
-                "server is reachable from outside this machine. Turn off Remote Access "
-                "to use local MCP servers, or use an http:// or https:// URL instead."
+                "server is reachable from outside this machine. Allow MCP in the Cloudflare "
+                "HTTPS settings, turn off Remote Access, or use an http:// or https:// URL instead."
             )
-        if get_tool_policy() is False:
+        if get_cli_tool_policy() is False:
             return (
                 "Local commands are disabled because tools are disabled for this "
                 "server. Restart without --disable-tools, or use an http:// or "

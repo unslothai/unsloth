@@ -190,9 +190,7 @@ def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
-    """Only the pinned streamer copies into the same parameters; ``ModuleListStreamer`` swaps in new ones per call,
-    so the GEMM would always fall back while the row pads were already lost. A ``ModuleListStreamer`` with nothing
-    left to stream (every block resident: the pinned one refuses "nothing streams") swaps no parameter either."""
+    """Whether the DiT streamers keep their parameters: a streaming pageable one that swaps per call drops the GEMM."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
 
     streamers = [
@@ -201,7 +199,9 @@ def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
         if getattr(s, "_unsloth_role", None) == "transformer"
     ]
     return bool(streamers) and not any(
-        isinstance(s, ModuleListStreamer) and int(getattr(s, "streamed", 1) or 0) > 0
+        isinstance(s, ModuleListStreamer)
+        and int(getattr(s, "streamed", 1) or 0) > 0
+        and not getattr(s, "keeps_parameters", False)
         for s in streamers
     )
 
@@ -258,6 +258,9 @@ def _install(
     )
     if resident and _fuse_qkv(transformer, logger):
         levers.append("h3_fused_qkv")
+    if route in ("resident", "streamed"):
+        from .diffusion_int8_gemm import ROTQ_WITHOUT_GEMM_ATTR
+        transformer.__dict__[ROTQ_WITHOUT_GEMM_ATTR] = True
     if route == "resident":
         from . import diffusion_int8_gemm as int8_gemm
         if int8_gemm.install(transformer, logger):
@@ -285,7 +288,11 @@ def _install(
         install_strided_attention,
         shared_qkv_count,
     )
-    from .video_minimax_h3_qknorm import video_qk_rope_rounding
+    from .video_minimax_h3_qknorm import (
+        ROUNDING_EAGER,
+        rocm_qk_rope_enabled,
+        video_qk_rope_rounding,
+    )
 
     from .diffusion_minimax_h3_image import _module_dtype
 
@@ -346,16 +353,30 @@ def _install(
         rdna_qkv = rdna_native_qkv(transformer)
     # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
     int8_forced = int8_attention.mode(int8_policy) == "force"
+    # ROCm: fused q/k norm + RoPE over the stock dispatch, in eager rounding, so an exact kernel keeps stock's bytes
+    rocm_qk = (
+        not (fused or native_default or int8_forced)
+        and not fp16_contract
+        and _on_rocm(dev)
+        and str(dtype) == "torch.bfloat16"
+        and image_qk_rope_enabled(resident)
+        and rocm_qk_rope_enabled()
+    )
+    # bf16 (no native RDNA Q / K / V): only the q/k norm + RoPE changes, each projection keeps its own forward
+    rocm_stock = rocm_qk and not rdna_qkv
     if (
-        (fused or native_default or int8_forced or rdna_qkv)
+        (fused or native_default or int8_forced or rdna_qkv or rocm_stock)
         and strided
         and install_strided_attention(
             transformer,
             logger = logger,
-            qk_rope = image_qk_rope_enabled(resident) if (fused or native_default) else False,
-            qk_rope_rounding = video_qk_rope_rounding(),
+            qk_rope = image_qk_rope_enabled(resident)
+            if (fused or native_default or rocm_qk)
+            else False,
+            qk_rope_rounding = ROUNDING_EAGER if rocm_qk else video_qk_rope_rounding(),
             **({"shared_qkv": False, "native_default": native_default} if fp16_contract else {}),
             **({"stock_dispatch": True} if rdna_qkv else {}),
+            **({"stock_dispatch": True, "shared_qkv": False} if rocm_stock else {}),
         )
     ):
         levers.append("h3_strided_attn")

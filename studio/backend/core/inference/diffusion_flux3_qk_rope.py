@@ -6,7 +6,7 @@
 The norm mirrors torch's CUDA ``_fused_rms_norm`` reduction order (fp16 / bf16 squares are exact in float32, so order
 alone fixes the sum); Triton < 3.7's ``tl.sum`` takes another lane order, so there the lanes are paired explicitly. RoPE
 rounds each product and the sum to float32 (no FMA; inline PTX on NVIDIA). Engaged per key only after a bitwise probe match and a timed win;
-anything else runs the stock lines. Off with ``UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE=0``.
+anything else runs the stock lines.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 QK_NORM_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE"
 # registry switch; strided and ConvRot paths call the helper without the swap
@@ -34,6 +35,15 @@ _FAILED = [False]
 _CLS_REF: list = [None]
 _ROWS = 16
 _WARPS = 4
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = (
+    "diffusion_flux3_qk_rope.py",
+    "diffusion_flux2_rope.py",
+    "rocm_bf16.py",
+    "triton_closure_globals.py",
+)
+_CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 
 
 def enabled() -> bool:
@@ -55,6 +65,18 @@ def explicit_lane_tree(version: Optional[str] = None) -> bool:
             return False
     match = re.match(r"(\d+)\.(\d+)", version)
     return bool(match) and (int(match.group(1)), int(match.group(2))) < (3, 7)
+
+
+@lru_cache(maxsize = None)
+def lane_tree() -> bool:
+    """Explicit lane tree on Triton < 3.7 and on ROCm: tl.sum on Triton 3.8 misses torch's order on gfx1151."""
+    if explicit_lane_tree():
+        return True
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
 
 
 def reference_rope(x: Any, cos: Any, sin: Any) -> Any:
@@ -86,8 +108,16 @@ def _kernel() -> Any:
 
     # torch's row kernel: ::rsqrtf, an IEEE division by N, an fp32 add of eps
     _rsqrt = libdevice.rsqrt
-    _div = libdevice.div_rn
-    _add = libdevice.add_rn
+    if exact_rounding_ptx():
+        _div = libdevice.div_rn
+        _add = libdevice.add_rn
+    else:
+        # ROCm's libdevice lacks div_rn / add_rn; a plain fp32 add rounds to nearest with no product to contract into
+        _div = tl.math.div_rn
+
+        @triton.jit
+        def _add(a, b):
+            return a + b
 
     # enable_fp_fusion=False is not enough: Triton 3.6's ptxas contracts the RoPE into FFMA on sm_120.
     @triton.jit
@@ -222,7 +252,7 @@ def launch(
             D = D,
             ROWS = _ROWS,
             G = max(1, D // 128),
-            TREE = explicit_lane_tree(),
+            TREE = lane_tree(),
             RN = exact_rounding_ptx(),
             num_warps = _WARPS,
             enable_fp_fusion = False,
@@ -325,6 +355,7 @@ def _check(device: Any, dtype: Any, wdtype: Any, dim: int, eps: float) -> dict:
             except torch.OutOfMemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 -- a JIT / launch failure keeps the stock chain
+                _CHECK_ERRORS[0] += 1
                 return {
                     "exact": False,
                     "faster": False,
@@ -345,6 +376,55 @@ def _check(device: Any, dtype: Any, wdtype: Any, dim: int, eps: float) -> dict:
     return {"exact": exact, "faster": ms["fused"] < 0.98 * ms["stock"], "ms": ms}
 
 
+def _persist_extra() -> dict:
+    return {
+        "version": _PERSIST_VERSION,
+        "env": {k: os.environ.get(k) for k in (QK_NORM_ROPE_ENV, PATCH_ENV, *TRITON_KERNEL_ENVS)},
+    }
+
+
+_STORE = CardStore("flux3_qk_rope", PERSIST_SOURCES, extra = _persist_extra)
+
+
+def _stored(index: int, slot: str) -> Optional[dict]:
+    got = _STORE.get(index, slot)
+    if not isinstance(got, dict):
+        return None
+    exact, faster, ms = got.get("exact"), got.get("faster"), got.get("ms")
+    if not (isinstance(exact, bool) and isinstance(faster, bool) and isinstance(ms, dict)):
+        return None
+    if exact:
+        if not race_clear(ms.get("fused"), ms.get("stock")):
+            return None
+        if faster != (ms["fused"] < 0.98 * ms["stock"]):
+            return None
+    elif faster:
+        return None
+    found = {"exact": exact, "faster": faster, "ms": dict(ms)}
+    if isinstance(got.get("why"), str):
+        found["why"] = got["why"]
+    return found
+
+
+def _persisted_check(
+    index: int, device: Any, dtype: Any, wdtype: Any, dim: int, eps: float
+) -> dict:
+    slot = f"{dtype}|{wdtype}|{int(dim)}|{float(eps)!r}"
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
+    if found is None:
+        errors = _CHECK_ERRORS[0]
+        found = _check(device, dtype, wdtype, dim, eps)
+        ms = found.get("ms") or {}
+        if _CHECK_ERRORS[0] == errors and (
+            not found.get("exact") or race_clear(ms.get("fused"), ms.get("stock"))
+        ):
+            _STORE.put(index, slot, dict(found))
+    return found
+
+
 def verdict(x: Any, weight: Any, eps: float) -> Optional[dict]:
     """Cached ``_check``; None while capturing a CUDA graph before it ran."""
     import torch
@@ -363,7 +443,9 @@ def verdict(x: Any, weight: Any, eps: float) -> Optional[dict]:
         if found is None:
             try:
                 with torch.no_grad(), torch.cuda.device(x.device):
-                    found = _check(x.device, x.dtype, weight.dtype, int(x.shape[-1]), float(eps))
+                    found = _persisted_check(
+                        index, x.device, x.dtype, weight.dtype, int(x.shape[-1]), float(eps)
+                    )
             except torch.OutOfMemoryError:
                 return None
             except Exception as exc:  # noqa: BLE001
@@ -601,13 +683,14 @@ def wanted(device: Any = "cuda") -> bool:
         import triton  # noqa: F401
     except Exception:  # noqa: BLE001
         return False
-    return str(device).startswith("cuda") and torch.cuda.is_available() and not is_rocm_torch(torch)
+    return str(device).startswith("cuda") and torch.cuda.is_available()
 
 
 def reset() -> None:
     with _LOCK:
         _VERDICTS.clear()
         _FAILED[0] = False
+        _STORE.forget()
 
 
 __all__ = [

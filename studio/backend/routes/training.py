@@ -40,6 +40,7 @@ from fastapi.responses import StreamingResponse
 from typing import Dict, Literal, Optional, Any
 import structlog
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 import asyncio
 from datetime import datetime
 import uuid as _uuid
@@ -1097,7 +1098,7 @@ def _gguf_training_preflight(
         )
     from utils.transformers_version import gguf_training_transformers_ready
 
-    ready, detail = gguf_training_transformers_ready()
+    ready, detail = gguf_training_transformers_ready(gguf_file)
     if not ready:
         raise _training_start_error(409, "training_gguf_needs_transformers", detail)
     logger.info(
@@ -1498,6 +1499,8 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
         hardware.DEVICE != hardware.DeviceType.CUDA or hardware.IS_ROCM
     ):
         reason = "runs on NVIDIA GPUs only (the int8 kernels are CUDA Triton)"
+    elif precision == "fp8_lora" and (refusal := _core_lora_precision_refusal("fp8_lora")):
+        reason = f"cannot run on this GPU: {refusal}"
     elif training_kwargs.get("gguf_file"):
         reason = "cannot train a GGUF file, whose packed blocks are already the frozen base"
     elif (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
@@ -1507,6 +1510,37 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
         )
     if reason:
         raise HTTPException(status_code = 400, detail = f"{chosen} {reason}.")
+
+
+def _core_lora_precision_refusal(choice: str) -> Optional[str]:
+    """Core's refusal text on this GPU, else None (also while Core has not answered)."""
+    from core.training.low_precision import lora_precision_support
+    from utils.hardware import hardware
+
+    if hardware.DEVICE != hardware.DeviceType.CUDA:
+        return None
+
+    entry = (lora_precision_support() or {}).get(choice) or {}
+    if entry.get("supported", True):
+        return None
+    return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+def _validate_gguf_int8_base(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """An explicit 'on' must not silently train in 16 bit where Core cannot run the int8 kernels."""
+    if request.gguf_int8_base != "on" or not training_kwargs.get("gguf_file"):
+        return
+    from utils.hardware import hardware
+
+    if hardware.DEVICE != hardware.DeviceType.CUDA:
+        refusal = "the int8 kernels need a CUDA or ROCm GPU"
+    else:
+        refusal = _core_lora_precision_refusal("gguf_int8_base")
+    if refusal:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"gguf_int8_base 'on' cannot run on this GPU: {refusal}. Pick 'auto' or 'off'.",
+        )
 
 
 # A plain folder name: no separators, globs, drive letters or dot segments.
@@ -1894,23 +1928,67 @@ async def get_parallel_capabilities(current_subject: str = Depends(get_current_s
         return await asyncio.to_thread(parallel_plan.capabilities)
 
 
+def _gguf_only_local_folder(name: str) -> bool:
+    """As /start without a format hint: a local folder holding a GGUF and no trainable weights."""
+    try:
+        if not is_local_path(name):
+            return False
+        path = Path(normalize_path(name)).expanduser()
+        return (
+            path.is_dir()
+            and not _has_trainable_local_weights(path, name)
+            # A saved adapter (an exported LoRA GGUF beside it included) stays an adapter, as on /start.
+            and not _has_adapter_metadata(path)
+            and _detect_local_gguf(path) is not None
+        )
+    except Exception:  # noqa: BLE001 -- unreadable folders keep the non-GGUF path
+        return False
+
+
+def _cached_gguf_search_path(name: str, values: dict) -> Optional[str]:
+    """Where /start looks for a Hub GGUF: the cached snapshot carrying model metadata it would train, else the
+    client's path only as a snapshot of this repo's cache."""
+    hint = values.get("model_local_path")
+    model_local_path = normalize_path(hint) if hint else None
+    if model_local_path or values.get("model_known_cached") or hf_env_offline():
+        from core.training.training import _resolve_model_snapshot
+        snapshot = _resolve_model_snapshot(name, model_local_path)
+        if snapshot:
+            variant = values.get("gguf_variant")
+            if variant:
+                from utils.models.model_config import _find_local_gguf_by_variant
+                found = snapshot if _find_local_gguf_by_variant(snapshot, variant) else None
+            elif detect_gguf_model(snapshot) is None:
+                found = _detect_local_gguf(Path(snapshot))
+            else:
+                found = snapshot
+            if found is None:
+                # /start refuses this revision for its missing weights; never another revision's GGUF.
+                raise LookupError(f"no GGUF in {snapshot}")
+            return found
+    return _repo_cache_path(name, model_local_path)
+
+
 def _plan_gguf_file(values: dict) -> Optional[str]:
     """The GGUF /start would train for a GGUF selection (files already on this device, never a download), so the
     plan sizes it as /start's plan does; None otherwise."""
     name = values["model_name"]
-    if (values.get("model_format") or "").strip().lower() != "gguf" and not name.lower().endswith(
-        ".gguf"
-    ):
-        return None
+    model_format = (values.get("model_format") or "").strip().lower()
+    if model_format != "gguf" and not name.lower().endswith(".gguf"):
+        # "unknown" is no hint either: /start probes the folder for its weights.
+        if model_format not in ("", "unknown") or not _gguf_only_local_folder(name):
+            return None
     from utils.models.gguf_training import resolve_training_gguf
     from utils.paths import is_local_path
 
     try:
-        # As /start: a client path counts only as a snapshot of this repo's cache.
-        local = (
-            None if is_local_path(name) else _repo_cache_path(name, values.get("model_local_path"))
-        )
-        return resolve_training_gguf(name, values.get("gguf_variant"), local)
+        local = None if is_local_path(name) else _cached_gguf_search_path(name, values)
+        found = resolve_training_gguf(name, values.get("gguf_variant"), local)
+        if found is None and is_local_path(name) and not values.get("gguf_variant"):
+            # As /start: a folder whose only GGUF sits in a subfolder.
+            path = Path(normalize_path(name)).expanduser()
+            found = _detect_local_gguf(path) if path.is_dir() else None
+        return found if found and os.path.isfile(found) else None
     except Exception:  # noqa: BLE001 -- unresolved plans as before, without a GGUF size
         return None
 
@@ -2002,6 +2080,78 @@ def _token_preview_rows(request: TokenPreviewRequest, hf_token) -> list[dict]:
     return rows.to_list()
 
 
+def _token_preview_gguf(request: TokenPreviewRequest, model_name: str, hf_token) -> Optional[str]:
+    """The GGUF /start would train for this selection, refused as /start refuses it; None for other formats."""
+    from core.training.account_jobs import visible_cached_path
+
+    # Before any filesystem read of the client's path, as /start's validate_job_paths.
+    visible_cached_path(request.model_local_path, "model")
+    gguf_file = _plan_gguf_file(
+        {
+            "model_name": model_name,
+            "model_format": request.model_format,
+            "model_local_path": request.model_local_path,
+            "model_known_cached": request.model_known_cached,
+            "gguf_variant": request.gguf_variant,
+        }
+    )
+    if gguf_file is None:
+        if (request.model_format or "").strip().lower() == "gguf":
+            raise HTTPException(
+                status_code = 422,
+                detail = "This GGUF is not on this device. Download it from Chat first, then preview its tokens.",
+            )
+        return None
+    # The cache-read authorization /start applies, for a Hub id and for a path into the Hub cache alike.
+    if is_local_path(model_name):
+        from hub.utils.hf_cache_state import cached_repo_ref_for_path
+        cached_ref = cached_repo_ref_for_path(normalize_path(model_name))
+    else:
+        cached_ref = (canonical_model_repo_id(model_name), "model")
+    if cached_ref is not None and cached_read_refused(
+        hf_token,
+        repo_id = cached_ref[0],
+        repo_type = cached_ref[1],
+        is_cached = lambda: True,
+        offline = hf_env_offline(),
+    ):
+        raise HTTPException(
+            status_code = 422,
+            detail = "Hugging Face denied access to this cached model. Add a token with repository access.",
+        )
+    if not is_local_path(model_name):
+        _authorize_cache_fallback(model_name)
+    return gguf_file
+
+
+def _file_identity(path: Optional[str]):
+    """The file, and what changes when it is replaced in place, so a warm worker never serves a stale tokenizer."""
+    if path is None:
+        return None
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return (path,)
+    return (path, stat.st_size, stat.st_mtime_ns, stat.st_ino)
+
+
+def _ensure_token_preview_gguf_sidecar(gguf_file: str) -> None:
+    """Installs the GGUF training transformers here, not in the preview worker /start may terminate mid-install."""
+    from core.training.token_preview import TokenPreviewError
+    from utils.transformers_version import (
+        _ensure_venv_t5_gguf_exists,
+        gguf_training_transformers_ready,
+    )
+
+    ready, detail = gguf_training_transformers_ready(gguf_file)
+    if not ready:
+        raise TokenPreviewError(detail)
+    if not _ensure_venv_t5_gguf_exists(gguf_file):
+        raise TokenPreviewError(
+            f"Could not install transformers {detail} to read this GGUF's tokenizer; see the Unsloth logs."
+        )
+
+
 # Previews wait on one worker for up to 300 s; queued ones wait here, not on the shared default executor.
 _token_preview_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "token-preview")
 
@@ -2038,13 +2188,17 @@ async def token_preview(
     # path would skip the account checks above.
     # Same repo the trainer reads: MLX loads the picked name as given (see _metadata_lookup_name).
     source = model_name
-    if not should_use_mlx_training_backend():
+    # A GGUF repo or folder has no tokenizer files: read the tokenizer from the GGUF training loads.
+    gguf_file = await asyncio.to_thread(_token_preview_gguf, request, model_name, hf_token)
+    if gguf_file is None and not should_use_mlx_training_backend():
         source = unsloth_public_mirror(model_name, request.load_in_4bit) or model_name
-    remote = not is_local_path(source)
+    remote = gguf_file is None and not is_local_path(source)
     if remote and anonymous_and_offline(hf_token, repo_id = source):
         raise HTTPException(status_code = 404, detail = "This model is not available offline.")
 
     def _run() -> dict:
+        if gguf_file is not None:
+            _ensure_token_preview_gguf_sidecar(gguf_file)
         rows = None if request.text is not None else _token_preview_rows(request, hf_token)
         payload = {
             "rows": rows,
@@ -2065,12 +2219,17 @@ async def token_preview(
             "num_samples": request.num_samples,
             "seed": request.seed,
         }
-        key = (current_account_id(), model_name, source, hf_token)
+        key = (current_account_id(), model_name, source, _file_identity(gguf_file), hf_token)
         # The tokenizer is loaded only when a worker starts, and which files that load resolves is not
         # known up front, so every load is recorded; a warm worker fetches nothing.
         return run_token_preview(
             key,
-            {"model_name": model_name, "tokenizer_source": source, "hf_token": hf_token},
+            {
+                "model_name": model_name,
+                "tokenizer_source": source,
+                "hf_token": hf_token,
+                "gguf_file": gguf_file,
+            },
             payload,
             (lambda: recording_a_request_token_fetch(hf_token, source, "model"))
             if remote
@@ -2535,6 +2694,7 @@ async def _admit_training_request(
         "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
+        "nvtx_ranges": request.nvtx_ranges,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
@@ -2630,6 +2790,7 @@ async def _admit_training_request(
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
     _validate_low_precision_platform(request, training_kwargs)
+    _validate_gguf_int8_base(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
     if refusal is not None:
         raise HTTPException(status_code = 400, detail = refusal)
@@ -2802,6 +2963,7 @@ async def start_training(
             if reservation == "existing":
                 return _start_request_response(record)
             if reservation == "conflict":
+                log_job_error("training start", record.message, record.job_id)
                 return _start_request_response(record)
             reserved_start_request_id = request.start_request_id
 
@@ -2832,6 +2994,7 @@ async def start_training(
                 reserved_start_request_id,
                 "Training already active",
             )
+            log_job_error("training start", "Training already active", existing_job_id)
             return TrainingJobResponse(
                 job_id = existing_job_id or "",
                 status = "error",
@@ -2853,6 +3016,7 @@ async def start_training(
                 reserved_start_request_id,
                 message,
             )
+            log_job_error("training start", message)
             return TrainingJobResponse(
                 job_id = "",
                 status = "error",
@@ -3006,12 +3170,12 @@ async def start_training(
                         message = "Training job queued and starting in subprocess",
                     )
             else:
-                progress_error = backend.trainer.training_progress.error
-                _reject_start_request(
-                    backend,
-                    reserved_start_request_id,
-                    progress_error or "Failed to start training subprocess",
+                failure_message = (
+                    backend.trainer.training_progress.error or "Failed to start training subprocess"
                 )
+                # Logged here, not after the shielded await, so a disconnected client does not lose it.
+                log_job_error("training start", failure_message, job_id)
+                _reject_start_request(backend, reserved_start_request_id, failure_message)
             return success
 
         def _run_backend_start() -> bool:
@@ -3020,6 +3184,7 @@ async def start_training(
                 with _diffusion_gpu_admission():
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
+                log_job_error("training start", str(exc), job_id)
                 _reject_start_request(
                     backend,
                     reserved_start_request_id,
@@ -3085,11 +3250,13 @@ async def start_training(
         )
         raise
     except ValueError as e:
-        logger.warning("Rejected training GPU selection: %s", e)
         # Deliberate user-facing GPU-selection validation message.
         validation_message = str(e)
         _reject_start_request(backend, reserved_start_request_id, validation_message)
-        raise HTTPException(status_code = 400, detail = validation_message)
+        log_job_error("training start", validation_message)
+        rejection = HTTPException(status_code = 400, detail = validation_message)
+        rejection._unsloth_error_logged = True
+        raise rejection
     except Exception as e:
         _reject_start_request(
             backend,

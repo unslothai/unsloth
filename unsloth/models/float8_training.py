@@ -6,8 +6,11 @@ torchao.float8.Float8LinearConfig); with native FSDP2 convert before sharding.""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
+import re
+import threading
 import types
 from typing import Optional
 from functools import lru_cache
@@ -671,6 +674,15 @@ def int8_lora_disabled() -> bool:
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
 INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
+# Measured data-center cards (int8 still 2x the bf16 peak): capability -> (card name token, smallest hidden size
+# faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
+# bf16 grouped GEMMs (Qwen3-30B-A3B shape on A100: 0.99x).
+INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
+# Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
+INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
+_INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
+_INT8_LORA_NF4_DATACENTER = ("L4",)
+_INT8_LORA_NF4_MEASURED = "L4 1.28x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 _INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
 
@@ -681,6 +693,21 @@ def _is_geforce(index) -> bool:
     except Exception:
         return False
     return "GEFORCE" in name
+
+
+def _datacenter_entry(index, capability):
+    """(card, min_hidden) when this device is the measured data-center card of its capability, else None."""
+    entry = INT8_LORA_AUTO_DATACENTER.get(capability)
+    if entry is None:
+        return None
+    try:
+        name = torch.cuda.get_device_name(index).upper()
+    except Exception:
+        return None
+    # Word match: "L4" must not match "L40S"; a MIG slice has a fraction of the measured card's compute.
+    if " MIG " in f" {name} " or not re.search(rf"\b{entry[0]}\b", name):
+        return None
+    return entry
 
 
 def _single_cuda_device(model):
@@ -719,10 +746,10 @@ def _host_ram_available():
 
 
 def _cuda_free_bytes(index):
-    free, _ = torch.cuda.mem_get_info(index)
-    return int(free) + max(
-        0, torch.cuda.memory_reserved(index) - torch.cuda.memory_allocated(index)
-    )
+    from ._utils import usable_cuda_bytes
+
+    # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
+    return usable_cuda_bytes(index)
 
 
 def _int8_attach_peak_bytes(model, from_fp8 = False):
@@ -767,6 +794,63 @@ def _linear_master_bytes(model, from_fp8 = False):
     return total
 
 
+INT8_LORA_NF4_PENDING = "pending"
+INT8_LORA_NF4_ON = "int8"
+INT8_LORA_NF4_OFF = "4bit"
+_INT8_LORA_NF4_HEADROOM = 1 << 30
+
+
+def int8_lora_from_4bit_disabled() -> bool:
+    return os.environ.get("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _nf4_linear(module) -> bool:
+    weight = getattr(module, "weight", None)
+    return (
+        isinstance(module, torch.nn.Linear)
+        and type(weight).__name__ == "Params4bit"
+        and getattr(weight, "quant_state", None) is not None
+        # Measured on NF4 only: an FP4 base keeps its 4-bit kernels.
+        and getattr(weight.quant_state, "quant_type", "nf4") == "nf4"
+    )
+
+
+def _nf4_base_convertible(model) -> bool:
+    seen = False
+    for module in model.modules():
+        if not isinstance(module, torch.nn.Linear):
+            continue
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            return False
+        weight = getattr(module, "weight", None)
+        if weight is None:
+            continue
+        if _nf4_linear(module):
+            seen = True
+        elif (
+            type(weight).__name__ == "Int8Params"
+            or getattr(weight, "quant_state", None) is not None
+            or weight.dtype not in (torch.bfloat16, torch.float16, torch.float32)
+        ):
+            return False
+    return seen
+
+
+def _nf4_master_bytes(model) -> int:
+    return sum(
+        m.weight.numel() * m.weight.element_size() for m in model.modules() if _nf4_linear(m)
+    )
+
+
+# Here the automatic int8 base fails its first checkpointed step at long sequences, so it stays off.
+INT8_LORA_AUTO_PER_BLOCK_SWAP = "offload_layers packed the layers in host RAM one block at a time, where the int8 base is not supported yet"
+
+
 def int8_lora_auto_reason(
     model,
     full_finetuning = False,
@@ -779,6 +863,8 @@ def int8_lora_auto_reason(
         return "no model"
     if int8_lora_disabled():
         return "UNSLOTH_LORA_BASE_INT8=0"
+    if _model_attr(model, "_unsloth_block_swap_per_block", bool):
+        return INT8_LORA_AUTO_PER_BLOCK_SWAP
     if not torch.cuda.is_available() or _is_rocm_torch(torch):
         return "not an NVIDIA GPU"
     if full_finetuning:
@@ -795,11 +881,15 @@ def int8_lora_auto_reason(
     except ValueError:
         return "multi-GPU run"
     # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
-    from_fp8 = False
+    from_fp8 = from_nf4 = False
     if _loaded_base_kind(model) is not None:
         from_fp8 = _fp8_base_convertible(model)
         if not from_fp8:
-            return "the base is not a 16-bit model"
+            from_nf4 = _nf4_base_convertible(model)
+            if not from_nf4:
+                return "the base is not a 16-bit model"
+            if int8_lora_from_4bit_disabled():
+                return "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0"
     device = _single_cuda_device(model)
     if device is None:
         return "the model is not on one CUDA device"
@@ -808,11 +898,17 @@ def int8_lora_auto_reason(
     gpu = _precision.gpu_class(capability)
     if gpu not in INT8_LORA_AUTO_CLASSES:
         return f"{gpu} is not measured for the automatic int8 base"
+    geforce = _is_geforce(index)
     # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
-    if capability not in INT8_LORA_AUTO_CAPABILITIES:
+    if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
         return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-    if not _is_geforce(index):
-        return "not a GeForce card (no half-rate fp32 accumulation)"
+    datacenter = None if geforce else _datacenter_entry(index, capability)
+    if not geforce and datacenter is None:
+        if capability not in INT8_LORA_AUTO_CAPABILITIES:
+            return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
+        return "not a GeForce card and not a measured data-center card"
+    if from_nf4 and not geforce and datacenter[0] not in _INT8_LORA_NF4_DATACENTER:
+        return f"a 4-bit base moves to the int8 kernels only on GeForce cards and {', '.join(_INT8_LORA_NF4_DATACENTER)}"
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
         return f"the int8 LoRA base is not measured on {gpu}"
     why = int8_lora_unavailable(gpu, device = torch.device("cuda", index))
@@ -823,6 +919,12 @@ def int8_lora_auto_reason(
     hidden = _model_hidden_size(model)
     if hidden is None or hidden < int8_lora.MIN_HIDDEN:
         return f"hidden size {hidden} is below {int8_lora.MIN_HIDDEN}"
+    if datacenter is not None:
+        if from_fp8:
+            return f"an FP8 checkpoint keeps its loaded precision on {datacenter[0]} (measured on 16-bit bases)"
+        why = int8_lora_auto_datacenter_refusal(getattr(model, "config", None), index)
+        if why is not None:
+            return why
     fp8_kernels = _load_fp8_lora_kernels()
     if fp8_kernels is None or not fp8_kernels.offload_supported():
         return "the 16-bit masters cannot move to host RAM (the int8 codes would add GPU memory)"
@@ -830,6 +932,11 @@ def int8_lora_auto_reason(
         available = _host_ram_available()
     except Exception:
         return "free host RAM is unknown"
+    if from_nf4:
+        need = _nf4_master_bytes(model) + _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
+        if available < need:
+            return f"{available / 2**30:.1f} GiB free host RAM, the 4-bit masters need {need / 2**30:.1f} GiB"
+        return None
     need = _linear_master_bytes(model, from_fp8) + _INT8_LORA_AUTO_HOST_MARGIN
     if available < need:
         return f"{available / 2**30:.1f} GiB free host RAM, the 16-bit masters need {need / 2**30:.1f} GiB"
@@ -844,16 +951,406 @@ def int8_lora_auto_reason(
     return None
 
 
+def int8_lora_auto_datacenter_refusal(config, index):
+    """Why the automatic int8 base stays off for a model with this config on a measured data-center card (hidden
+    size under the card's cutoff, or a mixture of experts), else None; GeForce cards and other GPUs return None."""
+    try:
+        capability = tuple(torch.cuda.get_device_capability(index))
+        if _is_geforce(index):
+            return None
+    except Exception:
+        return None
+    entry = _datacenter_entry(index, capability)
+    if entry is None:
+        return None
+    card, min_hidden = entry
+    text = getattr(config, "text_config", None) or config
+    hidden = getattr(text, "hidden_size", None)
+    if not isinstance(hidden, int) or hidden < min_hidden:
+        return f"hidden size {hidden} is below {min_hidden}, where the int8 base was not measured faster on {card}"
+    if _precision.num_experts_of(config):
+        return (
+            f"a mixture-of-experts model (its experts stay 16 bit; not measured faster on {card})"
+        )
+    family = _int8_auto_family(config)
+    if family not in INT8_LORA_AUTO_DATACENTER_FAMILIES:
+        return f"model family {family} is not measured for the automatic int8 base on {card}"
+    return None
+
+
+def _int8_auto_family(config):
+    family = getattr(config, "model_type", None) or getattr(
+        getattr(config, "text_config", None), "model_type", None
+    )
+    return family if isinstance(family, str) else None
+
+
+# Each int8 call pays a fixed 55-95 us its GEMM only wins back above a token count that falls with hidden size
+# and rises with SM count; under it the automatic pick goes back to bfloat16 (crossovers in the PR description).
+_INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
+_INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
+_INT8_LORA_AUTO_REFERENCE_SMS = 128  # RTX 4090; wider cards keep its floor
+
+
+def _multiprocessor_count(device):
+    try:
+        return int(torch.cuda.get_device_properties(device).multi_processor_count)
+    except Exception:
+        return None
+
+
+def int8_lora_auto_min_tokens(hidden, sms = None):
+    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16, from the hidden size
+    and the GPU's SM count (UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS overrides, 0 keeps int8 at any batch)."""
+    import os
+
+    override = os.environ.get("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "").strip()
+    if override:
+        try:
+            return max(0, int(override))
+        except ValueError:
+            pass
+    if not isinstance(hidden, int) or hidden <= 0:
+        hidden = 2048
+    floor = (
+        _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 * (2048 / hidden) ** _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT
+    )
+    if isinstance(sms, int) and sms > 0:
+        floor *= min(1.0, sms / _INT8_LORA_AUTO_REFERENCE_SMS)
+    return int(floor)
+
+
+def _micro_batch_tokens(inputs):
+    """Rows every frozen-base GEMM sees in this micro-batch (padding included), else None."""
+    from collections.abc import Mapping
+
+    if not isinstance(inputs, Mapping):
+        return None
+    ids = inputs.get("input_ids")
+    if isinstance(ids, torch.Tensor) and ids.dim() >= 1:
+        return int(ids.numel())
+    embeds = inputs.get("inputs_embeds")
+    if isinstance(embeds, torch.Tensor) and embeds.dim() >= 2:
+        return int(embeds.numel() // max(embeds.shape[-1], 1))
+    return None
+
+
+def _int8_revert_reserve_bytes(model, inputs):
+    """The first training step's working memory (activations, logits, LoRA grads and optimizer state) at this
+    micro-batch's shape, else None when it cannot be estimated."""
+    from ._utils import _training_reserve_bytes, estimate_training_reserve_bytes
+
+    if estimate_training_reserve_bytes is None:
+        return None
+    ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+    if isinstance(ids, torch.Tensor) and ids.dim() >= 2:
+        rows, seq = int(ids.shape[0]), int(ids.shape[-1])
+    else:
+        rows, seq = 1, _micro_batch_tokens(inputs)
+    try:
+        reserve, _ = _training_reserve_bytes(
+            model, max(seq or 1, 1), trainable = True, batch_size = max(rows, 1)
+        )
+        return int(reserve)
+    except Exception:
+        return None
+
+
+def _int8_masters_fit_on_device(
+    bases,
+    device,
+    reserve = 0,
+    headroom = 512 * 1024 * 1024,
+):
+    """Whether the 16-bit masters can come back to the GPU and still leave the first step's reserve. Every
+    master lands before any int8 code is freed (so a failed restore can roll back); the reserve only gates a
+    revert that grows memory. Fails closed (keeps int8) when the GPU cannot be probed."""
+    if not isinstance(device, torch.device) or device.type != "cuda":
+        return True
+    try:
+        masters = codes = 0
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is not None:
+                sizes = state.resident_bytes(module)
+                masters += sizes["master_host"]
+                codes += sizes.get("int8", sizes["fp8"])
+        usable = _cuda_free_bytes(device)
+    except Exception:
+        return False
+    if masters == 0:
+        return True  # nothing to allocate: the switch only frees the int8 codes
+    need = masters
+    if masters > codes:
+        if reserve is None:
+            return False
+        need = max(masters, masters - codes + int(reserve))
+    return need + headroom <= usable
+
+
+def _int8_masters_to_device(bases):
+    """Bring every offloaded 16-bit master back to the GPU while the int8 codes stay attached: each layer is
+    a working int8 layer throughout. On any error the masters already moved go back to host RAM and the error
+    is raised, leaving the int8 base exactly as it was."""
+    moved = []
+    try:
+        for module in bases:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is None or not getattr(state, "offloaded", False):
+                continue
+            # Registered before the copy: an interrupt inside restore() still rolls this layer back.
+            moved.append((module, state, module.weight.data))
+            state.restore(module)
+    except BaseException:
+        _int8_masters_back_to_host(moved)
+        raise
+    return moved
+
+
+def _int8_masters_back_to_host(moved):
+    # Reattaches each master's original host tensor: no allocation, so the roll back itself cannot fail.
+    # A layer already detached is a plain 16-bit layer and keeps its master on the GPU.
+    with torch.no_grad():
+        for module, state, host in reversed(moved):
+            if module.__dict__.get("_unsloth_fp8_lora") is not state:
+                continue
+            module.weight.data = host
+            state.offloaded = True
+            state._key = state._weight_key(module.weight)
+    moved.clear()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def settle_int8_lora_auto(model, inputs):
+    """At the first training step: an automatic int8 base on a micro-batch too small to win goes back to 16-bit
+    (masters back on the GPU, int8 codes dropped; the memory a bfloat16 LoRA run uses). Returns 'bf16' / 'fp16',
+    'int8' or None (not an automatic int8 base, or the micro-batch size is unknown). The switch is all or
+    nothing: when the masters do not fit, or a restore runs out of memory, the int8 base stays as it was."""
+    if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
+        return None
+    if _model_attr(model, "_unsloth_int8_lora_nf4", str) == INT8_LORA_NF4_PENDING:
+        return _settle_int8_lora_nf4(model, inputs)
+    owner = _fp8_lora_owner(model)
+    bases = owner.__dict__.get("_unsloth_fp8_lora_bases")
+    if not bases:
+        return None
+    tokens = _micro_batch_tokens(inputs)
+    if tokens is None:
+        return None
+    hidden = _model_hidden_size(model)
+    device = getattr(bases[0].__dict__.get("_unsloth_fp8_lora"), "device", None)
+    is_cuda = isinstance(device, torch.device) and device.type == "cuda"
+    sms = _multiprocessor_count(device) if is_cuda else None
+    floor = int8_lora_auto_min_tokens(hidden, sms)
+    if tokens >= floor:
+        return "int8"
+    reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
+    if not _int8_masters_fit_on_device(bases, device, reserve = reserve):
+        print(
+            f"Unsloth: {tokens} tokens per micro-batch is below the int8 LoRA floor ({floor}), but the 16-bit "
+            "weights plus the first step's memory do not fit on the GPU; keeping the int8 base."
+        )
+        return "int8"
+    dtype = getattr(getattr(bases[0], "weight", None), "dtype", None)
+    try:
+        moved = _int8_masters_to_device(bases)
+    except torch.cuda.OutOfMemoryError as error:
+        # Rolled back: every layer is int8 again with its master in host RAM, as before the attempt.
+        print(
+            f"Unsloth: moving the 16-bit weights back to the GPU ran out of memory ({error}); "
+            "keeping the int8 LoRA base."
+        )
+        return "int8"
+    try:
+        restore_fp8_lora_for_inference(model)
+    except BaseException:
+        _int8_masters_back_to_host(moved)
+        raise
+    for module in model.modules():
+        module.__dict__.pop("_unsloth_fused_lora_forward", None)
+    # enable_fp8_lora (for_training) must not convert it again.
+    owner.__dict__["_unsloth_int8_lora_auto_small_batch"] = tokens
+    for target in (model, owner):
+        try:
+            target._unsloth_int8_lora_auto = False
+        except Exception:
+            pass
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    _record_engagement(model, INT8_LORA_RECIPE, 0, detail = {"skipped": "small micro-batch"})
+    name, short = ("float16", "fp16") if dtype == torch.float16 else ("bfloat16", "bf16")
+    print(
+        f"Unsloth: {tokens} tokens per micro-batch is below {floor} (hidden size {hidden}), where the int8 LoRA "
+        f"base was measured slower than {name}; training this run in {name}. Larger batches (or packing) "
+        "keep int8; UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS=0 keeps int8 at any batch."
+    )
+    return short
+
+
+def _nf4_int8_candidates(model):
+    from ..kernels import int8_lora
+
+    out = []
+    for module in model.modules():
+        base = getattr(module, "base_layer", None)
+        if base is None or not hasattr(module, "lora_A") or not _nf4_linear(base):
+            continue
+        if int8_lora.nf4_eligible_base(base) is None:
+            out.append(base)
+    return out
+
+
+def _nf4_int8_16bit_peak(model):
+    peak = 0
+    for module in model.modules():
+        base = getattr(module, "base_layer", None)
+        weight = getattr(base, "weight", None)
+        if (
+            base is None
+            or not hasattr(module, "lora_A")
+            or _nf4_linear(base)
+            or not isinstance(weight, torch.Tensor)
+            or weight.dtype not in (torch.bfloat16, torch.float16)
+            or weight.dim() != 2
+        ):
+            continue
+        N, K = weight.shape
+        peak = max(peak, N * K + 16 * min(N, 4096) * K)
+    return peak
+
+
+def _nf4_int8_growth(bases):
+    from ..kernels import int8_lora
+
+    codes = 2 if int8_lora._CACHE_T else 1
+    rows = int8_lora.QUANTIZE_ROWS
+    grow = peak = 0
+    for base in bases:
+        weight = base.weight
+        N, K = (int(x) for x in weight.quant_state.shape)
+        grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
+        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
+        peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
+    return grow, peak
+
+
+def _mark_int8_lora_nf4(model, owner, mode):
+    for target in (model, owner):
+        try:
+            target._unsloth_int8_lora_nf4 = mode
+            if mode == INT8_LORA_NF4_OFF:
+                target._unsloth_int8_lora_auto = False
+        except Exception:
+            pass
+
+
+def _undo_int8_lora_conversion(model, owner, failure):
+    try:
+        attached = tuple(m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__)
+        for module in attached:
+            state = module.__dict__["_unsloth_fp8_lora"]
+            for name in ("wq", "ws", "wqt", "_key"):
+                if hasattr(state, name):
+                    setattr(state, name, None)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        owner.__dict__["_unsloth_fp8_lora_bases"] = attached
+        restore_fp8_lora_for_inference(model)
+    except BaseException as error:
+        _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+        raise Int8LoRAConversionError(
+            f"Unsloth: undoing a failed int8 LoRA base conversion ({failure}) failed too: {error}. "
+            "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps the 4-bit kernels."
+        ) from error
+
+
+def _nf4_int8_fits(model, bases, reserve):
+    device = bases[0].weight.device
+    grow, peak = _nf4_int8_growth(bases)
+    peak = max(peak, _nf4_int8_16bit_peak(model))
+    try:
+        usable = _cuda_free_bytes(
+            device.index if device.index is not None else torch.cuda.current_device()
+        )
+    except Exception:
+        return False, "free GPU memory is unknown"
+    need = max(grow, 0) + max(int(reserve), peak) + _INT8_LORA_NF4_HEADROOM
+    if usable < need:
+        return False, (
+            f"the int8 weights add {grow / 2**30:.1f} GiB and this step needs about {reserve / 2**30:.1f} GiB, "
+            f"{usable / 2**30:.1f} GiB of GPU memory is free"
+        )
+    return True, None
+
+
+def _settle_int8_lora_nf4(model, inputs):
+    owner = _fp8_lora_owner(model)
+
+    def _mark(mode):
+        _mark_int8_lora_nf4(model, owner, mode)
+
+    def _stay(why):
+        _mark(INT8_LORA_NF4_OFF)
+        if why:
+            print(f"Unsloth: the 4-bit base keeps its 4-bit kernels ({why}).")
+        _record_engagement(model, INT8_LORA_RECIPE, 0, detail = {"skipped": "4-bit base kept"})
+        return INT8_LORA_NF4_OFF
+
+    tokens = _micro_batch_tokens(inputs)
+    if tokens is None:
+        return _stay("the micro-batch size is unknown")
+    bases = _nf4_int8_candidates(model)
+    if not bases:
+        return _stay(None)
+    if _block_swapped_modules(model):
+        return _stay("layers are offloaded to host RAM")
+    device = bases[0].weight.device
+    hidden = _model_hidden_size(model)
+    floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
+    if tokens < floor:
+        return _stay(
+            f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"
+        )
+    reserve = _int8_revert_reserve_bytes(model, inputs)
+    if reserve is None:
+        return _stay("this step's memory cannot be estimated")
+    fits, why = _nf4_int8_fits(model, bases, reserve)
+    if not fits:
+        return _stay(why)
+    owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve)
+    _mark(INT8_LORA_NF4_ON)
+    try:
+        converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
+    except torch.cuda.OutOfMemoryError as error:
+        failure = f"converting ran out of GPU memory: {error}"
+    except Exception as error:
+        failure = f"converting failed: {type(error).__name__}: {error}"
+    else:
+        if not converted:
+            return _stay(None)
+        return INT8_LORA_NF4_ON
+    # Outside the except block (the traceback would pin temporaries).
+    _undo_int8_lora_conversion(model, owner, failure)
+    return _stay(failure)
+
+
+class Int8LoRAConversionError(RuntimeError):
+    """The first-step int8 LoRA base switch left the model half converted: training must stop."""
+
+
 def int8_lora_auto_expected(
     full_finetuning = False,
     qat_scheme = None,
     fast_inference = False,
     device = None,
+    explicit = False,
 ) -> bool:
-    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load."""
+    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load.
+    explicit: float8_training = 'int8_lora' was passed, read like UNSLOTH_LORA_BASE_INT8=1."""
     import os
     try:
-        if int8_lora_disabled():
+        if not explicit and int8_lora_disabled():
             return False
         if full_finetuning or qat_scheme is not None or fast_inference:
             return False
@@ -861,8 +1358,10 @@ def int8_lora_auto_expected(
         if _parallel_layout_requested():
             return False
         index = torch.cuda.current_device() if device is None else int(device)
-        if int8_lora_requested():
-            gpu = _precision.gpu_class(tuple(torch.cuda.get_device_capability(index)))
+        if explicit or int8_lora_requested():
+            gpu = _precision.gpu_class(
+                tuple(torch.cuda.get_device_capability(index)), hip = _is_rocm_torch(torch)
+            )
             return int8_lora_unavailable(gpu, device = torch.device("cuda", index)) is None
         if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return False
@@ -870,9 +1369,12 @@ def int8_lora_auto_expected(
             return False
         capability = tuple(torch.cuda.get_device_capability(index))
         gpu = _precision.gpu_class(capability)
-        if gpu not in INT8_LORA_AUTO_CLASSES or capability not in INT8_LORA_AUTO_CAPABILITIES:
+        if gpu not in INT8_LORA_AUTO_CLASSES:
             return False
-        if not _is_geforce(index):
+        if _is_geforce(index):
+            if capability not in INT8_LORA_AUTO_CAPABILITIES:
+                return False
+        elif _datacenter_entry(index, capability) is None:
             return False
         if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
             return False
@@ -884,10 +1386,51 @@ def int8_lora_auto_expected(
         return False
 
 
+def _cuda_index(device) -> Optional[int]:
+    """An int, 'cuda:1' or torch.device -> its CUDA index (the current one when it names none)."""
+    if isinstance(device, int) and not isinstance(device, bool):
+        return device
+    device = torch.device(device)
+    if device.type != "cuda":
+        raise _precision.PrecisionRefused(f"Unsloth: {device} is not a CUDA or ROCm GPU.")
+    if device.index is not None:
+        return device.index
+    return torch.cuda.current_device() if torch.cuda.is_available() else None
+
+
+def _target_cuda_index(device_map):
+    """The CUDA index a single-GPU load lands on, else None (unknown, CPU or split: the current GPU decides)."""
+    try:
+        if not torch.cuda.is_available():
+            return None
+        from .loader_utils import (
+            _infer_distributed_ranks,
+            _infer_local_rank,
+            _int8_target_cuda_index,
+            is_automatic_device_map,
+        )
+
+        # Under torchrun an automatic map lands on the local rank's GPU (prepare_device_map, run later).
+        if is_automatic_device_map(device_map):
+            rank, world_size = _infer_distributed_ranks()
+            if (world_size or 1) > 1 or (rank is not None and rank > 0):
+                return int(_infer_local_rank(rank))
+            # Mixed AMD hosts: max_memory may move an automatic map off the current GPU; check after the load.
+            if _is_rocm_torch(torch) and torch.cuda.device_count() > 1:
+                return None
+        return _int8_target_cuda_index(device_map)
+    except Exception:
+        return None
+
+
 def int8_lora_unavailable(gpu = "current", device = None):
     """Why the int8 LoRA base cannot run on this GPU class (registry gate, Triton, device), else None."""
     if gpu == "current":
-        gpu = _precision.current_gpu_class()
+        gpu = (
+            _precision.current_gpu_class(device)
+            if device is not None
+            else _precision.current_gpu_class()
+        )
     if gpu is None:
         return "no CUDA GPU is visible"
     gate = _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu)
@@ -1128,19 +1671,35 @@ def int8_lora_from_env(
             )
         except Exception:
             why = "probe failed"
+        if why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
+            print(
+                f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
+                "UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
+            )
         if why is not None:
             return None
         try:
             name = torch.cuda.get_device_name(_single_cuda_device(model))
         except Exception:
-            name = "this GeForce card"
-        print(
-            f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
-            f"faster training than bfloat16 on GeForce RTX 50 / 40 / 30 cards ({_INT8_LORA_AUTO_MEASURED}). "
-            "UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
-        )
+            name = "this GPU"
+        from_nf4 = _loaded_base_kind(model) is not None and _nf4_base_convertible(model)
+        if from_nf4:
+            print(
+                f"Unsloth: {name}: QLoRA's frozen 4-bit base can run in int8 (rotated, int32 accumulation), "
+                f"measured faster than 4-bit ({_INT8_LORA_NF4_MEASURED}). It switches at the first training step "
+                "only if the int8 weights plus that step's memory fit on the GPU (the 4-bit weights then wait in "
+                "host RAM); else training stays 4-bit. UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps 4-bit."
+            )
+        else:
+            print(
+                f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
+                f"faster training than bfloat16 ({_INT8_LORA_AUTO_MEASURED}, {_INT8_LORA_AUTO_DATACENTER_MEASURED}). "
+                "UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
+            )
         try:
             model._unsloth_int8_lora_auto = True
+            if from_nf4:
+                model._unsloth_int8_lora_nf4 = INT8_LORA_NF4_PENDING
         except Exception:
             pass
         return INT8_LORA_RECIPE
@@ -1159,11 +1718,17 @@ def int8_lora_from_env(
             why = "the base is loaded quantized (load_in_4bit / 8bit / fp8, or a packed GGUF / MXFP4 base)"
         elif kind == "float32":
             why = "the int8 base needs bf16 / fp16 activations, the model loaded in float32"
-    why = why or int8_lora_unavailable()
+    # The GPU the model loaded on, not the current one.
+    device = _single_cuda_device(model) if why is None else None
+    gpu = (
+        _precision.current_gpu_class(device)
+        if device is not None
+        else _precision.current_gpu_class()
+    )
+    why = why or int8_lora_unavailable(gpu, device = device)
     if why is not None:
         print(f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here ({why}).")
         return None
-    gpu = _precision.current_gpu_class()
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status == "unprobed":
         print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
     return INT8_LORA_RECIPE
@@ -1182,11 +1747,19 @@ def resolve_fp8_lora(
     load_in_fp8 = False,
     qat_scheme = None,
     gpu = "current",
+    device = None,
+    quiet = False,
 ):
     """`float8_training` with LoRA / QLoRA -> FP8_LORA_RECIPE or None; refuses (PrecisionRefused, a ValueError)
-    before anything loads. `gpu` is a registry GPU class ('sm89', ...); 'current' reads the CUDA device."""
+    before anything loads. `gpu` is a registry GPU class ('sm89', ...); 'current' reads `device` (the CUDA index
+    the model loads to, see _target_cuda_index), else the current CUDA device."""
     if float8_training is None or float8_training is False:
         return None
+    deferred = gpu == "current" and device is None
+    if device is not None:
+        device = _cuda_index(device)
+    if gpu == "current" and device is not None:
+        gpu = _precision.current_gpu_class(device)
     refused = _precision.PrecisionRefused
     if isinstance(float8_training, str) and float8_training.strip().lower() in _INT8_LORA_NAMES:
         return _resolve_int8_lora(
@@ -1196,6 +1769,9 @@ def resolve_fp8_lora(
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
             gpu = gpu,
+            device = device,
+            quiet = quiet,
+            deferred = deferred,
         )
     if float8_training is True:
         explicit = False
@@ -1234,12 +1810,23 @@ def resolve_fp8_lora(
             f"bfloat16 LoRA on {gpu} ({gate.status}), so it is not enabled by name there. Pass "
             "float8_training = 'fp8_lora' to run the fp8 frozen base anyway."
         )
-    if gate.status == "unprobed":
+    if gate.status == "unprobed" and not quiet:
         print(f"Unsloth: fp8 LoRA has not been tested on {gpu}; running it as requested.")
     return recipe
 
 
-def _resolve_int8_lora(*, dtype, load_in_4bit, load_in_8bit, load_in_fp8, qat_scheme, gpu):
+def _resolve_int8_lora(
+    *,
+    dtype,
+    load_in_4bit,
+    load_in_8bit,
+    load_in_fp8,
+    qat_scheme,
+    gpu,
+    device = None,
+    quiet = False,
+    deferred = False,
+):
     refused = _precision.PrecisionRefused
     if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
         raise refused(
@@ -1258,13 +1845,51 @@ def _resolve_int8_lora(*, dtype, load_in_4bit, load_in_8bit, load_in_fp8, qat_sc
         )
     from ..kernels import int8_lora
 
-    why = int8_lora.int8_lora_supported(torch.device("cuda"))
+    if device is None and deferred and _is_rocm_torch(torch) and torch.cuda.device_count() > 1:
+        # Target GPU unknown until the map resolves (check_int8_lora_model_gpus): any visible GPU that can run it.
+        for index in range(torch.cuda.device_count()):
+            if int8_lora._device_refusal(torch.device("cuda", index)) is None:
+                device, gpu = index, _precision.current_gpu_class(index)
+                break
+    why = int8_lora.int8_lora_supported(
+        torch.device("cuda", device) if device is not None else torch.device("cuda")
+    )
     if why is not None:
         raise refused(f"Unsloth: the int8 LoRA base cannot run here: {why}.")
     gate = _check_precision_recipe(INT8_LORA_RECIPE, gpu = gpu, input_dtype = dtype, mode = "lora")
-    if gate.status == "unprobed":
+    if gate.status == "unprobed" and not quiet:
         print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
     return INT8_LORA_RECIPE
+
+
+def _model_cuda_indices(model):
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict) and device_map:
+        indices = set()
+        for value in device_map.values():
+            if isinstance(value, int) and not isinstance(value, bool):
+                indices.add(value)
+            elif str(value).startswith("cuda"):
+                device = torch.device(str(value))
+                indices.add(
+                    device.index if device.index is not None else torch.cuda.current_device()
+                )
+        return indices
+    return {p.device.index for p in model.parameters() if p.device.type == "cuda"}
+
+
+def check_int8_lora_model_gpus(model, recipe):
+    """Explicit int8 request on ROCm: refuse once loaded when no GPU the model landed on can run the int8 base."""
+    if model is None or not is_int8_lora_recipe(recipe) or not _is_rocm_torch(torch):
+        return
+    from ..kernels import int8_lora
+
+    indices = _model_cuda_indices(model)
+    refusals = [int8_lora._device_refusal(torch.device("cuda", i)) for i in sorted(indices)]
+    if refusals and all(why is not None for why in refusals):
+        raise _precision.PrecisionRefused(
+            f"Unsloth: the int8 LoRA base cannot run on the GPUs the model loaded to: {refusals[0]}."
+        )
 
 
 def fp8_lora_recipe_for(gpu):
@@ -1707,6 +2332,128 @@ def _prepare_fp8_lora_loss(model):
     owner.__dict__["_unsloth_fp8_lora_loss_forwards"] = tuple(forwards)
 
 
+def _int8_nf4_state(module):
+    base = getattr(module, "base_layer", module)
+    state = base.__dict__.get("_unsloth_fp8_lora") if hasattr(base, "__dict__") else None
+    return (base, state) if getattr(type(state), "_unsloth_int8_nf4", False) else (base, None)
+
+
+def _master_needs_move(host, state):
+    return state.offloaded and host.device != state.device
+
+
+def _master_to_device(host, state):
+    return host.to(state.device)
+
+
+@contextlib.contextmanager
+def _int8_nf4_master_on_device(base, state):
+    """The packed 4-bit master of one converted base on its GPU for one read, then its host copy again (the same
+    host tensor: nothing is allocated on the way back)."""
+    weight = base.weight
+    host = weight.data
+    if not _master_needs_move(host, state):
+        yield
+        return
+    with torch.no_grad():
+        weight.data = _master_to_device(host, state)
+    try:
+        yield
+    finally:
+        # A merge_and_unload inside detaches the state and keeps its merged weight where it is.
+        if base.__dict__.get("_unsloth_fp8_lora") is state:
+            weight.data = host
+            state._key = state._weight_key(weight)
+
+
+def _lazy_master_reader(dequantize):
+    import functools
+
+    @functools.wraps(dequantize)
+    def dequantize_module_weight(module, *args, **kwargs):
+        base, state = _int8_nf4_state(module)
+        if state is None:
+            return dequantize(module, *args, **kwargs)
+        with _int8_nf4_master_on_device(base, state):
+            return dequantize(module, *args, **kwargs)
+
+    dequantize_module_weight._unsloth_lazy_master = True
+    return dequantize_module_weight
+
+
+_LAZY_READER_LOCK = threading.Lock()
+_LAZY_READER_USERS = [0]
+
+
+@contextlib.contextmanager
+def int8_nf4_masters_resident(model):
+    """For an export that decodes the live 4-bit base (unsloth_zoo's dequant merge base): each converted base's
+    packed master comes to its GPU only while that layer is decoded, so the export holds one layer's master on
+    the GPU, not all of them. A zoo without that reader gets every master restored for the export (as before);
+    either way every master is back in host RAM after, and a cleanup error never hides the export's own error."""
+    try:
+        import unsloth_zoo.saving_utils as zoo_saving
+    except Exception:
+        zoo_saving = None
+    reader = (
+        getattr(zoo_saving, "dequantize_module_weight", None) if zoo_saving is not None else None
+    )
+    if callable(reader):
+        # Counted: overlapping exports (two threads) share the wrapper; the last one out takes it off.
+        with _LAZY_READER_LOCK:
+            current = zoo_saving.dequantize_module_weight
+            if not getattr(current, "_unsloth_lazy_master", False):
+                zoo_saving.dequantize_module_weight = _lazy_master_reader(current)
+            _LAZY_READER_USERS[0] += 1
+        try:
+            yield
+        finally:
+            with _LAZY_READER_LOCK:
+                _LAZY_READER_USERS[0] -= 1
+                current = zoo_saving.dequantize_module_weight
+                if _LAZY_READER_USERS[0] == 0 and getattr(current, "_unsloth_lazy_master", False):
+                    zoo_saving.dequantize_module_weight = current.__wrapped__
+        return
+    try:
+        owner = _fp8_lora_owner(model)
+        bases = (
+            owner.__dict__.get("_unsloth_fp8_lora_bases", ()) if hasattr(owner, "__dict__") else ()
+        )
+    except Exception:
+        bases = ()
+    moved, failure = [], None
+    try:
+        for module in bases:
+            base, state = _int8_nf4_state(module)
+            host = base.weight.data if state is not None else None
+            if state is None or not _master_needs_move(host, state):
+                continue
+            with torch.no_grad():
+                base.weight.data = _master_to_device(host, state)
+            moved.append((base, state, host))
+        yield
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        # Best effort over every layer (each takes its own host tensor back, nothing is allocated); a cleanup
+        # error never replaces the export's own.
+        errors = []
+        for base, state, host in reversed(moved):
+            try:
+                if base.__dict__.get("_unsloth_fp8_lora") is state:
+                    base.weight.data = host
+                    state._key = state._weight_key(base.weight)
+            except BaseException as error:
+                errors.append(error)
+        if errors and failure is None:
+            raise errors[0]
+        if errors and hasattr(failure, "add_note"):
+            failure.add_note(
+                f"Unsloth: returning a 4-bit master to host RAM also failed: {errors[0]!r}"
+            )
+
+
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
     try:
@@ -1734,6 +2481,68 @@ def restore_fp8_lora_for_inference(model):
     for module in bases:
         kernels.detach_fp8_lora_base(module)
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
+
+
+_REATTACH_ON_TRAIN = "_unsloth_fp8_lora_reattach_on_train"
+
+
+def fp8_lora_attached(model) -> bool:
+    try:
+        return bool(_fp8_lora_owner(model).__dict__.get("_unsloth_fp8_lora_bases"))
+    except Exception:
+        return False
+
+
+def _reattach_fp8_lora(model):
+    owner = _fp8_lora_owner(model)
+    nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) == INT8_LORA_NF4_ON
+    if nf4:
+        bases = _nf4_int8_candidates(model)
+        reserve = owner.__dict__.get("_unsloth_int8_lora_nf4_reserve")
+        if bases and reserve is not None:
+            fits, why = _nf4_int8_fits(model, bases, reserve)
+            if not fits:
+                _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+                print(
+                    f"Unsloth: the 4-bit base keeps its 4-bit kernels for the rest of training ({why})."
+                )
+                return
+    try:
+        enable_fp8_lora(model)
+        return
+    except torch.cuda.OutOfMemoryError as error:
+        failure = f"reattaching ran out of GPU memory: {error}"
+    except Exception as error:
+        failure = f"reattaching failed: {type(error).__name__}: {error}"
+    _undo_int8_lora_conversion(model, owner, failure)
+    if nf4:
+        _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
+    print(
+        f"Unsloth: the LoRA base stays off the int8 / fp8 kernels for the rest of training ({failure})."
+    )
+
+
+def reattach_fp8_lora_on_train(model):
+    """Re-attach the fp8 / int8 LoRA bases on the next train() after an eval-mode generate() detached them."""
+    cls = type(model)
+    if not getattr(cls.train, "_unsloth_fp8_lora_reattach", False):
+        original = cls.train
+
+        @functools.wraps(original)
+        def train(self, mode = True):
+            out = original(self, mode)
+            # for_training may have attached them already: no second conversion.
+            if (
+                mode
+                and self.__dict__.pop(_REATTACH_ON_TRAIN, False)
+                and not fp8_lora_attached(self)
+            ):
+                _reattach_fp8_lora(self)
+            return out
+
+        train._unsloth_fp8_lora_reattach = True
+        cls.train = train
+    model.__dict__[_REATTACH_ON_TRAIN] = True
 
 
 def _frozen_base_lora_forward():
@@ -1842,6 +2651,14 @@ def enable_fp8_lora(
     if recipe is None:
         return []
     int8 = is_int8_lora_recipe(recipe)
+    nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) if int8 else None
+    if nf4 is not None and nf4 != INT8_LORA_NF4_ON:
+        _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
+        return []
+    small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
+    if int8 and small_batch is not None:
+        # settle_int8_lora_auto put this run back on bfloat16.
+        return []
     fp8_kernels = _load_fp8_lora_kernels()
     if int8:
         from ..kernels import int8_lora as kernels
@@ -1855,14 +2672,21 @@ def enable_fp8_lora(
     converted, skipped = [], {}
     if int8:
         hidden = _model_hidden_size(model)
-        if hidden is not None and hidden < kernels.MIN_HIDDEN:
+        device = next((p.device for p in model.parameters() if p.is_cuda), None)
+        floor = kernels.min_hidden(device)
+        if hidden is not None and hidden < floor:
+            knob = (
+                "UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN"
+                if device is not None and _is_rocm_torch(torch)
+                else "UNSLOTH_INT8_LORA_MIN_HIDDEN"
+            )
             print(
-                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {kernels.MIN_HIDDEN}, where it "
-                "was measured slower than bfloat16); training stays in 16 bit. UNSLOTH_INT8_LORA_MIN_HIDDEN=0 forces it."
+                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {floor}, where it "
+                f"was measured slower than bfloat16); training stays in 16 bit. {knob}=0 forces it."
             )
             _fp8_checkpoint_to_16bit(model)
             _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
-            _require_engagement(recipe, 0, f"hidden size {hidden} below {kernels.MIN_HIDDEN}")
+            _require_engagement(recipe, 0, f"hidden size {hidden} below {floor}")
             return []
     tower_skips = _int8_tower_skips(model) if int8 else ()
     from_fp8 = _int8_fp8_bases(model, kernels, is_hp, tower_skips) if int8 else None
@@ -1874,6 +2698,7 @@ def enable_fp8_lora(
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
     offload = fp8_kernels.offload_supported()
+    tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
     offloaded = 0
     for name, module in model.named_modules():
@@ -1888,14 +2713,27 @@ def enable_fp8_lora(
             continue
         if from_fp8 and id(base) in from_fp8:
             _fp8_linear_to_16bit(base, from_fp8[id(base)])
-        why = kernels.eligible_base(base)
+        base_nf4 = nf4 is not None and (
+            _nf4_linear(base)
+            or getattr(type(base.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nf4", False)
+        )
+        if base_nf4:
+            attached = "_unsloth_fp8_lora" in base.__dict__
+            why = None if attached else kernels.nf4_eligible_base(base)
+        else:
+            why = kernels.eligible_base(base)
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
-            if device.type != "cuda" or _is_rocm_torch(torch):
+            if device.type != "cuda":
                 why = f"weight on {device}"
             elif int8:
+                # The int8 kernels' own gate: AMD RDNA4 (gfx12) runs them, other AMD GPUs are refused there.
                 why = kernels._device_refusal(device)
+            elif _is_rocm_torch(torch):
+                gpu = _precision.gpu_class(torch.cuda.get_device_capability(device), hip = True)
+                if _precision.get_recipe(recipe).gate(gpu).status == "refused":
+                    why = f"weight on {device} ({gpu}: fp8 LoRA is refused there)"
             elif torch.cuda.get_device_capability(device) < (8, 9):
                 why = "compute capability below 8.9"
         if why is None and id(base) in swapped:
@@ -1910,8 +2748,21 @@ def enable_fp8_lora(
             # The automatic pick was sized for a host master; int8 codes beside a GPU master only add memory.
             skipped[name] = "its 16-bit master cannot move to host RAM (automatic int8 base)"
             continue
-        attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
-        state = attach(base, offload = offload and not reads_raw)
+        if base_nf4 and reads_raw:
+            skipped[name] = "its 4-bit weight is read directly (automatic int8 base)"
+            continue
+        if base_nf4:
+            attach = kernels.attach_int8_nf4_base
+        else:
+            attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
+        try:
+            state = attach(base, offload = offload and not reads_raw)
+        finally:
+            # Track each layer as it attaches, even if attach then raises: the rollback and for_inference find it.
+            if "_unsloth_fp8_lora" in base.__dict__:
+                tracked = tracked_bases.get("_unsloth_fp8_lora_bases") or ()
+                if not any(m is base for m in tracked):
+                    tracked_bases["_unsloth_fp8_lora_bases"] = tuple(tracked) + (base,)
         fused = _frozen_base_lora_forward()
         if fused is not None:
             # unsloth_zoo's compiled PEFT forward (FastModel) runs this fused op instead of base_layer(x) + LoRA.
@@ -1931,8 +2782,16 @@ def enable_fp8_lora(
     detail = {"skipped": len(skipped)} if skipped else {}
     if offloaded:
         detail["master_offloaded"] = offloaded
+    if nf4 is not None:
+        detail["from"] = "bnb 4-bit"
     _record_engagement(model, recipe, len(converted), detail = detail or None)
-    if not _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers"):
+    # An automatic pick is not a request: converting nothing (DoRA, offload refusals) is not a strict-engage error.
+    engaged = (
+        bool(converted)
+        if auto
+        else _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers")
+    )
+    if not engaged:
         print(
             ("Unsloth: the int8 LoRA base" if int8 else "Unsloth: float8_training with LoRA")
             + " found no eligible base layers"

@@ -9,11 +9,9 @@ import { readSrc } from "./helpers/kit.ts";
 const TAB = readSrc("features/settings/tabs/api-keys-tab.tsx");
 const LAN_API = readSrc("features/settings/api/lan-access.ts");
 
-test("the API tab leaves Remote & LAN to its own tab, the next one down", () => {
-  assert.doesNotMatch(
-    TAB,
-    /<RemoteAccessSection|<LanAccessSection|<RemoteLanSummary/,
-  );
+test("the API tab leaves LAN access to the Remote & LAN tab, but offers the Cloudflare URL", () => {
+  assert.doesNotMatch(TAB, /<LanAccessSection|<RemoteLanSummary/);
+  assert.match(TAB, /<RemoteAccessSection title="Cloudflare HTTPS" inline=\{true\} \/>/);
 });
 
 test("the API tab still publishes a tunnel URL that comes up after it opens", () => {
@@ -21,7 +19,7 @@ test("the API tab still publishes a tunnel URL that comes up after it opens", ()
   assert.match(TAB, /usePublishAccessUrls\(isOwner\);/);
   assert.match(
     hook,
-    /usePlatformStore\.setState\(\{ cloudflareUrl: next\.url \}\)/,
+    /usePlatformStore\.setState\(\{\s*cloudflareUrl: next\.url,/,
   );
   assert.match(
     hook,
