@@ -79,9 +79,7 @@ def image_prefix_enabled() -> bool:
 
 
 def _text_only(module: Any, offloaded: Optional[bool] = None) -> bool:
-    """Cache the text stream when there is no reference stream. Offloaded denoisers cache it as reference edits do:
-    computed inside the hooked forward, the prefetch order dropping the text blocks on a hit (``match_skipped_order``);
-    ``UNSLOTH_DIFFUSION_OFFLOAD_COND_CACHE=0`` keeps them stock."""
+    """Cache the text stream when there is no reference stream; offloaded denoisers cache it as reference edits do."""
     flag = module.__dict__.get("_unsloth_cond_text_only")
     if flag is not None:
         return bool(flag)
@@ -636,10 +634,8 @@ def _conditioning_blocks(module: Any, has_cond: bool) -> list:
 
 
 def resident_last_test(module: Any, device: Any) -> Optional[Any]:
-    """Predicate for the offload groups of the conditioning blocks (text stream, reference stream) of a FLUX.3 Base
-    denoiser streamed to ``device`` when the cache will run them once per render: the residency planner places them
-    after every other group, so the per-step blocks stay resident instead. None when the cache cannot run there
-    (switches, flow map, a changed diffusers forward, a non-CUDA or ROCm card) or for ``COND_RESIDENT_LAST_ENV=0``."""
+    """Predicate placing a streamed FLUX.3 Base denoiser's once-per-render conditioning groups last in residency;
+    None wherever the offload cache cannot run them once (switches, flow map, forward drift, non-CUDA or ROCm)."""
     if not (
         _switch(COND_RESIDENT_LAST_ENV)
         and enabled()
