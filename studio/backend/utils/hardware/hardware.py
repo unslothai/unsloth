@@ -4150,6 +4150,7 @@ _NPU_LUID_PS = (
     "if($d){(Get-PnpDeviceProperty -InstanceId $d.InstanceId"
     " -KeyName '{60b193cb-5276-4d0f-96fc-f173abad3ec6} 2' -ErrorAction SilentlyContinue).Data}"
 )
+_QUALCOMM_NPU_LUID_PS = _NPU_LUID_PS.replace("PCI\\VEN_1022&DEV_17F0*", "ACPI\\QCOM0D0A*")
 _NPU_LOAD_TTL_S = 3.0
 _NPU_LUID_TTL_S = 60.0
 _npu_load_lock = threading.Lock()
@@ -4205,7 +4206,12 @@ def npu_load_percent() -> Optional[float]:
             try:
                 # Once a minute, not per sample, when the NPU reports no LUID.
                 if _npu_luid is None and now - _npu_luid_at >= _NPU_LUID_TTL_S:
-                    raw = (_rocm_windows_counter_stdout_uncached(_NPU_LUID_PS) or "").strip()
+                    luid_ps = (
+                        _QUALCOMM_NPU_LUID_PS
+                        if _npu_hardware.get("vendor") == "qualcomm"
+                        else _NPU_LUID_PS
+                    )
+                    raw = (_rocm_windows_counter_stdout_uncached(luid_ps) or "").strip()
                     _npu_luid = int(raw) if raw.isdigit() and int(raw) else None
                     _npu_luid_at = now
                 load = _npu_engine_load(_npu_luid) if _npu_luid is not None else None

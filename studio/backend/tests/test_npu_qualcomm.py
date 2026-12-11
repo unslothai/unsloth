@@ -1,0 +1,443 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import textwrap
+import threading
+import types
+from http.server import ThreadingHTTPServer
+
+from pathlib import Path
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import install_lemonade_prebuilt as installer  # noqa: E402
+from core.inference import geniex_exports as gx  # noqa: E402
+from core.inference import geniex_host as gh  # noqa: E402
+from utils.hardware import npu  # noqa: E402
+
+FAKE_GENIEX = textwrap.dedent(
+    """
+    import json, os, sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    args = [a for a in sys.argv[1:] if a != "--skip-update"]
+    with open(os.environ["FAKE_GENIEX_LOG"], "a") as log:
+        log.write(json.dumps(args) + "\\n")
+    if args[0] == "--version":
+        print("GenieX CLI Version: v0.12.0"); sys.exit(0)
+    if args[0] == "list":
+        print(json.dumps([{"name": "unsloth/Qwen3-0.6B-GGUF", "precisions": ["Q4_0"], "size": 400000000}]))
+        sys.exit(0)
+    if args[0] == "pull":
+        print("downloading 50%"); print("downloading 100%"); sys.exit(0)
+    if args[0] == "remove":
+        sys.exit(0)
+    model = args[args.index("--model") + 1]
+    if "Broken" in model:
+        print("HTP0 refused the model"); sys.exit(2)
+    port = int(args[args.index("--host") + 1].rsplit(":", 1)[1])
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            body = b'{"data": []}'
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if not req.get("stream"):
+                body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                return
+            chunks = [
+                {"model": req["model"], "args": args, "choices": [{"delta": {"content": "a"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            ]
+            body = "".join("data: " + json.dumps(c) + "\\n\\n" for c in chunks) + "data: [DONE]\\n\\n"
+            body = body.encode()
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    """
+)
+
+
+class _Key:
+    def __init__(
+        self,
+        values,
+        subkeys = (),
+    ):
+        self.values, self.subkeys = values, list(subkeys)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def Close(self):
+        pass
+
+
+def _fake_winreg(keys: dict[str, _Key]) -> types.ModuleType:
+    module = types.ModuleType("winreg")
+    module.HKEY_LOCAL_MACHINE = "HKLM"
+
+    def open_key(parent, path):
+        base = parent if isinstance(parent, str) else parent.path
+        full = path if base == "HKLM" else f"{base}\\{path}"
+        if full not in keys:
+            raise OSError(full)
+        key = keys[full]
+        key.path = full
+        return key
+
+    def enum_key(key, index):
+        try:
+            return key.subkeys[index]
+        except IndexError:
+            raise OSError("no more") from None
+
+    def query_value_ex(key, name):
+        if name not in key.values:
+            raise OSError(name)
+        return key.values[name], 1
+
+    module.OpenKey, module.EnumKey, module.QueryValueEx = open_key, enum_key, query_value_ex
+    return module
+
+
+_SNAPDRAGON = {
+    npu._QUALCOMM_NPU_KEY: _Key({}, ["3&1"]),
+    npu._QUALCOMM_NPU_KEY + "\\3&1": _Key(
+        {"DeviceDesc": "@qcnspmcdm.inf,%npu%;Snapdragon(R) X 45 TOPS NPU", "Driver": "{cls}\\0001"}
+    ),
+    "SYSTEM\\CurrentControlSet\\Control\\Class\\{cls}\\0001": _Key({"DriverVersion": "30.0.222.0"}),
+}
+
+
+def test_snapdragon_npu_is_detected_when_no_amd_npu_is_present(monkeypatch):
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(_SNAPDRAGON))
+    monkeypatch.setattr(npu.sys, "platform", "win32")
+    monkeypatch.setattr(npu, "_windows_probe", lambda: {"present": False})
+    monkeypatch.setenv(npu.ENABLE_ENV, "1")
+    info = npu.detect_amd_npu()
+    assert info["present"] and info["supported"] and info["enabled"]
+    assert (info["vendor"], info["family"]) == ("qualcomm", "Hexagon")
+    assert info["name"] == "Snapdragon(R) X 45 TOPS NPU"
+    assert info["driver_version"] == "30.0.222.0"
+
+
+def test_an_amd_npu_wins_and_the_qualcomm_probe_never_runs(monkeypatch):
+    monkeypatch.setattr(npu.sys, "platform", "win32")
+    monkeypatch.setattr(npu, "_windows_probe", lambda: {"present": True, "family": "XDNA2"})
+    monkeypatch.setattr(npu, "_windows_qualcomm_probe", lambda: pytest.fail("probed Qualcomm"))
+    monkeypatch.setenv(npu.ENABLE_ENV, "1")
+    assert npu.detect_amd_npu()["vendor"] == "amd"
+
+
+def test_an_unreadable_driver_key_still_reports_the_npu(monkeypatch):
+    keys = {k: v for k, v in _SNAPDRAGON.items() if "Control\\Class" not in k}
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(keys))
+    info = npu._windows_qualcomm_probe()
+    assert info["present"] and info["driver_version"] is None
+
+
+def test_a_respawn_never_raises_a_small_pinned_context():
+    assert gh.step_down_ctx_size(2048, 2048) == 2048
+    assert gh.step_down_ctx_size(16384, 16384) == 8192
+    assert gh.step_down_ctx_size(16384, 8192) == 4096
+
+
+def test_no_npu_key_means_no_qualcomm_npu(monkeypatch):
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
+    assert npu._windows_qualcomm_probe() == {"present": False}
+
+
+@pytest.fixture
+def qualcomm_installer(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer.sys, "platform", "win32")
+    monkeypatch.setattr(installer, "_qualcomm_npu", lambda: True)
+    monkeypatch.setattr(
+        installer, "load_pins", lambda *a, **k: pytest.fail("read the Lemonade pins")
+    )
+    return tmp_path
+
+
+def _geniex_at(monkeypatch, path):
+    monkeypatch.setitem(
+        sys.modules,
+        "backend.core.inference.geniex_host",
+        types.SimpleNamespace(find_geniex_binary = lambda: path),
+    )
+
+
+def test_without_geniex_the_install_names_the_winget_package(qualcomm_installer, monkeypatch):
+    _geniex_at(monkeypatch, None)
+    assert installer.installed_lemond(qualcomm_installer) is None
+    with pytest.raises(RuntimeError, match = "Qualcomm.GenieX.CLI"):
+        installer.install(qualcomm_installer)
+
+
+def test_with_geniex_the_host_stands_in_for_lemond(qualcomm_installer, monkeypatch, tmp_path):
+    _geniex_at(monkeypatch, tmp_path / "geniex.exe")
+    assert installer.installed_lemond(qualcomm_installer) == installer.GENIEX_HOST
+    assert installer.install(qualcomm_installer) == installer.GENIEX_HOST
+    assert installer.GENIEX_HOST.is_file()
+
+
+def test_off_windows_the_installer_never_probes_for_qualcomm(monkeypatch):
+    monkeypatch.setattr(installer.sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "winreg", None)
+    assert installer._qualcomm_npu() is False
+
+
+def test_the_installer_finds_the_snapdragon_npu_without_studio_imports(monkeypatch):
+    monkeypatch.setattr(installer.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(_SNAPDRAGON))
+    assert installer._qualcomm_npu() is True
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
+    assert installer._qualcomm_npu() is False
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        '[{"name": "a"}]',
+        '[INFO] cache ok\n[{"name": "a"}]\n',
+        '[{"name": "a"}]\nwarning: driver 30.0 is old\n',
+    ],
+)
+def test_the_model_list_ignores_text_geniex_prints_around_it(output):
+    assert gh._json_rows(output) == [{"name": "a"}]
+
+
+@pytest.mark.parametrize(
+    "size, ram, avail, tier, ngls",
+    [
+        (0.4, 16, 10, "in_ram_npu", [-1, -1]),
+        (17.0, 16, 8, "hybrid_npu_ssd", [2, 0]),
+        (17.0, 16, 3, "hybrid_npu_ssd", [0]),
+        (25.0, 32, 20, "hybrid_npu_ssd", [23, 11, 0]),
+    ],
+)
+def test_every_planned_attempt_stays_on_the_npu(size, ram, avail, tier, ngls):
+    plan = gh.plan_model_execution(
+        {"size": size, "n_layers": 40},
+        {"total_ram_gb": ram, "avail_ram_gb": avail},
+        requested_ctx = 8192,
+    )
+    assert plan["tier"] == tier
+    assert [a["ngl"] for a in plan["attempts"]] == ngls
+    assert plan["ctx"] <= 8192
+
+
+def test_studio_exports_in_a_native_quant_are_hardlinked_once(tmp_path, monkeypatch):
+    exports = tmp_path / "studio" / "exports" / "my-model"
+    exports.mkdir(parents = True)
+    (exports / "my-model-Q4_0.gguf").write_bytes(b"gguf" * 8)
+    (exports / "my-model-F16.gguf").write_bytes(b"gguf")
+    (exports / "mmproj-Q4_0.gguf").write_bytes(b"gguf")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    cache = tmp_path / "geniex"
+    assert gx.scan_studio_exports(cache) == 1
+    [manifest] = cache.glob("models/studio-export/*/geniex.json")
+    from core.inference import npu_local_models
+
+    model_id = gh.safe_model_id(f"{json.loads(manifest.read_text())['Name']}:Q4_0")
+    assert not npu_local_models.is_local_id(model_id)
+    linked = manifest.parent / "my-model-Q4_0.gguf"
+    assert os.path.samefile(linked, exports / "my-model-Q4_0.gguf")
+    data = json.loads(manifest.read_text())
+    assert data["ModelFile"]["Q4_0"] == {"Name": linked.name, "Downloaded": True, "Size": 32}
+    stamp = manifest.stat().st_mtime_ns
+    assert gx.scan_studio_exports(cache) == 1
+    assert manifest.stat().st_mtime_ns == stamp
+
+
+@pytest.mark.parametrize(
+    "name, quant",
+    [
+        ("my-model-Q4_0.gguf", "Q4_0"),
+        ("gemma-4-E2B-it-qat-q4_0-F16.gguf", "F16"),
+        ("Qwen3-4B.Q8_0.gguf", "Q8_0"),
+        ("model.gguf", None),
+    ],
+)
+def test_the_quant_is_the_last_tag_in_the_name(tmp_path, name, quant):
+    assert gx.detect_quant_from_filename(tmp_path / name) == quant
+
+
+def test_drafter_companions_never_replace_their_model(tmp_path, monkeypatch):
+    exports = tmp_path / "studio" / "exports" / "deepseek-r1"
+    exports.mkdir(parents = True)
+    (exports / "deepseek-r1-Q4_0.gguf").write_bytes(b"model")
+    (exports / "eagle3-deepseek-r1-Q4_0.gguf").write_bytes(b"draft")
+    (exports / "mtp-deepseek-r1-Q4_0.gguf").write_bytes(b"draft")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    assert gx.scan_studio_exports(tmp_path / "geniex") == 1
+    [manifest] = (tmp_path / "geniex").glob("models/studio-export/*/geniex.json")
+    assert json.loads(manifest.read_text())["ModelFile"]["Q4_0"]["Name"] == "deepseek-r1-Q4_0.gguf"
+
+
+def test_a_deleted_export_stays_gone_until_it_is_exported_again(tmp_path, monkeypatch):
+    exports = tmp_path / "studio" / "exports" / "my-model"
+    exports.mkdir(parents = True)
+    source = exports / "my-model-Q4_0.gguf"
+    source.write_bytes(b"gguf" * 8)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    cache = tmp_path / "geniex"
+    gx.scan_studio_exports(cache)
+    [manifest] = cache.glob("models/studio-export/*/geniex.json")
+    checkpoint = f"{json.loads(manifest.read_text())['Name']}:Q4_0"
+    gx.forget_export(cache, checkpoint)
+    for child in manifest.parent.iterdir():
+        child.unlink()
+    assert gx.scan_studio_exports(cache) == 0
+    source.write_bytes(b"gguf" * 9)
+    assert gx.scan_studio_exports(cache) == 1
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    fake = tmp_path / "geniex.py"
+    fake.write_text(FAKE_GENIEX)
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_GENIEX_LOG", str(calls))
+    monkeypatch.setenv("UNSLOTH_GENIEX_BIN", str(fake))
+    monkeypatch.setenv("GENIEX_DATADIR", str(tmp_path / "geniex"))
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(
+        gh, "detect_system_profile", lambda *a: {"total_ram_gb": 16.0, "avail_ram_gb": 10.0}
+    )
+    real = gh.subprocess
+    patched = types.SimpleNamespace(**vars(real))
+    patched.run = lambda cmd, **k: real.run([sys.executable, *cmd], **k)
+    patched.Popen = lambda cmd, **k: real.Popen([sys.executable, *cmd], **k)
+    monkeypatch.setattr(gh, "subprocess", patched)
+    geniex, serving = gh.GenieX(tmp_path), gh.Serving()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), gh.make_handler(geniex, serving, "key"))
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    client = httpx.Client(
+        base_url = f"http://127.0.0.1:{server.server_port}",
+        headers = {"Authorization": "Bearer key"},
+        timeout = 60,
+    )
+
+    def logged():
+        return [json.loads(line) for line in calls.read_text().splitlines()]
+
+    yield client, serving, logged
+    serving.stop()
+    server.shutdown()
+
+
+def test_the_key_is_required_except_for_live(host):
+    client, _, _ = host
+    assert httpx.get(client.base_url.join("/live")).status_code == 200
+    assert httpx.get(client.base_url.join("/v1/models")).status_code == 401
+
+
+def test_an_error_closes_the_connection_so_its_unread_body_is_not_a_request(host):
+    client, _, _ = host
+    r = client.post("/v1/chat/completions", json = {"messages": []})
+    assert r.status_code == 503 and r.headers["connection"] == "close"
+    assert client.get("/v1/health").status_code == 200
+
+
+def test_models_list_presets_by_npu_name(host):
+    client, _, _ = host
+    rows = {r["id"]: r for r in client.get("/v1/models?show_all=true").json()["data"]}
+    row = rows["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
+    assert row["downloaded"] and row["hf_repo"] == "unsloth/Qwen3-0.6B-GGUF"
+    assert not rows["unsloth--Qwen3-4B-GGUF-Q4_0-NPU"]["downloaded"]
+    assert all(r["hf_repo"] == r["checkpoint"].split(":")[0] for r in rows.values())
+    downloaded = client.get("/v1/models").json()["data"]
+    assert [r["id"] for r in downloaded] == ["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
+    assert client.post("/v1/install", json = {}).json() == {"status": "success"}
+
+
+def test_load_serves_on_the_npu_and_proxies_chat_with_timings(host):
+    client, serving, logged = host
+    model = "unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"
+    r = client.post(
+        "/v1/load", json = {"model_name": model, "ctx_size": 4096, "flm_args": "--pmode turbo"}
+    )
+    assert r.status_code == 200, r.text
+    serve = next(args for args in logged() if args[0] == "serve")
+    assert serve[serve.index("-c") + 1] == "npu"
+    assert serve[serve.index("--nctx") + 1] == "4096"
+    assert serve[serve.index("--power-mode") + 1] == "burst"
+    assert client.get("/v1/health").json()["all_models_loaded"][0]["model_name"] == model
+    chat = client.post(
+        "/v1/chat/completions",
+        json = {"model": model, "stream": True, "think": False, "messages": []},
+    )
+    events = [json.loads(line[6:]) for line in chat.text.splitlines() if line.startswith("data: {")]
+    assert events[0]["model"] == "unsloth/Qwen3-0.6B-GGUF:Q4_0"
+    assert events[-1]["timings"]["predicted_n"] == 1
+    assert client.post("/v1/unload", json = {}).status_code == 200
+    assert not serving.alive()
+    assert client.post("/v1/chat/completions", json = {"messages": []}).status_code == 503
+
+
+def test_a_model_geniex_refuses_fails_with_its_reason(host, monkeypatch):
+    client, serving, logged = host
+    monkeypatch.setattr(
+        gh.GenieX,
+        "curated_presets",
+        lambda self: [{"checkpoint": "unsloth/Broken-GGUF:Q4_0", "size_gb": 0.4}],
+    )
+    r = client.post("/v1/load", json = {"model_name": "unsloth--Broken-GGUF-Q4_0-NPU"})
+    assert r.status_code == 500
+    assert "HTP0 refused the model" in r.json()["error"]["message"]
+    assert all(args[args.index("-c") + 1] == "npu" for args in logged() if args[0] == "serve")
+    assert not serving.alive()
+
+
+def test_pull_streams_progress_then_complete(host):
+    client, _, logged = host
+    r = client.post("/v1/pull", json = {"model_name": "unsloth--Qwen3-4B-GGUF-Q4_0-NPU"})
+    assert "event: progress" in r.text and "event: complete" in r.text
+    assert ["pull", "unsloth/Qwen3-4B-GGUF:Q4_0"] in logged()
+
+
+def test_the_studio_backend_reads_the_geniex_version(host, monkeypatch):
+    from core.inference import npu_backend
+
+    monkeypatch.setattr(npu_backend, "subprocess", gh.subprocess)
+    monkeypatch.setattr(npu_backend, "_QUALCOMM_GENIEX_VERSION_CACHE", None)
+    monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", "secret")
+    assert npu_backend._qualcomm_geniex_version() == "v0.12.0 (GenieX)"
+
+
+def test_a_respawn_an_unload_superseded_never_serves(host, tmp_path):
+    _, serving, logged = host
+    with serving.lock:
+        stale = serving.generation
+        serving.supersede()
+    geniex = gh.GenieX(tmp_path)
+    handler = gh.make_handler(geniex, serving, "key")
+    [row] = [r for r in geniex.catalog() if r["checkpoint"] == "unsloth/Qwen3-0.6B-GGUF:Q4_0"]
+    result, error = handler._start_serving(handler, row, 4096, None, generation = stale)
+    assert result is None and "replaced" in error
+    assert not serving.alive()
+    assert not any(args[0] == "serve" for args in logged())
+
+
+def test_stop_kills_a_child_that_is_still_warming_up(host):
+    _, serving, _ = host
+    child = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
+    assert serving.track_starting(child, serving.generation)
+    with serving.lock:
+        serving.supersede()
+    serving.stop()
+    assert child.wait(timeout = 10) is not None
+    stale = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
+    assert not serving.track_starting(stale, serving.generation - 1)
+    assert stale.wait(timeout = 10) is not None
