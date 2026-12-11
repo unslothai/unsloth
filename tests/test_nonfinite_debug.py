@@ -25,20 +25,20 @@ def _load():
 nfd = _load()
 
 
-def _tiny_llama(poison_layer = 2, gradient_checkpointing = False):
+def _tiny_llama(poison_layer=2, gradient_checkpointing=False):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
     config = LlamaConfig(
-        vocab_size = 128,
-        hidden_size = 64,
-        intermediate_size = 128,
-        num_hidden_layers = 4,
-        num_attention_heads = 4,
-        num_key_value_heads = 2,
-        max_position_embeddings = 64,
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
         # O(1) activations, so a 1e38 weight overflows fp32 (at 0.02 RMSNorm hides it as zeros).
-        initializer_range = 1.0,
+        initializer_range=1.0,
     )
     model = LlamaForCausalLM(config).float()
     if poison_layer is not None:
@@ -58,8 +58,8 @@ def _hook_count(model):
 
 
 def _step(model):
-    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
-    loss = model(input_ids = ids, labels = ids).loss
+    ids = torch.randint(0, 128, (2, 16), generator=torch.Generator().manual_seed(1))
+    loss = model(input_ids=ids, labels=ids).loss
     loss.backward()
     return loss
 
@@ -69,7 +69,7 @@ def test_reports_first_nonfinite_module(capsys):
     tracker = nfd.NonFiniteTracker(model)
     loss = _step(model)
     assert not torch.isfinite(loss)
-    report = tracker.resolve(step = 7)
+    report = tracker.resolve(step=7)
     assert report == {
         "phase": "forward",
         "step": 7,
@@ -79,49 +79,59 @@ def test_reports_first_nonfinite_module(capsys):
     assert "step 7" in capsys.readouterr().out
     assert _hook_count(model) == 0
     _step(model)
-    assert tracker.resolve(step = 8) is None
+    assert tracker.resolve(step=8) is None
 
 
 def test_embedding_overflow_is_not_blamed_on_the_next_block():
-    model = _tiny_llama(poison_layer = None)
+    model = _tiny_llama(poison_layer=None)
     with torch.no_grad():
         model.model.embed_tokens.weight.fill_(float("inf"))
     tracker = nfd.NonFiniteTracker(model)
     _step(model)
-    report = tracker.resolve(step = 1)
+    report = tracker.resolve(step=1)
     assert report["phase"] == "forward"
     assert (report["module"], report["leaf"]) == ("model", "model.embed_tokens")
 
 
 def test_top_level_lm_head_overflow_is_a_forward_hit():
-    model = _tiny_llama(poison_layer = None)
+    model = _tiny_llama(poison_layer=None)
     with torch.no_grad():
         model.lm_head.weight.mul_(1e38)
     tracker = nfd.NonFiniteTracker(model)
     _step(model)
-    report = tracker.resolve(step = 1)
+    report = tracker.resolve(step=1)
     assert report == {"phase": "forward", "step": 1, "module": "lm_head", "leaf": None}
 
 
+def test_loss_only_nonfinite_is_reported_at_the_root():
+    model = _tiny_llama(poison_layer=None)
+    tracker = nfd.NonFiniteTracker(model)
+    ids = torch.randint(0, 128, (2, 16), generator=torch.Generator().manual_seed(1))
+    loss = model(input_ids=ids, labels=torch.full_like(ids, -100)).loss
+    assert not torch.isfinite(loss)
+    report = tracker.resolve(step=1)
+    assert report == {"phase": "forward", "step": 1, "module": "LlamaForCausalLM", "leaf": None}
+
+
 def test_healthy_model_reports_nothing():
-    model = _tiny_llama(poison_layer = None)
+    model = _tiny_llama(poison_layer=None)
     tracker = nfd.NonFiniteTracker(model)
     assert torch.isfinite(_step(model))
-    assert tracker.resolve(step = 1) is None
+    assert tracker.resolve(step=1) is None
     assert _hook_count(model) > 0
     tracker.remove()
     assert _hook_count(model) == 0
 
 
 def test_gradient_checkpointing_recompute_is_ignored():
-    model = _tiny_llama(gradient_checkpointing = True)
+    model = _tiny_llama(gradient_checkpointing=True)
     tracker = nfd.NonFiniteTracker(model)
-    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
-    loss = model(input_ids = ids, labels = ids).loss
+    ids = torch.randint(0, 128, (2, 16), generator=torch.Generator().manual_seed(1))
+    loss = model(input_ids=ids, labels=ids).loss
     after_forward = len(tracker.forward_events)
     loss.backward()
     assert len(tracker.forward_events) == after_forward
-    assert tracker.resolve(step = 1)["module"] == "model.layers.2.mlp"
+    assert tracker.resolve(step=1)["module"] == "model.layers.2.mlp"
 
 
 def test_eval_passes_are_ignored():
@@ -130,9 +140,9 @@ def test_eval_passes_are_ignored():
     model.eval()
     with torch.no_grad():
         ids = torch.randint(0, 128, (1, 8))
-        model(input_ids = ids)
+        model(input_ids=ids)
     assert tracker.forward_events == []
-    assert tracker.resolve(step = 1) is None
+    assert tracker.resolve(step=1) is None
 
 
 class _InfGrad(torch.autograd.Function):
@@ -146,7 +156,7 @@ class _InfGrad(torch.autograd.Function):
 
 
 class _Block(torch.nn.Module):
-    def __init__(self, poison = False):
+    def __init__(self, poison=False):
         super().__init__()
         self.linear = torch.nn.Linear(4, 4)
         self.poison = poison
@@ -158,21 +168,21 @@ class _Block(torch.nn.Module):
 
 def test_backward_reports_first_nonfinite_output_gradient():
     torch.manual_seed(0)
-    model = torch.nn.Sequential(_Block(), _Block(poison = True), _Block())
+    model = torch.nn.Sequential(_Block(), _Block(poison=True), _Block())
     model.train()
     tracker = nfd.NonFiniteTracker(model)
     model(torch.randn(2, 4)).sum().backward()
-    report = tracker.resolve(step = 3)
+    report = tracker.resolve(step=3)
     # Block "1" turns the gradient it passes upstream into inf; block "0" is the first to see it.
     assert report == {"phase": "backward", "step": 3, "module": "0", "leaf": None}
 
 
 def test_raise_mode():
     model = _tiny_llama()
-    tracker = nfd.NonFiniteTracker(model, mode = "raise")
+    tracker = nfd.NonFiniteTracker(model, mode="raise")
     _step(model)
-    with pytest.raises(FloatingPointError, match = "model.layers.2.mlp"):
-        tracker.resolve(step = 1)
+    with pytest.raises(FloatingPointError, match="model.layers.2.mlp"):
+        tracker.resolve(step=1)
 
 
 def test_env_parsing(monkeypatch):
@@ -191,23 +201,23 @@ def _trainer(model, tmp_path):
     from datasets import Dataset
     from transformers import Trainer, TrainingArguments
 
-    ids = torch.randint(0, 128, (4, 16), generator = torch.Generator().manual_seed(2)).tolist()
+    ids = torch.randint(0, 128, (4, 16), generator=torch.Generator().manual_seed(2)).tolist()
     dataset = Dataset.from_dict({"input_ids": ids, "labels": ids})
     args = TrainingArguments(
-        output_dir = str(tmp_path),
-        per_device_train_batch_size = 2,
-        max_steps = 2,
-        use_cpu = True,
-        report_to = [],
-        logging_strategy = "no",
-        save_strategy = "no",
-        learning_rate = 0.0,
+        output_dir=str(tmp_path),
+        per_device_train_batch_size=2,
+        max_steps=2,
+        use_cpu=True,
+        report_to=[],
+        logging_strategy="no",
+        save_strategy="no",
+        learning_rate=0.0,
     )
-    return Trainer(model = model, args = args, train_dataset = dataset)
+    return Trainer(model=model, args=args, train_dataset=dataset)
 
 
 def test_off_registers_no_hooks(monkeypatch, tmp_path):
-    monkeypatch.delenv("UNSLOTH_DEBUG_NONFINITE", raising = False)
+    monkeypatch.delenv("UNSLOTH_DEBUG_NONFINITE", raising=False)
     model = _tiny_llama()
     trainer = _trainer(model, tmp_path)
     before = _hook_count(model)

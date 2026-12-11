@@ -59,8 +59,8 @@ class NonFiniteTracker:
     def __init__(
         self,
         model,
-        mode = "log",
-        check_backward = True,
+        mode="log",
+        check_backward=True,
     ):
         self.model = model
         self.mode = mode
@@ -75,7 +75,7 @@ class NonFiniteTracker:
 
     def _register(self):
         root = self.model
-        self.handles.append(root.register_forward_pre_hook(self._root_pre, with_kwargs = False))
+        self.handles.append(root.register_forward_pre_hook(self._root_pre, with_kwargs=False))
         self.handles.append(root.register_forward_hook(self._root_post))
         for name, module in root.named_modules():
             if module is root or not name:
@@ -87,6 +87,12 @@ class NonFiniteTracker:
         self.root_depth += 1
 
     def _root_post(self, module, args, output):
+        # The root's own output last: a loss computed in the root (fused CE, no lm_head call) has no child.
+        if self.root_depth == 1 and not self.reported and self.model.training:
+            tensor = _first_tensor(output)
+            flag = None if tensor is None else _nonfinite_flag(tensor)
+            if flag is not None:
+                self.forward_events.append((type(module).__name__, False, flag))
         self.root_depth = max(0, self.root_depth - 1)
 
     def _make_hook(self, name, is_leaf):
@@ -134,7 +140,7 @@ class NonFiniteTracker:
             if is_leaf:
                 parents = [e[0] for e in forward_events if not e[1] and name.startswith(e[0] + ".")]
                 if parents:
-                    module, leaf = max(parents, key = len), name
+                    module, leaf = max(parents, key=len), name
             report = {
                 "phase": "forward",
                 "step": step,
@@ -165,7 +171,7 @@ class NonFiniteTracker:
             self.remove()
             raise FloatingPointError(message)
         # print, not logger.warning: Unsloth's logger is often unconfigured and this must be seen.
-        print(message, flush = True)
+        print(message, flush=True)
         self.remove()
         return report
 
@@ -176,14 +182,14 @@ class NonFiniteTracker:
         self.forward_events, self.backward_events = [], []
 
 
-def install_nonfinite_debug(trainer, mode = None):
+def install_nonfinite_debug(trainer, mode=None):
     mode = mode or nonfinite_debug_mode()
     if mode is None or getattr(trainer, "_unsloth_nonfinite_tracker", None) is not None:
         return None
     model = getattr(trainer, "model", None)
     if model is None:
         return None
-    tracker = NonFiniteTracker(model, mode = mode)
+    tracker = NonFiniteTracker(model, mode=mode)
     trainer._unsloth_nonfinite_tracker = tracker
 
     from transformers import TrainerCallback
