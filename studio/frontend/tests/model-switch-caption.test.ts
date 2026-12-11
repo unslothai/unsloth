@@ -145,3 +145,24 @@ test("each reply is stamped from its first streamed chunk, and the caption sits 
     /\{\.\.\.focusReveal\}\s*>\s*<ModelSwitchCaption align=\{characterParts \? "start" : "end"\} \/>/,
   );
 });
+
+test("rebuilding the rows on each streamed chunk keeps every caption's object, so none re-renders", () => {
+  const earlier = [
+    user("u1"),
+    reply("a1", QWEN),
+    user("u2"),
+    reply("a2", GEMMA),
+    user("u3"),
+  ];
+  // Each chunk is a new list with a new object for the streaming reply; its stamp is unchanged.
+  const chunk = (text: string) => [
+    ...earlier,
+    { ...reply("a3", { ...GPT }), content: [{ type: "text", text }] },
+  ];
+  const first = modelSwitchRows(chunk("Hel"));
+  const second = modelSwitchRows(chunk("Hello"));
+  assert.notEqual(first, second);
+  assert.ok(first.get("u3"));
+  assert.equal(second.get("u2"), first.get("u2"));
+  assert.equal(second.get("u3"), first.get("u3"));
+});

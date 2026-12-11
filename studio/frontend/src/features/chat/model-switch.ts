@@ -61,6 +61,42 @@ export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
 }
 
 const cache = new WeakMap<readonly MessageLike[], Map<string, ModelSwitch>>();
+const stampOfMessage = new WeakMap<MessageLike, ModelStamp>();
+// Interned, so a rebuild on every streamed chunk hands each caption the object it already has
+// and no caption re-renders; a handful of entries, one per model and pair a chat has used.
+const internedStamps = new Map<string, ModelStamp>();
+const internedSwitches = new Map<string, ModelSwitch>();
+
+const stampKey = (stamp: ModelStamp) =>
+  [
+    stamp.modelId,
+    stamp.ggufVariant,
+    stamp.label,
+    stamp.providerType,
+    stamp.providerName,
+  ].join("\u0000");
+
+function stampOf(message: MessageLike): ModelStamp | null {
+  const known = stampOfMessage.get(message);
+  if (known) return known;
+  const fresh = messageModelStamp(message);
+  // Not cached while missing: a reply that has not streamed yet may still be the same object.
+  if (!fresh) return null;
+  const key = stampKey(fresh);
+  const stamp = internedStamps.get(key) ?? fresh;
+  internedStamps.set(key, stamp);
+  stampOfMessage.set(message, stamp);
+  return stamp;
+}
+
+function switchOf(from: ModelStamp, to: ModelStamp): ModelSwitch {
+  const key = `${stampKey(from)}\u0001${stampKey(to)}`;
+  const known = internedSwitches.get(key);
+  if (known) return known;
+  const created = { from, to };
+  internedSwitches.set(key, created);
+  return created;
+}
 
 export function modelSwitchRows(
   messages: readonly MessageLike[],
@@ -76,10 +112,10 @@ export function modelSwitchRows(
       continue;
     }
     if (message.role !== "assistant") continue;
-    const stamp = messageModelStamp(message);
+    const stamp = stampOf(message);
     if (!stamp) continue;
     if (previous && prompt && !sameModel(previous, stamp))
-      rows.set(prompt, { from: previous, to: stamp });
+      rows.set(prompt, switchOf(previous, stamp));
     previous = stamp;
     prompt = null;
   }
