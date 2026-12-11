@@ -8043,13 +8043,16 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
-    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)
+    and the fp32 linear-attention decay parameters."""
     if is_inkling2_config(getattr(model, "config", None)):
         return {
             k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
             for k, v in state_dict.items()
         }
-    names = set()
+    # Gated DeltaNet / Mamba decay: the modeling code computes it in fp32, a float32 (or FSDP2) full finetune
+    # trains it in fp32, and Qwen3.5 ships A_log as F32. A 16-bit copy would round the learned decay.
+    names = {"A_log", "dt_bias"}
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
         if target_dtype == torch.float16:
