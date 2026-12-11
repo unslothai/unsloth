@@ -326,7 +326,10 @@ def _mock_sizes(monkeypatch, free, old, new):
     monkeypatch.setattr(
         pa,
         "checkpoint_estimate",
-        lambda tensors, load_in_4bit, skip_modules: (new if "q_proj" in skip_modules else old, 0),
+        lambda tensors, load_in_4bit, skip_modules, dtype_bytes = 2: (
+            (new if "q_proj" in skip_modules else old) * dtype_bytes // 2,
+            0,
+        ),
     )
 
 
@@ -413,6 +416,28 @@ def test_fit_guard_explicit_placement(env, monkeypatch):
         "m", [], hybrid, "unsloth", max_memory = {"cpu": "1GiB"}
     )
     assert not keep and "max_memory" in reason
+
+
+def test_fit_guard_sizes_the_load_dtype(env, monkeypatch):
+    # A float32 load holds the kept modules at 4 bytes: 20 / 22 GiB at bf16 become 40 / 44 GiB.
+    _mock_sizes(monkeypatch, [48 * GIB], 20 * GIB, 22 * GIB)
+    hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
+    assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
+    keep, extra, _ = nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth", dtype_bytes = 4)
+    assert not keep and extra == 4 * GIB
+
+
+def test_auto_resident_fits_keeps_the_reserve_on_every_card(env, monkeypatch):
+    # Two 24 GiB budgets with a 10 GiB reserve each leave 28 GiB for weights: 26 / 30 GiB must not pass.
+    from unsloth.models.nf4_hybrid import nf4_hybrid_auto_resident_fits
+
+    _mock_sizes(monkeypatch, [24 * GIB, 24 * GIB], 26 * GIB, 30 * GIB)
+    hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
+    budgets = {0: 24 * GIB, 1: 24 * GIB}
+    keep, _, _ = nf4_hybrid_auto_resident_fits("m", [], hybrid, budgets, 10 * GIB)
+    assert not keep
+    _mock_sizes(monkeypatch, [24 * GIB, 24 * GIB], 20 * GIB, 21 * GIB)
+    assert nf4_hybrid_auto_resident_fits("m", [], hybrid, budgets, 2 * GIB)[0]
 
 
 def test_armed_fp8_conversion_keeps_its_own_list():

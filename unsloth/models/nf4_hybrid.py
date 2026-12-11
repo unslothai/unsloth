@@ -199,12 +199,37 @@ def nf4_hybrid_resident_decision(old, new, free):
 _SIZES = {}  # header sizing started early by nf4_hybrid_prefetch_sizes: key -> [thread, result, error]
 
 
-def _sizes_key(model_name, base, hybrid, revision, subfolder, variant):
-    return (str(model_name), revision, subfolder or "", variant, tuple(base), tuple(hybrid))
+def _sizes_key(
+    model_name,
+    base,
+    hybrid,
+    revision,
+    subfolder,
+    variant,
+    dtype_bytes = 2,
+):
+    return (
+        str(model_name),
+        revision,
+        subfolder or "",
+        variant,
+        tuple(base),
+        tuple(hybrid),
+        dtype_bytes,
+    )
 
 
 def _compute_header_sizes(
-    model_name, base, hybrid, token, revision, subfolder, cache_dir, local_files_only, variant
+    model_name,
+    base,
+    hybrid,
+    token,
+    revision,
+    subfolder,
+    cache_dir,
+    local_files_only,
+    variant,
+    dtype_bytes = 2,
 ):
     """(old, new) weight bytes of the NF4 load without and with the 16-bit modules, from the safetensors headers.
     A downloaded snapshot answers from disk; only a checkpoint not on disk yet asks the Hub."""
@@ -223,8 +248,13 @@ def _compute_header_sizes(
         if local_files_only:
             raise
         tensors = _checkpoint_tensors(model_name, local_files_only = False, **hub)
-    old, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = list(base))
-    new, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = list(base) + list(hybrid))
+    # The kept modules load in the model dtype (4 bytes for a float32 load), as do the old list's.
+    old, _ = checkpoint_estimate(
+        tensors, load_in_4bit = True, dtype_bytes = dtype_bytes, skip_modules = list(base)
+    )
+    new, _ = checkpoint_estimate(
+        tensors, load_in_4bit = True, dtype_bytes = dtype_bytes, skip_modules = list(base) + list(hybrid)
+    )
     return old, new
 
 
@@ -238,12 +268,19 @@ def nf4_hybrid_prefetch_sizes(
     cache_dir = None,
     local_files_only = False,
     variant = None,
+    dtype_bytes = 2,
 ):
     """Start the header sizing on a daemon thread, so it overlaps the loader's planning instead of adding to it."""
     import threading
 
     key = _sizes_key(
-        model_name, base_skip_modules, hybrid_skip_modules, revision, subfolder, variant
+        model_name,
+        base_skip_modules,
+        hybrid_skip_modules,
+        revision,
+        subfolder,
+        variant,
+        dtype_bytes,
     )
     entry = [None, None, None]
 
@@ -251,7 +288,7 @@ def nf4_hybrid_prefetch_sizes(
         try:
             entry[1] = _compute_header_sizes(
                 model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
-                local_files_only, variant,
+                local_files_only, variant, dtype_bytes,
             )  # fmt: skip
         except Exception as error:
             entry[2] = error
@@ -262,9 +299,20 @@ def nf4_hybrid_prefetch_sizes(
 
 
 def _header_sizes(
-    model_name, base, hybrid, token, revision, subfolder, cache_dir, local_files_only, variant
+    model_name,
+    base,
+    hybrid,
+    token,
+    revision,
+    subfolder,
+    cache_dir,
+    local_files_only,
+    variant,
+    dtype_bytes = 2,
 ):
-    entry = _SIZES.pop(_sizes_key(model_name, base, hybrid, revision, subfolder, variant), None)
+    entry = _SIZES.pop(
+        _sizes_key(model_name, base, hybrid, revision, subfolder, variant, dtype_bytes), None
+    )
     if entry is None:
         return _compute_header_sizes(
             model_name,
@@ -276,6 +324,7 @@ def _header_sizes(
             cache_dir,
             local_files_only,
             variant,
+            dtype_bytes,
         )
     entry[0].join()
     if entry[2] is not None:
@@ -295,6 +344,7 @@ def nf4_hybrid_experts_only_fits(
     local_files_only = False,
     variant = None,
     max_memory = None,
+    dtype_bytes = 2,
 ):
     """(keep, extra_bytes, reason) for a load without offload_layers = "auto", sized from the checkpoint's
     safetensors headers: keep only when the load with the 16-bit modules fits fully resident on as many cards
@@ -325,7 +375,7 @@ def nf4_hybrid_experts_only_fits(
                 return False, None, "max_memory leaves no GPU this check can size"
         old, new = _header_sizes(
             model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
-            local_files_only, variant,
+            local_files_only, variant, dtype_bytes,
         )  # fmt: skip
         free = [int(torch.cuda.mem_get_info(d)[0]) for d in devices]
         if budgets is not None:
@@ -359,17 +409,18 @@ def nf4_hybrid_auto_resident_fits(
     cache_dir = None,
     local_files_only = False,
     variant = None,
+    dtype_bytes = 2,
 ):
     """(keep, extra_bytes, reason) once the planner placed the old NF4 load fully resident: no second planning
     pass, only the safetensors headers of both lists against the planner's own per-card budgets and training
     reserve. One card: the new weights, a quarter of the added bytes as margin and the reserve must fit its
-    budget. More cards: the same card count as the old load (nf4_hybrid_resident_decision on the budgets)."""
+    budget. More cards: the same card count as the old load, each card's budget less the reserve."""
     try:
         if not budgets:
             return False, None, "the planner reported no GPU budget"
         old, new = _header_sizes(
             model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
-            local_files_only, variant,
+            local_files_only, variant, dtype_bytes,
         )  # fmt: skip
     except Exception as error:
         return False, None, f"their size could not be checked ({type(error).__name__})"
@@ -379,8 +430,23 @@ def nf4_hybrid_auto_resident_fits(
         if new + extra // 4 + int(reserve_bytes or 0) <= cards[0]:
             return True, extra, None
         return False, extra, 'offload_layers = "auto" would then have to offload part of the model'
-    keep, reason = nf4_hybrid_resident_decision(old, new, cards)
-    return keep, extra, reason
+    # Same rule per card as one card: the planner keeps the training reserve on every card it uses.
+    room = [max(0, c - int(reserve_bytes or 0)) for c in cards]
+
+    def needed(weights):
+        total = 0
+        for k, r in enumerate(room, 1):
+            total += r
+            if weights <= total:
+                return k
+        return None
+
+    old_cards, new_cards = needed(old), needed(new + extra // 4)
+    if new_cards is not None and new_cards == old_cards:
+        return True, extra, None
+    if new_cards is None:
+        return False, extra, 'offload_layers = "auto" would then have to offload part of the model'
+    return False, extra, f"they would need {new_cards} GPUs instead of {old_cards}"
 
 
 def _map_cards(device_map):

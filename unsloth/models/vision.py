@@ -5339,6 +5339,10 @@ class FastBaseModel:
             full_finetuning = full_finetuning,
         )
         _nf4_hybrid_extra = None
+        # The kept modules load in the model dtype: a float32 load holds them at 4 bytes.
+        _nf4_hybrid_dtype_bytes = (
+            torch_dtype.itemsize if isinstance(torch_dtype, torch.dtype) else 2
+        )
         if _nf4_hybrid_skip and nf4_hybrid_experts_only_mode() != "force":
             # The header sizing runs beside the planning below instead of after it.
             nf4_hybrid_prefetch_sizes(
@@ -5351,6 +5355,7 @@ class FastBaseModel:
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
                 variant = kwargs.get("variant"),
+                dtype_bytes = _nf4_hybrid_dtype_bytes,
             )
 
         def _nf4_hybrid_fits(hybrid = None):
@@ -5365,6 +5370,7 @@ class FastBaseModel:
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
                 variant = kwargs.get("variant"),
+                dtype_bytes = _nf4_hybrid_dtype_bytes,
                 max_memory = (
                     planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs) or {}
                 ).get("max_memory"),
@@ -5418,6 +5424,7 @@ class FastBaseModel:
                     cache_dir = kwargs.get("cache_dir"),
                     local_files_only = local_files_only,
                     variant = kwargs.get("variant"),
+                    dtype_bytes = _nf4_hybrid_dtype_bytes,
                 )
             if not keep:
                 return _nf4_hybrid_not_kept(reason)
