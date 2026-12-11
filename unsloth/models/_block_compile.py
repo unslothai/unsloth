@@ -633,9 +633,16 @@ _SHAPES_NOTE = (
 
 _MIXED_KEEP_NOTE = (
     "Unsloth: block CUDA graphs turned off: some decoder layers keep their activations while others "
-    "recompute them (gradient checkpointing keeps part of the model), which graphed blocks cannot replay "
-    "safely. UNSLOTH_GC_KEEP_LAYERS = 0 (recompute every layer) keeps them on."
+    "recompute them (UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP=off)."
 )
+
+
+# A partial keep graphs one kind of layer only: "recompute" (the default: checkpointed layers replay graphs,
+# layers that keep their activations run the compiled region without graphs), "kept" (the reverse; crashed on
+# L4 with graphs forced on from the first step) or "off" (no block graphs at all once the keep is partial).
+_MIXED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", "recompute").strip().lower()
+if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
+    _MIXED_GRAPHS = "recompute"
 
 
 def _gc_kind(layer):
@@ -1726,7 +1733,7 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
         return "non-reentrant checkpointing"
-    if _checkpoint_keep_mixed(layer):
+    if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
@@ -3925,7 +3932,7 @@ def _wrap(
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
                     shape = tuple(hidden_states.shape)
-                    if _checkpoint_keep_mixed(self):
+                    if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
                         _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
                     elif _packed_kwargs(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
@@ -3949,6 +3956,11 @@ def _wrap(
                     or _graphs_unsafe_int8(self)
                     or flex
                     or side
+                    or (
+                        _MIXED_GRAPHS != "off"
+                        and _checkpoint_keep_mixed(self)
+                        and _gc_kind(self) != _MIXED_GRAPHS
+                    )
                 ):
                     _after_graphs_off(self)
                     region = fast(kwargs) if plain is compiled else plain

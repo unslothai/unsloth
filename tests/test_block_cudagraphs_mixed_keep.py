@@ -5,9 +5,9 @@
 activations (checkpoint_skip_layers "auto" with a VRAM budget smaller than the whole model) and the others
 recompute them, graphed blocks either re-record every call (Qwen3-8B QLoRA on an RTX 5090, torch 2.14:
 0.46 -> 3.7-5.3 s/step) or replay over outputs a later block still reads ("accessing tensor output of
-CUDAGraphs that has been overwritten"). Auto mode must not turn graphs on for such a run, and a forced
-UNSLOTH_BLOCK_CUDAGRAPHS=1 run turns them off once the mix appears. A run that keeps every layer, or
-recomputes every layer, keeps graphs. Timing and the device checks are stubbed, so this runs on CPU."""
+CUDAGraphs that has been overwritten"). Only the recomputed layers replay graphs then (the default),
+the kept layers run the compiled region without them; the reverse and a full graphs-off fallback stay
+selectable. A run that keeps every layer, or recomputes every layer, graphs every block. Timing and the device checks are stubbed, so this runs on CPU."""
 
 import importlib.util
 import os
@@ -104,15 +104,57 @@ def _step(layers, calls):
     return list(calls)
 
 
-def test_auto_keeps_graphs_off_once_some_layers_keep_activations(monkeypatch):
+def _kinds(layers):
+    return ["kept" if l.__dict__.get("_unsloth_skip_checkpoint") else "recompute" for l in layers]
+
+
+@pytest.mark.parametrize("policy", ["kept", "recompute"])
+def test_auto_graphs_only_one_kind_once_some_layers_keep_activations(monkeypatch, policy):
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", policy)
     layers, calls = _harness(monkeypatch)
     _step(layers, calls)  # step 1: every layer recomputes, then the keep planner marks some
+    _keep(layers[1])
+    _keep(layers[3])
+    for _ in range(6):
+        out = _step(layers, calls)
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] == "on"
+    assert bc._CUDAGRAPH_STATE["off"] is None
+    want = ["graphs" if k == policy else "plain" for k in _kinds(layers)]
+    assert out == want
+
+
+@pytest.mark.parametrize("policy", ["kept", "recompute"])
+def test_forced_graphs_only_one_kind_once_the_keep_is_partial(monkeypatch, policy):
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", policy)
+    layers, calls = _harness(monkeypatch, forced = True)
+    assert _step(layers, calls) == ["graphs"] * len(layers)
+    _keep(layers[2])
+    want = ["graphs" if k == policy else "plain" for k in _kinds(layers)]
+    for _ in range(3):
+        assert _step(layers, calls) == want
+    assert bc._CUDAGRAPH_STATE["off"] is None
+
+
+def test_policy_off_keeps_auto_graphs_off_once_some_layers_keep_activations(monkeypatch):
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", "off")
+    layers, calls = _harness(monkeypatch)
+    _step(layers, calls)
     _keep(layers[1])
     _keep(layers[3])
     for _ in range(8):
         assert set(_step(layers, calls)) == {"plain"}
     auto = bc._CUDAGRAPH_STATE["auto"]
     assert auto["phase"] == "off" and "keep activations" in auto["why"]
+
+
+def test_policy_off_turns_forced_graphs_off_once_the_keep_is_partial(monkeypatch):
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", "off")
+    layers, calls = _harness(monkeypatch, forced = True)
+    assert _step(layers, calls) == ["graphs"] * len(layers)
+    _keep(layers[2])
+    _step(layers, calls)
+    assert bc._CUDAGRAPH_STATE["off"] == "mixed keep"
+    assert set(_step(layers, calls)) == {"plain"}
 
 
 def test_auto_still_turns_graphs_on_when_every_layer_keeps(monkeypatch):
@@ -134,27 +176,6 @@ def test_auto_still_turns_graphs_on_when_every_layer_recomputes(monkeypatch):
     assert out == ["graphs"] * len(layers)
 
 
-def test_graphs_on_then_a_partial_keep_turns_them_off(monkeypatch):
-    layers, calls = _harness(monkeypatch)
-    for _ in range(6):
-        _step(layers, calls)
-    assert _step(layers, calls) == ["graphs"] * len(layers)
-    _keep(layers[0])  # a later re-plan keeps one layer
-    out = _step(layers, calls)
-    assert bc._CUDAGRAPH_STATE["off"] == "mixed keep"
-    assert out[-1] == "plain"
-    assert set(_step(layers, calls)) == {"plain"}
-
-
-def test_forced_graphs_turn_off_once_the_keep_is_partial(monkeypatch):
-    layers, calls = _harness(monkeypatch, forced = True)
-    assert _step(layers, calls) == ["graphs"] * len(layers)
-    _keep(layers[2])
-    _step(layers, calls)
-    assert bc._CUDAGRAPH_STATE["off"] == "mixed keep"
-    assert set(_step(layers, calls)) == {"plain"}
-
-
 def test_forced_graphs_stay_on_when_every_layer_keeps(monkeypatch):
     layers, calls = _harness(monkeypatch, forced = True)
     _step(layers, calls)
@@ -173,3 +194,24 @@ def test_eval_mode_layers_are_not_counted(monkeypatch):
     assert not bc._checkpoint_keep_mixed(layers[1])
     layers.train()
     assert bc._checkpoint_keep_mixed(layers[1])
+
+
+@pytest.mark.parametrize(
+    "value, policy",
+    [
+        (None, "recompute"),
+        ("kept", "kept"),
+        ("recompute", "recompute"),
+        ("off", "off"),
+        ("bogus", "recompute"),
+    ],
+)
+def test_policy_from_environment(monkeypatch, value, policy):
+    try:
+        if value is None:
+            monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", value)
+        assert _load()._MIXED_GRAPHS == policy
+    finally:
+        monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", raising = False)
