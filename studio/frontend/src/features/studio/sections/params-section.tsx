@@ -78,6 +78,8 @@ export function ParamsSection({
       // The preview counts text only; image and audio rows expand in the processor.
       isMultimodalDataset:
         state.isDatasetImage === true || state.isDatasetAudio,
+      // The preview reads the dataset's first rows, which a row range past 0 leaves out.
+      skipsHeadRows: Number(state.datasetSliceStart?.trim() || 0) > 0,
       epochs: state.epochs,
       contextLength: state.contextLength,
       learningRate: state.learningRate,
@@ -110,7 +112,8 @@ export function ParamsSection({
   const hasSelectedDataset = Boolean(
     store.datasetSource === "huggingface" ? store.dataset : store.uploadedFile,
   );
-  const autoDetectUnsupported = store.isEmbedding || store.isMultimodalDataset;
+  const autoDetectUnsupported =
+    store.isEmbedding || store.isMultimodalDataset || store.skipsHeadRows;
   const canAutoDetectContextLength =
     Boolean(store.selectedModel) &&
     !autoDetectUnsupported &&
