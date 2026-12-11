@@ -154,13 +154,43 @@ def _local_grad(grad, DTensor):
 _CHUNK_BLOCKS = 16384
 
 
+@functools.lru_cache(maxsize = None)
+def _ademamix_flat_absmax(device_type):
+    """Whether bitsandbytes' AdEMAMix 8-bit kernel on this device type indexes absmax1 flat: its CUDA kernel reads
+    and writes the second EMA's block i at absmax1.view(-1)[(n + i * 256) // 256], so with n % 256 != 0 that EMA
+    starts at slot n // 256 (sharing it with the first EMA's last block); the CPU / Triton kernels keep one row
+    per EMA. Probed once with one step on a 300-element parameter (slot 3 is only written by the row layout)."""
+    if device_type != "cuda":
+        return False
+    try:
+        import bitsandbytes as bnb
+
+        p = torch.nn.Parameter(torch.zeros(300, device = "cuda"))
+        p.grad = torch.ones_like(p)
+        opt = bnb.optim.AdEMAMix8bit([p], lr = 1e-3, min_8bit_size = 0)
+        opt.step()
+        flat = opt.state[p]["absmax1"].reshape(-1).float().cpu()
+        return bool(flat[3] == 0 and flat[2] != 0)
+    except Exception:
+        return True  # bitsandbytes' csrc kernel
+
+
+def _ademamix_second_offset(n, blocks, device):
+    """Flat absmax1 slot of AdEMAMix's second EMA's first block, for a parameter of n elements stepped on device."""
+    if n % _BLOCKSIZE == 0 or not _ademamix_flat_absmax(torch.device(device).type):
+        return blocks
+    return n // _BLOCKSIZE
+
+
 def _dequantize(
     raw,
     key,
     device,
     chunk_blocks = None,
+    stepped_on = None,
 ):
-    """float32 copy of a state key, built chunk by chunk; paged state reports the CPU device."""
+    """float32 copy of a state key, built chunk by chunk; paged state reports the CPU device. `stepped_on`
+    (default `device`): where the optimizer steps, which decides AdEMAMix's absmax1 layout."""
     value = raw[key]
     if value.dtype != torch.uint8:
         return value.to(device = device, dtype = torch.float32)
@@ -168,17 +198,26 @@ def _dequantize(
     code = raw[f"qmap{index}"].to(device = device, dtype = torch.float32)
     absmax = raw[f"absmax{index}"]
     if absmax.dim() == 2:
-        # AdEMAMix 8-bit state1: (2, *shape) codes, each row quantized on its own (absmax1 (2, blocks))
+        # AdEMAMix 8-bit state1: (2, *shape) codes, absmax1 (2, blocks), the second EMA's slots per the kernel.
+        if value.shape[0] == 0 or value[0].numel() == 0:
+            return value.to(device = device, dtype = torch.float32)
+        blocks = absmax.shape[1]
+        flat = absmax.reshape(-1)
+        offset = _ademamix_second_offset(value[0].numel(), blocks, stepped_on or device)
         rows = [
             _dequantize(
-                {key: value[i], f"qmap{index}": code, f"absmax{index}": absmax[i]},
+                {
+                    key: value[i],
+                    f"qmap{index}": code,
+                    f"absmax{index}": flat[start : start + blocks],
+                },
                 key,
                 device,
                 chunk_blocks,
             )
-            for i in range(value.shape[0])
+            for i, start in enumerate((0, offset))
         ]
-        return torch.stack(rows) if rows else value.to(device = device, dtype = torch.float32)
+        return torch.stack(rows)
     flat_codes = value.reshape(-1)
     n = flat_codes.numel()
     out = torch.empty(n, dtype = torch.float32, device = device)
@@ -209,13 +248,13 @@ def _quantize_into(
     out_codes,
     out_absmax,
     chunk_blocks = None,
+    device = None,
 ):
     """bnb blockwise quant of float32 values into uint8 codes (same shape) and one float32 absmax
     per 256 elements; scale is the largest positive or largest |negative| / |min code| (bnb map
-    has no -1.0); least error wins"""
-    if out_absmax.dim() == 2:  # AdEMAMix 8-bit state1: one row per moment
-        for i in range(out_codes.shape[0]):
-            _quantize_into(values[i], code, out_codes[i], out_absmax[i], chunk_blocks)
+    has no -1.0); least error wins. `device`: where the optimizer steps (AdEMAMix's absmax1 layout)."""
+    if out_absmax.dim() == 2:  # AdEMAMix 8-bit state1: one row per EMA
+        _quantize_ademamix_into(values, code, out_codes, out_absmax, chunk_blocks, device)
         return
     device = out_codes.device
     code = code.to(device = device, dtype = torch.float32)
@@ -238,6 +277,41 @@ def _quantize_into(
         out_absmax[start // _BLOCKSIZE : start // _BLOCKSIZE + blocks].copy_(
             scale.to(out_absmax.dtype)
         )
+
+
+def _quantize_ademamix_into(values, code, out_codes, out_absmax, chunk_blocks, device):
+    """AdEMAMix 8-bit state1 (2, *shape) into codes and absmax1 (2, blocks) laid out as the kernel reads them. With
+    the flat CUDA layout and n % 256 != 0 the first EMA's last block and the second EMA's first block share one
+    absmax slot: both are quantized with the larger of their two scales."""
+    blocks = out_absmax.shape[1]
+    n = out_codes[0].numel()
+    offset = _ademamix_second_offset(n, blocks, device or out_codes.device)
+    if offset == blocks:
+        for i in range(2):
+            _quantize_into(values[i], code, out_codes[i], out_absmax[i], chunk_blocks)
+        return
+    scales = torch.empty((2, blocks), dtype = out_absmax.dtype, device = out_absmax.device)
+    for i in range(2):
+        _quantize_into(values[i], code, out_codes[i], scales[i], chunk_blocks)
+    shared = torch.maximum(scales[0, -1], scales[1, 0]).to(
+        device = out_codes.device, dtype = torch.float32
+    )
+    sorted_code, order = torch.sort(code.to(device = out_codes.device, dtype = torch.float32))
+    tail = (blocks - 1) * _BLOCKSIZE
+    for value, codes in (
+        (values[0].reshape(-1)[tail:], out_codes[0].view(-1)[tail:]),
+        (values[1].reshape(-1)[:_BLOCKSIZE], out_codes[1].view(-1)[:_BLOCKSIZE]),
+    ):
+        padded = torch.nn.functional.pad(
+            value.to(device = out_codes.device, dtype = torch.float32), (0, _BLOCKSIZE - value.numel())
+        )
+        index, _ = _nearest_codes(padded.view(1, _BLOCKSIZE), sorted_code, shared.view(1))
+        codes.copy_(order[index].reshape(-1)[: value.numel()].to(torch.uint8))
+    scales[0, -1] = scales[1, 0] = shared
+    flat = out_absmax.view(-1)
+    flat.zero_()  # the last slot is never written by the kernel
+    flat[:blocks].copy_(scales[0])
+    flat[offset : offset + blocks].copy_(scales[1])
 
 
 def _quantize_blocks(padded, sorted_code, min_code):
@@ -489,7 +563,13 @@ class _LocalShardMixin:
                 )
             if target.dtype == torch.uint8:
                 index = key[-1]
-                _quantize_into(value, raw[f"qmap{index}"], target, raw[f"absmax{index}"])
+                _quantize_into(
+                    value,
+                    raw[f"qmap{index}"],
+                    target,
+                    raw[f"absmax{index}"],
+                    device = getattr(p, "_local_tensor", p).device,
+                )
             else:
                 target.copy_(value.to(device = target.device, dtype = target.dtype))
         for key in _AUX_KEYS:

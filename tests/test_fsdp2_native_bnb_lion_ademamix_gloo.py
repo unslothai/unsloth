@@ -143,6 +143,16 @@ def _case_unit(rank, tmp, name):
         n: {k: list(v.shape) for k, v in full["state"][n].items() if k.startswith("state")}
         for n in local0
     }
+    # The exported (world size independent) state against one process's, read as its kernel reads it.
+    from unsloth.models.fsdp2_bnb_optim import _dequantize
+
+    res["state_vs_single_rel"] = max(
+        ((full["state"][n][k] - want).norm() / (want.norm() + 1e-12)).item()
+        for n in local0
+        for k in full["state"][n]
+        if k.startswith("state")
+        for want in [_dequantize(single_opt.state[single[n]], k, single[n].device).cpu()]
+    )
     if name in _EXACT:  # fp32 elementwise: the full state equals one process's, bit for bit
         res["full_vs_single"] = max(
             (full["state"][n][k] - single_opt.state[single[n]][k].cpu()).abs().max().item()
@@ -169,6 +179,19 @@ def _case_unit(rank, tmp, name):
             if not (torch.equal(v, raw2[n][k]) if torch.is_tensor(v) else v == raw2[n][k]):
                 mismatch.append((n, k))
     res["reload_mismatch"] = mismatch
+    before, after = optimizer.state_dict()["state"], optimizer2.state_dict()["state"]
+    res["reload_state_rel"] = max(
+        (
+            (
+                (a := getattr(before[i][k], "full_tensor", lambda: before[i][k])())
+                - getattr(after[i][k], "full_tensor", lambda: after[i][k])()
+            ).norm()
+            / (a.norm() + 1e-12)
+        ).item()
+        for i in before
+        for k in before[i]
+        if k.startswith("state")
+    )
     grads = _grads(7)
     _set_grads(model, grads)
     _set_grads(model2, grads)
@@ -411,7 +434,8 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
         assert r["state_keys"] == (["state1", "state2"] if ademamix else ["state1"]), r
         # one process: exact for fp32; the 8-bit blocks differ.
         assert r["vs_single_rel"] < (1e-12 if name in _EXACT else 2e-2), r
-        assert r["reload_mismatch"] == [], r
+        assert r["reload_mismatch"] == [] and r["reload_state_rel"] == 0.0, r
+        assert r["state_vs_single_rel"] < (1e-12 if name in _EXACT else 2e-2), r
         assert r["after_reload_step_diff"] == 0.0, r
     full = results[0]["full_shapes"]
     for n, shape in {**_SHAPES, "rep": (4096,)}.items():
@@ -514,3 +538,41 @@ def test_portable_import_into_a_plain_bitsandbytes_optimizer():
             got = _dequantize(raw, key, "cpu") if raw[key].dtype == torch.uint8 else raw[key]
             rel = ((got - want).norm() / want.norm()).item()
             assert rel < (2e-2 if optim_bits == 8 else 1e-7), (optim_bits, key, rel)
+
+
+@pytest.mark.parametrize("n", [300, 3000, 4096, 5000, 100])
+def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
+    # bitsandbytes' CUDA AdEMAMix 8-bit kernel reads the second EMA's block i at absmax1.view(-1)[(n + i * 256) // 256]
+    # (the CPU kernel: one row per EMA). Export / import must read and write that layout; emulated here on CPU.
+    import unsloth.models.fsdp2_bnb_optim as bo
+
+    monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: True)
+    import bitsandbytes as bnb
+
+    p = torch.nn.Parameter(torch.zeros(n))
+    opt = bnb.optim.AdEMAMix8bit([p], lr = 1e-3, min_8bit_size = 0)
+    p.grad = torch.ones(n)
+    opt.step()
+    raw = opt.state[p]
+    g = torch.Generator().manual_seed(n)
+    values = torch.stack([torch.randn(n, generator = g) * 1e-2, torch.randn(n, generator = g) * 3e-2])
+    bo._quantize_into(values, raw["qmap1"], raw["state1"], raw["absmax1"])
+    blocks = raw["absmax1"].shape[1]
+    flat = raw["absmax1"].reshape(-1)
+    code = raw["qmap1"].float()
+    j = torch.arange(n)
+    kernel = torch.stack(
+        [
+            code[raw["state1"][0].long()] * flat[j // 256],
+            code[raw["state1"][1].long()] * flat[(n + (j // 256) * 256) // 256],
+        ]
+    )
+    rel = ((kernel - values).norm(dim = 1) / values.norm(dim = 1)).max().item()
+    # n < 256: both EMAs share the one slot, the first quantized at the (larger) second's scale
+    assert rel < (5e-2 if n < 256 else 2e-2), rel
+    assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
+    if n % 256:
+        assert flat[2 * blocks - 1] == 0  # never written by the kernel
+    else:  # aligned: the same as one row per EMA
+        monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: False)
+        assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
