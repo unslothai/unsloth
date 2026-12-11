@@ -2680,6 +2680,7 @@ def _fp8_act_quant_per_row_kernel(
     HAS_UB: tl.constexpr,  # scale upper bound present
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
     row = tl.program_id(0).to(tl.int64)
@@ -2709,14 +2710,14 @@ def _fp8_act_quant_per_row_kernel(
     if ONE_BLOCK:
         y = tl.maximum(x / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
         y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
-        tl.store(y_row + offs, y.to(tl.float8e4nv), mask = offs < K)
+        tl.store(y_row + offs, _to_e4m3(y, RN_CAST), mask = offs < K)
     else:
         for k in range(0, K, BLOCK_K):
             mask = k + offs < K
             xk = tl.load(x_row + k + offs, mask = mask, other = 0.0).to(tl.float32)
             y = tl.maximum(xk / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
             y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
-            tl.store(y_row + k + offs, y.to(tl.float8e4nv), mask = mask)
+            tl.store(y_row + k + offs, _to_e4m3(y, RN_CAST), mask = mask)
     tl.store(s_ptr + row + tl.arange(0, 1), scale)
 
 
@@ -2816,6 +2817,7 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 HAS_UB = scale_ub is not None,
                 BLOCK_K = block_k,
                 ONE_BLOCK = block_k >= K,
+                RN_CAST = _FP8_RN_CAST,  # the route already requires a CUDA (non-ROCm) X
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
