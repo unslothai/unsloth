@@ -11170,7 +11170,7 @@ _FORCED_CALLS = {
         "<parameter=n>\n1\n</parameter>\n</function>\n</tool_call>",
     ),
 }
-_FORCED_CALLS["qwen_xml_text"] = _FORCED_CALLS["qwen_xml_token"]  # </parameter> as plain text
+_FORCED_CALLS["qwen_xml_text"] = _FORCED_CALLS["qwen_xml_token"]
 
 
 @pytest.mark.parametrize("fmt", list(_FORCED_CALLS))

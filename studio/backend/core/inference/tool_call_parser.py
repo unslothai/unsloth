@@ -1343,8 +1343,7 @@ def _strip_minimax_calls(text: str, *, final: bool) -> str:
 
 
 def _strip_seed_calls(text: str, *, final: bool) -> str:
-    """Seed-OSS wraps its <function=...> calls in <seed:tool_call>; the wrapper goes with them.
-    A linear scan: an unclosed opener ends the scan (dropped with its tail when ``final``)."""
+    """Strip <seed:tool_call> wrappers; an unclosed one takes its tail with it only when ``final``."""
     out, pos = [], 0
     while (start := text.find("<seed:tool_call>", pos)) >= 0:
         end = text.find("</seed:tool_call>", start)

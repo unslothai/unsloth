@@ -3953,8 +3953,7 @@ class InferenceOrchestrator:
                     turn = turn_stats.get("stats")
                     if isinstance(turn, dict):
                         # Read before the loop strips call markup, which hides a call the window cut.
-                        # A reply to a prefilled thought starts inside it (a second opener from
-                        # the worker reads the same), unless the turn resumes visible text.
+                        # A prefilled thought's reply starts inside it, unless visible text resumes.
                         if (
                             reasoning_prefilled
                             and getattr(last, "thought_spans", None) is None

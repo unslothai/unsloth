@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A forced or required ``tool_choice`` on MLX, decoded under a grammar as llama-server forces one:
-an optional thought, then the call (or calls) in the model's own markup, with typed arguments held
-to the tool's schema. No text before the call: with room for it a model can write prose until its
-token limit, since the grammar never lets it stop. A template whose own rendering of a call the
-grammar rejects gets no constraint."""
+"""Forced ``tool_choice`` on MLX: no prose before the call, or it runs to the token limit."""
 
 import itertools
 import json
@@ -20,8 +16,6 @@ logger = get_logger(__name__)
 
 @dataclass(frozen = True)
 class ForcedToolCall:
-    """The reply must call one of ``tools``; several calls only when ``parallel``."""
-
     tools: tuple
     parallel: bool = True
 
@@ -50,9 +44,6 @@ def build_forced_call_constraint(
     reasoning_markers = None,
     reply_keeps_special_tokens: bool = False,
 ):
-    """The constraint for ``forced``, or None (an unforced turn) when llguidance is missing, the
-    model's call markup has no grammar here, its template renders no call or writes one in a layout
-    the grammar does not take, the grammar cannot be bound to its tokenizer, or it does not compile."""
     from core.inference.chat_template_helpers import prompt_opens_reasoning_channel
     from core.inference.grammar_constraint import (
         LLGUIDANCE_AVAILABLE,
@@ -80,7 +71,6 @@ def build_forced_call_constraint(
     if not in_reasoning and (
         thinking_off or not any(markers[0] in t for t in _templates(tokenizer))
     ):
-        # No thought to offer: thinking is off (the template closed an empty one), or it never reasons.
         markers = ()
     for typed in (True, False):
         try:
@@ -97,7 +87,6 @@ def build_forced_call_constraint(
             return GrammarConstraint(
                 grammar,
                 tokenizer,
-                # A forced turn may think first, so it decodes as an unconstrained tool turn.
                 allows_reasoning = True,
                 strips_special_tokens = not reply_keeps_special_tokens,
             )
@@ -127,8 +116,7 @@ _TAG = re.compile(r"(<[^<>\s]+>)")
 
 
 class _Grammar:
-    """Lark rules for llguidance. An added token is referenced by id: llguidance never matches one
-    as text."""
+    """Lark rules. Added tokens are referenced by id: llguidance never matches them as text."""
 
     # Bounded: unbounded whitespace is a way to put the call off for good.
     SPACE = "/[ \\n]{1,4}/?"
@@ -179,10 +167,8 @@ class _Grammar:
         return name
 
     def until(self, marker: str) -> str:
-        """Any text, then ``marker``, ending at its first occurrence."""
         name = f"UNTIL_{len(self._rules)}"
         pieces = _TAG.split(marker)
-        # A closer ending in an added token: text cannot hold that token, so the text just ends there.
         token = self._token_id(pieces[-2]) if len(pieces) > 1 and not pieces[-1] else None
         if token is not None:
             text = self._regex(marker[: -len(pieces[-2])])
@@ -216,7 +202,6 @@ _NL = "\n"
 def _hermes_call(g: _Grammar, tool: dict, typed: bool) -> str:
     name = json.dumps(tool["function"]["name"], ensure_ascii = False)
     params = tool["function"].get("parameters")
-    # Arguments are an object even when the schema leaves its type out.
     args = g.json({"type": "object", **params} if isinstance(params, dict) else None, typed)
     # Spacing differs across templates in the Hermes family (none, a space, a newline).
     parts = [*map(g.lit, ("{", '"name":', name, ",", '"arguments":')), args, g.lit("}")]
@@ -250,7 +235,6 @@ _PROBE = {
 
 
 def _layout_refusal(tokenizer, inner, call) -> Optional[str]:
-    """Why the grammar cannot take a call as this model's own chat template writes it, if it cannot."""
     from core.inference.grammar_constraint import _cached_ll_tokenizer, _llg
 
     written = _own_rendered_call(tokenizer, inner)
@@ -258,7 +242,7 @@ def _layout_refusal(tokenizer, inner, call) -> Optional[str]:
         return "its chat template renders no call to check the grammar against"
     try:
         grammar = _Grammar(inner).build(call, ForcedToolCall((_PROBE,)), (), False, True)
-        # Raises for a tokenizer llguidance cannot read (a slow one), which the decode could not bind.
+        # Raises for a slow tokenizer llguidance cannot bind; the except below makes that a refusal.
         matcher = _llg.LLMatcher(_cached_ll_tokenizer(inner, len(inner)), grammar)
         ids = inner.encode(written, add_special_tokens = False)
         if all(matcher.consume_token(i) for i in ids) and matcher.is_accepting():
@@ -269,7 +253,6 @@ def _layout_refusal(tokenizer, inner, call) -> Optional[str]:
 
 
 def _own_rendered_call(tokenizer, inner) -> Optional[str]:
-    """A sample call as the template renders it, with the whitespace the template writes after it."""
     from core.inference.chat_template_helpers import _tokenizer_objects
 
     owners = {id(o): o for o in (*_tokenizer_objects(tokenizer), inner)}.values()

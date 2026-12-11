@@ -663,7 +663,6 @@ def test_after_a_turn_ended_only_the_last_turns_cut_thought_is_held(
     monkeypatch, persisted, stream, first, last, held
 ):
     turns = iter([[first], last])
-    # Each turn may spend all of max_tokens; together they pass it.
     stats = [
         {"usage": {"prompt_tokens": 600, "completion_tokens": n}, "finish_reason": f}
         for n, f in ((2_000, "stop"), (1_500, "length"))

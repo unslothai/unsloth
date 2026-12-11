@@ -5217,8 +5217,7 @@ def _client_catalog_keeps_passthrough(
     studio_names,
     ui_events = None,
 ) -> bool:
-    """Where the loop would refuse a client catalog, or the passthrough's call prefill forces a client
-    call on more models than the loop's grammar. ``ui_events`` None (a count) skips the confirm gate."""
+    """Whether a client catalog stays on the passthrough; ``ui_events`` None (a count) skips the gate."""
     from core.inference.chat_template_helpers import forced_tool_name
 
     tool_choice = getattr(payload, "tool_choice", None)
@@ -39640,8 +39639,7 @@ async def produce_openai_chat_completions(
         )
         _sf_client_beside = _client_tools_beside_studio_tools(payload, _sf_tools_to_use)
         _reject_missing_forced_tool(payload.tool_choice, _sf_tools_to_use + _sf_client_beside)
-        # Refuse the loop when nothing survived so built-in calls can't use the empty allow-list;
-        # a client-only or image-turn client catalog keeps the passthrough where it serves better.
+        # Refuse the loop when nothing survived: built-in calls must not use an empty allow-list.
         if not (_sf_tools_to_use or _sf_client_beside) or (
             payload.tools
             and (not _sf_tools_to_use or _sf_has_any_image)
@@ -39675,7 +39673,6 @@ async def produce_openai_chat_completions(
         # Derive confirm from permission_mode for CLI-forced loops (matches GGUF).
         _sf_effective_confirm = _permission_mode_confirm(payload)
         # Bypass, or auto with only always-safe tools, never prompts, so no stream is required.
-        # A client-only catalogue runs nothing here, so there is nothing to approve.
         if _sf_tools_to_use and _confirm_gate_has_no_channel(
             payload, _ui_events, _catalog_names(_sf_tools_to_use)
         ):
@@ -40204,7 +40201,6 @@ async def produce_openai_chat_completions(
                         )
                     _event_type = event.get("type")
                     if _event_type == "client_tool_calls":
-                        # The calling turn's own text; reasoning included, call markup stripped.
                         client_calls[:] = event["tool_calls"]
                         raw_text = event.get("content") or ""
                         prefilled = _sf_resumes_thought if continued else _sf_reasoning_prefilled

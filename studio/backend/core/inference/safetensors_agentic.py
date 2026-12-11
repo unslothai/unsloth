@@ -644,10 +644,9 @@ def run_safetensors_tool_loop(
     client_tool_names: frozenset = frozenset(),
     reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
 ) -> Generator[dict, None, None]:
-    """Yields status, content, tool_start and tool_end event dicts; content is cumulative text per turn.
-    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event.
-    ``reset_preview(prompt, tools)`` is the prompt's token count after a checkpoint reset, or None."""
-    # The caller runs its own tools, so they open none of Unsloth's paths here.
+    """Yields status, content, tool_start and tool_end event dicts; content is cumulative per turn.
+    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
+    # Client tools open none of Unsloth's paths here.
     studio_tools = tools
     if client_tool_names:
         studio_tools = [
@@ -1463,7 +1462,6 @@ def run_safetensors_tool_loop(
             novel_kept = 0
             novel_at_last_keep: dict = {}
             deduped: list = []
-            # Client calls the turn offers; an unoffered one is deduped like any other call.
             _client_offered = client_tool_names & set(_active_tool_names(active_tools))
             if not deduplicate_tool_calls:
                 deduped = tool_calls[:_MAX_TOOL_CALLS_PER_TURN]
@@ -1626,7 +1624,7 @@ def run_safetensors_tool_loop(
                 _keys.add(_spec.key)
                 _next += 1
 
-        # A forced turn offers one tool, so no other name runs; a dropped forced tool forces nothing.
+        # A forced turn runs only its tool; a dropped forced tool forces nothing.
         _forced = {forced_tool_name(tool_choice)} & _offered if _forced_turn else set()
         _turn_allowed = (_forced or None) if client_tool_names else None
         tool_controller.begin_batch()
@@ -1922,7 +1920,6 @@ def run_safetensors_tool_loop(
                             # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
                             + 2 * _dense_tokens(pending_args),
                         ) // (len(pending) + 1)
-                        # A page read alone may take the room a checkpoint reset would free.
                         if (
                             reset_preview is not None
                             and _host is not None
