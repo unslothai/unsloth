@@ -222,7 +222,6 @@ def _local_config(tmp, rank, config):
 
 
 def _zoo_checkpoint_routing():
-    """Load zoo's MoE checkpoint routing replay in this rank (as model load does)."""
     import importlib
     import importlib.util
 
@@ -345,7 +344,7 @@ def _transformers4_gpt_oss_contract():
     mod.GptOssTopKRouter.forward = router_forward
     mod.GptOssExperts.forward = experts_forward
     mod.GptOssMLP.forward = mlp_forward
-    # The experts declare their layout (transformers 4.x itself is recognized): at top_k == E the widths cannot.
+    # Declared: on 5.x the widths alone misread this layout at top_k == E.
     mod.GptOssExperts._unsloth_routing_weights_by_expert = True
 
 
@@ -403,7 +402,6 @@ def _case_family(
         model.train()
     epn.apply_expert_parallel(model, mesh)
     epn.EP_REPLAY_STATS.update(counts_stored = 0, counts_reused = 0)
-    # Rows whose top-k ids are not ascending: there slot order and expert-ID order differ.
     unsorted = []
     for block in tpn.moe_blocks_with_experts(model):
         router = block._modules.get("router") or block._modules.get("gate")
@@ -847,8 +845,6 @@ def test_ep_gpt_oss_dense_routing_weights_match_one_process():
 
 @pytest.mark.parametrize("arm", ("default", "chunked", "checkpoint", "idle_rank"))
 def test_ep_gpt_oss_dense_routing_weights_with_every_expert_selected(arm):
-    # top_k == E: dense expert-ID weights are as wide as slot-ordered ones, so only the experts' declared layout
-    # tells them apart. Read as slot weights, out-of-order ids pair each weight with another expert.
     kwargs = dict(
         repo = FAMILIES["gpt_oss"], dense_routing = True, overrides = dict(num_experts_per_tok = 4)
     )

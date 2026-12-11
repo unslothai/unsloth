@@ -799,11 +799,10 @@ def _ep_experts(shard, prior, hidden, index, weights):
     index = index.reshape(tokens, _route_width(index, tokens))
     dense = tpn._dense_routing(shard, index, weights)
     if dense:
-        # Slot order from here on, so checkpoint replay pairs each weight with its own expert.
+        # Slot order, so checkpoint replay pairs each weight with its own expert.
         weights = weights.gather(1, index)
     routing = tpn._moe_checkpoint_routing()
     if routing is not None:
-        # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
         index, weights = routing(shard.leaf, index, weights)
     group, ep = shard.group, shard.ep
     shard.calls += 1
