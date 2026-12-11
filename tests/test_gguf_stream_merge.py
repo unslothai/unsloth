@@ -7,6 +7,7 @@ import os
 import numpy as np
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -115,7 +116,7 @@ def test_requantizer_chunks_rows_without_changing_bytes():
     assert torch.equal(whole, chunked)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 @pytest.mark.parametrize("ggml_type", (2, 3, 8, 12, 13, 14))
 def test_requantizer_on_cuda_matches_the_cpu_bytes(ggml_type):
     # CUDA's tensor / scalar multiplies by a rounded reciprocal; the GPU merge must still write ggml's bytes.
