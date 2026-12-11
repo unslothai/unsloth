@@ -863,13 +863,45 @@ def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
     assert set(devices) == {"cuda:0", "cuda:1"}
 
 
+@pytest.mark.parametrize(
+    "name, routes",
+    [
+        ("Flux3Transformer2DModel", True),
+        ("Krea2Transformer2DModel", True),
+        ("ZImageTransformer2DModel", True),
+        ("WanTransformer3DModel", False),
+    ],
+)
+def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
+    """The shipped gfx1201 Linux table through the dispatch route, switch unset: FLUX.3 Klein, Krea-2 and Z-Image-Turbo
+    race (timed) and route; Wan keeps its incumbent there, and the same DiTs on gfx1201 Windows never race."""
+    from diffusers import WanTransformer3DModel
+
+    dits = [_wan_dit(), _wan_dit()]
+    for dit in dits:
+        dit.__class__ = type(name, (WanTransformer3DModel,), {})
+    seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1201")
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(_Pipe(dits[0]), _TARGET) == (4 if routes else 0)
+    assert bool(seen) == routes and all(s["timed"] for s in seen)
+    seen.clear()
+    monkeypatch.setattr(D.sys, "platform", "win32")
+    assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
+
+
 def test_rocm_auto_table_is_the_measured_one():
     """ROCM_AUTO_DITS as measured: gfx1151 Qwen-Image-2.1 and Wan on Linux, Qwen-Image-2.1 on Windows; gfx1201
-    Qwen-Image-2.1 on Linux."""
+    Qwen-Image-2.1, FLUX.3 Klein, Krea-2 and Z-Image-Turbo on Linux."""
     assert D.ROCM_AUTO_DITS == {
         ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
         ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
-        ("gfx1201", "linux"): {"QwenImage21Transformer2DModel"},
+        ("gfx1201", "linux"): {
+            "QwenImage21Transformer2DModel",
+            "Flux3Transformer2DModel",
+            "Krea2Transformer2DModel",
+            "ZImageTransformer2DModel",
+        },
     }
 
 
