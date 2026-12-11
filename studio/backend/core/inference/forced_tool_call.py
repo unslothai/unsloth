@@ -210,7 +210,12 @@ def _hermes_call(g: _Grammar, tool: dict, typed: bool) -> str:
 
 def _qwen_xml_call(g: _Grammar, tool: dict, typed: bool) -> str:
     function = tool["function"]
-    properties = (function.get("parameters") or {}).get("properties")
+    parameters = function.get("parameters") or {}
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict) and any(
+        key in parameters for key in ("$ref", "allOf", "anyOf", "oneOf")
+    ):
+        raise ValueError("arguments the XML grammar cannot list")
     params = []
     for name, schema in (properties if isinstance(properties, dict) else {}).items():
         opening = g.lit(f"<parameter={name}>\n")

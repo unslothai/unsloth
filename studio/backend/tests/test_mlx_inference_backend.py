@@ -11240,6 +11240,21 @@ def test_a_model_the_call_grammar_cannot_serve_gets_no_forced_constraint(monkeyp
     assert build_forced_call_constraint(forced, tokenizer, "p") is None
 
 
+def test_a_qwen_xml_tool_with_unlisted_arguments_gets_no_forced_constraint():
+    from core.inference.forced_tool_call import build_forced_call_constraint, pick_forced_tools
+
+    tokenizer = _char_tokenizer("<tool_call>", "</tool_call>", extra_chars = "_=</>ĠĊ")
+    tokenizer.chat_template = _FORCED_CALLS["qwen_xml_text"][0]
+    params = {
+        "$ref": "#/$defs/Args",
+        "$defs": {"Args": {"type": "object", "properties": {"path": {"type": "string"}}}},
+    }
+    tool = {"type": "function", "function": {"name": "read", "parameters": params}}
+    forced = pick_forced_tools({"read"}, [tool])
+    assert build_forced_call_constraint(forced, tokenizer, "p") is None
+    assert build_forced_call_constraint(pick_forced_tools({"lookup"}, [_LOOKUP]), tokenizer, "p")
+
+
 def test_forced_tools_reach_a_declaring_backend_and_its_one_at_a_time_decode():
     from core.inference import worker
     from core.inference.forced_tool_call import ForcedToolCall
