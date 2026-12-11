@@ -91,14 +91,20 @@ export async function warmTurnModel(
   const deadline = Date.now() + maxMs;
   while (stillWanted() && Date.now() < deadline) {
     let res: Response;
+    // A stalled request would hold the mic gate shut: it gets what is left of the deadline.
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - Date.now()));
     try {
       res = await authFetch("/api/inference/voice/judge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: "hello" }),
+        signal: abort.signal,
       });
     } catch {
       return;
+    } finally {
+      clearTimeout(timer);
     }
     const retry = Number(res.headers.get("retry-after"));
     if (res.status !== 503 || !(retry > 0)) return;

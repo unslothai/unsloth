@@ -934,11 +934,11 @@ class VoiceModels:
         now = time.monotonic()
         return any(now - seen < VOICE_USER_WINDOW_S for seen in self._voice_users.values())
 
-    def _unload_pick(self) -> bool:
+    def _unload_pick(self, name: Optional[str] = None) -> bool:
         from core.inference import voice_decisions
         from core.systemone import laya_runtime
 
-        name = voice_decisions.checkpoint_name()
+        name = name or voice_decisions.checkpoint_name()
         # Only the voice pick: a different resident model is System One's, not voice mode's.
         return bool(name) and laya_runtime.unload(only = name)
 
@@ -952,15 +952,19 @@ class VoiceModels:
 
     def fenced(self, since: int, fn, *args):
         """Run a decision begun at release generation ``since``; one that outlived a release leaves nothing loaded."""
-        from core.inference.voice_decisions import DecisionUnavailable
+        from core.inference.voice_decisions import DecisionUnavailable, checkpoint_name
 
         if self.release_generation != since:
             raise DecisionUnavailable("Voice mode ended")
+        # The pick can switch mid-call: the release has to drop the checkpoint this call loads.
+        name = checkpoint_name()
         try:
             return fn(*args)
         finally:
             if self.release_generation != since and not self._voice_in_use():
                 self._unload_pick()
+                if name:
+                    self._unload_pick(name)
 
     def note_decision_error(self, message: str) -> None:
         from core.inference import voice_decisions

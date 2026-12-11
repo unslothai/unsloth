@@ -579,6 +579,15 @@ def test_a_decision_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     models.fenced(since, models.judge, "hi")
     assert laya_runtime._loaded == pick
 
+    # The pick switches mid-call, then voice ends: the checkpoint that call loaded is the one dropped.
+    models.release_decision("bob")
+    laya_runtime._agent = laya_runtime._loaded = None
+    since = models.release_generation
+    models.note_voice_user("alice")
+    loads.append(lambda: (vd.set_checkpoint("laya-ft:v3"), models.release_decision("alice")))
+    models.fenced(since, models.judge, "hi")
+    assert laya_runtime._loaded is None and laya_runtime._agent is None
+
 
 def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     checkpoints, monkeypatch, tmp_path
