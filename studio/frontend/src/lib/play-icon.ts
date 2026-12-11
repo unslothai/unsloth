@@ -3,13 +3,17 @@
 
 import { createLucideIcon } from "lucide-react";
 
-// Play icon by Kryston Schwarze, CC BY 4.0.
+// Play (linear) from the Solar icon set, CC BY 4.0.
 // No fill on the path, so `fill-current` callers still get a solid triangle.
+// The glyph nearly fills its box, so it is drawn at 80% around the centre to sit at the size of
+// the icons beside it; the stroke keeps the caller's width.
 export const PlayIcon = createLucideIcon("play", [
   [
     "path",
     {
-      d: "M5 17.334V6.667c0-.88 0-1.32.185-1.58a1 1 0 0 1 .687-.412c.317-.04.705.166 1.48.58l10 5.333l.004.002c.857.457 1.286.686 1.427.99c.122.266.122.573 0 .839c-.141.305-.571.535-1.43.993l-10 5.333c-.777.414-1.164.62-1.48.58a1 1 0 0 1-.688-.412C5 18.653 5 18.213 5 17.333",
+      d: "M3 5.0329L3 18.9671C3 21.2763 5.53435 22.736 7.59662 21.6145L20.4086 14.6474C22.5305 13.4935 22.5305 10.5065 20.4086 9.35258L7.59661 2.38548C5.53435 1.26402 3 2.72368 3 5.0329Z",
+      transform: "translate(12 12) scale(0.8) translate(-12.6 -12)",
+      vectorEffect: "non-scaling-stroke",
       key: "play",
     },
   ],

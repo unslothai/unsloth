@@ -32,7 +32,7 @@ test("the character reply chips sit inside the composer, not on a band above it"
 
 test("every play glyph is the shared play icon", () => {
   const icon = read("lib/play-icon.ts");
-  assert.match(icon, /Play icon by Kryston Schwarze, CC BY 4\.0\./);
+  assert.match(icon, /Play \(linear\) from the Solar icon set, CC BY 4\.0\./);
   for (const file of [
     "features/chat/editor-preview/editor-preview-panel.tsx",
     "features/characters/chat/speaker-bar.tsx",
