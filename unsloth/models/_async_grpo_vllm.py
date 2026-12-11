@@ -84,8 +84,8 @@ _SNAPSHOT_PACK_BYTES = 64 << 20
 def _host_snapshot(tensors, dtype = None):
     """Copies `tensors` to host memory, packed into one flat host buffer per dtype, so the version keeps its values
     after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. An accelerator
-    group goes over in packs of at most `_SNAPSHOT_PACK_BYTES` (or its largest tensor), one transfer each. Built
-    outside inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
+    group goes over through one device buffer of `_SNAPSHOT_PACK_BYTES` (or its largest tensor), one transfer per
+    pack. Built outside inference mode: vLLM scales LoRA B in place on the engine thread, which an inference tensor refuses."""
     import torch
     with torch.inference_mode(False), torch.no_grad():
         groups = {}
@@ -101,20 +101,22 @@ def _host_snapshot(tensors, dtype = None):
             else:
                 total = sum(tensor.numel() for _, tensor in items)
                 limit = max(
-                    _SNAPSHOT_PACK_BYTES // torch.empty((), dtype = target).element_size(),
+                    _SNAPSHOT_PACK_BYTES // target.itemsize,
                     max(tensor.numel() for _, tensor in items),
                 )
                 flat = torch.empty(total, dtype = target, device = "cpu")
-                start = end = 0
-                while start < total:
-                    pack, size = [], 0
-                    while end < len(items) and (not pack or size + items[end][1].numel() <= limit):
-                        pack.append(items[end][1].reshape(-1).to(target))
-                        size += pack[-1].numel()
-                        end += 1
-                    # Converted and packed on the device per pack, so only one pack is live at a time.
-                    flat[start : start + size].copy_(torch.cat(pack))
-                    start += size
+                # One device buffer reused per pack; copy_ casts and gathers strided tensors into it.
+                staging = torch.empty(min(limit, total), dtype = target, device = device)
+                start = size = 0
+                for _, tensor in items:
+                    if size + tensor.numel() > limit:
+                        flat[start : start + size].copy_(staging[:size])
+                        start, size = start + size, 0
+                    staging[size : size + tensor.numel()].view(tensor.shape).copy_(tensor)
+                    size += tensor.numel()
+                if size:
+                    flat[start : start + size].copy_(staging[:size])
+                del staging
             offset = 0
             for name, tensor in items:
                 size = tensor.numel()

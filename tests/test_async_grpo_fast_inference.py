@@ -1819,8 +1819,8 @@ def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype)
     staging = torch.cuda.max_memory_allocated() - before
     for name, value in out.items():
         assert torch.equal(value, expected[name])
-    # Converted tensors of one pack plus their concatenation; the whole group would be 128 to 512 MiB.
-    assert staging <= 2 * pack, f"device staging peak {staging / 2**20:.1f} MiB"
+    # One pack-sized staging buffer; the whole group would be 128 to 512 MiB.
+    assert staging <= pack, f"device staging peak {staging / 2**20:.1f} MiB"
 
 
 def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
