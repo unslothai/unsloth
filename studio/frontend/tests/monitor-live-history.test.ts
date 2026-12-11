@@ -129,7 +129,6 @@ test("throughput sums live streams and adds only the phases a finished reply was
         percent: 75,
       },
     }),
-    // Already on the chart while it streamed: its final rate must not stack on the next reply.
     entry({
       id: "seen",
       status: "completed",
@@ -137,7 +136,6 @@ test("throughput sums live streams and adds only the phases a finished reply was
       tok_per_sec: 50,
       prompt_tok_per_sec: 900,
     }),
-    // Started and finished between polls.
     entry({
       id: "missed",
       status: "completed",
@@ -157,7 +155,6 @@ test("throughput sums live streams and adds only the phases a finished reply was
     entry({ id: "load", kind: "lifecycle", event: "load", status: "running" }),
   ]);
   assert.deepEqual(throughputAt(api, previous), { decode: 90, prefill: 2700 });
-  // Without a previous poll nothing counts as just finished.
   assert.deepEqual(throughputAt(api, null), { decode: 42, prefill: 2000 });
   assert.deepEqual(throughputAt(null, null), { decode: null, prefill: null });
 });
@@ -253,7 +250,6 @@ test("context fill reads the live request first, then the latest finished one", 
   assert.equal(fill?.entry.id, "live");
   assert.equal(fill?.contextLength, 8192);
   assert.deepEqual([fill?.cached, fill?.prompt, fill?.output], [50, 2950, 0]);
-  // While it streams, the ring counts output as it arrives, not only at the final usage report.
   const streaming = contextFill(
     response([
       finished,
@@ -262,7 +258,6 @@ test("context fill reads the live request first, then the latest finished one", 
   );
   assert.equal(streaming?.output, 420);
   assert.equal(contextFill(response([entry({ prompt_tokens: null })])), null);
-  // A short request that started later and already finished does not take over the ring.
   const quick = entry({ id: "quick", started_at: 200, prompt_tokens: 50 });
   assert.equal(contextFill(response([live, quick]))?.entry.id, "live");
 });
@@ -282,7 +277,6 @@ test("a kept model's request never borrows the primary model's context size", ()
     },
   });
   const primary = entry({ id: "primary", started_at: 100, prompt_tokens: 300 });
-  // No size of its own yet: skipped rather than measured against the primary's 8192.
   assert.equal(contextFill(response([primary, kept]))?.entry.id, "primary");
   const sized = { ...kept, context_length: 32_768 };
   const fill = contextFill(response([primary, sized]));
@@ -295,7 +289,6 @@ test("energy keeps a running total and skips long gaps", () => {
   totals = accumulateEnergy(totals, sample(0, 100), sample(3600, 100));
   totals = accumulateEnergy(totals, sample(3600, 100), sample(7200, 300));
   assert.ok(Math.abs((totals["0"] ?? 0) - 0.3) < 1e-9);
-  // The total outlives the 15-minute chart history: 20 minutes at 100 W is 33.3 Wh.
   let long: Record<string, number> = {};
   for (let second = 1; second <= 1200; second += 1) {
     long = accumulateEnergy(

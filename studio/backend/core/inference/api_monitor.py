@@ -217,7 +217,6 @@ class ApiMonitorEntry:
     first_token_monotonic: Optional[float] = None
     # Tool cards count for TTFT but not the token-rate clock.
     first_decode_monotonic: Optional[float] = None
-    # Streamed deltas since the first; a live rate for the Monitor page until engine timings land.
     stream_deltas: int = 0
     prompt_ms: Optional[float] = None
     tok_per_sec: Optional[float] = None
@@ -263,7 +262,7 @@ class ApiMonitorEntry:
             and self.first_decode_monotonic is not None
             and self.stream_deltas > 1
         ):
-            # A delta is about one token on llama-server; streamers that batch tokens read low.
+            # About one token per delta on llama-server.
             gen_s = time.monotonic() - self.first_decode_monotonic
             if gen_s > 0.25:
                 live_tok_per_sec = (self.stream_deltas - 1) / gen_s
@@ -768,7 +767,7 @@ class ApiMonitor:
                 entry.first_token_monotonic = now
             if decoded and entry.first_decode_monotonic is None:
                 entry.first_decode_monotonic = now
-            # Reasoning and tool-call deltas land here, not in append_reply; count them for the live rate.
+            # Reasoning deltas skip append_reply.
             if decoded and entry.status == "running":
                 entry.stream_deltas += 1
             entry.running_phase = "token_generation" if decoded else None

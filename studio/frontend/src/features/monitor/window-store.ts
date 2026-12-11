@@ -10,7 +10,6 @@ export const CUSTOM_WINDOW_MIN_MINUTES = 1;
 // Charts redraw every second; past two hours the history costs more than it shows.
 export const CUSTOM_WINDOW_MAX_MINUTES = 120;
 
-/** Whole minutes in range, or null for no custom window. */
 export function normalizeCustomMinutes(value: unknown): number | null {
   const minutes = typeof value === "string" ? Number(value) : value;
   if (typeof minutes !== "number" || !Number.isFinite(minutes)) {
@@ -23,7 +22,6 @@ export function normalizeCustomMinutes(value: unknown): number | null {
   return Math.min(CUSTOM_WINDOW_MAX_MINUTES, whole);
 }
 
-/** The picker's windows: the presets plus the custom one when it adds a new length. */
 export function monitorWindows(customMinutes: number | null): number[] {
   const windows: number[] = [...MONITOR_WINDOWS_MS];
   const custom = normalizeCustomMinutes(customMinutes);
@@ -34,7 +32,6 @@ export function monitorWindows(customMinutes: number | null): number[] {
   return windows;
 }
 
-/** Longest window the picker offers, so history keeps enough samples for it. */
 export function retainWindowMs(customMinutes: number | null): number {
   return Math.max(...monitorWindows(customMinutes));
 }
@@ -63,7 +60,6 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
         const customMinutes = normalizeCustomMinutes(minutes);
         set((state) => ({
           customMinutes,
-          // A new custom length is what the user wants to look at next.
           windowMs:
             customMinutes != null
               ? customMinutes * 60_000
@@ -78,7 +74,6 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
   ),
 );
 
-/** The selected window, falling back when a saved custom one was removed. */
 export function selectedWindowMs(
   windowMs: number,
   customMinutes: number | null,

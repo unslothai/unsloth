@@ -106,10 +106,7 @@ function maxOf(values: readonly (number | null)[]): number | null {
   return best;
 }
 
-/**
- * At most `limit` points for long windows: each bucket keeps its last reading,
- * with token rates at the bucket's peak so a short reply still shows.
- */
+/** Buckets keep their last reading and peak token rates, so a short reply still shows. */
 export function thinSamples(
   samples: readonly MonitorSample[],
   limit: number,
@@ -119,7 +116,6 @@ export function thinSamples(
   }
   const size = Math.ceil(samples.length / limit);
   const thinned: MonitorSample[] = [];
-  // Buckets end on the newest sample so the live edge never lags.
   for (let end = samples.length; end > 0; end -= size) {
     const bucket = samples.slice(Math.max(0, end - size), end);
     const last = bucket[bucket.length - 1];
@@ -350,7 +346,6 @@ export function contextFill(
   return null;
 }
 
-/** Watt-hours under the power curve; a gap longer than `maxGapMs` is not integrated across. */
 /** Adds one sample pair to per-GPU watt-hours; a gap longer than `maxGapMs` is not integrated across. */
 export function accumulateEnergy(
   totals: Readonly<Record<string, number>>,

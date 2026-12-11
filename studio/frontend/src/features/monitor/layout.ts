@@ -18,11 +18,7 @@ export function clampSpan(value: number): WidgetSpan {
   ) as WidgetSpan;
 }
 
-/**
- * The saved order applied to the cards present now. A card the saved order
- * does not know (a new GPU, a Detailed-only card) lands right after the card
- * that precedes it by default, so it shows up where a fresh layout puts it.
- */
+/** Unknown cards (a new GPU, Detailed-only cards) land after their default predecessor. */
 export function arrangeWidgets(
   defaults: readonly string[],
   saved: readonly string[],
@@ -48,7 +44,6 @@ export function arrangeWidgets(
   return result;
 }
 
-/** `order` with `id` moved into `target`'s slot. */
 export function moveWidget(
   order: readonly string[],
   id: string,
@@ -65,7 +60,6 @@ export function moveWidget(
   return next;
 }
 
-/** Merges the arranged order into the saved one, keeping cards absent now. */
 export function mergeOrder(
   saved: readonly string[],
   arranged: readonly string[],

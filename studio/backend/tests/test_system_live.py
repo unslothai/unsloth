@@ -162,7 +162,6 @@ def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
     assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
     assert monitor.get(entry_id)["live_completion_tokens"] == 21
 
-    # A full-response append is not a streamed delta.
     monitor.append_reply(entry_id, "rest", stamp_first_token = False)
     assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20.0)
 
@@ -177,7 +176,6 @@ def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):
     monitor = ApiMonitor()
     entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
 
-    # A thinking model streams reasoning first, through mark_first_token only.
     for _ in range(11):
         monitor.mark_first_token(entry_id)
         clock["now"] += 0.1
@@ -191,7 +189,6 @@ def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):
     assert monitor.get(entry_id)["live_completion_tokens"] == 21
     assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(20 / 2.1, abs = 0.01)
 
-    # Output the model did not decode is not a token.
     monitor.mark_first_token(entry_id, decoded = False)
     assert monitor.get(entry_id)["live_completion_tokens"] == 21
 
@@ -202,7 +199,6 @@ def test_streamed_tool_call_deltas_count_toward_the_live_rate(monkeypatch):
     monitor = ApiMonitor()
     entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
 
-    # A tool-only stream never reaches append_reply.
     for position in range(11):
         monitor.accumulate_openai_tool_call(
             entry_id,

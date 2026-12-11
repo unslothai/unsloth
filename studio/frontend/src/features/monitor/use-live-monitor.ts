@@ -30,7 +30,6 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
-  /** Watt-hours per GPU key since Monitor first opened this session. */
   energyWh: Record<string, number>;
 }
 

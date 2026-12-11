@@ -77,7 +77,7 @@ def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
 
 
 def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
-    # Loopback is left out: it carries Studio's own traffic to llama-server, not the network.
+    # Loopback is Studio's own traffic to llama-server.
     try:
         per_nic = psutil.net_io_counters(pernic = True)
     except Exception as e:
@@ -117,7 +117,6 @@ def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[flo
                     )
                 )
         except Exception:
-            # A child that exited mid-walk drops out of this sample.
             continue
     return rows, started_at
 
@@ -139,7 +138,7 @@ def _take_sample() -> _Sample:
 def _rate(now: Optional[int], before: Optional[int], seconds: float) -> Optional[float]:
     if now is None or before is None:
         return None
-    # Counters reset on a NIC or disk going away; a negative delta is not a reading.
+    # Counters reset when a NIC or disk goes away.
     return round(max(0, now - before) / seconds, 1)
 
 
@@ -279,7 +278,7 @@ _software: Optional[tuple[float, dict[str, Optional[str]]]] = None
 
 
 def software_versions() -> dict[str, Optional[str]]:
-    # Rechecked every few minutes: an update swaps llama.cpp in place.
+    # An update swaps llama.cpp in place.
     global _software
     with _software_lock:
         if _software is not None and time.monotonic() - _software[0] < SOFTWARE_TTL_S:
@@ -391,5 +390,5 @@ def get_live_counters(current_subject: str = Depends(get_current_subject)) -> di
             _reading = build_reading(sample, _previous)
             _previous = sample
         reading = _reading
-    # Outside the counters lock: the first nvidia-smi read can take a while.
+    # Outside the lock: the first nvidia-smi read is slow.
     return {**reading, "software": software_versions()}

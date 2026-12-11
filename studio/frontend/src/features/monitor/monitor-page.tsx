@@ -108,7 +108,6 @@ const VIEW_OPTIONS = [
   { value: "overview", label: "Overview" },
   { value: "detailed", label: "Detailed" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
-// About one point per chart pixel at the page's widest.
 const MAX_CHART_POINTS = 900;
 
 type HeaderStatus = {
@@ -1339,7 +1338,6 @@ function RequestsCard({
   );
 }
 
-/** The floating Live monitor card that follows the user around Studio. */
 function LiveMonitorToggle(): ReactElement {
   const t = useT();
   const isOpen = useMonitorOverlayStore((state) => state.isOpen);
@@ -1381,7 +1379,6 @@ function IconButton({
   icon: IconSvgElement;
   onClick: () => void;
   pressed?: boolean;
-  /** Glyphs differ in how much of their box they fill; this evens out their weight. */
   sizePx?: number;
 }): ReactElement {
   return (

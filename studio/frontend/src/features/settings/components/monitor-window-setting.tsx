@@ -12,7 +12,6 @@ import { useT } from "@/i18n";
 import { type ReactElement, useEffect, useState } from "react";
 import { SettingsRow } from "./settings-row";
 
-/** A user-chosen window beside 1m / 5m / 15m on the Monitor page; empty turns it off. */
 export function MonitorWindowSetting(): ReactElement {
   const t = useT();
   const customMinutes = useMonitorWindowStore((state) => state.customMinutes);

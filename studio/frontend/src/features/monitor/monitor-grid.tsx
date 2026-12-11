@@ -45,7 +45,6 @@ const SPAN_CLASS: Record<WidgetSpan, string> = {
   4: "@2xl/page:col-span-2 @5xl/page:col-span-4",
 };
 const HEIGHT_STEP_PX = 8;
-// Grab strips straddling each border, plus the corners; the bottom-right corner is the visible handle.
 const EDGES = [
   {
     key: "top",
@@ -143,7 +142,7 @@ function WidgetFrame({
   const span = shown?.span ?? widget.span;
   const height = shown?.height;
 
-  /** `sx` / `sy`: which way the dragged edge grows the card (0 leaves that axis alone). */
+  /** `sx` / `sy`: growth direction per axis; 0 leaves it alone. */
   function startResize(
     event: PointerEvent<HTMLElement>,
     sx: -1 | 0 | 1,
@@ -251,7 +250,6 @@ function WidgetFrame({
     >
       {widget.element}
       {editing && (
-        // The whole card is the drag surface; the grip button is its keyboard twin.
         <div className="absolute inset-0 z-10 cursor-grab rounded-2xl border-2 border-dashed border-muted-foreground/35 bg-foreground/[0.02] active:cursor-grabbing">
           {EDGES.map((edge) => (
             <div
@@ -405,7 +403,6 @@ export function MonitorGrid({
   );
 }
 
-/** Edit-mode bar: how to rearrange, the hidden cards to bring back, reset. */
 export function LayoutEditBar({
   widgets,
   onDone,
@@ -463,7 +460,6 @@ export function LayoutEditBar({
   );
 }
 
-/** Shown outside edit mode so hidden cards are never out of reach. */
 export function HiddenCardsHint({
   widgets,
   onShow,

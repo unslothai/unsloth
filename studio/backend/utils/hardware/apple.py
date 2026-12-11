@@ -217,7 +217,6 @@ class _SMCConnection:
         keys = [key for key in self._all_keys() if key.startswith(("Tg", "Tp", "Te"))]
         readable = [key for key in keys if self.read_float(key) is not None]
         self.gpu_keys = [key for key in readable if key.startswith("Tg")]
-        # Apple Silicon: "Tp*" performance-core and "Te*" efficiency-core dies.
         self.cpu_keys = [key for key in readable if not key.startswith("Tg")]
 
     def _open(self) -> int:
