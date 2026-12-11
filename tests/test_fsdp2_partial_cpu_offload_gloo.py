@@ -410,3 +410,27 @@ def test_auto_cpu_offload_plan_prices_the_marked_optimizer_the_trainer_builds(mo
     budget = seen["fixed"] + sum(seen["units"])  # all three blocks fit with packed moments
     assert run("adamw_4bit_unsloth", budget) == 0
     assert run("adamw_torch", budget) >= 1  # float32 moments: the same budget offloads blocks
+
+
+def test_auto_cpu_offload_plan_prices_the_marked_optimizer_with_its_optim_args():
+    """embedding_bits / min_4bit_numel in optim_args change what AdamW4bit allocates: the plan reads them too, so
+    it never charges less than the optimizer builds."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    emb, head = torch.nn.Embedding(1000, 64), torch.nn.Linear(64, 1000, bias = False)
+    model = torch.nn.Sequential(emb, torch.nn.Linear(64, 128, bias = False), head)
+    model.get_input_embeddings = lambda: emb
+    model.get_output_embeddings = lambda: head
+    charge = lambda optim_args: sum(
+        state(p) * p.numel()
+        for state in [perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2, optim_args)]
+        for p in model.parameters()
+    )
+    packed = charge("unsloth_adamw_4bit")
+    assert charge(None) == packed
+    body = model[1].weight
+    body_bytes = perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2)(body) * body.numel()
+    # float32 moments for both tables, and for every weight under a 100000-element threshold
+    assert charge("unsloth_adamw_4bit,embedding_bits=32") == 8 * 2 * 64000 + body_bytes
+    assert charge("unsloth_adamw_4bit,min_4bit_numel=100000") == 8 * sum(
+        p.numel() for p in model.parameters()
+    )

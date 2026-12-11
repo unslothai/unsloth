@@ -136,6 +136,8 @@ class FSDP2Config:
     wrap_generate: bool = True
     # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
     optim: Optional[str] = None
+    # args.optim_args for that plan (AdamW4bit embedding_bits / min_4bit_numel, Muon momentum_8bit).
+    optim_args: Optional[str] = None
 
     @classmethod
     def from_env(cls):
@@ -2595,6 +2597,7 @@ def _auto_cpu_offload_units(
     prefetch = (0, 0),
     on_cpu = (),
     optim = None,
+    optim_args = None,
 ):
     from .fsdp2_perf import auto_cpu_offload_units, optimizer_state_bytes
 
@@ -2621,6 +2624,7 @@ def _auto_cpu_offload_units(
         prefetch,
         on_cpu,
         optim,
+        optim_args,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
@@ -3301,6 +3305,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
                 on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
                 optim = config.optim,
+                optim_args = config.optim_args,
             )
         wrapped = shard_model_layout(
             model,
@@ -8000,6 +8005,7 @@ def native_fsdp2_trainer_setup(
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
         config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
+        config.optim_args = getattr(training_args, "optim_args", None) if config.optim else None
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)
