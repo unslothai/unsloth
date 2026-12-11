@@ -329,6 +329,19 @@ def test_a_dedicated_repo_resolves_by_header_with_its_quants(hub):
     acm.require_runnable(model, "asr")
 
 
+def test_a_speech_to_text_model_refused_from_the_main_slot_names_where_it_runs(hub):
+    repo = "someone/AudioCPP-Voxtral-GGUF"
+    _put(_snapshot(hub, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime"))
+    message = acm.asr_refusal(repo)
+    assert message.startswith("AudioCPP-Voxtral-GGUF is a speech-to-text model.")
+    for place in ("Transcribe page", "/v1/audio/transcriptions", "Settings > Voice"):
+        assert place in message
+    tts = "someone/Kokoro-GGUF"
+    _put(_snapshot(hub, tts), "kokoro-q8_0.gguf", _gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC))
+    assert acm.asr_refusal(tts) is None
+    assert acm.asr_refusal("unsloth/Qwen3-0.6B-GGUF") is None
+
+
 def test_an_unknown_family_follows_its_spec_tasks_or_is_refused(hub):
     for family, tasks, task, server in (
         ("new_tts", ["tts", "clone"], "tts", "tts"),

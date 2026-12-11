@@ -96,7 +96,6 @@ import {
   MTMD_STT_MODELS,
   RECOMMENDED_STT_MODELS,
   STT_CONTEXT_LENGTHS,
-  STT_PICKER_MODELS,
   type SttModel,
   getSttModelRepo,
   isCuratedSttModel,
@@ -107,6 +106,7 @@ import {
   sttModelSize,
   sttListedQuantDownloaded,
   sttModelVariant,
+  sttPickerModels,
   sttShownVariant,
   type TtsEngine,
   useVoiceSettingsStore,
@@ -156,11 +156,13 @@ function SttModelPicker({
   value,
   language,
   downloadedModels,
+  audioCppModels,
   onChange,
 }: {
   value: SttModel;
   language: string;
   downloadedModels: ReadonlySet<string>;
+  audioCppModels: readonly string[];
   onChange: (model: SttModel) => void;
 }) {
   const t = useT();
@@ -210,9 +212,13 @@ function SttModelPicker({
     ownerScope: "all",
   });
 
+  const pickerModels = useMemo(
+    () => sttPickerModels(audioCppModels),
+    [audioCppModels],
+  );
   const items = useMemo(() => {
     if (!debouncedQuery) {
-      const defaults: string[] = STT_PICKER_MODELS.filter((model) =>
+      const defaults: string[] = pickerModels.filter((model) =>
         isSttModelLanguageCompatible(model, language),
       );
       if (!defaults.includes(value)) {
@@ -222,7 +228,7 @@ function SttModelPicker({
     }
     // Listed models match by name; the Hub search below only finds Whisper repos.
     const needle = debouncedQuery.toLowerCase();
-    const ids: string[] = STT_PICKER_MODELS.filter(
+    const ids: string[] = pickerModels.filter(
       (model) =>
         (sttModelName(model).toLowerCase().includes(needle) ||
           model.toLowerCase().includes(needle)) &&
@@ -245,7 +251,7 @@ function SttModelPicker({
       }
     }
     return ids;
-  }, [debouncedQuery, language, results, value]);
+  }, [debouncedQuery, language, pickerModels, results, value]);
 
   const selectModel = async (model: string) => {
     if (!isSttModelId(model) || validating) {
@@ -713,6 +719,9 @@ export function VoiceTab() {
   const [downloadedSttModels, setDownloadedSttModels] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const [audioCppSttModels, setAudioCppSttModels] = useState<
+    readonly string[]
+  >([]);
   // Was a bare two-sample delta over ~800ms with no window or stability gate,
   // so one throttled timer or bursty poll set the displayed speed outright.
   // Model whose download this tab watched; completion auto-loads it.
@@ -815,6 +824,11 @@ export function VoiceTab() {
               status.mtmd,
               status.audiocpp,
             ].flatMap((engine) => engine?.downloaded_models ?? []),
+          ),
+        );
+        setAudioCppSttModels(
+          (status.audiocpp?.downloaded_models ?? []).filter(
+            (model) => sttEngineFor(model) === "audiocpp",
           ),
         );
         // A curated model prefers the GGUF (whisper.cpp) engine, but without whisper-server the
@@ -1433,6 +1447,7 @@ export function VoiceTab() {
                   value={sttModel}
                   language={dictationLanguage}
                   downloadedModels={downloadedSttModels}
+                  audioCppModels={audioCppSttModels}
                   onChange={(next) => {
                     if (next !== sttModel) {
                       void unloadSttModel().catch(() => {});

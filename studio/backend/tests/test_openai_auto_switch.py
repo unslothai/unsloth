@@ -804,6 +804,46 @@ def test_switch_off_refuses_an_audio_cpp_model_that_is_not_loaded(monkeypatch, a
     assert excinfo.value.headers["X-Unsloth-Problem"].startswith(problem) and rec.calls == []
 
 
+@pytest.fixture
+def _asr_gguf(tmp_path, monkeypatch):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    repo = "someone/AudioCPP-Voxtral-GGUF"
+    gguf = _put(_snapshot(tmp_path, repo), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime"))
+    assert acm.resolve(repo, network = False).task == "asr"
+    yield repo, str(gguf)
+    acm.forget()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_speech_to_text_model_named_on_a_chat_route_says_where_it_runs(
+    monkeypatch, _asr_gguf, enabled
+):
+    repo, gguf = _asr_gguf
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend("unsloth/A-GGUF"), (gguf, "Q8_0", repo), enabled = enabled
+    )
+    monkeypatch.setattr(inference_route.account_access, "managed_account", lambda: False)
+    with pytest.raises(HTTPException) as excinfo:
+        _run_hook(repo)
+    assert excinfo.value.status_code == 400
+    assert "speech-to-text" in excinfo.value.detail
+    assert "/v1/audio/transcriptions" in excinfo.value.detail
+    assert rec.calls == [] and backend.model_identifier == "unsloth/A-GGUF"
+
+
 def test_known_unloaded_model_switches_once(monkeypatch):
     backend, rec = _wired(
         monkeypatch, _FakeBackend("unsloth/A-GGUF"), ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF")

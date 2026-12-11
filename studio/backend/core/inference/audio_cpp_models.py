@@ -3662,10 +3662,24 @@ def require_runnable(model: AudioCppModel, task: Optional[str] = None) -> None:
     if task in ("tts", "music") and model.task not in ("tts", "music", "sep"):
         if model.task == "asr":
             raise AudioCppModelError(
-                f"{model.display_name} is a speech-to-text model; choose it for dictation in "
-                "Settings, then Voice."
+                f"{model.display_name} is a speech-to-text model. Use it on the Transcribe page, "
+                "through /v1/audio/transcriptions, or pick it for dictation in Settings > Voice."
             )
         raise AudioCppModelError(f"{model.display_name} is not a speech or music model.")
+
+
+def asr_refusal(identifier: Optional[str]) -> Optional[str]:
+    try:
+        model = resolve(identifier, network = False)
+    except Exception:  # noqa: BLE001 - not resolvable from the cache: not an audio.cpp model
+        return None
+    if model is None or model.task != "asr":
+        return None
+    try:
+        require_runnable(model, "tts")
+    except AudioCppModelError as exc:
+        return str(exc)
+    return None
 
 
 def repo_of(identifier: Optional[str]) -> Optional[str]:
