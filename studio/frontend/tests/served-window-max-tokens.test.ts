@@ -253,6 +253,11 @@ test("the Max Tokens slider reaches a served window off the 64 grid", () => {
   assert.equal(snap(32_768, 64, 64, 32_768), 32_768);
   assert.equal(snap(32_704, 64, 64, 32_768), 32_704);
   assert.equal(snap(64, 64, 64, 100), 64);
+  // Fractional steps: the grid point one step below max must stay selectable.
+  assert.equal(snap(1.35, 0.05, 0.25, 1.4), 1.35);
+  assert.equal(snap(0.9, 0.05, 0.25, 0.95), 0.9);
+  assert.equal(snap(0.93, 0.01, 0, 0.94), 0.93);
+  assert.equal(snap(1.4, 0.05, 0.25, 1.4), 1.4);
   assert.match(
     readSrc("features/chat/chat-settings-sheet.tsx"),
     /onChange\(snapSliderToStep\(v, step, min, max\)\)/,

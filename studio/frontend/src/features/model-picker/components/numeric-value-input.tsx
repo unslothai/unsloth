@@ -28,8 +28,11 @@ export function snapToStep(
 }
 
 // Radix snaps to min + k*step, so an off-grid max is otherwise unreachable by drag or End.
+// The tolerance keeps max - step itself: 1.4 - 0.05 evaluates just under 1.35.
 export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
-  return value > min && value > max - step ? max : snapToStep(value, step, min, max);
+  return value > min && value > max - step + step * 1e-9
+    ? max
+    : snapToStep(value, step, min, max);
 }
 
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
