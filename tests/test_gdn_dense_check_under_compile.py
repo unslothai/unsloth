@@ -208,3 +208,51 @@ def test_deferred_dense_check_runs_at_a_bounded_shape(harness, monkeypatch):
     assert log[0] == ("packed", (1, 4096))
     assert log[1][0] == "dense" and log[1][1] == (max_b, max_t) and max_b * max_t < 4 * 2048
     assert B._GDN_DENSE[0] is True
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_float32_on_rocm_gfx11_keeps_the_stock_path_after_a_bf16_check(
+    harness, monkeypatch, blocked
+):
+    monkeypatch.setattr(B, "_rocm_fp32_fault_devices", lambda: frozenset({0}), raising = False)
+    if blocked:
+        monkeypatch.setattr(
+            B, "_gdn_fp32_faults", lambda q: q.dtype == torch.float32, raising = False
+        )
+    layer = _layer(monkeypatch)
+    x = torch.ones(1, 8, 4, dtype = torch.bfloat16, requires_grad = True)
+    layer(x, cu_seqlens = torch.tensor([0, 4, 8], dtype = torch.int32)).sum().backward()
+    wrapped = torch.compile(layer, backend = "aot_eager")
+    op, fallback = B._GDN_STATS["op"], B._GDN_STATS["fallback"]
+    _step(wrapped, 2, 8, packed = False)
+    assert (B._GDN_STATS["op"] == op) == blocked
+    assert (B._GDN_STATS["fallback"] > fallback) == blocked
+    op = B._GDN_STATS["op"]
+    x = torch.ones(2, 8, 4, dtype = torch.bfloat16, requires_grad = True)
+    wrapped(x).sum().backward()
+    assert B._GDN_STATS["op"] > op
+
+
+@pytest.mark.parametrize(
+    "hip, archs, expected",
+    [
+        (None, ("gfx1151",), frozenset()),
+        ("7.2", ("gfx942", "gfx950"), frozenset()),
+        ("7.2", ("gfx942:sramecc+:xnack-", "gfx1151:xnack-", "gfx1100"), frozenset({1, 2})),
+    ],
+)
+def test_rocm_fp32_fault_devices(monkeypatch, hip, archs, expected):
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(archs))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(gcnArchName = archs[index]),
+    )
+    assert B._rocm_fp32_fault_devices() == expected
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [expected])
+    for index in range(len(archs)):
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            q = types.SimpleNamespace(dtype = dtype, device = torch.device("cuda", index))
+            assert B._gdn_fp32_faults(q) == (dtype == torch.float32 and index in expected)
+    assert not B._gdn_fp32_faults(torch.ones(1))
