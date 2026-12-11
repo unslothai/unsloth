@@ -521,9 +521,8 @@ def _xformers_runs_on(index: int) -> bool:
     if index not in _XFORMERS_PROBED:
         if _compiling():
             return False  # never probe inside a traced region; SDPA is always valid
-        # Any failure latches, out of memory included: a later flip would recompile traced blocks on this dict,
-        # could change backend between a checkpointed forward and its recompute, and would re-run a probe that
-        # synchronizes (invalid inside CUDA graph capture) on every call while memory stays short.
+        # Any failure latches, OOM included: a later flip would recompile traced blocks and could change the
+        # backend between a checkpointed forward and its recompute; re-probing syncs, which CUDA graph capture forbids.
         _XFORMERS_PROBED[index] = _xformers_runs_on_device(f"cuda:{index}", supports_bf16 = True)
     return _XFORMERS_PROBED[index]
 

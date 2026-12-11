@@ -336,7 +336,6 @@ def test_hf_fallback_reads_sdpa_support_of_every_tower(monkeypatch):
 
 
 def _fake_xformers(monkeypatch, errors):
-    """xformers stand-in: each call pops the next error (None = runs); returns the call log."""
     mask = SimpleNamespace(from_seqlens = lambda seqlens: None)
     monkeypatch.setattr(
         ad, "xformers", SimpleNamespace(attn_bias = SimpleNamespace(BlockDiagonalCausalMask = mask))
@@ -356,7 +355,6 @@ def _fake_xformers(monkeypatch, errors):
 
 
 def _lazy_probe_on_cpu(monkeypatch):
-    # The secondary card's lazy probe, run on CPU tensors so the injected error is what it sees.
     probe = ad._xformers_runs_on_device
     monkeypatch.setattr(ad, "_xformers_runs_on_device", lambda device, **kw: probe("cpu", **kw))
     monkeypatch.setattr(ad, "_XFORMERS_PROBED", {})
@@ -379,18 +377,15 @@ def test_xformers_probe_out_of_memory_latches_off(monkeypatch, oom):
 
 @pytest.mark.parametrize("oom", _OOM, ids = ["OutOfMemoryError", "RuntimeError"])
 def test_backend_stays_put_after_a_probe_out_of_memory(monkeypatch, oom):
-    """After one OOM the card keeps SDPA even once memory frees up: a checkpointed forward and its recompute
-    must pick the same backend, and a traced block guarding on the verdict must not recompile."""
     _lazy_probe_on_cpu(monkeypatch)
-    calls = _fake_xformers(monkeypatch, [oom])  # later calls would succeed
-    assert ad._xformers_runs_on(1) is False  # forward
+    calls = _fake_xformers(monkeypatch, [oom])
+    assert ad._xformers_runs_on(1) is False
     assert ad._XFORMERS_PROBED == {1: False}
-    assert ad._xformers_runs_on(1) is False  # recompute in backward
+    assert ad._xformers_runs_on(1) is False
     assert ad._XFORMERS_PROBED == {1: False} and len(calls) == 1
 
 
 def test_persistent_probe_out_of_memory_probes_once(monkeypatch):
-    """No probe (with its synchronize, invalid during CUDA graph capture) on every call while memory stays short."""
     _lazy_probe_on_cpu(monkeypatch)
     calls = _fake_xformers(monkeypatch, [_OOM[0]] * 4)
     assert [ad._xformers_runs_on(1) for _ in range(4)] == [False] * 4
