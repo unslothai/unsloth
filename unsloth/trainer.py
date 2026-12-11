@@ -1752,17 +1752,25 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls, optimizer_kwargs = custom[0], dict(custom[1])
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
-                from unsloth.optimizers.muon import is_muon_marked
-
-                # Both pick embedding weights off the model.
-                if is_muon_marked(self.args) or is_adamw_4bit_marked(self.args):
-                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
-                        self.args, target_model
+                optim_value = getattr(self.args, "optim", "") or ""
+                optim_name = str(getattr(optim_value, "value", optim_value)).lower()
+                if optim_name.endswith("_layerwise") and optim_name.startswith(
+                    ("galore_", "apollo_")
+                ):
+                    # The layerwise factories build per-parameter optimizers and register gradient
+                    # hooks before returning, so refuse before calling them.
+                    raise ValueError(
+                        "Unsloth: embedding_learning_rate and loraplus_lr_ratio cannot be combined "
+                        f"with optim = {self.args.optim!r}. Drop them or pick another optimizer."
                     )
-                else:
-                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
-                        self.args
-                    )
+                optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                    self.args, target_model
+                )
+            if any(key in optimizer_kwargs for key in ("params", "model", "optimizer_dict")):
+                raise ValueError(
+                    "Unsloth: embedding_learning_rate and loraplus_lr_ratio cannot be combined "
+                    f"with optim = {self.args.optim!r}. Drop them or pick another optimizer."
+                )
             self.optimizer = _create_unsloth_optimizer(
                 target_model,
                 optimizer_cls,
