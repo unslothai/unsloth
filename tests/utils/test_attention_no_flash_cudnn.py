@@ -182,3 +182,18 @@ def test_caller_disabled_fallback_stays_disabled(monkeypatch):
     with torch.nn.attention.sdpa_kernel([SDPBackend.CUDNN_ATTENTION, SDPBackend.MATH]):
         ad._training_sdpa(*_qkv(), is_causal = True)
     assert seen[0]["cudnn"] and seen[0]["efficient"] is False
+
+
+def test_priority_order_is_restored_exactly(monkeypatch):
+    # sdpa_kernel(set_priority = True) alone moves a disabled backend to the end on exit.
+    if not hasattr(torch._C, "_get_sdp_priority_order"):
+        pytest.skip("this torch has no SDPA priority order to restore")
+    seen = _record(monkeypatch)
+    before = list(torch._C._get_sdp_priority_order())
+    torch.backends.cuda.enable_flash_sdp(False)
+    try:
+        ad._training_sdpa(*_qkv(), is_causal = True)
+    finally:
+        torch.backends.cuda.enable_flash_sdp(True)
+    assert seen[0]["cudnn"]
+    assert list(torch._C._get_sdp_priority_order()) == before

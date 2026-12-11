@@ -204,15 +204,27 @@ def _training_sdpa_call(
         # Keeps the caller's policy: cuDNN disabled stays off, a disabled fallback stays disabled.
         backends = _CUDNN_FIRST_BY_INDEX[_cudnn_first_index()]
         if backends is not None:
-            q_len = args[0].shape[-2]
-            aligned = type(q_len) is int and q_len % max(_CUDNN_LENGTH_BUCKET, 1) == 0
-            with _sdpa_kernel(backends, set_priority = True):
-                if _CUDNN_LENGTH_BUCKET and not aligned:
-                    return _cudnn_length_bucketed_sdpa(*args, **kwargs)
-                return scaled_dot_product_attention(*args, **kwargs)
+            if torch.compiler.is_compiling():
+                return _cudnn_first_sdpa(backends, *args, **kwargs)
+            # sdpa_kernel(set_priority = True) restores only the enabled backends' order, moving
+            # disabled ones (e.g. flash) to the end for the rest of the process.
+            order = torch._C._get_sdp_priority_order()
+            try:
+                return _cudnn_first_sdpa(backends, *args, **kwargs)
+            finally:
+                torch._C._set_sdp_priority_order(order)
     if len(args) >= 3 and _cudnn_length_bucket_applies(*args[:3], **kwargs):
         return _cudnn_length_bucketed_sdpa(*args, **kwargs)
     return scaled_dot_product_attention(*args, **kwargs)
+
+
+def _cudnn_first_sdpa(backends, *args, **kwargs):
+    q_len = args[0].shape[-2]
+    aligned = type(q_len) is int and q_len % max(_CUDNN_LENGTH_BUCKET, 1) == 0
+    with _sdpa_kernel(backends, set_priority = True):
+        if _CUDNN_LENGTH_BUCKET and not aligned:
+            return _cudnn_length_bucketed_sdpa(*args, **kwargs)
+        return scaled_dot_product_attention(*args, **kwargs)
 
 
 def _no_flash_cudnn_applies(
