@@ -5263,6 +5263,9 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
+# ROCm: q8_0 KV decoded 15-25% slower than f16 (R9700, b13121), so a resident f16 plan keeps f16 from 64K.
+_QWEN4_KV_ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
+_QWEN4_KV_ROCM_F16_ENOUGH_CTX = _QWEN4_RESIDENT_MIN_CTX
 # Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
@@ -5346,6 +5349,7 @@ def _kv_step_pick(
     spills_at: Optional[Callable[[Optional[str]], bool]] = None,
     resident_floor: int = 0,
     f16_enough: int = 0,
+    f16_enough_resident: int = 0,
     spill_mib_at: Optional[Callable[[Optional[str]], Optional[float]]] = None,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
     """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one.
@@ -5367,6 +5371,12 @@ def _kv_step_pick(
     for kv_type in order:
         ctx = ctx_at(kv_type)
         if kv_type is None and f16_enough > 0 and ctx >= f16_enough:
+            return None, reaches
+        if (
+            kv_type is None
+            and 0 < f16_enough_resident <= ctx
+            and not (spills_at is not None and spills_at(None))
+        ):
             return None, reaches
         if ctx >= target_ctx:
             picked = kv_type
@@ -34186,6 +34196,13 @@ class LlamaCppBackend:
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )
                             )
+                            _kv_step_rocm_f16 = bool(
+                                _qwen4_ctx_policy
+                                and not explicit_ctx
+                                and not _kv_step_cuda_q8
+                                and _moe_switch(_QWEN4_KV_ROCM_F16_ENV) != "off"
+                                and self._mtp_draft_gpu_backend(binary) == "rocm"
+                            )
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -34202,6 +34219,9 @@ class LlamaCppBackend:
                                     and not explicit_ctx
                                     and not _kv_step_cuda_q8
                                     else 0
+                                ),
+                                f16_enough_resident = (
+                                    _QWEN4_KV_ROCM_F16_ENOUGH_CTX if _kv_step_rocm_f16 else 0
                                 ),
                                 spill_mib_at = (
                                     (lambda _t: _kv_step_spill_mib.get(_t))
@@ -34223,6 +34243,18 @@ class LlamaCppBackend:
                                 < (_kv_step_spill_mib.get(None) or 0)
                             )
                             _dense_spill_kv_stepped = _kv_step_less_spill
+                            if (
+                                _kv_step_rocm_f16
+                                and _kv_step_chosen is None
+                                and _QWEN4_KV_ROCM_F16_ENOUGH_CTX
+                                <= _kv_step_reaches[0][1]
+                                < min(_QWEN4_KV_F16_ENOUGH_CTX, _kv_step_target)
+                            ):
+                                logger.info(
+                                    f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens with the weights on "
+                                    f"the GPU; on ROCm q8_0 decodes slower, so f16 is kept from "
+                                    f"{_QWEN4_KV_ROCM_F16_ENOUGH_CTX:,} ({_QWEN4_KV_ROCM_F16_ENV}=off steps to q8_0)."
+                                )
                             if (
                                 _kv_step_cuda_q8
                                 and _kv_step_chosen is not None

@@ -765,3 +765,80 @@ def test_qwen4_per_slot_kv_streams_keep_the_f16_floor_on_a_fast_cuda_build(tmp_p
 
     assert _kv(unified) == ("q8_0", "q8_0"), unified
     assert _kv(split) == (None, None), split
+
+
+# Qwen4 on ROCm: q8_0 decoded 15-25% slower than f16 on an R9700, so a resident f16 plan from 64K keeps f16.
+_ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
+_ROCM_32GB = [(0, 30_000, 32_768)]
+
+
+def _qwen4_rocm_plan(
+    tmp_path,
+    monkeypatch,
+    *,
+    backend = "rocm",
+    memory = None,
+    qwen4 = True,
+):
+    _gate(monkeypatch, {**_NEW_CUDA, "backend": "rocm"})
+    monkeypatch.delenv(_ROCM_F16_ENV, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend
+    )
+    if qwen4:
+        monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
+    return _plan(
+        tmp_path,
+        8,
+        backend_kwargs = dict(native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB),
+    )[1]
+
+
+def test_qwen4_on_rocm_keeps_a_resident_f16_plan_past_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path / "rocm", monkeypatch)
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda")
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+    # The same card on CUDA still steps: the 131K floor is the only one there.
+    assert _kv(cuda) == ("q8_0", "q8_0") and _ctx(cuda) > _ctx(cmd), cuda
+
+
+def test_qwen4_on_rocm_switched_off_steps_as_before(tmp_path, monkeypatch):
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda")
+    _qwen4_rocm_plan(tmp_path / "warm", monkeypatch)
+    monkeypatch.setenv(_ROCM_F16_ENV, "off")
+    cmd = _plan(
+        tmp_path / "off", 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET, memory = _ROCM_32GB)
+    )[1]
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert _strip_port(cmd) == _strip_port(cuda), (cmd, cuda)
+
+
+def test_qwen4_on_rocm_still_steps_when_f16_falls_short_of_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [(0, 21_000, 24_576)])
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_a_non_qwen4_model_on_rocm_is_unchanged(tmp_path, monkeypatch):
+    rocm = _qwen4_rocm_plan(tmp_path / "rocm", monkeypatch, qwen4 = False)
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda", qwen4 = False)
+
+    assert _strip_port(rocm) == _strip_port(cuda), (rocm, cuda)
+
+
+def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
+    plans = {None: 70_000, "q8_0": 95_000, "q4_0": 120_000}
+    spills = {None: False, "q8_0": False, "q4_0": False}
+    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+        plans.get, 262144, ("q8_0",), spills_at = spills.get, **kw
+    )
+    assert pick(f16_enough_resident = 65536)[0] is None
+    assert pick()[0] == "q8_0"
+    spills[None] = True
+    assert pick(f16_enough_resident = 65536)[0] == "q8_0"
+    spills[None] = False
+    plans[None] = 60_000
+    assert pick(f16_enough_resident = 65536)[0] == "q8_0"
