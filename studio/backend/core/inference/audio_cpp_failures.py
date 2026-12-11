@@ -156,8 +156,8 @@ _MEASURED_PROFILES = {
     "minimax_music3": (0.7, 8.49, 12.7),
     "moss_tts_v15": (0.95, 0.74, 19.2),
     "omnivoice": (0.05, 5.29, 1.6),
-    # Steeper than the tightest fit so 0.6B Q8_0 (7.2 GB) stays loadable on an 8 GB card.
-    "qwen3_tts": (1.5, 4.44, 4.3),
+    # 0.6B packages get their own line: one through 1.7B put 0.6B Q8_0 at 7.22 GB, past a used 8 GB card.
+    "qwen3_tts": ((1.0, 4.93, 2.35), (1.5, 4.44, 4.3)),
     "stable_audio": (1.5, 1.17, 5.5),
     # Covers a 600-word script (about 3 min of audio, v0.9.6) on CUDA and Vulkan; longer can OOM.
     "vibevoice": (1.84, 3.2, 9.86),

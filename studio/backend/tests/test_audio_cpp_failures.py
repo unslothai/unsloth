@@ -220,7 +220,7 @@ def test_each_runtime_profile_covers_its_measured_peak(
         # #16627's 10 GB card (about 9.4 GiB free) fits these two on CUDA.
         ("yue2", 4531978293, 9.23, 9.51),
         ("stable_audio", 5834365856, 9.32, 10.43),
-        ("qwen3_tts", int(1.854 * GIB), 7.22, 10.91),
+        ("qwen3_tts", int(1.854 * GIB), 6.78, 10.91),
         ("chatterbox", int(1.945 * GIB), 6.08, 5.74),
     ],
 )
