@@ -16,7 +16,7 @@ import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
   BookOpen01Icon,
   BubbleChatIcon,
-  Brain02Icon,
+  MaskTheater01Icon,
   QuillWrite02Icon,
   SourceCodeIcon,
   UserGroupIcon,
@@ -133,7 +133,7 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
             {t("characters.editor.advanced")}
           </h2>
 
-          <EditorSection icon={Brain02Icon} title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
+          <EditorSection icon={MaskTheater01Icon} title={t("characters.editor.personalitySection")} defaultOpen={Boolean(draft.personality || draft.scenario)}>
             <EditorField label={t("characters.editor.personality")} htmlFor="character-personality" hint={t("characters.editor.personalityHint")}>
               <Textarea id="character-personality" value={draft.personality} className="max-h-72 min-h-20 font-sans" onChange={(event) => set("personality", event.target.value)} />
             </EditorField>
