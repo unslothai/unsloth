@@ -6757,8 +6757,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         _pk_target = (_pk_keep & (_pk_csum > 1)) & (
                             torch.arange(_pk_L, device = input_ids.device) >= _pk_cstart.unsqueeze(1)
                         )
-                        # Completion tokens and target counts per row in one read: active rows, the
-                        # re-verify row pick, and pre-sized indices below (no per-bin boolean gathers).
+                        # One host read: completion counts (active rows, verify pick) and target counts (static index sizes).
                         _pk_ccount_cpu, _pk_ntgt_cpu = torch.stack(
                             (_pk_cmask.sum(dim = 1).long(), _pk_target.sum(dim = 1))
                         ).tolist()
@@ -6780,7 +6779,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             )
                         except Exception:
                             _pk_nonzero = lambda _m, _n: _m.nonzero(as_tuple = False)
-                        # [sum(lengths), 2] = (row, col), row-major; the count is the host read above.
+                        # [sum(lengths), 2] = (row, col), row-major.
                         _pk_nz_idx = _pk_nonzero(_pk_keep, sum(_pk_len_cpu))
                         _pk_flat = input_ids[_pk_nz_idx[:, 0], _pk_nz_idx[:, 1]].unsqueeze(0)
                         _pk_pos = (_pk_csum[_pk_nz_idx[:, 0], _pk_nz_idx[:, 1]] - 1).unsqueeze(0)
