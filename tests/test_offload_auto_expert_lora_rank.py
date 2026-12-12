@@ -272,13 +272,12 @@ dist.destroy_process_group()
 @pytest.mark.parametrize("caps, expect", [((8, 4), "4"), ((0, 8), "8"), ((0, 0), "None")])
 def test_ddp_ranks_agree_on_the_lowest_expert_rank(caps, expect):
     # Each rank plans its own card, but DDP needs the same adapter shapes on every rank.
-    import socket
     import subprocess
     import sys
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+
+    port = free_port()
     source = os.path.join(HERE, "unsloth", "models", "_utils.py")
     procs = []
     for rank, cap in enumerate(caps):
