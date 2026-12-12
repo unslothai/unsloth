@@ -790,7 +790,9 @@ def _zeropower_2d(
     dtype = torch.bfloat16,
     fp16_accumulate = False,
     owned = False,
+    out = None,
 ):
+    # out: a slice to write the last Newton-Schulz step into; callers copy only when the result is not out.
     a, b, c = ns_coefficients
     tall = grad.size(0) > grad.size(1)
     if dtype == torch.float16:
@@ -844,9 +846,16 @@ def _zeropower_2d(
                 del B
             ortho_grad = Y[0]
         else:
-            for _ in range(ns_steps):
+            target = None
+            if out is not None and ns_steps > 0 and out.dtype == ortho_grad.dtype:
+                target = out.T if tall else out
+            for step in range(ns_steps):
                 gram_matrix = ortho_grad @ ortho_grad.T
                 gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
+                if target is not None and step == ns_steps - 1:
+                    # A separate copy per expert slowed the next expert's matmuls by about 3% on L4.
+                    torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a, out = target)
+                    return out
                 ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
     if tall:
         ortho_grad = ortho_grad.T
@@ -1813,16 +1822,22 @@ class UnslothMuon(torch.optim.Optimizer):
                     update = _zeropower_2d(update, coefficients, ns_steps, eps, dtype, fp16_acc)
                 elif type(update) is torch.Tensor and update.size(0) > 0 and not _compiling():
                     # Write each expert's result into the stack as it finishes: a list of them plus the stacked
-                    # copy held two whole expert updates at once.
+                    # copy held two whole expert updates at once. A scratch update (Nesterov or 8-bit, never the
+                    # momentum buffer) of the result dtype is overwritten in place, so no second stack exists.
+                    scratch = eight or nesterov
                     stack = None
                     for i in range(update.size(0)):
+                        slot = None if stack is None else stack[i]
                         piece = _zeropower_2d(
-                            update[i], coefficients, ns_steps, eps, dtype, fp16_acc
+                            update[i], coefficients, ns_steps, eps, dtype, fp16_acc, out = slot
                         )
                         if stack is None:
-                            stack = piece.new_empty(update.shape)
-                        stack[i].copy_(piece)
-                        del piece
+                            same = scratch and piece.dtype == update.dtype
+                            stack = update if same else piece.new_empty(update.shape)
+                            slot = stack[i]
+                        if piece is not slot:
+                            slot.copy_(piece)
+                        del piece, slot
                     update = stack
                     del stack
                 else:
