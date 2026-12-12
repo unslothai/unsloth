@@ -1,7 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# run_install_cmd_retry clears wheels uv calls invalid from its cache (#17375).
+# run_install_cmd_retry clears wheels uv calls invalid from its cache (#17375),
+# and cached archive entries uv cannot open or read (#22078). Copy-to failures
+# with a healthy cache (destination unwritable) do not trigger a clean (#22458).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/../../install.sh"
@@ -41,17 +43,31 @@ error: Failed to install: Nest_Asyncio-1.6.0-py3-none-any.whl (nest-asyncio==1.6
   Caused by: The wheel is invalid: Metadata field Name not found
 error: Failed to install: zoo-1.0-py3-none-any.whl (unsloth-zoo @ git+https://github.com/unslothai/unsloth-zoo)
   cause: The wheel is invalid: Missing .dist-info directory
+error: Failed to install: pydantic-2.14.4-py3-none-any.whl (pydantic==2.14.4)
+  cause: failed to open file `.unsloth\studio\cache\uv\archive-v0\cVMggkNy48YH4iMm\pydantic-2.14.4.dist-info/WHEEL`: Access is denied. (os error 5)
 EOF
-[ "$(_uv_damaged_wheels "$WORK/issue.log" | tr '\n' ' ')" = "tqdm nest-asyncio unsloth-zoo " ]
-check "names every package uv called an invalid wheel" $?
+[ "$(_uv_damaged_wheels "$WORK/issue.log" | tr '\n' ' ')" = "tqdm nest-asyncio unsloth-zoo pydantic " ]
+check "names every package uv called an invalid wheel or cannot open" $?
 cat > "$WORK/other.log" <<'EOF'
 error: Failed to install: torch-2.10.0-cp313-cp313-win_amd64.whl (torch==2.10.0)
   cause: failed to hardlink file: Access is denied. (os error 5)
+error: Failed to install: gamma-1.0-py3-none-any.whl (gamma==1.0)
+  cause: failed to open file `.unsloth\studio\unsloth_studio\Lib\site-packages\gamma\__init__.py`: Access is denied. (os error 5)
+error: Failed to install: beta_pkg-1.0-py3-none-any.whl (beta-pkg==1.0)
+  cause: Failed to copy to `/tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD`
+  cause: failed to copy file from /tmp/cache/archive-v0/def456/beta_pkg-1.0.dist-info/RECORD to /tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD: Permission denied (os error 13)
 error: Request failed after 3 retries: error sending request for url (https://pypi.org/simple/tqdm/)
 The wheel is invalid: Missing .dist-info directory
 EOF
 [ -z "$(_uv_damaged_wheels "$WORK/other.log")" ]
 check "ignores other install failures and an unattributed message" $?
+cat > "$WORK/unreadable.log" <<'EOF'
+error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)
+  cause: Failed to read directory `/tmp/cache/archive-v0/abc123`
+  cause: IO error for operation on /tmp/cache/archive-v0/abc123/alpha_pkg: Permission denied (os error 13)
+EOF
+[ "$(_uv_damaged_wheels "$WORK/unreadable.log" | tr '\n' ' ')" = "alpha-pkg " ]
+check "names packages whose cached archive cannot be read" $?
 
 echo "=== retry loop with a stub uv ==="
 mkdir -p "$WORK/stub"
@@ -120,5 +136,26 @@ UNSLOTH_INSTALL_RETRIES=1 run_install_cmd_retry "install unsloth" uv pip install
 check "retry loop repairs the cache and installs" $?
 "$WORK/v2/bin/python" -c "import alpha_pkg, beta_pkg"
 check "both packages import" $?
+
+echo "=== real uv, unreadable cache archive (#22078) ==="
+if [ "$(id -u)" != 0 ]; then
+    uv venv -q "$WORK/v3"
+    # uv reads WHEEL from the extracted archive; mode 000 makes that read fail
+    # with the same "failed to open file ... Access is denied" shape as #22078.
+    for f in "$UV_CACHE_DIR"/archive-v0/*/*.dist-info/WHEEL; do chmod 000 "$f"; done
+    uv pip install -q --python "$WORK/v3/bin/python" --no-index --find-links "$WORK/wheels" alpha_pkg beta_pkg > "$WORK/unreadable-base.log" 2>&1
+    rc=$?
+    [ "$rc" != 0 ] && grep -q 'failed to open file' "$WORK/unreadable-base.log" && grep -q 'archive-v0' "$WORK/unreadable-base.log"
+    check "control: the unreadable cache fails a plain install" $?
+    : > "$_SUBSTEPS"
+    UNSLOTH_INSTALL_RETRIES=1 run_install_cmd_retry "install unsloth" uv pip install --python "$WORK/v3/bin/python" --no-index --find-links "$WORK/wheels" alpha_pkg beta_pkg > /dev/null 2>&1
+    check "retry loop clears the unreadable cache entries and installs" $?
+    [ "$(grep -c 'clearing damaged uv cache entries' "$_SUBSTEPS")" = 2 ]
+    check "one cache clean per unreadable package" $?
+    "$WORK/v3/bin/python" -c "import alpha_pkg, beta_pkg"
+    check "both packages import from the repaired cache" $?
+else
+    echo "  SKIP  unreadable-file case needs a non-root user (root ignores mode 000)"
+fi
 
 exit "$fail"
