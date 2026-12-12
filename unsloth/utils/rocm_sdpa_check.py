@@ -14,6 +14,7 @@ one whose check ran out of memory (the model is often resident already) is kept,
 CDNA (gfx9xx) is AOTriton's release target and is trusted. UNSLOTH_ROCM_SDPA_CHECK=0 skips the check.
 
 Passing checks are cached on disk: run in every process, the first training step took ~110 s, not ~2 s (7900 XTX).
+Cache: $XDG_CACHE_HOME (else ~/.cache)/unsloth/rocm_sdpa_check.json; UNSLOTH_ROCM_SDPA_CHECK_CACHE=0 turns it off.
 """
 
 from __future__ import annotations
