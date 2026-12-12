@@ -21,7 +21,6 @@ def _weight(m, n, device):
 def _same_bits(a, b):
     nan = torch.isnan(a)
     assert torch.equal(nan, torch.isnan(b))
-    # signed zeros and every finite / inf value bit for bit (NaN payloads aside)
     width = torch.int16 if a.element_size() == 2 else torch.int32
     assert torch.equal(a[~nan].view(width), b[~nan].view(width))
 
