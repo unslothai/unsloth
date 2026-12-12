@@ -139,6 +139,7 @@ def test_speech_api_voice_maps_to_a_listed_speaker():
 
 def test_builtin_voice_maps_on_an_audio_cpp_voice_row():
     from routes.inference import _apply_builtin_voice
+
     options = [
         {"name": "voice", "type": "enum", "values": ["vivian", "ryan"], "default": "vivian"},
         {"name": "speed", "type": "float", "values": None},

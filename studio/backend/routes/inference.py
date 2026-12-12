@@ -41825,7 +41825,11 @@ def _openai_model_objects() -> list[dict]:
     return models
 
 
-def _add_audio_voices(entry: dict, options, family: Optional[str] = None) -> None:
+def _add_audio_voices(
+    entry: dict,
+    options,
+    family: Optional[str] = None,
+) -> None:
     voices = _builtin_voice_names(options)
     if len(voices) > 1:
         entry["audio_voices"] = voices

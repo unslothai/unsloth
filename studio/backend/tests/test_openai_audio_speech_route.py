@@ -1146,7 +1146,14 @@ def test_audio_generate_saved_voice_wins_over_a_builtin_voice(monkeypatch):
     cli, calls, _saved = _make_client(monkeypatch)
     runs = []
 
-    async def _fake_speak(run, request, current_subject, *, persist = True, **tts_kwargs):
+    async def _fake_speak(
+        run,
+        request,
+        current_subject,
+        *,
+        persist = True,
+        **tts_kwargs,
+    ):
         runs.append({"run": run, **tts_kwargs})
         return None, _WAV, 24000, "qwen3-tts-base"
 
@@ -1168,9 +1175,7 @@ def test_audio_generate_from_chat_completions_sends_no_voice(monkeypatch):
     from models.inference import ChatCompletionRequest
 
     _cli, calls, _saved = _make_client(monkeypatch)
-    payload = ChatCompletionRequest(
-        messages = [{"role": "user", "content": "Hi."}], voice = "ryan"
-    )
+    payload = ChatCompletionRequest(messages = [{"role": "user", "content": "Hi."}], voice = "ryan")
     request = SimpleNamespace(url = SimpleNamespace(path = "/v1/chat/completions"))
     asyncio.run(routes_module.generate_audio(payload, request, current_subject = "test-user"))
     assert calls[0]["voice"] is None
