@@ -7,8 +7,6 @@ import torch
 
 
 # packed_seq_lengths: the segment boundaries of a packed row when no position_ids carry them.
-# shift_labels: supplied next-token targets, used in place of labels. mm_token_type_ids: media rows.
-# cu_seq_lens_* / cu_seqlens / seq_idx: explicit packed boundaries, used in place of the inferred ones.
 _BATCH_DIGEST_KEYS = (
     "input_ids",
     "labels",

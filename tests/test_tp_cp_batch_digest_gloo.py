@@ -95,7 +95,6 @@ def _worker(rank, port, out_dir):
             dict(base, packed_seq_lengths = torch.tensor([6 + rank, 10 - rank])),
             manager,
         )
-        # Supplied next-token targets and packed boundaries take precedence over labels / inferred segments.
         for key in _OVERRIDE_KEYS:
             changed = dict(base, **{key: ids + rank})
             res[f"tp_{key}"] = _outcome(tpn._check_same_tp_batch, changed, mesh)
