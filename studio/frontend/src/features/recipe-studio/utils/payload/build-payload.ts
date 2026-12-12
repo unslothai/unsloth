@@ -26,6 +26,7 @@ import {
 import { readNodeWidth } from "../rf-node-dimensions";
 import {
   buildExpressionColumn,
+  buildImageColumn,
   buildLlmColumn,
   buildModelConfig,
   buildModelProvider,
@@ -39,6 +40,7 @@ import {
 } from "./builders";
 import type { RecipePayloadResult } from "./types";
 import {
+  validateModelAliasKinds,
   validateModelAliasLinks,
   validateModelConfigProviders,
   validateSubcategoryConfigs,
@@ -92,6 +94,58 @@ function collectAdvancedOpenByNode(
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: payload build
+// Studio's /v1/images/generations bounds; a remote image provider keeps its own.
+function validateLocalImageOptions(
+  name: string,
+  built: Record<string, unknown>,
+  errors: string[],
+): void {
+  const params = built.inference_parameters as
+    { extra_body?: Record<string, unknown> } | undefined;
+  const { size: rawSize, steps, guidance } = params?.extra_body ?? {};
+  // The endpoint trims and lowercases the size before parsing it.
+  const size =
+    typeof rawSize === "string" ? rawSize.trim().toLowerCase() : rawSize;
+  if (size !== undefined && size !== "auto") {
+    const shape = `Model ${name}: image size must look like 1024x1024.`;
+    const sides =
+      typeof size === "string" && /^\d+x\d+$/.test(size)
+        ? size.split("x").map(Number)
+        : null;
+    if (!sides) {
+      // The size field reports its own shape error; this catches one set in extra_body.
+      if (!errors.includes(shape)) {
+        errors.push(shape);
+      }
+    } else if (
+      sides.some((side) => side < 256 || side > 2048 || side % 16 !== 0)
+    ) {
+      errors.push(
+        `Model ${name}: image size must be 256 to 2048 on each side, in steps of 16.`,
+      );
+    }
+  }
+  if (
+    steps !== undefined &&
+    !(
+      typeof steps === "number" &&
+      Number.isInteger(steps) &&
+      steps >= 1 &&
+      steps <= 100
+    )
+  ) {
+    errors.push(
+      `Model ${name}: image steps must be a whole number from 1 to 100.`,
+    );
+  }
+  if (
+    guidance !== undefined &&
+    !(typeof guidance === "number" && guidance >= 0 && guidance <= 20)
+  ) {
+    errors.push(`Model ${name}: image guidance must be 0 to 20.`);
+  }
+}
+
 export function buildRecipePayload(
   configs: Record<string, NodeConfig>,
   nodes: RecipeNode[],
@@ -187,6 +241,14 @@ export function buildRecipePayload(
       nameToConfig.set(config.name, config);
       continue;
     }
+    if (config.kind === "image") {
+      columns.push(buildImageColumn(config));
+      if (config.model_alias) {
+        modelAliases.add(config.model_alias);
+      }
+      nameToConfig.set(config.name, config);
+      continue;
+    }
     if (config.kind === "validator") {
       columns.push(buildValidatorColumn(config, errors, allNameToConfig));
       nameToConfig.set(config.name, config);
@@ -240,6 +302,7 @@ export function buildRecipePayload(
   validateTimedeltaConfigs(configs, nameToConfig, errors);
   validateValidatorConfigs(configs, nameToConfig, errors);
   validateModelAliasLinks(modelAliases, modelConfigConfigs, errors);
+  validateModelAliasKinds(configs, modelConfigConfigs, errors);
   validateModelConfigProviders(
     modelConfigConfigs,
     modelAliases,
@@ -248,6 +311,24 @@ export function buildRecipePayload(
     errors,
   );
   validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
+  // A local image preset runs the loaded image model, so a chat model kept from Text mode doesn't go out.
+  modelConfigConfigs.forEach((config, index) => {
+    if (
+      config.generation === "image" &&
+      localProviderNames.has(config.provider.trim())
+    ) {
+      // An unused preset never reaches the endpoint, so only a used one is checked.
+      if (modelAliases.has(config.name)) {
+        validateLocalImageOptions(config.name, modelConfigs[index], errors);
+      }
+      modelConfigs[index] = {
+        ...modelConfigs[index],
+        model: "local",
+        // biome-ignore lint/style/useNamingConvention: api schema
+        gguf_variant: undefined,
+      };
+    }
+  });
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);
@@ -328,7 +409,7 @@ export function buildRecipePayload(
         ? getDefaultDataSourceHandle(layoutDirection)
         : getDefaultSemanticSourceHandle(layoutDirection);
     const semanticTargetDefault =
-      target.kind === "llm"
+      (target.kind === "llm" || target.kind === "image")
         ? getDefaultDataTargetHandle(layoutDirection)
         : getDefaultSemanticTargetHandle(layoutDirection);
     let sourceHandle = getDefaultDataSourceHandle(layoutDirection);
