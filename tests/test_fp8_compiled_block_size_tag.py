@@ -60,3 +60,22 @@ def test_compiled_layer_keeps_a_non_128_block(rows, block, warm):
             torch.testing.assert_close(x.grad, target.sum().expand_as(x), rtol = 0, atol = 0)
     finally:
         torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("rows, block", [(180, 96), (200, 64)])
+def test_fbgemm_block_linear_keeps_a_non_128_block(rows, block):
+    # fp8_fbgemm_block_linear is itself torch.compiled, so on torch 2.10 its autograd.Function lost the tag too.
+    torch._dynamo.reset()
+    w = torch.ones(rows, 100).to(torch.float8_e4m3fn)
+    r = -(-rows // block)
+    s = torch.arange(1, r + 1, dtype = torch.float32).reshape(r, 1)
+    w.block_size = s.block_size = [block, 128]
+    target = (torch.arange(rows) // block + 1).float()
+    try:
+        x = torch.ones(3, 100, requires_grad = True)
+        y = F8.fp8_fbgemm_block_linear(x, w, s)
+        y.sum().backward()
+        torch.testing.assert_close(y, 100 * target.expand_as(y), rtol = 0, atol = 0)
+        torch.testing.assert_close(x.grad, target.sum().expand_as(x), rtol = 0, atol = 0)
+    finally:
+        torch._dynamo.reset()

@@ -2987,12 +2987,16 @@ class FP8_fbgemm_block_linear(torch.autograd.Function):
         weight,
         weight_scale,
         bias = None,
+        block_size = None,
     ):
         orig_shape = X.shape
         X = X.reshape(-1, X.shape[-1])  # reshape, not view: X may be strided
 
-        bs_n, bs_k = getattr(weight, "block_size", None) or getattr(
-            weight_scale, "block_size", [128, 128]
+        # block_size: the caller's tag, as for FP8BlockQuantLinear (torch 2.10 drops it in here).
+        bs_n, bs_k = (
+            block_size
+            or getattr(weight, "block_size", None)
+            or getattr(weight_scale, "block_size", [128, 128])
         )
         bs_m = bs_n
 
@@ -3077,7 +3081,8 @@ def fp8_fbgemm_block_linear(
     weight_scale,
     bias = None,
 ):
-    return FP8_fbgemm_block_linear.apply(X, weight, weight_scale, bias)
+    block_size = getattr(weight, "block_size", None) or getattr(weight_scale, "block_size", None)
+    return FP8_fbgemm_block_linear.apply(X, weight, weight_scale, bias, block_size)
 
 
 def test_has_fbgemm(device = None):
