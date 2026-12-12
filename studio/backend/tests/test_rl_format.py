@@ -425,6 +425,20 @@ def test_the_warmup_runs_one_example_per_step_whatever_the_grpo_batch(
     assert metrics == {"train_loss": 1.0}
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_the_warmup_keeps_the_runs_gradient_checkpointing(monkeypatch, tmp_path, real_trl, on):
+    monkeypatch.setattr(real_trl, "SFTTrainer", _FakeSFTTrainer)
+    monkeypatch.setattr(rl_format, "_warmup_optimizer", lambda device_backend = None: "adamw_torch")
+    config = {"output_dir": str(tmp_path), "max_seq_length": 400, "report_to": "none"}
+    config["gradient_checkpointing"] = on
+    if on:
+        config["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
+    rl_format.run_format_warmup(None, _tok(), config, 30, dataset = ROWS * 40)
+    args = _FakeSFTTrainer.seen["args"]
+    assert args.gradient_checkpointing is on
+    assert args.gradient_checkpointing_kwargs == ({"use_reentrant": False} if on else None)
+
+
 def test_the_warmup_trains_a_tiny_model_for_real(monkeypatch, tmp_path, real_trl):
     # Built from a config, so nothing is downloaded; the rows stand in for OpenMathReasoning.
     torch = pytest.importorskip("torch")
