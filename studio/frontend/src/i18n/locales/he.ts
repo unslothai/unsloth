@@ -976,6 +976,11 @@ export const he = {
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",
+    sortAndFilter: "מיון וסינון",
+    allTypes: "כל הסוגים",
+    editedOnly: "קבצים שנערכו בלבד",
+    edited: "נערך",
+    resultCount: "{count} מתוך {total}",
   },
   welcome: {
     goodToSeeYou: "טוב לראות אותך",
@@ -1745,6 +1750,10 @@ export const he = {
         openMcpServers: {
           label: "שרתי MCP",
           description: "הגדר שרתי MCP עבור צ'אט זה",
+        },
+        openChatFiles: {
+          label: "קבצי הצ׳אט",
+          description: "הצגת הקבצים בצ׳אט הזה",
         },
         logOut: {
           label: "התנתק",

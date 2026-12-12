@@ -989,6 +989,11 @@ export const th = {
     showInChat: "แสดงในแชท",
     download: "ดาวน์โหลด {name}",
     saveFailed: "ไม่สามารถบันทึก {name} ได้",
+    sortAndFilter: "จัดเรียงและกรอง",
+    allTypes: "ทุกประเภท",
+    editedOnly: "เฉพาะไฟล์ที่แก้ไข",
+    edited: "แก้ไขแล้ว",
+    resultCount: "{count} จาก {total}",
   },
   welcome: {
     goodToSeeYou: "ยินดีที่ได้พบคุณ",
@@ -1765,6 +1770,10 @@ export const th = {
         openMcpServers: {
           label: "เซิร์ฟเวอร์ MCP",
           description: "กำหนดค่าเซิร์ฟเวอร์ MCP สำหรับแชทนี้",
+        },
+        openChatFiles: {
+          label: "ไฟล์ในแชต",
+          description: "แสดงไฟล์ในแชตนี้",
         },
         logOut: {
           label: "ออกจากระบบ",

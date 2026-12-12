@@ -942,6 +942,11 @@ export const es = {
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se ha podido guardar {name}.",
+    sortAndFilter: "Ordenar y filtrar",
+    allTypes: "Todos los tipos",
+    editedOnly: "Solo archivos editados",
+    edited: "Editado",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Me alegra verte",
@@ -1710,6 +1715,10 @@ export const es = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar los servidores MCP de este chat",
+        },
+        openChatFiles: {
+          label: "Archivos del chat",
+          description: "Mostrar los archivos de este chat",
         },
         logOut: {
           label: "Cerrar sesión",

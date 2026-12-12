@@ -939,6 +939,11 @@ export const zhCN = {
     showInChat: "在聊天中显示",
     download: "下载 {name}",
     saveFailed: "无法保存 {name}。",
+    sortAndFilter: "排序和筛选",
+    allTypes: "所有类型",
+    editedOnly: "仅已编辑的文件",
+    edited: "已编辑",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "很高兴见到你",
@@ -1688,6 +1693,10 @@ export const zhCN = {
         openMcpServers: {
           label: "MCP 服务器",
           description: "为该聊天配置 MCP 服务器",
+        },
+        openChatFiles: {
+          label: "聊天文件",
+          description: "显示此聊天中的文件",
         },
         logOut: {
           label: "退出登录",

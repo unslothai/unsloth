@@ -940,6 +940,11 @@ export const ar = {
     showInChat: "إظهار في المحادثة",
     download: "تنزيل {name}",
     saveFailed: "تعذّر حفظ {name}.",
+    sortAndFilter: "الفرز والتصفية",
+    allTypes: "كل الأنواع",
+    editedOnly: "الملفات المعدّلة فقط",
+    edited: "معدّل",
+    resultCount: "{count} من {total}",
   },
   welcome: {
     goodToSeeYou: "سعيد برؤيتك",
@@ -1703,6 +1708,10 @@ export const ar = {
         openMcpServers: {
           label: "خوادم MCP",
           description: "إعداد خوادم MCP لهذه المحادثة",
+        },
+        openChatFiles: {
+          label: "ملفات الدردشة",
+          description: "عرض الملفات في هذه الدردشة",
         },
         logOut: {
           label: "تسجيل الخروج",

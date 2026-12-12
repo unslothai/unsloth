@@ -1037,6 +1037,11 @@ export const vi = {
     showInChat: "Hiển thị trong cuộc trò chuyện",
     download: "Tải xuống {name}",
     saveFailed: "Không thể lưu {name}.",
+    sortAndFilter: "Sắp xếp và lọc",
+    allTypes: "Tất cả loại",
+    editedOnly: "Chỉ tệp đã chỉnh sửa",
+    edited: "Đã chỉnh sửa",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "Rất vui được gặp bạn",
@@ -1838,6 +1843,10 @@ export const vi = {
         openMcpServers: {
           label: "Máy chủ MCP",
           description: "Cấu hình máy chủ MCP cho cuộc trò chuyện này",
+        },
+        openChatFiles: {
+          label: "Tệp trong cuộc trò chuyện",
+          description: "Hiển thị các tệp trong cuộc trò chuyện này",
         },
         logOut: {
           label: "Đăng xuất",

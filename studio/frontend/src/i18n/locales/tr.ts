@@ -1031,6 +1031,11 @@ export const tr = {
     showInChat: "Sohbette göster",
     download: "{name} dosyasını indir",
     saveFailed: "{name} kaydedilemedi.",
+    sortAndFilter: "Sırala ve filtrele",
+    allTypes: "Tüm türler",
+    editedOnly: "Yalnızca düzenlenen dosyalar",
+    edited: "Düzenlendi",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "Sizi görmek güzel",
@@ -1834,6 +1839,10 @@ export const tr = {
         openMcpServers: {
           label: "MCP sunucuları",
           description: "Bu sohbet için MCP sunucularını yapılandırın",
+        },
+        openChatFiles: {
+          label: "Sohbet dosyaları",
+          description: "Bu sohbetteki dosyaları göster",
         },
         logOut: {
           label: "Oturumu kapat",

@@ -1043,6 +1043,11 @@ export const uk = {
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",
+    sortAndFilter: "Сортування й фільтр",
+    allTypes: "Усі типи",
+    editedOnly: "Лише змінені файли",
+    edited: "Змінено",
+    resultCount: "{count} з {total}",
   },
   welcome: {
     goodToSeeYou: "Радий вас бачити",
@@ -1846,6 +1851,10 @@ export const uk = {
         openMcpServers: {
           label: "Сервери MCP",
           description: "Налаштувати сервери MCP для цього чату",
+        },
+        openChatFiles: {
+          label: "Файли чату",
+          description: "Показати файли цього чату",
         },
         logOut: {
           label: "Вийти",

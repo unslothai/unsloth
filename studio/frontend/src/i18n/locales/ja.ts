@@ -940,6 +940,11 @@ export const ja = {
     showInChat: "チャットで表示",
     download: "{name} をダウンロード",
     saveFailed: "{name} を保存できませんでした。",
+    sortAndFilter: "並べ替えとフィルター",
+    allTypes: "すべての種類",
+    editedOnly: "編集したファイルのみ",
+    edited: "編集済み",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "お会いできてうれしいです",
@@ -1692,6 +1697,10 @@ export const ja = {
         openMcpServers: {
           label: "MCP サーバー",
           description: "このチャットの MCP サーバーを設定します",
+        },
+        openChatFiles: {
+          label: "チャットのファイル",
+          description: "このチャットのファイルを表示します",
         },
         logOut: {
           label: "ログアウト",
