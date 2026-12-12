@@ -10073,8 +10073,7 @@ def _moe_cache_host_expert_bytes(expert_bytes: int, shortfall_bytes: Optional[fl
 def _spill_cache_cap_load_ok(
     load_mode: Optional[str], extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
 ) -> bool:
-    """Whether the load can carry the expert cache the spilled-MoE context cap trades for: auto or
-    pinned (``--load-mode none``). A chosen mmap / mlock / dio launches without --moe-cache-mib."""
+    """Whether the load keeps the expert cache: auto or pinned (``--load-mode none``), not mmap/mlock/dio."""
     mode = _normalized_load_mode(load_mode)
     argv = (["--load-mode", mode] if mode else []) + [str(a) for a in (extra_args or ())]
     return load_mode_left_auto(argv, env) or _argv_loads_pinned(argv, env)
@@ -34561,7 +34560,6 @@ class LlamaCppBackend:
                                             and not _extra_args_set_spec_type(extra_args)
                                             and len(ranked) == 1
                                             and _moe_switch(_QWEN4_SPILL_CACHE_CTX_ENV) != "off"
-                                            # UNSLOTH_MOE_CACHE=off or a chosen non-pinned load drops the cache at launch.
                                             and _moe_switch(_MOE_CACHE_ENV) != "off"
                                             and _spill_cache_cap_load_ok(
                                                 load_mode, extra_args, os.environ

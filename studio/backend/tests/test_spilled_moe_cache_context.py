@@ -252,7 +252,6 @@ def test_the_cap_needs_a_load_that_carries_the_cache(load_mode, extra_args, env,
 def test_a_chosen_mmap_load_keeps_the_context(
     tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
 ):
-    # A chosen mmap load launches without --moe-cache-mib: a smaller context would buy nothing.
     _, on = _spilled_qwen4(tmp_path / "on", load_mode = "mmap")
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
     _, off = _spilled_qwen4(tmp_path / "off", load_mode = "mmap")
