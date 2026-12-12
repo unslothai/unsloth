@@ -218,7 +218,9 @@ def _row_scales(rows):
     """Power-of-two scale per row bringing its largest |value| under 2^15 (exact): a float32 sum of float16
     gradients over micro-batches can exceed 65504, which a plain cast would send as inf."""
     with _on_device(rows):
-        amax = rows.abs().amax(dim = 1)
+        # The infinity norm reduces |value| without a float32 copy of the piece (the same values as
+        # abs().amax, NaN and inf included).
+        amax = torch.linalg.vector_norm(rows, ord = math.inf, dim = 1)
         exponent = torch.frexp(amax).exponent
         scale = torch.ldexp(torch.ones_like(amax), (15 - exponent).clamp(-120, 120))
         return torch.where(amax.isfinite() & (amax > 0), scale, torch.ones_like(amax))
