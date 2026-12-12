@@ -428,6 +428,96 @@ test("resetting preferences still sends every chat field at its default", async 
   assert.equal(chat.confirmDeleteChats, defaults.confirmDeleteChats);
 });
 
+test("pending edits sync after a temporary initial load failure", async () => {
+  freshBrowser();
+  setTimeFormat("12h");
+  markPending(["timeFormat"], true);
+  account = { ...empty, saved: true, timeFormat: "24h" };
+  const realFetch = globalThis.fetch;
+  let loads = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "PUT" && ++loads === 1) throw new TypeError("network unavailable");
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const stop = startClientPreferencesSync();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.ok(loads >= 2);
+    assert.deepEqual(puts, [{ timeFormat: "12h" }]);
+    assert.equal(readPending().timeFormat, false);
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("an edit is held while the initial load fails", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true, chat: { sendShortcut: "mod-enter" } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "PUT") throw new TypeError("network unavailable");
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const stop = startClientPreferencesSync();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    useChatPreferencesStore.getState().setShowReplyTimes(true);
+    await settle();
+    assert.deepEqual(puts, []);
+    assert.deepEqual(readPending().chat, ["showReplyTimes"]);
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("after a failed load recovers, the account's settings apply and the edit is sent", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true, chat: { sendShortcut: "mod-enter" } };
+  const realFetch = globalThis.fetch;
+  let loads = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "PUT" && ++loads === 1) throw new TypeError("network unavailable");
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const stop = startClientPreferencesSync();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    useChatPreferencesStore.getState().setShowReplyTimes(true);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.ok(loads >= 2);
+    assert.equal(useChatPreferencesStore.getState().sendShortcut, "mod-enter");
+    assert.equal(useChatPreferencesStore.getState().showReplyTimes, true);
+    assert.deepEqual(puts, [{ chat: { showReplyTimes: true } }]);
+    assert.equal(readPending().chat, false);
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a scheduled load retry stops when the account changes", async () => {
+  freshBrowser();
+  store.set(BROWSER_ACCOUNT_KEY, "account:u1:alice");
+  const realFetch = globalThis.fetch;
+  let loads = 0;
+  globalThis.fetch = (async () => {
+    loads++;
+    throw new TypeError("network unavailable");
+  }) as typeof fetch;
+  const stop = startClientPreferencesSync();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    store.set(BROWSER_ACCOUNT_KEY, "account:u2:bob");
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    assert.equal(loads, 1);
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("another tab switching accounts does not mark its cleanup as edits", async () => {
   freshBrowser();
   setTimeFormat("24h");

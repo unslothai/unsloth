@@ -47,6 +47,8 @@ import {
 } from "../lib/client-prefs-pending";
 
 const PUSH_DEBOUNCE_MS = 800;
+const LOAD_RETRY_INITIAL_MS = 1000;
+const LOAD_RETRY_MAX_MS = 30_000;
 
 type Prefs = Record<string, unknown>;
 
@@ -188,6 +190,8 @@ export function startClientPreferencesSync(): () => void {
   let applying = false;
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let loadTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadRetryDelay = LOAD_RETRY_INITIAL_MS;
   const touched = readPending();
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
@@ -249,61 +253,70 @@ export function startClientPreferencesSync(): () => void {
     });
   });
 
-  void loadClientPreferences()
-    .then((remote) => {
-      if (cancelled || switched()) return;
-      loaded = true;
-      applying = true;
-      // Another window of this account may have marked fields since this one started.
-      const shared = readPending();
-      for (const section of PENDING_SECTIONS) {
-        const value = remote[all[section].field];
-        const pending = shared[section]
-          ? addPending(touched[section], shared[section])
-          : touched[section];
-        if (value != null && pending !== true) {
-          all[section].apply(
-            pending && isPrefs(value)
-              ? Object.fromEntries(
-                  Object.entries(value).filter(([key]) => !pending.includes(key)),
-                )
-              : value,
-          );
+  // A failed read is retried: marking the load done would push edits without ever
+  // applying the account's saved values to this window.
+  const load = () => {
+    if (cancelled || switched()) return;
+    void loadClientPreferences()
+      .then((remote) => {
+        if (cancelled || switched()) return;
+        loaded = true;
+        applying = true;
+        // Another window of this account may have marked fields since this one started.
+        const shared = readPending();
+        for (const section of PENDING_SECTIONS) {
+          const value = remote[all[section].field];
+          const pending = shared[section]
+            ? addPending(touched[section], shared[section])
+            : touched[section];
+          if (value != null && pending !== true) {
+            all[section].apply(
+              pending && isPrefs(value)
+                ? Object.fromEntries(
+                    Object.entries(value).filter(([key]) => !pending.includes(key)),
+                  )
+                : value,
+            );
+          }
+          last[section] = all[section].read();
         }
-        last[section] = all[section].read();
-      }
-      applying = false;
-      for (const section of PENDING_SECTIONS) {
-        const value = remote[all[section].field];
-        const local = last[section];
-        const fallback = all[section].fallback;
-        if (value == null) {
-          if (!same(local, fallback)) touch(section);
-        } else if (isPrefs(value) && isPrefs(local) && isPrefs(fallback)) {
-          // A choice the record lacks is sent once; a later edit sends only its own field.
-          const missing = Object.keys(local).filter(
-            (key) => value[key] == null && !same(local[key], fallback[key]),
-          );
-          // The record never holds a Glass style without its material.
-          if (
-            section === "material" &&
-            missing.includes("style") &&
-            value.material == null &&
-            !missing.includes("material")
-          )
-            missing.push("material");
-          if (missing.length > 0) touch(section, withStyle(missing, local));
+        applying = false;
+        for (const section of PENDING_SECTIONS) {
+          const value = remote[all[section].field];
+          const local = last[section];
+          const fallback = all[section].fallback;
+          if (value == null) {
+            if (!same(local, fallback)) touch(section);
+          } else if (isPrefs(value) && isPrefs(local) && isPrefs(fallback)) {
+            // A choice the record lacks is sent once; a later edit sends only its own field.
+            const missing = Object.keys(local).filter(
+              (key) => value[key] == null && !same(local[key], fallback[key]),
+            );
+            // The record never holds a Glass style without its material.
+            if (
+              section === "material" &&
+              missing.includes("style") &&
+              value.material == null &&
+              !missing.includes("material")
+            )
+              missing.push("material");
+            if (missing.length > 0) touch(section, withStyle(missing, local));
+          }
         }
-      }
-      if (PENDING_SECTIONS.some((section) => touched[section] !== false)) pushAll();
-    })
-    .catch(() => {
-      loaded = true;
-    });
+        if (PENDING_SECTIONS.some((section) => touched[section] !== false)) pushAll();
+      })
+      .catch(() => {
+        if (cancelled || switched()) return;
+        loadTimer = setTimeout(load, loadRetryDelay);
+        loadRetryDelay = Math.min(loadRetryDelay * 2, LOAD_RETRY_MAX_MS);
+      });
+  };
+  load();
 
   return () => {
     cancelled = true;
     clearTimeout(timer);
+    clearTimeout(loadTimer);
     for (const stop of stops) stop();
   };
 }
