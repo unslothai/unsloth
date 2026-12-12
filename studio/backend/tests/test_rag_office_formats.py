@@ -1601,11 +1601,19 @@ def test_eml_reads_every_inline_part(tmp_path):
     assert "x,y" not in text
 
 
-@pytest.mark.parametrize("extension, explicit_root", [("eml", True), ("mhtml", False)])
-def test_related_mime_reads_only_the_root_body(tmp_path, extension, explicit_root):
+@pytest.mark.parametrize(
+    "extension, explicit_root, content_id",
+    [
+        ("eml", True, "<body@example.com>"),
+        ("eml", True, "<body@example.com> (main body)"),
+        ("eml", True, "(see <resource@example.com>) <body@example.com>"),
+        ("mhtml", False, "<body@example.com>"),
+    ],
+)
+def test_related_mime_reads_only_the_root_body(tmp_path, extension, explicit_root, content_id):
     body = EmailMessage()
     body.set_content("<p>Quarterly update</p>", subtype = "html")
-    body["Content-ID"] = "<body@example.com>"
+    body["Content-ID"] = content_id
     resource = EmailMessage()
     resource.set_content("Embedded resource text")
     resource["Content-ID"] = "<resource@example.com>"

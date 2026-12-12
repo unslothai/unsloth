@@ -1095,6 +1095,17 @@ def eml(path: str, html_text) -> list[Section]:
     return [(_email_text(message, html_text), None)]
 
 
+def _content_id(value: str) -> str:
+    value = value.strip()
+    if value.startswith("<") and value.endswith(">"):
+        return value
+    # An address header parses surrounding comments without losing domain literals.
+    header = email.policy.default.header_factory("To", value)
+    if not header.defects and len(header.addresses) == 1:
+        return f"<{header.addresses[0].addr_spec}>"
+    return value
+
+
 def _email_parts(part, html_text) -> list[str]:
     """Read inline MIME bodies, respecting alternatives and related roots."""
     if part.get_content_disposition() == "attachment":
@@ -1108,9 +1119,13 @@ def _email_parts(part, html_text) -> list[str]:
             if not children:
                 return []
             # RFC 2387: start names the root part; otherwise use the first part.
-            start = part.get_param("start")
+            start = _content_id(part.get_param("start") or "")
             root = next(
-                (child for child in children if start and child.get("Content-ID") == start),
+                (
+                    child
+                    for child in children
+                    if start and _content_id(child.get("Content-ID", "")) == start
+                ),
                 children[0],
             )
             return _email_parts(root, html_text)
