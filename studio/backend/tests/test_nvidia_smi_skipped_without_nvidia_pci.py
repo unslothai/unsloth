@@ -34,7 +34,9 @@ class _Smi:
 def _host(monkeypatch, pci_ids, smi_result):
     monkeypatch.setattr(nvidia.platform, "system", lambda: "Windows")
     monkeypatch.setattr(nvidia, "_windows_present_pci_ids", lambda: pci_ids, raising = False)
-    monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: r"C:\Windows\System32\nvidia-smi.exe")
+    monkeypatch.setattr(
+        nvidia, "_nvidia_smi_executable", lambda: r"C:\Windows\System32\nvidia-smi.exe"
+    )
     smi = _Smi(smi_result)
     monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", smi)
     return smi
@@ -54,7 +56,9 @@ def test_amd_only_host_with_a_stray_nvidia_smi_reports_absent_without_running_it
 
 
 def test_mixed_nvidia_and_amd_host_still_runs_nvidia_smi(monkeypatch):
-    smi = _host(monkeypatch, AMD_ONLY + [NVIDIA_4090], _answer("0, NVIDIA GeForce RTX 4090, 24564\n"))
+    smi = _host(
+        monkeypatch, AMD_ONLY + [NVIDIA_4090], _answer("0, NVIDIA GeForce RTX 4090, 24564\n")
+    )
     rows = nvidia._query_gpu_inventory("test")
     assert smi.calls == 1
     assert rows == [{"index": 0, "name": "NVIDIA GeForce RTX 4090", "memory_total_gb": 23.99}]
