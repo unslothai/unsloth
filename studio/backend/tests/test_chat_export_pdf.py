@@ -194,6 +194,28 @@ def test_only_data_images_embed(tmp_path):
     assert image_count(local.as_uri()) == 0
 
 
+def test_webp_attachment_embeds_in_pdf():
+    from PIL import Image
+
+    size = (43, 29)
+    webp = io.BytesIO()
+    Image.new("RGBA", size, (50, 100, 200, 180)).save(webp, "WEBP", lossless = True)
+    encoded = base64.b64encode(webp.getvalue()).decode("ascii")
+    body = (
+        '<section class="message user"><h3 class="role">User</h3>'
+        f'<div class="content"><p><img src="data:image/webp;base64,{encoded}" alt=""></p>'
+        "Can you read the route map?</div></section>"
+    )
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Route map", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        assert size in [
+            (image["width"], image["height"])
+            for page in document
+            for image in page.get_image_info()
+        ]
+
+
 def test_page_cap_returns_413(monkeypatch):
     import core.chat_pdf as chat_pdf
 
