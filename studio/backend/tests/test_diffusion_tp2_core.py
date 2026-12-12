@@ -727,3 +727,34 @@ def test_tp_outside_a_card_selection_records_nothing():
     pipe = _Pipe(m)
     tp2.place_atomically(pipe, "tp-plan", "plain-plan", lambda p: ("placed", p))
     assert mg.placement_decision(pipe) is None
+
+
+@pytest.mark.parametrize("failed_card", ["d0", "d1"])
+def test_hostswap_retries_a_size_after_device_scratch_oom(monkeypatch, failed_card):
+    """A scratch OOM leaves no host-only entry; the next call retries that size, cached sizes untouched."""
+    monkeypatch.setattr(torch.cuda, "Stream", _Stream)
+    swap = tp2.HostSwap(["d0", "d1"])
+    failing = False
+
+    def allocate(
+        n,
+        *,
+        dtype,
+        device = None,
+        pin_memory = False,
+    ):
+        if failing and device == failed_card:
+            raise torch.OutOfMemoryError("device scratch")
+        return object()
+
+    monkeypatch.setattr(torch, "empty", allocate)
+    good = swap._bufs(8, torch.float32)
+    failing = True
+    with pytest.raises(torch.OutOfMemoryError, match = "device scratch"):
+        swap._bufs(16, torch.float32)
+    assert list(swap._host) == list(swap._tmp) == [(8, torch.float32)]
+    assert swap._bufs(8, torch.float32) == good
+    failing = False
+    retry = swap._bufs(16, torch.float32)
+    assert swap._bufs(16, torch.float32) == retry
+    assert list(swap._host) == list(swap._tmp)
