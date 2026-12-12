@@ -93,7 +93,6 @@ def test_engine_started_mid_training_turns_auto_off_at_the_next_safe_point(dc, m
 
 
 def test_engine_started_with_empty_cache_drops_the_budget(dc, monkeypatch):
-    """An engine built mid-training while the cache is empty must not leave a positive budget behind."""
     _vllm(monkeypatch, "state_no_world")
     monkeypatch.setattr(dc, "_MODE", "auto")
     monkeypatch.setattr(dc, "_DISABLED", False)
