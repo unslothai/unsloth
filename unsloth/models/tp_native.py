@@ -4714,7 +4714,7 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
     def forward(ctx, z, raw_target, owned, group, vocab, want):
         # raw_target: target id - this rank's first id (may fall outside the slice).
         local_target = torch.where(owned, raw_target, 0)
-        # Row stats are replicated and immutable, so replay reuses them with no TP collective.
+        # Row stats are replicated and immutable: replay skips the TP collectives.
         replay = want.get("_replay")
         if replay:
             m, log_s, entropy, logp, mean, lssp, top1 = (t.detach() for t in replay)
@@ -4768,7 +4768,7 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
             if want["is_top1"]:
                 top1 = (stats[k] > 0) & (stats[k + 1] == 0)
             if replay is not None:
-                # Clone the differentiable outputs so caller in-place writes can't reach the replay cache.
+                # Clone differentiable outputs so caller in-place writes can't reach the replay cache.
                 replay.extend(
                     (
                         m,
@@ -4935,7 +4935,7 @@ def vocab_parallel_log_probs_and_entropy(
             lo,
             width,
             vocab,
-            # A fresh cache per checkpoint, also for a retained graph's later backward calls.
+            # Fresh replay cache per checkpoint, incl. a retained graph's later backward; no cache under torch.compile.
             dict(want, _replay = []) if grad_on and not torch.compiler.is_compiling() else want,
             None if keep is None else keep[start : start + tile_rows],
         )

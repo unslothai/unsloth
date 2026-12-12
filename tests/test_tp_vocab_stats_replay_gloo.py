@@ -94,7 +94,7 @@ def test_checkpoint_replay_skips_statistics_all_reduces():
         mp.spawn(_worker, args = (world, os.path.join(d, "rdzv"), out), nprocs = world, join = True)
         results = [out[r] for r in range(world)]
     for rank, res in enumerate(results):
-        # forward: a max and a packed sum per tile; backward: only copy_to_tp's hidden-gradient all-reduce
+        # forward: max + packed sum per tile; backward: only copy_to_tp's hidden-grad all-reduce
         assert res["forward"] == 2 * res["tiles"], (rank, res)
         assert res["backward"] == 1, (rank, res)
         assert res["equal"], (rank, res)
