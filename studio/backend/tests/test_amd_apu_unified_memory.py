@@ -334,6 +334,17 @@ class TestALinuxCarveOutIsCountedAboveHostRam:
     def test_a_carve_out_in_use_credits_only_what_is_left(self, monkeypatch):
         assert self._probe(monkeypatch, 97_280, 28_672, 4_096) == [(0, 32_768 - 1024, 0)]
 
+    def test_host_ram_the_larger_pool_never_reads_it(self, monkeypatch):
+        # Managed memory can only auto-engage here (host > HIP total), and HIP free <= total < host
+        # keeps the cap from running, so host-backed pages never get the credit.
+        def boom():
+            raise AssertionError("carve-out read with host RAM the larger pool")
+
+        monkeypatch.setattr(LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(boom))
+        assert TestTheApuBudgetIsCappedByHostRam._probe(
+            monkeypatch, "gfx1151", 102_400, 124_916
+        ) == [(0, 102_400 - 1024, 0)]
+
 
 class TestTheLinuxCarveOutReader:
     _GIB = 1024**3
