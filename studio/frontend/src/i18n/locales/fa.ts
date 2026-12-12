@@ -3278,7 +3278,7 @@ export const fa = {
           "همچنین روی این دستگاه. PyTorch نصب‌شده برای {backend} نمی‌تواند روی این‌ها آموزش دهد.",
         vendorDevice: "GPU {vendor}",
         notTrainable: "نه برای آموزش",
-        runsGguf: "چت GGUF را اجرا می‌کند",
+        runsGguf: "گفتگوی GGUF را اجرا می‌کند",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} استفاده‌شده",

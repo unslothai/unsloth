@@ -3174,7 +3174,7 @@ export const th = {
           "มีอยู่ในเครื่องนี้ด้วย PyTorch สำหรับ {backend} ที่ติดตั้งไว้ไม่สามารถเทรนบน GPU เหล่านี้ได้",
         vendorDevice: "GPU {vendor}",
         notTrainable: "ใช้เทรนไม่ได้",
-        runsGguf: "รันแชต GGUF",
+        runsGguf: "รันแชท GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "ใช้ไป {value}",
