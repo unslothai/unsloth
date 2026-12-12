@@ -363,6 +363,93 @@ class TestResidentFileGb:
         assert ri._gguf_resident_file_gb(config) is None
         assert ri._estimate_files_cache == {}
 
+    def test_tensor_parallel_subtraction_matches_required_gb_with_fa_and_ngl(
+        self, tmp_path, monkeypatch
+    ):
+        # With tensor_parallel=True, -fa on, -ngl 99, --fit on, and a vision-raised ubatch=2048,
+        # _estimate_gguf_required_gb keeps FA on while omitting tensor_parallel in the subtraction
+        # flips FA off and blows up the subtracted compute reserve past the weights (clamping to 0).
+        model_path = _write_gguf(
+            tmp_path,
+            "llama",
+            {
+                "context_length": 262144,
+                "block_count": 40,
+                "attention.head_count": 16,
+                "attention.head_count_kv": 2,
+                "embedding_length": 2048,
+                "attention.key_length": 256,
+                "attention.value_length": 256,
+            },
+        )
+        weight_gb = 20.5
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "_get_gguf_size_bytes",
+            staticmethod(lambda _p: int(round(weight_gb * _GIB))),
+        )
+        monkeypatch.setattr(
+            ri,
+            "_launch_required_ubatch_for_config",
+            lambda _cfg, _args, _disable_vision: 2048,
+        )
+        config = SimpleNamespace(
+            identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            gguf_file = str(model_path),
+            is_gguf = True,
+            is_vision = True,
+            gguf_mmproj_file = None,
+        )
+        extra_args = [
+            "--fit",
+            "on",
+            "--ctx-checkpoints",
+            "26",
+            "-fa",
+            "on",
+            "-ngl",
+            "99",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+        ]
+        files_gb = ri._gguf_resident_file_gb(
+            config,
+            llama_extra_args = extra_args,
+            local_only = True,
+            tensor_parallel = True,
+        )
+        assert files_gb == pytest.approx(weight_gb, rel = 1e-4)
+
+    def test_remote_arm_forwards_tensor_parallel_to_compute_reserve(self, monkeypatch):
+        # Exercise the real _remote_gguf_compute_reserve_gb (multi-device scales flat_bytes
+        # by n_devices when tensor_parallel=True and mask_bytes by split_mult when False).
+        reserve_tp = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = True
+        )
+        reserve_layer = ri._remote_gguf_compute_reserve_gb(
+            max_seq_length = 4096, n_devices = 2, tensor_parallel = False
+        )
+        assert reserve_tp > 0
+        assert reserve_tp != reserve_layer
+
+        real_reserve = ri._remote_gguf_compute_reserve_gb
+        seen: list[bool] = []
+
+        def _spy_remote_reserve(*args, **kw):
+            seen.append(bool(kw.get("tensor_parallel", False)))
+            return real_reserve(*args, **kw)
+
+        monkeypatch.setattr(ri, "_remote_gguf_compute_reserve_gb", _spy_remote_reserve)
+        single_dev_reserve = real_reserve(max_seq_length = 0, tensor_parallel = True)
+        monkeypatch.setattr(
+            ri, "_estimate_gguf_required_gb", lambda cfg, **kw: 10.0 + single_dev_reserve
+        )
+        config = SimpleNamespace(identifier = "unsloth/remote-model", gguf_file = None, is_gguf = True)
+        assert ri._gguf_resident_file_gb(config, tensor_parallel = True) == pytest.approx(10.0)
+        assert seen == [True]
+
 
 class TestMemoryBreakdown:
     """Composition of files + runtime into the panel's itemization."""

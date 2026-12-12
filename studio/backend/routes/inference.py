@@ -15974,6 +15974,7 @@ def _gguf_resident_file_gb(
             str(main),
             0,
             llama_extra_args,
+            tensor_parallel = tensor_parallel,
             model_identifier = getattr(config, "identifier", None),
             # Subtract the same runtime term added above.
             launch_required_ubatch = _launch_required_ubatch_for_config(
@@ -15984,6 +15985,7 @@ def _gguf_resident_file_gb(
         context_term_gb = _remote_gguf_compute_reserve_gb(
             llama_extra_args = llama_extra_args,
             max_seq_length = 0,
+            tensor_parallel = tensor_parallel,
             required_ubatch = _remote_required_ubatch(config, llama_extra_args, disable_vision),
         )
     files_gb = max(0.0, required_gb - context_term_gb)
