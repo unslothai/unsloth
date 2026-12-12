@@ -42071,9 +42071,9 @@ def _validated_media_picks(catalog_at: float) -> dict:
             return _MEDIA_PICK_CACHE["picks"]
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
+            cached_build,
             catalog_gpu_ordinal,
             is_edit_only,
-            missing_download_bytes,
         )
         from core.inference.media_model_index import (
             available_media_model_ids,
@@ -42096,7 +42096,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                     if task == "text-to-image" and is_edit_only(pick):
                         continue
                     try:
-                        local = missing_download_bytes(_media_owner(task), pick) == 0
+                        local = cached_build(_media_owner(task), pick)[0] == 0
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("media locality unavailable for %s: %s", model_id, exc)
                         local = False
