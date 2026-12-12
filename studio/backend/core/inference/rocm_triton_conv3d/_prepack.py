@@ -135,9 +135,7 @@ def _transform_winograd_filter_f4x3(weight: torch.Tensor) -> torch.Tensor:
 
 def _pack_cache_key(w: torch.Tensor, block: int) -> tuple:
     """Identity for a packed weight, including aliases and in-place updates."""
-    # A parked Parameter outlives its device allocation, so another weight (or a new storage of the same
-    # Parameter) can land on the old pointer with the same version. Key on the source object and a weak
-    # reference to its current storage too; the weak reference never keeps the old allocation alive.
+    # After a park another weight can reuse the old pointer + version; the weakref never pins the storage.
     return (
         w.data_ptr(),
         w.device.type,
