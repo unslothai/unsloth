@@ -10,6 +10,7 @@ import os
 import types
 from typing import Any, Optional
 
+from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_tiling import axis_weights as _axis_weights
@@ -524,7 +525,7 @@ def _decode_tiles(
                     and len(hs) > 1
                     and tile.device.type in ("cpu", "cuda")
                     and dtype in (torch.bfloat16, torch.float16)
-                    and not torch.compiler.is_compiling()
+                    and not _thread_compiling()
                     and os.environ.get(DEVICE_STRIPS_ENV, "").strip() != "0"
                 )
                 if strips:

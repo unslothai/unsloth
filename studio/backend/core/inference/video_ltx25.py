@@ -15,6 +15,8 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
+from .diffusion_compiling import is_compiling as _thread_compiling
+
 logger = get_logger(__name__)
 
 # Reference recipe. Stage 1 is diffusers' DISTILLED_SIGMA_VALUES; stage 2 is the reference workflow's tail (diffusers'
@@ -935,7 +937,7 @@ def expand_valid_rows(rows: Any, mask: Any, *, device: Any, dtype: Any) -> Any:
         mask.device.type == "cpu"
         and rows.device.type in ("cpu", "cuda")
         and rows.ndim == 2
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
         and os.environ.get("UNSLOTH_LTX25_INDEX_ROWS", "").strip() != "0"
     ):
         # same row-major order as compact_valid_rows; nonzero stays on the host
