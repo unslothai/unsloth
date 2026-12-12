@@ -805,6 +805,20 @@ def split_tiled_decode(
         if failure is not None and (raised is None or sticky_cuda_error(failure)):
             # a sticky (context-lost) cleanup error must not be retried on one card
             raise failure
+    if os.environ.get("UNSLOTH_WAN_SPLIT_CANVAS", "1") != "0" and not grad:
+        from .diffusion_vae_fused import _assemble_tiles
+        dec = _assemble_tiles(
+            rows,
+            blend_height,
+            blend_width,
+            tile_sample_stride_height,
+            tile_sample_stride_width,
+            sample_height,
+            sample_width,
+            vae.config.patch_size,
+            stock_blend = vae,
+        )
+        return dec.clamp_(min = -1.0, max = 1.0)
     result_rows = []
     for i, row in enumerate(rows):
         result_row = []

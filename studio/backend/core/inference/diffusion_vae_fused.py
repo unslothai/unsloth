@@ -2377,6 +2377,7 @@ def _assemble_tiles(
     sample_height: int,
     sample_width: int,
     patch: Optional[int],
+    stock_blend: Any = None,
 ) -> Any:
     """Stock ``tiled_decode``'s blend + crop + ``torch.cat`` of rows and columns + ``[:sample_height, :sample_width]``
     (+ ``unpatchify``), written into one preallocated output: each tile is blended exactly as stock (the tile above
@@ -2403,9 +2404,17 @@ def _assemble_tiles(
         x = 0
         for ci, tile in enumerate(row):
             if ri > 0:
-                tile = blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                tile = (
+                    stock_blend.blend_v(rows[ri - 1][ci], tile, blend_h)
+                    if stock_blend is not None
+                    else blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                )
             if ci > 0:
-                tile = blend_seam(row[ci - 1], tile, blend_w, -1)
+                tile = (
+                    stock_blend.blend_h(row[ci - 1], tile, blend_w)
+                    if stock_blend is not None
+                    else blend_seam(row[ci - 1], tile, blend_w, -1)
+                )
             row[ci] = tile
             th = min(hs[ri], full_h - y)
             tw = min(min(tile.shape[-1], out_sw), full_w - x)
