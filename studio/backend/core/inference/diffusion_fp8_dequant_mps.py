@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS one-pass widen for ``dequant_rows``: one Metal kernel reads each code byte once and writes the output
-once (about 3 bytes per element for bf16) instead of the chunked torch loop's float32 temporaries (about 19 to 27).
-Bitwise equal to ``(decode(codes) * scale[:, None]).to(dtype)`` as torch computes it on MPS: the code is decoded
-through the same 256-entry float32 table the torch path indexes, multiplied once in float32 and rounded once on
-store (bf16 to nearest even, half by the Metal conversion). A self-check against torch on every code and a range of
-scales gates it on first use; any mismatch or launch failure keeps the torch loop for the process."""
+"""Apple MPS one-pass widen for ``dequant_rows``: one Metal kernel, bitwise equal to the torch MPS path (same
+float32 table, one float32 multiply, one rounding on store). A first-use self-check against torch on every code
+byte gates it; a mismatch or launch failure keeps the torch loop for the process."""
 
 from __future__ import annotations
 
@@ -199,7 +196,6 @@ def _self_check() -> Optional[str]:
         for dtype in (torch.bfloat16, torch.float16, torch.float32):
             got = _launch(codes, table, scales, dtype)
             ref = _reference(codes, table, scales, dtype)
-            # NaN payloads aside (the torch path's contract), every element bitwise.
             same = (got.view(bits[got.element_size()]) == ref.view(bits[ref.element_size()])) | (
                 got.isnan() & ref.isnan()
             )

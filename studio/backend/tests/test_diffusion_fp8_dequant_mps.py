@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS one-pass widen for ``dequant_rows``: routed only for MPS operands (CPU / CUDA paths untouched), gated on
-code dtype / format / shape / kill switch, a failed launch latches the torch loop, and the kernel's bit formula
-(float32 table lookup, one float32 multiply, bf16 rounded to nearest even) equals torch's cast. The real kernel runs
-only on Apple Silicon (skipped elsewhere)."""
+"""MPS one-pass widen: routing, gates, latch, and the kernel formula vs torch. The real kernel runs on Apple Silicon only."""
 
 from __future__ import annotations
 
