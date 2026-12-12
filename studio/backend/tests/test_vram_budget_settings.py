@@ -298,6 +298,18 @@ class TestActiveFractionWiring:
         assert lc._active_vram_fraction() == pytest.approx(0.9)
         assert lc._active_vram_fraction_parts() == (1.0, {1: 0.9})
 
+    def test_a_gpu_scoped_budget_ignores_other_cards(self, monkeypatch):
+        import core.inference.llama_cpp as lc
+
+        monkeypatch.setattr(vb, "get_vram_budget_fraction", lambda: 0.9)
+        monkeypatch.setattr(vb, "get_vram_budget_fractions_by_gpu", lambda: {0: 0.5, 2: 0.95})
+        assert lc._vram_fraction_for_gpus([1]) == pytest.approx(0.9)
+        assert lc._vram_fraction_for_gpus([0]) == pytest.approx(0.5)
+        assert lc._vram_fraction_for_gpus([1, 2]) == pytest.approx(0.9)
+        # No card known: every override counts, as before.
+        assert lc._vram_fraction_for_gpus(None) == pytest.approx(0.5)
+        assert lc._vram_fraction_for_gpus([]) == pytest.approx(0.5)
+
 
 class TestLaunchedMarker:
     """_vram_fraction_launched must track the running child, so the reload prompt stays accurate."""
@@ -552,6 +564,15 @@ class TestLaunchFinalization:
         )
         assert compact.index("_vram_frac=_active_vram_fraction()") < scoped
         assert scoped < compact.index("self._vram_fraction_pending=_vram_frac")
+
+    def test_a_codec_tts_load_ignores_per_gpu_overrides(self):
+        compact = self._load_model_source()
+        gate = compact.index(
+            "ifintent.audio_codec_pathisnotNone:_vram_frac,_vram_frac_by_gpu=_vram_frac_global,{}"
+        )
+        assert compact.index("_vram_budget_parts=(_vram_frac_global,dict(_vram_frac_by_gpu))") < gate
+        assert gate < compact.index("ifgpu_ids:#Unselectedcards")
+        assert "self._vram_fraction_by_gpu_pending=_vram_budget_parts" in compact
 
 
 class TestPreLaunchWindow:

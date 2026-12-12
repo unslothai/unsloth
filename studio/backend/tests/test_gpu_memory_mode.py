@@ -1087,6 +1087,8 @@ def _diffusion_fit_host(
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
     monkeypatch.setattr(llama_cpp_module, "_visual_server_splits_gpus", lambda _bin: True)
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction", lambda: 0.97)
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction_parts", lambda: (0.97, {}))
 
 
 _TWO_3090 = [(0, 23_500, 24_576), (1, 23_500, 24_576)]
@@ -1172,6 +1174,17 @@ def test_diffusion_fit_gpus_moves_to_one_card_that_fits(monkeypatch):
     # GPU 0 is busy, GPU 1 holds the whole model: one card beats a layer split.
     _diffusion_fit_host(monkeypatch, 16.8, [(0, 4_000, 24_576), (1, 23_500, 24_576)])
     assert LlamaCppBackend._diffusion_fit_gpus(int(16.8 * _GIB), [0, 1], "0", "/bin/vs") == [1]
+
+
+def test_diffusion_fit_gpus_ignores_an_unselected_gpu_cap(monkeypatch):
+    cards = [(0, 23_500, 24_576), (1, 23_500, 24_576), (2, 23_500, 24_576)]
+    _diffusion_fit_host(monkeypatch, 20, cards)
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction", lambda: 0.5)
+    monkeypatch.setattr(llama_cpp_module, "_active_vram_fraction_parts", lambda: (0.97, {0: 0.5}))
+    # 20 GiB fits GPU 1 alone at its own 0.97, so no split (GPU 0's cap used to force one).
+    assert LlamaCppBackend._diffusion_fit_gpus(20 * _GIB, [1, 2], "1", "/bin/vs") is None
+    # 30 GiB needs both selected cards; at GPU 0's 0.5 the pool looked too small and refused the split.
+    assert LlamaCppBackend._diffusion_fit_gpus(30 * _GIB, [1, 2], "1", "/bin/vs") == [1, 2]
 
 
 def test_diffusion_fit_gpus_needs_a_runner_that_can_split(monkeypatch):
