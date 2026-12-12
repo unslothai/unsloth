@@ -367,12 +367,13 @@ function ChatFileRow({
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm">
           <FileName name={file.name} />
         </span>
-        {/* Holds the actions' width so a long name never slides under them. */}
+        {/* Shown on hover only, beside the actions it leaves room for. */}
         <span
           className={cn(
-            "shrink-0 text-end text-xs tabular-nums text-muted-foreground transition-opacity [@media(hover:hover)]:group-focus-within/row:opacity-0 [@media(hover:hover)]:group-hover/row:opacity-0",
-            jump ? "min-w-[calc(52px*var(--ui-space-scale,1))]" : "min-w-[calc(26px*var(--ui-space-scale,1))]",
-            "[@media(any-pointer:coarse)]:hidden",
+            "hidden shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-within/row:inline [@media(hover:hover)]:group-hover/row:inline",
+            jump
+              ? "me-[calc(56px*var(--ui-space-scale,1))]"
+              : "me-[calc(30px*var(--ui-space-scale,1))]",
           )}
         >
           {size}
