@@ -350,9 +350,9 @@ class _Stripper(HTMLParser):
         if parent in self._semantics_started:
             self._semantics_started[parent] = True
         # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = (
-            _html_hidden(tag, attrs) or tag in _HTML_UNRENDERED or alternate
-        ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
+        hidden = (_html_hidden(tag, attrs) or tag in _HTML_UNRENDERED or alternate) and not any(
+            self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
+        )
         self._close_implied(tag, self._hidden_at is not None or hidden)
         if tag not in _HTML_VOID_TAGS:
             index = len(self._open_tags)
