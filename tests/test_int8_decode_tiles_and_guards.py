@@ -154,7 +154,9 @@ def test_zero_scale_adapter_keeps_the_weight_only_base(monkeypatch):
     from unsloth.kernels import int8_decode
 
     if int8_decode.triton is None:
-        pytest.skip(reason = "needs triton")
+        pytest.skip(
+            reason = "int8_decode is off without triton: decode_linear_for_state always returns None"
+        )
     N, K = 1024, 2560
     cuda0 = torch.device("cuda", 0)
     wq = SimpleNamespace(device = cuda0, is_cuda = True, shape = (N, K), stride = lambda d: (K, 1)[d])
