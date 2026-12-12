@@ -12,6 +12,7 @@ register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const {
   browserFile,
   currentEntry,
+  fileTokenScope,
   hasRefetcher,
   isLatestRefreshToken,
   nextRefreshToken,
@@ -139,6 +140,58 @@ test("Reload without a refetcher re-shows the snapshot as before", async () => {
   assert.equal(after.reloadKey, before.reloadKey + 1);
 });
 
+test("Reload bumps the nonce even when the fetched bytes are unchanged", async () => {
+  // Codex finding: an HTML tab's "Run again" goes through this path; with identical bytes the
+  // entry is not swapped, so without the nonce bump the preview would never re-run its scripts.
+  const tabId = openChatFile("sandbox:s15:log.md", "v1", async () => new Blob(["v1"], { type: "text/plain" }));
+  const before = tabFor("file:sandbox:s15:log.md");
+  assert.ok(before);
+  useBrowserStore.getState().reload(tabId);
+  await flush();
+  const after = tabFor("file:sandbox:s15:log.md");
+  assert.ok(after);
+  assert.equal(after.reloadKey, before.reloadKey + 1);
+  assert.equal(await shownText(tabId), "v1");
+});
+
+test("a stale Reload does not clobber an in-memory edit", async () => {
+  // Codex finding: editFile detaches the entry's openKey; a Reload still in flight must not
+  // replace that edited entry when its fetch lands. The refetcher is the held promise itself.
+  let release: ((blob: Blob) => void) | undefined;
+  const heldRefetch = () =>
+    new Promise<Blob>((resolve) => {
+      release = (blob) => resolve(blob);
+    });
+  const tabId = openChatFile("sandbox:s14:log.md", "v1", heldRefetch);
+  useBrowserStore.getState().reload(tabId);
+  await flush();
+  // The edit lands while the reload fetch is still open.
+  useBrowserStore.getState().editFile(tabId, new Blob(["edited-in-memory"], { type: "text/plain" }));
+  assert.ok(release);
+  release(new Blob(["disk-v2"], { type: "text/plain" }));
+  await flush();
+  // The edit survives; the stale reload is dropped by the detached-openKey guard.
+  assert.equal(await shownText(tabId), "edited-in-memory");
+});
+
+test("a refetcher survives while a keyed file is still in Back history", () => {
+  // Codex finding: navigating a file tab to a web page clears the tab's openKey but keeps the
+  // keyed file entry in history. Closing another tab must not drop that file's refetcher, or
+  // going Back would silently fall back to the stale snapshot.
+  const refetch = async () => new Blob(["v2"], { type: "text/plain" });
+  const fileKey = "file:sandbox:s16:log.md";
+  const tabId = openChatFile("sandbox:s16:log.md", "v1", refetch);
+  useBrowserStore.getState().navigate(tabId, { url: "https://example.com", method: "GET" });
+  assert.ok(hasRefetcher(fileKey));
+  // Closing an unrelated tab must not drop the navigated tab's file refetcher.
+  const other = openChatFile("sandbox:s16:other.md", "x", refetch);
+  useBrowserStore.getState().closeTab(other);
+  assert.ok(hasRefetcher(fileKey));
+  // Closing the tab that held the file in history drops the key for good.
+  useBrowserStore.getState().closeTab(tabId);
+  assert.ok(!hasRefetcher(fileKey));
+});
+
 test("refreshSandboxFileTabs re-reads the file when a tab shows it", async () => {
   const tabId = openChatFile("sandbox:s6:log.md", "v1");
   globals.__authFetch = async () => new Response("v2");
@@ -262,6 +315,27 @@ test("a refresh token is superseded by a newer claim and consumed when it wins",
   assert.equal(isLatestRefreshToken("unit:scope", second), true);
   // Consumed: a second check finds the scope gone, so a late stale fetch cannot re-apply.
   assert.equal(isLatestRefreshToken("unit:scope", second), false);
+});
+
+test("a token is never reused after a middle refresh consumes the scope", () => {
+  // Codex finding: with req1+req2 in flight, req2 finishing deletes the scope, and a per-scope
+  // counter would hand req3 req1's old value, letting the stale req1 win. A global counter cannot.
+  const first = nextRefreshToken("unit:reuse");
+  const second = nextRefreshToken("unit:reuse");
+  assert.equal(isLatestRefreshToken("unit:reuse", second), true); // req2 wins, consumes the scope
+  const third = nextRefreshToken("unit:reuse"); // req3 starts after the delete
+  assert.notEqual(third, first); // never reused
+  assert.equal(isLatestRefreshToken("unit:reuse", first), false); // the stale req1 is dropped
+  assert.equal(isLatestRefreshToken("unit:reuse", third), true); // the newest req3 wins
+});
+
+test("a file tab's openKey maps to the same token scope as a tool-result refresh", () => {
+  // Codex finding: Reload and tool-result refreshes must share one scope per file, or a slow
+  // Reload can overwrite a newer tool edit. Both the plain and HTML keys collapse to one scope.
+  assert.equal(fileTokenScope("file:sandbox:s1:log.md"), "sandbox:s1:log.md");
+  assert.equal(fileTokenScope("file:html:sandbox:s1:log.md"), "sandbox:s1:log.md");
+  // The tool-result refresh builds its scope the same way.
+  assert.equal(`sandbox:${"s1"}:${"log.md"}`, fileTokenScope("file:sandbox:s1:log.md"));
 });
 
 test("an out-of-order refresh fetch does not apply stale bytes last", async () => {

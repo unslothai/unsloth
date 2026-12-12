@@ -29,7 +29,8 @@ export function refreshSandboxFileTabs(sessionId: string, file: string): void {
 
     if (keysFor().length === 0) return;
 
-    const scope = `${sessionId}:${file}`;
+    // Same scope a manual Reload derives from the tab's openKey, so the two order together.
+    const scope = `sandbox:${sessionId}:${file}`;
     const token = nextRefreshToken(scope);
     loadSandboxFile(sessionId, file)
       .then((blob) => {

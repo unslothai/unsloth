@@ -142,11 +142,14 @@ export function hasRefetcher(openKey: string): boolean {
 
 // Per scope, the newest refresh token. Two refreshes for one file can have fetches in flight at
 // once; the token lets a stale fetch drop itself so the newest bytes win, not whichever resolves last.
+// Tokens come from one counter that never resets, so a scope entry deleted on success can never be
+// handed a token an older in-flight fetch already holds.
 const refreshTokens = new Map<string, number>();
+let refreshTokenCounter = 0;
 
 /** Claim the next refresh token for `scope`; the caller checks it with isLatestRefreshToken when the fetch lands. */
 export function nextRefreshToken(scope: string): number {
-  const token = (refreshTokens.get(scope) ?? 0) + 1;
+  const token = ++refreshTokenCounter;
   refreshTokens.set(scope, token);
   return token;
 }
@@ -156,6 +159,14 @@ export function isLatestRefreshToken(scope: string, token: number): boolean {
   if (refreshTokens.get(scope) !== token) return false;
   refreshTokens.delete(scope);
   return true;
+}
+
+/**
+ * The token scope for a file tab's openKey: the `file:` (and HTML `html:`) prefix stripped, so a
+ * manual Reload and a tool-result refresh of the same file share one scope and order together.
+ */
+export function fileTokenScope(openKey: string): string {
+  return openKey.replace(/^file:(html:)?/, "");
 }
 
 type PageDownload = { blob: Blob; name: string; contentType: string };
@@ -596,6 +607,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         return;
       }
 
+      // An in-memory edit detaches the entry's openKey; a stale reload must not clobber that edit.
+      if (entry.openKey !== undefined && shown.openKey !== entry.openKey) {
+        files.delete(entry.fileId);
+        return;
+      }
+
       if (await sameBytes(files.get(shown.fileId), blob)) {
         files.delete(entry.fileId);
         // Same bytes can still bring a diff the open tab lacks.
@@ -939,14 +956,23 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const refetchKey = shown.kind === "file" ? shown.openKey : undefined;
       const refetch = refetchKey ? refetchers.get(refetchKey) : undefined;
       if (refetch) {
+        // One scope per file, shared with tool-result refreshes, so the newest edit wins either way.
+        const scope = fileTokenScope(refetchKey as string);
         // Two quick Reloads can have fetches in flight at once; only the newest may apply.
-        const token = nextRefreshToken(refetchKey as string);
+        const token = nextRefreshToken(scope);
         void refetch()
           .then((blob) => {
-            if (!isLatestRefreshToken(refetchKey as string, token)) return;
+            if (!isLatestRefreshToken(scope, token)) return;
             const current = get().tabs.find((candidate) => candidate.id === tabId);
             const entry = current && currentEntry(current);
             if (!current || entry?.kind !== "file") return;
+            // An in-memory edit detaches the entry's openKey; a stale Reload must not clobber it.
+            if (entry.openKey !== refetchKey) return;
+
+            // A reload re-renders even when the bytes match, so "Run again" restarts the preview.
+            set((state) => ({
+              tabs: patchTab(state.tabs, tabId, (tab) => ({ ...tab, reloadKey: tab.reloadKey + 1 })),
+            }));
 
             pageCache.delete(entry);
             const fileId = newId("file");
@@ -997,9 +1023,15 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const index = siblings.indexOf(closing);
       const left = siblings.filter((tab) => tab !== closing);
       for (const entry of closing.history) pageCache.delete(entry);
-      // The same key can be open in more than one chat, so the prune looks at every remaining tab, not just the closing one.
+      // The same key can be open in more than one chat, and a keyed file can sit in a tab's Back
+      // history after navigating away, so the prune keeps a key any remaining tab still reaches.
       for (const openKey of refetchers.keys()) {
-        if (!remaining.some((tab) => tab.openKey === openKey)) refetchers.delete(openKey);
+        const stillReached = remaining.some(
+          (tab) =>
+            tab.openKey === openKey ||
+            tab.history.some((entry) => entry.kind === "file" && entry.openKey === openKey),
+        );
+        if (!stillReached) refetchers.delete(openKey);
       }
       releaseFiles(remaining);
       pageDownloads.delete(tabId);
