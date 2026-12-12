@@ -4511,6 +4511,7 @@ _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
     ("nvtx_ranges", "UNSLOTH_NVTX"),
+    ("fp8_experts_keep_sm80", "UNSLOTH_FP8_EXPERTS_KEEP_SM80"),
 )
 
 
@@ -4518,6 +4519,39 @@ def _apply_training_env_toggles(config: dict) -> None:
     for key, env in _TRAINING_ENV_TOGGLES:
         if config.get(key) is True:
             os.environ[env] = "1"
+
+
+EXPERT_LORA_LOWER_RANK_ENV = "UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK"
+
+
+def _core_applies_expert_lora_rank() -> bool:
+    """An older Unsloth would reserve for the lower rank but build the requested one, so the switch stays off."""
+    try:
+        from unsloth.models import loader_utils
+    except Exception:
+        return False
+    return callable(getattr(loader_utils, "auto_plan_expert_lora_rank", None))
+
+
+def _apply_expert_lora_lower_rank(config: dict, event_queue: Any = None) -> bool:
+    if (
+        config.get("offload_expert_lora_lower_rank") is not True
+        or config.get("offload_layers") != "auto"
+    ):
+        return False
+    if not _core_applies_expert_lora_rank():
+        if event_queue is not None:
+            event_queue.put(
+                {
+                    "type": "warning",
+                    "message": "Lower expert LoRA rank under Auto offload needs a newer Unsloth; training "
+                    "with the default plan.",
+                    "ts": time.time(),
+                }
+            )
+        return False
+    os.environ[EXPERT_LORA_LOWER_RANK_ENV] = "1"
+    return True
 
 
 @keeps_system_awake
@@ -5279,6 +5313,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     "ts": time.time(),
                 }
             )
+
+    # Must follow the diffusion check, which can switch "auto" offload off.
+    _apply_expert_lora_lower_rank(config, event_queue)
 
     def _configure_training_vram_budget() -> None:
         _wants_budget = bool(

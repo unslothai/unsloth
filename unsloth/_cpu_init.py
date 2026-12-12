@@ -122,6 +122,15 @@ def _patch_cpu_dora_factored_norm():
 _patch_cpu_dora_factored_norm()
 
 
+def _patch_cpu_rms_norms(model):
+    try:
+        return _load_by_file("_cpu_rms_norm", "kernels", "cpu_rms_norm.py").patch_model_rms_norms(
+            model
+        )
+    except Exception:
+        return []
+
+
 def _cpu_run_report():
     return _load_by_file("_cpu_run_report", "utils", "run_report.py")
 
@@ -436,6 +445,7 @@ def _cpu_from_pretrained(
     )
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
+    _patch_cpu_rms_norms(model)
     _report_cpu_memory("load", model)
     return _attach_cpu_lora_gguf(model), tokenizer
 

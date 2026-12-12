@@ -1142,6 +1142,9 @@ T1_CONV2D_ENV = "UNSLOTH_VAE_FUSED_T1_CONV2D"
 LTX2_REFLECT_ENV = "UNSLOTH_VAE_FUSED_LTX2_REFLECT"
 BIAS_FOLD_ENV = "UNSLOTH_VAE_FUSED_BIAS_FOLD"
 LTX2_FRAME_CHUNK_ENV = "UNSLOTH_VAE_FUSED_LTX2_FRAME_CHUNK"
+# Memory-only levers (same math, shorter tensor lifetimes): on by default, "0" restores the old order.
+LTX2_EARLY_WRITEBACK_ENV = "UNSLOTH_VAE_FUSED_LTX2_EARLY_WRITEBACK"
+CLEAR_FAILED_FRAMES_ENV = "UNSLOTH_VAE_FUSED_CLEAR_FAILED_FRAMES"
 # Decode A/B (RTX PRO 6000 / A100): PREPAD and T1_CONV2D measured inside the A/A spread, so opt-in.
 _LEVER_DEFAULTS = {
     CAUSAL_TAIL_ENV: True,
@@ -1150,6 +1153,8 @@ _LEVER_DEFAULTS = {
     LTX2_REFLECT_ENV: True,
     BIAS_FOLD_ENV: True,
     LTX2_FRAME_CHUNK_ENV: True,
+    LTX2_EARLY_WRITEBACK_ENV: True,
+    CLEAR_FAILED_FRAMES_ENV: True,
 }
 # Per-lever engagement counts (a silent fallback shows as 0).
 ENGAGED: dict = {}
@@ -1585,6 +1590,10 @@ def _guard(
             for a, saved in zip(lists, snap):
                 a[:] = saved
             if not _is_oom(exc):
+                if not _thread_compiling() and lever_on(CLEAR_FAILED_FRAMES_ENV):
+                    # free the failed call's exited-frame scratch before stock allocates
+                    import traceback
+                    traceback.clear_frames(exc.__traceback__)
                 out = stock(*args, **kwargs)
                 module._unsloth_vae_fused_failed = True
                 if logger is not None:
@@ -2368,6 +2377,7 @@ def _assemble_tiles(
     sample_height: int,
     sample_width: int,
     patch: Optional[int],
+    stock_blend: Any = None,
 ) -> Any:
     """Stock ``tiled_decode``'s blend + crop + ``torch.cat`` of rows and columns + ``[:sample_height, :sample_width]``
     (+ ``unpatchify``), written into one preallocated output: each tile is blended exactly as stock (the tile above
@@ -2394,9 +2404,17 @@ def _assemble_tiles(
         x = 0
         for ci, tile in enumerate(row):
             if ri > 0:
-                tile = blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                tile = (
+                    stock_blend.blend_v(rows[ri - 1][ci], tile, blend_h)
+                    if stock_blend is not None
+                    else blend_seam(rows[ri - 1][ci], tile, blend_h, -2)
+                )
             if ci > 0:
-                tile = blend_seam(row[ci - 1], tile, blend_w, -1)
+                tile = (
+                    stock_blend.blend_h(row[ci - 1], tile, blend_w)
+                    if stock_blend is not None
+                    else blend_seam(row[ci - 1], tile, blend_w, -1)
+                )
             row[ci] = tile
             th = min(hs[ri], full_h - y)
             tw = min(min(tile.shape[-1], out_sw), full_w - x)
@@ -2870,9 +2888,11 @@ def _ltx_conv_frames(
     act: bool,
     in_bias: Any,
     bias: Any,
+    pending: Any = None,
 ) -> Any:
     import torch.nn.functional as F
 
+    dest = x
     kt = conv.kernel_size[0]
     front, back = (kt - 1, 0) if causal else ((kt - 1) // 2, (kt - 1) // 2)
     t = int(x.shape[2])
@@ -2895,6 +2915,11 @@ def _ltx_conv_frames(
         y = rms_norm_act(
             x, norm, act, front = front, back = back, in_bias = in_bias, replicate_pad = (0, 0)
         )
+    if pending:
+        # safe: the halo was already read into the fresh norm/act buffer y on this stream
+        dest[:, :, pending[0] : start].copy_(pending[1])
+        pending.clear()
+        _count("ltx2_early_writeback")
     out = (
         conv_frames(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
         if kt == 1
@@ -2970,15 +2995,25 @@ def _ltx_conv2_residual_into(block: Any, h: Any, inputs: Any, causal: bool, step
     """Writes ``h`` back one chunk late, after the next chunk has read its halo (needs ``step >= kt``)."""
     conv = block.conv2
     t = int(h.shape[2])
+    early = not _thread_compiling() and lever_on(LTX2_EARLY_WRITEBACK_ENV)
     pending = None
     for start in range(0, t, step):
         stop = min(t, start + step)
         chunk = _ltx_conv_frames(
-            conv, h, causal, start, stop, block.norm2, True, block.conv1.conv.bias, None
+            conv,
+            h,
+            causal,
+            start,
+            stop,
+            block.norm2,
+            True,
+            block.conv1.conv.bias,
+            None,
+            pending = pending if early else None,
         )
-        if pending is not None:
+        if pending:
             h[:, :, pending[0] : start].copy_(pending[1])
-        pending = (start, add_bias_residual(chunk, conv.conv.bias, inputs[:, :, start:stop]))
+        pending = [start, add_bias_residual(chunk, conv.conv.bias, inputs[:, :, start:stop])]
         del chunk
     h[:, :, pending[0] :].copy_(pending[1])
     _count("ltx2_resnet_in_place")

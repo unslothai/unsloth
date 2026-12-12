@@ -563,10 +563,34 @@ def pin_deferred_block_groups(transformer: Any, logger: Any = None) -> tuple[int
 
 def make_resident(group: Any) -> None:
     """Onload ``group`` once and make its hooks' onload / offload no-ops, so it stays on the device."""
-    import torch
-
     if is_resident(group):
         return
+    try:
+        _promote_group(group)
+    except Exception:
+        # Roll back a partial onload: demote skips unmarked groups; owned groups skip the prefetcher (no window refill).
+        try:
+            owns = getattr(getattr(group, "_unsloth_prefetcher", None), "owns", None)
+            if callable(owns) and owns(group):
+                _outside_inference_mode(type(group).offload_)(group)
+            else:
+                group.offload_()
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "video.h3_residency: could not roll back a partially onloaded group: %s", exc
+            )
+        raise
+    group._unsloth_saved_io = (group.__dict__.get("onload_"), group.__dict__.get("offload_"))
+    group.onload_ = _resident_onload(group)
+    group.offload_ = _noop
+    group._unsloth_resident = True
+    if getattr(group, _PIN_DEFERRED_ATTR, False):
+        setattr(group, _PIN_DEFERRED_ATTR, False)
+
+
+def _promote_group(group: Any) -> None:
+    import torch
+
     promoted = False
     if getattr(group, _PIN_DEFERRED_ATTR, False):
         try:
@@ -586,12 +610,6 @@ def make_resident(group: Any) -> None:
         stream.synchronize()
     if torch.cuda.is_available():
         torch.cuda.current_stream().synchronize()
-    group._unsloth_saved_io = (group.__dict__.get("onload_"), group.__dict__.get("offload_"))
-    group.onload_ = _resident_onload(group)
-    group.offload_ = _noop
-    group._unsloth_resident = True
-    if getattr(group, _PIN_DEFERRED_ATTR, False):
-        setattr(group, _PIN_DEFERRED_ATTR, False)
 
 
 def demote(

@@ -761,6 +761,7 @@ class Fp8LoRABaseState:
 
     _unsloth_packed_weight_state = True
     _unsloth_fp8_dgrad = True
+    _codes_source = None  # (digest,) of the 16-bit master the codes came from: rollout parking reuses on a match
 
     def __init__(self, weight: torch.Tensor):
         self.dtype = weight.dtype
@@ -809,6 +810,7 @@ class Fp8LoRABaseState:
                 self.w_inv_dgrad = self.w_inv.reshape(1, 1).expand(1, w.shape[1]).contiguous()
             else:
                 self.w_inv_fwd = self.w_inv_dgrad = self.w_inv
+            self._codes_source = codes_source_digest(w)
         self.dtype = weight.dtype
         self._key = key
         self.quantizations += 1
@@ -844,10 +846,12 @@ class Fp8LoRABaseState:
         if not self.offloaded:
             return False
         weight = module.weight
+        # Codes made from an older master (an edit since the last refresh) stay stale after the move.
+        current = self._key == self._weight_key(weight)
         with torch.inference_mode(False), torch.no_grad():
             weight.data = weight.data.to(self.device, copy = True)
         self.offloaded = False
-        self._key = self._weight_key(weight)
+        self._key = self._weight_key(weight) if current else None
         return True
 
     def _dense(self, W):
@@ -1026,7 +1030,8 @@ def _fp8_base_forward(self, x):
             if weight.requires_grad:  # unfrozen: train the exact weight
                 state.restore(self)
             else:
-                weight = state._dense(weight)
+                # The dequantized codes must follow a tracked edit of the host master, as the fp8 path does.
+                weight = state.refresh(weight)._dense(weight)
         counting = not _compiling()
         if (
             counting
@@ -1120,7 +1125,9 @@ def attach_fp8_lora_base(module, offload: Optional[bool] = None) -> Fp8LoRABaseS
 
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
-        state = unpark_fp8_lora_base(module, offload_supported() if offload is None else offload)
+        state = unpark_fp8_lora_base(
+            module, offload_supported() if offload is None else offload, Fp8LoRABaseState
+        )
         if state is None:
             state = Fp8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
@@ -1145,6 +1152,8 @@ def _fp8_requantize_after_load(module, incompatible_keys):
 
 def restore_fp8_lora_master(module) -> bool:
     """Bring a base layer's exact 16-bit weight back to its compute device (PEFT merge, export)."""
+    # The caller may now write the master: codes parked for a rollout are not reused after that.
+    module.__dict__.pop(_PARKED, None)
     state = module.__dict__.get("_unsloth_fp8_lora")
     return state.restore(module) if state is not None else False
 
@@ -1173,12 +1182,124 @@ def rollout_park_enabled() -> bool:
     return rollout_park_mode() is not None
 
 
-def _master_checksum(weight):
-    # Wrapping int32 sum of the raw bits: no cast copy, and unlike a float sum it is order independent.
-    flat = weight.detach().reshape(-1)
-    if flat.element_size() == 4 or (flat.element_size() == 2 and flat.numel() % 2 == 0):
-        return flat.view(torch.int32).sum(dtype = torch.int32)
-    return None
+_DIGEST_CHUNK_BYTES = 32 << 20
+_DIGEST_MULTIPLIERS = {}
+
+
+def _digest_multipliers(n, salt, device):
+    key = (n, salt, device)
+    value = _DIGEST_MULTIPLIERS.get(key)
+    if value is None:
+        generator = torch.Generator().manual_seed(0x5EED0 + salt)
+        # Odd, below 2**31: invertible modulo 2**64, so any one changed word moves the digest.
+        value = torch.randint(0, 1 << 30, (n,), generator = generator, dtype = torch.int64) * 2 + 1
+        value = value.to(device)
+        _DIGEST_MULTIPLIERS[key] = value
+    return value
+
+
+if triton is not None:
+
+    @triton.jit
+    def _master_digest_kernel(
+        words_ptr,
+        a_ptr,
+        b_ptr,
+        out_ptr,
+        rows,
+        cols,
+        BLOCK_R: tl.constexpr,  # master rows per program, fixed 8
+        BLOCK_C: tl.constexpr,  # 32-bit words per column step, fixed 256
+    ):
+        # One read of the master: this program's rows, sum_c word * b_c, then weighted by a_r (int64, wrapping).
+        r = tl.program_id(0).to(tl.int64) * BLOCK_R + tl.arange(0, BLOCK_R)
+        r_mask = r < rows
+        acc = tl.zeros((BLOCK_R,), dtype = tl.int64)
+        for c0 in range(0, cols, BLOCK_C):
+            c = c0 + tl.arange(0, BLOCK_C)
+            c_mask = c < cols
+            x = tl.load(
+                words_ptr + r[:, None] * cols + c[None, :],
+                mask = r_mask[:, None] & c_mask[None, :],
+                other = 0,
+            ).to(tl.int64)
+            b = tl.load(b_ptr + c, mask = c_mask, other = 0)
+            acc += tl.sum(x * b[None, :], axis = 1)
+        a = tl.load(a_ptr + r, mask = r_mask, other = 0)
+        tl.store(out_ptr + tl.program_id(0), tl.sum(acc * a, axis = 0))
+
+
+def _master_digest_triton(words, a, b):
+    rows, cols = words.shape
+    block_r = 8
+    programs = triton.cdiv(rows, block_r)
+    partial = torch.empty((programs,), dtype = torch.int64, device = words.device)
+    with torch.cuda.device(words.device):
+        _master_digest_kernel[(programs,)](
+            words,
+            a,
+            b,
+            partial,
+            rows,
+            cols,
+            BLOCK_R = block_r,
+            BLOCK_C = 256,
+            num_warps = 4,
+            # Integer-only math: nothing to fuse, so the flag only keeps every launch explicit (Triton's default).
+            enable_fp_fusion = True,
+        )
+    return partial.sum()
+
+
+def _master_digest(weight, use_triton = None):
+    """sum_r a_r * sum_c bits[r, c] * b_c modulo 2**64, over the raw 32-bit words of a 2D master (fixed odd
+    multipliers). Exact integer math, so the same on every device, path and reduction order; the row and
+    column multipliers make it move when words trade places (row or column swaps), which a plain sum misses."""
+    w = weight.detach()
+    if w.dim() != 2 or not w.is_contiguous() or (w.shape[1] * w.element_size()) % 4:
+        return None
+    with torch.inference_mode(False), torch.no_grad():
+        words = w.view(torch.int32)
+        rows, cols = words.shape
+        b = _digest_multipliers(cols, 0, w.device)
+        a = _digest_multipliers(rows, 1, w.device)
+        if use_triton is None:
+            use_triton = triton is not None and w.is_cuda
+        if use_triton:
+            try:
+                return _master_digest_triton(words, a, b)
+            except Exception:
+                pass  # the torch path below gives the same value
+        step = max(1, _DIGEST_CHUNK_BYTES // max(8 * cols, 1))
+        digest = torch.zeros((), dtype = torch.int64, device = w.device)
+        for i in range(0, rows, step):
+            sums = torch.mul(words[i : i + step], b).sum(1)
+            digest += (sums * a[i : i + step]).sum()
+    return digest
+
+
+def codes_source_digest(weight):
+    """(digest,) of the master a refresh() just quantized, or None (parking off, or not digestible)."""
+    if rollout_park_mode() is None:
+        return None
+    try:
+        digest = _master_digest(weight)
+    except Exception:
+        return None
+    return None if digest is None else (digest,)
+
+
+def _parked_digest(module, parked):
+    # Fails closed: any error, a moved / re-versioned master or an undigestible one is a mismatch.
+    try:
+        if parked["state"]._weight_key(module.weight) != parked["key"]:
+            return None
+        digest = _master_digest(module.weight)
+    except Exception:
+        return None
+    if digest is None or digest.device != parked["source"].device:
+        return None
+    return digest
 
 
 def verify_parked_fp8_lora(modules):
@@ -1187,22 +1308,20 @@ def verify_parked_fp8_lora(modules):
         parked = module.__dict__.get(_PARKED)
         if parked is None:
             continue
-        weight = module.weight
-        checksum = None
-        try:
-            if parked["state"]._weight_key(weight) == parked["key"]:
-                checksum = _master_checksum(weight)
-        except Exception:
-            checksum = None
-        if checksum is None:
+        digest = _parked_digest(module, parked)
+        if digest is None:
             parked["verified"] = False
             continue
-        by_device.setdefault(checksum.device, []).append((parked, checksum))
+        by_device.setdefault(digest.device, []).append((parked, digest))
     for items in by_device.values():
-        now = torch.stack([checksum for _, checksum in items])
-        then = torch.stack([parked["sum"] for parked, _ in items])
-        for (parked, _), same in zip(items, (now == then).tolist()):
-            parked["verified"] = bool(same)
+        try:
+            now = torch.stack([digest for _, digest in items])
+            then = torch.stack([parked["source"] for parked, _ in items])
+            same = (now == then).tolist()
+        except Exception:
+            same = [False] * len(items)
+        for (parked, _), match in zip(items, same):
+            parked["verified"] = bool(match)
 
 
 def _state_tensors(state):
@@ -1217,10 +1336,24 @@ def parked_code_bytes(module) -> int:
     state = module.__dict__.get("_unsloth_fp8_lora")
     if not _parkable(state) or _cached_host_codes(state) is not None:
         return 0
+    unique, _ = _alias_groups(state, _state_tensors(state))
     return sum(
-        getattr(state, name).numel() * getattr(state, name).element_size()
-        for name in _state_tensors(state)
+        getattr(state, name).numel() * getattr(state, name).element_size() for name in unique
     )
+
+
+def _alias_groups(state, names):
+    """Names to copy (one per tensor) and {alias: copied name}: tensorwise FP8 binds one scale to both the
+    forward and the input-gradient slot, and the compiled forward branches on that identity."""
+    first, unique, alias = {}, [], {}
+    for name in names:
+        key = id(getattr(state, name))
+        if key in first:
+            alias[name] = first[key]
+        else:
+            first[key] = name
+            unique.append(name)
+    return unique, alias
 
 
 def parked_master_bytes(module) -> int:
@@ -1281,12 +1414,15 @@ def _host_codes(state, names):
 
 def _park(module, state, host, codes_to):
     weight = module.weight
-    checksum = _master_checksum(weight)
-    if checksum is None:
+    # Reused only against the digest of the master the codes were made from (taken at quantization), so an
+    # edit before the detach (even one the version counter missed) or during the rollout re-quantizes.
+    source = state._codes_source
+    if source is None:
         return
     names = [] if codes_to == "gpu" else _state_tensors(state)
-    cache = _host_codes(state, names) if codes_to == "host" and names else None
-    dropped = bool(names) and cache is None
+    unique, alias = _alias_groups(state, names)
+    cache = _host_codes(state, unique) if codes_to == "host" and unique else None
+    dropped = bool(unique) and cache is None
     if dropped:
         state.__dict__.pop(_HOST_CODES, None)
     for name in names:
@@ -1295,8 +1431,9 @@ def _park(module, state, host, codes_to):
         "state": state,
         "host": host,
         "key": state._weight_key(weight),
-        "sum": checksum,
-        "moved": [] if dropped else names,
+        "source": source[0],
+        "moved": [] if dropped else unique,
+        "alias": {} if dropped else alias,
         "requantize": dropped,
     }
     _PARK_STATS["parked"] += 1
@@ -1305,18 +1442,23 @@ def _park(module, state, host, codes_to):
     ] += 1
 
 
-def unpark_fp8_lora_base(module, offload = True):
+def unpark_fp8_lora_base(
+    module,
+    offload = True,
+    kind = None,
+):
     parked = module.__dict__.pop(_PARKED, None)
     if parked is None:
         return None
     state, weight = parked["state"], module.weight
-    same = parked.get("verified")
+    # kind: the state type the caller attaches (an int8 park is not an fp8 state, and the reverse).
+    same = kind is None or type(state) is kind
+    if same:
+        same = parked.get("verified")
     if same is None:
+        digest = _parked_digest(module, parked)
         try:
-            same = state._weight_key(weight) == parked["key"]
-            if same:
-                checksum = _master_checksum(weight)
-                same = checksum is not None and bool(torch.equal(checksum, parked["sum"]))
+            same = digest is not None and bool(torch.equal(digest, parked["source"]))
         except Exception:
             same = False
     if not same:
@@ -1326,6 +1468,8 @@ def unpark_fp8_lora_base(module, offload = True):
         cache = _cached_host_codes(state) or {}
         for name in parked["moved"]:
             setattr(state, name, cache[name].to(state.device, non_blocking = True))
+        for name, source in parked["alias"].items():
+            setattr(state, name, getattr(state, source))
         state.offloaded = False
         if parked["requantize"]:
             state._key = None

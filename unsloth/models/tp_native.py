@@ -2888,6 +2888,22 @@ def _trim_expert_pad(full, dim, groups, experts, padded, per):
     )
 
 
+def _padded_expert_slice(t, dim, groups, per, experts, padded, rank, tp):
+    """shard_slice of `t` zero padded from `experts` to `padded` per group, without building the padded stack."""
+    count = padded // tp
+    start = min(rank * count, experts)
+    live = min(count, experts - start)
+    src = t.unflatten(dim, (groups, experts, per))
+    shape = list(src.shape)
+    shape[dim + 1] = count
+    local = t.new_empty(shape)
+    if live:
+        local.narrow(dim + 1, 0, live).copy_(src.narrow(dim + 1, start, live))
+    if live < count:
+        local.narrow(dim + 1, live, count - live).zero_()
+    return local.flatten(dim, dim + 2)
+
+
 def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp):
     full = owner._parameters[name]
     preload = getattr(full, _EXPERT_PRELOAD, None)
@@ -2917,14 +2933,24 @@ def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp)
         param._unsloth_tp_parts = (0, (E,), pad)
         owner.__dict__.setdefault("_unsloth_tp_layouts", {})[name] = (0, (E,), tp, pad)
         return param
-    t = full.detach()
-    if E_pad != E:
-        view = t.unflatten(dim, (groups, E, per))
-        zeros = view.new_zeros(view.shape[: dim + 1] + (E_pad - E,) + view.shape[dim + 2 :])
-        t = torch.cat([view, zeros], dim = dim + 1).flatten(dim, dim + 2)
-    t.requires_grad_(full.requires_grad)
     parts = (E_pad * per,) * groups
-    param = _set_dtensor(owner, name, t, mesh, "shard", parts, dim, rank, tp)
+    if E_pad == E:
+        param = _set_dtensor(owner, name, full, mesh, "shard", parts, dim, rank, tp)
+    else:
+        local = _padded_expert_slice(full.detach(), dim, groups, per, E, E_pad, rank, tp)
+        shape = list(full.shape)
+        shape[dim] = sum(parts)
+        DTensor, _, _, Shard = _dtensor_api()
+        dt = DTensor.from_local(
+            local,
+            mesh,
+            [Shard(dim)],
+            run_check = False,
+            shape = torch.Size(shape),
+            stride = torch.empty(shape, device = "meta").stride(),
+        )
+        param = _as_param(dt, full)
+        owner._parameters[name] = param
     pad = (groups, E, E_pad, per)
     param._unsloth_tp_parts = (dim, parts, pad)
     owner.__dict__.setdefault("_unsloth_tp_layouts", {})[name] = (dim, parts, tp, pad)
@@ -3294,6 +3320,9 @@ def _tp_dropout(
     )
 
 
+_TORCH_SDPA = torch._C._nn.scaled_dot_product_attention
+
+
 def _dropout_mode_class():
     from torch.overrides import TorchFunctionMode
     class _TPDropoutMode(TorchFunctionMode):
@@ -3313,10 +3342,10 @@ def _dropout_mode_class():
                 return _tp_dropout(self.state, *args, **kwargs)
             if func is torch.dropout:
                 return _tp_dropout(self.state, *args, **kwargs)
-            if (
-                func is F.scaled_dot_product_attention
-                and (kwargs.get("dropout_p", args[4] if len(args) > 4 else 0.0) or 0.0) > 0
-            ):
+            # torch hands modes the builtin even when F.scaled_dot_product_attention is wrapped.
+            if (func is F.scaled_dot_product_attention or func is _TORCH_SDPA) and (
+                kwargs.get("dropout_p", args[4] if len(args) > 4 else 0.0) or 0.0
+            ) > 0:
                 raise RuntimeError(
                     f"Unsloth: {self.state.path} passes dropout_p > 0 to scaled_dot_product_attention, which "
                     "draws the mask inside the kernel and cannot be split over the tp ranks' heads; use the eager "
@@ -4667,6 +4696,17 @@ def _all_reduce_sum(tensor, group):
 _VOCAB_STATS = ("entropy", "mean_logits", "log_sum_sq_probs", "is_top1")
 
 
+def _vocab_logp_grad(z, m, log_s, logp, local_target, owned, grad_logp):
+    """First-order d logp / d z in one fresh tile (saved z stays intact for a checkpoint replay)."""
+    grad = z - m.unsqueeze(-1)
+    grad.sub_(log_s.unsqueeze(-1)).exp_().mul_(-grad_logp.unsqueeze(-1))
+    index = local_target.unsqueeze(-1)
+    kept = grad.gather(-1, index).squeeze(-1)
+    grad.scatter_(-1, index, torch.where(owned, grad_logp * -torch.expm1(logp), kept).unsqueeze(-1))
+    # Masked rows (zero upstream grad) may have nonfinite logits: 0 * NaN would reach the head and hidden grads.
+    return grad.masked_fill_((grad_logp == 0).unsqueeze(-1), 0.0)
+
+
 class _VocabParallelSoftmaxStats(torch.autograd.Function):
     """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
 
@@ -4675,8 +4715,8 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         # raw_target: target id - this rank's first id (may fall outside the slice).
         local_target = torch.where(owned, raw_target, 0)
         with torch.no_grad():
-            m = _all_reduce_max(z.amax(-1), group)
-            m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+            global_max = _all_reduce_max(z.amax(-1), group)
+            m = torch.where(torch.isfinite(global_max), global_max, torch.zeros_like(global_max))
             d = z - m.unsqueeze(-1)
             e = torch.exp(d)
             index = local_target.unsqueeze(-1)
@@ -4695,8 +4735,9 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 top_max, top_target = at_max, d_target == 0
                 if want.get("top1_dtype") is not None:
                     # argmax on logits rounded to the head's half dtype, as the model's own logits are.
-                    zr = z.to(want["top1_dtype"]).float()
-                    mr = _all_reduce_max(zr.amax(-1), group)
+                    # Rounding is monotone: rounded global max = max of rounded logits, so no second all-reduce.
+                    zr = z.to(want["top1_dtype"])
+                    mr = global_max.to(want["top1_dtype"])
                     top_max = zr == mr.unsqueeze(-1)
                     top_target = zr.gather(-1, index).squeeze(-1) == mr
                 parts.append((owned & top_target).to(z.dtype))
@@ -4732,19 +4773,45 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         if not ctx.needs_input_grad[0] or (grad_logp is None and grad_entropy is None):
             return None, None, None, None, None, None
         z, m, log_s, entropy, logp, local_target, owned = ctx.saved_tensors
-        # (z - m) - log_s: m + log_s would round log_s away on a confident row.
-        log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
-        p = torch.exp(log_p)
+        if grad_entropy is None and not torch.is_grad_enabled():
+            return (
+                _vocab_logp_grad(z, m, log_s, logp, local_target, owned, grad_logp),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         index = local_target.unsqueeze(-1)
-        grad = torch.zeros_like(z)
+        if torch.is_grad_enabled():
+            # Double backward: keep ops out of place so autograd can differentiate them.
+            # (z - m) - log_s: m + log_s would round log_s away on a confident row.
+            log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
+            p = torch.exp(log_p)
+            grad = torch.zeros_like(z)
+            if grad_logp is not None:
+                grad = grad - p * grad_logp.unsqueeze(-1)
+            if grad_entropy is not None:
+                plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
+                grad = grad - plogp * grad_entropy.unsqueeze(-1)
+        else:
+            log_p = z - m.unsqueeze(-1)
+            log_p.sub_(log_s.unsqueeze(-1))
+            p = torch.exp(log_p)
+            plogp = log_p.add_(entropy.unsqueeze(-1)).mul_(p)
+            plogp.masked_fill_((p > 0).logical_not_(), 0.0).mul_(grad_entropy.unsqueeze(-1))
+            # 0 - x (not -x) keeps the sign of zero.
+            if grad_logp is None:
+                grad = torch.sub(plogp.new_zeros(()), plogp, out = plogp)
+            else:
+                grad = torch.sub(p.new_zeros(()), p.mul_(grad_logp.unsqueeze(-1)), out = p)
+                grad.sub_(plogp)
+            del log_p, p, plogp
         target_grad = torch.zeros_like(logp)
         if grad_logp is not None:
-            grad = grad - p * grad_logp.unsqueeze(-1)
             # 1 - p_t as -expm1(log p_t): 1 - p_t rounds to 0 for a confident target.
             target_grad = target_grad + grad_logp * -torch.expm1(logp)
         if grad_entropy is not None:
-            plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
-            grad = grad - plogp * grad_entropy.unsqueeze(-1)
             p_t = torch.exp(logp)
             target_grad = target_grad - grad_entropy * torch.where(
                 p_t > 0, p_t * (logp + entropy), 0.0
@@ -4752,11 +4819,31 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         # write the owned target column whole, not as 1 + (-p_t), which rounds.
         kept = grad.gather(-1, index).squeeze(-1)
         grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
+        if not torch.is_grad_enabled():
+            idle = (grad_entropy == 0) if grad_logp is None else (grad_logp == 0)
+            if grad_logp is not None and grad_entropy is not None:
+                idle = idle & (grad_entropy == 0)
+            grad.masked_fill_(idle.unsqueeze(-1), 0.0)
         return grad, None, None, None, None, None
 
 
-def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
+def _vocab_stats_tile(
+    head,
+    x,
+    targets,
+    transforms,
+    dtype,
+    group,
+    lo,
+    width,
+    vocab,
+    want,
+    keep = None,
+):
     multiply, divide, softcap, temperature = transforms
+    if keep is not None:
+        # A NaN hidden row would reach the head weight grad through 0 * NaN in grad_out^T @ x.
+        x = x.masked_fill(~keep.unsqueeze(-1), 0)
     z = _vocab_head_local(head, x, dtype).float()
     if multiply:
         z = z * multiply
@@ -4785,13 +4872,17 @@ def vocab_parallel_log_probs_and_entropy(
     dtype = None,
     return_stats = (),
     top1_dtype = None,
+    keep = None,
 ):
-    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits).
+    ``keep``: rows scored as zero hidden states (callers mask their outputs)."""
     group = head.__dict__["_unsloth_tp_group"]
     lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     lead = targets.shape
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
+    if keep is not None:
+        keep = keep.reshape(-1).to(device = x.device, dtype = torch.bool)
     want = {name: name in return_stats for name in _VOCAB_STATS}
     want["entropy"] = bool(return_entropy) or "entropy" in return_stats
     want["top1_dtype"] = top1_dtype
@@ -4828,6 +4919,7 @@ def vocab_parallel_log_probs_and_entropy(
             width,
             vocab,
             want,
+            None if keep is None else keep[start : start + tile_rows],
         )
         if grad_on:
             pieces.append(checkpoint(_vocab_stats_tile, *args, use_reentrant = False))
@@ -4921,6 +5013,16 @@ def vocab_parallel_head_for(weight):
     return matches[0]
 
 
+def _gather_vocab_rows(weight, group):
+    import torch.distributed._functional_collectives as funcol
+
+    # all_gather_tensor warns on newer torch, so prefer all_gather_single when present.
+    gather = getattr(funcol, "all_gather_single", None) or funcol.all_gather_tensor
+    out = gather(weight.contiguous(), 0, group)
+    wait = getattr(out, "wait", None)
+    return wait() if callable(wait) else out
+
+
 def vocab_parallel_full_weight(
     head,
     dtype = None,
@@ -4945,6 +5047,9 @@ def vocab_parallel_full_weight(
             B = _local(head.lora_B[adapter].weight).float()
             W = W + (B @ A) * head.scaling[adapter]
     VOCAB_PARALLEL_CALLS["weight_gather"] += 1
+    if not torch.is_grad_enabled():
+        return _gather_vocab_rows(W, group)
+    # Column-major weight suits backward GEMMs (row-major measured slower).
     return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
 
 
@@ -5028,6 +5133,7 @@ def vocab_parallel_masked_logprobs(
         dtype = _vocab_scorer_dtype(head, weight),
         return_stats = stats or ("logps",),
         top1_dtype = top1_dtype,
+        keep = keep,
     )
     result = [torch.where(keep, out["logps"], 0.0)]
     for name in stats:
@@ -5966,6 +6072,10 @@ def tp_clip_grad_norm_(
     return total
 
 
+# CUDA only. ROCm's fp16 * fp32 multiply turns -0.0 into +0.0 (gfx1151), so it keeps the fp32 copy.
+_DIRECT_SCALE_DEVICES = () if getattr(torch.version, "hip", None) else ("cuda",)
+
+
 def _scale_grads_(params, total, max_norm, eps):
     """torch's clip: a tensor coefficient clamped at 1 and applied unconditionally (no host sync, no
     data-dependent branch). DTensor grads are scaled through their local shard."""
@@ -5982,14 +6092,17 @@ def _scale_tensors_(tensors, total, max_norm, eps):
             if local.dtype in (torch.float16, torch.bfloat16):
                 # Coefficient cast to grad dtype (fp16 rounds small values to 0); elementwise slices
                 # bound the fp32 copy; strided only if no two indices share an element.
-                parts = (
-                    _grad_slices(local, _SQUARE_SUM_CHUNK)
-                    if local.layout == torch.strided
-                    and (local.is_contiguous() or _disjoint_strides(local))
-                    else (local,)
+                sliced = local.layout == torch.strided and (
+                    local.is_contiguous() or _disjoint_strides(local)
                 )
+                parts = _grad_slices(local, _SQUARE_SUM_CHUNK) if sliced else (local,)
+                direct = sliced and local.ndim > 0 and local.device.type in _DIRECT_SCALE_DEVICES
                 for part in parts:
-                    part.copy_(part.float().mul_(c))
+                    if direct:
+                        # One-element fp32, not 0-d (a 0-d scalar is cast to the grad dtype first).
+                        part.mul_(c.reshape((1,) * part.ndim))
+                    else:
+                        part.copy_(part.float().mul_(c))
             else:
                 local.mul_(c.to(local.dtype))
 
@@ -8499,9 +8612,9 @@ def _dp_average(params, mesh):
     """Averages grads over dp (one all-reduce per dtype/device bucket); a param with grads on only
     some replicas gets zeros first, so buckets match; params with no grad stay None."""
     import torch.distributed as dist
-    from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
+    from torch._utils import _flatten_dense_tensors
 
-    from .ep_native import _REPLICA_BUCKET_BYTES, _replica_buckets
+    from .ep_native import _REPLICA_BUCKET_BYTES, _copy_reduced_bucket, _replica_buckets
 
     params = [p for p in params if p.requires_grad]
     if not params:
@@ -8539,10 +8652,8 @@ def _dp_average(params, mesh):
                 flat = flat.float()
             dist.all_reduce(flat, group = group)
             flat.div_(n)
-            for t, value in zip(tensors, _unflatten_dense_tensors(flat, tensors)):
-                t.copy_(value)
-            # A view of flat in value would keep it alive beside the next bucket's buffer.
-            del flat, value
+            _copy_reduced_bucket(tensors, flat)
+            del flat
 
 
 def _dp_sync_before_step(sync, optimizer, args, kwargs):
@@ -8711,10 +8822,26 @@ def _tp_ownership(trainer):
     return out
 
 
-def _optimizer_local_state(optimizer):
+def _shared_low_bit_state(optimizer):
+    """Shared state_dict() for both files; None for other optimizers, or hooks/overrides expecting a call per file."""
     from .fsdp2_native import _inner_optimizer
 
-    state_dict = _inner_optimizer(optimizer).state_dict()
+    inner = _inner_optimizer(optimizer)
+    if (
+        getattr(type(inner), "_unsloth_exports_local_shards", False) is not True
+        or getattr(inner, "_optimizer_state_dict_pre_hooks", None)
+        or getattr(inner, "_optimizer_state_dict_post_hooks", None)
+        or "state_dict" in vars(inner)
+    ):
+        return None
+    return inner.state_dict()
+
+
+def _optimizer_local_state(optimizer, state_dict = None):
+    from .fsdp2_native import _inner_optimizer
+
+    if state_dict is None:
+        state_dict = _inner_optimizer(optimizer).state_dict()
     dtensors, state = [], {}
     for index, entry in state_dict["state"].items():
         out = {}
@@ -8823,23 +8950,23 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         for name, p in self.model.named_parameters()
         if p.requires_grad
     }
+    optimizer = getattr(self, "optimizer", None)
+    shared = _shared_low_bit_state(optimizer) if optimizer is not None else None
     payload = {
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
         # Outside "layout" so an older Unsloth still resumes this checkpoint.
         "ownership": _tp_ownership(self),
-        "optimizer": _optimizer_local_state(self.optimizer)
-        if getattr(self, "optimizer", None) is not None
-        else None,
+        "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
 
     portable, why = (
-        portable_optimizer_state(self.model, self.optimizer)
-        if getattr(self, "optimizer", None) is not None
+        portable_optimizer_state(self.model, optimizer, state_dict = shared)
+        if optimizer is not None
         else (None, None)
     )
 
@@ -8993,20 +9120,43 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     return None
 
 
+def _dp_gather_rows(t, size, group):
+    """Concatenate all ranks' rows on dim 0; gather into the result when supported, else list + cat (2x memory)."""
+    import torch.distributed as dist
+
+    # Gathered values are metrics, never differentiated; all_gather_into_tensor raises on inputs that require grad.
+    t = t.detach()
+    t = t.reshape(1) if t.ndim == 0 else t.contiguous()
+    # all_gather_into_tensor warns FutureWarning on torch >= 2.14 (renamed all_gather_single).
+    gather_into = getattr(dist, "all_gather_single", None) or getattr(
+        dist, "all_gather_into_tensor", None
+    )
+    # Substring match: a mixed default group reports "cpu:gloo,cuda:nccl".
+    backend = str(dist.get_backend(group)).lower()
+    if (
+        gather_into is not None
+        and t.numel()
+        and "mpi" not in backend
+        and ("nccl" in backend or "gloo" in backend)
+    ):
+        out = t.new_empty((size * t.shape[0], *t.shape[1:]))
+        gather_into(out, t, group = group)
+        return out
+    parts = [torch.empty_like(t) for _ in range(size)]
+    dist.all_gather(parts, t, group = group)
+    return torch.cat(parts, dim = 0)
+
+
 def _dp_gather(data, dp_mesh):
     """Gathers over dp replicas only (tp ranks hold identical results); dp=1 returns input."""
     if dp_mesh is None or dp_mesh.size() == 1:
         return data
-    import torch.distributed as dist
     from accelerate.utils import recursively_apply
 
     group, size = dp_mesh.get_group(), dp_mesh.size()
 
     def one(t):
-        t = t.clone()[None] if t.ndim == 0 else t.contiguous()
-        out = [torch.empty_like(t) for _ in range(size)]
-        dist.all_gather(out, t, group = group)
-        return torch.cat(out, dim = 0)
+        return _dp_gather_rows(t, size, group)
 
     return recursively_apply(one, data, error_on_other_type = True)
 

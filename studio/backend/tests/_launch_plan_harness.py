@@ -1,0 +1,886 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Plan-only Studio GGUF launches over a hardware matrix; cells fork from a per-group process so patches stay isolated."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import gzip
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+BACKEND = os.path.dirname(TESTS)
+FIXTURES = os.path.join(TESTS, "fixtures", "launch_plan")
+GOLDEN = os.path.join(FIXTURES, "golden.txt")
+MIB = 1 << 20
+GIB = 1 << 30
+
+
+MODELS = (
+    "qwen4_35b_a3b_iq3xxs",
+    "qwen4_35b_a3b_q4kxl",
+    "gemma4_26b_a4b_q4kxl",
+    "qwen36_35b_a3b_q4kxl",
+    "inkling2_mini_q4kxl",
+    "qwen38_27b_q4kxl",
+)
+VRAM_GB = (6, 8, 10, 12, 16, 24, 32)
+RAM_GB = (16, 32, 64)
+
+CUDA_CARDS = {
+    6: ("NVIDIA GeForce RTX 2060", "7.5"),
+    8: ("NVIDIA GeForce RTX 3070", "8.6"),
+    10: ("NVIDIA GeForce RTX 3080", "8.6"),
+    12: ("NVIDIA GeForce RTX 3060", "8.6"),
+    16: ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+    24: ("NVIDIA GeForce RTX 4090", "8.9"),
+    32: ("NVIDIA GeForce RTX 5090", "12.0"),
+}
+AMD_CARDS = {
+    6: "AMD Radeon RX 5600 XT",
+    8: "AMD Radeon RX 7600",
+    10: "AMD Radeon RX 6700",
+    12: "AMD Radeon RX 7700 XT",
+    16: "AMD Radeon RX 9070 XT",
+    24: "AMD Radeon RX 7900 XTX",
+    32: "AMD Radeon AI PRO R9700",
+}
+
+GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
+
+# "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
+PROFILES = {
+    "auto": {},
+    "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
+}
+
+
+def _ram_avail_gb(ram_gb):
+    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 GB host.
+    return {16: 11.5, 32: 27.5, 64: 57.0}[ram_gb]
+
+
+def cells(full = None):
+    if full is None:
+        full = os.environ.get("LAUNCH_PLAN_FULL") == "1"
+    out = []
+
+    def add(
+        group,
+        model,
+        vram,
+        gen,
+        ram,
+        profile = "auto",
+    ):
+        cid = f"{group}|{model}|v{vram:02d}|g{gen}|r{ram:02d}|{profile}"
+        out.append(
+            dict(
+                id = cid, group = group, model = model, vram_gb = vram, gen = gen, ram_gb = ram, profile = profile
+            )
+        )
+
+    for model in MODELS:
+        for group in GROUPS:
+            cuda = group.startswith("cuda")
+            if group == "cpu-linux":
+                for ram in RAM_GB:
+                    add(group, model, 0, 0, ram)
+                continue
+            for vram in VRAM_GB:
+                for gen in (3, 4) if cuda else (4,):
+                    for ram in RAM_GB:
+                        if not full:
+                            if group == "vulkan-linux" and ram != 32:
+                                continue
+                            if gen == 3 and ram != 32:
+                                continue
+                            if gen == 3 and group == "cuda-win" and vram not in (8, 12, 16):
+                                continue
+                            if (
+                                ram != 32
+                                and vram not in (12, 16, 24)
+                                and not (group == "cuda-linux" and vram == 8)
+                            ):
+                                continue
+                        add(group, model, vram, gen, ram)
+    for group in GROUPS:
+        if group == "cpu-linux":
+            continue
+        for vram in (8, 12, 16, 24):
+            add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 32, "i22854")
+        if group.startswith("cuda"):
+            add(group, "qwen4_35b_a3b_iq3xxs", 12, 3, 32, "i22854")
+    pat = os.environ.get("LAUNCH_PLAN_FILTER")
+    if pat:
+        import re
+        out = [c for c in out if re.search(pat, c["id"])]
+    return out
+
+
+def load_manifest():
+    with open(os.path.join(FIXTURES, "manifest.json"), encoding = "utf-8") as f:
+        return json.load(f)
+
+
+def materialize(dest):
+    manifest = load_manifest()
+    sys.path.insert(0, TESTS)
+    from _sparse_file import extend_sparse  # noqa: E402
+
+    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
+        data = gz.read()
+    with tarfile.open(fileobj = io.BytesIO(data)) as tar:
+        for member in tar.getmembers():
+            rel = member.name
+            path = os.path.join(dest, rel)
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+            with open(path, "wb") as f:
+                f.write(tar.extractfile(member).read())
+                extend_sparse(f, manifest["files"][rel]["size"])
+    return manifest
+
+
+def _parse_header(path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_lp_make_fixtures", os.path.join(FIXTURES, "make_fixtures.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with open(path, "rb") as f:
+        buf = f.read(64 << 20)
+    return mod._parse(buf, tensors = True)
+
+
+def model_facts(models_dir, key):
+    from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
+
+    manifest = load_manifest()
+    weights = manifest["models"][key]["weights"]
+    total = sum(manifest["files"][w]["size"] for w in weights)
+    experts, recurrent, arch = 0, False, None
+    for w in weights:
+        _v, _n, kvs, tensors, _align = _parse_header(os.path.join(models_dir, w))
+        for k, _t, v in kvs:
+            if k == "general.architecture":
+                arch = arch or v
+            if ".ssm." in k or k.endswith(".full_attention_interval"):
+                recurrent = True
+        for name, dims, ttype in tensors:
+            if "_exps" not in name:
+                continue
+            block, size = GGML_QUANT_SIZES[GGMLQuantizationType(ttype)]
+            n = 1
+            for d in dims:
+                n *= d
+            experts += n // block * size
+    return {"weight_bytes": total, "expert_bytes": experts, "recurrent": recurrent, "arch": arch}
+
+
+_FAKE_SERVER = r"""#!{python} -IS
+import os, sys
+a = sys.argv[1:]
+D = os.path.dirname(os.path.abspath(__file__))
+if any(x in ("-h", "--help", "--usage") for x in a):
+    sys.stdout.write(open(os.path.join(D, "help.txt")).read()); sys.exit(0)
+if "--version" in a:
+    sys.stderr.write("version: {build} (00000000)\nbuilt with a fake toolchain\n"); sys.exit(0)
+if "--list-devices" in a:
+    print("Available devices:")
+    g = os.environ.get("FAKE_GPU", "")
+    if g and "{kind}":
+        n, t, f = g.split("|")[:3]
+        print("  {kind}0: %s (%s MiB, %s MiB free)" % (n, t, f))
+    sys.exit(0)
+sys.stderr.write("fake llama-server: plan-only, refusing to run\n"); sys.exit(1)
+"""
+
+_FAKE_SMI = r'''#!{python} -IS
+"""Fake nvidia-smi: FAKE_GPU = name|total|free|cc|driver|cuda|gen|width_max|width_cur."""
+import os, sys
+g = os.environ.get("FAKE_GPU", "")
+if not g or os.environ.get("FAKE_VENDOR") != "cuda":
+    sys.stderr.write("NVIDIA-SMI has failed\n"); sys.exit(9)
+name, total, free, cc, drv, cuda, gen, wmax, wcur = g.split("|")
+total, free = int(total), int(free)
+args = sys.argv[1:]
+fmt = next((x.split("=", 1)[1] for x in args if x.startswith("--format=")), None)
+if fmt is None and "--format" in args:
+    fmt = args[args.index("--format") + 1]
+fmt = (fmt or "csv").split(",")
+nounits, noheader = "nounits" in fmt, "noheader" in fmt
+V = {{"index": "0", "name": name, "memory.total": total, "memory.free": free, "memory.used": total - free,
+     "memory.reserved": 0, "compute_cap": cc, "driver_version": drv,
+     "uuid": "GPU-f4ce0000-0000-0000-0000-000000000000", "pci.bus_id": "00000000:01:00.0",
+     "utilization.gpu": 0, "utilization.memory": 0, "temperature.gpu": 32, "clocks.max.sm": 2500,
+     "clocks.sm": 210, "mig.mode.current": "[N/A]", "power.draw": 20.0, "power.limit": 300, "count": 1,
+     "persistence_mode": "Enabled", "pstate": "P8", "display_active": "Disabled", "gpu_name": name,
+     "pcie.link.gen.max": gen, "pcie.link.width.max": wmax, "pcie.link.gen.current": "1",
+     "pcie.link.width.current": wcur, "pcie.link.gen.gpumax": gen, "pcie.link.gen.hostmax": gen,
+     "addressing_mode": "[N/A]"}}
+UNIT = {{"memory.total": " MiB", "memory.free": " MiB", "memory.used": " MiB", "memory.reserved": " MiB",
+        "utilization.gpu": " %", "utilization.memory": " %", "clocks.max.sm": " MHz", "clocks.sm": " MHz",
+        "power.draw": " W", "power.limit": " W"}}
+q = next((x for x in args if x.startswith("--query-gpu=")), None)
+if q:
+    fields = q.split("=", 1)[1].split(",")
+    if not noheader:
+        print(", ".join(fields))
+    print(", ".join(str(V.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
+elif any(x.startswith(("--query-compute-apps", "--query-accounted-apps")) for x in args):
+    if not noheader:
+        print(next(x for x in args if x.startswith("--query-")).split("=", 1)[1])
+elif "-L" in args or "--list-gpus" in args:
+    print("GPU 0: %s (UUID: %s)" % (name, V["uuid"]))
+elif args and args[0] not in ("-q", "--query"):
+    sys.exit(0)
+else:
+    print("| NVIDIA-SMI %s    Driver Version: %s    CUDA Version: %s     |" % (drv, drv, cuda))
+'''
+
+_MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
+
+# Marker strings the planner reads as build features (llama, common, CUDA, HIP); the rest are stubs.
+_LLAMA_LIB = b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0"
+_COMMON_LIB = b"x\0common_fit_draft_target\0"
+_LIBS = {
+    "base": {
+        "libggml-base.so": b"x\0",
+        "libggml-cpu.so": b"x\0",
+        "libllama.so": _LLAMA_LIB,
+        "libllama-common.so.0": _COMMON_LIB,
+        "llama.dll": _LLAMA_LIB,
+        "llama-common.dll": _COMMON_LIB,
+    },
+    "cuda": {
+        "libggml-cuda.so": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0",
+        "ggml-cuda.dll": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0",
+    },
+    "rocm": {"libggml-hip.so": b"x\0HIP\0", "ggml-hip.dll": b"x\0HIP\0"},
+    "vulkan": {"libggml-vulkan.so": b"x\0", "ggml-vulkan.dll": b"x\0"},
+    "cpu": {},
+}
+_LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
+
+
+def make_tools(dest, vendor):
+    bindir, smidir = os.path.join(dest, "bin"), os.path.join(dest, "smi")
+    os.makedirs(bindir, exist_ok = True)
+    os.makedirs(smidir, exist_ok = True)
+    with gzip.open(os.path.join(FIXTURES, "llama_server_help.txt.gz"), "rt", encoding = "utf-8") as f:
+        help_text = f.read()
+    with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
+        f.write(help_text)
+    for lib, raw in {**_LIBS["base"], **_LIBS[vendor]}.items():
+        with open(os.path.join(bindir, lib), "wb") as f:
+            f.write(raw)
+    server = os.path.join(bindir, "llama-server")
+    with open(server, "w") as f:
+        f.write(
+            _FAKE_SERVER.format(
+                python = sys.executable,
+                build = load_manifest().get("build", "13146"),
+                kind = _LIST_KIND[vendor],
+            )
+        )
+    os.chmod(server, 0o755)
+    smi = os.path.join(smidir, "nvidia-smi")
+    with open(smi, "w") as f:
+        f.write(_FAKE_SMI.format(python = sys.executable))
+    os.chmod(smi, 0o755)
+    for tool in ("amd-smi", "rocm-smi", "rocminfo", "vulkaninfo", "xpu-smi", "sycl-ls"):
+        p = os.path.join(smidir, tool)
+        with open(p, "w") as f:
+            f.write(_MISSING)
+        os.chmod(p, 0o755)
+    return server, smidir
+
+
+def fake_gpu(cell):
+    vendor = cell["group"].split("-")[0]
+    S = cell["vram_gb"]
+    if vendor == "cpu" or not S:
+        return vendor, None, 0, 0
+    total = S * 1024 - S * 5
+    free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    if vendor == "cuda":
+        name, cc = CUDA_CARDS[S]
+        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|16" % (name, total, free, cc, cell["gen"])
+    else:
+        name = AMD_CARDS[S]
+        spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
+    return vendor, spec, total, free
+
+
+def _scrub_env():
+    for k in [
+        k
+        for k in os.environ
+        if k.startswith(
+            (
+                "LLAMA_ARG_",
+                "LLAMA_",
+                "UNSLOTH_",
+                "HF_",
+                "HUGGING",
+                "GGML_",
+                "CUDA_",
+                "HIP_",
+                "ROCR_",
+                "GPU_DEVICE",
+            )
+        )
+    ]:
+        os.environ.pop(k)
+
+
+def run_group(group, group_cells, models_dir, workdir, jobs):
+    vendor, osname = group.split("-")
+    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    home = os.path.join(workdir, "home")
+    os.makedirs(home, exist_ok = True)
+    _scrub_env()
+    os.environ.update(
+        {
+            "UNSLOTH_HOME": home,
+            "UNSLOTH_STUDIO_HOME": os.path.join(home, "studio"),
+            "LLAMA_SERVER_PATH": server,
+            "UNSLOTH_DISABLE_AUTO_UPDATES": "1",
+            "UNSLOTH_NVIDIA_LIBRARY_PROBE": "0",
+            "FAKE_VENDOR": vendor,
+            "PATH": smidir + os.pathsep + "/usr/bin" + os.pathsep + "/bin",
+            "HF_HOME": os.path.join(home, "hf"),
+            "HF_HUB_OFFLINE": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "DO_NOT_TRACK": "1",
+        }
+    )
+    if vendor == "cuda":
+        os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    sys.modules["pynvml"] = None
+    try:
+        import torch
+    except ImportError:
+        torch = None
+    import psutil
+    import logging
+
+    sys.path.insert(0, BACKEND)
+    logging.basicConfig(
+        level = os.environ.get("LAUNCH_PLAN_LOG_LEVEL", "WARNING"),
+        stream = open(os.path.join(workdir, "studio.log"), "w"),
+    )
+    import utils.cuda_driver_prime as cdp
+
+    cdp.prime_cuda_driver = lambda *a, **k: None
+    from utils import host_memory as HM
+    from core.inference import llama_cpp as L
+    from core.inference import cpu_quota as CQ
+    from utils.hardware import nvidia as NV
+    from routes import inference as RI
+    from models.inference import LoadRequest
+    from utils.models.model_config import ModelConfig
+    import filelock, huggingface_hub, gguf  # noqa: F401, E401 -- import as Linux before the platform patch
+
+    try:
+        import huggingface_hub.file_download, huggingface_hub.utils  # noqa: F401, E401
+    except Exception:  # noqa: BLE001
+        pass
+    B = L.LlamaCppBackend
+    # Parse each fixture header once here: the audio.cpp probe memoises per file, and forked cells inherit it.
+    from core.inference import audio_cpp_models
+
+    from utils.models import gguf_metadata
+
+    for rel in load_manifest()["files"]:
+        audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
+        gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
+    if osname == "win":
+        sys.platform = "win32"
+
+    if group_cells and os.environ.get("LAUNCH_PLAN_NO_WARM") != "1":
+        names_file = os.path.join(workdir, "lazy_modules.json")
+        before = set(sys.modules)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _run_cell(
+                    group_cells[0],
+                    models_dir,
+                    None,
+                    torch,
+                    psutil,
+                    HM,
+                    L,
+                    CQ,
+                    NV,
+                    RI,
+                    LoadRequest,
+                    ModelConfig,
+                    B,
+                )
+            except BaseException:  # noqa: BLE001
+                pass
+            finally:
+                with open(names_file, "w") as f:
+                    json.dump(sorted(set(sys.modules) - before), f)
+                os._exit(0)
+        os.waitpid(pid, 0)
+        import importlib
+
+        try:
+            with open(names_file) as f:
+                lazy = json.load(f)
+        except (OSError, ValueError):
+            lazy = []
+        for name in lazy:
+            try:
+                importlib.import_module(name)
+            except BaseException:  # noqa: BLE001
+                pass
+
+    results = {}
+    running = {}
+    queue = list(group_cells)
+    while queue or running:
+        while queue and len(running) < jobs:
+            cell = queue.pop(0)
+            out = os.path.join(workdir, "cells", cell["id"].replace("|", "_") + ".json")
+            os.makedirs(os.path.dirname(out), exist_ok = True)
+            pid = os.fork()
+            if pid == 0:
+                code = 0
+                try:
+                    args = (
+                        cell,
+                        models_dir,
+                        out,
+                        torch,
+                        psutil,
+                        HM,
+                        L,
+                        CQ,
+                        NV,
+                        RI,
+                        LoadRequest,
+                        ModelConfig,
+                        B,
+                    )
+                    if os.environ.get("LAUNCH_PLAN_PROFILE"):
+                        import cProfile
+
+                        prof = cProfile.Profile()
+                        row = prof.runcall(_run_cell, *args)
+                        prof.dump_stats(out + ".prof")
+                    else:
+                        row = _run_cell(*args)
+                    with open(out, "w") as f:
+                        json.dump(row, f)
+                except BaseException as e:  # noqa: BLE001
+                    import traceback
+                    with open(out, "w") as f:
+                        json.dump(
+                            {
+                                "id": cell["id"],
+                                "error": repr(e)[:800],
+                                "tb": traceback.format_exc()[-3000:],
+                            },
+                            f,
+                        )
+                    code = 1
+                finally:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    os._exit(code)
+            running[pid] = (cell, out, time.time())
+        pid, _status = os.wait()
+        cell, out, t_start = running.pop(pid)
+        if os.environ.get("LAUNCH_PLAN_PROGRESS"):
+            print(f"{time.time() - t_start:6.1f}s {cell['id']}", file = sys.stderr, flush = True)
+        try:
+            with open(out) as f:
+                results[cell["id"]] = json.load(f)
+        except Exception as e:  # noqa: BLE001
+            results[cell["id"]] = {"id": cell["id"], "error": f"child died: {e!r} status={_status}"}
+    return results
+
+
+def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
+    import collections
+    import inspect
+    import subprocess as sp
+
+    vendor, spec, total, free = fake_gpu(cell)
+    if spec:
+        os.environ["FAKE_GPU"] = spec
+    else:
+        os.environ.pop("FAKE_GPU", None)
+    cpus, phys = 16, 8
+    ram = int(cell["ram_gb"] * 1024) * MIB
+    avail = int(_ram_avail_gb(cell["ram_gb"]) * 1024) * MIB
+
+    if torch is not None:
+        if vendor == "cuda":
+            name, cc = CUDA_CARDS[cell["vram_gb"]]
+            major, minor = map(int, cc.split("."))
+
+            class _Props:
+                def __init__(s):
+                    s.name, s.total_memory, s.major, s.minor = name, total * MIB, major, minor
+                    s.multi_processor_count, s.is_integrated = 48, False
+                    s.uuid = "f4ce0000-0000-0000-0000-000000000000"
+
+            fakes = dict(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                get_device_properties = lambda *x, **k: _Props(),
+                get_device_name = lambda *x, **k: name,
+                get_device_capability = lambda *x, **k: (major, minor),
+                init = lambda: None,
+                is_initialized = lambda: False,
+                synchronize = lambda *x, **k: None,
+                empty_cache = lambda: None,
+                current_device = lambda: 0,
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+            )
+        else:
+            fakes = dict(is_available = lambda: False, device_count = lambda: 0)
+        for fn, v in fakes.items():
+            setattr(torch.cuda, fn, v)
+
+    vm = collections.namedtuple(
+        "svmem", "total available percent used free active inactive buffers cached shared slab"
+    )
+    psutil.virtual_memory = lambda: vm(
+        ram, avail, 100.0 * (1 - avail / ram), ram - avail, avail, 0, 0, 0, 0, 0, 0
+    )
+    psutil.cpu_count = lambda logical = True: cpus if logical else phys
+    os.cpu_count = lambda: cpus
+    if hasattr(os, "sched_getaffinity"):
+        os.sched_getaffinity = lambda *_: set(range(cpus))
+    for fn, val in (
+        ("cgroup_memory_budgets", []),
+        ("cgroup_headroom_mib", None),
+        ("cgroup_limit_mib", None),
+        ("system_available_mib", avail // MIB),
+        ("system_total_mib", ram // MIB),
+    ):
+        if hasattr(HM, fn):
+            setattr(HM, fn, (lambda v: (lambda *x, **k: v))(val))
+    if vendor == "cuda":
+        NV._query_cuda_device_info = lambda *x, **k: [
+            ("00000000:01:00.0", False, total * MIB, CUDA_CARDS[cell["vram_gb"]][0])
+        ]
+        NV.get_cuda_free_mib = lambda *x, **k: [free]
+    else:
+        NV._query_cuda_device_info = lambda *x, **k: []
+        NV.get_cuda_free_mib = lambda *x, **k: []
+    if vendor == "vulkan":
+        rows = [
+            dict(
+                index = 0,
+                free_mib = free,
+                is_igpu = False,
+                total_mib = total,
+                name = AMD_CARDS[cell["vram_gb"]],
+                type_known = True,
+                pci_id = "",
+            )
+        ]
+        B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
+    else:
+        B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
+
+    real_run = sp.run
+
+    def guarded_run(args, *pa, **kw):
+        # Child python probes for CUDA / HIP would see the real host, not the fake card.
+        if (
+            isinstance(args, (list, tuple))
+            and args
+            and str(args[0]) == sys.executable
+            and "-c" in args
+        ):
+            code = str(args[list(args).index("-c") + 1])
+            if any(t in code for t in ("cuda", "nvml", "torch", "hip")):
+                return sp.CompletedProcess(
+                    args, 1, "" if kw.get("text") or kw.get("encoding") else b"", ""
+                )
+        return real_run(args, *pa, **kw)
+
+    sp.run = guarded_run
+    L._linux_math_core_count = lambda *x, **k: phys
+    CQ._cgroup_cpu_limit = lambda *x, **k: None
+    if hasattr(B, "_get_gpu_memory_nvml"):
+        B._get_gpu_memory_nvml = staticmethod(lambda *x, **k: [])
+    B._kill_orphaned_servers = staticmethod(lambda *x, **k: 0)
+    B._wait_for_health = lambda self, *x, **k: True
+    B._record_server_pid = classmethod(lambda cls, *x: None)
+    B._clear_server_pid = classmethod(lambda cls, *x: None)
+
+    caught = {}
+    base_env = dict(os.environ)
+
+    class _PlanOnly(sp.Popen):
+        def __init__(self, args, *pa, **kw):
+            if (
+                isinstance(args, (list, tuple))
+                and args
+                and str(args[0]).endswith("llama-server")
+                and ("-m" in args or "--model" in args)
+            ):
+                caught["argv"] = [str(x) for x in args]
+                env = kw.get("env") or {}
+                caught["env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
+                caught["env_removed"] = sorted(k for k in base_env if k not in env)
+                raise SystemExit(0)
+            super().__init__(args, *pa, **kw)
+
+    sp.Popen = _PlanOnly
+    L.subprocess.Popen = _PlanOnly
+
+    manifest = load_manifest()
+    model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
+    prof = PROFILES[cell["profile"]]
+    req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
+    if "kv" in prof:
+        req_kw["cache_type_kv"] = prof["kv"]
+    if "n_batch" in prof:
+        req_kw["n_batch"] = prof["n_batch"]
+    request = LoadRequest(**req_kw)
+    cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
+    csig = inspect.signature(ModelConfig.from_identifier).parameters
+    config = ModelConfig.from_identifier(**{k: v for k, v in cfg_kw.items() if k in csig})
+
+    class _Placement:
+        requested_gpu_ids = None
+        resolved_gpu_ids = None
+        gpu_ids_are_vulkan_ordinals = False
+        diffusion_kind = False
+
+    npar = RI._resolve_parallel_slots(request, None)
+    if request.n_parallel is None:
+        npar = 4  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
+    sig = inspect.signature(RI._resolve_gguf_load_intent).parameters
+    kw = dict(
+        native_grant_backed = False,
+        chat_template_override = None,
+        extra_args = None,
+        placement = _Placement(),
+        n_parallel = npar,
+    )
+    intent = RI._resolve_gguf_load_intent(
+        config, request, **{k: v for k, v in kw.items() if k in sig}
+    )
+    backend = B()
+    err = None
+    try:
+        backend.load_model(intent)
+    except SystemExit:
+        pass
+    except Exception as e:  # noqa: BLE001
+        err = repr(e)[:600]
+    return dict(
+        id = cell["id"],
+        cell = cell,
+        argv = caught.get("argv"),
+        env_added = caught.get("env_added"),
+        env_removed = caught.get("env_removed"),
+        error = err,
+        warning = getattr(backend, "last_load_warning", None),
+    )
+
+
+_DROP = {"--alias", "--api-key-file", "--slot-save-path", "--port", "--video-ffmpeg-dir", "--host"}
+_ENV_KEEP_PREFIX = ("LLAMA_", "GGML_", "UNSLOTH_LLAMA", "CUDA_", "HIP_", "ROCR_", "HSA_")
+
+
+def normalize(argv, models_dir):
+    out, i, a = [], 0, list(argv[1:])
+    while i < len(a):
+        t = a[i]
+        if t in _DROP:
+            i += 2
+            continue
+        if models_dir and models_dir in t:
+            t = "@MODELS@" + t.split(models_dir, 1)[1].replace(os.sep, "/")
+        out.append(t)
+        i += 1
+    return out
+
+
+def flag(a, *names):
+    """Value of the last occurrence of any of ``names`` (llama.cpp's last-wins rule), True for a bare flag."""
+    hit = None
+    for i, t in enumerate(a):
+        if t in names:
+            hit = a[i + 1] if i + 1 < len(a) and not a[i + 1].startswith("--") else True
+    return hit
+
+
+def summary(row, models_dir = None):
+    if not row.get("argv"):
+        return "NO LAUNCH " + (row.get("error") or "")[:120].replace("\n", " ")
+    a = normalize(row["argv"], models_dir)
+    st = flag(a, "--spec-type")
+    spec = "none" if st in (None, "none") else st.replace("draft-", "")
+    if spec != "none":
+        spec += ":" + str(flag(a, "--spec-draft-n-max") or "dflt")
+        if flag(a, "-md", "--model-draft"):
+            spec += "+md"
+    mmproj = flag(a, "--mmproj")
+    parts = [
+        "c=%s" % flag(a, "-c", "--ctx-size"),
+        "np=%s" % flag(a, "--parallel", "-np"),
+        "b=%s" % (flag(a, "-b", "--batch-size") or "-"),
+        "ub=%s" % (flag(a, "-ub", "--ubatch-size") or "-"),
+        "kv=%s/%s"
+        % (flag(a, "--cache-type-k", "-ctk") or "-", flag(a, "--cache-type-v", "-ctv") or "-"),
+        "fa=%s" % (flag(a, "--flash-attn", "-fa") or "-"),
+        "spec=%s" % spec,
+        "fit=%s" % (flag(a, "--fit") or "-"),
+        "ft=%s" % (flag(a, "--fit-target") or "-"),
+        "ngl=%s" % (flag(a, "-ngl", "--n-gpu-layers", "--gpu-layers") or "-"),
+        "ncmoe=%s" % (flag(a, "--n-cpu-moe", "-ncmoe") or "-"),
+        "moe=%s" % (flag(a, "--moe-cache-mib") or "-"),
+        "share=%s" % (flag(a, "--moe-cache-cpu-share") or "-"),
+        "cram=%s" % (flag(a, "--cache-ram") or "-"),
+        "ckpt=%s" % (flag(a, "--ctx-checkpoints") or "-"),
+        "load=%s" % (flag(a, "--load-mode") or "-"),
+        "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
+    ]
+    env = {
+        k: v
+        for k, v in (row.get("env_added") or {}).items()
+        if k.startswith(_ENV_KEEP_PREFIX) and k not in ("LD_LIBRARY_PATH",)
+    }
+    if env:
+        parts.append("env=" + ",".join(f"{k}={v}" for k, v in sorted(env.items())))
+    return " ".join(parts)
+
+
+def golden_lines(results, models_dir = None):
+    return ["%s  %s" % (cid, summary(results[cid], models_dir)) for cid in sorted(results)]
+
+
+def run_matrix(
+    jobs = None,
+    only = None,
+    workdir = None,
+):
+    jobs = jobs or max(1, os.cpu_count() or 1)
+    own = workdir is None
+    workdir = workdir or tempfile.mkdtemp(prefix = "launch_plan_")
+    try:
+        models_dir = os.path.join(workdir, "models")
+        materialize(models_dir)
+        todo = [c for c in cells() if not only or only in c["id"]]
+        by_group = {}
+        for c in todo:
+            by_group.setdefault(c["group"], []).append(c)
+        size = max(8, -(-len(todo) // (jobs * 2)))
+        chunks = []
+        for g, cs in by_group.items():
+            for i in range(0, len(cs), size):
+                chunks.append((g, f"{g}.{i // size}", cs[i : i + size]))
+
+        def run_chunk(item):
+            g, name, cs = item
+            cdir = os.path.join(workdir, name)
+            os.makedirs(cdir, exist_ok = True)
+            spec = os.path.join(cdir, "cells.json")
+            with open(spec, "w") as f:
+                json.dump(cs, f)
+            cmd = [
+                sys.executable,
+                os.path.abspath(__file__),
+                "--group",
+                g,
+                "--cells",
+                spec,
+                "--models",
+                models_dir,
+                "--workdir",
+                cdir,
+                "-j",
+                "1",
+            ]
+            r = subprocess.run(cmd, capture_output = True, text = True, timeout = 1800)
+            if r.returncode != 0:
+                raise RuntimeError(f"{name} failed:\n" + r.stdout[-3000:] + r.stderr[-3000:])
+            with open(os.path.join(cdir, "results.json")) as f:
+                return json.load(f)
+
+        results = {}
+        with cf.ThreadPoolExecutor(jobs) as ex:
+            for res in ex.map(run_chunk, chunks):
+                results.update(res)
+        return {"models_dir": models_dir, "results": results}
+    finally:
+        if own:
+            shutil.rmtree(workdir, ignore_errors = True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out")
+    ap.add_argument("--regen", action = "store_true")
+    ap.add_argument("-j", type = int, default = None)
+    ap.add_argument("--only")
+    ap.add_argument("--group")
+    ap.add_argument("--cells")
+    ap.add_argument("--models")
+    ap.add_argument("--workdir")
+    ap.add_argument(
+        "--root",
+        help = "keep the unpacked fixtures and per-cell files here (default: a temp dir, removed)",
+    )
+    a = ap.parse_args()
+    if a.group:
+        with open(a.cells) as f:
+            cs = json.load(f)
+        res = run_group(a.group, cs, a.models, a.workdir, a.j or 1)
+        with open(os.path.join(a.workdir, "results.json"), "w") as f:
+            json.dump(res, f)
+        return 0
+    t0 = time.time()
+    if a.root:
+        os.makedirs(a.root, exist_ok = True)
+    data = run_matrix(a.j, a.only, a.root)
+    res = data["results"]
+    for r in res.values():
+        r["summary"] = summary(r, data["models_dir"])
+    if a.out:
+        with open(a.out, "w") as f:
+            json.dump(data, f, indent = 1)
+    if a.regen:
+        if a.only:
+            raise SystemExit("--regen covers the whole matrix; drop --only")
+        with open(GOLDEN, "w", encoding = "utf-8") as f:
+            f.write(
+                "# Studio launch plans per hardware cell. Regenerate: python studio/backend/tests/_launch_plan_harness.py --regen\n"
+            )
+            f.write("\n".join(golden_lines(res, data["models_dir"])) + "\n")
+    bad = [cid for cid, r in res.items() if not r.get("argv")]
+    print(f"{len(res)} cells in {time.time() - t0:.1f}s, {len(bad)} without a launch", flush = True)
+    for cid in bad[:20]:
+        print("  NO LAUNCH", cid, (res[cid].get("error") or "")[:300])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

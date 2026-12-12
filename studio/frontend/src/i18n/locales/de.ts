@@ -524,6 +524,7 @@ export const de = {
       requestEditsPrompt: "{name} bearbeiten: ",
       preview: "Vorschau",
       source: "Quelltext",
+      changes: "Änderungen",
       viewMode: "Dateiansicht",
       runAgain: "Erneut ausführen",
       console: "Konsole",
@@ -942,6 +943,11 @@ export const de = {
     showInChat: "Im Chat anzeigen",
     download: "{name} herunterladen",
     saveFailed: "{name} konnte nicht gespeichert werden.",
+    sortAndFilter: "Sortieren und filtern",
+    allTypes: "Alle Typen",
+    editedOnly: "Nur bearbeitete Dateien",
+    edited: "Bearbeitet",
+    resultCount: "{count} von {total}",
   },
   welcome: {
     goodToSeeYou: "Schön, dich zu sehen",
@@ -1713,6 +1719,10 @@ export const de = {
         openMcpServers: {
           label: "MCP-Server",
           description: "MCP-Server für diesen Chat einrichten",
+        },
+        openChatFiles: {
+          label: "Chat-Dateien",
+          description: "Dateien in diesem Chat anzeigen",
         },
         logOut: {
           label: "Abmelden",
@@ -3544,6 +3554,8 @@ export const de = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antworten" },
         thinkingTools: { title: "Denken und Werkzeuge" },
@@ -4505,6 +4517,9 @@ export const de = {
       overrideHint: "Automatisch wählt den schnellsten Modus, der passt. Entferne den Haken bei einer GPU, um sie für Chat oder einen anderen Lauf frei zu lassen.",
       modeLabel: "Modus",
       specLabel: "Layout",
+      rowShardedEmbedding: "Zeilenweise geshardetes Embedding",
+      rowShardedEmbeddingHint:
+        "FSDP2-Vollfinetuning: Jede GPU liest nur ihre eigenen Zeilen eines trainierbaren Eingabe-Embeddings, die ganze Tabelle wird nie gesammelt. Hilft bei großen Vokabularen. Wird ignoriert, wenn das Embedding auf die CPU ausgelagert ist.",
       unavailable: "Hier nicht verfügbar",
       runChip: "{mode} · {count} GPUs",
       rankGpu: "Rang {rank} · GPU {index}",
@@ -5060,6 +5075,8 @@ export const de = {
       offloadVramBudgetGpu: "VRAM-Budget GPU {index} (GiB)",
       prefetchDepth: "Prefetch-Tiefe",
       prefetchDepthTooltip: "Wie viele ausgelagerte Schichten vor der laufenden kopiert werden. Auto beginnt bei 1 und behält eine tiefere Reserve nur, solange sie das Warten auf Kopien messbar verkürzt.",
+      offloadExpertLoraLowerRank: "Niedrigerer LoRA-Rang für Experten",
+      offloadExpertLoraLowerRankTooltip: "MoE-Modelle mit Auto-Auslagerung: Wenn keine Anzahl ausgelagerter Schichten Platz für diesen LoRA-Rang auf den Expertenschichten lässt, werden sie mit Rang 8 oder 4 trainiert statt ausgelassen. Gleiche Update-Skalierung, mehr trainierbare Parameter, langsamere Schritte.",
       offloadPanelTitle: "Ausgelagerte Schichten",
       offloadPanelGpu: "Auf der GPU",
       offloadPanelHost: "Im Arbeitsspeicher",
@@ -5623,6 +5640,11 @@ export const de = {
     deleteBody: "Die Chats bleiben in Ihrem Verlauf, aber {name} kann darin nicht mehr antworten.",
     deleted: "{name} gelöscht",
     deleteFailed: "Der Charakter konnte nicht gelöscht werden",
+    deleteManyTitle: "{count} Charaktere löschen?",
+    deleteManyBody: "Die Chats bleiben in Ihrem Verlauf, aber diese Charaktere können darin nicht mehr antworten.",
+    deletedMany: "{count} Charaktere gelöscht",
+    selectCharacter: "{name} auswählen",
+    clearSelection: "Auswahl aufheben",
     allCharacters: "Alle Charaktere",
     notFound: "Dieser Charakter existiert nicht mehr.",
     profile: {

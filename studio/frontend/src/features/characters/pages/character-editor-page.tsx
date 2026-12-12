@@ -63,8 +63,9 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
   const permanent = estimateTokenCount(permanentPromptText(draft)) ?? 0;
   const nameMissing = !draft.name.trim();
   const title = original ? t("characters.editor.editTitle", { name: original.name }) : t("characters.editor.newTitle");
+  // No overflow-x clip on this main: WebKit draws its sticky descendants at stale offsets while scrolling (bugs.webkit.org/328074).
   return (
-    <main className="mx-auto overflow-x-clip w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
+    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-6 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
       <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="ghost"

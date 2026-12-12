@@ -547,6 +547,7 @@ export const id = {
       requestEditsPrompt: "Edit {name}: ",
       preview: "Pratinjau",
       source: "Sumber",
+      changes: "Perubahan",
       viewMode: "Tampilan file",
       runAgain: "Jalankan lagi",
       console: "Konsol",
@@ -1037,6 +1038,11 @@ export const id = {
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
+    sortAndFilter: "Urutkan dan saring",
+    allTypes: "Semua jenis",
+    editedOnly: "Hanya file yang diedit",
+    edited: "Diedit",
+    resultCount: "{count} dari {total}",
   },
   welcome: {
     goodToSeeYou: "Senang bertemu Anda",
@@ -1836,6 +1842,10 @@ export const id = {
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",
+        },
+        openChatFiles: {
+          label: "File chat",
+          description: "Tampilkan file di chat ini",
         },
         logOut: {
           label: "Keluar",
@@ -3730,6 +3740,8 @@ export const id = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Balasan" },
         thinkingTools: { title: "Penalaran dan alat" },
@@ -4743,6 +4755,9 @@ export const id = {
       overrideHint: "Otomatis memilih mode tercepat yang muat. Hapus centang GPU untuk membiarkannya bebas bagi chat atau proses lain.",
       modeLabel: "Mode",
       specLabel: "Tata letak",
+      rowShardedEmbedding: "Embedding dibagi per baris",
+      rowShardedEmbeddingHint:
+        "Finetuning penuh FSDP2: setiap GPU hanya mencari barisnya sendiri dari embedding input yang dapat dilatih, sehingga seluruh tabel tidak pernah dikumpulkan. Membantu kosakata besar. Diabaikan saat embedding dipindahkan ke CPU.",
       unavailable: "Tidak tersedia di sini",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5309,6 +5324,8 @@ export const id = {
       prefetchDepth: "Kedalaman prefetch",
       prefetchDepthTooltip:
         "Berapa banyak lapisan yang di-offload yang disalin lebih dulu dari lapisan yang sedang berjalan. Otomatis dimulai dari 1 dan mempertahankan kumpulan yang lebih dalam hanya selama hal itu terukur mengurangi waktu tunggu penyalinan.",
+      offloadExpertLoraLowerRank: "Rank LoRA expert lebih rendah",
+      offloadExpertLoraLowerRankTooltip: "Model MoE dengan offload otomatis: jika tidak ada jumlah layer yang di-offload yang menyisakan ruang untuk rank LoRA ini pada layer expert, layer tersebut dilatih pada rank 8 atau 4 alih-alih dilewati. Skala pembaruan sama, lebih banyak parameter yang dilatih, langkah lebih lambat.",
       offloadPanelTitle: "Lapisan yang di-offload",
       offloadPanelGpu: "Di GPU",
       offloadPanelHost: "Di RAM sistem",
@@ -5885,6 +5902,11 @@ export const id = {
     deleteBody: "Chat-nya tetap ada di riwayat Anda, tetapi {name} tidak dapat membalas lagi di sana.",
     deleted: "{name} dihapus",
     deleteFailed: "Tidak dapat menghapus karakter",
+    deleteManyTitle: "Hapus {count} karakter?",
+    deleteManyBody: "Chat-nya tetap ada di riwayat Anda, tetapi karakter ini tidak dapat membalas lagi di sana.",
+    deletedMany: "{count} karakter dihapus",
+    selectCharacter: "Pilih {name}",
+    clearSelection: "Hapus pilihan",
     allCharacters: "Semua karakter",
     notFound: "Karakter ini sudah tidak ada.",
     profile: {

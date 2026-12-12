@@ -790,7 +790,9 @@ def _zeropower_2d(
     dtype = torch.bfloat16,
     fp16_accumulate = False,
     owned = False,
+    out = None,
 ):
+    # out: a slice to write the last Newton-Schulz step into; callers copy only when the result is not out.
     a, b, c = ns_coefficients
     tall = grad.size(0) > grad.size(1)
     if dtype == torch.float16:
@@ -844,9 +846,16 @@ def _zeropower_2d(
                 del B
             ortho_grad = Y[0]
         else:
-            for _ in range(ns_steps):
+            target = None
+            if out is not None and ns_steps > 0 and out.dtype == ortho_grad.dtype:
+                target = out.T if tall else out
+            for step in range(ns_steps):
                 gram_matrix = ortho_grad @ ortho_grad.T
                 gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
+                if target is not None and step == ns_steps - 1:
+                    # Not a copy afterwards: copies between experts slowed the next expert's matmuls.
+                    torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a, out = target)
+                    return out
                 ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
     if tall:
         ortho_grad = ortho_grad.T
@@ -1160,6 +1169,17 @@ def _is_muon_shape(p):
     return p.ndim in (2, 3)
 
 
+def _check_muon_shapes(params):
+    # torch accepts (name, tensor) pairs as params.
+    params = [p[1] if isinstance(p, tuple) else p for p in params]
+    bad = [tuple(p.shape) for p in params if not _is_muon_shape(p)]
+    if bad:
+        raise ValueError(
+            f"Unsloth: Muon takes 2-D matrices and 3-D stacks of matrices, got shapes {bad[:4]}. "
+            "Put these parameters in a group with use_muon = False (AdamW)."
+        )
+
+
 def _embedding_weight_ids(model):
     ids = set()
     for owner in (model, getattr(model, "module", None)):
@@ -1451,13 +1471,6 @@ class UnslothMuon(torch.optim.Optimizer):
                     continue
                 routed = dict(muon_defaults if use_muon else adamw_defaults)
                 routed.update(group)
-                if use_muon:
-                    bad = [tuple(p.shape) for p in members if not _is_muon_shape(p)]
-                    if bad:
-                        raise ValueError(
-                            f"Unsloth: Muon takes 2-D matrices and 3-D stacks of matrices, got shapes {bad[:4]}. "
-                            "Put these parameters in a group with use_muon = False (AdamW)."
-                        )
                 routed["use_muon"] = use_muon
                 routed["params"] = members
                 groups.append(routed)
@@ -1493,13 +1506,21 @@ class UnslothMuon(torch.optim.Optimizer):
     def add_param_group(self, param_group):
         routes = self.__dict__.get("_route_defaults")
         if routes is None or "use_muon" in param_group:
+            param_group = dict(param_group)
+            members = param_group["params"]
+            if isinstance(members, torch.Tensor):
+                members = [members]
+            elif not isinstance(members, (list, tuple, set)):
+                # A generator would be used up by the check before the base class reads it.
+                members = list(members)
+            param_group["params"] = members
+            if param_group.get("use_muon", False):
+                _check_muon_shapes(members)
             if routes is not None:
-                param_group = dict(param_group)
                 for key, value in routes[bool(param_group["use_muon"])].items():
                     param_group.setdefault(key, value)
             super().add_param_group(param_group)
-            members = param_group["params"]
-            self._track_rounding([members] if isinstance(members, torch.Tensor) else members)
+            self._track_rounding(param_group["params"])
             return
         group = dict(param_group)
         members = group.pop("params")
@@ -1811,6 +1832,25 @@ class UnslothMuon(torch.optim.Optimizer):
                 dtype = _ns_dtype(update.device, self.ns_dtype)
                 if update.ndim == 2:
                     update = _zeropower_2d(update, coefficients, ns_steps, eps, dtype, fp16_acc)
+                elif type(update) is torch.Tensor and update.size(0) > 0 and not _compiling():
+                    # Fill the stack per expert (a list plus torch.stack held two expert updates); a scratch update,
+                    # never the momentum buffer, doubles as the stack.
+                    scratch = eight or nesterov
+                    stack = None
+                    for i in range(update.size(0)):
+                        slot = None if stack is None else stack[i]
+                        piece = _zeropower_2d(
+                            update[i], coefficients, ns_steps, eps, dtype, fp16_acc, out = slot
+                        )
+                        if stack is None:
+                            same = scratch and piece.dtype == update.dtype
+                            stack = update if same else piece.new_empty(update.shape)
+                            slot = stack[i]
+                        if piece is not slot:
+                            slot.copy_(piece)
+                        del piece, slot
+                    update = stack
+                    del stack
                 else:
                     update = torch.stack(
                         [
@@ -3059,7 +3099,7 @@ def _q8_momentum_sharded(optimizer, state, p):
     """8-bit momentum of a row-sharded DTensor: each rank quantizes its own rows (or experts), in the same 256-value
     blocks as the whole matrix. The codes and absmax are DTensors placed like the weight; absmax is one row per
     matrix (expert stacks) or per weight row (2-D, rows a multiple of 256 wide), so the shards tile it."""
-    from .muon_8bit import BLOCK, q8_blocks, q8_quantize_
+    from .muon_8bit import BLOCK, q8_blocks, q8_pack_momentum_
 
     mesh, dim = _row_sharded(p, p, p)
     local = _local_of(p.grad)
@@ -3076,7 +3116,7 @@ def _q8_momentum_sharded(optimizer, state, p):
         la = torch.zeros((local.shape[0], nb), dtype = torch.float32, device = local.device)
         full = state.pop("momentum_buffer", None)
         if _is_dtensor(full) and full.shape == p.shape and local.numel():
-            q8_quantize_(lc, la, _local_of(full).to(local.device))
+            q8_pack_momentum_(lc, la, _local_of(full))
         codes = _dtensor_from_local(lc, mesh, p.placements, p.shape, p.stride())
         absmax = _dtensor_from_local(la, mesh, p.placements, torch.Size((p.shape[0], nb)), (nb, 1))
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
@@ -3096,7 +3136,7 @@ def _q8_momentum_sharded(optimizer, state, p):
 
 @_compiler_disable
 def _q8_momentum(optimizer, state, p):
-    from .muon_8bit import q8_quantize_, q8_state
+    from .muon_8bit import q8_pack_momentum_, q8_state
 
     if _is_dtensor(p):
         return _q8_momentum_sharded(optimizer, state, p)
@@ -3106,7 +3146,7 @@ def _q8_momentum(optimizer, state, p):
         codes, absmax = q8_state(grad)
         full = state.pop("momentum_buffer", None)
         if torch.is_tensor(full) and full.shape == grad.shape:
-            q8_quantize_(codes, absmax, full.to(grad.device))
+            q8_pack_momentum_(codes, absmax, full)
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
     step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
     if "momentum_8bit_index" not in state:

@@ -547,6 +547,7 @@ export const vi = {
       requestEditsPrompt: "Chỉnh sửa {name}: ",
       preview: "Xem trước",
       source: "Mã nguồn",
+      changes: "Thay đổi",
       viewMode: "Chế độ xem tệp",
       runAgain: "Chạy lại",
       console: "Bảng điều khiển",
@@ -1037,6 +1038,11 @@ export const vi = {
     showInChat: "Hiển thị trong cuộc trò chuyện",
     download: "Tải xuống {name}",
     saveFailed: "Không thể lưu {name}.",
+    sortAndFilter: "Sắp xếp và lọc",
+    allTypes: "Tất cả loại",
+    editedOnly: "Chỉ tệp đã chỉnh sửa",
+    edited: "Đã chỉnh sửa",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "Rất vui được gặp bạn",
@@ -1838,6 +1844,10 @@ export const vi = {
         openMcpServers: {
           label: "Máy chủ MCP",
           description: "Cấu hình máy chủ MCP cho cuộc trò chuyện này",
+        },
+        openChatFiles: {
+          label: "Tệp trong cuộc trò chuyện",
+          description: "Hiển thị các tệp trong cuộc trò chuyện này",
         },
         logOut: {
           label: "Đăng xuất",
@@ -3728,6 +3738,8 @@ export const vi = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Phản hồi" },
         thinkingTools: { title: "Suy nghĩ và công cụ" },
@@ -4744,6 +4756,9 @@ export const vi = {
       overrideHint: "Tự động chọn chế độ nhanh nhất còn vừa. Bỏ chọn một GPU để để trống nó cho trò chuyện hoặc lượt chạy khác.",
       modeLabel: "Chế độ",
       specLabel: "Bố cục",
+      rowShardedEmbedding: "Embedding chia theo hàng",
+      rowShardedEmbeddingHint:
+        "Tinh chỉnh toàn phần với FSDP2: mỗi GPU chỉ tra các hàng của riêng nó trong embedding đầu vào có thể huấn luyện, nên toàn bộ bảng không bao giờ được gom lại. Hữu ích với từ vựng lớn. Bị bỏ qua khi embedding được chuyển sang CPU.",
       unavailable: "Không khả dụng ở đây",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5306,6 +5321,8 @@ export const vi = {
       prefetchDepth: "Độ sâu tải trước",
       prefetchDepthTooltip:
         "Số lớp đã chuyển ra được sao chép trước lớp đang chạy. Tự động bắt đầu từ 1 và chỉ giữ nhóm sâu hơn khi việc đó giảm rõ rệt thời gian chờ sao chép.",
+      offloadExpertLoraLowerRank: "Hạ hạng LoRA của expert",
+      offloadExpertLoraLowerRankTooltip: "Mô hình MoE với offload tự động: khi không số lớp offload nào còn đủ chỗ cho hạng LoRA này trên các lớp expert, chúng được huấn luyện ở hạng 8 hoặc 4 thay vì bị bỏ qua. Cùng tỉ lệ cập nhật, nhiều tham số huấn luyện hơn, bước chậm hơn.",
       offloadPanelTitle: "Các lớp đã chuyển ra",
       offloadPanelGpu: "Trên GPU",
       offloadPanelHost: "Trong RAM hệ thống",
@@ -5880,6 +5897,11 @@ export const vi = {
     deleteBody: "Các cuộc trò chuyện vẫn còn trong lịch sử, nhưng {name} sẽ không thể trả lời trong đó nữa.",
     deleted: "Đã xóa {name}",
     deleteFailed: "Không thể xóa nhân vật",
+    deleteManyTitle: "Xóa {count} nhân vật?",
+    deleteManyBody: "Các cuộc trò chuyện vẫn còn trong lịch sử, nhưng những nhân vật này sẽ không thể trả lời trong đó nữa.",
+    deletedMany: "Đã xóa {count} nhân vật",
+    selectCharacter: "Chọn {name}",
+    clearSelection: "Bỏ chọn",
     allCharacters: "Tất cả nhân vật",
     notFound: "Nhân vật này không còn tồn tại.",
     profile: {

@@ -202,6 +202,7 @@ export const DEFAULT_HYPERPARAMS = {
   offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
+  offloadExpertLoraLowerRank: false,
   prefetchDepth: 2 as number | "auto",
   randomSeed: 3407,
   enableWandb: false,

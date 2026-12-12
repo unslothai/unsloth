@@ -524,6 +524,7 @@ export const ko = {
       requestEditsPrompt: "{name} 수정: ",
       preview: "미리보기",
       source: "소스",
+      changes: "변경 사항",
       viewMode: "파일 보기",
       runAgain: "다시 실행",
       console: "콘솔",
@@ -939,6 +940,11 @@ export const ko = {
     showInChat: "채팅에서 보기",
     download: "{name} 다운로드",
     saveFailed: "{name}을(를) 저장할 수 없습니다.",
+    sortAndFilter: "정렬 및 필터",
+    allTypes: "모든 유형",
+    editedOnly: "편집한 파일만",
+    edited: "편집됨",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "반가워요",
@@ -1691,6 +1697,10 @@ export const ko = {
         openMcpServers: {
           label: "MCP 서버",
           description: "이 채팅의 MCP 서버를 설정합니다",
+        },
+        openChatFiles: {
+          label: "채팅 파일",
+          description: "이 채팅의 파일 보기",
         },
         logOut: {
           label: "로그아웃",
@@ -3479,6 +3489,8 @@ export const ko = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "응답" },
         thinkingTools: { title: "생각과 도구" },
@@ -4422,6 +4434,9 @@ export const ko = {
       overrideHint: "자동은 맞는 모드 중 가장 빠른 모드를 고릅니다. 채팅이나 다른 실행에 남겨 둘 GPU는 선택을 해제하세요.",
       modeLabel: "모드",
       specLabel: "구성",
+      rowShardedEmbedding: "행 분할 임베딩",
+      rowShardedEmbeddingHint:
+        "FSDP2 전체 파인튜닝: 각 GPU가 학습 가능한 입력 임베딩의 자기 행만 조회하므로 전체 테이블을 모으지 않습니다. 큰 어휘에 도움이 됩니다. 임베딩이 CPU로 오프로드되면 무시됩니다.",
       unavailable: "여기서는 사용할 수 없음",
       runChip: "{mode} · GPU {count}개",
       rankGpu: "랭크 {rank} · GPU {index}",
@@ -4966,6 +4981,8 @@ export const ko = {
       offloadVramBudgetGpu: "GPU {index} VRAM 예산 (GiB)",
       prefetchDepth: "프리페치 깊이",
       prefetchDepthTooltip: "실행 중인 레이어보다 먼저 복사할 오프로드 레이어 수입니다. 자동은 1에서 시작해 복사 대기가 실제로 줄 때만 깊게 유지합니다.",
+      offloadExpertLoraLowerRank: "전문가 LoRA 랭크 낮추기",
+      offloadExpertLoraLowerRankTooltip: "자동 오프로드를 쓰는 MoE 모델: 어떤 오프로드 레이어 수로도 전문가 레이어에 이 LoRA 랭크를 둘 공간이 없으면, 건너뛰는 대신 랭크 8 또는 4로 학습합니다. 업데이트 스케일은 같고, 학습 파라미터는 늘며, 스텝은 느려집니다.",
       offloadPanelTitle: "오프로드된 레이어",
       offloadPanelGpu: "GPU에 있음",
       offloadPanelHost: "시스템 RAM에 있음",
@@ -5516,6 +5533,11 @@ export const ko = {
     deleteBody: "채팅은 기록에 남지만 {name}은(는) 더 이상 그 채팅에서 답할 수 없습니다.",
     deleted: "{name}을(를) 삭제했습니다",
     deleteFailed: "캐릭터를 삭제할 수 없습니다",
+    deleteManyTitle: "캐릭터 {count}개를 삭제할까요?",
+    deleteManyBody: "채팅은 기록에 남지만 이 캐릭터들은 더 이상 그 채팅에서 답할 수 없습니다.",
+    deletedMany: "캐릭터 {count}개를 삭제했습니다",
+    selectCharacter: "{name} 선택",
+    clearSelection: "선택 해제",
     allCharacters: "모든 캐릭터",
     notFound: "이 캐릭터는 더 이상 존재하지 않습니다.",
     profile: {

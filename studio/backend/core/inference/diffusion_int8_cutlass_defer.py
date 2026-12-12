@@ -332,6 +332,12 @@ def status() -> dict:
     return out
 
 
+def refresh_pending() -> bool:
+    """Winners landed (or are staged) that the next render re-records its CUDA graphs on."""
+    with _COND:
+        return bool(_STATE["refresh"] or _STATE["staged"])
+
+
 def pending(index: Any = None) -> bool:
     with _COND:
         if index is None:

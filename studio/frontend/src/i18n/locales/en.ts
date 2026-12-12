@@ -500,6 +500,7 @@ export const en = {
       requestEditsPrompt: "Edit {name}: ",
       preview: "Preview",
       source: "Source",
+      changes: "Changes",
       viewMode: "File view",
       runAgain: "Run again",
       console: "Console",
@@ -944,6 +945,11 @@ export const en = {
     showInChat: "Show in chat",
     download: "Download {name}",
     saveFailed: "Could not save {name}.",
+    sortAndFilter: "Sort and filter",
+    allTypes: "All types",
+    editedOnly: "Edited files only",
+    edited: "Edited",
+    resultCount: "{count} of {total}",
   },
   // The empty chat's greeting; {name} is the user's nickname or first name.
   welcome: {
@@ -1709,6 +1715,10 @@ export const en = {
         openMcpServers: {
           label: "MCP servers",
           description: "Configure MCP servers for this chat",
+        },
+        openChatFiles: {
+          label: "Chat files",
+          description: "Show the files in this chat",
         },
         logOut: {
           label: "Log out",
@@ -3517,6 +3527,8 @@ export const en = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Replies" },
         thinkingTools: { title: "Thinking and tools" },
@@ -4467,6 +4479,9 @@ export const en = {
         "Automatic picks the fastest mode that fits. Untick a GPU to leave it free for chat or another run. Training uses the GPUs in this machine only: multi-node training (for example two DGX Sparks) is not part of this release.",
       modeLabel: "Mode",
       specLabel: "Layout",
+      rowShardedEmbedding: "Row-sharded embedding",
+      rowShardedEmbeddingHint:
+        "FSDP2 full finetuning: each GPU looks up only its own rows of a trainable input embedding, so the whole table is never gathered. Helps large vocabularies. Ignored when the embedding is offloaded to CPU.",
       unavailable: "Not available here",
       runChip: "{mode} · {count} GPUs",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5008,6 +5023,8 @@ export const en = {
       offloadVramBudgetGpu: "GPU {index} VRAM budget (GiB)",
       prefetchDepth: "Prefetch depth",
       prefetchDepthTooltip: "How many offloaded layers are copied ahead of the one running. Auto starts at 1 and keeps a deeper pool only while it measurably cuts waiting on copies.",
+      offloadExpertLoraLowerRank: "Lower expert LoRA rank",
+      offloadExpertLoraLowerRankTooltip: "MoE models with Auto offload: when no number of offloaded layers leaves room for this LoRA rank on the expert layers, train them at rank 8 or 4 instead of skipping them. Same update scale, more trainable parameters, slower steps.",
       offloadPanelTitle: "Offloaded layers",
       offloadPanelGpu: "On GPU",
       offloadPanelHost: "In system RAM",
@@ -5569,6 +5586,11 @@ export const en = {
     deleteBody: "Their chats stay in your history, but {name} can no longer reply in them.",
     deleted: "Deleted {name}",
     deleteFailed: "Couldn't delete the character",
+    deleteManyTitle: "Delete {count} characters?",
+    deleteManyBody: "Their chats stay in your history, but these characters can no longer reply in them.",
+    deletedMany: "Deleted {count} characters",
+    selectCharacter: "Select {name}",
+    clearSelection: "Clear selection",
     allCharacters: "All characters",
     notFound: "This character doesn't exist anymore.",
     profile: {

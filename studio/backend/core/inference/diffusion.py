@@ -5786,8 +5786,12 @@ def _measured_sizes(
         return {}
 
 
-def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
-    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
+def _seeded_verdict_ok(
+    state: Any,
+    verdict: Optional[dict],
+    size: Optional[int] = None,
+) -> bool:
+    """Seeded rows may render at ``size``: bit-exact replay, or a neighbour-exact win a G2c verdict measured at it."""
     from . import diffusion_batch_race
     from .diffusion_batch_quality import path_of, seeded_quality_ok
 
@@ -5797,7 +5801,7 @@ def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
         isinstance(verdict, dict)
         and bool(verdict.get("promoted"))
         and bool(verdict.get("neighbour_exact"))
-        and seeded_quality_ok(state, path_of(verdict))
+        and seeded_quality_ok(state, path_of(verdict), size = size)
     )
 
 
@@ -7671,6 +7675,9 @@ class DiffusionBackend:
                     record.token,
                     free_card = functools.partial(self._free_card_for_replica, state = state),
                     track_cancel = self._track_replica_cancel,
+                    restore_card = functools.partial(
+                        self._restore_card_after_replica, state = state, primary = record.plan.primary
+                    ),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -7714,6 +7721,22 @@ class DiffusionBackend:
             if state is not None and current is not state:
                 raise RuntimeError("the load changed before the replica started")
             return collapse_split_onto_primary(current.pipe, ordinal)
+
+    def _restore_card_after_replica(
+        self,
+        ordinal: int,
+        moved: list[str],
+        state: Any = None,
+        primary: Optional[int] = None,
+    ) -> bool:
+        from .diffusion_card_replicas import restore_split_onto_secondary
+        with self._generate_lock, self._lock:
+            current = self._state
+            if current is None or (state is not None and current is not state) or primary is None:
+                return False
+            return restore_split_onto_secondary(
+                current.pipe, f"cuda:{int(primary)}", ordinal, moved
+            )
 
     def _open_card_replica_measure(self) -> None:
         with self._card_replicas_lock:
@@ -7765,12 +7788,17 @@ class DiffusionBackend:
             logger.debug("diffusion.replicas: measurement skipped (%s)", exc)
 
     def card_replicas_serving(self) -> bool:
-        """This load plans one-card copies on other cards: requests are not coalesced into one call."""
+        """Requests are not coalesced into one call while a planned one-card copy may still serve."""
         with self._card_replicas_lock:
             record = self._card_replicas_next
-            return bool(
+            if not (
                 record is not None and record.plan is not None and record.token == self._load_token
-            )
+            ):
+                return False
+            pool = self._card_replica_pool
+            if pool is None or pool.closed or pool.state is not self._state:
+                return True
+            return pool.may_serve_on_a_replica()
 
     def _stop_card_replicas(self) -> None:
         with self._card_replicas_lock:
@@ -14748,6 +14776,10 @@ class DiffusionBackend:
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
                     from .diffusion_tp2 import place_atomically as _tp2_place
 
+                    # TP copies shards from host weights: on ROCm a private-mapped source turns anonymous
+                    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+                    share_pipeline_mapped_weights(pipe, logger)
                     plan_without_tp = plan
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
@@ -20531,7 +20563,7 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
+        return all(_seeded_verdict_ok(state, measured.get(k), k) for k in sizes)
 
     def coalesce_seeded_sizes(
         self,
@@ -20554,7 +20586,7 @@ class DiffusionBackend:
         if not sizes:
             return frozenset()
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k), k))
 
     def batch_race(
         self,

@@ -549,6 +549,7 @@ export const es419 = {
       requestEditsPrompt: "Edita {name}: ",
       preview: "Vista previa",
       source: "Código fuente",
+      changes: "Cambios",
       viewMode: "Vista del archivo",
       runAgain: "Ejecutar de nuevo",
       console: "Consola",
@@ -1044,6 +1045,11 @@ export const es419 = {
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se pudo guardar {name}.",
+    sortAndFilter: "Ordenar y filtrar",
+    allTypes: "Todos los tipos",
+    editedOnly: "Solo archivos editados",
+    edited: "Editado",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Me alegra verte",
@@ -1848,6 +1854,10 @@ export const es419 = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar los servidores MCP de este chat",
+        },
+        openChatFiles: {
+          label: "Archivos del chat",
+          description: "Mostrar los archivos de este chat",
         },
         logOut: {
           label: "Cerrar sesión",
@@ -3777,6 +3787,8 @@ export const es419 = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respuestas" },
         thinkingTools: { title: "Razonamiento y herramientas" },
@@ -4812,6 +4824,9 @@ export const es419 = {
       overrideHint: "Automático elige el modo más rápido que cabe. Desmarca una GPU para dejarla libre para el chat u otro entrenamiento.",
       modeLabel: "Modo",
       specLabel: "Distribución",
+      rowShardedEmbedding: "Embedding fragmentado por filas",
+      rowShardedEmbeddingHint:
+        "Ajuste completo con FSDP2: cada GPU consulta solo sus propias filas de un embedding de entrada entrenable, así que la tabla completa nunca se reúne. Ayuda con vocabularios grandes. Se ignora cuando el embedding se descarga a la CPU.",
       unavailable: "No disponible aquí",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rango {rank} · GPU {index}",
@@ -5385,6 +5400,8 @@ export const es419 = {
       prefetchDepth: "Profundidad de precarga",
       prefetchDepthTooltip:
         "Cuántas capas trasladadas se copian antes de la que se ejecuta. Auto empieza en 1 y solo mantiene más si reduce de forma medible la espera de copias.",
+      offloadExpertLoraLowerRank: "Rango LoRA menor para expertos",
+      offloadExpertLoraLowerRankTooltip: "Modelos MoE con descarga automática: si ningún número de capas descargadas deja espacio para este rango LoRA en las capas de expertos, se entrenan con rango 8 o 4 en lugar de omitirlas. Misma escala de actualización, más parámetros entrenables, pasos más lentos.",
       offloadPanelTitle: "Capas trasladadas",
       offloadPanelGpu: "En la GPU",
       offloadPanelHost: "En la RAM del sistema",
@@ -5975,6 +5992,11 @@ export const es419 = {
     deleteBody: "Sus chats se quedan en tu historial, pero {name} ya no podrá responder en ellos.",
     deleted: "{name} eliminado",
     deleteFailed: "No se pudo eliminar el personaje",
+    deleteManyTitle: "¿Eliminar {count} personajes?",
+    deleteManyBody: "Sus chats se quedan en tu historial, pero estos personajes ya no podrán responder en ellos.",
+    deletedMany: "Se eliminaron {count} personajes",
+    selectCharacter: "Seleccionar a {name}",
+    clearSelection: "Borrar selección",
     allCharacters: "Todos los personajes",
     notFound: "Este personaje ya no existe.",
     profile: {

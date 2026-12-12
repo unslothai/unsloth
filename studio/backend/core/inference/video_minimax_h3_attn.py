@@ -16,6 +16,7 @@ import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
+from .diffusion_batched import is_oom_error
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -992,17 +993,45 @@ def _self_check(parts: tuple, fused: Any) -> bool:
 FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
 
 
+def _empty_cuda_cache() -> None:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fuse_parts(to_q: Any, to_k: Any, to_v: Any, group: Optional[int], kind: str) -> Any:
+    from torch import nn
+
+    from .diffusion_convrot import _install_rotation
+
+    if kind == "fp8":
+        from . import diffusion_merged_quant_linear as mql
+
+        # the parts now read views of the merged codes: a refusal below leaves them valid
+        rec = mql.merge((to_q, to_k, to_v))
+        if rec is None:
+            raise ValueError("fp8 projections did not merge")
+        return rec.module
+    weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
+    linear = nn.Linear(int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta")
+    linear.weight = nn.Parameter(weight, requires_grad = False)
+    if group is not None:
+        _install_rotation(linear, group)
+    return linear
+
+
 def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
     """Fuse ``to_q``/``to_k``/``to_v`` into ``to_qkv`` in place where ``_fusable_parts`` allows and ``_self_check``
     passes; one module at a time, so the transient extra memory is one block's QKV."""
     if not _enabled(FUSED_QKV_ENV):
         return 0
-    from torch import nn
-
-    from .diffusion_convrot import _install_rotation
-
     fused = 0
     for module in _h3_attention_modules(transformer):
+        # release what an unfused previous module still holds
+        spec = to_q = to_k = to_v = linear = part = None
         try:
             spec = _fusable_parts(module)
         except Exception:  # noqa: BLE001 -- not this layout
@@ -1011,23 +1040,20 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
             continue
         to_q, to_k, to_v, group = spec
         kind = "int8" if _per_token_int8(getattr(to_q, "weight", None)) else "fp8"
+        for attempt in (0, 1):
+            try:
+                linear = _fuse_parts(to_q, to_k, to_v, group, kind)
+                break
+            except Exception as exc:  # noqa: BLE001
+                linear = None
+                if attempt or not is_oom_error(exc):
+                    if logger is not None:
+                        logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
+                    break
+            _empty_cuda_cache()
+        if linear is None:
+            continue
         try:
-            if kind == "fp8":
-                from . import diffusion_merged_quant_linear as mql
-
-                # the parts now read views of the merged codes: a refusal below leaves them valid
-                rec = mql.merge((to_q, to_k, to_v))
-                if rec is None:
-                    raise ValueError("fp8 projections did not merge")
-                linear = rec.module
-            else:
-                weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
-                linear = nn.Linear(
-                    int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
-                )
-                linear.weight = nn.Parameter(weight, requires_grad = False)
-                if group is not None:
-                    _install_rotation(linear, group)
             if not _self_check((to_q, to_k, to_v), linear):
                 FUSED_QKV_STATS["refused"] += 1
                 raise ValueError("fused output differs from the three projections")
@@ -1040,15 +1066,16 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         module.fused_projections = True
         for name in ("to_q", "to_k", "to_v"):
             delattr(module, name)
+        # torchao's quantize_ binds extra_repr to the module, a cycle only a full GC frees
+        for part in (to_q, to_k, to_v):
+            part.__dict__.pop("extra_repr", None)
         fused += 1
+        # free now: as allocator cache these blocks cannot hold the next, 3x larger fused weight (+3.5 GB peak)
+        spec = to_q = to_k = to_v = linear = part = None
+        _empty_cuda_cache()
     if fused:
         # The freed per-projection blocks are fragments the larger fused weights cannot reuse (~5.8 GB on G4).
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        _empty_cuda_cache()
         if logger is not None:
             logger.info("video.h3_attn: fused QKV on %d attention modules", fused)
     return fused

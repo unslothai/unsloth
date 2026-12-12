@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { SortRadio, ToolbarTip } from "@/features/library";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
+import { SortIcon } from "@/lib/sort-icon";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon, Settings01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CARD_EXTENSIONS, importCards, pickCardFiles, toggleFavorite, useOpenCharacterChat } from "../actions";
+import { CARD_EXTENSIONS, deleteCharacters, importCards, pickCardFiles, toggleFavorite, useOpenCharacterChat } from "../actions";
 import {
   filterCharacters,
   groupTags,
@@ -34,6 +37,7 @@ import { LoadFailed } from "./load-failed";
 import { GroupSelectBar } from "./group-select-bar";
 
 const TAG_CHIPS = 10;
+const SORTS: SortKey[] = ["recent", "name", "newest"];
 
 export function CharactersLibrary() {
   const t = useT();
@@ -49,8 +53,10 @@ export function CharactersLibrary() {
   useEffect(() => subscribeSort(setSort), []);
   const square = useCharacterPreferences((s) => s.cardShape === "square");
   const tagStrip = useDragScroll<HTMLDivElement>();
-  const [selecting, setSelecting] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     void refresh().catch(() => undefined);
@@ -63,6 +69,12 @@ export function CharactersLibrary() {
     [list, query, favoritesOnly, tag, sort],
   );
   const selected = useMemo(() => liveSelection(picked, characters), [picked, characters]);
+  const selecting = selectMode || selected.length > 0;
+  const selectedCharacters = selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c));
+  const clearSelection = () => {
+    setSelectMode(false);
+    setPicked([]);
+  };
 
   // useNativeFileDrop also catches drops in Unsloth Desktop.
   const drop = useNativeFileDrop({
@@ -111,7 +123,7 @@ export function CharactersLibrary() {
         <div className="mt-6 flex items-center gap-2">
           <div
             ref={tagStrip}
-            className="-mx-1 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-4.5rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+            className="-ml-1 mr-3 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto py-0.5 pl-1 pr-20 [mask-image:linear-gradient(to_right,black_calc(100%-12rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
           >
             <FilterChip
               active={!favoritesOnly && !tag}
@@ -133,35 +145,41 @@ export function CharactersLibrary() {
             ))}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Select
-              value={sort}
-              onValueChange={(value) => {
-                const next = value as SortKey;
-                setSort(next);
-                writeSort(next);
-              }}
-            >
-              <SelectTrigger size="sm" className="h-8 w-auto gap-2 rounded-full" aria-label={t("characters.sort.label")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="recent">{t("characters.sort.recent")}</SelectItem>
-                <SelectItem value="name">{t("characters.sort.name")}</SelectItem>
-                <SelectItem value="newest">{t("characters.sort.newest")}</SelectItem>
-              </SelectContent>
-            </Select>
             <Button
               variant={selecting ? "muted" : "ghost"}
               size="sm"
               className="rounded-full"
-              onClick={() => {
-                setSelecting((value) => !value);
-                setPicked([]);
-              }}
+              onClick={() => (selecting ? clearSelection() : setSelectMode(true))}
             >
               <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
               {selecting ? t("common.cancel") : t("characters.select")}
             </Button>
+            <DropdownMenu>
+              <ToolbarTip label={t("characters.sort.label")}>
+                <DropdownMenuTrigger asChild={true}>
+                  <button
+                    type="button"
+                    aria-label={`${t("characters.sort.label")}: ${t(`characters.sort.${sort}`)}`}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+                  >
+                    <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
+                  </button>
+                </DropdownMenuTrigger>
+              </ToolbarTip>
+              <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+                {SORTS.map((key) => (
+                  <SortRadio
+                    key={key}
+                    label={t(`characters.sort.${key}`)}
+                    checked={sort === key}
+                    onSelect={() => {
+                      setSort(key);
+                      writeSort(key);
+                    }}
+                  />
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="ghost"
               size="icon-sm"
@@ -214,11 +232,39 @@ export function CharactersLibrary() {
 
       {selecting ? (
         <GroupSelectBar
-          selected={selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c))}
+          selected={selectedCharacters}
           starting={starting}
+          deleting={deleting}
           onStart={() => void startChat(selected)}
+          onDelete={() => setConfirmingDelete(true)}
+          onClear={clearSelection}
         />
       ) : null}
+
+      <ConfirmDestructiveDialog
+        open={confirmingDelete}
+        title={
+          selectedCharacters.length === 1
+            ? t("characters.deleteTitle", { name: selectedCharacters[0].name })
+            : t("characters.deleteManyTitle", { count: selectedCharacters.length })
+        }
+        description={
+          selectedCharacters.length === 1
+            ? t("characters.deleteBody", { name: selectedCharacters[0].name })
+            : t("characters.deleteManyBody")
+        }
+        confirmLabel={t("common.delete")}
+        onOpenChange={setConfirmingDelete}
+        onConfirm={() => {
+          setConfirmingDelete(false);
+          setDeleting(true);
+          void deleteCharacters(selectedCharacters, t).then((gone) => {
+            setDeleting(false);
+            setPicked((current) => current.filter((id) => !gone.includes(id)));
+            if (gone.length === selectedCharacters.length) setSelectMode(false);
+          });
+        }}
+      />
 
       {drop.dragging ? (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">

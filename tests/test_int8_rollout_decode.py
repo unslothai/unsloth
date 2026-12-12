@@ -6,8 +6,9 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
 
 def _int8_lora():
@@ -77,6 +78,34 @@ def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split,
 
 
 @cuda
+@pytest.mark.parametrize("N", [160, 256])
+@pytest.mark.parametrize("rank", [8, 16, 64])
+@pytest.mark.parametrize("split", [2, 4])
+def test_split_k_lora_partial_written_by_its_own_program(monkeypatch, N, rank, split):
+    int8_lora = _int8_lora()
+    from unsloth.kernels import int8_decode
+
+    empty = torch.empty
+
+    def nan_empty(*args, **kwargs):
+        t = empty(*args, **kwargs)
+        return t.fill_(float("nan")) if t.dtype == torch.float32 else t
+
+    monkeypatch.setattr(int8_decode.torch, "empty", nan_empty)
+    dtype = _dtype()
+    torch.manual_seed(0)
+    K = 1024
+    wq, ws = int8_lora.quantize_weight(torch.randn(N, K, device = "cuda", dtype = dtype) * 0.02)
+    X = torch.randn(8, K, device = "cuda", dtype = dtype)
+    A = torch.randn(rank, K, device = "cuda", dtype = dtype) * 0.02
+    B = torch.randn(N, rank, device = "cuda", dtype = dtype) * 0.02
+    y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = (64, 4, split, 3)).float()
+    ref = _reference(X, wq, ws, A, B, 2.0)
+    assert torch.isfinite(y).all()
+    assert ((y - ref).norm() / ref.norm()).item() < 4e-3
+
+
+@cuda
 def test_decode_linear_for_state_writes_out_and_rejects():
     int8_lora = _int8_lora()
     from unsloth.kernels import int8_decode
@@ -114,17 +143,29 @@ def test_rollout_decode_gate(monkeypatch):
         m.__dict__["_unsloth_fp8_lora"] = state
         return m
 
+    from unsloth.kernels import utils as kernel_utils
+
     state = int8_lora.Int8LoRABaseState.__new__(int8_lora.Int8LoRABaseState)
     state.offloaded = True
-    state.wq = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 0))
+    state.wq = types.SimpleNamespace(
+        is_cuda = True,
+        device = torch.device("cuda", 0),
+        shape = (1024, 2560),
+        dim = lambda: 2,
+        stride = lambda dim: (2560, 1)[dim],
+    )
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(int8_decode, "_capability_ok", lambda index: True)
-    monkeypatch.delenv("UNSLOTH_INT8_ROLLOUT_DECODE", raising = False)
-    assert not int8_decode.enabled()
-    assert not float8_training._int8_rollout_decode((base(state),))
+    # Retention follows the import-time flag, not a later env change.
+    monkeypatch.setattr(kernel_utils, "_INT8_DECODE", False)
     monkeypatch.setenv("UNSLOTH_INT8_ROLLOUT_DECODE", "1")
     assert int8_decode.enabled()
+    assert not float8_training._int8_rollout_decode((base(state),))
+    monkeypatch.setattr(kernel_utils, "_INT8_DECODE", True)
     assert float8_training._int8_rollout_decode((base(state),))
+    state.wq.shape = (1024, 2600)
+    assert not float8_training._int8_rollout_decode((base(state),))
+    state.wq.shape = (1024, 2560)
     assert not float8_training._int8_rollout_decode(())
     assert not float8_training._int8_rollout_decode((base(state), base(_FakeState())))
     state.offloaded = False
@@ -174,6 +215,10 @@ def test_device_supported_needs_sm80(monkeypatch):
 
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm wheel's +rocm version tag would still read as ROCm; decide by the patched hip alone.
+    monkeypatch.setattr(
+        int8_decode, "is_rocm_torch", lambda torch_mod = None: bool(torch.version.hip)
+    )
     for cap, ok in (((7, 5), False), ((8, 0), True), ((8, 9), True), ((12, 0), True)):
         int8_decode._capability_ok.cache_clear()
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index, cap = cap: cap)
@@ -183,3 +228,15 @@ def test_device_supported_needs_sm80(monkeypatch):
     assert not int8_decode.device_supported(torch.device("cuda", 0))
     assert not int8_decode.device_supported(torch.device("cpu"))
     int8_decode._capability_ok.cache_clear()
+
+
+def test_launch_errors_are_the_triton_classes_a_failed_launch_raises():
+    # The fallback catches exactly these; a release missing one keeps the others.
+    pytest.importorskip("triton")
+    from triton.compiler.errors import CompilationError
+    from triton.runtime.errors import OutOfResources
+
+    from unsloth.kernels import int8_decode
+
+    assert int8_decode._launch_errors() == (OutOfResources, CompilationError)
+    assert int8_decode._LAUNCH_ERRORS == (OutOfResources, CompilationError)

@@ -524,6 +524,7 @@ export const ptBR = {
       requestEditsPrompt: "Edite {name}: ",
       preview: "Pré-visualização",
       source: "Código-fonte",
+      changes: "Alterações",
       viewMode: "Visualização do arquivo",
       runAgain: "Executar novamente",
       console: "Console",
@@ -941,6 +942,11 @@ export const ptBR = {
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",
+    sortAndFilter: "Ordenar e filtrar",
+    allTypes: "Todos os tipos",
+    editedOnly: "Somente arquivos editados",
+    edited: "Editado",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Que bom ver você",
@@ -1707,6 +1713,10 @@ export const ptBR = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",
+        },
+        openChatFiles: {
+          label: "Arquivos do chat",
+          description: "Mostrar os arquivos deste chat",
         },
         logOut: {
           label: "Sair",
@@ -3516,6 +3526,8 @@ export const ptBR = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respostas" },
         thinkingTools: { title: "Raciocínio e ferramentas" },
@@ -4468,6 +4480,9 @@ export const ptBR = {
       overrideHint: "Automático escolhe o modo mais rápido que cabe. Desmarque uma GPU para deixá-la livre para o chat ou outro treinamento.",
       modeLabel: "Modo",
       specLabel: "Layout",
+      rowShardedEmbedding: "Embedding particionado por linhas",
+      rowShardedEmbeddingHint:
+        "Ajuste fino completo com FSDP2: cada GPU consulta apenas as próprias linhas de um embedding de entrada treinável, então a tabela inteira nunca é reunida. Ajuda com vocabulários grandes. Ignorado quando o embedding é descarregado para a CPU.",
       unavailable: "Indisponível aqui",
       runChip: "{mode} · {count} GPUs",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5017,6 +5032,8 @@ export const ptBR = {
       offloadVramBudgetGpu: "Orçamento de VRAM GPU {index} (GiB)",
       prefetchDepth: "Profundidade de pré-busca",
       prefetchDepthTooltip: "Quantas camadas descarregadas são copiadas antes da que está rodando. Auto começa em 1 e só mantém mais se reduzir de forma mensurável a espera por cópias.",
+      offloadExpertLoraLowerRank: "Rank LoRA menor para especialistas",
+      offloadExpertLoraLowerRankTooltip: "Modelos MoE com descarregamento automático: quando nenhum número de camadas descarregadas deixa espaço para este rank LoRA nas camadas de especialistas, elas são treinadas com rank 8 ou 4 em vez de serem ignoradas. Mesma escala de atualização, mais parâmetros treináveis, passos mais lentos.",
       offloadPanelTitle: "Camadas descarregadas",
       offloadPanelGpu: "Na GPU",
       offloadPanelHost: "Na RAM do sistema",
@@ -5574,6 +5591,11 @@ export const ptBR = {
     deleteBody: "Os chats continuam no seu histórico, mas {name} não poderá mais responder neles.",
     deleted: "{name} excluído",
     deleteFailed: "Não foi possível excluir o personagem",
+    deleteManyTitle: "Excluir {count} personagens?",
+    deleteManyBody: "Os chats continuam no seu histórico, mas esses personagens não poderão mais responder neles.",
+    deletedMany: "{count} personagens excluídos",
+    selectCharacter: "Selecionar {name}",
+    clearSelection: "Limpar seleção",
     allCharacters: "Todos os personagens",
     notFound: "Este personagem não existe mais.",
     profile: {
