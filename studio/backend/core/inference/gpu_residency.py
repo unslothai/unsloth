@@ -252,20 +252,158 @@ def _pipeline_complete(
     root: Any,
     *,
     without_transformer: bool = False,
+    root_text_encoder_files: Any = (),
 ) -> bool:
     """The loader's own completeness check, with the family's manifest (FLUX.3 and Anima ship a modular one)."""
     from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
+    excluded = ("transformer",) if without_transformer else ()
+    # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download skips, and only
+    # when the request will actually load one: a candidate file of its resolved source must be cached at the
+    # root. A dense request loads the folder shards instead.
+    fixed = _fixed_component_folders(fam)
+    if root_text_encoder_files and _root_text_encoder_bytes(fam, root, root_text_encoder_files):
+        if fixed is None:
+            # The standard-manifest branch skips an excluded component entirely, but the
+            # substituted encoder still loads its config from the folder: validate it here.
+            import json
+            from pathlib import Path
+
+            try:
+                payload = json.loads(
+                    (Path(root) / "text_encoder" / "config.json").read_text(encoding = "utf-8")
+                )
+            except (OSError, ValueError):
+                return False
+            if not isinstance(payload, dict):
+                return False
+        excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
         _base_manifest_name(fam),
-        excluded_components = ("transformer",) if without_transformer else (),
-        fixed_component_folders = _fixed_component_folders(fam),
+        excluded_components = excluded,
+        fixed_component_folders = fixed,
     )
 
 
-def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
+def _planned_root_text_encoder_files(
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+    base: Any = None,
+) -> frozenset:
+    """Candidate filenames of the pre-cast root text encoder this request resolves to, empty when it loads dense.
+
+    The resolved source's own candidates, so an automatic int8 pick (which drops the fp8 fallbacks) prices
+    only the int8 file, never an fp8 checkpoint the loader will not read."""
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import (
+        TE_PREQUANT_SCHEMES,
+        _cache_only_scope,
+        te_candidate_filenames,
+        te_prequant_sources_for_base,
+    )
+
+    try:
+        planned, _auto = resolve_te_quant_request(
+            getattr(request, "text_encoder_quant", None),
+            getattr(fam, "te_quant_auto", None),
+        )
+        if planned not in TE_PREQUANT_SCHEMES:
+            return frozenset()
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        # Pricing reads only what is cached: confirming a pending hosted file against the Hub
+        # here would put a network call (and its timeout) on every admission check.
+        with _cache_only_scope(True):
+            sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
+        source = sources.get("text_encoder") if isinstance(sources, dict) else None
+        if source is None:
+            return frozenset()
+        names = te_candidate_filenames(source)
+        if not names and getattr(source, "kind", None) == "path":
+            names = (str(getattr(source, "location", "")).rsplit("/", 1)[-1],)
+        # Verify the resolved artifact at its own location. A hosted source is read from
+        # its repo cache or a mirror, never from a same-named file beside the base, so a
+        # filename match there must not stand in for an encoder that was never cached.
+        kind = getattr(source, "kind", None)
+        location = getattr(source, "location", None)
+        if kind == "path":
+            import os
+            from pathlib import Path
+            if not location or not Path(os.path.expanduser(str(location))).is_file():
+                return frozenset()
+        elif kind == "repo":
+            from core.inference.diffusion_prequant import _first_mirrored
+            from core.inference.diffusion_te_prequant import (
+                te_candidate_is_readable,
+                te_prequant_mirror_path,
+            )
+            if not any(
+                te_prequant_mirror_path(location, name) is not None
+                or _first_mirrored(location, [name], te_candidate_is_readable) is not None
+                or _cached_pick(str(location), name) is not None
+                for name in names
+            ):
+                return frozenset()
+        return frozenset(str(name).lower() for name in names if name)
+    except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
+        return frozenset()
+
+
+def _root_text_encoder_bytes(
+    fam: Any,
+    root: Any,
+    candidates: Any = None,
+) -> int:
+    """Size of the largest pre-cast text encoder checkpoint at the root of ``root`` (FP8 repos ship
+    <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached. With ``candidates``,
+    only those resolved-source filenames count."""
+    from pathlib import Path
+
+    if candidates is not None:
+        names = {str(name).lower() for name in candidates if name}
+    else:
+        from core.inference.diffusion_te_prequant import (
+            TE_INT8_CONVROT_FILES,
+            te_prequant_repo_stem,
+        )
+
+        names = {
+            f"{te_prequant_repo_stem(str(row[2]), 'text_encoder', scheme)}{ext}".lower()
+            for row in getattr(fam, "te_prequant_repos", ()) or ()
+            if len(row) >= 3 and row[1] == "text_encoder"
+            for scheme in ("fp8", "int8")
+            for ext in (".safetensors", ".pt")
+        }
+        convrot = TE_INT8_CONVROT_FILES.get(getattr(fam, "name", None), {}).get("text_encoder")
+        if convrot:
+            names.add(str(convrot[1]).lower())
+    try:
+        return max(
+            (
+                f.stat().st_size
+                for f in Path(root).iterdir()
+                if f.name.lower() in names and f.is_file()
+            ),
+            default = 0,
+        )
+    except OSError:
+        return 0
+
+
+def _prequant_transformer_bytes(
+    fam: Any,
+    request: Any,
+    dirs: list,
+    gpu_ordinal: Any = None,
+    base: Any = None,
+) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
     from core.inference.diffusion import DiffusionBackend as DB
@@ -274,17 +412,201 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     repos = dict(getattr(fam, "prequant_repos", ()) or ())
     if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
         return None
-    if not any(_pipeline_complete(fam, d, without_transformer = True) for d in dirs):
+    # The loader declines an automatic seed at speed=off, and rejects an uncompiled quantised
+    # transformer at speed=eager; both read the dense base transformer instead, so a root-only
+    # cache must stay unpriced for those requests.
+    if quant == "auto" and str(getattr(request, "speed_mode", "") or "").strip().lower() in (
+        "off",
+        "eager",
+    ):
+        return None
+    # Balanced group-offload hooks refuse torchao weights, so the loader declines the
+    # seed in balanced mode for every quant pick.
+    from core.inference.diffusion_memory import MEMORY_MODE_BALANCED, normalize_memory_mode
+
+    if normalize_memory_mode(getattr(request, "memory_mode", None)) == MEMORY_MODE_BALANCED:
+        return None
+    scheme = "int8" if quant == "auto" else quant
+    rocm_hosted = False
+    # The loader seeds a root checkpoint only when its planned scheme accepts it: an
+    # automatic pick needs a dense-supported target (CUDA bf16 without ROCm or a torchao
+    # stub), and on any other target only an explicit int8 pick may seed, through the
+    # ROCm hosted-int8 route. Everywhere else the dense denoiser is read instead, so a
+    # root-only cache must stay unpriced when the seed is declined.
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_speed import compile_eligible
+        from core.inference.diffusion_transformer_quant import dense_transformer_supported
+
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        device = getattr(target, "device", None)
+        if device is not None and not dense_transformer_supported(target):
+            if quant == "auto":
+                return None
+            from core.inference.diffusion import _rocm_hosted_int8_route_reason
+
+            if (
+                _rocm_hosted_int8_route_reason(
+                    fam,
+                    target,
+                    quant,
+                    kind = "pipeline",
+                    speed_mode = getattr(request, "speed_mode", None),
+                    memory_mode = getattr(request, "memory_mode", None),
+                    cpu_offload = bool(getattr(request, "cpu_offload", False)),
+                )
+                is None
+            ):
+                return None
+            rocm_hosted = True
+        elif device == "cuda":
+            # An uncompilable CUDA target also declines the seed: the loader keeps the
+            # dense weights rather than run an uncompiled quantised transformer.
+            if str(getattr(request, "speed_mode", "") or "").strip().lower() == "eager":
+                return None
+            if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
+                return None
+            if quant != "auto":
+                # An explicit pick under forced offload yields to the native torchao-free
+                # rung, and a scheme a cached smoke probe already failed is declined.
+                from core.inference.diffusion import _memory_request_forces_offload
+                from core.inference.diffusion_transformer_quant import (
+                    explicit_scheme_cached_ok,
+                    native_quant_scheme,
+                )
+
+                if (
+                    _memory_request_forces_offload(
+                        getattr(request, "memory_mode", None),
+                        bool(getattr(request, "cpu_offload", False)),
+                    )
+                    and native_quant_scheme(
+                        target, scheme, family = getattr(fam, "name", None), offload = True
+                    )
+                    is not None
+                ):
+                    return None
+                # The cached verdict is keyed by the current CUDA device, so read it in
+                # the selected GPU's scope, as the loader's own scheme pick does.
+                from core.inference.diffusion_device import diffusion_device_scope
+
+                with diffusion_device_scope(gpu_ordinal):
+                    cached_ok = explicit_scheme_cached_ok(
+                        target, scheme, family = getattr(fam, "name", None)
+                    )
+                if not cached_ok:
+                    return None
+            else:
+                from core.inference.diffusion import (
+                    _auto_keeps_bf16_reason,
+                    _memory_request_forces_offload,
+                )
+                from core.inference.diffusion_transformer_quant import (
+                    _probed_unusable,
+                    _smoke_cache_device_key,
+                    _target_capability,
+                    auto_scheme_candidates_cached,
+                )
+
+                # AUTO keeps bf16 where the full-card plan fits (the SM100 rule) and the
+                # released shards are cached to assemble, and the loader then reads the
+                # dense denoiser; leave the root checkpoint unpriced rather than
+                # understate that load. Without the shards bf16 cannot assemble offline
+                # and the loader still seeds the cached checkpoint, so it prices here.
+                # Forced offload streams the bf16 plan, which never proves resident.
+                if _auto_keeps_bf16_reason(
+                    fam,
+                    base = base or getattr(request, "model_path", None),
+                    target = target,
+                ) is not None and not _memory_request_forces_offload(
+                    getattr(request, "memory_mode", None),
+                    bool(getattr(request, "cpu_offload", False)),
+                ):
+                    from core.inference.diffusion_auto_policy import (
+                        family_bf16_components_gb,
+                    )
+                    from core.inference.diffusion_memory import snapshot_device_memory
+
+                    table = family_bf16_components_gb(
+                        fam, base or getattr(request, "model_path", None)
+                    )
+                    total_mib = getattr(snapshot_device_memory(target), "total_mib", None)
+                    released = (
+                        DB._released_transformer_cached(base)
+                        or DB._released_transformer_cached(getattr(request, "model_path", None))
+                        or any(_pipeline_complete(fam, d) for d in dirs)
+                    )
+                    if (
+                        table is not None
+                        and total_mib
+                        and sum(table) * (1000**3) / (1024 * 1024) <= total_mib
+                        and released
+                    ):
+                        return None
+                if _target_capability(target) is not None:
+                    # Price the rung the loader selects first, in the target's own
+                    # ladder order: on a card whose ladder opens with FP8, only the
+                    # FP8 roots seed the load, so cached INT8 roots alone leave it
+                    # unpriced instead of priced at the INT8 size.
+                    candidates = [
+                        candidate
+                        for candidate in auto_scheme_candidates_cached(
+                            target, family = getattr(fam, "name", None)
+                        )
+                        if candidate in repos
+                    ]
+                    device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
+                    picked = next(
+                        (
+                            candidate
+                            for candidate in candidates
+                            if not _probed_unusable(candidate, device_key)
+                        ),
+                        None,
+                    )
+                    if picked is None:
+                        return None
+                    scheme = picked
+                else:
+                    device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
+                    if _probed_unusable(scheme, device_key):
+                        # AUTO walks past a failed INT8 smoke rung to FP8 only where
+                        # its ladder offers FP8 (sm_89 up; Ampere is INT8 only and
+                        # then needs the dense weights); an unreadable capability
+                        # keeps the walk.
+                        if "fp8" not in repos or _probed_unusable("fp8", device_key):
+                            return None
+                        scheme = "fp8"
+    except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
+        pass
+    planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
+    if not any(
+        _pipeline_complete(
+            fam,
+            d,
+            without_transformer = True,
+            root_text_encoder_files = planned_te_files,
+        )
+        for d in dirs
+    ):
         return None
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
-    scheme = "int8" if quant == "auto" else quant
     try:
         source = resolve_prequant_source(
             fam, scheme, base_repo = getattr(request, "model_path", None)
         )
     except Exception:  # noqa: BLE001 - unresolved: unpriced, as before
         source = None
+    if rocm_hosted and source is not None:
+        # The ROCm hosted route reads only the ConvRot checkpoint, so a plain int8
+        # file beside it must not stand in for the denoiser.
+        from core.inference.diffusion_rocm_hosted_int8 import rocm_convrot_source
+        source = rocm_convrot_source(source)
     location = (
         getattr(source, "location", None) if getattr(source, "kind", None) == "repo" else None
     )
@@ -292,8 +614,12 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     # A root file the loader reads (int8 ConvRot or fp8), or anything under transformer/.
     names = set(candidate_filenames_of(source)) if source is not None else set()
     sizes: dict[str, int] = {}
+    folder_complete = False
 
     def grab(d):
+        nonlocal folder_complete
+        if _pipeline_complete(fam, d, root_text_encoder_files = planned_te_files):
+            folder_complete = True
         found = {
             rel: size
             for rel, size in DB._local_dir_weight_sizes(d, exclude_transformer = False).items()
@@ -306,8 +632,41 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     if location:
         DB._union_over_cached_revs(location, grab)
     folder = sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
-    # The loader reads one root checkpoint (a .pt and its .safetensors successor may both be cached).
-    return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
+    # The loader reads a complete folder transformer, else the one root checkpoint it resolves
+    # (a .pt and its .safetensors successor may both be cached); a partial folder shard alone
+    # must not stand in for the denoiser at a fraction of its size.
+    root_bytes = max((size for rel, size in sizes.items() if rel in names), default = 0)
+    if folder and folder_complete:
+        return folder
+    if source is not None:
+        # A forced fp8 accumulation the hosted checkpoint does not bake rejects that
+        # source in the loader, so its bytes must not stand in for the denoiser.
+        from core.inference.diffusion import _prequant_bakes_auto_accumulate
+        from core.inference.diffusion_prequant import hosted_fast_accum_conflict
+
+        if _prequant_bakes_auto_accumulate(source) and hosted_fast_accum_conflict(
+            scheme, getattr(request, "transformer_quant_fast_accum", None)
+        ):
+            return None
+        # A cached checkpoint whose header the loader refuses (baked under a finer
+        # linear filter than the runtime one) seeds nothing there either, so its
+        # bytes must not stand in for the denoiser here. Cache-only: pricing never
+        # reaches the Hub for a file that is not already on disk.
+        from core.inference.diffusion_prequant import hosted_prequant_refusal
+        from core.inference.diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES
+
+        if (
+            hosted_prequant_refusal(
+                source,
+                scheme,
+                base = getattr(request, "model_path", None),
+                min_features = DEFAULT_MIN_LINEAR_FEATURES,
+                local_files_only = True,
+            )
+            is not None
+        ):
+            return None
+    return root_bytes or None
 
 
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
@@ -378,12 +737,62 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
         prequant = 0
-        if not any(_pipeline_complete(fam, d) for d in dirs):
-            prequant = _prequant_transformer_bytes(fam, request, dirs)
+        root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
+        if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
+            prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal, base)
             if prequant is None:
+                logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+        # The loader reads the resolved pre-cast root encoder whenever one is planned, even when
+        # incomplete folder shards from an earlier download are still on disk: price that root
+        # checkpoint at its own size instead of leaving its file and the stray shards to the
+        # declared-size factors below. Other root checkpoints are priced above or unread.
+        te_root = max(
+            (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
+            default = 0,
+        )
+        if root_te_files:
+            if te_root:
+                from core.inference.diffusion_fp16_variant import shadowed_twins
+
+                shadowed = shadowed_twins(rel for rel in files if rel.startswith("text_encoder/"))
+                dense_te = sum(
+                    size
+                    for rel, size in files.items()
+                    if rel.startswith("text_encoder/") and rel not in shadowed
+                )
+                files = {
+                    rel: size
+                    for rel, size in files.items()
+                    if "/" in rel and not rel.startswith("text_encoder/")
+                }
+                # An automatic pick falls back to the cached dense encoder when the root
+                # file cannot load, so its budget keeps the larger of the two, as the
+                # loader memory planner does.
+                encoder_bytes = te_root
+                try:
+                    from core.inference.diffusion_precision import resolve_te_quant_request
+                    _planned, _auto = resolve_te_quant_request(
+                        getattr(request, "text_encoder_quant", None),
+                        getattr(fam, "te_quant_auto", None),
+                    )
+                    # The dense fallback loads only from a complete snapshot, by
+                    # the loader's own check; stray shards from a partial download
+                    # must not widen the root checkpoint budget.
+                    if _auto and any(
+                        _pipeline_complete(fam, d, without_transformer = True) for d in dirs
+                    ):
+                        encoder_bytes = max(te_root, dense_te)
+                except Exception:  # noqa: BLE001 - unresolved: price the root file as before
+                    pass
+                prequant += encoder_bytes
+        elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
+            # A dense request loads the folder encoder, which is not cached here: stay unpriced rather
+            # than pricing the pre-cast root checkpoint this request will not read.
+            logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
+            return None
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib
