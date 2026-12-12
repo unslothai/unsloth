@@ -2,15 +2,20 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { usePlatformStore } from "@/config/env";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useTrainingConfigStore } from "@/features/training";
+import {
+  loadYamlTrainingConfig,
+  useTrainingConfigStore,
+} from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- through the barrel, js-yaml would load at startup.
 import {
   parseYamlConfig,
+  parseYamlRlSettings,
   serializeConfigToYaml,
 } from "@/features/training/lib/yaml-config";
 import { useT } from "@/i18n";
@@ -42,7 +47,21 @@ export function ConfigActions() {
   const applyYamlConfig = (content: string, filename: string) => {
     try {
       const config = parseYamlConfig(content);
-      useTrainingConfigStore.getState().applyConfigPatch(config);
+      const rl = parseYamlRlSettings(content);
+      // MLX has no RL trainer: an RL file loads its other settings for SFT.
+      const isMac = usePlatformStore.getState().deviceType === "mac";
+      const outcome = loadYamlTrainingConfig(config, rl, isMac);
+      if (outcome !== "loaded") {
+        const key =
+          outcome === "loadedAsSft"
+            ? "studio.training.rlLoadedAsSft"
+            : "studio.training.rlObjectiveDropped";
+        toast.warning(
+          t(key, { objective: rl.trainingObjective.toUpperCase() }),
+          { description: filename },
+        );
+        return;
+      }
       toast.success(t("studio.training.configLoaded"), {
         description: filename,
       });
