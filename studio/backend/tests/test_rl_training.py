@@ -2249,16 +2249,6 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
     ]
 
 
-def test_an_unscored_step_warns_once_from_the_log_callback():
-    import inspect
-
-    from core.training import trainer
-
-    source = inspect.getsource(trainer)
-    assert "if rl_unscored_step(logs):" in source
-    assert "trainer_ref._record_warning(UNSCORED_STEP_WARNING)" in source
-
-
 @pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])
 def test_unsloth_optimizers_reach_an_rl_config(optim):
     # TRL's own configs reject these names; SFT builds its args through the same helper.

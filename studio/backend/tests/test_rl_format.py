@@ -279,6 +279,7 @@ def test_the_reasoning_format_refuses_turns_its_template_drops():
 
 def test_the_reasoning_format_refuses_eval_rows_it_would_drop_turns_from(monkeypatch):
     # Tool-free training rows don't vouch for a separate eval set.
+    pytest.importorskip("trl")
     from datasets import Dataset
 
     from core.training import rl
@@ -422,6 +423,20 @@ def test_the_warmup_runs_one_example_per_step_whatever_the_grpo_batch(
     # Two examples per step are tokenized, not batch x accumulation x 2.
     assert len(_FakeSFTTrainer.seen["train_dataset"]) == 64
     assert metrics == {"train_loss": 1.0}
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_warmup_keeps_the_runs_gradient_checkpointing(monkeypatch, tmp_path, real_trl, on):
+    monkeypatch.setattr(real_trl, "SFTTrainer", _FakeSFTTrainer)
+    monkeypatch.setattr(rl_format, "_warmup_optimizer", lambda device_backend = None: "adamw_torch")
+    config = {"output_dir": str(tmp_path), "max_seq_length": 400, "report_to": "none"}
+    config["gradient_checkpointing"] = on
+    if on:
+        config["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
+    rl_format.run_format_warmup(None, _tok(), config, 30, dataset = ROWS * 40)
+    args = _FakeSFTTrainer.seen["args"]
+    assert args.gradient_checkpointing is on
+    assert args.gradient_checkpointing_kwargs == ({"use_reentrant": False} if on else None)
 
 
 def test_the_warmup_trains_a_tiny_model_for_real(monkeypatch, tmp_path, real_trl):
@@ -568,7 +583,7 @@ def test_the_worker_and_the_warmup_come_before_the_trainer_which_gets_the_worker
     assert calls["warmup"]["steps"] == 30 and calls["warmup"]["dataset"] == ROWS
     # Fitted to the GRPO completion cap, so it never teaches answers GRPO cuts off.
     assert calls["warmup"]["max_completion_length"] == rl_lengths("grpo", 2048, settings)[1]
-    assert statuses == ["Format warm-up: step 0 of 30...", "Format warm-up: step 3 of 30..."]
+    assert statuses == ["Format warm-up 0% (0/30)", "Format warm-up 10% (3/30)"]
     assert warnings == []
 
 
@@ -640,3 +655,48 @@ def test_a_lora_run_with_kl_beta_is_warned_the_reference_predates_the_warmup(
     settings = {"reasoning_format": True, "format_warmup_steps": 30, "beta": beta}
     _, _, warnings = _build(log = log, settings = settings, model = model)
     assert warnings == ([rl_format.warmup_beta_warning()] if warned else [])
+
+
+def test_the_frontend_preview_shows_the_system_prompt_training_uses():
+    # The Train page previews the reasoning prompt from its own copy of this string.
+    import json
+    import re
+    from pathlib import Path
+
+    from core.training.rl_format import SYSTEM_PROMPT
+
+    ts = (Path(__file__).resolve().parents[2] / "frontend/src/config/training.ts").read_text(
+        encoding = "utf-8"
+    )
+    literal = re.search(r'GRPO_REASONING_SYSTEM_PROMPT =\s*("(?:[^"\\]|\\.)*");', ts)
+    assert literal, "GRPO_REASONING_SYSTEM_PROMPT is no longer a single string literal"
+    assert json.loads(literal.group(1)) == SYSTEM_PROMPT
+
+
+def test_the_warmup_status_is_the_counted_shape_the_train_page_draws_as_a_bar():
+    import re
+    from pathlib import Path
+
+    ts = (
+        Path(__file__).resolve().parents[2] / "frontend/src/features/studio/preparation-progress.ts"
+    ).read_text()
+    source = re.search(r"const COUNTED_PREPARATION_RE =\s*/(.+)/;", ts).group(1)
+    counted = re.compile(source.replace("(?<", "(?P<"))
+    for step, steps, pct in ((0, 100, "0"), (37, 100, "37"), (3, 30, "10"), (30, 30, "100")):
+        match = counted.match(rl_format.warmup_status(step, steps))
+        assert match, rl_format.warmup_status(step, steps)
+        assert (match["percent"], match["current"], match["total"]) == (pct, str(step), str(steps))
+    # The status route maps these words to other phases; the warm-up must stay in `training`.
+    lowered = rl_format.warmup_status(5, 100).lower()
+    assert not any(
+        k in lowered
+        for k in (
+            "loading",
+            "importing",
+            "preparing",
+            "initializing",
+            "configuring",
+            "saving",
+            "merging",
+        )
+    )
