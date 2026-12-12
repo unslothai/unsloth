@@ -3795,6 +3795,29 @@ def _h3_vae_device_gb(pipe: Any) -> Optional[float]:
         return None
 
 
+def _h3_reference_prefix(state: Any, references: Any, requested: Optional[int]) -> Any:
+    """Keep only the decoded reference frames the Ref2VA setup reads, so the rest are freed while the
+    clip queues and renders. Soundtracks keep their full duration; sd.cpp gets the whole list."""
+    if state.engine != "diffusers" or state.family.name != "minimax-h3" or not references.videos:
+        return references
+    from .video_minimax_h3 import H3_FPS
+
+    count = snap_num_frames(state.family, requested or state.family.default_num_frames)
+    pipe = state.pipe
+    # Unknown timing, resampling or a further round-up by Diffusers needs the original list.
+    if (
+        getattr(pipe, "fps", None) != H3_FPS
+        or getattr(pipe, "vae_frames_per_chunk", None) != 17
+        or getattr(pipe, "vae_latents_per_chunk", None) != 5
+        or count % 17 != 5
+    ):
+        return references
+    return dataclasses.replace(
+        references,
+        videos = tuple((frames[:count], audio, rate) for frames, audio, rate in references.videos),
+    )
+
+
 def _h3_request_vae_gb(state: Any) -> Optional[float]:
     """Built VAE GB for the request floor of a resident bf16 denoiser beside a streamed conditioner, else None."""
     if (
@@ -16688,6 +16711,7 @@ class VideoBackend:
                 k = max(1, int(round((wanted - offset) / step)))
                 run_num_frames = k * step + offset
             if references:
+                references = _h3_reference_prefix(state, references, run_num_frames)
                 conditioning = h3_conditioning_mode(has_references = True)
             continuation, canvas_w, canvas_h = self._resolve_continuation(
                 state.family,
@@ -17921,6 +17945,7 @@ class VideoBackend:
                         height,
                     )
                     if references:
+                        references = _h3_reference_prefix(state, references, num_frames)
                         conditioning = h3_conditioning_mode(has_references = True)
                     continuation, width, height = self._resolve_continuation(
                         fam,
