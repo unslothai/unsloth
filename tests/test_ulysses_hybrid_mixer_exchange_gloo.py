@@ -14,7 +14,10 @@ from unsloth.utils import ulysses_hybrid as uh
 
 transformers = pytest.importorskip("transformers")
 if not hasattr(transformers, "Qwen3NextConfig"):
-    pytest.skip("transformers without Qwen3-Next", allow_module_level = True)
+    pytest.skip(
+        reason = "this transformers has no Qwen3-Next GatedDeltaNet to build the mixer from",
+        allow_module_level = True,
+    )
 from transformers.models.qwen3_next import modeling_qwen3_next as mq
 
 MARK = "_unsloth_triton_causal_conv1d"
@@ -154,7 +157,7 @@ def _entry(rank, world, init_file, dtype):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_packed_gdn_conv_reads_the_receive_buffer_in_place(dtype):
     if "fork" not in mp.get_all_start_methods():
-        pytest.skip("needs the fork start method")
+        pytest.skip(reason = "the Gloo workers are started with fork, which this platform lacks")
     with tempfile.TemporaryDirectory() as d:
         mp.start_processes(
             _entry,
@@ -207,7 +210,7 @@ def _exchange_entry(rank, world, init_file, dtype):
 @pytest.mark.parametrize("world", [2, 3])
 def test_mixer_input_exchange_matches_the_generic_all_to_all(world, dtype):
     if "fork" not in mp.get_all_start_methods():
-        pytest.skip("needs the fork start method")
+        pytest.skip(reason = "the Gloo workers are started with fork, which this platform lacks")
     with tempfile.TemporaryDirectory() as d:
         mp.start_processes(
             _exchange_entry,
