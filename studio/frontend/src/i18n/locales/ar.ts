@@ -5561,6 +5561,11 @@ export const ar = {
     deleteBody: "تبقى محادثاتها في سجلك، لكن {name} لن تتمكن من الرد فيها بعد الآن.",
     deleted: "تم حذف {name}",
     deleteFailed: "تعذّر حذف الشخصية",
+    deleteManyTitle: "حذف {count} من الشخصيات؟",
+    deleteManyBody: "تبقى محادثاتها في سجلك، لكن هذه الشخصيات لن تتمكن من الرد فيها بعد الآن.",
+    deletedMany: "تم حذف {count} من الشخصيات",
+    selectCharacter: "تحديد {name}",
+    clearSelection: "مسح التحديد",
     allCharacters: "كل الشخصيات",
     notFound: "هذه الشخصية لم تعد موجودة.",
     profile: {

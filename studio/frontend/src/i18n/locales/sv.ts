@@ -5777,6 +5777,11 @@ export const sv = {
     deleteBody: "Chattarna finns kvar i historiken, men {name} kan inte längre svara i dem.",
     deleted: "{name} togs bort",
     deleteFailed: "Det gick inte att ta bort karaktären",
+    deleteManyTitle: "Ta bort {count} karaktärer?",
+    deleteManyBody: "Chattarna finns kvar i historiken, men de här karaktärerna kan inte längre svara i dem.",
+    deletedMany: "{count} karaktärer borttagna",
+    selectCharacter: "Välj {name}",
+    clearSelection: "Rensa markering",
     allCharacters: "Alla karaktärer",
     notFound: "Den här karaktären finns inte längre.",
     profile: {

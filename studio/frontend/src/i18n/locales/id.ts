@@ -5902,6 +5902,11 @@ export const id = {
     deleteBody: "Chat-nya tetap ada di riwayat Anda, tetapi {name} tidak dapat membalas lagi di sana.",
     deleted: "{name} dihapus",
     deleteFailed: "Tidak dapat menghapus karakter",
+    deleteManyTitle: "Hapus {count} karakter?",
+    deleteManyBody: "Chat-nya tetap ada di riwayat Anda, tetapi karakter ini tidak dapat membalas lagi di sana.",
+    deletedMany: "{count} karakter dihapus",
+    selectCharacter: "Pilih {name}",
+    clearSelection: "Hapus pilihan",
     allCharacters: "Semua karakter",
     notFound: "Karakter ini sudah tidak ada.",
     profile: {

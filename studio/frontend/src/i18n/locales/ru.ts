@@ -5590,6 +5590,11 @@ export const ru = {
     deleteBody: "Чаты останутся в истории, но {name} больше не сможет в них отвечать.",
     deleted: "Удалено: {name}",
     deleteFailed: "Не удалось удалить персонажа",
+    deleteManyTitle: "Удалить персонажей ({count})?",
+    deleteManyBody: "Чаты останутся в истории, но эти персонажи больше не смогут в них отвечать.",
+    deletedMany: "Удалено персонажей: {count}",
+    selectCharacter: "Выбрать {name}",
+    clearSelection: "Снять выделение",
     allCharacters: "Все персонажи",
     notFound: "Этого персонажа больше не существует.",
     profile: {

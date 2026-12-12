@@ -5668,6 +5668,11 @@ export const th = {
     deleteBody: "แชทของตัวละครนี้ยังอยู่ในประวัติ แต่ {name} จะตอบในแชทเหล่านั้นไม่ได้อีก",
     deleted: "ลบ {name} แล้ว",
     deleteFailed: "ลบตัวละครไม่ได้",
+    deleteManyTitle: "ลบตัวละคร {count} ตัวหรือไม่",
+    deleteManyBody: "แชทยังอยู่ในประวัติ แต่ตัวละครเหล่านี้จะตอบในแชทเหล่านั้นไม่ได้อีก",
+    deletedMany: "ลบตัวละคร {count} ตัวแล้ว",
+    selectCharacter: "เลือก {name}",
+    clearSelection: "ล้างการเลือก",
     allCharacters: "ตัวละครทั้งหมด",
     notFound: "ตัวละครนี้ไม่มีอยู่แล้ว",
     profile: {

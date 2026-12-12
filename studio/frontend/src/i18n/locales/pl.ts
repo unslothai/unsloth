@@ -5952,6 +5952,11 @@ export const pl = {
     deleteBody: "Czaty pozostaną w historii, ale {name} nie będzie już w nich odpowiadać.",
     deleted: "Usunięto {name}",
     deleteFailed: "Nie udało się usunąć postaci",
+    deleteManyTitle: "Usunąć postacie ({count})?",
+    deleteManyBody: "Czaty pozostaną w historii, ale te postacie nie będą już w nich odpowiadać.",
+    deletedMany: "Usunięto postacie: {count}",
+    selectCharacter: "Zaznacz {name}",
+    clearSelection: "Wyczyść zaznaczenie",
     allCharacters: "Wszystkie postacie",
     notFound: "Ta postać już nie istnieje.",
     profile: {

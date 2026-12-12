@@ -5900,6 +5900,11 @@ export const tr = {
     deleteBody: "Sohbetleri geçmişinizde kalır, ancak {name} artık bu sohbetlerde yanıt veremez.",
     deleted: "{name} silindi",
     deleteFailed: "Karakter silinemedi",
+    deleteManyTitle: "{count} karakter silinsin mi?",
+    deleteManyBody: "Sohbetleri geçmişinizde kalır, ancak bu karakterler artık bu sohbetlerde yanıt veremez.",
+    deletedMany: "{count} karakter silindi",
+    selectCharacter: "{name} seç",
+    clearSelection: "Seçimi temizle",
     allCharacters: "Tüm karakterler",
     notFound: "Bu karakter artık mevcut değil.",
     profile: {

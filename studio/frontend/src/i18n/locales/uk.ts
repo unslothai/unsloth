@@ -5940,6 +5940,11 @@ export const uk = {
     deleteBody: "Чати залишаться в історії, але {name} більше не зможе в них відповідати.",
     deleted: "Видалено: {name}",
     deleteFailed: "Не вдалося видалити персонажа",
+    deleteManyTitle: "Видалити персонажів ({count})?",
+    deleteManyBody: "Чати залишаться в історії, але ці персонажі більше не зможуть у них відповідати.",
+    deletedMany: "Видалено персонажів: {count}",
+    selectCharacter: "Вибрати {name}",
+    clearSelection: "Зняти виділення",
     allCharacters: "Усі персонажі",
     notFound: "Цього персонажа більше не існує.",
     profile: {

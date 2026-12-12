@@ -5495,6 +5495,11 @@ export const ja = {
     deleteBody: "チャットは履歴に残りますが、{name} はそこで返信できなくなります。",
     deleted: "{name} を削除しました",
     deleteFailed: "キャラクターを削除できませんでした",
+    deleteManyTitle: "{count} 件のキャラクターを削除しますか？",
+    deleteManyBody: "チャットは履歴に残りますが、これらのキャラクターはそこで返信できなくなります。",
+    deletedMany: "{count} 件のキャラクターを削除しました",
+    selectCharacter: "{name} を選択",
+    clearSelection: "選択を解除",
     allCharacters: "すべてのキャラクター",
     notFound: "このキャラクターはもう存在しません。",
     profile: {

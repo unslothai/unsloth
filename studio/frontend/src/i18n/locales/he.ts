@@ -5634,6 +5634,11 @@ export const he = {
     deleteBody: "הצ'אטים שלה יישארו בהיסטוריה שלך, אבל {name} לא תוכל עוד להגיב בהם.",
     deleted: "{name} נמחקה",
     deleteFailed: "לא ניתן היה למחוק את הדמות",
+    deleteManyTitle: "למחוק {count} דמויות?",
+    deleteManyBody: "הצ'אטים שלהן יישארו בהיסטוריה שלך, אבל הדמויות האלה לא יוכלו עוד להגיב בהם.",
+    deletedMany: "{count} דמויות נמחקו",
+    selectCharacter: "בחירת {name}",
+    clearSelection: "ניקוי הבחירה",
     allCharacters: "כל הדמויות",
     notFound: "הדמות הזו כבר לא קיימת.",
     profile: {
