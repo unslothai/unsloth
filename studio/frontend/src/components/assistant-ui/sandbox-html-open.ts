@@ -14,7 +14,14 @@ export type HtmlView = "preview" | "source";
 
 export type SandboxHtmlPorts = {
   load: (sessionId: string, file: string) => Promise<Blob>;
-  openPage: (page: { code: string; name: string; key: string; view: HtmlView }) => void;
+  openPage: (page: {
+    code: string;
+    name: string;
+    key: string;
+    view: HtmlView;
+    /** Re-reads the file; the opened tab's Reload uses it. */
+    refetch?: () => Promise<Blob>;
+  }) => void;
 };
 
 export type SandboxHtmlTarget = { sessionId: string; file: string };
@@ -62,6 +69,7 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
           name: sandboxHtmlLabels(target.file).title,
           key: sandboxHtmlOpenKey(target.sessionId, target.file),
           view: target.view,
+          refetch: () => ports.load(target.sessionId, target.file),
         });
         return { ok: true };
       } catch (error) {

@@ -119,8 +119,6 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
-  /** Swap in changed bytes without focusing the panel; a tool result refreshing an open file. */
-  silent?: boolean;
   /** Re-reads the file from its source; the tab's Reload uses it instead of re-showing the snapshot. */
   refetch?: () => Promise<Blob>;
 };
@@ -134,6 +132,11 @@ export function browserFile(fileId: string): Blob | undefined {
 
 // Per openKey, how to re-read a file tab's bytes; Reload uses it so a chat file never re-shows a stale snapshot.
 const refetchers = new Map<string, () => Promise<Blob>>();
+
+/** Whether a Reload of `openKey` would re-read from disk; tests pin the close-tab prune with it. */
+export function hasRefetcher(openKey: string): boolean {
+  return refetchers.has(openKey);
+}
 
 type PageDownload = { blob: Blob; name: string; contentType: string };
 const pageDownloads = new Map<string, PageDownload>();
@@ -784,7 +787,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, silent, refetch }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, refetch }) => {
       const openKey = key ? `file:${key}` : null;
       if (openKey && refetch) refetchers.set(openKey, refetch);
       const fileId = newId("file");
@@ -802,7 +805,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       };
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
-        if (!silent) focusExisting(openKey);
+        focusExisting(openKey);
         if (page) get().setFileView(existing.id, { pageTarget: { page } });
         queueFileRefresh(existing.id, entry, blob);
         return;
@@ -903,8 +906,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
             files.set(fileId, blob);
             queueFileRefresh(tabId, { ...entry, fileId }, blob);
           })
-          .catch(() => {
+          .catch((error) => {
             // Gone or unreadable: the tab keeps its last good bytes.
+            console.debug("[Unsloth Studio] file reload failed:", error);
           });
         return;
       }
@@ -945,6 +949,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const index = siblings.indexOf(closing);
       const left = siblings.filter((tab) => tab !== closing);
       for (const entry of closing.history) pageCache.delete(entry);
+      // A refetcher outlives its tabs only until the next close; drop keys no tab shows any more.
+      for (const openKey of refetchers.keys()) {
+        if (!remaining.some((tab) => tab.openKey === openKey)) refetchers.delete(openKey);
+      }
       releaseFiles(remaining);
       pageDownloads.delete(tabId);
       dropTabPageStorage(tabId);

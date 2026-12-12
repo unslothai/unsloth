@@ -9,8 +9,9 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
-const { browserFile, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { browserFile, currentEntry, hasRefetcher, useBrowserStore } = await import("../src/features/browser/store.ts");
 const { refreshSandboxFileTabs } = await import("../src/components/assistant-ui/sandbox-file-refresh.ts");
+const { readSrc } = await import("./helpers/kit.ts");
 
 type Globals = Record<string, unknown>;
 const globals = globalThis as Globals;
@@ -122,4 +123,53 @@ test("refreshSandboxFileTabs keeps the last good bytes when the file is gone", a
   refreshSandboxFileTabs("s8", "log.md");
   await flush();
   assert.equal(await shownText(tabId), "v1");
+});
+
+test("refreshSandboxFileTabs also refreshes an HTML preview tab", async () => {
+  // HTML chips open under an html:-prefixed key so a preview tab and a source tab can coexist.
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["<p>old</p>"], { type: "text/html" }),
+    name: "page.html",
+    contentType: "text/html",
+    key: "html:sandbox:s9:page.html",
+  });
+  const tab = tabFor("file:html:sandbox:s9:page.html");
+  assert.ok(tab);
+  globals.__authFetch = async () => new Response("<p>new</p>");
+  refreshSandboxFileTabs("s9", "page.html");
+  await flush();
+  assert.equal(await shownText(tab.id), "<p>new</p>");
+});
+
+test("a closed tab's refetcher does not outlive it", () => {
+  const tabId = openChatFile("sandbox:s10:log.md", "v1", async () => new Blob(["v2"]));
+  assert.ok(hasRefetcher("file:sandbox:s10:log.md"));
+  useBrowserStore.getState().closeTab(tabId);
+  assert.ok(!hasRefetcher("file:sandbox:s10:log.md"));
+});
+
+test("the chat adapter refreshes open tabs for every file a tool result names", () => {
+  // Source-level pin: the hook is the wiring; a refactor that drops it must fail here.
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(
+    adapter,
+    /for \(const file of createdFiles\) refreshSandboxFileTabs\(fileSessionId, file\.name\);/,
+  );
+  assert.match(
+    adapter,
+    /const receipt = editedSandboxReceiptPath\(toolCallParts\[idx\]\.toolName, rawResult\);/,
+  );
+  assert.match(adapter, /if \(edited\) refreshSandboxFileTabs\(fileSessionId, edited\);/);
+});
+
+test("the refresh key's path form matches what chips and links open under", async () => {
+  const { editedFilePath } = await import("../src/features/chat/lib/chat-files.ts");
+  const { sandboxFileForHref } = await import("../src/components/assistant-ui/sandbox-files.ts");
+  // The __FILES__ marker names and the receipt's ./path normalize to the same slash-joined
+  // relative form a markdown link target normalizes to, so one openKey matches whichever
+  // source named the file; a drift here degrades every refresh to a silent no-op.
+  assert.equal(editedFilePath("./issues.md", {}), "issues.md");
+  assert.equal(editedFilePath("./sub/./x.md", {}), "sub/x.md");
+  assert.equal(sandboxFileForHref("./issues.md"), "issues.md");
+  assert.equal(sandboxFileForHref("sub/./x.md"), "sub/x.md");
 });

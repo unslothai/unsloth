@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// The relative store import keeps this module loadable in node tests, which resolve
+// neither the @/ alias nor a component barrel.
 import { useBrowserStore } from "../../features/browser/store.ts";
 
 import { loadSandboxFile } from "./sandbox-file-load.ts";
@@ -13,11 +15,18 @@ import { loadSandboxFile } from "./sandbox-file-load.ts";
  * fails to load leaves the tab on its last good bytes.
  */
 export function refreshSandboxFileTabs(sessionId: string, file: string): void {
-  const openKey = `file:sandbox:${sessionId}:${file}`;
-  if (!useBrowserStore.getState().tabs.some((tab) => tab.openKey === openKey)) return;
+  // HTML files open under an `html:`-prefixed key, so a preview tab and a source tab can coexist.
+  const openKeys = [
+    `file:sandbox:${sessionId}:${file}`,
+    `file:html:sandbox:${sessionId}:${file}`,
+  ].filter((openKey) => useBrowserStore.getState().tabs.some((tab) => tab.openKey === openKey));
+  if (openKeys.length === 0) return;
   loadSandboxFile(sessionId, file)
-    .then((blob) => useBrowserStore.getState().refreshFile(openKey, blob))
-    .catch(() => {
+    .then((blob) => {
+      for (const openKey of openKeys) useBrowserStore.getState().refreshFile(openKey, blob);
+    })
+    .catch((error) => {
       // Gone or unreadable: keep the tab's last good bytes.
+      console.debug("[Unsloth Studio] sandbox file refresh failed:", error);
     });
 }
