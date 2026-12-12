@@ -457,7 +457,6 @@ def _normalize_entry(
 
 
 def _local_state(optimizer, raw = None):
-    """{parameter: normalised state} of this rank's optimizer, or (None, why). raw: its state_dict(), when taken."""
     inner = _inner(optimizer)
     if _is_bnb(inner) and not _is_bnb_adam(inner):
         return None, f"{type(inner).__name__} (only bitsandbytes Adam / AdamW state is converted)"

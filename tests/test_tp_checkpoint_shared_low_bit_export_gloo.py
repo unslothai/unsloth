@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tensor parallel checkpoint writes the rank file and the 1-GPU optimizer.pt from one AdamW4bit export."""
-
 import multiprocessing
 import os
 
@@ -152,8 +150,7 @@ def test_tp_checkpoint_decodes_low_bit_moments_once_for_both_files(tmp_path):
     for rank, r in results.items():
         assert "crash" not in r, r["crash"]
         assert r["rank_dtensors"] == 2 * len(_SHAPES) and r["portable_entries"] == len(_SHAPES), r
-        # One decode per 4-bit shard serves the rank file and optimizer.pt (two used to decode every shard twice).
         assert r["shared"] == (len(_SHAPES), 0), r
-        # A state_dict hook still sees one call per file, and both routes write the same bytes.
+        # A state_dict hook still fires once per file.
         assert r["hooked"] == (2 * len(_SHAPES), 2), r
         assert r["files_equal"], r

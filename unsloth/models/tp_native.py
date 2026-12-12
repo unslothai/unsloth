@@ -8713,9 +8713,7 @@ def _tp_ownership(trainer):
 
 
 def _shared_low_bit_state(optimizer):
-    """One state_dict() of a low-bit optimizer whose export decodes every local shard to float32 (AdamW4bit), for
-    the rank file and the 1-GPU optimizer.pt to share; None (each calls state_dict() itself, as before) for any other
-    optimizer, or one with state_dict hooks or an instance override that may expect a call per consumer."""
+    """Shared state_dict() for both files; None for other optimizers, or hooks/overrides expecting a call per file."""
     from .fsdp2_native import _inner_optimizer
 
     inner = _inner_optimizer(optimizer)
@@ -8842,8 +8840,6 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         for name, p in self.model.named_parameters()
         if p.requires_grad
     }
-    # Both files hold the same moments: decode a 4-bit optimizer's shards once, not once per file (two float32
-    # copies of every local moment alive together).
     optimizer = getattr(self, "optimizer", None)
     shared = _shared_low_bit_state(optimizer) if optimizer is not None else None
     payload = {
