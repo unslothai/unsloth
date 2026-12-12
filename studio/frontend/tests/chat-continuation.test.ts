@@ -523,10 +523,10 @@ test("text and reasoning parts are continuable, empty text is not", () => {
 });
 
 test("providers that reject a trailing assistant turn get the instruction path", () => {
-  // Anthropic, Gemini and Mistral each reject or cannot express a trailing assistant prefill.
   assert.equal(rejectsAssistantPrefill("anthropic"), true);
   assert.equal(rejectsAssistantPrefill("gemini"), true);
   assert.equal(rejectsAssistantPrefill("mistral"), true);
+  assert.equal(rejectsAssistantPrefill("github_copilot"), true);
   assert.equal(rejectsAssistantPrefill("openai"), false);
   assert.equal(rejectsAssistantPrefill(undefined), false);
 });
@@ -612,7 +612,7 @@ test("a continuation carries the Gemini signature of the turn it resumes", () =>
 });
 
 test("only the servers sent the flags resume exactly", () => {
-  for (const providerType of ["vllm", "llama_cpp"]) {
+  for (const providerType of ["vllm", "llama_cpp", "unsloth_studio"]) {
     assert.equal(resumesExactly(providerType), true, providerType);
   }
   for (const providerType of [
@@ -2657,4 +2657,16 @@ test("a length error refines the length the terminal chunk latched", () => {
 
 test("the adapter's error path asks the length error which limit it was", () => {
   assert.match(CHAT_ADAPTER, ERROR_PATH_REASON);
+});
+
+test("the exact-resume list matches the providers the backend sends the flags to", () => {
+  const backend = readFileSync(
+    new URL("../../backend/core/inference/external_provider.py", import.meta.url),
+    "utf8",
+  );
+  const declared = backend.match(/CONTINUATION_FLAG_PROVIDERS = frozenset\(\{([^}]*)\}\)/);
+  assert.ok(declared, "CONTINUATION_FLAG_PROVIDERS moved");
+  for (const name of declared[1].match(/"([^"]+)"/g) ?? []) {
+    assert.equal(resumesExactly(name.slice(1, -1)), true, name);
+  }
 });

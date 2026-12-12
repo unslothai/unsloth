@@ -21,6 +21,7 @@ from utils.llama_cpp_update import (
     get_backend_status,
     get_update_changelog,
     get_update_status,
+    set_reload_loop,
     start_backend_switch,
     start_update,
 )
@@ -202,6 +203,7 @@ async def llama_update_status(
 async def llama_update(
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaUpdateActionResponse:
+    set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_update)
     return LlamaUpdateActionResponse(**action)
 
@@ -313,10 +315,17 @@ async def llama_backend_status(
     force_refresh: bool = Query(
         False, description = "Bypass the 24h resolver cache for an explicit re-check."
     ),
+    max_age_seconds: Optional[float] = Query(
+        None,
+        ge = 0,
+        description = "With force_refresh, accept a resolve at most this many seconds old (capped server-side).",
+    ),
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaBackendStatusResponse:
     # Off the event loop: resolving the options runs the installer's probe.
-    status = await asyncio.to_thread(get_backend_status, force_refresh = force_refresh)
+    status = await asyncio.to_thread(
+        get_backend_status, force_refresh = force_refresh, max_age = max_age_seconds
+    )
     return LlamaBackendStatusResponse(**status)
 
 
@@ -335,5 +344,6 @@ async def llama_backend_switch(
     progress exactly as they do for an update.
     """
     logger.info("llama_backend_switch_requested", backend = request.backend)
+    set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_backend_switch, request.backend)
     return LlamaUpdateActionResponse(**action)

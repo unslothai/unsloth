@@ -4,6 +4,11 @@
 import { Input } from "@/components/ui/input";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -15,6 +20,7 @@ import {
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   connectionPickerValue,
   isCloudPresetProviderType,
   isDecisionConnection,
@@ -22,12 +28,15 @@ import {
 
 const POPULAR_PROVIDER_TYPES = [
   "openai_codex",
+  "github_copilot",
   "openai",
   "anthropic",
   "gemini",
   "openrouter",
   "deepseek",
 ];
+
+const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
 // Niche or setup-heavy providers, folded away until asked for or searched.
 const EVEN_MORE_PROVIDER_TYPES = new Set([
@@ -48,11 +57,6 @@ export interface ConnectionGalleryGroup {
   id: "popular" | "local" | "more" | "even-more";
   label: string;
   items: ConnectionGalleryItem[];
-}
-
-/** Punctuation-insensitive, so "llamacpp" finds llama.cpp and "open ai" finds OpenAI. */
-function searchKey(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
 export function buildConnectionGallery(
@@ -77,13 +81,19 @@ export function buildConnectionGallery(
       name: preset.displayName as string,
     }),
   );
-  // Custom sits with the popular ones: most self-hosted setups end up on it.
-  popular.push({
-    providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
-    name: CUSTOM_PROVIDER_DISPLAY_NAME,
-  });
+  popular.push(
+    ...presets.filter((item) =>
+      LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
+    ),
+    {
+      providerType: LEGACY_CUSTOM_PROVIDER_TYPE,
+      name: CUSTOM_PROVIDER_DISPLAY_NAME,
+    },
+  );
   const local = presets.filter(
-    (item) => !isCloudPresetProviderType(item.providerType),
+    (item) =>
+      !isCloudPresetProviderType(item.providerType) &&
+      !LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),
   );
   const chat = registry.filter(
     (entry) =>
@@ -99,11 +109,12 @@ export function buildConnectionGallery(
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
     ...decision.map(fromRegistry),
   ];
-  const needle = searchKey(query);
+  const terms = compactSearchTerms(query);
   const matches = (item: ConnectionGalleryItem) =>
-    !needle ||
-    searchKey(item.name).includes(needle) ||
-    searchKey(item.providerType).includes(needle);
+    compactHaystackHasTerms(
+      compactSearchHaystack(item.name, item.providerType),
+      terms,
+    );
   const folded = (item: ConnectionGalleryItem) =>
     EVEN_MORE_PROVIDER_TYPES.has(item.providerType);
   const groups: ConnectionGalleryGroup[] = [

@@ -11,7 +11,9 @@ import {
 
 const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   modelLoading: false,
-  loadedKvCacheDtype: "q8_0",
+  loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: "q8_0",
+  loadedEngramPrecision: "IQ4_NL",
   loadedNParallel: 2,
   loadedNBatch: 512,
   loadedNUbatch: 128,
@@ -24,7 +26,8 @@ const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   loadedGpuMemoryMode: "auto",
   loadedGpuLayers: null,
   loadedNCpuMoe: null,
-  loadedGpuIds: [0],
+  loadedGpuIds: [1, 0],
+  loadedSplitRatio: [3, 1],
   loadedLlamaExtraArgs: ["--no-kv-offload"],
   loadedCpuFallback: false,
   specFallbackReason: null,
@@ -49,7 +52,8 @@ test("pending controls cannot change the loaded placement or memory requirements
     gpuMemoryMode: "manual",
     gpuLayers: 99,
     nCpuMoe: 0,
-    selectedGpuIds: [1],
+    selectedGpuIds: [0, 1],
+    tensorSplit: [1, 2],
     llamaExtraArgs: ["--swa-full"],
   };
   const request = resolveResidentEstimateRequest(
@@ -60,6 +64,7 @@ test("pending controls cannot change the loaded placement or memory requirements
   assert.deepEqual(request, {
     modelPath: "model",
     ggufVariant: "Q4_K_M",
+    engramPrecision: "IQ4_NL",
     hfToken: undefined,
     nativePathToken: undefined,
     nCtx: 8192,
@@ -76,7 +81,8 @@ test("pending controls cannot change the loaded placement or memory requirements
     gpuMemoryMode: "auto",
     gpuLayers: null,
     nCpuMoe: null,
-    selectedGpuIds: [0],
+    selectedGpuIds: [1, 0],
+    tensorSplit: [3, 1],
     llamaExtraArgs: ["--no-kv-offload"],
   });
   const defaults = resolveResidentEstimateRequest(

@@ -313,6 +313,9 @@ def _require_the_compiled_linear():
 @pytest.mark.parametrize("rot", [256, 0])
 def test_cuda_compiled_linear_is_bit_identical_to_eager(monkeypatch, rot):
     _require_the_compiled_linear()
+    monkeypatch.setenv(
+        "UNSLOTH_NATIVE_INT8_EAGER", "0"
+    )  # these time the compiled rows, not the eager route
     torch.manual_seed(0)
     cls = nq.native_linear_class()
     layers = [
@@ -343,6 +346,9 @@ def test_cuda_compiled_linear_is_bit_identical_to_eager(monkeypatch, rot):
 @pytest.mark.parametrize("rot", [256, 0])
 def test_cuda_compiled_linear_peak_stays_at_or_below_eager(monkeypatch, rot):
     _require_the_compiled_linear()
+    monkeypatch.setenv(
+        "UNSLOTH_NATIVE_INT8_EAGER", "0"
+    )  # these time the compiled rows, not the eager route
     # 8192 rows x 16384 outputs: eager takes four chunks, the old 4x budget one call (768 vs 576 MiB).
     torch.manual_seed(0)
     layer = nq.native_linear_class()(
@@ -481,6 +487,9 @@ def test_factory_creates_every_state_key_before_the_first_trace(monkeypatch):
     not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two CUDA / HIP devices"
 )
 def test_each_real_card_runs_the_compiled_linear_bit_identical_to_eager(monkeypatch):
+    monkeypatch.setenv(
+        "UNSLOTH_NATIVE_INT8_EAGER", "0"
+    )  # these time the compiled rows, not the eager route
     # Mixed ROCm host: each card judged on its own arch; CUDA never refuses by arch.
     from core.inference.rocm_bf16 import is_rocm_torch
 

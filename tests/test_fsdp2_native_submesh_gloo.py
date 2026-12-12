@@ -50,6 +50,14 @@ def _submesh(rank, whole = False):
     return mesh if whole else mesh["shard"]
 
 
+def _layout_flags(calls):
+    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
+    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    layout = [c for c in calls if len(c) >= 4]
+    assert len(layout) == 1, calls
+    return layout[0]
+
+
 def _case_grads(
     native,
     rank,
@@ -91,7 +99,6 @@ def _case_media(rank):
     vision.install_vision_dummy(model)
     ids = torch.randint(0, 16, (1, 5), generator = torch.Generator().manual_seed(rank))
     audio = lambda: torch.randn(1, 6, 3)  # noqa: E731
-    # Pair [0, 1]: both ranks user audio only. Pair [2, 3]: rank 2 has both inputs, rank 3 one.
     kwargs = {"user_input_values": audio()}
     if rank == 2:
         kwargs["moshi_input_values"] = audio()
@@ -107,17 +114,18 @@ def _case_fit(native, rank):
     to the sharded layout."""
     perf = sys.modules["unsloth.models.fsdp2_perf"]
     perf._device_bytes = lambda device = None: 0 if rank == 3 else 1 << 40
-    agreed = {}
+    calls = []
     original = native._agree_over_ranks
 
     def record(*args, **kwargs):
-        agreed["flags"] = original(*args, **kwargs)
-        return agreed["flags"]
+        out = original(*args, **kwargs)
+        calls.append(list(out))
+        return out
 
     native._agree_over_ranks = record
     mesh = _submesh(rank)
     native.shard_model(_lora(1), native.FSDP2Config(param_dtype = torch.float32, mesh = mesh))
-    return {"fits": agreed["flags"][0]}
+    return {"fits": _layout_flags(calls)[0]}
 
 
 def _case_subgroup(native, rank):
@@ -177,8 +185,7 @@ def _case_save(native, rank):
 
 
 def _case_trainer_save(native, rank):
-    """Each pair saves its LoRA model, a full model and the optimizer + scheduler through the
-    Trainer hooks at the same time. Pair [2, 3]'s should_save is False on both ranks."""
+    """Each pair saves all artifacts at once; pair [2, 3] has should_save False on both ranks."""
     import torch.distributed as dist
 
     _stub_unsloth_save()
@@ -216,8 +223,7 @@ def _worker(rank, world, port, out, case):
     )
     import torch.distributed as dist
 
-    # Ranks 2 and 3 can wait at a world barrier while the other pair shards a model, which takes
-    # more than 30 s on a loaded CI runner; _run's deadline still catches a real hang.
+    # Ranks 2-3 wait while the other pair shards (30+ s on CI); _run still catches real hangs.
     dist.init_process_group(
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 150)
     )

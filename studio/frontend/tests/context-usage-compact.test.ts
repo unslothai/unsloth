@@ -16,10 +16,23 @@ test("the compact face is the ring, unless there is no window to fill", () => {
 
 test("the bar hands every input to the state, batching flags included", () => {
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  assert.match(
-    bar,
-    /\(\{ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2\.5, ringFirst = false, fitContent = false, \.\.\.input \}\) => \{\s*const pin = useClickPin\(pinOnClick\);\s*const state = deriveContextUsageBar\(input\);/,
-  );
+  assert.match(bar, /\.\.\.input\s*\n\}\) => \{/);
+  assert.match(bar, /const state = deriveContextUsageBar\(input\);/);
+});
+
+test("the chat header opens an interactive report in the selected thread runtime", () => {
+  const bar = readSrc("features/chat/components/context-usage-bar.tsx");
+  // The panel gets the bar's usage renderer, whatever it is called, not a copy of the usage rows.
+  const panel = bar.match(/<PopoverContent[\s\S]*?\{renderPanel\((\w+)\)\}\s*<\/PopoverContent>/);
+  assert.ok(panel, "the popover no longer renders renderPanel(...) with the bar's usage renderer");
+  const renderUsage = panel[1];
+  assert.match(bar, new RegExp(`const ${renderUsage} = \\(`), `${renderUsage} is not the bar's usage renderer`);
+  // The hover tooltip (no panel) draws the same rows, so hover and click cannot drift apart.
+  assert.match(bar, new RegExp(`<TooltipContent[\\s\\S]*?\\{${renderUsage}\\(\\)\\}[\\s\\S]*?</TooltipContent>`));
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /<ChatRuntimeProvider[\s\S]*?createPortal\(\s*<LiveContextUsageBar[\s\S]*?<ContextPanel/);
+  // The chat page hands that renderer on to ContextPanel instead of dropping it.
+  assert.match(page, /renderPanel=\{\((\w+)\) => \([\s\S]*?<ContextPanel[^>]*?renderUsage=\{\1\}/);
 });
 
 test("the header shrinks the context bar before the model name", () => {

@@ -20,7 +20,6 @@ _UNSEEDABLE_PIPELINE_FAMILIES = (IDEOGRAM4_FAMILY_NAME,)
 
 
 def pipeline_seed_supported(fam: Any) -> bool:
-    """Whether a seeded denoiser reaches this family's pipeline assembly at all."""
     name = str(getattr(fam, "name", "") or "")
     return bool(name) and name not in _UNSEEDABLE_PIPELINE_FAMILIES
 
@@ -91,6 +90,42 @@ def denoiser_prequant_cached(
 
 
 def denoiser_prequant_pipe_kwargs(
+    fam: Any,
+    base_repo: str,
+    *,
+    scheme: Optional[str],
+    dtype: Any,
+    device: str,
+    hf_token: Optional[str] = None,
+    target: Any = None,
+    path_override: Optional[str] = None,
+    fast_accum: Optional[bool] = None,
+    local_files_only: bool = False,
+    cache_dir: Optional[str] = None,
+    logger: Any = None,
+    placement_device: Optional[str] = None,
+) -> dict[str, Any]:
+    """``_denoiser_prequant_pipe_kwargs`` with the native ROCm ConvRot read scoped to a ROCm int8 seed."""
+    from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
+    with rocm_native_read_scope(target, scheme):
+        return _denoiser_prequant_pipe_kwargs(
+            fam,
+            base_repo,
+            scheme = scheme,
+            dtype = dtype,
+            device = device,
+            hf_token = hf_token,
+            target = target,
+            path_override = path_override,
+            fast_accum = fast_accum,
+            local_files_only = local_files_only,
+            cache_dir = cache_dir,
+            logger = logger,
+            placement_device = placement_device,
+        )
+
+
+def _denoiser_prequant_pipe_kwargs(
     fam: Any,
     base_repo: str,
     *,

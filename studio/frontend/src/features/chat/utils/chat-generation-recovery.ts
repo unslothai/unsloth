@@ -4,6 +4,7 @@
 import type { ChatGenerationStatus } from "../api/chat-generation-api";
 import {
   createThinkTagTracker,
+  deltaReasoningText,
   extractDeltaText,
   markLiteralThinkTags,
   markPendingThinkTag,
@@ -29,34 +30,58 @@ const TERMINAL = new Set<StoredGenerationStatus>([
 export function generationChunkHasSubstantiveDelta(payload: unknown): boolean {
   const delta = (
     payload as {
-      choices?: Array<{
-        delta?: {
-          content?: unknown;
-          reasoning_content?: unknown;
-          reasoning_details?: unknown;
-        };
-      }>;
+      choices?: Array<{ delta?: { content?: unknown; refusal?: unknown } }>;
     }
   )?.choices?.[0]?.delta;
-  const reasoning =
-    typeof delta?.reasoning_content === "string" ? delta.reasoning_content : "";
-  const reasoningDetails = Array.isArray(delta?.reasoning_details)
-    ? delta.reasoning_details.some(
-        (part) =>
-          part !== null &&
-          typeof part === "object" &&
-          typeof (part as { text?: unknown }).text === "string" &&
-          Boolean((part as { text: string }).text),
-      )
-    : false;
   return Boolean(
-    reasoning || reasoningDetails || extractDeltaText(delta?.content).text,
+    deltaReasoningText(delta) ||
+      extractDeltaText(delta?.content).text ||
+      (typeof delta?.refusal === "string" && delta.refusal),
   );
+}
+
+export type RecoveredReply = {
+  raw: string;
+  reasoningOpen: boolean;
+  parseThink: boolean;
+  splitReasoningSeen: boolean;
+};
+
+// Marked as the live stream marks them, so a recovered reply parses the same way.
+export function appendRecoveredDelta(
+  reply: RecoveredReply,
+  deltaRecord: unknown,
+): RecoveredReply {
+  let { raw, reasoningOpen, parseThink, splitReasoningSeen } = reply;
+  const record = deltaRecord as
+    | { content?: unknown; refusal?: unknown }
+    | null
+    | undefined;
+  const content = record?.content || record?.refusal;
+  const reasoning = deltaReasoningText(deltaRecord);
+  const { text: delta, hasStructuredReasoning } = extractDeltaText(content);
+  if (reasoning || hasStructuredReasoning) parseThink = true;
+  if (reasoning) {
+    if (!reasoningOpen) raw += "<think>";
+    raw += markLiteralThinkTags(reasoning);
+    reasoningOpen = true;
+    splitReasoningSeen = true;
+  }
+  if (delta) {
+    if (reasoningOpen) raw += "</think>";
+    raw +=
+      splitReasoningSeen && typeof content === "string"
+        ? markLiteralThinkTags(delta)
+        : delta;
+    reasoningOpen = false;
+  }
+  return { raw, reasoningOpen, parseThink, splitReasoningSeen };
 }
 
 export function generationChunkCountsTowardTiming(payload: unknown): boolean {
   const chunk = payload as
     | {
+        _admissionStatus?: unknown;
         _reasoningDurationMs?: unknown;
         _contextUsage?: unknown;
         _generationProgress?: unknown;
@@ -69,6 +94,7 @@ export function generationChunkCountsTowardTiming(payload: unknown): boolean {
     | undefined;
   if (!chunk || typeof chunk !== "object") return false;
   if (
+    "_admissionStatus" in chunk ||
     "_reasoningDurationMs" in chunk ||
     "_contextUsage" in chunk ||
     "_generationProgress" in chunk ||

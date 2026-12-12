@@ -147,3 +147,9 @@ export const LineWrapDisableIcon: IconSvgElement = [
   ["path", { d: "M9.5 8H13.5C15.433 8 17 9.567 17 11.5C17 13.433 15.433 15 13.5 15H4", ...wrapStroke, key: "1" }],
   ["path", { d: "M7.5 11.5C7.5 11.5 4 14.08 4 15C4 15.92 7.5 18.5 7.5 18.5", ...wrapStroke, key: "2" }],
 ];
+
+export const PersonalizationIcon: IconSvgElement = [
+  ["circle", { cx: "12", cy: "12", r: "9.25", ...speechStroke, key: "0" }],
+  ["path", { d: "M8.75 14.25C10.75 16.5 14.25 16.25 15.75 12.75", ...speechStroke, key: "1" }],
+  ["circle", { cx: "9", cy: "10", r: "0.6", fill: "currentColor", ...speechStroke, key: "2" }],
+];

@@ -156,6 +156,50 @@ def test_fast_path_intent_strips_inherited_batch_flags_when_field_set():
     assert inheriting.extra_args_inherited is True
 
 
+def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
+    # A fresh load strips the inherited -ctk/-ctv once cache_type_kv is set, so the dedupe must too.
+    from routes import inference as route
+    from routes.inference import _active_gguf_intent
+
+    for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
+        monkeypatch.delenv(name, raising = False)
+    flags = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--top-k", "20"]
+    backend = _loaded_backend()
+    backend._extra_args = list(flags)
+    backend._requested_extra_args = list(flags)
+    backend._extra_args_source = ("owner/repo", "Q4_K_M")
+    backend._requested_cache_types = ("q8_0", "q8_0")
+    backend._requested_cache_type_kv = "f16"
+    monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: backend)
+    kwargs = dict(
+        model_identifier = "owner/repo",
+        chat_template_override = None,
+        n_parallel = 1,
+        native_grant_backed = False,
+    )
+
+    pinned = _active_gguf_intent(
+        LoadRequest(model_path = "owner/repo", max_seq_length = 8192, cache_type_kv = "f16"),
+        backend,
+        **kwargs,
+    )
+    assert pinned.extra_args_inherited is False
+    assert pinned.extra_args == ("--top-k", "20")
+    assert backend._runtime_matches_intent(pinned, list(pinned.extra_args)) is False
+    assert backend._runtime_matches_intent(replace(pinned, extra_args_inherited = True), None) is True
+
+    unnamed = _active_gguf_intent(
+        LoadRequest(model_path = "owner/repo", max_seq_length = 8192), backend, **kwargs
+    )
+    assert unnamed.extra_args_inherited is True
+    stripped = route._inherited_cache_flags_stripped
+    assert stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = None), flags) is True
+    assert stripped(LoadRequest(model_path = "owner/repo"), flags) is False
+    assert (
+        stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = "f16"), ["-c", "4096"]) is False
+    )
+
+
 def test_slow_path_intent_strips_inherited_batch_flags_when_field_set(monkeypatch):
     # A bare repo id skips _active_gguf_intent, so the dedupe needs the same bookkeeping.
     from types import SimpleNamespace
@@ -584,12 +628,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         and isinstance(node.func, ast.Name)
         and node.func.id == "_ubatch_for_slots"
     ]
-    # Sixteen re-derivations: sizing, embedding slot clamp, host-RAM single-slot clamp, split
-    # pricing, fit-time reduction, the cut pin's layer split check, MoE
-    # expert-spill raise, Inkling 2 resident raise, Inkling 2 --fit on regrowth margin, post-launch
-    # record, four drafter-probe steps (per-slot compute buffer, candidate footprint, one-slot trim,
-    # slot commit; ref 8872), slot restore on GPU abandon, plan repriced on a drafterless retry.
-    assert len(calls) == 16, f"expected sixteen re-derivations, found {len(calls)}"
+    assert len(calls) == 22, f"expected twenty-two re-derivations, found {len(calls)}"
     # the record must not reuse the sizing pass's value
     compact = "".join(src.split())
     assert "self._n_ubatch=max(0,int(self._DEFAULT_N_UBATCHif_launched_ubatchisNone" in compact
@@ -679,3 +718,68 @@ def test_the_remote_guard_charges_the_flat_output_buffer():
         tensor_1, tensor_2 = _split(True, 1), _split(True, 2)
     assert layer_2 - layer_1 < 30.0
     assert tensor_2 > tensor_1 * 1.8
+
+
+def test_launched_batch_sizes_apply_llama_defaults_and_clamps():
+    from core.inference.llama_cpp import _launched_batch_sizes
+
+    base = ["llama-server", "-m", "m.gguf", "--parallel", "1"]
+    assert _launched_batch_sizes(base, {}, 32768, causal = True) == (2048, 512)
+    # llama_context caps batch at a causal n_ctx, then ubatch at batch.
+    assert _launched_batch_sizes(base, {}, 1024, causal = True) == (1024, 512)
+    assert _launched_batch_sizes(base, {}, 256, causal = True) == (256, 256)
+    assert _launched_batch_sizes(base, {}, 256, causal = False) == (2048, 512)
+    # Last flag wins over env; ubatch 0 means batch.
+    env = {"LLAMA_ARG_BATCH": "4096", "LLAMA_ARG_UBATCH": "1024"}
+    assert _launched_batch_sizes(base, env, None, causal = True) == (4096, 1024)
+    cmd = [*base, "--batch-size", "1024", "--ubatch-size", "2048", "-b", "512", "-ub", "0"]
+    assert _launched_batch_sizes(cmd, env, None, causal = True) == (512, 512)
+    # The cap uses the launched -c, not /props' padded per-slot context.
+    assert _launched_batch_sizes([*base, "-c", "1000"], {}, 1024, causal = True) == (1000, 512)
+    assert _launched_batch_sizes([*base, "-c", "0"], {}, 1024, causal = True) == (1024, 512)
+    # An embedding or rerank server runs the whole batch in one micro-batch.
+    emb = [*base, "--embedding"]
+    assert _launched_batch_sizes(emb, {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-ub", "1024"], {}, 8192, causal = False) == (1024, 1024)
+    assert _launched_batch_sizes([*base, "--rerank"], {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-b", "256"], {}, 8192, causal = False) == (256, 256)
+
+
+def test_status_reports_the_running_batch_sizes_beside_the_requested_ones():
+    from models.inference import InferenceStatusResponse, LoadResponse
+    from routes.inference import _llama_runtime_fields
+    from .llama_backend_double import FakeLlamaCppBackend
+
+    assert {"effective_n_batch", "effective_n_ubatch"} <= set(LoadResponse.model_fields)
+    assert {"effective_n_batch", "effective_n_ubatch"} <= set(InferenceStatusResponse.model_fields)
+
+    backend = LlamaCppBackend()
+    assert backend.effective_n_batch is None and backend.effective_n_ubatch is None
+    backend._launched_batch_sizes = (2048, 512)
+    assert (backend.effective_n_batch, backend.effective_n_ubatch) == (2048, 512)
+
+    class _Loaded(FakeLlamaCppBackend):
+        effective_n_batch = 2048
+        effective_n_ubatch = 1120
+        requested_n_batch = None
+        requested_n_ubatch = None
+
+    fields = _llama_runtime_fields(_Loaded())
+    assert (fields["effective_n_batch"], fields["effective_n_ubatch"]) == (2048, 1120)
+    assert (fields["requested_n_batch"], fields["requested_n_ubatch"]) == (None, None)
+
+
+def test_the_running_batch_sizes_are_recorded_from_the_launched_argv_and_cleared_on_unload():
+    import inspect
+    import textwrap
+
+    compact = "".join(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)).split())
+    assert (
+        "self._launched_batch_sizes=_launched_batch_sizes(_last_spawn_cmd,env,"
+        "self._kv_cache_context_total" in compact
+    )
+    assert compact.index("self._launched_batch_sizes=_launched_batch_sizes(") > compact.index(
+        "self._reconcile_effective_ctx_with_server("
+    )
+    module = inspect.getsource(sys.modules[LlamaCppBackend.__module__])
+    assert module.count("self._launched_batch_sizes = None") >= 2

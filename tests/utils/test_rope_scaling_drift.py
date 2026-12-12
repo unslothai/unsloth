@@ -268,6 +268,66 @@ def test_extended_rope_scaling_keeps_llama3_and_carries_theta():
     }, f"linear override dropped rope_theta on v5 (got {scaling}); base would fall back to 10000."
 
 
+def test_extended_rope_scaling_composes_native_linear():
+    from types import SimpleNamespace
+
+    from unsloth.models.llama import _extended_rope_scaling
+
+    deepseek_coder = SimpleNamespace(
+        rope_scaling = {"type": "linear", "factor": 4.0},
+        rope_theta = 100000.0,
+        max_position_embeddings = 16384,
+    )
+    scaling, _ = _extended_rope_scaling(deepseek_coder, 32768 / 16384)
+    assert scaling == {
+        "type": "linear",
+        "factor": 8.0,
+        "rope_theta": 100000.0,
+    }, f"native linear 4 widened 2x must give 8 (got {scaling}); 2 replaces the trained factor."
+
+    vicuna = SimpleNamespace(
+        rope_scaling = {"type": "linear", "factor": 4.0},
+        rope_theta = 10000.0,
+        max_position_embeddings = 4096,
+        max_sequence_length = 16384,
+    )
+    for length, expected in ((8192, 4.0), (16384, 4.0), (32768, 8.0)):
+        scaling, _ = _extended_rope_scaling(vicuna, length / 4096)
+        assert (
+            scaling["factor"] == expected
+        ), f"vicuna-16k at {length} needs linear {expected}, got {scaling['factor']}."
+
+    longalpaca = SimpleNamespace(
+        rope_scaling = {"type": "linear", "factor": 8.0},
+        max_position_embeddings = 4096,
+    )
+    for length, expected in ((16384, 8.0), (32768, 8.0), (65536, 16.0)):
+        scaling, _ = _extended_rope_scaling(longalpaca, length / 4096)
+        assert (
+            scaling["factor"] == expected
+        ), f"LongAlpaca at {length} needs linear {expected}, got {scaling['factor']}."
+
+
+def test_extended_rope_scaling_is_path_independent():
+    from types import SimpleNamespace
+
+    from unsloth.models.llama import _extended_rope_scaling
+
+    base = SimpleNamespace(
+        rope_parameters = {"rope_type": "default", "rope_theta": 10000.0},
+        max_position_embeddings = 4096,
+    )
+    export = SimpleNamespace(
+        rope_parameters = {"rope_type": "linear", "factor": 2.0, "rope_theta": 10000.0},
+        max_position_embeddings = 8192,
+    )
+    from_base, _ = _extended_rope_scaling(base, 16384 / 4096)
+    from_export, _ = _extended_rope_scaling(export, 16384 / 8192)
+    assert (
+        from_base["factor"] == from_export["factor"] == 4.0
+    ), f"base gave {from_base['factor']} and export gave {from_export['factor']}; both need 4.0."
+
+
 def test_extended_rotary_reads_config_factor():
     # Must honor the config factor, not hardcode 8 (Llama-3.2 uses 32).
     from types import SimpleNamespace

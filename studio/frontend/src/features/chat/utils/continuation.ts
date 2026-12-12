@@ -334,8 +334,12 @@ export function readTextThoughtSignature(
   return undefined;
 }
 
-/** Anthropic, Gemini and Mistral reject a trailing assistant turn; send an instruction instead. */
-const PREFILL_REJECTING_PROVIDERS = new Set(["anthropic", "gemini", "mistral"]);
+const PREFILL_REJECTING_PROVIDERS = new Set([
+  "anthropic",
+  "gemini",
+  "mistral",
+  "github_copilot",
+]);
 
 export function rejectsAssistantPrefill(
   providerType: string | undefined,
@@ -343,8 +347,7 @@ export function rejectsAssistantPrefill(
   return providerType != null && PREFILL_REJECTING_PROVIDERS.has(providerType);
 }
 
-/** Mirrors `_CONTINUATION_FLAG_PROVIDERS` in external_provider.py; these resume token-exactly. */
-const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp"]);
+const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp", "unsloth_studio"]);
 
 export function resumesExactly(providerType: string | undefined): boolean {
   return providerType != null && EXACT_RESUME_PROVIDERS.has(providerType);

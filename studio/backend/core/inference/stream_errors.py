@@ -87,7 +87,6 @@ class LlamaStreamError(RuntimeError):
 
 
 def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
-    """A raisable error for a streamed chunk, or None when the chunk is not one."""
     message = error_message_from_chunk(chunk)
     if message is None:
         return None
@@ -98,6 +97,11 @@ def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
         kv_starvation = starvation,
         context_oversize = is_context_oversize(message),
     )
+
+
+def stopping_word_from_chunk(chunk: Any) -> Optional[str]:
+    verbose = chunk.get("__verbose") if isinstance(chunk, dict) else None
+    return (verbose.get("stopping_word") or None) if isinstance(verbose, dict) else None
 
 
 def error_message_from_chunk(chunk: Any) -> Optional[str]:

@@ -113,9 +113,14 @@ def load_native_from_hosted(
     logger: Any = None,
     tag: str = "video.native_hosted",
     keep_fp32: bool = False,
+    compute_dtype: Any = None,
 ) -> Any:
-    """The native ``component`` built from hosted ``path``, or None (the caller falls back to the dense build). Never
-    raises. Refuses unless the file holds exactly the layers, rotation and activation path the runtime build makes."""
+    """The native ``component`` built from hosted ``path``, or None (the caller falls back to the dense build). Raises
+    only an allocation failure. Refuses unless the file holds exactly the layers, rotation and activation path the runtime build makes.
+
+    ``compute_dtype`` (float16 on an fp16-only card): the native Linears compute in it and every other floating
+    tensor is held in it, as a float16 ``from_pretrained`` would hold it (``keep_fp32`` modules in float32; a
+    torchao pickle keeps the class's ``_keep_in_fp32_modules`` in float32). None keeps the bf16 build."""
     if not str(path).endswith(".safetensors"):
         return _load_native_from_pickle(
             path,
@@ -127,6 +132,7 @@ def load_native_from_hosted(
             config_kwargs = config_kwargs,
             base = base,
             logger = logger,
+            compute_dtype = compute_dtype,
         )
     try:
         import time
@@ -234,7 +240,7 @@ def load_native_from_hosted(
                 int(lin.out_features),
                 bias = lin.bias is not None,
                 device = "meta",
-                dtype = torch.bfloat16,
+                dtype = compute_dtype or torch.bfloat16,
             )
             codes = state.pop(fqn + _QDATA)
             scale = state.pop(fqn + _SCALE).to(torch.float32).reshape(-1).contiguous()
@@ -279,6 +285,8 @@ def load_native_from_hosted(
                 logger, "info", "hosted int8 checkpoint not used (a non-bf16 dense tensor)", tag = tag
             )
             return None
+        if compute_dtype is not None:
+            _hold_in_compute_dtype(model, compute_dtype, kept)
         model.eval()
         try:
             model._unsloth_runtime_quant = "int8"
@@ -298,6 +306,8 @@ def load_native_from_hosted(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file falls back to the dense build
+        # Out of memory is not an unusable file: the dense load + quantise would need more, so it surfaces.
+        raise_if_allocation_failure(exc)
         _log(
             logger,
             "warning",
@@ -305,6 +315,81 @@ def load_native_from_hosted(
             tag = tag,
         )
         return None
+
+
+# PyTorch's CPU allocator raises a plain RuntimeError ("DefaultCPUAllocator: can't allocate memory: you tried to
+# allocate N bytes. Error code 12 (Cannot allocate memory)"), which names no OutOfMemory class.
+_HOST_ALLOC_FAILURE = ("can't allocate memory", "cannot allocate memory", "defaultcpuallocator")
+
+
+def is_allocation_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` (or anything in its cause chain) is an allocation failure: host ``MemoryError``, torch
+    ``OutOfMemoryError`` (CUDA or host), or the CPU allocator's errno-12 ``RuntimeError``."""
+    from .diffusion_batched import is_oom_error
+
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, MemoryError) or getattr(cur, "errno", None) == 12:
+            return True
+        text = str(cur).lower()
+        if any(marker in text for marker in _HOST_ALLOC_FAILURE):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return is_oom_error(exc)
+
+
+def raise_if_allocation_failure(exc: BaseException) -> None:
+    """Re-raises ``exc`` when it is an allocation failure (``is_allocation_failure``), which the hosted readers must
+    not turn into a dense fallback: the dense load and quantise need more memory, not less."""
+    if is_allocation_failure(exc):
+        raise exc
+
+
+def _hold_in_compute_dtype(
+    model: Any,
+    compute_dtype: Any,
+    kept: set,
+    *,
+    by_param: bool = False,
+) -> None:
+    """Every dense floating parameter / buffer of ``model`` in ``compute_dtype`` (``kept`` modules in float32), as a
+    ``from_pretrained(torch_dtype = compute_dtype)`` of the released shards holds them. Native Linears keep their int8
+    codes and float32 scales (integer views); their bias goes to the compute dtype, as the runtime build casts it.
+    Non-persistent buffers keep the dtype their constructor built them in (Qwen-Image-2.1's float32 timestep
+    ``freqs``): ``from_pretrained`` never casts them, and the file does not hold them.
+
+    ``by_param``: ``kept`` also matches the parameter's own name, as diffusers matches ``_keep_in_fp32_modules``
+    (Wan's ``scale_shift_table`` is a parameter, at the root and in every block, not a module)."""
+    import torch
+    for name, module in model.named_modules():
+        keep = bool(kept & set(name.split("."))) if name else False
+        want = torch.float32 if keep else compute_dtype
+        for pname, param in list(module.named_parameters(recurse = False)):
+            if by_param and not keep and pname in kept:
+                if param.is_floating_point() and param.dtype != torch.float32:
+                    setattr(
+                        module,
+                        pname,
+                        torch.nn.Parameter(param.detach().to(torch.float32), requires_grad = False),
+                    )
+                continue
+            if param.is_floating_point() and param.dtype != want:
+                setattr(
+                    module,
+                    pname,
+                    torch.nn.Parameter(param.detach().to(want), requires_grad = False),
+                )
+        for bname, buf in list(module.named_buffers(recurse = False)):
+            if (
+                buf is not None
+                and buf.is_floating_point()
+                and buf.dtype != want
+                and bname != "rot_h"
+                and bname not in getattr(module, "_non_persistent_buffers_set", ())
+            ):
+                module._buffers[bname] = buf.to(want)
 
 
 _PICKLE_ACT_QUANT = "_int8_symm_per_token_reduced_range_quant"
@@ -380,9 +465,12 @@ def _load_native_from_pickle(
     config_kwargs: Optional[dict],
     base: Optional[str],
     logger: Any,
+    compute_dtype: Any = None,
 ) -> Any:
     """``load_native_from_hosted`` for a hosted torchao W8A8 ``.pt``: the same checks as the resident torchao read
-    (format, scheme, base, filter, component, fingerprint), plus the runtime build's layer set. Never raises."""
+    (format, scheme, base, filter, component, fingerprint), plus the runtime build's layer set. ``compute_dtype``
+    (float16 on an fp16-only card): the dense tensors are converted to it after the bf16 checks, the class's fp32
+    modules stay float32, and the int8 codes and float32 scales are unchanged. Never raises."""
     try:
         import time
 
@@ -482,7 +570,7 @@ def _load_native_from_pickle(
                 int(lin.out_features),
                 bias = lin.bias is not None,
                 device = "meta",
-                dtype = torch.bfloat16,
+                dtype = compute_dtype or torch.bfloat16,
             )
             layer = cls(stand_in, "int8", act_int8 = True, rot_group = 0, codes = codes, scale = scale)
             setattr(parent, leaf, layer)
@@ -509,6 +597,8 @@ def _load_native_from_pickle(
                 f"hosted int8 checkpoint not used (non-bf16 dense tensor {stray[0]})",
             )
             return None
+        if compute_dtype is not None and compute_dtype != torch.bfloat16:
+            _hold_in_compute_dtype(model, compute_dtype, keep_fp32, by_param = True)
         model.eval()
         try:
             model._unsloth_runtime_quant = "int8"
@@ -527,5 +617,6 @@ def _load_native_from_pickle(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file falls back to the dense build
+        raise_if_allocation_failure(exc)
         _log(logger, "warning", f"hosted int8 read failed: {type(exc).__name__}: {str(exc)[:200]}")
         return None

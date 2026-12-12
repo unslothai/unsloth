@@ -30,6 +30,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import inspect
 import os
 import sys
 import types
@@ -42,9 +43,33 @@ trl = pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
 
+
+def _empty_sampling_mask(n):
+    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
+    import numpy
+
+    try:
+        fields = importlib.import_module(
+            "trl.trainer.async_grpo_trainer"
+        ).RolloutSample.__dataclass_fields__
+    except Exception:
+        fields = {}
+    if "sampling_mask_counts" in fields:
+        return {
+            "sampling_mask": numpy.zeros(0, dtype = "int64"),
+            "sampling_mask_counts": numpy.zeros(n, dtype = "int64"),
+        }
+    return {"sampling_mask": [[] for _ in range(n)]}
+
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
-NAMES = ("_tree_gdn_callers", "_patch_tree_recurrent_namespace", "_unsloth_patch_tree_recurrent")
+NAMES = (
+    "_tree_gdn_callers",
+    "_tree_gdn_plan",
+    "_patch_tree_recurrent_namespace",
+    "_unsloth_patch_tree_recurrent",
+)
 TREE_CPU = "unsloth_test_tree_recurrent_cpu"
 TREE_KEYS = ("tree_segment_parents", "tree_cu_seqlens_q")
 
@@ -70,9 +95,17 @@ def _async_module():
     pytest.skip("this TRL has no AsyncGRPOTrainer tree packing")
 
 
+def _tree_hook(module):
+    """TRL >= 1.20 patch_tree_ops, TRL 1.19 patch_tree_recurrent (same arguments), else None."""
+    for name in ("patch_tree_ops", "patch_tree_recurrent"):
+        if callable(getattr(module, name, None)):
+            return getattr(module, name)
+    return None
+
+
 def _new_api_module():
     module = _async_module()
-    if not callable(getattr(module, "patch_tree_recurrent", None)):
+    if _tree_hook(module) is None:
         pytest.skip("this TRL has patch_tree_gdn, not patch_tree_recurrent (needs TRL >= 1.19)")
     return module
 
@@ -245,6 +278,20 @@ def _sdpa_or_tree(module, query, key, value, attention_mask, **kwargs):
     return sdpa_attention_forward(module, query, key, value, attention_mask, **kwargs)
 
 
+@pytest.fixture(autouse = True)
+def _cpu_answer_for_cuda(monkeypatch):
+    # Collecting a module that applies tests/_zoo_aggressive_cuda_spoof.py at import makes torch.cuda.is_available()
+    # say True on a CPU box for the whole session. TRL >= 1.19's tree kernels then query the Triton driver at import,
+    # and the hybrid layers take CUDA-only paths. These are CPU reference tests, so give them the real answer.
+    if getattr(torch.cuda, "_unsloth_consolidated_spoof", False):
+        count = getattr(torch._C, "_cuda_getDeviceCount", None)
+        try:
+            real = bool(count is not None and count() > 0)
+        except Exception:
+            real = False
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: real)
+
+
 @pytest.fixture(scope = "module")
 def tree_cpu():
     from transformers import AttentionInterface
@@ -378,14 +425,29 @@ def _family_modeling(spec):
 def _compiled_copy(modeling, spec):
     # An Unsloth compiled modeling file: its own module-level `<Mixer>_forward`, wrapped by a decorator, in a separate
     # namespace that imported transformers' functions and __name__; the class forward only calls it by name.
-    inner = getattr(modeling, spec["mixer"]).forward
-    while not any(n in inner.__code__.co_names for n in spec["names"]):
-        inner = inner.__wrapped__
+    def plain(fn):
+        if isinstance(fn, torch.nn.Module):
+            fn = next(
+                (
+                    c.cell_contents
+                    for c in type(fn).forward.__closure__ or ()
+                    if callable(c.cell_contents)
+                ),
+                None,
+            )
+        return inspect.unwrap(fn) if isinstance(fn, types.FunctionType) else None
+
+    def rebind(fn):
+        copy = types.FunctionType(fn.__code__, space, fn.__name__, fn.__defaults__, fn.__closure__)
+        copy.__kwdefaults__ = fn.__kwdefaults__
+        return copy
+
     space = dict(vars(modeling))
-    copy = types.FunctionType(
-        inner.__code__, space, inner.__name__, inner.__defaults__, inner.__closure__
-    )
-    copy.__kwdefaults__ = inner.__kwdefaults__
+    for name in ("causal_conv1d_forward", "mamba2_scan_forward"):
+        helper = plain(space.get(name))
+        if helper is not None and any(n in helper.__code__.co_names for n in spec["names"]):
+            space[name] = rebind(helper)
+    copy = rebind(inspect.unwrap(getattr(modeling, spec["mixer"]).forward))
 
     def decorator(fn):
         @functools.wraps(fn)
@@ -446,9 +508,7 @@ def setup(request, monkeypatch, tree_cpu):
         ("tree_mamba2", "tree_mamba2_split_conv1d_scan_combined", _reference_tree_mamba2_fused),
     ):
         monkeypatch.setattr(kernels[short], name, ref)
-    original = getattr(
-        async_module.patch_tree_recurrent, "_unsloth_original", async_module.patch_tree_recurrent
-    )
+    original = getattr(_tree_hook(async_module), "_unsloth_original", _tree_hook(async_module))
     trl_module = sys.modules[original.__module__]
     if isinstance(getattr(trl_module, "_PATCHED", None), set):
         monkeypatch.setattr(trl_module, "_PATCHED", set())
@@ -498,7 +558,7 @@ def _samples(perturb = None):
                     "old_log_probs": torch.zeros(n),
                     "advantage": 1.0,
                     "group_id": group,
-                    "sampling_mask": [[] for _ in range(n)],
+                    **_empty_sampling_mask(n),
                     "sampler_ids": numpy.zeros((n, 0), dtype = "int64"),
                     "sampler_log_probs": numpy.zeros((n, 0), dtype = "float32"),
                 }
@@ -509,7 +569,8 @@ def _samples(perturb = None):
 def _pack(async_module, samples):
     row = async_module.TreeRow()
     for sample in samples:
-        row.add(sample)
+        # RolloutSample holds numpy arrays; TRL 1.19's TreeRow walks them with numpy ops.
+        row.add({k: v.numpy() if isinstance(v, torch.Tensor) else v for k, v in sample.items()})
     packed = row.pack()
     assert int((packed["tree_segment_parents"] >= 0).sum()) > 0, "nothing shared"
     assert packed["input_ids"].numel() < sum(len(s["input_ids"]) for s in samples)
@@ -696,10 +757,10 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
         pytest.fail("unsloth imported but did not patch TRL's AsyncGRPOTrainer")
     spec = FAMILIES[family]
     modeling = _family_modeling(spec)
-    new_api = callable(getattr(module, "patch_tree_recurrent", None))
+    new_api = _tree_hook(module) is not None
     if not new_api and family != "gated_deltanet":
         pytest.skip("TRL before patch_tree_recurrent tree-packs gated DeltaNet hybrids only")
-    hook = module.patch_tree_recurrent if new_api else module.patch_tree_gdn
+    hook = _tree_hook(module) if new_api else module.patch_tree_gdn
     mixer = getattr(modeling, spec["mixer"])
     for name in spec["names"]:
         monkeypatch.setattr(modeling, name, getattr(modeling, name))

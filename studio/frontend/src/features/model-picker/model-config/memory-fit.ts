@@ -53,6 +53,7 @@ export interface MemoryAdvisory {
 }
 
 export interface MemoryFitEstimate {
+  perGpu?: readonly { gpuId: number }[];
   gpuBytes: number;
   totalBytes: number;
   /** False when the GGUF header could not size the cache, so the figures are a floor. */
@@ -238,8 +239,12 @@ export function resolveMemoryFit(
   capacity: MemoryFitCapacity,
 ): MemoryFitResult {
   const { singleMemoryPool } = capacity;
+  // An unplaced override may still put weights on a card, so a zero GPU figure proves nothing then.
   const cpuOnly =
-    !singleMemoryPool && estimate.gpuBytes === 0 && estimate.totalBytes > 0;
+    !singleMemoryPool &&
+    estimate.gpuBytes === 0 &&
+    estimate.totalBytes > 0 &&
+    !estimate.moeOffloadUnmodelled;
   const { gpuBytes, totalBytes, contextShrinks } = autoContextFigures(
     estimate,
     capacity,
@@ -263,6 +268,15 @@ export function resolveMemoryFit(
     capacity.freeGpuReserveDeficitGb,
   );
   const gpuPressured = freeGpuFit === "exceeds" || freeGpuFit === "tight";
+  // Unloaded and nothing else on the card: free is within 15% of the physical total.
+  const gpuMostlyFree =
+    !singleMemoryPool &&
+    capacity.freeGpuCapacityKnown === true &&
+    capacity.gpuCapacityGb > 0 &&
+    capacity.freeGpuCapacityGb >= 0.85 * capacity.gpuCapacityGb;
+  const floorFitsFree =
+    estimate.floorCanOffload === true ||
+    (estimate.gpuFloorBytes ?? Infinity) <= capacity.freeGpuCapacityGb * 1024 ** 3;
   // Guarded: a non-finite figure gives NaN, which Math.max propagates.
   const hostShareBytes =
     Number.isFinite(totalBytes) && Number.isFinite(gpuBytes)
@@ -278,10 +292,11 @@ export function resolveMemoryFit(
   const hostPressured =
     usableHostFit === "exceeds" || usableHostFit === "tight";
   const gpuFit = rawGpuFit === "fits" && gpuPressured ? "tight" : rawGpuFit;
-  // The host share must fit host RAM on its own; unused VRAM cannot hold it. Skipped for one pool.
-  const hostShareFit: MemoryFitVerdict = singleMemoryPool
-    ? "unknown"
-    : classifyMemoryFit(hostShareBytes, capacity.systemRamCapacityGb);
+  // The host share must fit host RAM on its own; unknown for one pool or an unplaced override.
+  const hostShareFit: MemoryFitVerdict =
+    singleMemoryPool || estimate.moeOffloadUnmodelled
+      ? "unknown"
+      : classifyMemoryFit(hostShareBytes, capacity.systemRamCapacityGb);
   const combinedFit = classifyMemoryFit(
     totalBytes,
     capacity.totalCapacityGb,
@@ -314,6 +329,8 @@ export function resolveMemoryFit(
       gpuFit,
       rawGpuFit,
       gpuPressured,
+      gpuMostlyFree,
+      floorFitsFree,
       hostPressured,
       contextShrinks,
     }),
@@ -329,6 +346,9 @@ interface AdvisoryVerdicts {
   gpuFit: MemoryFitVerdict;
   rawGpuFit: MemoryFitVerdict;
   gpuPressured: boolean;
+  /** The card is nearly empty, so a tight fit means the model itself needs most of it, not that others use it. */
+  gpuMostlyFree?: boolean;
+  floorFitsFree?: boolean;
   hostPressured: boolean;
   contextShrinks: boolean;
 }
@@ -395,7 +415,7 @@ export function resolveMemoryAdvisory(
   if (estimate.moeOffloadUnmodelled && !verdicts.cpuOnly) {
     return {
       tone: "muted",
-      text: "Expert layers on the CPU are not reflected here. GPU usage may be lower.",
+      text: "A tensor override is not reflected here, so GPU usage may be higher or lower.",
     };
   }
   if (verdicts.cpuOnly) {
@@ -481,11 +501,22 @@ export function resolveMemoryAdvisory(
     };
   }
   if ((verdicts.rawGpuFit === "fits" || verdicts.rawGpuFit === "tight") && verdicts.gpuPressured) {
+    if (verdicts.gpuMostlyFree && !(hasContextFloor(estimate) && !verdicts.floorFitsFree)) {
+      // Nothing else is using the card; the model just needs nearly all of it.
+      return {
+        tone: "muted",
+        text: hasContextFloor(estimate)
+          ? "Will auto resize to fit."
+          : "Needs nearly all of this GPU's memory.",
+      };
+    }
     return {
       tone: "muted",
       text: hasContextFloor(estimate)
-        ? `Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context${estimate.floorCanOffload ? " or run some layers on the CPU" : ""}. Free memory first.`
-        : "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+        ? "Little VRAM is free right now. Free memory first."
+        : estimate.perGpu?.length
+          ? "Little VRAM is free across the selected GPUs. Free memory or try a shorter context."
+          : "Little VRAM is free right now.",
     };
   }
   if (verdicts.contextShrinks) {
@@ -585,4 +616,26 @@ export function resolveDraftCacheNote(
     return `${formatMemoryGb(drafterRuntimeGpuBytes)} on GPU`;
   }
   return undefined;
+}
+
+/** GPUs whose memory a reload releases: undefined for a fresh or VRAM-free resident, null when unknown. */
+export function residentPlacementGpuIds(state: {
+  isActiveModel: boolean;
+  loadedCpuFallback: boolean;
+  loadedGpuLayers: number | null | undefined;
+  loadedGpuIds: readonly number[] | null | undefined;
+  loadedGpuIndexKind: string | null | undefined;
+  loadedSplitRatio?: readonly number[] | null;
+  gpuIndexKind: string | null | undefined;
+}): readonly number[] | null | undefined {
+  if (!state.isActiveModel || state.loadedCpuFallback || state.loadedGpuLayers === 0) {
+    return undefined;
+  }
+  const sameNamespace =
+    state.loadedGpuIndexKind != null && state.loadedGpuIndexKind === state.gpuIndexKind;
+  const ids = state.loadedGpuIds;
+  if (!ids?.length || !sameNamespace) return null;
+  const ratio = state.loadedSplitRatio;
+  // A zero share places nothing on that card, so a reload frees nothing there.
+  return ratio?.length === ids.length ? ids.filter((_, i) => ratio[i] > 0) : ids;
 }

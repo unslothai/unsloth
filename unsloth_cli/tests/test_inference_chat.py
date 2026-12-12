@@ -8,6 +8,8 @@ from __future__ import annotations
 import inspect
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import types
@@ -617,6 +619,13 @@ def test_render_columns_emits_both_answers_with_separator(capsys):
     assert "│" in out
 
 
+def test_render_columns_shows_bracket_text_as_written(capsys):
+    render_columns("base", "- [x] done, then arr[i]", "tuned", "close [/x] tag")
+    out = capsys.readouterr().out
+    assert "[x] done" in out and "arr[i]" in out
+    assert "[/x] tag" in out
+
+
 def test_you_prompt_matches_readline_backend(monkeypatch):
     gnu = types.ModuleType("readline")
     gnu.__doc__ = "Importing this module enables command line editing using GNU readline."
@@ -996,6 +1005,7 @@ def test_catalog_local_folder_entries_keep_safetensors_and_use_id(monkeypatch):
     assert [(e.group, e.name, e.detail, e.model) for e in entries] == [
         ("Downloaded", "Qwen3-0.6B", "", "/models/Qwen3-0.6B"),
         ("Downloaded", "Tiny", "gguf", "/m/Tiny.gguf"),
+        ("Downloaded", "Ollama Qwen", "gguf", "ollama-manifest:%2Fmodels%2Fmanifests%2Fqwen"),
     ]
 
 
@@ -1491,6 +1501,220 @@ def test_chat_drops_a_turn_with_an_incomplete_studio_stream(monkeypatch):
     ]
 
 
+_QWEN = "unsloth/Qwen3-0.6B-GGUF"
+
+
+@pytest.mark.parametrize(
+    "loaded, requested, picked, replacement",
+    [
+        ([], _QWEN, "Q4_K_M", (_QWEN, "Q8_0")),
+        ([], f"{_QWEN}:Q8_0", "Q8_0", ("unsloth/gemma-3-270m-it-GGUF", "Q8_0")),
+        # A low-disk load serves a smaller quant than the one asked for.
+        ([], f"{_QWEN}:Q8_0", "Q4_K_M", (_QWEN, "Q8_0")),
+        # The asked quant is already kept beside another quant of its repo.
+        ([(_QWEN, "Q6_K"), (_QWEN, "IQ2_M")], f"{_QWEN}:IQ2_M", "IQ2_M", (_QWEN, "Q6_K")),
+    ],
+)
+def test_chat_turn_is_not_answered_by_a_model_loaded_elsewhere(
+    loaded, requested, picked, replacement
+):
+    import http.server
+    import threading
+    from urllib.parse import parse_qs, urlparse
+
+    studio = {"slots": list(loaded)}
+
+    def slot_for(name):
+        repo, _, quant = (name or "").partition(":")
+        named = [s for s in studio["slots"] if s == (repo, quant)]
+        return (named or studio["slots"] or [(None, None)])[0]
+
+    class Studio(http.server.BaseHTTPRequestHandler):
+        def _send(
+            self,
+            status,
+            body,
+            content_type = "application/json",
+        ):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            asked = parse_qs(urlparse(self.path).query).get("model", [None])[0]
+            repo, quant = slot_for(asked)
+            status = {"active_model": repo, "model_identifier": f"/models/{repo}/snapshot"}
+            self._send(200, {**status, "is_gguf": bool(repo), "gguf_variant": quant})
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/api/inference/load":
+                repo = payload["model_path"].partition(":")[0]
+                if slot_for(payload["model_path"]) not in studio["slots"][1:]:
+                    studio["slots"][:1] = [(repo, picked)]
+                self._send(200, {"status": "loaded", "model": repo, "is_gguf": True})
+                return
+            repo, _, quant = payload["model"].partition(":")
+            if not any(r == repo and quant in ("", q) for r, q in studio["slots"]):
+                message = f"The model '{payload['model']}' is downloaded but not loaded."
+                self._send(404, {"error": {"message": message, "code": "model_not_found"}})
+                return
+            served = ":".join(slot_for(payload["model"]))
+            chunk = {"choices": [{"delta": {"content": served}, "finish_reason": "stop"}]}
+            sse = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+            self._send(200, sse, "text/event-stream")
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Studio)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    try:
+        backend = HttpChatBackend(f"http://127.0.0.1:{server.server_address[1]}", "token")
+        backend.ensure_loaded(requested, hf_token = None, max_seq_length = None, load_in_4bit = None)
+        turn = [{"role": "user", "content": "hi"}]
+        pinned = f"{_QWEN}:{picked}"
+        assert list(backend.stream(turn, **_STREAM_KWARGS))[-1] == pinned
+
+        studio["slots"] = [replacement]
+        with pytest.raises(RuntimeError, match = re.escape(f"'{pinned}' is downloaded but not")):
+            list(backend.stream(turn, **_STREAM_KWARGS))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+_LOCAL_MODEL = str(Path("/models/qwen3").absolute())
+
+
+@pytest.mark.parametrize(
+    "local, confirmed, replacement, refused",
+    [
+        (_LOCAL_MODEL, True, ("unsloth/gemma-3-270m-it-GGUF", None), True),
+        (_LOCAL_MODEL, True, (_LOCAL_MODEL, "Q8_0"), True),
+        (_LOCAL_MODEL, True, (_LOCAL_MODEL + os.sep, "q4_k_m"), False),
+        # Unsloth does not collapse "..", which can cross a symlink to another checkpoint.
+        (_LOCAL_MODEL, True, (os.path.join(_LOCAL_MODEL, "..", "qwen3"), "Q4_K_M"), True),
+        # A native (dragged-in) load names itself only by label.
+        (_LOCAL_MODEL, True, ("label:Qwen3-0.6B-Q8_0", "Q8_0"), True),
+        ("./qwen3", True, ("unsloth/gemma-3-270m-it-GGUF", None), True),
+        # A bare relative name is a path once it exists, as the server reads it.
+        ("qwen3.gguf", True, ("unsloth/gemma-3-270m-it-GGUF", None), True),
+        # A hub id is left to the server's own refusal and switch-back.
+        (_QWEN, True, ("unsloth/gemma-3-270m-it-GGUF", None), False),
+        # Unconfirmed at load, so a mismatch proves nothing and the turn is sent as before.
+        (_LOCAL_MODEL, False, ("unsloth/gemma-3-270m-it-GGUF", None), False),
+        (_LOCAL_MODEL, True, (None, None), False),
+    ],
+)
+def test_a_path_chat_refuses_a_turn_once_another_model_replaced_it(
+    monkeypatch, tmp_path, local, confirmed, replacement, refused
+):
+    import http.server
+    import threading
+    from urllib.parse import parse_qs, urlparse
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwen3.gguf").touch()
+    resident = (local if confirmed else "qwen3", "Q4_K_M")
+    studio = {"resident": resident, "queries": [], "requests": []}
+
+    class Studio(http.server.BaseHTTPRequestHandler):
+        def _send(
+            self,
+            body,
+            content_type = "application/json",
+        ):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            studio["queries"] += parse_qs(urlparse(self.path).query).get("model", [])
+            checkpoint, quant = studio["resident"]
+            if str(checkpoint).startswith("label:"):
+                status = {"active_model": checkpoint[len("label:") :], "model_identifier": None}
+            else:
+                status = {"active_model": checkpoint, "model_identifier": checkpoint}
+            self._send({**status, "gguf_variant": quant})
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/api/inference/load":
+                self._send({"status": "loaded", "model": payload["model_path"]})
+                return
+            studio["requests"].append(payload["model"])
+            # Like Unsloth, an unloaded path is answered by the resident model.
+            delta = {"delta": {"content": str(studio["resident"])}, "finish_reason": "stop"}
+            sse = f"data: {json.dumps({'choices': [delta]})}\n\ndata: [DONE]\n\n"
+            self._send(sse.encode(), "text/event-stream")
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Studio)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    try:
+        backend = HttpChatBackend(f"http://127.0.0.1:{server.server_address[1]}", "token")
+        backend.ensure_loaded(local, hf_token = None, max_seq_length = None, load_in_4bit = None)
+        turn = [{"role": "user", "content": "hi"}]
+        assert list(backend.stream(turn, **_STREAM_KWARGS))[-1] == str(resident)
+
+        studio["resident"] = replacement
+        if refused:
+            with pytest.raises(RuntimeError, match = r"no longer loaded: .*, not '.*' \(Q4_K_M\)"):
+                list(backend.stream(turn, **_STREAM_KWARGS))
+        else:
+            list(backend.stream(turn, **_STREAM_KWARGS))
+        assert studio["requests"] == [local] * (1 if refused else 2)
+        assert set(studio["queries"]) == (set() if local == _QWEN else {local})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "echoed, served, expected",
+    [
+        ("Qwen3-0.6B-GGUF", _QWEN, f"{_QWEN}:Q8_0"),
+        ("unsloth/qwen3-0.6b-gguf", _QWEN, f"{_QWEN}:Q8_0"),
+        (_QWEN, "unsloth/gemma-3-270m-it-GGUF", _QWEN),
+        ("/models/Qwen3-0.6B-GGUF", "/models/Qwen3-0.6B-GGUF", "/models/Qwen3-0.6B-GGUF"),
+    ],
+)
+def test_the_pin_takes_the_quant_from_the_served_models_status(
+    monkeypatch, echoed, served, expected
+):
+    backend = HttpChatBackend("http://localhost:8888", "token")
+    status = {"active_model": served, "is_gguf": True, "gguf_variant": "Q8_0"}
+    monkeypatch.setattr(backend, "_inference_status", lambda _model: status)
+    assert backend._pinned_model_id(echoed, {"is_gguf": True}, {"model_path": echoed}) == expected
+
+
+def test_inference_reports_a_turn_the_server_refused(monkeypatch):
+    from typer.testing import CliRunner
+    from unsloth_cli import app
+    from unsloth_cli.commands import inference as inference_mod
+
+    class Refusing:
+        def stream(self, *_args, **_kwargs):
+            raise RuntimeError("The model 'm:Q8_0' is downloaded but not loaded.")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(inference_mod, "connect_studio_server", lambda *_a, **_k: Refusing())
+    result = CliRunner().invoke(app, ["inference", "unsloth/Qwen3-0.6B-GGUF", "hi"])
+    assert result.exit_code == 1
+    assert "Error: The model 'm:Q8_0' is downloaded but not loaded." in result.output
+
+
 def _http_stream_body(monkeypatch, max_new_tokens):
     backend = HttpChatBackend("http://localhost:8888", "token")
     bodies = []
@@ -1762,7 +1986,7 @@ def test_http_backend_load_keeps_the_resident_quant(monkeypatch, model, status, 
         payload = None,
         timeout = None,
     ):
-        if path == "/api/inference/status":
+        if path.startswith("/api/inference/status"):
             if status is None:
                 raise OSError("status unavailable")
             return _FakeStatusResponse(status)
@@ -1792,7 +2016,7 @@ def test_http_backend_load_keeps_the_resident_quant_across_windows_path_spelling
         payload = None,
         timeout = None,
     ):
-        if path == "/api/inference/status":
+        if path.startswith("/api/inference/status"):
             return _FakeStatusResponse(resident)
         loads.append(payload)
         return _FakeLoadResponse()
@@ -1821,7 +2045,7 @@ def _untyped_load_payload(
         payload = None,
         timeout = None,
     ):
-        if path == "/api/inference/status":
+        if path.startswith("/api/inference/status"):
             if status is None:
                 raise OSError("status unavailable")
             return _FakeStatusResponse(status)
@@ -2552,7 +2776,7 @@ def test_server_chat_banner_names_the_kept_quant(
         payload = None,
         timeout = None,
     ):
-        if path == "/api/inference/status":
+        if path.startswith("/api/inference/status"):
             return _FakeStatusResponse(resident)
         return _FakeLoadResponse()
 
@@ -3792,3 +4016,141 @@ def test_a_pin_survives_a_symlinked_cache_root(monkeypatch, tmp_path):
     cache_path = configured / "models--org--Two-GGUF"
 
     assert cat._quant_labels("org/Two-GGUF", str(cache_path), str(pinned.resolve())) == "Q6_K"
+
+
+_LITERAL_TAGS = "```regex\n<think>(.*?)</think>\n```"
+
+
+def _sse_frames(reasoning: str, answer: str) -> list:
+    frames = [{"reasoning_content": reasoning}] if reasoning else []
+    frames += [{"content": answer[:13]}, {"content": answer[13:]}]
+    lines = [f"data: {json.dumps({'choices': [{'delta': f}]})}\n".encode() for f in frames]
+    finish = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+    return [*lines, f"data: {json.dumps(finish)}\n".encode(), b"data: [DONE]\n"]
+
+
+def _studio_answering(monkeypatch, reasoning: str):
+    backend = HttpChatBackend("http://localhost:8888", "token")
+    requests = []
+
+    def fake_request(method, path, payload):
+        requests.append(payload["messages"])
+        return _FakeSSEResponse(_sse_frames(reasoning, _LITERAL_TAGS))
+
+    monkeypatch.setattr(backend, "_request", fake_request)
+    return backend, requests
+
+
+def _llama_server_answering(
+    monkeypatch,
+    reasoning: str,
+    answer: str = _LITERAL_TAGS,
+):
+    import contextlib
+
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path()
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    real = LlamaCppBackend.__new__(LlamaCppBackend)
+    real._process = object()
+    real._healthy = True
+    real._port = 48847
+    real._api_key = None
+    real._effective_context_length = 4096
+    real._supports_reasoning = True
+    real._reasoning_always_on = False
+    real._reasoning_style = "enable_thinking"
+    real._supports_preserve_thinking = False
+    real._model_identifier = "unsloth/gemma-4-E2B-it-GGUF"
+    real._gguf_name = None
+    requests = []
+
+    @contextlib.contextmanager
+    def fake_stream(
+        _client,
+        _url,
+        payload,
+        _cancel_event,
+        headers = None,
+        first_token_deadline = None,
+    ):
+        requests.append(payload["messages"])
+        frames = [line.decode() for line in _sse_frames(reasoning, answer)]
+        yield SimpleNamespace(status_code = 200, chunks = frames, close = lambda: None)
+
+    monkeypatch.setattr(real, "_stream_with_retry", fake_stream)
+    monkeypatch.setattr(
+        real,
+        "_iter_text_cancellable",
+        lambda response, _c, first_token_deadline = None: iter(response.chunks),
+    )
+    monkeypatch.setattr(real, "_maybe_recover_from_mtp_crash", lambda *_a, **_k: False)
+    return ChatBackend("gguf", real), requests
+
+
+@pytest.mark.parametrize("reasoning", ["", "Plan the <think> regex."], ids = ["plain", "thought"])
+@pytest.mark.parametrize(
+    "serve", [_studio_answering, _llama_server_answering], ids = ["studio", "no_server"]
+)
+def test_inference_prints_literal_think_tags_in_the_answer(monkeypatch, serve, reasoning):
+    from unsloth_cli.commands import inference as infermod
+
+    backend, _ = serve(monkeypatch, reasoning)
+    monkeypatch.setattr(infermod, "connect_studio_server", lambda *a, **k: backend)
+    monkeypatch.setattr(infermod, "load_chat_backend", lambda *a, **k: backend)
+
+    result = CliRunner().invoke(_inference_app(), ["fake-model", "regex?"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"Assistant:\n{_LITERAL_TAGS}\n"
+
+
+@pytest.mark.parametrize("reasoning", ["", "Plan the <think> regex."], ids = ["plain", "thought"])
+@pytest.mark.parametrize(
+    "serve", [_studio_answering, _llama_server_answering], ids = ["studio", "no_server"]
+)
+def test_chat_history_keeps_literal_think_tags_in_the_answer(monkeypatch, serve, reasoning):
+    backend, requests = serve(monkeypatch, reasoning)
+    monkeypatch.setattr(chatmod, "connect_studio_server", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(_chat_app(), ["fake-model"], input = "regex?\nagain\n/exit\n")
+
+    assert result.exit_code == 0, result.output
+    assert "(.*?)</think>" in result.stdout
+    assert requests[1][1] == {"role": "assistant", "content": _LITERAL_TAGS}
+
+
+def test_chat_history_drops_inline_reasoning_the_server_left_in_a_thinking_turn(monkeypatch):
+    backend, requests = _llama_server_answering(monkeypatch, "", "<think>Plan.</think>Answer.")
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(
+        _chat_app(), ["fake-model", "--no-server"], input = "/think\nhi\nagain\n/exit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert requests[1][1] == {"role": "assistant", "content": "Answer."}
+
+
+@pytest.mark.parametrize("override", ["--no-jinja", "--chat-template-file"])
+def test_chat_history_drops_inline_reasoning_under_a_template_override(monkeypatch, override):
+    backend, requests = _llama_server_answering(monkeypatch, "", "<think>Plan.</think>Answer.")
+    backend._backend._extra_args = [override, *(["t.jinja"] if override.endswith("file") else [])]
+    monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
+    monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
+
+    result = CliRunner().invoke(
+        _chat_app(), ["fake-model", "--no-server"], input = "hi\nagain\n/exit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Plan." not in result.stdout
+    assert requests[1][1] == {"role": "assistant", "content": "Answer."}

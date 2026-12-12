@@ -25,7 +25,7 @@ from storage import research_runs_db as db
 from core.inference.providers import answers_decisions_only, provider_runs_local_tools
 from models.providers import MAX_JSON_SAFE_INTEGER
 from state import run_subscribers, unattended_runs
-from state.tool_policy import get_tool_policy
+from state.tool_policy import get_tool_policy, tools_off_message
 from hub.services.models import account_access
 from storage import mcp_servers_db, providers_db
 from storage.studio_db import get_chat_message, get_chat_thread, upsert_chat_message
@@ -151,7 +151,7 @@ def _require_tools_enabled() -> None:
     """A run searches the web and the knowledge base from the supervisor's task, outside this
     request, so the caller's server-side tool policy is applied before a run is set going."""
     if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
+        raise HTTPException(status_code = 403, detail = tools_off_message())
 
 
 def _sync_assistant(run: dict, text: str | None = None) -> None:

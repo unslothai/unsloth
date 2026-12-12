@@ -8,6 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { orderParentsFirst } from "../src/features/chat/utils/message-order.ts";
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
@@ -79,7 +80,7 @@ test("saving waits for queued prompts, whose temporary tag would still discard t
 });
 
 test("the save covers the whole branch tree, not only the visible path", () => {
-  assert.match(button, /messages: aui\.thread\(\)\.export\(\)\.messages/);
+  assert.match(button, /save: \(\) => saveTemporaryChat\(aui\),/);
   assert.match(persistBody(), /parentId: parentId \?\? null,/);
 });
 
@@ -94,4 +95,130 @@ test("Don't show again is remembered only once a save succeeds", () => {
   assert.ok(save.indexOf("await target.save()") < save.indexOf("if (dontShowAgain) rememberSkipConfirm()"));
   assert.doesNotMatch(save.slice(save.indexOf("catch")), /rememberSkipConfirm/);
   assert.match(button, /if \(skipConfirm\(\)\) void save\(\);\s*else setOpen\(true\);/);
+});
+
+type Original = { sha256: string; sizeBytes: number };
+type Attachment = { id: string; name: string; file?: unknown; original?: Original };
+type Exported = {
+  headId: string;
+  messages: { parentId: string | null; message: { id: string; role: string; attachments?: Attachment[] } }[];
+};
+const originals = loadWithStubs<{
+  savedAttachmentOriginals: (records: { id: string; attachments?: unknown[] }[]) => Map<string, Map<string, Original>>;
+  withSavedAttachmentOriginals: (exported: Exported, saved: Map<string, Map<string, Original>>) => Exported | null;
+}>(new URL("../src/features/chat/attachment-originals.ts", import.meta.url), {
+  "./api/chat-api": {},
+  "@/lib/audio-utils": {},
+  "@/lib/base64-bytes": {},
+});
+const docx: Original = { sha256: "a".repeat(64), sizeBytes: 36_587 };
+
+test("the open thread gets the originals the save uploaded, so the next autosave keeps them", () => {
+  const file = new Blob(["docx"]);
+  const exported: Exported = {
+    headId: "a2",
+    messages: [
+      { parentId: null, message: { id: "u1", role: "user", attachments: [{ id: "doc", name: "r.docx", file }, { id: "txt", name: "n.txt" }] } },
+      { parentId: "u1", message: { id: "a1", role: "assistant" } },
+      { parentId: "a1", message: { id: "u2", role: "user", attachments: [{ id: "doc", name: "same id elsewhere", file }] } },
+    ],
+  };
+  const saved = originals.savedAttachmentOriginals([
+    { id: "u1", attachments: [{ id: "doc", name: "r.docx", original: docx }, { id: "txt", name: "n.txt" }] },
+    { id: "a1" },
+  ]);
+  const patched = originals.withSavedAttachmentOriginals(exported, saved);
+  assert.ok(patched);
+  assert.equal(patched.headId, "a2");
+  assert.deepEqual(patched.messages[0]!.message.attachments, [
+    { id: "doc", name: "r.docx", original: docx },
+    { id: "txt", name: "n.txt" },
+  ]);
+  assert.equal(patched.messages[2], exported.messages[2]);
+  assert.equal(patched.messages[1], exported.messages[1]);
+  assert.equal(exported.messages[0]!.message.attachments![0]!.file, file, "the export is not mutated");
+});
+
+test("a thread that already has every saved original is not re-imported", () => {
+  const exported: Exported = {
+    headId: "u1",
+    messages: [{ parentId: null, message: { id: "u1", role: "user", attachments: [{ id: "doc", name: "r.docx", original: docx }] } }],
+  };
+  const saved = originals.savedAttachmentOriginals([{ id: "u1", attachments: [{ id: "doc", original: docx }] }]);
+  assert.equal(originals.withSavedAttachmentOriginals(exported, saved), null);
+  assert.equal(originals.withSavedAttachmentOriginals(exported, new Map()), null);
+});
+
+function saveWorld() {
+  let finishUpload!: (saved: Map<string, Map<string, Original>>) => void;
+  const persisted: { threadId: string; messages: unknown }[] = [];
+  const events: string[] = [];
+  const chats: Record<string, Exported> = {
+    "temp-1": {
+      headId: "u1",
+      messages: [{ parentId: null, message: { id: "u1", role: "user", attachments: [{ id: "doc", name: "r.docx", file: {} }] } }],
+    },
+    "temp-2": { headId: "v1", messages: [{ parentId: null, message: { id: "v1", role: "user" } }] },
+  };
+  let shown = "temp-1";
+  const aui = {
+    threadListItem: () => ({
+      getState: () => ({ remoteId: shown }),
+      generateTitle: () => events.push(`title ${shown}`),
+    }),
+    thread: () => ({
+      export: () => chats[shown]!,
+      import: (data: Exported) => {
+        events.push(`import ${shown}`);
+        chats[shown] = data;
+      },
+    }),
+  };
+  const { saveTemporaryChat } = loadWithStubs<{ saveTemporaryChat: (aui: unknown) => Promise<void> }>(
+    new URL("../src/features/chat/utils/save-temporary-chat.ts", import.meta.url),
+    {
+      "../attachment-originals": originals,
+      "../runtime-provider": {
+        persistTemporaryThread: (args: { threadId: string; messages: unknown }) => {
+          persisted.push(args);
+          return new Promise((resolve) => (finishUpload = resolve));
+        },
+      },
+      "../stores/chat-runtime-store": {
+        useChatRuntimeStore: { getState: () => ({ setIncognito: (on: boolean) => events.push(`incognito ${on} ${shown}`) }) },
+      },
+      "./chat-history-storage": { isThreadIncognito: (id: string) => id.startsWith("temp-") },
+    },
+  );
+  const saved = new Map([["u1", new Map([["doc", docx]])]]);
+  return {
+    chats,
+    events,
+    persisted,
+    save: () => saveTemporaryChat(aui),
+    show: (id: string) => (shown = id),
+    finish: () => finishUpload(saved),
+  };
+}
+
+test("a save gives the shown chat the uploaded originals, then leaves temporary mode and titles it", async () => {
+  const world = saveWorld();
+  const pending = world.save();
+  assert.equal(world.persisted[0]!.threadId, "temp-1");
+  assert.equal(world.persisted[0]!.messages, world.chats["temp-1"]!.messages, "the whole export is saved");
+  world.finish();
+  await pending;
+  assert.deepEqual(world.events, ["import temp-1", "incognito false temp-1", "title temp-1"]);
+  assert.deepEqual(world.chats["temp-1"]!.messages[0]!.message.attachments, [{ id: "doc", name: "r.docx", original: docx }]);
+});
+
+test("opening another temporary chat during the save leaves that chat untouched", async () => {
+  const world = saveWorld();
+  const second = world.chats["temp-2"];
+  const pending = world.save();
+  world.show("temp-2");
+  world.finish();
+  await pending;
+  assert.deepEqual(world.events, []);
+  assert.equal(world.chats["temp-2"], second);
 });

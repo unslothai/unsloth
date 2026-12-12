@@ -6,6 +6,7 @@ import test from "node:test";
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 import { hasChatFullAccess, withChatFullAccess, type ChatFullAccessGrant } from "../src/features/chat/utils/chat-full-access.ts";
 import { alwaysAllowableApp } from "../src/features/computer-use/summary.ts";
+import { formatBytes } from "../src/features/hub/lib/format.ts";
 
 type Node = StubElement;
 function descendants(node: unknown): Node[] {
@@ -57,6 +58,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/components/ui/alert-dialog": { AlertDialog: "Dialog" },
       "@/features/auth": { getAuthSessionEpoch: () => epoch },
       "@/features/auth/account-session": { useFullAccessAllowed: () => owner },
+      "@/features/hub": { formatBytes },
       "@/features/chat/permission-mode-select": { FullAccessConfirmContent: "FullAccessWarning" },
       "@/features/chat/utils/chat-full-access": { hasChatFullAccess, withChatFullAccess },
       "@/features/chat/api/chat-api": {
@@ -248,4 +250,21 @@ test("an approval parked on a card still drawn for another tool is neither answe
     assert.deepEqual(h.requests, []);
     assert.ok(!nodes.some((node) => node.type === "Button"));
   }
+});
+
+test("the card leaves an automatic decision in flight alone and offers retry after failure", async () => {
+  const h = harness({ alwaysAllowed: ["python"] });
+  Object.assign(h.state.toolConfirmations.call, { rememberedApproval: "pending" });
+  assert.deepEqual(h.render("python"), []);
+  h.runEffects();
+  assert.deepEqual(h.requests, []);
+
+  Object.assign(h.state.toolConfirmations.call, { rememberedApproval: "retry" });
+  const nodes = h.render("python");
+  h.runEffects();
+  assert.deepEqual(h.requests, []);
+  assert.ok(h.get(nodes, "span", "Could not send your decision. Try again."));
+  click(h.get(nodes, "Button", "Allow"));
+  await settle();
+  assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
 });

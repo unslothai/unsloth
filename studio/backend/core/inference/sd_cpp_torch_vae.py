@@ -12,6 +12,10 @@ FLUX.2 pipelines do after their denoise loop: batch-norm denormalize, unpatchify
 Only for FLUX.2 VAE families on a CPU server on x86-64 (the measured case); anything else, or a decode failure,
 keeps sd.cpp's own decode. ``UNSLOTH_SD_CPP_TORCH_VAE=0`` turns it off, ``=1`` also allows other CPU
 architectures. ``STATS`` counts decoded images and fallbacks.
+
+On x86-64 the decoder's upsamplers (nearest 2x + 3x3 conv) are folded at load into ConvTranspose2d(k4, s2, p1), as
+in ``diffusion_vae_strips``; the weight stays NCHW (oneDNN ran a channels_last one 26% slower).
+``UNSLOTH_VAE_UPSAMPLE_FOLD=0`` keeps the stock upsamplers, ``=1`` also folds on other CPU architectures.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 SERVER_FEATURE = "output_latent"
 
 STATS = {"decoded": 0, "fallback": 0}
+FOLD_STATS = {"folded": 0}
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, Any] = {}
 
@@ -51,8 +56,7 @@ def enabled() -> bool:
 
 
 def applies(state: Any, *, layers: Optional[int] = None) -> bool:
-    """True when a CPU server's render should decode the latent here: a FLUX.2 VAE family with its
-    file on disk, one image per latent, and torch plus diffusers present; import-light."""
+    """True if a CPU render decodes here: FLUX.2 VAE on disk, one image, torch and diffusers."""
     if not enabled() or layers:
         return False
     if getattr(state, "device", None) != "cpu" or getattr(state, "server", None) is None:
@@ -101,13 +105,64 @@ def _load_decoder(vae_path: str) -> Any:
         vae.encoder = None
         vae.quant_conv = None
         vae = vae.to(memory_format = torch.channels_last)
+        if _fold_enabled():
+            _fold_upsamplers(vae)
         _CACHE.clear()
         _CACHE[key] = vae
         return vae
 
 
-# Host RAM one torch decode needs: fp32 decoder activations at full resolution (the 128-channel up blocks hold a few
-# [128, H, W] tensors at once) plus the decoder weights. 4.4 GB was the whole Studio-side peak at 1024 px.
+def _fold_enabled() -> bool:
+    from core.inference.diffusion_vae_strips import _fold_mode
+
+    mode = _fold_mode()
+    if mode == "off":
+        return False
+    return mode == "force" or platform.machine().lower() in _DEFAULT_MACHINES
+
+
+def _fold_upsamplers(vae: Any) -> int:
+    """Replace each stock ``Upsample2D`` (nearest 2x, 3x3 conv, p1) of ``vae.decoder`` with the equivalent
+    ConvTranspose2d(k4, s2, p1); returns how many were folded. A non-finite fold keeps the stock upsampler."""
+    import torch
+    from diffusers.models.upsampling import Upsample2D
+
+    from core.inference.diffusion_vae_strips import _fold_ok, folded_upsample_weight
+
+    count = 0
+    for block in getattr(vae.decoder, "up_blocks", None) or ():
+        ups = getattr(block, "upsamplers", None)
+        if not ups:
+            continue
+        for i, up in enumerate(ups):
+            conv = getattr(up, "conv", None)
+            if (
+                type(up) is not Upsample2D
+                or not up.use_conv
+                or up.use_conv_transpose
+                or not up.interpolate
+                or up.norm is not None
+                or not isinstance(conv, torch.nn.Conv2d)
+                or not _fold_ok(conv, conv.weight.new_empty(1, conv.in_channels, 1, 1))
+            ):
+                continue
+            weight = folded_upsample_weight(conv).contiguous()
+            if not bool(torch.isfinite(weight).all()):
+                continue
+            tconv = torch.nn.ConvTranspose2d(
+                conv.in_channels, conv.out_channels, 4, stride = 2, padding = 1,
+                bias = conv.bias is not None, device = "meta",
+            )  # fmt: skip
+            tconv.weight = torch.nn.Parameter(weight, requires_grad = False)
+            if conv.bias is not None:
+                tconv.bias = torch.nn.Parameter(conv.bias.detach().clone(), requires_grad = False)
+            ups[i] = tconv.eval()
+            count += 1
+    FOLD_STATS["folded"] += count
+    return count
+
+
+# fp32 full-res activations (128-channel up blocks) and weights; 4.4 GB peak at 1024 px.
 _DECODE_BYTES_PER_PIXEL = 3072
 _DECODE_FIXED_BYTES = 512 << 20
 _DECODE_RESERVE_BYTES = 1 << 30

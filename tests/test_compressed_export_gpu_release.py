@@ -23,6 +23,7 @@ _WANTED = {
     "_lookup_tensor",
     "_share_tensor",
     "_restore_dispatch_state",
+    "_parameter_homes",
     "_offload_model_for_quantize_subprocess",
     "_restore_model_after_quantize_subprocess",
 }

@@ -145,6 +145,8 @@ export {
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  servedCheckpoint,
+  withoutNamedQuant,
 } from "./lib/model-identity";
 export {
   formatBytes,
@@ -155,7 +157,13 @@ export {
 } from "./lib/format";
 export { ggufVariantDisplayLabel } from "./lib/gguf-variant-sort";
 export { EMBEDDING_TAGS, isGgufLike } from "./lib/hf-model-meta";
-export { matchTokens, tokenizeQuery } from "./lib/search-text";
+export {
+  matchTokens,
+  modelSearchQuery,
+  modelSearchTerms,
+  modelSearchTermsFor,
+  tokenizeQuery,
+} from "./lib/search-text";
 export {
   DeleteConfirmDialog,
   UpdateConfirmDialog,

@@ -22,6 +22,7 @@ import test from "node:test";
 import {
   codeToolCanRun,
   selectCodeToolNames,
+  selectedToolsRunInStudio,
 } from "../src/features/chat/api/code-tool-placement.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -82,8 +83,7 @@ test("a provider with no sandbox uses Unsloth's own tools", () => {
 });
 
 test("edit_file is local-only, never a stand-in for a hosted sandbox", () => {
-  // It must not creep into the hosted branch just because the Tools pill is
-  // what turns it on.
+  // edit_file must not creep into the hosted branch just because the Tools pill turns it on.
   for (const hosted of [true, false]) {
     const names = selectCodeToolNames({
       codeToolsEnabled: true,
@@ -156,8 +156,7 @@ test("response details record Code from the placement, local or hosted", () => {
 
 // ── Whether the pill is offered at all ─────────────────────────────
 
-// Keying the Tools pill on the Unsloth-tools flag offered it everywhere, even where nothing runs,
-// so the user got a lit toggle that sent enable_tools: false.
+// The Unsloth-tools flag offered it even where nothing runs, sending enable_tools: false.
 
 test("a model with its provider's sandbox can run code", () => {
   assert.equal(
@@ -223,4 +222,45 @@ test("the pill is offered exactly when the placement sends something", () => {
       );
     }
   }
+});
+
+test("the tool-calls-paused notice counts only tools Unsloth runs, not the provider's hosted ones", () => {
+  const off = {
+    toolsEnabled: false,
+    codeToolsEnabled: false,
+    deepResearchEnabled: false,
+    external: true,
+    supportsStudioTools: true,
+    hostedCodeExecutionForThisTurn: false,
+    providerHostsCodeExecution: false,
+  };
+  assert.equal(selectedToolsRunInStudio({ ...off, external: false, codeToolsEnabled: true }), true);
+  assert.equal(
+    selectedToolsRunInStudio({
+      ...off,
+      codeToolsEnabled: true,
+      hostedCodeExecutionForThisTurn: true,
+      providerHostsCodeExecution: true,
+    }),
+    false,
+  );
+  assert.equal(selectedToolsRunInStudio({ ...off, codeToolsEnabled: true }), true);
+  assert.equal(selectedToolsRunInStudio({ ...off, toolsEnabled: true }), true);
+  assert.equal(
+    selectedToolsRunInStudio({ ...off, toolsEnabled: true, supportsStudioTools: false }),
+    false,
+  );
+  assert.equal(selectedToolsRunInStudio(off), false);
+});
+
+test("both the single and the compare composer show the tool-calls-paused notice", () => {
+  assert.match(readSrc("components/assistant-ui/thread.tsx"), /<ToolCallsPausedNotice \/>/);
+  assert.match(
+    COMPOSER_SOURCE,
+    /<ToolCallsPausedNotice\s+checkpoints=\{\[model1\?\.id, model2\?\.id\]/,
+  );
+  assert.match(
+    readSrc("features/chat/tool-calls-paused-notice.tsx"),
+    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+  );
 });

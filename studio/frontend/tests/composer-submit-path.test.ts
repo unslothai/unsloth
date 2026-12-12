@@ -378,13 +378,13 @@ test("main, edit and comparison composers use the setting and expose settings ac
     /const onRightControlsQueue = useCallback\(\s*\(\) => formRef\.current\?\.requestSubmit\(\),/,
   );
   assert.match(text, /onQueueClick=\{onRightControlsQueue\}/);
-  assert.match(text, /scrollTarget: "chat-composer"/);
+  assert.match(text, /scrollTarget: "chat-menu"/);
   const compare = readSrc("features/chat/shared-composer.tsx");
   assert.match(
     compare,
     /composerSubmitIntent\(\s*imeKey \? composerKeyEventForImeSubmit\(e\) : e,\s*sendShortcut,\s*text,?\s*\)/,
   );
-  assert.match(compare, /scrollTarget: "chat-composer"/);
+  assert.match(compare, /scrollTarget: "chat-menu"/);
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,

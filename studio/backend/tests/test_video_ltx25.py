@@ -1544,6 +1544,34 @@ def test_a_cancel_during_the_upsample_skips_stage_two():
     assert len(pipe.calls) == 1
 
 
+def test_upsampler_partial_move_rolls_back_before_retry(monkeypatch):
+    import torch
+
+    class Partial(_OffloadedUpsampler):
+        other = torch.device("meta")
+
+        def to(self, device):
+            super().to(device)
+            if len(self.moves) == 1:
+                raise torch.OutOfMemoryError("second parameter")
+            self.other = self.param.device
+            return self
+
+        def __call__(self, latents):
+            assert self.param.device == self.other == latents.device
+            return super().__call__(latents)
+
+    up = Partial()
+    pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
+    with pytest.raises(torch.OutOfMemoryError, match = "second parameter"):
+        v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 1
+    assert up.param.device == up.other == torch.device("meta")
+    v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 3
+    assert up.moves == [torch.device("cpu"), torch.device("meta")] * 2
+
+
 def test_an_offloaded_upsampler_goes_back_where_it_was():
     import torch
 
@@ -3442,3 +3470,86 @@ def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(mo
     with pytest.raises(v25.TextEncoderWorkerError):
         client.encode(["r"], 2)
     assert client.stop_if_busy() is False and closed == [True]
+
+
+def _partial_move_model(monkeypatch, fail):
+    """Real ``Module.to`` (float64 = card, float32 = home); ``layers[1]`` raises after earlier modules moved. ``cpu:0``
+    is neither ``"cpu"`` nor a discrete card, so the worker takes the plain ``model.to`` onload as on MPS."""
+    import torch
+
+    model = _stack_model()
+    lang = model.model.language_model
+    events = []
+    armed = [fail]
+    real_apply = type(lang.layers[1])._apply
+
+    def apply(fn, *args, **kwargs):
+        if armed[0] is not None:
+            armed[0], exc = None, armed[0]
+            raise exc
+        return real_apply(lang.layers[1], fn, *args, **kwargs)
+
+    monkeypatch.setattr(lang.layers[1], "_apply", apply)
+
+    def move(device):
+        events.append(f"to:{device}")
+        return torch.nn.Module.to(model, torch.float32 if device == "cpu" else torch.float64)
+
+    real_forward = model.forward
+
+    def forward(*args, **kwargs):
+        events.append("forward")
+        return real_forward(*args, **kwargs)
+
+    monkeypatch.setattr(model, "to", move)
+    monkeypatch.setattr(model, "forward", forward)
+    return model, events
+
+
+@pytest.mark.parametrize("kind", ["oom", "error"])
+def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
+    """A plain ``model.to`` onload failing part way returns every weight home: OOM retries on the CPU, else raises."""
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    fail = (
+        torch.OutOfMemoryError("out of memory during move")
+        if kind == "oom"
+        else ValueError("transfer failed")
+    )
+    model, events = _partial_move_model(monkeypatch, fail)
+    reference = _stack_model()
+    config = {"device": "cpu:0", "resident": False}
+    assert worker._encode_plan(config, model) == ("cpu:0", None)
+
+    if kind == "oom":
+        embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+        assert device == "cpu"
+    else:
+        with pytest.raises(ValueError, match = "transfer failed"):
+            worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert events[:2] == ["to:cpu:0", "to:cpu"]
+    assert all(t.dtype == torch.float32 for t in model.state_dict().values())
+    ref_embeds, ref_mask, _ = worker._encode_on(
+        _FakeTokenizer(), reference, {"device": "cpu", "resident": False}, ["a fox"], 6
+    )
+    if kind == "oom":
+        assert torch.equal(embeds, ref_embeds) and torch.equal(mask, ref_mask)
+    events.clear()
+    again, again_mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
+    assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
+    assert torch.allclose(again.float(), ref_embeds.float(), atol = 1e-5)
+    assert torch.equal(again_mask, ref_mask)
+
+
+def test_te_whole_move_success_path_order_is_unchanged(monkeypatch):
+    import torch
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    model, events = _partial_move_model(monkeypatch, None)
+    config = {"device": "cpu:0", "resident": False}
+    embeds, mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox", "b"], 6)
+    assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
+    assert all(t.dtype == torch.float32 for t in model.state_dict().values())

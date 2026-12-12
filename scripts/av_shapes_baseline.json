@@ -1328,6 +1328,7 @@
       "reason": "`unsloth start` runs the agent vendor's own documented installer on request, after telling the user; the text is the vendor's command.",
       "digests": {
         "4b8d7b4895eacb82": 1,
+        "a4861d649d35e276": 1,
         "c709a3f82ed292ba": 1,
         "dad9884ace4523c9": 1
       }
@@ -1338,6 +1339,7 @@
       "severity": "warn",
       "reason": "pre-existing warning",
       "digests": {
+        "21264782677e877f": 1,
         "32dcdde5a81b1349": 1,
         "36989551217b4940": 1,
         "71d2cf5b28f85920": 1,

@@ -50,7 +50,7 @@ test("hub README badge rows are marked, not matched with :has()", () => {
   assert.doesNotMatch(hub, /:has\(> a:nth-of-type/);
   assert.equal(
     hub.match(/\.hub-readme-prose :is\(p, div\)\[data-badge-row\]/g)?.length,
-    4,
+    5,
   );
   assert.match(
     readSrc("features/hub/lib/badge-rows.ts"),
@@ -72,8 +72,7 @@ test("the Windows page blur learns about the sidebar frame from the root, not a 
     root,
     /data-slot="page-wallpaper-blur"\s+\/\/[^\n]*\n\s+data-sidebar-frame=\{\(pinned && !mobileShell\) \|\| undefined\}/,
   );
-  // The flag mirrors AppSidebar's own condition (windowsWallpaperPage already implies the in-page titlebar,
-  // which Windows and Linux share).
+  // Mirrors AppSidebar's condition; windowsWallpaperPage already implies the in-page titlebar.
   assert.match(
     readSrc("components/app-sidebar.tsx"),
     /data-windows-glass-frame=\{\(pinned && usesCustomTitlebar\) \|\| undefined\}/,

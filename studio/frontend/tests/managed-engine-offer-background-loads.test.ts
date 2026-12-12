@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 import { DEFAULT_ENGINE_LAUNCH_FIELDS } from "../src/features/chat/lib/engine-launch-fields.ts";
+import { engineDisplayName } from "../src/lib/managed-engine.ts";
 
 const OFFER = {
   quantization: "compressed-tensors",
@@ -71,7 +72,7 @@ const paneDecisionBody = new AsyncFunction(
   "deps",
   `const { sel, compareModelDisplayName, confirmManagedEngineIfNeeded, validateModel, panePayload,
      throwIfCompareCancelled, compareSignal, ownConfig, reconcilePersistedGpuIds,
-     DEFAULT_ENGINE_LAUNCH_FIELDS } = deps;
+     DEFAULT_ENGINE_LAUNCH_FIELDS, engineDisplayName } = deps;
    let paneEngineFields = { engine: paneEngine };
    ${composer.slice(paneStart, paneEnd)}
    return paneEngineFields;`,
@@ -104,6 +105,7 @@ async function paneDecision(
     ownConfig,
     reconcilePersistedGpuIds: (ids: number[] | null) => ids,
     DEFAULT_ENGINE_LAUNCH_FIELDS,
+    engineDisplayName,
   });
   return { fields, asked, revalidated, validation };
 }

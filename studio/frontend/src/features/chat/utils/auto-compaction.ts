@@ -3,7 +3,7 @@
 
 /**
  * Local GGUF, MLX, NPU and managed engine auto-compaction is on or off only; the server chooses how it
- * compacts (UNSLOTH_CONTEXT_POLICY, default "checkpoint").
+ * compacts (UNSLOTH_CONTEXT_POLICY, default "checkpoint"), except that character chats ask for rolling.
  */
 
 export const DEFAULT_AUTO_COMPACT_ENABLED = true;
@@ -16,8 +16,11 @@ export function ggufCompactionRequestFields(options: {
   autoCompactEnabled: boolean;
   // /compact: asked for by the user, so it applies with auto-compaction off too
   compactNow?: boolean;
+  // Character chats: rolling, since a checkpoint would turn old roleplay lines into standing instructions.
+  rolling?: boolean;
 }): {
   context_overflow?: "error" | "truncate_oldest";
+  context_policy?: "rolling";
   compact_context?: true;
 } {
   if (
@@ -35,6 +38,7 @@ export function ggufCompactionRequestFields(options: {
     // explicit error avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact
     return { context_overflow: "error" };
   }
+  if (options.rolling) return { context_overflow: "truncate_oldest", context_policy: "rolling" };
   // omit context_policy so the server applies UNSLOTH_CONTEXT_POLICY
   return { context_overflow: "truncate_oldest" };
 }
@@ -48,10 +52,6 @@ const API_COMPACTION_THRESHOLD_MAX = 2_000_000;
 export const AUTO_COMPACT_TOKENS_MIN = 1_000;
 // No widely used model has a window past 1M; the request schema itself allows more.
 export const AUTO_COMPACT_TOKENS_MAX = 1_200_000;
-
-// Server-side compaction limits, mirrored from external_provider.py so the meter marks the real trigger.
-const NATIVE_COMPACTION_DEFAULT_MAX = 200_000;
-const ANTHROPIC_COMPACTION_MIN = 50_000;
 
 export function normalizeAutoCompactTokens(value: unknown): number | undefined {
   if (
@@ -198,33 +198,18 @@ function requestedCompactionThreshold(
   };
 }
 
-/**
- * Where a cloud chat compacts, in tokens, for the context meter. Anthropic and OpenAI compact
- * server-side: 200K at most unless the connection sets its own trigger, and never below
- * Anthropic's 50K floor.
- */
 export function cloudCompactionTrigger(options: {
-  providerType: string | null | undefined;
   contextLength: number | null | undefined;
   autoCompactTokens?: number | null;
   autoCompactPercent?: number | null;
 }): number | null {
-  const requested = requestedCompactionThreshold(
-    options.contextLength,
-    options.autoCompactTokens,
-    options.autoCompactPercent,
+  return (
+    requestedCompactionThreshold(
+      options.contextLength,
+      options.autoCompactTokens,
+      options.autoCompactPercent,
+    )?.threshold ?? null
   );
-  if (!requested) return null;
-  let trigger = requested.threshold;
-  const native =
-    options.providerType === "anthropic" || options.providerType === "openai";
-  if (native && !requested.uncapped) {
-    trigger = Math.min(trigger, NATIVE_COMPACTION_DEFAULT_MAX);
-  }
-  if (options.providerType === "anthropic") {
-    trigger = Math.max(trigger, ANTHROPIC_COMPACTION_MIN);
-  }
-  return trigger;
 }
 
 export function apiCompactionRequestFields(options: {

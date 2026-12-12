@@ -145,13 +145,35 @@ def test_unpin_returns_the_denoiser_to_the_rotation():
     assert calls == [("to", "cpu"), ("disable",), ("enable", "cuda", "40GB")]
 
 
-def test_streamed_conditioner_tier_keeps_the_eager_tier_of_the_rotation_it_replaces():
+def test_resident_bf16_denoiser_compiles_by_default(monkeypatch):
+    from core.inference import video as vid
+
+    monkeypatch.delenv(vid.H3_DENSE_COMPILE_ENV, raising = False)
+    assert vid._h3_dense_compile_held() is False
+    for value in ("1", "on", "true", ""):
+        monkeypatch.setenv(vid.H3_DENSE_COMPILE_ENV, value)
+        assert vid._h3_dense_compile_held() is False
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no", " OFF "])
+def test_opt_out_keeps_the_resident_bf16_denoiser_eager(monkeypatch, value):
+    from core.inference import video as vid
+    monkeypatch.setenv(vid.H3_DENSE_COMPILE_ENV, value)
+    assert vid._h3_dense_compile_held() is True
+
+
+def test_streamed_conditioner_tier_compiles_unless_opted_out():
     from core.inference import video as vid
 
     src = inspect.getsource(vid.VideoBackend)
     start = src.index("pin_plan = _h3_dense_pin_plan(")
-    held = src.index("dense_compile_held = bool(denoiser_pinned)", start)
-    assert held < src.index("video.h3_denoiser_placement: %.1f GB free is under", start)
+    rotation_log = src.index("video.h3_denoiser_placement: %.1f GB free is under", start)
+    # 96 GB cards compile by default; the tier only the built-VAE sizing admits (80 GB) holds it unless opted in.
+    held = src.index(
+        "dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held(", start
+    )
+    assert held < rotation_log
+    assert "dense_compile_held = bool(denoiser_pinned)\n" not in src[start:rotation_log]
     gate = src.index("if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:")
     assert src.index("effective_speed = SPEED_EAGER", gate) < src.index(
         "snapshot_backend_flags()", gate
@@ -179,7 +201,14 @@ class _Hook:
 def _demote_fixture(monkeypatch, available_mib):
     import torch
 
-    cm = pytest.importorskip("diffusers.modular_pipelines.components_manager")
+    import sys
+    import types
+
+    # A stand-in module, not importorskip: an earlier diffusers import that cached xformers as available
+    # makes the real import raise under hide_xformers_built_for_another_torch, which skipped these tests.
+    cm = types.ModuleType("diffusers.modular_pipelines.components_manager")
+    cm.custom_offload_with_hook = None
+    monkeypatch.setitem(sys.modules, cm.__name__, cm)
 
     from core.inference import diffusion_memory
     from core.inference import video as vid
@@ -226,3 +255,112 @@ def test_request_guard_tries_the_rotation_before_refusing():
     refuse = src.index('f"MiniMax-H3 needs about {required_vram_gb:.1f} GB available "')
     assert demote < refuse
     assert "required_vram_gb = rotation_gb" in src[demote:refuse]
+
+
+def _compiled_denoiser():
+    import torch
+
+    from core.inference.diffusion_speed import guard_compiled_blocks
+
+    class _Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(self, x):
+            return self.lin(x)
+
+    denoiser = torch.nn.Module()
+    denoiser.blocks = torch.nn.ModuleList([_Block(), _Block()])
+    for block in denoiser.blocks:
+        block.compile(dynamic = True)
+    assert guard_compiled_blocks(denoiser) == 2
+    denoiser._unsloth_regional_compile_kwargs = {"dynamic": True}
+    return denoiser
+
+
+def _pinned_state(vid):
+    from core.inference.diffusion_auto_policy import build_resolved_record
+    reason = "regional compile over the resident bf16 denoiser"
+    return vid._VideoLoadState(
+        pipe = None,
+        family = _family(),
+        repo_id = "MiniMaxAI/MiniMax-H3",
+        base_repo = "MiniMaxAI/MiniMax-H3",
+        device = "cuda",
+        dtype = "bfloat16",
+        kind = "pipeline",
+        speed_mode = "default",
+        speed_optims = ("compiled", "tf32"),
+        denoiser_pinned = True,
+        te_streamed = True,
+        resolved = build_resolved_record(
+            {
+                "memory_mode": (
+                    None,
+                    "auto",
+                    "MiniMax-H3 ComponentsManager auto CPU offload"
+                    "; the pre-quantized denoiser stays resident"
+                    "; the conditioner streams leaf by leaf (group offload)",
+                ),
+                "speed_mode": ("default", "default", reason),
+            }
+        ),
+    )
+
+
+def test_demoting_a_compiled_resident_denoiser_runs_it_eager_and_says_so(monkeypatch):
+    vid, pipe, manager, _ = _demote_fixture(monkeypatch, 200_000)
+    denoiser = _compiled_denoiser()
+    manager.components["transformer_1"] = denoiser
+    state = _pinned_state(vid)
+    assert vid._h3_dense_demote(pipe, denoiser, state = state)
+    assert manager.model_hooks[-1].model is denoiser
+    assert all(block._compiled_call_impl is None for block in denoiser.blocks)
+    assert state.denoiser_pinned is False
+    assert "compiled" not in state.speed_optims and "tf32" in state.speed_optims
+    assert state.resolved["speed_mode"]["reason"] == (
+        "lossless optimisations only; the denoiser is in the CPU-offload rotation"
+    )
+    # Same record a load that placed the denoiser in the rotation writes.
+    assert state.speed_mode == "eager" and state.resolved["speed_mode"]["value"] == "eager"
+    assert state.resolved["memory_mode"]["reason"] == (
+        "MiniMax-H3 ComponentsManager auto CPU offload"
+        "; the denoiser is in the CPU-offload rotation"
+        "; the conditioner streams leaf by leaf (group offload)"
+    )
+    # Nothing reads the demoted denoiser as compiled any more
+    from core.inference.diffusion_cfg_batch import compiled_denoiser
+    from core.inference.diffusion_speed import compiled_dits_active
+
+    assert compiled_denoiser(denoiser) is None
+    assert not compiled_dits_active(type("P", (), {"transformer": denoiser})())
+    assert "_unsloth_regional_compile_kwargs" not in denoiser.__dict__
+
+
+def test_refused_demote_keeps_the_compiled_pin(monkeypatch):
+    vid, pipe, manager, _ = _demote_fixture(monkeypatch, 1)
+    denoiser = _compiled_denoiser()
+    manager.components["transformer_1"] = denoiser
+    state = _pinned_state(vid)
+    assert not vid._h3_dense_demote(pipe, denoiser, state = state)
+    assert all(block._compiled_call_impl is not None for block in denoiser.blocks)
+    assert "_unsloth_compile_guard" in denoiser.__dict__
+    assert state.denoiser_pinned is True and "compiled" in state.speed_optims
+    assert state.speed_mode == "default"
+
+
+def test_demoting_an_eager_denoiser_only_updates_the_record(monkeypatch):
+    vid, pipe, manager, denoiser = _demote_fixture(monkeypatch, 200_000)
+    state = _pinned_state(vid)
+    object.__setattr__(state, "speed_optims", ("tf32",))
+    assert vid._h3_dense_demote(pipe, denoiser, state = state)
+    assert state.denoiser_pinned is False and state.speed_optims == ("tf32",)
+
+
+def test_request_guard_hands_the_load_state_to_the_demote():
+    from core.inference import video as vid
+
+    src = inspect.getsource(vid.VideoBackend)
+    demote = src.index("_h3_dense_demote(\n")
+    assert "state = state," in src[demote : src.index("):", demote)]

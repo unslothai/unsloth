@@ -64,8 +64,7 @@ _STATS = {
 }
 # device -> [limit bytes, used bytes]
 _BUDGET = {}
-# device -> {"main_peak": peak reserved bytes the run needs beside the cache, "cum_peak": last seen
-# max_memory_reserved, "max_used": most cache held since the last optimizer step}
+# main_peak (peak beside the cache), cum_peak (last reserved), max_used (cache since step).
 _DEVICE = {}
 # Process state: armed after the first optimizer step; disabled for good after an out of memory error.
 _STATE = {
@@ -82,6 +81,8 @@ _STATE = {
     "quadratic": False,
 }
 _MEMOS = weakref.WeakSet()
+# Set on non-adapter weight quantizers only: activation quantizers of the same class keep autocast.
+_BASE_WEIGHT = "_unsloth_qat_base_weight"
 _MARGIN_MIN = 512 * 1024 * 1024
 _MARGIN_FRACTION = 0.05
 _PLAIN_TENSOR_TYPES = (torch.Tensor, torch.nn.Parameter)
@@ -197,9 +198,7 @@ def _rebudget():
         free, total, reserved, allocated, peak = stats
         state = _DEVICE.setdefault(device, {"main_peak": 0, "cum_peak": 0, "max_used": 0})
         if peak > state["cum_peak"]:
-            # A new high water mark since the last step. The cache fills during the first forward after
-            # a step (every weight was already seen), before the logits / backward / optimizer peaks,
-            # so it is full at the peak; eval mode peaks hold no cache and need no room for one.
+            # Cache is full at peak (it fills in the first forward); eval peaks need no room.
             state["main_peak"] = max(state["main_peak"], peak - max(state["max_used"], budget[1]))
         state["cum_peak"] = peak
         limit = _cache_limit(
@@ -223,6 +222,13 @@ def _on_optimizer_step(optimizer, args, kwargs):
     if not _MEMOS or _mode() in ("0", "false", "off"):
         return
     if not _STATE["armed"] and _STATE["steps"] < _steps_before_arming():
+        return
+    from ..kernels.dequant_cache import _GC_SKIP_WAIT_MAX, _checkpoint_skip_pending
+
+    waits = _STATE.get("gc_skip_waits", 0)
+    if not _STATE["armed"] and waits < _GC_SKIP_WAIT_MAX and _checkpoint_skip_pending():
+        # A checkpoint_skip_layers = "auto" plan has not run a step with its kept layers yet.
+        _STATE["gc_skip_waits"] = waits + 1
         return
     try:
         _rebudget()
@@ -370,9 +376,11 @@ def _memo_forward(quantizer, w, forward):
         if _STATE["live"]:
             _drop_all()  # switched off mid-run: give the cached copies back
         return forward(quantizer, w)
+    if not getattr(quantizer, "enabled", True):
+        # Switched off for a moment (QAT distillation teacher): pass through and keep the cached copy.
+        return forward(quantizer, w)
     if _STATE["disabled"] or not quantizer.training:
-        # After an out of memory error, or in eval mode (evaluation, generation): free every cached
-        # weight so these phases have the memory they had without the cache, and pass through.
+        # After out of memory or in eval mode, free every cached weight and pass through.
         if _STATE["live"]:
             if not _STATE["disabled"]:
                 _STATS["eval_drops"] += 1
@@ -393,7 +401,6 @@ def _memo_forward(quantizer, w, forward):
         return forward(quantizer, w)
     out = forward(quantizer, w)
     if not same:
-        # First sighting of this tensor: remember it; cache on the next call with the same tensor.
         memo.drop()
         try:
             memo.storage = weakref.ref(storage)
@@ -435,11 +442,18 @@ def _patch_quantizer_class(cls):
     forward = None if owner is None else owner.__dict__["forward"]
     if forward is None or getattr(forward, "_unsloth_qat_weight_memo", False):
         return
+    from ._qat_lora_merged import _no_autocast
 
     def memo_forward(self, w):
-        if torch.compiler.is_compiling():
-            return forward(self, w)
-        return _memo_forward(self, w, forward)
+        if not self.__dict__.get(_BASE_WEIGHT, False):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, forward)
+        # As the export: fp16 autocast runs torchao's reciprocal in fp32, one int step off on some weights.
+        with _no_autocast(w):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, forward)
 
     memo_forward._unsloth_qat_weight_memo = True
     memo_forward.__wrapped__ = forward
@@ -504,9 +518,9 @@ def _patch_peft_merge():
 
 
 def install_qat_weight_memo(model):
-    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one. Idempotent."""
-    if _mode() in ("0", "false", "off"):
-        return 0
+    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one, and
+    quantize those weights with autocast off (also with the cache off). Idempotent."""
+    memo_on = _mode() not in ("0", "false", "off")
     try:
         from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
     except Exception:
@@ -517,10 +531,15 @@ def install_qat_weight_memo(model):
         if not isinstance(quantizer, FakeQuantizerBase) or _is_adapter_name(name):
             continue
         _patch_quantizer_class(type(quantizer))
+        quantizer.__dict__[_BASE_WEIGHT] = True
+        if not memo_on:
+            continue
         if not isinstance(quantizer.__dict__.get("_unsloth_qat_weight_memo"), _WeightMemo):
             quantizer.__dict__["_unsloth_qat_weight_memo"] = _WeightMemo()
             new += 1
         count += 1
+    if not memo_on:
+        return 0
     if new:
         _rearm_for_new_model()
     if count:
