@@ -111,8 +111,6 @@ def test_bf16_p025_example_rounds_in_accumulator_precision():
 
 
 def test_tp_mode_refuses_sdpa_dropout_through_a_wrapped_sdpa(monkeypatch):
-    """Wrappers of F.scaled_dot_product_attention (ROCm self-check, cuDNN fixes) must not hide
-    attention dropout from the tensor parallel mode: torch passes the mode the builtin."""
     original = F.scaled_dot_product_attention
 
     def wrapped(*args, **kwargs):

@@ -3182,9 +3182,7 @@ _ROCM_SDPA_GUARD_FLAG = "_unsloth_rocm_sdpa_guard"
 
 
 def _install_rocm_sdpa_guard():
-    """ROCm: Hugging Face attention (FastModel, full finetuning and its compiled decoder blocks) calls
-    torch.nn.functional.scaled_dot_product_attention itself, so kernels refused by rocm_sdpa_check are
-    kept out of that call too. A passing verdict leaves the call as is; compiled, the verdict is a constant."""
+    """Hugging Face attention calls F.scaled_dot_product_attention itself: guard it too. Compiled, the verdict is a constant."""
     original = F.scaled_dot_product_attention
     if not _ROCM_SDPA_GUARD or getattr(original, _ROCM_SDPA_GUARD_FLAG, False):
         return

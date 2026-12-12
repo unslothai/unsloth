@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ROCm GPU: a refused AOTriton kernel stays out of Hugging Face SDPA attention, eager and compiled."""
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytestmark = pytest.mark.skipif(
     torch.version.hip is None or not has_real_cuda(), reason = "needs a real ROCm GPU"
@@ -33,7 +32,7 @@ def _fused_ops(compiled):
     q = torch.randn(2, 8, 256, 64, **kw)
     k = torch.randn(2, 4, 256, 64, **kw)
     v = torch.randn(2, 4, 256, 64, **kw)
-    step(q, k, v).float().sum().backward()  # warm up / compile outside the profile
+    step(q, k, v).float().sum().backward()
     with torch.profiler.profile(activities = [torch.profiler.ProfilerActivity.CPU]) as prof:
         out = step(q, k, v)
         out.float().sum().backward()
