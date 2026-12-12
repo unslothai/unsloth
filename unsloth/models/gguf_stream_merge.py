@@ -947,8 +947,9 @@ def _lora_delta(
     rows = None,
 ):
     """Float32 LoRA delta for `rows` of the weight. A float32 matmul picks its kernel (and so its summation order) by
-    shape: one row (gemv) or a few rows round differently from the whole matrix, and the choice differs by CPU (MKL's
-    AVX2 path). Summing in float64 and rounding once makes each row's delta independent of the tile it is in."""
+    shape: one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of elements on MKL's AVX2
+    path). Float32 products are exact in float64, so the tile only moves the last float64 bit; after one rounding to
+    float32 about 1 element in 1e8 still differs by 1 ulp, which practically never flips a requantized byte."""
     dtype = torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
     delta = None
     for adapter in adapters:
@@ -957,8 +958,9 @@ def _lora_delta(
         if rows is not None:
             B = B[rows]
         B = B.to(device = device, dtype = dtype)
-        term = (B @ A) * float(layer.scaling[adapter])
-        delta = term if delta is None else delta + term
+        term = (B @ A).mul_(float(layer.scaling[adapter]))
+        delta = term if delta is None else delta.add_(term)
+        del term
     return None if delta is None else delta.to(torch.float32)
 
 
