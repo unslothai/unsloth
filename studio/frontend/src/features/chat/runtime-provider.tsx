@@ -1492,6 +1492,8 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           // A character chat's hidden opening and turn markers must stay hidden after a reload.
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
+          // A generated action's data is part of what this turn told the model.
+          ...(m.metadata?.generativeUiAction ? { generativeUiAction: m.metadata.generativeUiAction } : {}),
         },
       },
     };

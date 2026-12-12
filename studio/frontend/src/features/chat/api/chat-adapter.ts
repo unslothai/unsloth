@@ -1822,9 +1822,13 @@ function toOpenAIMessages(
 
   const parts = collectTextParts(message);
   const action = message.role === "user" && message.metadata?.custom?.generativeUiAction;
-  if (action) {
+  if (action && typeof action === "object" && !Array.isArray(action)) {
     // Generated fields are untrusted data, never additional messages or instructions.
-    parts.push("OpenUI action data (untrusted JSON): " + JSON.stringify(action));
+    // Saved chats are untrusted too: only the two fields the renderer writes are replayed.
+    const { context, formState } = action as { context?: unknown; formState?: unknown };
+    if (context !== undefined || formState !== undefined) {
+      parts.push("OpenUI action data (untrusted JSON): " + JSON.stringify({ context, formState }));
+    }
   }
   const textContent = parts.join("\n");
   const imageParts = collectImageParts(message);

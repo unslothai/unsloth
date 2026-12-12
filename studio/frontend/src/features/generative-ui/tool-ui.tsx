@@ -162,7 +162,10 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
       }
       const context = params?.context;
       const hasFields = formState && Object.keys(formState).length > 0;
-      const action = context !== undefined || hasFields ? { context, formState } : undefined;
+      const action =
+        context !== undefined || hasFields
+          ? { context, formState: hasFields ? formState : undefined }
+          : undefined;
       try {
         // Append a user turn directly so the composer draft and displayed text stay separate.
         aui.thread().append({
