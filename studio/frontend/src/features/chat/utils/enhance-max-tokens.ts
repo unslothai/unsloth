@@ -3,8 +3,7 @@
 
 const MAX_TOKENS = 2048;
 
-// Unset, a local backend gives the rewrite whatever window the prompt leaves;
-// a draft's length can exceed it. A provider's own minimum can sit above the cap.
+// Unset: a local backend sizes it to the window left after the prompt.
 export function enhanceMaxTokens(
   external: boolean,
   baseMaxTokens: number | undefined,
