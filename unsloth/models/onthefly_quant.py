@@ -180,7 +180,6 @@ def _truthy_env(name, default = True):
 
 
 def _auto_target_device(arguments):
-    """device_map's single GPU, resolved as the float8_training recipe check does; else the current device."""
     index = None
     try:
         from .float8_training import _target_cuda_index
@@ -482,7 +481,6 @@ def _int8_auto_memory_reason(
     extra,
     device = None,
 ):
-    """bitsandbytes quantizes while loading; the int8 base needs the 16-bit model on the target GPU first."""
     size = _checkpoint_16bit_bytes(arguments, extra)
     if size is None:
         return "the checkpoint size is unknown"
