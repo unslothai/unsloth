@@ -9849,11 +9849,7 @@ _SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 
 
 # A spilled Qwen4 on a weak link with many decode threads: the --fit split's CPU experts beat the expert cache, whose
-# misses cross the link. Link = max gen x current width (width.max reads x16 on an x8 slot); share = routed experts
-# resident. RTX 5060 8 GB, PCIe 3 x8, 64 threads, Qwen4-35B-A3B UD-Q4_K_XL at share 0.11, Studio's 32K plan: CPU experts
-# (ub 2048) decoded 1.35x d0 / 16K and 1.87x chat, 8K prefill 1.53x, over the cache (74% hits). Kept the cache: 5060
-# UD-IQ3_XXS at 0.18 (d0 / 16K 1.15x over CPU experts), RTX 5060 Ti 8 GB on PCIe 4 x8 at 0.12 (1.4x), and the 42-thread
-# RTX 3070 on PCIe 3 x8 (its CPU experts decoded UD-IQ3_XXS at under half the cache's speed).
+# misses cross the link (RTX 5060 PCIe 3 x8, 64 threads; the 5060 Ti on PCIe 4 and the 42-thread 3070 kept the cache).
 _MOE_CACHE_WEAK_LINK_MAX_GBPS = 8.0
 _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
@@ -38255,10 +38251,8 @@ class LlamaCppBackend:
                             int(_PINNED_HOST_SAFE_FRAC * 100),
                         )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
-                        # The cache the full raise counted on is not added: residency decides again,
-                        # except for weak-link CPU experts, which take the full raise when it fits (see
-                        # _moe_cache_loses_to_cpu_experts: ub 2048 prefilled 1.6x ub 1024 for 1% decode)
-                        # and otherwise keep the partial raise already priced to fit.
+                        # The cache the full raise counted on is not added: residency decides again, except
+                        # for weak-link CPU experts (prefill gains, decode flat), which keep the raise that fits.
                         if _weak_link_cpu_experts:
                             if _full_fits:
                                 (

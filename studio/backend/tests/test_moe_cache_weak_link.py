@@ -26,7 +26,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
         (0.184, 7.88, 64, False),
         # RTX 5060 Ti 8 GB on PCIe 4 x8: the cache won.
         (0.118, 15.75, 64, False),
-        # RTX 3070 on PCIe 3 x8 with 42 threads keeps the cache.
         (0.120, 7.88, 42, False),
         # Unpriceable inputs keep today's plan.
         (None, 7.88, 64, False),
@@ -46,7 +45,6 @@ def test_cpu_experts_beat_the_cache_only_on_a_weak_link_with_many_threads(
         # width.max reads x16 on an x8 slot; the current width is the real one.
         ("3, 16, 8\n", (pytest.approx(7.88), 3)),
         ("4, 16, 16\n", (pytest.approx(31.504), 4)),
-        # The fastest card of several.
         ("3, 16, 8\n4, 16, 16\n", (pytest.approx(31.504), 4)),
         ("[N/A], [N/A], [N/A]\n", None),
     ],
