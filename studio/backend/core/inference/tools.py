@@ -7257,7 +7257,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory", "background_task"}
+    return name in {"search_conversation", "update_memory", "background_task", "request_user_input"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -14473,7 +14473,11 @@ CREATE_SKILL_TOOL = {
 from .view_image import VIEW_IMAGE_TOOL
 
 
+from .user_questions import QUESTION_TOOL
+
+
 ALL_TOOLS = [
+    QUESTION_TOOL,
     WEB_SEARCH_TOOL,
     PYTHON_TOOL,
     TERMINAL_TOOL,
@@ -15891,6 +15895,9 @@ def execute_tool(
             timeout = effective_timeout,
         )
         return _fit_result_to_room(result, name)
+    if name == "request_user_input":
+        from .user_questions import execute
+        return execute(arguments, thread_id, cancel_event)
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
@@ -16603,9 +16610,13 @@ def _last_searchable_text(messages):
 
 
 def _last_user_text(conversation: list[dict]) -> str:
-    """Plain text of the most recent user turn (text parts only)."""
+    """Plain text of the most recent real user turn (text parts only)."""
+    from core.inference.resume_history import is_internal_context_message
+
     for msg in reversed(conversation):
         if msg.get("role") != "user":
+            continue
+        if is_internal_context_message(msg):
             continue
         content = msg.get("content")
         if isinstance(content, str):

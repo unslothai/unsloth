@@ -186,5 +186,5 @@ test("the connection form stores Auto-compact at with the connection", () => {
 test("the composer offers no Compact chip: the header meter shows the context", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.doesNotMatch(thread, /CompactOnReturnChip|compact-on-return/);
-  assert.match(thread, /<AuiIf[\s\S]{0,200}?>\s*<ComposerPrimitive\.Send asChild=\{true\}>/);
+  assert.match(thread, /<AuiIf[\s\S]{0,200}?>[\s\S]{0,200}?<ComposerPrimitive\.Send asChild=\{true\}>/);
 });

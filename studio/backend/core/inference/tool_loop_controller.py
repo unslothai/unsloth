@@ -1147,6 +1147,29 @@ def _reruns_after_new_work(tool_name: Any) -> bool:
     return tool_name in _WORKSPACE_TOOLS or str(tool_name or "").startswith(_MCP_TOOL_PREFIX)
 
 
+def _resumed_read_key(key: str) -> bool:
+    """Recognize read-only calls without making interrupted writes replayable."""
+    name, _, arguments = key.partition(":")
+    if reads_only(name):
+        return True
+    if name != "terminal":
+        return False
+    try:
+        command = json.loads(arguments).get("command")
+    except (ValueError, AttributeError):
+        return False
+    # Only simple read commands with literal, unquoted operands. Shell substitutions,
+    # redirection, pipelines, and ambiguous programs stay protected as possible writes.
+    return (
+        isinstance(command, str)
+        and re.fullmatch(
+            r"(?:cat|head|tail|wc|ls|pwd|stat)(?:[ \t]+(?:--|[A-Za-z0-9_./][A-Za-z0-9_./:-]*))*[ \t]*",
+            command.strip(" \t"),
+        )
+        is not None
+    )
+
+
 # Cached in the clear for CLI reuse; masked before the model; mask has no prefix to re-match.
 _STUDIO_API_KEY_RE = re.compile(
     # 8, not 32: a truncated result can end mid-key. Hex only, so `sk-unsloth-internal-...` survives.
@@ -1381,6 +1404,8 @@ class ToolLoopController:
         self._history: list[_ToolCallRecord] = []
         self._force_final_answer = False
         self._awaiting_user = False
+        self._resume_seeded = False
+        self._resumed_keys: set[str] = set()
 
     @property
     def awaiting_user(self) -> bool:
@@ -1390,8 +1415,42 @@ class ToolLoopController:
     def begin_batch(self) -> None:
         self._awaiting_user = False
 
+    def prepare_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Read question answers before fitting; retain the resume ledger across compaction."""
+        if not self._resume_seeded:
+            self._resume_seeded = True
+            from .resume_history import resumed_tool_results
+            for call, arguments, result in resumed_tool_results(messages):
+                name = call["function"]["name"]
+                decision = self.prepare_call(
+                    {**call, "function": {"name": name, "arguments": arguments}}
+                )
+                if result is not None:
+                    completion = self.record_result(decision, result.get("content") or "")
+                    if not completion.is_error:
+                        self._resumed_keys.add(decision.key)
+                elif not reads_only(name):
+                    # A disconnected writer may have completed externally. Never blindly replay it.
+                    self.record_result(
+                        decision,
+                        "Execution interrupted; outcome unknown. Check external state before repeating.",
+                    )
+                    self._resumed_keys.add(decision.key)
+        if self._thread_id and "request_user_input" in self._allowed_tool_names:
+            from .user_questions import (
+                question_context,
+                mark_received,
+                context_answer_ids,
+                merge_question_context,
+            )
+            responses = question_context(self._thread_id)
+            if responses:
+                messages = merge_question_context(messages, responses)
+                mark_received(self._thread_id, context_answer_ids(responses))
+        return messages
+
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Call on each fitted prompt before it is sent."""
+        """Reword deduplication receipts after fitting; never grow an already fitted prompt."""
         missing = {key for key in self._results if not self._result_in(key, messages)}
         self._unsent = missing - self._reran
         self._rerun_grant.clear()
@@ -1572,7 +1631,7 @@ class ToolLoopController:
             noop = _noop_result("disabled", tool_name)
         elif (
             self._deduplicate_tool_calls
-            and key in self._successful_keys
+            and (key in self._successful_keys or key in self._resumed_keys)
             and not rerun
             and not repeatable(tool_name)
             and tool_name != MCP_TOOL_SEARCH_NAME
@@ -1649,7 +1708,15 @@ class ToolLoopController:
                 and self._workspace_novel_at.get(key, 0) < self._workspace_novel
             }
             self._successful_keys -= stale
-            for key in stale:
+            stale_resumed_reads = {
+                key
+                for key in self._resumed_keys
+                if _reruns_after_new_work(key.partition(":")[0])
+                and self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                and _resumed_read_key(key)
+            }
+            self._resumed_keys -= stale_resumed_reads
+            for key in stale | stale_resumed_reads:
                 self._duplicate_noop_counts.pop(key, None)
             self._workspace_novel_at[decision.key] = self._workspace_novel
         completion = ToolCallCompletion(

@@ -2,6 +2,10 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CONTINUE_RESPONSE_EVENT } from "@/features/chat/utils/resume-conversation";
+import { ResumeConversationControl } from "@/features/chat/components/resume-conversation";
+import { UserQuestions } from "@/features/chat/components/user-questions";
+
 import {
   CharacterReplyFrame,
   CharacterSpeakerBar,
@@ -2598,6 +2602,10 @@ export const Thread: FC<{
         onDrop={onDrop}
       >
         {!hideComposer && <AutoReadAloud />}
+        {hideComposer && <div className="shrink-0 px-4 pt-2">
+          <UserQuestions />
+          <ResumeConversationControl visible={false} />
+        </div>}
         <IntentAwareScrollProvider value={autoScrollContext}>
           <div
             ref={composedViewportRef}
@@ -6666,6 +6674,7 @@ const Composer: FC<{
       onSubmit={handleSubmit}
     >
       {!isDictating ? toolStatus : null}
+      <UserQuestions />
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
@@ -7940,6 +7949,10 @@ const ComposerRightControls: FC<{
     ? t("settings.voice.dictation.micRecordForModel")
     : "Dictate";
   // A boolean, so typing re-renders this only when a line break comes or goes.
+  const hasPendingAudioForResume = useChatRuntimeStore((s) => Boolean(s.pendingAudioBase64));
+  const emptyForResume = useAuiState(({ composer, thread }) =>
+    !composer.text.trim() && composer.attachments.length === 0 && thread.messages.some((m) => m.role === "assistant"),
+  );
   const multiline = useAuiState(({ composer }) => composer.text.includes("\n"));
   const shortcutLabels = composerShortcutLabels(
     sendShortcut,
@@ -8080,11 +8093,13 @@ const ComposerRightControls: FC<{
           </TooltipIconButton>
         )}
       </ComposerPrimitive.If>
+      <ResumeConversationControl visible={emptyForResume && !hasPendingAudioForResume && !threadRunning && !isQueueRunning && !isResearchActive && !audioUploadBusy && !pendingSend} disabled={dictationDisabled} />
       <AuiIf
         condition={({ thread }) =>
           !thread.isRunning && !isQueueRunning && !isResearchActive
         }
       >
+        {!emptyForResume || hasPendingAudioForResume || audioUploadBusy || pendingSend ? (
         <ComposerPrimitive.Send asChild={true}>
           <TooltipIconButton
             tooltip={
@@ -8109,6 +8124,7 @@ const ComposerRightControls: FC<{
             )}
           </TooltipIconButton>
         </ComposerPrimitive.Send>
+        ) : null}
       </AuiIf>
       {isQueueRunning && !isResearchActive ? (
         <AuiIf condition={({ thread }) => !thread.isRunning}>
@@ -8525,6 +8541,19 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const aui = useAui();
   const { messageId, reason, canResume, resumedChars, startContinuation } =
     useContinuation();
+
+  const continuationActive = useChatActive();
+  const continuationThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const request = (event as CustomEvent<{ threadId: string; accept: () => void }>).detail;
+      if (!continuationActive || request?.threadId !== continuationThreadId || !canResume) return;
+      request.accept();
+      startContinuation();
+    };
+    window.addEventListener(CONTINUE_RESPONSE_EVENT, handler);
+    return () => window.removeEventListener(CONTINUE_RESPONSE_EVENT, handler);
+  }, [continuationActive, continuationThreadId, canResume, startContinuation]);
 
   const resumable = Boolean(reason) && canResume;
 
@@ -9624,6 +9653,7 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
 );
 
 const UserMessage: FC = () => {
+  const resumed = useAuiState(({ message }) => message.metadata.custom?.resumeConversation === true);
   const focusReveal = useActionBarFocusReveal();
   const id = useAuiState(({ message }) => message.id);
   const [arriving] = useState(() => !shownPrompts.has(id));
@@ -9662,7 +9692,7 @@ const UserMessage: FC = () => {
               <div
                 dir="auto"
                 className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-                <MessagePrimitive.Parts />
+                {resumed ? <span>Continue</span> : <MessagePrimitive.Parts />}
               </div>
             ) : null}
             <UserMessageFooter>
