@@ -793,16 +793,23 @@ def test_lora_delta_rows_do_not_depend_on_their_tile(rank, cols):
     cpu = torch.device("cpu")
     whole = sm._lora_delta(layer, ("a", "b"), cpu)
     assert whole.dtype == torch.float32 and whole.shape == (rows, cols)
-    for step in (1, 2, 3, 7, 64):
-        tiled = torch.cat(
-            [
-                sm._lora_delta(layer, ("a", "b"), cpu, slice(start, min(start + step, rows)))
-                for start in range(0, rows, step)
-            ]
-        )
-        differ = tiled != whole
-        assert int(differ.sum()) <= 2, (step, int(differ.sum()))
-        torch.testing.assert_close(tiled, whole, rtol = 2**-23, atol = 0)
+
+    def added(part, step):
+        weight = torch.zeros(part.stop - part.start, cols)
+        sm._add_lora_delta(weight, layer, ("a", "b"), cpu, part, step)
+        return weight
+
+    for build in (lambda part, step: sm._lora_delta(layer, ("a", "b"), cpu, part), added):
+        for step in (1, 2, 3, 7, 64):
+            tiled = torch.cat(
+                [
+                    build(slice(start, min(start + step, rows)), step)
+                    for start in range(0, rows, step)
+                ]
+            )
+            differ = tiled != whole
+            assert int(differ.sum()) <= 2, (step, int(differ.sum()))
+            torch.testing.assert_close(tiled, whole, rtol = 2**-23, atol = 0)
 
 
 def test_lora_delta_added_in_row_and_column_blocks_matches_the_whole_delta():

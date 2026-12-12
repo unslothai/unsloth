@@ -947,7 +947,7 @@ def _copy_range(src, dst, offset, count):
 _FLOAT64_DELTA_DEVICES = ("cpu", "cuda")
 
 
-# Float64 elements a block may hold beyond the tile's own size before an adapter falls back to the float32 delta.
+# Minimum float64 budget (elements, 4 MiB) for an adapter's blocks: max(full tile elements, this), else float32.
 _FLOAT64_DELTA_FLOOR = 1 << 19
 
 
