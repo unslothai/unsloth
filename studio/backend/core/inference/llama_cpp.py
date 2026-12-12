@@ -41387,6 +41387,7 @@ class LlamaCppBackend:
                         if (
                             not _did_keep_tail_retry
                             and _startup_crashed
+                            and not _capability_crash
                             and _RS_KEEP_TAIL_ASSERT_RE.search("\n".join(self._stdout_lines))
                         ):
                             _floored = self._rs_keep_tail_floor_argv(run_cmd, env, force = True)

@@ -121,8 +121,17 @@ def _refuse_dropout(dropout_p, training):
         )
 
 
-def _recompute_rows(chunk, full_seq, run, grad_out, row_inputs, full_inputs, needs):
-    """Backward recomputes chunks; run -> [B, rows, H, D]; only row_inputs sliced, on dim 2."""
+def _recompute_rows(
+    chunk,
+    full_seq,
+    run,
+    grad_out,
+    row_inputs,
+    full_inputs,
+    needs,
+    first_spans = None,
+):
+    """first_spans(start, end) -> [(lo, hi), ...]: the only dim 2 ranges of full_inputs[0] a chunk reads."""
     row_need, full_need = needs[: len(row_inputs)], needs[len(row_inputs) :]
     row_grads = [torch.zeros_like(t) if n else None for t, n in zip(row_inputs, row_need)]
     full_grads = [
@@ -135,7 +144,19 @@ def _recompute_rows(chunk, full_seq, run, grad_out, row_inputs, full_inputs, nee
             rows = [
                 t[:, :, start:end].detach().requires_grad_(n) for t, n in zip(row_inputs, row_need)
             ]
-            full = [t.detach().requires_grad_(n) for t, n in zip(full_inputs, full_need)]
+            full = [t.detach() for t in full_inputs]
+            spans = None if first_spans is None else first_spans(start, end)
+            if spans is not None:
+                merged = []
+                for lo, hi in spans:
+                    if merged and merged[-1][1] == lo:
+                        merged[-1] = (merged[-1][0], hi)
+                    else:
+                        merged.append((lo, hi))
+                spans = merged
+                parts = [full[0][:, :, lo:hi] for lo, hi in spans]
+                full[0] = (parts[0] if len(parts) == 1 else torch.cat(parts, dim = 2)).detach()
+            full = [t.requires_grad_(n) for t, n in zip(full, full_need)]
             out = run(start, end, *rows, *full)
             wanted = [t for t in rows + full if t.requires_grad]
             grads = iter(torch.autograd.grad(out, wanted, grad_out[:, start:end]))
@@ -143,8 +164,17 @@ def _recompute_rows(chunk, full_seq, run, grad_out, row_inputs, full_inputs, nee
             if t.requires_grad:
                 row_grads[i][:, :, start:end] = next(grads)
         for i, t in enumerate(full):
-            if t.requires_grad:
-                full_grads[i] += next(grads).float()
+            if not t.requires_grad:
+                continue
+            grad = next(grads)
+            if i == 0 and spans is not None:
+                offset = 0
+                for lo, hi in spans:
+                    full_grads[0][:, :, lo:hi] += grad[:, :, offset : offset + hi - lo]
+                    offset += hi - lo
+            else:
+                full_grads[i] += grad.float()
+            del grad
     full_grads = [g if g is None else g.to(t.dtype) for g, t in zip(full_grads, full_inputs)]
     return row_grads, full_grads
 
@@ -184,15 +214,28 @@ class _ChunkedSinkAttention(torch.autograd.Function):
         q, kv, sinks, block_bias = ctx.saved_tensors
         full_seq = q.shape[2]
 
-        def run(start, end, q_rows, kv_full, sinks_full):
+        window = ctx.window
+        extra = kv.shape[2] - full_seq
+
+        def visible(start, end):
+            # As in _sink_attention_chunk.
+            return 0 if window is None else min(end, max(0, start - window + 1))
+
+        def spans(start, end):
+            lo = visible(start, end)
+            return [(lo, end), (full_seq, full_seq + extra)] if extra > 0 else [(lo, end)]
+
+        def run(start, end, q_rows, kv_rows, sinks_full):
+            # kv_rows = keys [lo, end) then the compressed tail; positions rebased by lo.
+            lo = visible(start, end)
             bias = None if block_bias is None else block_bias[:, :, start:end]
             return _sink_attention_chunk(
                 q_rows,
-                kv_full,
+                kv_rows,
                 bias,
                 sinks_full,
-                start,
-                full_seq,
+                start - lo,
+                end - lo,
                 ctx.window,
                 ctx.scaling,
                 0.0,
@@ -200,7 +243,7 @@ class _ChunkedSinkAttention(torch.autograd.Function):
             )
 
         (gq,), (gkv, gsinks) = _recompute_rows(
-            ctx.chunk, full_seq, run, grad_out, [q], [kv, sinks], ctx.needs_input_grad[:3]
+            ctx.chunk, full_seq, run, grad_out, [q], [kv, sinks], ctx.needs_input_grad[:3], spans
         )
         return gq, gkv, gsinks, None, None, None, None
 
@@ -582,17 +625,23 @@ def ulysses_deepseek_v32_forward(
     k_pass = module.kv_a_layernorm(kv_pass).view(batch, 1, local_seq, module.kv_lora_rank)
     k_rot = k_rot.view(batch, 1, local_seq, module.qk_rope_head_dim)
     q_rot, k_rot = modeling.apply_rotary_pos_emb_interleave(q_rot, k_rot, cos, sin)
-    query_states = torch.cat((q_pass, q_rot), dim = -1)
     key_states, value_states = module.expand_kv(k_pass, k_rot)
+    del kv_pass, k_pass, k_rot
 
     topk = _v32_global_topk(
         module.indexer, hidden_states, q_resid, position_embeddings, group, modeling
     )
 
+    # Each local Q/K/V is dropped once exchanged; all-to-all saves nothing for backward.
     # [B, H, S_local, D] -> [B, H/cp, S_full, D]
+    query_states = torch.cat((q_pass, q_rot), dim = -1)
+    del q_states, q_pass, q_rot
     q = _AllToAll.apply(query_states, 1, 2, group)
+    del query_states
     k = _AllToAll.apply(key_states, 1, 2, group)
+    del key_states
     v = _AllToAll.apply(value_states, 1, 2, group)
+    del value_states
 
     attn_output = _sparse_mla_attention(
         q,

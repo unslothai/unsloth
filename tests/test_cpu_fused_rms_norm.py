@@ -359,9 +359,20 @@ def test_torch_before_2_13_skips_the_compile(fused, monkeypatch):
     assert fused._compiled() is False and calls == []
 
 
-def test_no_plan_next_to_the_layer_compile(monkeypatch):
+@pytest.mark.parametrize("gate_step", [None, 2, 3])
+def test_no_plan_next_to_the_layer_compile(monkeypatch, gate_step):
     monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    # The layer gate's decide step comes from unsloth_zoo.cpu.trainer when it is imported (another test in this
+    # worker may have), else 2. Pin it, so the plan step does not depend on test order.
+    if gate_step is None:
+        monkeypatch.delitem(sys.modules, "unsloth_zoo.cpu.trainer", raising = False)
+    else:
+        gate = type(sys)("unsloth_zoo.cpu.trainer")
+        gate._COMPILE_DECIDE_STEP = gate_step
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.cpu.trainer", gate)
+    decide = 2 if gate_step is None else gate_step
     m = _load()
+    assert m._layer_decide_step() == decide
     model = torch.nn.Module()
     model.base_model = torch.nn.Module()
 
@@ -377,7 +388,7 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch):
         return None
 
     assert run(5, _unsloth_cpu_compiled = True, _unsloth_cpu_compile_pending = False) is None
-    assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == 3
+    assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == decide + 1
     assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = False) == 2
     m.PLAN["start"] = 500
     try:
@@ -393,6 +404,6 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch):
             if m.PLAN["compile"]:
                 planned = step
                 break
-        assert planned == 503
+        assert planned == 500 + decide + 1
     finally:
         m.PLAN["start"] = 0

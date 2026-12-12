@@ -2715,10 +2715,15 @@ class _GatherSequence(torch.autograd.Function):
                 out.view(size * local, *rest), x.reshape(local, *rest).contiguous(), group = group
             )
             return out
-        buffer = x.new_empty((size * local, batch, *rest))
-        _all_gather_into(buffer, x.movedim(1, 0).contiguous(), group = group)
+        # Rank-major [N, B, L, *]: a contiguous batch-major shard goes out as is (no staging copy).
+        buffer = x.new_empty((size * batch, local, *rest))
+        _all_gather_into(buffer, x.contiguous(), group = group)
         # Out of place: an in-place copy into a returned fresh tensor zeroes compiled grads (torch 2.11).
-        return buffer.movedim(0, 1).contiguous()
+        return (
+            buffer.view(size, batch, local, *rest)
+            .transpose(0, 1)
+            .reshape(batch, size * local, *rest)
+        )
 
     @staticmethod
     def backward(ctx, grad):
@@ -2730,12 +2735,16 @@ class _GatherSequence(torch.autograd.Function):
             return grad.narrow(1, ctx.rank * ctx.local, ctx.local), None, None, None
         # Only this rank's slice of the sum is needed: a reduce-scatter sends half an all-reduce's bytes.
         batch, rest = grad.shape[0], grad.shape[2:]
-        source = grad.movedim(1, 0).clone(memory_format = torch.contiguous_format)
-        shard = grad.new_empty((ctx.local, batch, *rest))
-        _reduce_scatter(shard, source, group = ctx.group)
-        if batch == 1:
-            return shard.view(1, ctx.local, *rest), None, None, None
-        return shard.movedim(0, 1).contiguous(), None, None, None
+        size = grad.shape[1] // ctx.local
+        # [B, N * L, *] -> rank-major [N, B, L, *]; this rank's slice comes back batch-major already.
+        source = (
+            grad.reshape(batch, size, ctx.local, *rest)
+            .transpose(0, 1)
+            .clone(memory_format = torch.contiguous_format)
+        )
+        shard = grad.new_empty((batch, ctx.local, *rest))
+        _reduce_scatter(shard, source.view(size * batch, ctx.local, *rest), group = ctx.group)
+        return shard, None, None, None
 
 
 def gather_sequence(x, manager):
