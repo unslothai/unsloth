@@ -30,10 +30,20 @@ export function backendLabel(backend: string | null | undefined): string {
   return (backend && BACKEND_LABELS[backend]) ?? backend?.toUpperCase() ?? "GPU";
 }
 
+/** The cards llama.cpp actually runs on: a visibility mask can hide some of a vendor's cards. */
+export interface LlamaCppGpus {
+  backend?: string | null;
+  devices?: { index?: number }[] | null;
+}
+
 export function otherVendorGpuRows(
   devices: OtherVendorGpuDevice[] | null | undefined,
-  llamaCppBackend?: string | null,
+  llamaCpp?: LlamaCppGpus | null,
 ): OtherVendorGpuRow[] {
+  // Both sides use the same ids: nvidia-smi rows for NVIDIA, HIP order for AMD.
+  const llamaIndices = new Set(
+    (llamaCpp?.devices ?? []).map((d) => d.index).filter((i) => typeof i === "number"),
+  );
   return (devices ?? []).map((device, index) => ({
     key: device.qualified_id ?? `${device.vendor ?? "gpu"}-${device.index ?? index}`,
     name: device.name ?? null,
@@ -44,6 +54,10 @@ export function otherVendorGpuRows(
       typeof device.memory_total_gb === "number" && Number.isFinite(device.memory_total_gb)
         ? device.memory_total_gb
         : null,
-    runsGguf: Boolean(llamaCppBackend) && device.backend === llamaCppBackend,
+    runsGguf:
+      Boolean(llamaCpp?.backend) &&
+      device.backend === llamaCpp?.backend &&
+      typeof device.index === "number" &&
+      llamaIndices.has(device.index),
   }));
 }

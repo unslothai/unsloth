@@ -713,7 +713,7 @@ export function ResourcesTab() {
     : [];
   const otherVendorGpus = otherVendorGpuRows(
     gpuInventory?.other_vendor_devices,
-    separateInferenceGpu?.available ? separateInferenceGpu.backend : null,
+    separateInferenceGpu?.available ? separateInferenceGpu : null,
   );
   const rawDriverWarning = gpuInventory?.driver_warning ?? null;
   const driverWarning =

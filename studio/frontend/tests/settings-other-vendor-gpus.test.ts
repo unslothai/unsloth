@@ -45,9 +45,31 @@ test("the card a ROCm llama.cpp runs on beside CUDA torch says it runs GGUF chat
   const devices = [
     { vendor: "amd", backend: "rocm", index: 0, qualified_id: "rocm:0" },
   ];
-  assert.equal(otherVendorGpuRows(devices, "rocm")[0].runsGguf, true);
-  assert.equal(otherVendorGpuRows(devices, "cuda")[0].runsGguf, false);
+  const rocm = { backend: "rocm", devices: [{ index: 0 }] };
+  assert.equal(otherVendorGpuRows(devices, rocm)[0].runsGguf, true);
+  assert.equal(
+    otherVendorGpuRows(devices, { backend: "cuda", devices: [{ index: 0 }] })[0].runsGguf,
+    false,
+  );
   assert.equal(otherVendorGpuRows(devices, null)[0].runsGguf, false);
+});
+
+test("a card a visibility mask hides from llama.cpp is not marked as running GGUF chat", () => {
+  // ROCm torch, CUDA llama.cpp, CUDA_VISIBLE_DEVICES=0: llama.cpp sees card 0 only.
+  const rows = otherVendorGpuRows(
+    [
+      { vendor: "nvidia", backend: "cuda", index: 0, qualified_id: "cuda:0" },
+      { vendor: "nvidia", backend: "cuda", index: 1, qualified_id: "cuda:1" },
+    ],
+    { backend: "cuda", devices: [{ index: 0 }] },
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.qualifiedId, r.runsGguf]),
+    [
+      ["cuda:0", true],
+      ["cuda:1", false],
+    ],
+  );
   assert.equal(en.settings.resources.gpu.runsGguf, "runs GGUF chat");
 });
 
@@ -76,7 +98,7 @@ test("the System tab renders other_vendor_devices from the training inventory", 
   const tab = await readSrcAsync("features/settings/tabs/resources-tab.tsx");
   assert.match(
     tab,
-    /otherVendorGpuRows\(\s*gpuInventory\?\.other_vendor_devices,\s*separateInferenceGpu\?\.available \? separateInferenceGpu\.backend : null,?\s*\)/,
+    /otherVendorGpuRows\(\s*gpuInventory\?\.other_vendor_devices,\s*separateInferenceGpu\?\.available \? separateInferenceGpu : null,?\s*\)/,
   );
   assert.match(tab, /settings\.resources\.gpu\.runsGguf/);
   assert.match(tab, /settings\.resources\.gpu\.otherVendorNote/);
