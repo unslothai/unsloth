@@ -1414,9 +1414,10 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
     whole = (
         _Onload(device) if onloaded and _discrete_card(device) and _onloads_whole(model) else None
     )
-    if whole is None and onloaded:
-        model.to(device)
     try:
+        if whole is None and onloaded:
+            # Inside the try: Module.to can fail after moving only a prefix, and the CPU retry needs every weight home.
+            model.to(device)
         if whole is not None:
             whole.add([model])
         stats = config.setdefault("_stream_stats", {})
