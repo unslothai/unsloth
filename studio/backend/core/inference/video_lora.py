@@ -100,8 +100,7 @@ _H3_HEAD_DIM = 128
 
 
 def checked_lora_alpha(alpha: float, file: str, module: str) -> float:
-    """``alpha`` once it is resolved (``.alpha`` key, adapter config or rank): a NaN / inf or negative alpha would be
-    merged into the dense weights as NaN / inf or a sign flip with no error, so refuse the file instead."""
+    """Refuse a NaN, inf or non-positive alpha: merged into the dense weights, it would corrupt them silently."""
     if not (math.isfinite(alpha) and alpha > 0):
         raise ValueError(
             f"{file}: {module} has LoRA alpha {alpha}; a LoRA alpha must be a positive number "

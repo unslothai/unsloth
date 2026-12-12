@@ -5552,9 +5552,7 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
     diffusers / PEFT layout (``<module>.lora_A.weight`` + ``lora_B``, or ``lora_down`` / ``lora_up`` + ``.alpha``).
     The scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else ``alpha / r``
     from an ``.alpha`` key, else 1 (alpha = r, as diffusers reads a file without either). Kohya ``lora_unet_`` names
-    read as the native module they spell. A fused ``attn.qkv_proj`` B comes out in contiguous thirds ``[q; k; v]``
-    (the single-file repack every ai-toolkit / musubi-tuner / kohya H3 LoRA trains on); DiffSynth-Studio's PEFT
-    ``.lora_B.default`` qkv rows are the raw release's per head ``[h0: q k v, ...]`` and are reordered here."""
+    read as the native module they spell. Fused qkv B is contiguous thirds; DiffSynth's per-head rows are reordered."""
     from safetensors.torch import load_file
 
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
@@ -5630,10 +5628,7 @@ _NATIVE_LORA_PREFIXES = (
 
 def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
     """``read_lora_deltas`` output with MiniMax's native module names (ai-toolkit LoRAs, ostris' training
-    adapter: ``blocks.N.attn.qkv_proj``, ``mlp.fc1``, ...) moved onto the diffusers modules: a fused qkv B, in
-    contiguous thirds ``[q; k; v]`` as these trainers' single-file repack lays the weight out (not the raw release's per
-    head rows the checkpoint converter reorders), splits into ``to_q`` / ``to_k`` / ``to_v`` sharing A, and fc1's
-    ``[gate; value]`` B rows become ``ff.net.0.proj``'s ``[value; gate]``. Diffusers names pass through unchanged."""
+    adapter: ``blocks.N.attn.qkv_proj``, ...) moved onto diffusers modules; fused qkv B is already contiguous thirds, not per head."""
     import torch
 
     out: dict = {}

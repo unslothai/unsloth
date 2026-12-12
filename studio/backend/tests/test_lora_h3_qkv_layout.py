@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused ``attn.qkv_proj`` LoRA rows land on the right heads, and a bad alpha is refused, in both H3 loaders.
-
-The raw MiniMax-H3 / H3-Image release stores fused qkv per head ``[h0: q k v, h1: q k v, ...]``; the single-file
-repack stores contiguous thirds ``[q_all; k_all; v_all]``. ai-toolkit, musubi-tuner and kohya trainers all train on
-the repack, so their qkv B rows are contiguous thirds. DiffSynth-Studio trains on the raw release and saves PEFT
-``.lora_B.default`` names, so its rows are per head. Every 128-row block of B below carries its own index, and the
-merged ``to_q`` / ``to_k`` / ``to_v`` rows are checked against ``B @ A * alpha / r`` split the way the file stores it.
-"""
+"""Fused qkv LoRA rows land on their heads in both H3 loaders: thirds for kohya / ai-toolkit, per head for DiffSynth."""
 
 from __future__ import annotations
 
@@ -113,7 +106,6 @@ def test_h3_video_qkv_rows_land_on_their_heads(tmp_path, fmt, layout, heads):
 
 
 def test_h3_image_mixed_layouts_in_one_load(tmp_path):
-    """A kohya (thirds) and a DiffSynth (per head) file in one load: each keeps its own layout."""
     heads = 4
     kohya = _save(tmp_path, "kohya", heads, 2.0)
     diffsynth = _save(tmp_path, "diffsynth", heads)
