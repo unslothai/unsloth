@@ -560,6 +560,7 @@ class _LocalShardMixin:
         p,
         raw,
         slot = None,
+        writer_rank = None,
     ):
         DTensor = _dtensor_class()
         local = _local(p, DTensor)
@@ -567,6 +568,8 @@ class _LocalShardMixin:
         if slot is not None:
             group, gindex, pindex = slot
             self._export_aux(p, raw, self._aux_keys(group, gindex, pindex), out)
+        if writer_rank is not None:
+            out = _gather_to_cpu(out, writer_rank)
         for key in _state_keys(self):
             lead = _state_lead(self, key)
             if key in raw:
@@ -592,7 +595,13 @@ class _LocalShardMixin:
                     shape = shape,
                     stride = stride,
                 )
-            out[key] = value
+            if writer_rank is None:
+                out[key] = value
+            else:
+                # Gather each moment as soon as it is decoded (same collective order): its float32 shard
+                # is freed before the next moment or parameter is dequantized.
+                out.update(_gather_to_cpu({key: value}, writer_rank))
+                del value
         return out
 
     def state_dict(self):
@@ -611,8 +620,10 @@ class _LocalShardMixin:
             if index in packed:
                 exported[index] = self._gather_packed(*slots[index], raw, writer_rank)
                 continue
-            out = self._export_state(slots[index][0], raw, slots[index][1])
-            exported[index] = _gather_to_cpu(out, writer_rank) if to_cpu else out
+            p, slot = slots[index]
+            exported[index] = self._export_state(
+                p, raw, slot, writer_rank = writer_rank if to_cpu else None
+            )
         state_dict["state"] = exported
         return state_dict
 
