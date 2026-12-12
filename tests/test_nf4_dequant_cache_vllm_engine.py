@@ -92,6 +92,21 @@ def test_engine_started_mid_training_turns_auto_off_at_the_next_safe_point(dc, m
     assert cleared == [True]
 
 
+def test_engine_started_with_empty_cache_drops_the_budget(dc, monkeypatch):
+    _vllm(monkeypatch, "state_no_world")
+    monkeypatch.setattr(dc, "_MODE", "auto")
+    monkeypatch.setattr(dc, "_DISABLED", False)
+    monkeypatch.setattr(dc, "_ACTIVE", 1)
+    monkeypatch.setattr(dc, "_SEEN", {0})
+    monkeypatch.setattr(dc, "_CACHE", {})
+    monkeypatch.setattr(dc, "_HELD", {})
+    monkeypatch.setattr(dc, "_BUDGET", {0: 7 << 30})
+    sys.modules["vllm.distributed.parallel_state"]._WORLD = object()
+    dc._on_optimizer_step(None, (), {})
+    assert dc._BUDGET.get(0, 0) == 0
+    assert not dc._auto_allowed()
+
+
 @pytest.mark.parametrize("cached", [False, True])
 def test_inactive_step_does_not_probe_cuda_and_still_releases_cache(dc, monkeypatch, cached):
     probes, cleared = [], []
