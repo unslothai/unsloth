@@ -6013,6 +6013,10 @@ def tp_clip_grad_norm_(
     return total
 
 
+# CUDA only. ROCm's fp16 * fp32 multiply turns -0.0 into +0.0 (gfx1151), so it keeps the fp32 copy.
+_DIRECT_SCALE_DEVICES = () if getattr(torch.version, "hip", None) else ("cuda",)
+
+
 def _scale_grads_(params, total, max_norm, eps):
     """torch's clip: a tensor coefficient clamped at 1 and applied unconditionally (no host sync, no
     data-dependent branch). DTensor grads are scaled through their local shard."""
@@ -6029,14 +6033,17 @@ def _scale_tensors_(tensors, total, max_norm, eps):
             if local.dtype in (torch.float16, torch.bfloat16):
                 # Coefficient cast to grad dtype (fp16 rounds small values to 0); elementwise slices
                 # bound the fp32 copy; strided only if no two indices share an element.
-                parts = (
-                    _grad_slices(local, _SQUARE_SUM_CHUNK)
-                    if local.layout == torch.strided
-                    and (local.is_contiguous() or _disjoint_strides(local))
-                    else (local,)
+                sliced = local.layout == torch.strided and (
+                    local.is_contiguous() or _disjoint_strides(local)
                 )
+                parts = _grad_slices(local, _SQUARE_SUM_CHUNK) if sliced else (local,)
+                direct = sliced and local.ndim > 0 and local.device.type in _DIRECT_SCALE_DEVICES
                 for part in parts:
-                    part.copy_(part.float().mul_(c))
+                    if direct:
+                        # One-element fp32, not 0-d (a 0-d scalar is cast to the grad dtype first).
+                        part.mul_(c.reshape((1,) * part.ndim))
+                    else:
+                        part.copy_(part.float().mul_(c))
             else:
                 local.mul_(c.to(local.dtype))
 
