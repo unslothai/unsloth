@@ -1222,7 +1222,7 @@ def run_idle_job(job: _IdleJob) -> None:
                     with torch.no_grad(), _device_scope(job.device):
                         rec = race_one(conv, norm, shape, job.device, job.dtype, abort)
                         if "winograd" in rec and not job.cancelled:
-                            # publication reads the norms' device tensors (act_bound): still inside the hold
+                            # publishing reads the norms' device tensors (act_bound): keep it inside the hold
                             job.records[skey] = rec
                             _apply(job.plan, job.records, job.device, job.dtype)
             except RaceAborted:

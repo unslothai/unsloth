@@ -552,8 +552,7 @@ def run_idle_job(job: _IdleJob) -> None:
                 return
             skey, cin, cout, side, bias = job.left[0]
             try:
-                # Holds CUDA graph captures off this card for the whole race (a capture there waits, then runs eager);
-                # a capture already recording there: the shape re-runs in a later idle spell.
+                # safe is False when a capture already records here: the shape re-runs in a later idle spell
                 with hold_device_off_capture(_index(job.device)) as safe:
                     if not safe:
                         raise RaceAborted
@@ -569,7 +568,7 @@ def run_idle_job(job: _IdleJob) -> None:
                 _STATE["errors"] += 1
                 rec = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
             finally:
-                # process-wide: skipped while any capture records (the next spell frees it); peers synced first
+                # process-wide: skipped while any capture records; the next idle spell frees it
                 try:
                     run_if_capture_idle(empty_cache_synced)
                 except Exception:  # noqa: BLE001

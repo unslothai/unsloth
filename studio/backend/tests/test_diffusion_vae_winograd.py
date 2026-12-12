@@ -1354,8 +1354,6 @@ def test_a_conv_bound_without_a_load_keeps_live_routing(monkeypatch, wino):
 
 
 def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch, wino):
-    """The real ``_apply`` reads the norms' device tensors (``act_bound``): a render that starts capturing as the
-    timed race ends must not see that read, nor the cache release, inside its open capture window."""
     import threading
 
     from core.inference import diffusion_cuda_graph as cg
@@ -1386,7 +1384,7 @@ def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch,
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: ops.append(("empty", cg._CAPTURE_DEPTH)))
 
     def put(c, k, v):
-        entered.wait(2.0)  # the store write is host-only: a capture may enter by now
+        entered.wait(2.0)  # host-only write: a capture may enter during it
         return True
 
     monkeypatch.setattr(
@@ -1404,14 +1402,11 @@ def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch,
         for t in threads:
             t.join(5.0)
     assert entered.is_set() and ("act_bound", 0) in ops
-    assert [o for o in ops if o[1]] == []  # no device read or release inside the capture window
-    assert (
-        getattr(conv, wino._ATTR)[3] is not None
-    )  # the verdict was bound with its activation bound
+    assert [o for o in ops if o[1]] == []
+    assert getattr(conv, wino._ATTR)[3] is not None
 
 
 def test_idle_cache_release_syncs_the_other_cards_and_skips_a_capture(monkeypatch, wino):
-    """The idle job's empty_cache goes through the peer-synced release, and never runs while a capture records."""
     from core.inference import diffusion_cuda_graph as cg
 
     events = []
