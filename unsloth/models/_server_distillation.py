@@ -424,7 +424,12 @@ def _fused_compute_loss(self, model, inputs, route):
     student = hidden[:, prompt_length - 1 : -1, :][:, :comp_len, :]
 
     topk_ids = teacher_result["topk_token_ids"].to(completion_tokens.device)
-    if self.beta > 0:
+    if self.beta == 1 and not dense and _trl_owns(self, *_TOP1_LOSS):
+        # Pure reverse KL reads only the sampled token, so score just that id (local index 0).
+        support = completion_tokens.unsqueeze(-1)
+        local_topk = torch.zeros_like(topk_ids[..., :1])
+        local_tokens = torch.zeros_like(completion_tokens)
+    elif self.beta > 0:
         # Sampled token is 0 where it equals top-1, else 1: TRL's column-1 != column-0 test is unchanged.
         top1 = topk_ids[..., 0]
         support = torch.stack([top1, completion_tokens], dim = -1)

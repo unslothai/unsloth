@@ -748,3 +748,45 @@ def test_label_rows_keep_masked_rows_for_overridden_loss(beta, K, name, monkeypa
         assert (a is None) == (b is None)
         if a is not None:
             assert torch.equal(a, b)
+
+
+def _support_widths(cls, model, inputs, teacher, monkeypatch, **kw):
+    widths = []
+    real = usd._student_support_logps
+
+    def spy(trainer, route, hidden, ids):
+        widths.append(int(ids.shape[-1]))
+        return real(trainer, route, hidden, ids)
+
+    monkeypatch.setattr(usd, "_student_support_logps", spy)
+    loss, grads, _ = _run(cls, model, inputs, teacher, **kw)
+    monkeypatch.setattr(usd, "_student_support_logps", real)
+    return widths, loss, grads
+
+
+@pytest.mark.parametrize("tail", [True, False])
+@pytest.mark.parametrize("overlap", [False, True])
+def test_reverse_kl_scores_only_sampled_token(kernel, tail, overlap, monkeypatch):
+    # beta == 1 reads only the sampled token, so the teacher top-1 column is never scored.
+    model = _Model(bias = True)
+    inputs = _batch(lengths = [7, 4, 2], prompt_pad = [0, 2, 4])
+    teacher = _teacher(inputs, 1, 1.0, overlap)
+    kw = dict(beta = 1.0, K = 1, tail = tail, temperature = 1.0)
+    _check(model, inputs, teacher, tol = kernel, **kw)
+    _, fused = _classes()
+    widths, _, _ = _support_widths(fused, model, inputs, teacher, monkeypatch, **kw)
+    assert widths == [1]
+    mixed, _, _ = _support_widths(fused, model, inputs, teacher, monkeypatch, **{**kw, "beta": 0.5})
+    assert mixed == [2]
+    custom = type(
+        "Custom",
+        (fused,),
+        {
+            "_compute_server_sparse_top_1_divergence_loss": lambda self,
+            teacher_result,
+            student_log_probs,
+            **kwargs: student_log_probs.exp().sum()
+        },
+    )
+    overridden, _, _ = _support_widths(custom, model, inputs, teacher, monkeypatch, **kw)
+    assert overridden == [2]
