@@ -634,6 +634,7 @@ def test_a_cpu_drafter_reserves_its_private_kv_and_compute(monkeypatch):
     assert (
         "_sidecar_fit_reserve_mib or 0" in src[src.index("draft_bytes = _rocm_copy_draft") :][:300]
     )
+    assert '_cache_fit.get("mmproj_pinned_bytes")' in src
 
 
 def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monkeypatch):

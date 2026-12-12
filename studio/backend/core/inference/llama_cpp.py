@@ -38116,10 +38116,11 @@ class LlamaCppBackend:
                             _rocm_cache_fit = _cache_fit
                             _rocm_copy_growth = _peak_growth
                             _rocm_copy_ckpt = _ckpt_host_bytes
-                            # A CPU-pinned drafter's KV and compute are private; its weights stay mapped.
+                            # A CPU-pinned drafter's KV and compute are private (its weights stay
+                            # mapped), and so is a host projector: clip reads it into a buffer.
                             _rocm_copy_draft = self._cpu_draft_private_bytes(
                                 _cpu_draft_fit_bytes, _cpu_draft_path
-                            )
+                            ) + max(0, int(_cache_fit.get("mmproj_pinned_bytes") or 0))
                             _rocm_cache_state = (
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
