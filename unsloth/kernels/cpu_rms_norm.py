@@ -20,11 +20,11 @@ PLAN = {
     "last": 0.0,
     "step": None,
     "start": 0,
-}  # start: global_step at train begin (resume)
+}
 # Saved seconds per eager forward-norm second (only the forward is timed); 1.5 is below the measured ~1.9x.
 _SAVED_PER_FORWARD_SECOND = 1.5
 ENGAGED = [0]
-_FUSED_FORWARDS = {}  # class -> fused forward, None if its forward is not the standard one
+_FUSED_FORWARDS = {}
 
 _CANONICAL = (
     "input_dtype = hidden_states.dtype",
@@ -45,13 +45,11 @@ def _mode():
 
 
 def _compile_seconds():
-    # Cold compile of both graphs plus the probe (empty Inductor cache, torch 2.14, 4 threads): 14.7-20.8 s on a
-    # loaded shared host, so 25 s keeps short runs from paying for a compile they never earn back.
+    # Cold compile of both graphs + probe, empty Inductor cache: 14.7-20.8 s on a loaded host (torch 2.14, 4 threads).
     return 25.0
 
 
 def _block_compile(model):
-    """unsloth_zoo's CPU decoder-layer compile on model: "pending" (not decided yet), "compiled" or None."""
     base = getattr(model, "base_model", None)
     for candidate in (model, base, getattr(base, "model", None)):
         state = getattr(candidate, "__dict__", {})
@@ -77,12 +75,10 @@ def _step_end(
         return
     spent, PLAN["last"] = STATE[0] - PLAN["last"], STATE[0]
     seen = global_step - PLAN["start"]  # steps of this train() call, as the zoo gate counts them
-    if seen < 2:  # step 1 pays for warm-up: never measured
+    if seen < 2:
         return
     PLAN["step"] = spent if PLAN["step"] is None else min(PLAN["step"], spent)
-    # The layer compile traces the module forward, so it leaves only norms outside the layers (the final norm):
-    # never pay a second compile next to it. Its gate (unsloth_zoo's CPU SFTTrainer) decides at the end of step
-    # _layer_decide_step(), after this callback; still pending later means no gate runs (a plain Trainer).
+    # Layers compile in unsloth_zoo: never a second compile here. Pending after _layer_decide_step() means no gate.
     layer_compile = _block_compile(model)
     if layer_compile == "compiled" or (layer_compile == "pending" and seen <= _layer_decide_step()):
         return
@@ -136,8 +132,7 @@ def _backward(grad, x, weight, rstd, weight_grad: bool):
 
 
 def _torch_keeps_rounding():
-    """Inductor's CPU codegen before torch 2.13 drops the bf16 rounding points, so the probe always rejected it:
-    skip the compile instead of paying for it."""
+    """Inductor's CPU codegen before torch 2.13 drops the bf16 rounding points: the probe would reject the kernels."""
     try:
         major, minor = (int(part) for part in torch.__version__.split("+")[0].split(".")[:2])
     except ValueError:
@@ -172,8 +167,7 @@ def _rounds_like_eager(
 ):
     """Kernels if they keep the bf16 rounding points, else False: Inductor's CPU codegen drops them before torch 2.13."""
     try:
-        # inference_mode(False) turns grad mode on, so no_grad comes after it: the kernels always run with grad
-        # mode off, and a probe compiled with it on would make the first real calls recompile.
+        # inference_mode(False) turns grad on, so no_grad comes after it: a grad-on probe makes real calls recompile.
         with torch.inference_mode(False), torch.no_grad(), torch.autocast("cpu", enabled = False):
             # A probe with rows == width would compile the row count as the width: static rows, recompiles.
             rows = rows + 1 if rows == width else rows
@@ -181,9 +175,7 @@ def _rounds_like_eager(
             x = torch.randn(rows, width, generator = gen).to(torch.bfloat16)
             w = (1 + 0.1 * torch.randn(width, generator = gen)).to(torch.bfloat16)
             g = torch.randn(rows, width, generator = gen).to(torch.bfloat16)
-            weight = torch.nn.Parameter(
-                w, requires_grad = trainable
-            )  # as the modules pass it: see _plain
+            weight = torch.nn.Parameter(w, requires_grad = trainable)
             out, rstd = kernels[0](*_plain(x), weight, eps)
             dx, dw = kernels[1](*_plain(g, x), weight, rstd, True)
             ref_out, ref_rstd = _forward(x, w, eps)
@@ -203,8 +195,6 @@ def _compiled(
     eps = 1e-6,
     trainable = True,
 ):
-    """Compiles and probes the kernels at the first fused call's width, epsilon and weight kind, so the probed kernels
-    are the ones the calls use. Rows are dynamic; each width gets its own kernels (see _plain)."""
     state = STATE[1]
     if state is None:
         with _LOCK:
@@ -227,9 +217,8 @@ def _compiled(
 
 
 def _plain(*tensors):
-    """Detached: requires_grad and view guards that differ from the probe's inputs would make Dynamo recompile.
-    The weight is passed as is: Dynamo keeps a parameter's shape static, so each width gets its own kernels (a
-    width-generic weight-gradient reduction measured 4-15% slower), with no per-call shape marking."""
+    """Detached: requires_grad and view guards unlike the probe's make Dynamo recompile. The weight is passed as is,
+    so each width gets its own kernels: a width-generic weight-gradient reduction measured 4-15% slower."""
     return tuple(t.detach() if t.requires_grad else t for t in tensors)
 
 
@@ -256,9 +245,7 @@ class _FusedRMSNorm(torch.autograd.Function):
     def forward(ctx, x, weight, eps, kernels):
         with torch.no_grad(), torch.autocast("cpu", enabled = False):
             out, rstd = kernels[0](*_plain(x.reshape(-1, x.shape[-1])), weight, eps)
-        # x itself, not its reshape: a double backward differentiates through the saved x.
         ctx.save_for_backward(x, weight, rstd)
-        # The weight object too: the kernels need the parameter itself, not its saved-tensor unpacking (see _plain).
         ctx.kernels, ctx.shape, ctx.eps, ctx.weight = kernels, x.shape, eps, weight
         return out.view(*x.shape[:-1], out.shape[-1])
 
@@ -268,7 +255,6 @@ class _FusedRMSNorm(torch.autograd.Function):
         need_x, need_w = ctx.needs_input_grad[0], ctx.needs_input_grad[1]
         grad2 = grad.reshape(-1, grad.shape[-1]).contiguous()
         if torch.is_grad_enabled():
-            # create_graph = True: the module's own ops, so the gradient can be differentiated again.
             dx, dw = _eager_backward(grad2, x, weight, ctx.eps, need_x, need_w, create_graph = True)
         else:
             try:
@@ -367,8 +353,6 @@ def _is_standard(cls):
 
 
 def patch_model_rms_norms(model):
-    """Give every standard RMSNorm module in model the fused forward, as an instance attribute: modules of other
-    models keep their class's forward. Returns the patched class names."""
     if _mode() is None:
         return []
     patched = set()

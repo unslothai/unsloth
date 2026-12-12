@@ -45,7 +45,7 @@ def fused(monkeypatch):
 
 
 def _require_kernels(m):
-    if m._compiled(128) is False:  # the tests' width: the probed kernels are the ones the calls use
+    if m._compiled(128) is False:
         pytest.skip(
             "this torch's Inductor drops the bf16 rounding points: the fused path stays off"
         )
@@ -89,7 +89,6 @@ def test_patches_standard_norms_only(fused):
     assert getattr(model[0].forward, "_unsloth_cpu_fused_rms_norm", False)
     assert not getattr(model[2].forward, "_unsloth_cpu_fused_rms_norm", False)
     assert fused.patch_model_rms_norms(model) == []
-    # Only the given model's modules: the classes, and instances made before or after, keep their forward.
     after = qwen3(8)
     for norm in (before, after):
         assert not getattr(norm.forward, "_unsloth_cpu_fused_rms_norm", False)
@@ -322,7 +321,6 @@ def test_double_backward_stays_differentiable(fused, trainable):
 
 
 def test_real_calls_reuse_the_probed_graphs(monkeypatch):
-    """The probe compiles in the grad mode the kernels run in: the first real forward and backward do not recompile."""
     monkeypatch.setenv("UNSLOTH_CPU_FUSED_RMS_NORM", "1")
     import torch._dynamo
     from torch._dynamo.utils import counters
@@ -343,7 +341,6 @@ def test_real_calls_reuse_the_probed_graphs(monkeypatch):
             model[0](x)
         assert m.ENGAGED[0] == 2
         assert counters["stats"]["unique_graphs"] == graphs
-        # Another width (or epsilon) gets its own kernels once, then reuses them for any row count.
         model[1](x).float().sum().backward()
         graphs = counters["stats"]["unique_graphs"]
         model[1](
@@ -380,10 +377,8 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch):
         return None
 
     assert run(5, _unsloth_cpu_compiled = True, _unsloth_cpu_compile_pending = False) is None
-    # Pending: wait for the gate's decision at step 2; still pending after it means no gate (a plain Trainer).
     assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == 3
     assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = False) == 2
-    # A resumed run: the gate counts this train() call's steps, so the wait does too.
     m.PLAN["start"] = 500
     try:
         vars(model.base_model).update(
