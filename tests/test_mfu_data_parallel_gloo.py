@@ -31,7 +31,13 @@ class _State:
         self.global_step = 1
 
 
-def _window(mfu, rank, tokens, peak):
+def _window(
+    mfu,
+    rank,
+    tokens,
+    peak,
+    mark = False,
+):
     from test_mfu_logging import _model
 
     calls = []
@@ -43,6 +49,8 @@ def _window(mfu, rank, tokens, peak):
     mfu.time.perf_counter = clock
     callback = mfu.UnslothMFUCallback(peak_tflops = peak, gradient_checkpointing = False)
     model = _model().train()
+    if mark:  # a composed-axis marker on this rank's modules only
+        model.model.layers[0].__dict__["_unsloth_tp_local"] = True
     callback.on_train_begin(None, _State(), None, model = model)
     callback.on_step_begin(None, None, None)
     if tokens:
@@ -72,6 +80,8 @@ def _worker(rank, world, port, out, path):
         mfu = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mfu)
         res = {
+            # First, so a rank skipping the agreement would desync every later collective.
+            "marked": _window(mfu, rank, (8, 24)[rank], 1.0, mark = rank == 1),
             "a": _window(mfu, rank, (8, 24)[rank], 1.0),
             "b": _window(mfu, rank, (24, 8)[rank], 1.0),
             "empty": _window(mfu, rank, (0, 24)[rank], 1.0),
@@ -136,8 +146,9 @@ def test_unknown_peer_peak_keeps_the_rate_and_drops_mfu(ranks):
     assert "train_mfu" not in logs and "train_hfu" not in logs, logs
 
 
-def test_composed_meshes_keep_per_rank_rates(ranks):
+@pytest.mark.parametrize("name", ["tp", "marked"])
+def test_composed_meshes_keep_per_rank_rates(ranks, name):
     for rank, res in enumerate(ranks):
-        logs = res["tp"]["logs"]
+        logs = res[name]["logs"]
         own = res["tp"]["local_flops"] / ELAPSED[rank] / 1e12
         assert logs["train_tflops_per_gpu"] == pytest.approx(own, rel = 1e-12), logs

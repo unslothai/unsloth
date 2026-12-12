@@ -498,10 +498,9 @@ def _fsdp_sharded_params(model):
     return ids
 
 
-def _data_parallel_world(model, args):
-    """World size when every rank is a data parallel replica reading its own rows (DDP, or FSDP2 sharding
-    over one 1-D mesh of every rank), else 1. Tensor, pipeline, context and expert parallel ranks share or
-    split rows, so summing their counts would charge one row's work several times: those stay per rank."""
+def _data_parallel_candidate(args):
+    """World size when the run may be pure data parallel: initialised, more than one rank, every rank in
+    this Trainer, no composed axis in the env or `parallelism_config`. Uniform across ranks."""
     try:
         import torch.distributed as dist
         if not (dist.is_available() and dist.is_initialized()):
@@ -509,7 +508,7 @@ def _data_parallel_world(model, args):
         world = dist.get_world_size()
     except Exception:
         return 1
-    if world <= 1:
+    if world <= 1 or getattr(args, "world_size", world) != world:
         return 1
     for name in _COMPOSED_PARALLEL_ENV:
         if os.environ.get(name, "").strip() not in ("", "1"):
@@ -519,9 +518,16 @@ def _data_parallel_world(model, args):
         size = getattr(parallelism, name, 1)
         if isinstance(size, int) and size > 1:
             return 1
+    return world
+
+
+def _model_is_replica(model, world):
+    """This rank's model is a data parallel replica (DDP, or FSDP2 sharding over one 1-D mesh of every
+    rank). Tensor, pipeline, context and expert parallel ranks share or split rows, so summing their counts
+    would charge one row's work several times. Local: ranks must agree on it."""
     for module in model.modules():
         if any(key.startswith(_COMPOSED_PARALLEL_MARKS) for key in module.__dict__):
-            return 1
+            return False
     sharded = None
     for param in model.parameters():
         mesh = getattr(param, "device_mesh", None)
@@ -531,8 +537,8 @@ def _data_parallel_world(model, args):
             sharded = _fsdp_sharded_params(model)
         # A DTensor FSDP2 does not manage is tensor parallel; a 2-D mesh composes another axis.
         if id(param) not in sharded or mesh.ndim != 1 or mesh.size() != world:
-            return 1
-    return world
+            return False
+    return True
 
 
 def _collective_device():
@@ -665,11 +671,17 @@ class UnslothMFUCallback(TrainerCallback):
             ]
             if all(peaks):
                 self.peak_tflops = sum(peaks) / len(peaks)
-        self._dp_world = _data_parallel_world(model, args)
+        self._dp_world = _data_parallel_candidate(args)
         if self._dp_world > 1:
-            # Once per run, so every rank takes the same on_log branch (its gather is a collective).
+            # Every candidate rank joins, whatever its own model says, so all take the same on_log
+            # branch (its gather is a collective).
             import torch.distributed as dist
-            flag = torch.tensor([1], dtype = torch.int64, device = _collective_device())
+
+            try:
+                local = _model_is_replica(model, self._dp_world)
+            except Exception:
+                local = False
+            flag = torch.tensor([int(local)], dtype = torch.int64, device = _collective_device())
             try:
                 dist.all_reduce(flag, op = dist.ReduceOp.MIN)
                 self._dp_world = self._dp_world if int(flag) == 1 else 1
