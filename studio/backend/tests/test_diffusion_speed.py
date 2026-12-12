@@ -3434,3 +3434,28 @@ def test_the_load_races_int8_attention_by_the_unset_speed_rule():
     assert loads == ["int8_attention_speed_active(speed_mode, effective_speed, speed_deferred)"]
     unset = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "speed_unset_only"]
     assert unset == ["effective_speed == SPEED_OFF"]
+
+
+class WanRMS_norm:
+    channel_first, scale, gamma, bias = True, 4.0, None, 0.0
+
+    def forward(self, x):
+        return x
+
+
+@pytest.mark.parametrize("speed_mode", [SPEED_OFF, SPEED_DEFAULT])
+@pytest.mark.parametrize("backend, device", [("mps", "mps"), ("cuda", "cuda"), ("rocm", "cuda")])
+def test_mps_vae_rms_norm_installs_on_mps_in_every_mode(monkeypatch, speed_mode, backend, device):
+    # bit-identical, so `off` installs it as well; never off MPS
+    _stub_torch(monkeypatch)
+    monkeypatch.setattr("core.inference.diffusion_vae_rms_mps._stock_upcasts", lambda m: True)
+    pipe = _Pipe(with_compile = True)
+    norm = WanRMS_norm()
+    pipe.vae.modules = lambda: iter([pipe.vae, norm])
+    target = _target(device = device)
+    target.backend = backend
+    applied = apply_speed_optims(
+        pipe, target, is_gguf = False, family = _family(), speed_mode = speed_mode
+    )
+    assert applied.get("vae_rms_mps", False) is (backend == "mps")
+    assert ("forward" in vars(norm)) is (backend == "mps")

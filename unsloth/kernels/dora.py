@@ -146,7 +146,8 @@ if triton is not None:
         dest = OUT + (tl.program_id(2) * M + m[:, None]) * N + n[None, :]
         tl.store(dest, acc, (m[:, None] < M) & (n[None, :] < N))
 
-    @triton.jit
+    # M (token rows) only masks rows; the vectorized axis is N, so no M variant (== 1, % 16) is worth a compile.
+    @triton.jit(do_not_specialize = ["M"])
     def _dora_scale_backward_kernel(
         DY,
         Z,
@@ -173,7 +174,7 @@ if triton is not None:
         )
         tl.store(PART + tl.program_id(0) * N + n, tl.sum(dy * z, axis = 0), n < N)
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["M"])
     def _dora_scale_forward_kernel(
         Z,
         C,
@@ -193,7 +194,7 @@ if triton is not None:
         c = tl.load(C + n, n < N, 0)
         tl.store(Y + m[:, None] * SY + n[None, :], (z * c[None, :]).to(Y.dtype.element_ty), mask)
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["M"])
     def _dora_glu_forward_kernel(
         EZ,
         GZ,
@@ -214,7 +215,7 @@ if triton is not None:
         g = tl.load(GZ + idx, mask, 0).to(tl.float32) * tl.load(CU + n, n < N, 0)[None, :]
         tl.store(H + idx, (e * tl.sigmoid(e) * g).to(H.dtype.element_ty), mask)
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["M"])
     def _dora_glu_backward_kernel(
         DH,
         EZ,

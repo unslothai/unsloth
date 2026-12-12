@@ -3072,6 +3072,7 @@ export function ModelConfigPage({
     (s) => s.loadedMlxKvQuantRequested,
   );
   const isActiveModel = loadedConfig != null;
+  const pleTable = target.meta.isStrataPle;
   const sharedVariantUnresolved = isRunConfigVariantUnresolved(target);
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
   const activeNativePathToken = useChatRuntimeStore(
@@ -4593,6 +4594,9 @@ export function ModelConfigPage({
     if (sharedVariantUnresolved) {
       return;
     }
+    if (pleTable) {
+      return;
+    }
     if (budgetSettling) {
       return;
     }
@@ -4724,9 +4728,18 @@ export function ModelConfigPage({
                 />
               </button>
             )}
-            <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
-              {npuName ?? target.displayName}
-            </div>
+            {!npuName && target.nameTag ? (
+              <div data-config-title="" className="flex min-w-0 flex-1 items-baseline gap-1.5 text-ui-14 font-semibold leading-tight text-foreground">
+                <span className="truncate">{target.nameTag.name}</span>
+                <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground">
+                  {target.nameTag.tag}
+                </span>
+              </div>
+            ) : (
+              <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
+                {npuName ?? target.displayName}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -4999,7 +5012,7 @@ export function ModelConfigPage({
           </>
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>
 
@@ -5078,25 +5091,27 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="dark"
-            type="button"
-            size="sm"
-            className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
-            disabled={
-              sharedVariantUnresolved ||
-              ((config.engine ?? "auto") !== "auto" && !engineReady) ||
-              stagedMetadataPending ||
-              budgetSettling ||
-              (!extraArgsLoadable && !sharedExtraArgsCleared) ||
-              sharedExtraArgsRefused ||
-              extraArgsHydrating ||
-              (isActiveModel && atBaseline && !budgetReloadRequired)
-            }
-            onClick={handleRun}
-          >
-            {primaryActionLabel}
-          </Button>
+          {!pleTable && (
+            <Button
+              variant="dark"
+              type="button"
+              size="sm"
+              className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+              disabled={
+                sharedVariantUnresolved ||
+                ((config.engine ?? "auto") !== "auto" && !engineReady) ||
+                stagedMetadataPending ||
+                budgetSettling ||
+                (!extraArgsLoadable && !sharedExtraArgsCleared) ||
+                sharedExtraArgsRefused ||
+                extraArgsHydrating ||
+                (isActiveModel && atBaseline && !budgetReloadRequired)
+              }
+              onClick={handleRun}
+            >
+              {primaryActionLabel}
+            </Button>
+          )}
           {/* Saves without loading; an edited Default becomes its custom setting. */}
           <Button
             type="button"

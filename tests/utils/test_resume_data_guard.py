@@ -166,7 +166,7 @@ def test_checkpoint_records_layout_and_resume_warns(tmp_path):
     assert names.count(_DATA_PROGRESS_NAME) == 1
     trainer.train()
     checkpoint = Path(tmp_path) / "checkpoint-3"
-    state = json.loads((checkpoint / "trainer_state.json").read_text())
+    state = json.loads((checkpoint / "trainer_state.json").read_text(encoding = "utf-8"))
     layout = state["stateful_callbacks"][_DATA_PROGRESS_NAME]["attributes"]["layout"]
     assert layout["rows_per_step"] == 4 and layout["data_parallel_size"] == 1
 
@@ -192,12 +192,14 @@ def test_resume_from_checkpoint_without_layout(tmp_path):
     pytest.importorskip("datasets")
     _trainer(tmp_path / "old", 2).train()
     checkpoint = Path(tmp_path) / "old" / "checkpoint-3"
-    state = json.loads((checkpoint / "trainer_state.json").read_text())
+    state = json.loads((checkpoint / "trainer_state.json").read_text(encoding = "utf-8"))
     assert _DATA_PROGRESS_NAME not in state["stateful_callbacks"]
     trainer, _ = _guarded(_trainer(tmp_path / "new", 2, ga = 4))
     trainer.train(resume_from_checkpoint = str(checkpoint))
     assert _live(trainer).last_warning is None
-    state = json.loads((Path(tmp_path) / "new" / "checkpoint-6" / "trainer_state.json").read_text())
+    state = json.loads(
+        (Path(tmp_path) / "new" / "checkpoint-6" / "trainer_state.json").read_text(encoding = "utf-8")
+    )
     layout = state["stateful_callbacks"][_DATA_PROGRESS_NAME]["attributes"]["layout"]
     assert layout["rows_per_step"] == 8 and layout["gradient_accumulation_steps"] == 4
 
@@ -238,5 +240,7 @@ def test_layout_uses_effective_batch_and_data_parallel_ranks():
 
 
 def test_inner_training_loop_runs_the_guard():
-    source = (Path(__file__).resolve().parents[2] / "unsloth" / "models" / "llama.py").read_text()
+    source = (Path(__file__).resolve().parents[2] / "unsloth" / "models" / "llama.py").read_text(
+        encoding = "utf-8"
+    )
     assert "_unsloth_resume_data_guard(self, resume_from_checkpoint)" in source

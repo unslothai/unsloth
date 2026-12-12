@@ -91,13 +91,14 @@ def _reference_linear(
     shape,
     bias = None,
 ):
-    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype)
+    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype, fast_cpu = True)
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
 def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
     return torch.matmul(
-        grad_output, _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype)
+        grad_output,
+        _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype, fast_cpu = True),
     )
 
 
@@ -1966,6 +1967,18 @@ def _zoo_symbolic_op(packed_experts):
         return False
 
 
+def _gguf_scale_expert_rows(x, factors):
+    # Tensor-valued FP32 multipliers promote the arithmetic before the single store cast.
+    # The grouped forward and input-gradient wrappers run under no_grad.
+    if (
+        x.dtype in (torch.float16, torch.bfloat16)
+        and factors.dtype == torch.float32
+        and not (torch.is_grad_enabled() and (x.requires_grad or factors.requires_grad))
+    ):
+        return torch.mul(x, factors[:, None], out = torch.empty_like(x))
+    return (x.float() * factors[:, None]).to(x.dtype)
+
+
 @functools.lru_cache(maxsize = None)
 def gguf_expert_param_class():
     """`GgufExpertParam`, or None when this unsloth_zoo cannot run a packed GGUF expert stack."""
@@ -2071,13 +2084,16 @@ def gguf_expert_param_class():
                 scales, counts.to(scales.device), output_size = x.shape[0]
             ).to(x.device)
             if x.dtype != torch.float16:
-                x = (x.float() * rows[:, None]).to(x.dtype)
+                x = _gguf_scale_expert_rows(x, rows)
                 return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
             # fp16 rows are moved by a power of two 2^-p (the output takes 2^p back exactly). Rows whose max
             # |s_e x| reaches 2^15 are lowered below it, so the cast cannot overflow. Rows nearing subnormals are
             # lifted below min(2^-6, 2^15 / the expert's largest row L1 norm), so the lifted product cannot overflow.
             # Other rows stay: the kernel stores the scaled product itself.
-            exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
+            # The extrema are representable in the input dtype. Only widen the row statistics.
+            lo, hi = torch.aminmax(x, dim = 1)
+            magnitude = torch.maximum(lo.abs(), hi.abs()).float()
+            exponent = torch.frexp(magnitude * rows).exponent
             lower = torch.clamp(exponent - 15, min = 0)
             bounds = self._lift_bounds(transpose_b)
             if bounds is None:
@@ -2091,14 +2107,14 @@ def gguf_expert_param_class():
                 p = torch.where(lower > 0, lower, lift)
             post = torch.ldexp(torch.ones_like(rows), p)
             out = grouped(
-                (x.float() * (rows / post)[:, None]).to(x.dtype),
+                _gguf_scale_expert_rows(x, rows / post),
                 blocks,
                 self.ggml_type,
                 shape,
                 counts,
                 transpose_b,
             )
-            return None if out is None else (out.float() * post[:, None]).to(out.dtype)
+            return None if out is None else _gguf_scale_expert_rows(out, post)
 
         def _lift_bounds(self, transpose_b):
             """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
@@ -2590,6 +2606,89 @@ def _scanning_gguf_splits():
         _SCAN_GGUF_SPLITS.set(max(0, _SCAN_GGUF_SPLITS.get() - 1))
 
 
+_GGUF_METADATA_MEMO = contextvars.ContextVar("_unsloth_gguf_metadata_memo", default = None)
+_GGUF_METADATA_HOOKED = []
+
+
+@contextlib.contextmanager
+def _gguf_metadata_memo():
+    _install_gguf_metadata_memo()
+    token = _GGUF_METADATA_MEMO.set({})
+    try:
+        yield
+    finally:
+        _GGUF_METADATA_MEMO.reset(token)
+
+
+def _install_gguf_metadata_memo():
+    if _GGUF_METADATA_HOOKED:
+        return
+    try:
+        import transformers.modeling_gguf_pytorch_utils as module
+        original = module.load_gguf_checkpoint
+    except Exception:
+        _GGUF_METADATA_HOOKED.append(None)
+        return
+    from .gguf_fast_metadata import copy_parsed, fast_load_gguf_checkpoint, fast_read_metadata
+
+    # Same output, large arrays (the vocabulary) read whole instead of element by element.
+    fast = fast_load_gguf_checkpoint(original) or original
+
+    @functools.wraps(original)
+    def load_gguf_checkpoint(
+        gguf_checkpoint_path,
+        return_tensors = False,
+        *args,
+        **kwargs,
+    ):
+        memo = _GGUF_METADATA_MEMO.get()
+        if memo is None:
+            return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
+        if return_tensors or args or kwargs:
+            return fast(gguf_checkpoint_path, return_tensors, *args, **kwargs)
+        try:
+            stat = os.stat(gguf_checkpoint_path)
+            key = (os.path.realpath(gguf_checkpoint_path), stat.st_size, stat.st_mtime_ns)
+        except (OSError, TypeError, ValueError):
+            return fast(gguf_checkpoint_path, return_tensors)
+        parsed = memo.get(key)
+        if parsed is None:
+            parsed = memo[key] = fast(gguf_checkpoint_path, return_tensors)
+        # Callers edit what they get (the config dict): never hand out the kept one.
+        return copy_parsed(parsed)
+
+    module.load_gguf_checkpoint = load_gguf_checkpoint
+    # Older transformers (4.57) bind the name at import: rebind loaded modules; later imports get the wrapper.
+    for name, other in list(sys.modules.items()):
+        if (
+            name.startswith("transformers.")
+            and getattr(other, "load_gguf_checkpoint", None) is original
+        ):
+            try:
+                other.load_gguf_checkpoint = load_gguf_checkpoint
+            except Exception:
+                pass
+    # transformers >= 5.18 reads metadata (config, tokenizer, tensor table) with its own reader too.
+    try:
+        import transformers.integrations.gguf.reader as reader_module
+        stock_read = reader_module._read_metadata
+        reader_module._GGUF_VERSIONS, reader_module._read_string, reader_module._read_value
+    except Exception:
+        reader_module = None
+    if reader_module is not None and not getattr(stock_read, "_unsloth_fast_gguf", False):
+        fast_read = fast_read_metadata(stock_read, reader_module)
+
+        @functools.wraps(stock_read)
+        def _read_metadata(*args, **kwargs):
+            if _GGUF_METADATA_MEMO.get() is None:
+                return stock_read(*args, **kwargs)
+            return fast_read(*args, **kwargs)
+
+        _read_metadata._unsloth_fast_gguf = True
+        reader_module._read_metadata = _read_metadata
+    _GGUF_METADATA_HOOKED.append(original)
+
+
 _AUTOCONFIG_HOOKED = []
 
 
@@ -2863,7 +2962,7 @@ def gguf_packed_config_scope(fn):
         scan.__enter__()
         try:
             if kwargs.get(GGUF_PACKED_KWARG):
-                with _extra_gguf_config_archs():
+                with _extra_gguf_config_archs(), _gguf_metadata_memo():
                     loaded = fn(*args, **kwargs)
             else:
                 from ._utils import _GGUF_DENSE_NOTES, flush_gguf_dense_notes
@@ -2872,7 +2971,7 @@ def gguf_packed_config_scope(fn):
                 notes = _GGUF_DENSE_NOTES.set([])
                 try:
                     # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
-                    with _extra_gguf_tokenizer_overrides():
+                    with _extra_gguf_tokenizer_overrides(), _gguf_metadata_memo():
                         loaded = fn(*args, **kwargs)
                     flush_gguf_dense_notes()
                 except Exception as error:
@@ -2888,7 +2987,7 @@ def gguf_packed_config_scope(fn):
                     _forget_load_probes()
                     _GGUF_DENSE_NOTES.reset(notes)
                     notes = None
-                    with _extra_gguf_config_archs():
+                    with _extra_gguf_config_archs(), _gguf_metadata_memo():
                         loaded = fn(*args, **packed)
                 finally:
                     if notes is not None:
@@ -3868,12 +3967,12 @@ def _read_scale(header, info):
     return torch.from_numpy(np.array(data, dtype = np.float32))
 
 
-def _apply_weight_scales(quantizer, model):
-    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
-    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+def _weight_scale_targets(quantizer):
+    """({model parameter name: [(weight name, scale info, source pattern)]}, the renaming's converters) of the
+    file's `.scale` tensors."""
     scales = getattr(quantizer, "_unsloth_weight_scales", None)
     if not scales:
-        return 0
+        return {}, []
     import copy
 
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
@@ -3881,11 +3980,20 @@ def _apply_weight_scales(quantizer, model):
     mapping = copy.deepcopy(quantizer.mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
-    owners = quantizer._unsloth_tensor_owner
     targets = {}
     for weight_name, info in scales.items():
         param_name, pattern = rename_source_key(weight_name, renamings, converters)
         targets.setdefault(param_name, []).append((weight_name, info, pattern))
+    return targets, converters
+
+
+def _apply_weight_scales(quantizer, model):
+    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
+    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+    if not getattr(quantizer, "_unsloth_weight_scales", None):
+        return 0
+    owners = quantizer._unsloth_tensor_owner
+    targets, converters = _weight_scale_targets(quantizer)
     applied = 0
     for param_name, sources in targets.items():
         converter = next((c for c in converters if sources[0][2] in c.source_patterns), None)
@@ -5811,6 +5919,18 @@ def _swapped_weights_resident():
         return None
 
 
+def _deferred_swapped_reads():
+    try:
+        from unsloth_zoo.block_swap import deferred_swapped_state_dict
+    except Exception:
+        return contextlib.nullcontext(None)
+    return (
+        deferred_swapped_state_dict()
+        if _swapped_weights_resident() is not None
+        else contextlib.nullcontext(None)
+    )
+
+
 class _ResidentLayers:
     """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
 
@@ -5898,13 +6018,19 @@ def _base_state_items(model, dtype):
         resident.close()
 
 
+_FROZEN_EXPORT_TILE_BYTES = 4 << 20
+
+
 def _base_state_items_of(base, dtype, resident):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
-    for key, tensor in base.state_dict(keep_vars = True).items():
+    # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
+    with _deferred_swapped_reads() as resolve:
+        state = base.state_dict(keep_vars = True)
+    for key, tensor in state.items():
         if "lora_" in key or "lora_magnitude_vector" in key:
             continue
         # modules_to_save / trainable-token wrappers: the base is `original_module`; the trained copies are the
@@ -5915,6 +6041,9 @@ def _base_state_items_of(base, dtype, resident):
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
         offloaded = resident.hold(owner_name)
+        deferred = resolve(tensor) if resolve is not None else None
+        if deferred is not None:
+            tensor = deferred
         if offloaded and owner is not None:
             # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
             live = owner._parameters.get(leaf)
@@ -5931,9 +6060,12 @@ def _base_state_items_of(base, dtype, resident):
             # Unpacked tensors keep the dtype the model holds them in (A_log / dt_bias and other kept-float32
             # parameters stay float32); only a float32 export widens the rest.
             value = tensor.detach()
+            if deferred is not None:
+                # A view of the offload slot, which the next layer's fetch overwrites.
+                value = value.to("cpu", copy = True)
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
-            elif offloaded:
+            elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
         if name in seen:
@@ -5948,7 +6080,8 @@ def _base_state_items_of(base, dtype, resident):
         seen.add(name)
         _check_host_room(name, out_dtype, nbytes)
         value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
-        chunk = 1 << 20
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
         for lo in range(0, module.num_embeddings, chunk):
             ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
             value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
@@ -6060,10 +6193,11 @@ def write_gguf_dense_base(
             continue
         if release_dtypes and value.is_floating_point():
             value = value.to(inkling2_release_dtype(name, dtype))
-        value = value.contiguous().cpu()
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:
+            # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
             flush()
+        value = value.contiguous().cpu()
         shard[name] = value
         size += nbytes
         total += nbytes

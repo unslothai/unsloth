@@ -7912,7 +7912,7 @@ def test_chat_names_undownloaded_model_404s_with_available_ids(monkeypatch):
     assert "unsloth/gemma-4-E4B-it-GGUF:UD-Q5_K_XL" in detail
     assert "org/A-GGUF, org/B-GGUF" in detail
     assert "GET /v1/models" in detail
-    assert "POST /inference/load" not in detail
+    assert "POST /models/load" not in detail
 
 
 def test_chat_undownloaded_model_with_empty_catalog(monkeypatch):
@@ -7990,7 +7990,7 @@ def test_chat_error_unchanged_when_auto_switch_off(monkeypatch):
     _wire_unloaded_chat(monkeypatch, enabled = False)
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 400
-    assert detail.startswith("No model loaded. Call POST /inference/load first.")
+    assert detail.startswith("No model loaded. Call POST /models/load first.")
     assert "Model auto-switch" in detail
 
 
@@ -7998,7 +7998,20 @@ def test_chat_error_unchanged_when_no_model_named(monkeypatch):
     _wire_unloaded_chat(monkeypatch, enabled = True)
     status, detail = _chat_error(_chat_request())
     assert status == 400
-    assert detail == "No model loaded. Call POST /inference/load first."
+    assert detail == "No model loaded. Call POST /models/load first."
+
+
+def test_no_model_loaded_hint_names_a_served_route(monkeypatch):
+    # The hint once named POST /inference/load, which no router serves; a POST there 405s.
+    import re
+
+    from routes.llama_compat import router as llama_compat_router
+
+    _wire_unloaded_chat(monkeypatch, enabled = True)
+    _, detail = _chat_error(_chat_request())
+    method, path = re.search(r"Call (POST) (/\S+) first\.", detail).groups()
+    served = {(m, route.path) for route in llama_compat_router.routes for m in route.methods}
+    assert (method, path) in served
 
 
 def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
@@ -8010,7 +8023,7 @@ def test_chat_not_downloaded_error_survives_a_broken_catalog_scan(monkeypatch):
     monkeypatch.setattr(inference_route, "_openai_catalog_objects", _boom)
     status, detail = _chat_error(_chat_request(model = "org/nope-GGUF"))
     assert status == 400
-    assert detail.startswith("No model loaded. Call POST /inference/load first.")
+    assert detail.startswith("No model loaded. Call POST /models/load first.")
 
 
 def test_chat_available_id_list_is_capped(monkeypatch):

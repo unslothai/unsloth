@@ -565,6 +565,8 @@ SHORTCUT_AREAS = {
     "renameChat": "rename_chat",
     "openKeyboardShortcuts": "shortcuts_dialog",
     "newBrowserTab": "browser_pane",
+    # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
+    "toggleEditorPreview": "browser_pane",
 }
 SHORTCUT_NOT_AREAS = {
     "navigation or a route change, not a surface on the chat page": [
@@ -623,6 +625,9 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
+        # Opens the "Files in this chat" popover (#23076), whose trigger NOT_AREAS already exempts: its
+        # inventory is built in the chat render every area measures.
+        "openChatFiles",
     ],
 }
 

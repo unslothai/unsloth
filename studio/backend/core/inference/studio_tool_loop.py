@@ -1707,13 +1707,13 @@ async def _stream_with_studio_tools(
                 upstream_model = payload.get("model")
                 if isinstance(upstream_model, str) and upstream_model:
                     model_name = upstream_model
-                if "usage" in payload:
-                    if isinstance(payload.get("usage"), dict):
-                        if turn.usage is None:
-                            turn.usage = {}
-                        _update_usage_snapshot(turn.usage, payload["usage"])
-                    if isinstance(payload.get("timings"), dict):
-                        last_timings = payload["timings"]
+                if "usage" in payload and isinstance(payload.get("usage"), dict):
+                    if turn.usage is None:
+                        turn.usage = {}
+                    _update_usage_snapshot(turn.usage, payload["usage"])
+                # Strata sends timings on the finish chunk, not with usage.
+                if isinstance(payload.get("timings"), dict):
+                    last_timings = payload["timings"]
                 error = payload.get("error")
                 if is_sse_error(error):
                     # Choice and usage filtering can swallow a mixed error chunk.

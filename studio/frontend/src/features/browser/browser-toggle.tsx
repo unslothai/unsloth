@@ -13,9 +13,10 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
-import { InternetIcon, PictureInPictureOnIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { InternetIcon, PlusSignIcon, ThreeDViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
+import { toggleEditorPreviewTab } from "./editor-preview-tab";
 import { EnterFullViewIcon } from "./icons";
 import { useBrowserStore } from "./store";
 
@@ -23,13 +24,12 @@ import { useBrowserStore } from "./store";
 const HOVER_OPEN_MS = 150;
 const HOVER_CLOSE_MS = 200;
 
-type Layout = "split" | "fullView" | "floating";
+type Layout = "split" | "fullView";
 
 function openNewTab(layout: Layout) {
   const state = useBrowserStore.getState();
   state.newTab();
   if (layout === "fullView") state.setFullView(true);
-  if (layout === "floating") state.setFloating(true);
 }
 
 /** The chat header's new tab button: a click opens a tab in the current layout, hovering offers the others.
@@ -49,6 +49,7 @@ export function BrowserToggleButton({
   const open = useBrowserStore((state) => state.open && !state.floating);
   const newTabShortcut = useShortcutLabel("newBrowserTab");
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const [menuOpen, setMenuOpen] = useState(false);
   const timer = useRef<number | null>(null);
   // Focus given back when the hover menu closes without opening a tab.
@@ -76,6 +77,16 @@ export function BrowserToggleButton({
     },
     // The floating window's own bar takes this shortcut while it is up.
     { enabled: active && layoutControls && !(hideWhenOpen && panelOpen) },
+  );
+  useShortcut(
+    "toggleEditorPreview",
+    (event) => {
+      event.preventDefault();
+      clearTimer();
+      setMenuOpen(false);
+      toggleEditorPreviewTab();
+    },
+    { enabled: active },
   );
   const clearTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -158,12 +169,21 @@ export function BrowserToggleButton({
                 <DropdownMenuShortcut className="text-ui-11">{fullViewShortcut}</DropdownMenuShortcut>
               ) : null}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openTab("floating")}>
-              <HugeiconsIcon icon={PictureInPictureOnIcon} strokeWidth={1.75} className="size-icon" />
-              {t("browser.newTabFloating")}
-            </DropdownMenuItem>
           </>
         ) : null}
+        <DropdownMenuItem
+          onSelect={() => {
+            clearTimer();
+            restore.current = null;
+            toggleEditorPreviewTab();
+          }}
+        >
+          <HugeiconsIcon icon={ThreeDViewIcon} strokeWidth={1.75} className="size-icon" />
+          {t("browser.editorPreview")}
+          {editorPreviewShortcut ? (
+            <DropdownMenuShortcut className="text-ui-11">{editorPreviewShortcut}</DropdownMenuShortcut>
+          ) : null}
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

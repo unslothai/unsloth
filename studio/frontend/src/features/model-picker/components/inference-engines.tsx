@@ -20,13 +20,19 @@ import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import { useLocale, useT } from "@/i18n";
-import { isEngineGpuDevice, useGpuDevices } from "@/hooks/use-gpu-info";
+import {
+  type GpuIndexKind,
+  isEngineGpuDevice,
+  useGpuDevices,
+} from "@/hooks/use-gpu-info";
+import { useSystemInfo } from "@/hooks/use-system";
 import { formatGiB } from "@/lib/memory/format";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
 import {
   engineDisplayName,
+  engineGpusPickable,
   engineStage,
   isStackEngine,
 } from "@/lib/managed-engine";
@@ -464,13 +470,15 @@ export function InferenceEnginePicker({
   onGpuMemoryUtilizationChange: (fraction: number | null) => void;
   seed?: number | null;
   onSeedChange: (seed: number | null) => void;
-  onGpuChange: (ids: number[]) => void;
+  // Physical cards, or CUDA devices on an R570+ MIG host: the kind the listed cards carry.
+  onGpuChange: (ids: number[], indexKind: GpuIndexKind | null) => void;
   isGguf?: boolean;
 }) {
   const { engines: allEngines, error } = useEngines();
   const engines = enginesForModel(allEngines, { isGguf });
   const t = useT();
   const devices = useGpuDevices(true)?.filter(isEngineGpuDevice);
+  const gpuPickable = engineGpusPickable(isGguf, useSystemInfo());
   // The backend's default for an unpicked GPU, so a first pick cannot keep a hidden GPU 0.
   const selectedGpuIds = gpuIds?.length
     ? gpuIds
@@ -568,7 +576,7 @@ export function InferenceEnginePicker({
               {t("managedEngines.scope")}
             </p>
           )}
-          {!isGguf && devices && devices.length > 0 && (
+          {gpuPickable && devices && devices.length > 0 && (
             <div
               role="group"
               aria-label={t("managedEngines.gpu")}
@@ -600,6 +608,7 @@ export function InferenceEnginePicker({
                             : selectedGpuIds.filter(
                                 (id) => id !== device.index,
                               ),
+                          device.indexKind,
                         )
                       }
                     />

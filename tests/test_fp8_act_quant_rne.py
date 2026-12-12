@@ -70,3 +70,80 @@ def test_act_quant_rounds_once_to_nearest_even():
     assert (
         bad == 0
     ), f"{bad} of {v.numel()} tie-band values rounded differently from fp64 round-to-nearest-even"
+
+
+def _tie_band_rows(K):
+    """tie_band_values() as fp32 rows of K with 448 first, so every per-row scale is exactly 1."""
+    v = tie_band_values()
+    per_row = K - 1
+    rows = -(-v.numel() // per_row)
+    body = torch.zeros(rows * per_row)
+    body[: v.numel()] = v
+    return v, torch.cat([torch.full((rows, 1), 448.0), body.view(rows, per_row)], dim = 1)
+
+
+def _sm89_two_step_cast(v32):
+    """Triton < 3.9 on sm_89: fp32 -> fp16 toward zero, then fp16 -> e4m3 to nearest even."""
+    h = v32.to(torch.float16)
+    over = h.float().abs() > v32.abs()
+    h = torch.where(over, h.view(torch.int16) - 1, h.view(torch.int16)).view(torch.float16)
+    return h.float().to(torch.float8_e4m3fn).view(torch.uint8)
+
+
+def test_fp16_sticky_bit_makes_the_two_step_cast_round_once():
+    from unsloth.kernels.fp8 import _fp16_sticky_bit
+
+    g = torch.Generator().manual_seed(0)
+    wide = (torch.rand(1 << 20, generator = g) * 2 - 1) * torch.exp2(
+        torch.randint(-24, 9, (1 << 20,), generator = g).float()
+    )
+    for v in (
+        tie_band_values(),
+        wide.clamp(-448, 448),
+        torch.tensor([0.0, 448.0, -448.0, 100.045, 2.0**-10, 2.0**-14]),
+    ):
+        want = v.to(torch.float8_e4m3fn).view(torch.uint8)  # one round to nearest even
+        assert (
+            _sm89_two_step_cast(v) != want
+        ).any() or v.numel() < 10  # the defect exists without the fix
+        assert torch.equal(_sm89_two_step_cast(_fp16_sticky_bit(v)), want)
+        assert torch.equal(_fp16_sticky_bit(v).to(torch.float8_e4m3fn).view(torch.uint8), want)
+    assert torch.isnan(_fp16_sticky_bit(torch.tensor([float("nan")]))).all()
+
+
+@_needs_fp8_cuda
+@pytest.mark.parametrize("K", [1024, 20000])  # one block; the K > 16384 loop
+def test_rowwise_direct_quantizer_rounds_once_to_nearest_even(K):
+    import triton
+    from unsloth.kernels import fp8 as F8
+
+    v, x = _tie_band_rows(K)
+    x = x.cuda()
+    M = x.shape[0]
+    y = torch.empty(M, K, device = "cuda", dtype = torch.float8_e4m3fn)
+    s = torch.empty(M, 1, device = "cuda", dtype = torch.float32)
+    block_k = min(triton.next_power_of_2(K), 16384)
+    # Same launch as _fp8_rowwise_direct.
+    F8._fp8_act_quant_per_row_kernel[(M,)](
+        x,
+        y,
+        s,
+        s,
+        K,
+        x.stride(0),
+        HAS_UB = False,
+        BLOCK_K = block_k,
+        ONE_BLOCK = block_k >= K,
+        RN_CAST = F8._fp8_rowwise_rn_cast(x.device),
+        num_warps = 4 if block_k <= 4096 else 16,
+        enable_fp_fusion = True,
+    )
+    assert torch.all(s == 1)
+    want = oracle_e4m3_bytes(v)
+    got = y.view(torch.uint8).cpu()[:, 1:].reshape(-1)[: v.numel()]
+    assert (got != want).sum().item() == 0
+    # The compiled per-row quantizer (the branch the direct path stands in for) rounds the same way.
+    torch._dynamo.reset()
+    yc, sc = torch.compile(F8._quantize_fp8_per_row, fullgraph = True)(x)
+    assert torch.equal(sc, s)
+    assert torch.equal(yc.view(torch.uint8), y.view(torch.uint8))

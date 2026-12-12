@@ -1734,7 +1734,10 @@ def _ple_input_with_gaps(tensor, varlen, gap, fill_value):
 @torch.compiler.disable
 def _ple_gapped_call(fn, tensor, varlen, gap, fill_value, past_key_values):
     expanded, positions = _ple_input_with_gaps(tensor, varlen, gap, fill_value)
-    return fn(expanded, past_key_values).index_select(1, positions)
+    output = fn(expanded, past_key_values).index_select(1, positions)
+    # Eager output: the caller's graph-break resume would otherwise compile its token length static.
+    torch._dynamo.maybe_mark_dynamic(output, 1)
+    return output
 
 
 def _wrap_ple_boundaries(module) -> None:
@@ -1840,6 +1843,13 @@ def _seq_idx_from_cu_seqlens(cu_seqlens, total):
         lengths.to(torch.int64),
     ).unsqueeze(0)
     return boundaries, seq_idx
+
+
+def _mark_varlen_dynamic(varlen):
+    # Compiled readers get this stash off the mixer, not as an argument, so it must be marked here.
+    cu_seqlens, seq_idx = varlen
+    torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
+    torch._dynamo.maybe_mark_dynamic(seq_idx, seq_idx.dim() - 1)
 
 
 def _hybrid_varlen_metadata(kwargs):
@@ -2283,6 +2293,8 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 if forward_sig is not None and args:
                     bound.update(forward_sig.bind_partial(*args).arguments)
                 varlen = _hybrid_varlen_metadata(bound)
+                if varlen is not None and not _is_compiling():
+                    _mark_varlen_dynamic(varlen)
             except Exception:
                 varlen = None
             first_pack = varlen is not None and not getattr(
@@ -2694,6 +2706,28 @@ def cover_padded_cu_seqlens(
         "inference": _built_in_inference_mode(),
     }
     return result
+
+
+def cover_padded_cu_seqlens_qk(
+    seq_info: Tuple[torch.Tensor, torch.Tensor, int], total_tokens: int
+) -> Tuple[torch.Tensor, int]:
+    """[2, N] query / key offsets as separate tensors: Flash rejects one tensor passed as both under compile."""
+    cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total_tokens)
+    entry = (
+        None
+        if isinstance(seq_info, PackedVarlen)
+        else _PADDED_CU_SEQLENS_CACHE.get(seq_info[1].device)
+    )
+    if entry is None or entry["result"][0] is not cu_seqlens:
+        return torch.stack((cu_seqlens, cu_seqlens)), max_seqlen
+    pair = entry.get("qk")
+    if pair is None:
+        pair = torch.stack((cu_seqlens, cu_seqlens))
+        mode = _built_in_inference_mode()
+        # An inference-mode copy must not reach a later training step through a training entry.
+        if mode is False or (mode is True and entry["inference"] is True):
+            entry["qk"] = pair
+    return pair, max_seqlen
 
 
 def build_xformers_block_causal_mask(

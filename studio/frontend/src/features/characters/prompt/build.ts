@@ -4,6 +4,7 @@
 import { escapeRegExp } from "../../../lib/escape-regexp.ts";
 import type { DepthPrompt, Lorebook, RoleplayMessageMeta, SceneSettings } from "../types";
 import { DEFAULT_NOTE_DEPTH } from "./defaults.ts";
+import { cleanReplyText, type ReplyCleanup } from "./display.ts";
 import { activateLorebook, loreBudget, type ActivatedLore } from "./lorebook.ts";
 import { applyMacros, applyNameMacros } from "./macros.ts";
 import { seededRandom, shortName } from "./speakers.ts";
@@ -30,6 +31,14 @@ export interface HistoryEntry {
   meta?: RoleplayMessageMeta | null;
 }
 
+export interface CharacterPromptOptions {
+  examples?: "always" | "never";
+  trimIncomplete?: boolean;
+  collapseBlankLines?: boolean;
+  loreScanDepth?: number;
+  loreBudget?: number;
+}
+
 export interface BuildInput {
   cast: PromptCharacter[];
   speakerId: string;
@@ -44,6 +53,7 @@ export interface BuildInput {
   seed?: string;
   /** The turn asks for the user's line: no post-history instructions, no character nudge at the end. */
   forUser?: boolean;
+  options?: CharacterPromptOptions;
 }
 
 export interface PromptSection {
@@ -156,13 +166,17 @@ export function shapeReplayMessage<M extends { role: string; content: unknown }>
   replyName: string,
   group: boolean,
   recordedName = replyName,
+  cleanup: ReplyCleanup = {},
 ): M {
   const parts = message.content as readonly ContentPart[];
   const firstText = parts.findIndex((part) => part.type === "text");
   if (message.role === "assistant" && parts.filter((part) => part.type === "text").length > 1) {
-    const content = parts.map((part, index) =>
-      index === firstText ? { ...part, text: replayedReply(part.text ?? "", replyName, group, recordedName) } : part,
-    );
+    // Each part cleaned on its own, as the chat shows them, so the model sees what the user saw.
+    const content = parts.map((part, index) => {
+      if (part.type !== "text") return part;
+      const text = cleanReplyText(part.text ?? "", cleanup);
+      return { ...part, text: index === firstText ? replayedReply(text, replyName, group, recordedName) : text };
+    });
     return { ...message, content };
   }
   const others = parts.filter((part) => part.type !== "text");
@@ -197,16 +211,24 @@ const isHiddenTurn = (meta: RoleplayMessageMeta | null | undefined) => meta?.kin
 type Expand = (value: string, options?: { char?: string; original?: string; turn?: boolean }) => string;
 
 /** Fired lore for the whole cast, newest chat first, under one shared budget. */
-function castLore(cast: PromptCharacter[], history: HistoryEntry[], expand: Expand): ActivatedLore {
+function castLore(
+  cast: PromptCharacter[],
+  history: HistoryEntry[],
+  expand: Expand,
+  options: CharacterPromptOptions,
+): ActivatedLore {
   const recent = [...history]
     .reverse()
     .filter((entry) => !isHiddenTurn(entry.meta))
     .map((entry) => entry.text);
   const lore: ActivatedLore = { before: [], after: [], atDepth: [], fired: [] };
   // One budget for the whole cast, or each member's book would add its own.
-  const budget = loreBudget(cast.map((member) => member.characterBook));
+  const budget = loreBudget(cast.map((member) => member.characterBook), options.loreBudget);
   for (const member of cast) {
-    const activated = activateLorebook(member.characterBook, recent, budget);
+    const activated = activateLorebook(member.characterBook, recent, budget, {
+      scanDepth: options.loreScanDepth,
+      tokenBudget: options.loreBudget,
+    });
     lore.before.push(...activated.before.map((t) => expand(t, { char: member.name })));
     lore.after.push(...activated.after.map((t) => expand(t, { char: member.name })));
     lore.atDepth.push(...activated.atDepth.map((d) => ({ ...d, content: expand(d.content, { char: member.name, turn: true }) })));
@@ -226,6 +248,7 @@ function systemSections(args: {
   scene: SceneSettings;
   lore: ActivatedLore;
   expand: Expand;
+  examples: "always" | "never";
 }): PromptSection[] {
   const { cast, speaker, group, user, steadyChar, lore, expand } = args;
   const sections: PromptSection[] = [];
@@ -252,7 +275,7 @@ function systemSections(args: {
         .filter((value, index, all) => all.indexOf(value) === index)
         .join("\n\n");
   if (scenario) sections.push({ label: "Scenario", text: scenario });
-  const examples = cast
+  const examples = (args.examples === "never" ? [] : cast)
     .map((member) => {
       const block = exampleBlock(member.mesExample, (value) => expand(value, { char: member.name }));
       return block ? (group ? `${member.name}:\n${block}` : block) : "";
@@ -277,6 +300,7 @@ function renderHistory(args: {
   personaName: string;
   user: string;
   namesTurns: boolean;
+  options: CharacterPromptOptions;
 }): string[][] {
   const { history, cast, speaker, spoken, steadyChar, user, namesTurns } = args;
   const nameOf = (id: string | undefined, fallback: string) =>
@@ -296,7 +320,8 @@ function renderHistory(args: {
     if (meta?.kind === "opening") return [entry.text.trim() || "[Start a new chat]"];
     if (entry.role === "assistant") {
       const name = replyNameOf(meta, cast, steadyChar);
-      return [replayedReply(entry.text, name, namesTurns, meta?.kind === "reply" ? meta.speakerName || name : name)];
+      const text = cleanReplyText(entry.text, args.options);
+      return [replayedReply(text, name, namesTurns, meta?.kind === "reply" ? meta.speakerName || name : name)];
     }
     // Names only: a re-rolled {{random}} or a fresh {{time}} would rewrite old turns on every send.
     const text = applyNameMacros(entry.text, steadyChar, args.personaName).trim();
@@ -358,9 +383,11 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
       random: seededRandom(`${seed}\u0001${options.turn ? history.length : "system"}\u0001${value}`),
     });
 
-  const lore = castLore(cast, history, expand);
+  const options = input.options ?? {};
+  const lore = castLore(cast, history, expand, options);
   const sections = systemSections({
     cast, speaker, group, persona: input.persona, personaName, user, steadyChar, scene: input.scene, lore, expand,
+    examples: options.examples ?? "always",
   });
   const system = sections
     .map((section, index) => (index === 0 ? section.text : `## ${section.label}\n${section.text}`))
@@ -371,7 +398,7 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
   // A chat that was a group keeps its history attributed after its other members leave.
   const namesTurns =
     group || history.some((entry) => entry.meta?.kind === "turn") || [...spoken.keys()].some((id) => id !== speaker.id);
-  const parts = renderHistory({ history, cast, speaker, spoken, steadyChar, personaName, user, namesTurns });
+  const parts = renderHistory({ history, cast, speaker, spoken, steadyChar, personaName, user, namesTurns, options });
 
   const injections: { depth: number; text: string }[] = [];
   const note = input.scene.authorsNote;

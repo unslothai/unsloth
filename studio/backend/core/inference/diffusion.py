@@ -227,6 +227,7 @@ from .diffusion_small_host import (
     torch_dtype_map as small_host_torch_dtype_map,
 )
 from .model_ids import hf_cache_repo_id
+from .host_pinning import rocm_is_integrated
 from .safetensors_pread import pread_available
 from .diffusion_memory import (
     plan_memory_mode,
@@ -5785,8 +5786,12 @@ def _measured_sizes(
         return {}
 
 
-def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
-    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
+def _seeded_verdict_ok(
+    state: Any,
+    verdict: Optional[dict],
+    size: Optional[int] = None,
+) -> bool:
+    """Seeded rows may render at ``size``: bit-exact replay, or a neighbour-exact win a G2c verdict measured at it."""
     from . import diffusion_batch_race
     from .diffusion_batch_quality import path_of, seeded_quality_ok
 
@@ -5796,7 +5801,7 @@ def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
         isinstance(verdict, dict)
         and bool(verdict.get("promoted"))
         and bool(verdict.get("neighbour_exact"))
-        and seeded_quality_ok(state, path_of(verdict))
+        and seeded_quality_ok(state, path_of(verdict), size = size)
     )
 
 
@@ -7670,6 +7675,9 @@ class DiffusionBackend:
                     record.token,
                     free_card = functools.partial(self._free_card_for_replica, state = state),
                     track_cancel = self._track_replica_cancel,
+                    restore_card = functools.partial(
+                        self._restore_card_after_replica, state = state, primary = record.plan.primary
+                    ),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -7713,6 +7721,22 @@ class DiffusionBackend:
             if state is not None and current is not state:
                 raise RuntimeError("the load changed before the replica started")
             return collapse_split_onto_primary(current.pipe, ordinal)
+
+    def _restore_card_after_replica(
+        self,
+        ordinal: int,
+        moved: list[str],
+        state: Any = None,
+        primary: Optional[int] = None,
+    ) -> bool:
+        from .diffusion_card_replicas import restore_split_onto_secondary
+        with self._generate_lock, self._lock:
+            current = self._state
+            if current is None or (state is not None and current is not state) or primary is None:
+                return False
+            return restore_split_onto_secondary(
+                current.pipe, f"cuda:{int(primary)}", ordinal, moved
+            )
 
     def _open_card_replica_measure(self) -> None:
         with self._card_replicas_lock:
@@ -7764,12 +7788,17 @@ class DiffusionBackend:
             logger.debug("diffusion.replicas: measurement skipped (%s)", exc)
 
     def card_replicas_serving(self) -> bool:
-        """This load plans one-card copies on other cards: requests are not coalesced into one call."""
+        """Requests are not coalesced into one call while a planned one-card copy may still serve."""
         with self._card_replicas_lock:
             record = self._card_replicas_next
-            return bool(
+            if not (
                 record is not None and record.plan is not None and record.token == self._load_token
-            )
+            ):
+                return False
+            pool = self._card_replica_pool
+            if pool is None or pool.closed or pool.state is not self._state:
+                return True
+            return pool.may_serve_on_a_replica()
 
     def _stop_card_replicas(self) -> None:
         with self._card_replicas_lock:
@@ -13071,6 +13100,9 @@ class DiffusionBackend:
                                         if _fp16_variant_eligible
                                         else None
                                     )
+                                    _decision_cast_cached = tuple(
+                                        _image_cast_cached(_cast_cands, _decision_variant)
+                                    )
                                     small_host = self._small_host_decision(
                                         _base_local_dir or fetch_base,
                                         pipe_kwargs,
@@ -13088,6 +13120,7 @@ class DiffusionBackend:
                                             local_files_only,
                                         ),
                                         variant = _decision_variant,
+                                        cast_cached = _decision_cast_cached,
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -13127,6 +13160,18 @@ class DiffusionBackend:
                                             ),
                                             label = "diffusion",
                                         )
+                                        if str(getattr(target, "backend", "")) == "rocm" and any(
+                                            c.component in _decision_cast_cached
+                                            for c in _cast_missed
+                                        ):
+                                            # a cache entry the ROCm refusal left out was rejected: price it again
+                                            self._small_host_decision(
+                                                _base_local_dir or fetch_base,
+                                                pipe_kwargs,
+                                                target,
+                                                dtype,
+                                                lora_active = _has_active_lora(loras),
+                                            )
                                     # The prefetched snapshot dir keeps from_pretrained off the hub (24 GB per FLUX.1
                                     # otherwise)
                                     # Overlapped only on a staged snapshot: its commit is the one from_pretrained
@@ -14731,6 +14776,10 @@ class DiffusionBackend:
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
                     from .diffusion_tp2 import place_atomically as _tp2_place
 
+                    # TP copies shards from host weights: on ROCm a private-mapped source turns anonymous
+                    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+                    share_pipeline_mapped_weights(pipe, logger)
                     plan_without_tp = plan
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
@@ -16873,6 +16922,7 @@ class DiffusionBackend:
         variant: Optional[str] = None,
         dense_denoiser: bool = False,
         force: bool = False,
+        cast_cached: tuple = (),
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
@@ -16907,6 +16957,13 @@ class DiffusionBackend:
             return None
         # pre-built components (hosted fp8 encoder, prequant denoiser) are not loaded here
         comps = small_host_components(stored_components(snapshot), tuple(pipe_kwargs))
+        # discrete ROCm converts on the host (APU = unified memory); a selected variant is read as stored
+        refuse_rocm = (
+            device == "rocm" and variant is None and not rocm_is_integrated(_load_device(target))
+        )
+        if refuse_rocm:
+            # the route never engages here, so the cast cache supplies these components already converted
+            comps = small_host_components(comps, cast_cached)
         decision = decide_small_host(
             comps,
             dtype,
@@ -16919,6 +16976,7 @@ class DiffusionBackend:
             spill_free_mib = spill_capacity_mib(),
             dense_denoiser = dense_denoiser,
             force = force,
+            refuse_when_ineligible = refuse_rocm,
         )
         if decision.engaged or decision.refuse:
             logger.info(
@@ -20505,7 +20563,7 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
+        return all(_seeded_verdict_ok(state, measured.get(k), k) for k in sizes)
 
     def coalesce_seeded_sizes(
         self,
@@ -20528,7 +20586,7 @@ class DiffusionBackend:
         if not sizes:
             return frozenset()
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k), k))
 
     def batch_race(
         self,

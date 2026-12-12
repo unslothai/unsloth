@@ -1886,7 +1886,17 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 gguf_variant = None,
             )
 
-            def _estimate(opt_in, **kw):
+            qwen4_cfg = _gguf_cfg(**{**vars(cfg), "identifier": "unsloth/Qwen4-35B-A3B-GGUF"})
+
+            big_sidecar = p / "dflash-big.gguf"
+            big_sidecar.write_bytes(b"w" * 6000)
+            qwen4_big_cfg = _gguf_cfg(**{**vars(qwen4_cfg), "gguf_dflash_file": str(big_sidecar)})
+
+            def _estimate(
+                opt_in,
+                qwen4 = False,
+                **kw,
+            ):
                 env = {"UNSLOTH_AUTO_DFLASH": opt_in} if opt_in is not None else {}
                 with (
                     patch.dict(os.environ, env),
@@ -1908,13 +1918,18 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 ):
                     if opt_in is None:
                         os.environ.pop("UNSLOTH_AUTO_DFLASH", None)
-                    return self.route._estimate_gguf_required_gb(cfg, **kw)
+                    chosen = qwen4 if not isinstance(qwen4, bool) else (qwen4_cfg if qwen4 else cfg)
+                    return self.route._estimate_gguf_required_gb(chosen, **kw)
 
             unset = _estimate(None, speculative_type = "auto")
-            off = _estimate("0", speculative_type = "auto")
+            unset_qwen4 = _estimate(None, qwen4 = True, speculative_type = "auto")
+            unset_qwen4_big_dflash = _estimate(None, qwen4 = qwen4_big_cfg, speculative_type = "auto")
+            off = _estimate("0", qwen4 = True, speculative_type = "auto")
             opted_in = _estimate("1", speculative_type = "auto")
             forced = _estimate(None, speculative_type = "dflash")
         self.assertAlmostEqual(unset, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(unset_qwen4, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(unset_qwen4_big_dflash, 8000 / (1024**3), places = 9)
         self.assertAlmostEqual(off, 7000 / (1024**3), places = 9)
         self.assertAlmostEqual(opted_in, 5000 / (1024**3), places = 9)
         self.assertAlmostEqual(forced, 5000 / (1024**3), places = 9)

@@ -15,6 +15,7 @@ import {
   type BuiltPrompt,
   type PromptCharacter,
 } from "./prompt/build";
+import { characterPromptOptions, useCharacterPreferences } from "./preferences-store";
 import { castOf, resolveSpeaker, textOf } from "./prompt/round";
 import { useCharactersStore } from "./store";
 import type { Character, CharacterReplyMeta, ChatScene, ResolvedPersona } from "./types";
@@ -170,20 +171,24 @@ export async function prepareCharacterRun(args: {
     throw new CharacterChatUnavailableError(null);
   }
   const requested = args.runConfig?.custom?.[CHARACTER_SPEAKER_RUN_KEY];
+  const prefs = useCharacterPreferences.getState();
   const speaker = resolveSpeaker({
     scene,
     cast,
     messages,
     requested: typeof requested === "string" ? requested : null,
+    defaults: { replyOrder: prefs.replyOrder, allowSelfReplies: prefs.allowSelfReplies },
   });
   if (!speaker) return null;
   const { chat, input } = promptHistoryOf(threadId, messages);
+  const options = characterPromptOptions();
   const built = buildCharacterPrompt({
     cast: cast.map(toPromptCharacter),
     speakerId: speaker.speakerId,
     persona: { name: persona.name, description: persona.description },
     scene: scene.settings,
     ...input,
+    options,
   });
   const byId = new Map(chat.map((m, index) => [m.id, built.texts[index]]));
   const unsent = new Set(chat.filter((_m, index) => !built.sent[index]).map((m) => m.id));
@@ -194,7 +199,7 @@ export async function prepareCharacterRun(args: {
     const meta = roleplayMetaOf(thread);
     const name = replyNameOf(meta, cast, cast[0].name);
     const recorded = meta?.kind === "reply" ? meta.speakerName || name : name;
-    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded) as unknown as M;
+    return shapeReplayMessage(thread, byId.get(message.id)!, name, built.namesTurns, recorded, options) as unknown as M;
   };
   return {
     system: built.system,
@@ -222,10 +227,22 @@ export function characterOutbound<M extends MessageLike & { id: string }>(run: C
 type CountRun = { threadId: string | undefined; inputs: readonly unknown[] | null; run: Promise<CharacterRun | null> };
 const countRuns = new WeakMap<object, CountRun>();
 
-/** The store objects a run's prompt is built from; an edit to a card, persona or scene replaces one. */
+/** What a run's prompt is built from: store objects an edit replaces, and the Settings > Characters values it reads. */
 function countInputs(threadId: string | undefined): readonly unknown[] {
   const { characters, personas, scenes } = useCharactersStore.getState();
-  return [characters, personas, threadId ? scenes[threadId] : undefined];
+  const prefs = useCharacterPreferences.getState();
+  return [
+    characters,
+    personas,
+    threadId ? scenes[threadId] : undefined,
+    prefs.exampleDialogue,
+    prefs.trimIncomplete,
+    prefs.collapseBlankLines,
+    prefs.loreScanDepth,
+    prefs.loreBudget,
+    prefs.replyOrder,
+    prefs.allowSelfReplies,
+  ];
 }
 
 /** prepareCharacterRun for a token count, cached per raw branch and prompt inputs; only a built run is reused. */

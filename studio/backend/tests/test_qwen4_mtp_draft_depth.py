@@ -865,10 +865,11 @@ def test_auto_on_a_spilled_qwen4_drafts_the_spilled_depth_with_either_head(
     backend, cmd = _spilled_qwen4_launch(tmp_path)
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
-    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX), cmd
+    assert lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX == 2
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX), cmd
     assert backend._spec_draft_n_max is None
     # The spilled plan the fit settled on was priced at the same depth.
-    assert priced and priced[-1] == lc._SPILLED_MOE_MTP_DRAFT_N_MAX, priced
+    assert priced and priced[-1] == lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX, priced
 
 
 def test_a_named_depth_wins_on_a_spilled_qwen4_with_the_new_head(
@@ -1306,7 +1307,17 @@ def test_the_estimate_env_drops_what_manual_and_a_pin_own(monkeypatch):
 
 def test_spilled_moe_drafts_deeper_than_a_spilled_dense_hybrid():
     assert lc._SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT == 2
+    # Depth 3 lost up to 20% on prose on a spilled 16 GB card (v0.1.933 report); 2 is the spilled Qwen4 default.
+    assert lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT == 2
     assert lc._SPILLED_DENSE_MTP_DRAFT_N_MAX == 1
+
+
+def test_a_spilled_qwen4_drafts_three_and_other_moe_two(monkeypatch):
+    monkeypatch.setattr(lc, "_SPILLED_QWEN4_MTP_DRAFT_N_MAX", 3)
+    monkeypatch.setattr(lc, "_SPILLED_MOE_MTP_DRAFT_N_MAX", 2)
+    assert lc._spilled_moe_mtp_draft_n_max(("unsloth/Qwen4-35B-A3B-GGUF", None)) == 3
+    assert lc._spilled_moe_mtp_draft_n_max(("unsloth/Qwen3.6-35B-A3B-GGUF", None)) == 2
+    assert lc._spilled_moe_mtp_draft_n_max(("unsloth/gemma-4-26B-A4B-it-GGUF",)) == 2
 
 
 @pytest.mark.parametrize(
@@ -1319,6 +1330,13 @@ def test_spilled_moe_draft_depth_env_override(monkeypatch, raw, expected):
     else:
         monkeypatch.setenv(lc._SPILLED_MOE_MTP_DRAFT_N_MAX_ENV, raw)
     assert lc._spilled_moe_mtp_draft_n_max_from_env() == expected
+    qwen4 = expected if raw is not None and raw.strip() in ("3", "1") else 3
+    assert lc._spilled_moe_mtp_draft_n_max_from_env(3) == qwen4
+    # The override the spilled Qwen4 default reads, e.g. UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX=3 for thinking-heavy use.
+    assert (
+        lc._spilled_moe_mtp_draft_n_max_from_env(lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT)
+        == expected
+    )
 
 
 def _metal_mtp_load(tmp_path, monkeypatch, model_id):

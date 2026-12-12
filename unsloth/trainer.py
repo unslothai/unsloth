@@ -1714,6 +1714,13 @@ def _super_create_optimizer_takes_model():
     return _SUPER_CREATE_OPTIMIZER_TAKES_MODEL
 
 
+# UNSLOTH_NVTX is read once, at import; changing it afterwards has no effect.
+from .utils.nvtx_ranges import (
+    NVTX_ENABLED as _NVTX_ENABLED,
+    maybe_install_nvtx_ranges as _maybe_install_nvtx_ranges,
+)
+
+
 class UnslothTrainer(SFTTrainer):
     def create_optimizer(self, model = None):
         # The prepared model's parameters, not self.model's, are the ones to own under FSDP.
@@ -2165,6 +2172,14 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 install_sync_report(self)
             except Exception as exc:
                 logger.warning(f"Unsloth: could not enable the sync report ({exc}).")
+        if os.environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
+            try:
+                from .utils.nonfinite_debug import install_nonfinite_debug
+                install_nonfinite_debug(self)
+            except Exception as exc:
+                logger.warning(f"Unsloth: could not enable the non-finite module check ({exc}).")
+        if _NVTX_ENABLED:
+            _maybe_install_nvtx_ranges(self)
 
     return new_init
 

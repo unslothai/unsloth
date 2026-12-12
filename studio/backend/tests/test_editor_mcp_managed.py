@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
 from unittest.mock import AsyncMock, Mock
@@ -688,3 +689,21 @@ def test_a_row_saved_before_hosted_mode_keeps_its_state(builtin_id, monkeypatch)
         assert item.is_enabled and not item.hosted
         assert routes._consented(row, hosted = False)
         assert not routes._consented(row, hosted = True)
+
+
+@pytest.mark.parametrize("cancel_event", [None, threading.Event()])
+def test_hosted_unity_reports_a_timed_out_tool(monkeypatch, cancel_event):
+    import asyncio
+
+    from integrations.unity import hosted
+
+    async def stalled(*_):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(hosted, "authorized", lambda: True)
+    monkeypatch.setattr(hosted, "_invoke", stalled)
+    # Python 3.10 raises asyncio.TimeoutError, which is not the builtin until 3.11.
+    reply = hosted.call(
+        "get_scene", {}, timeout = 0.05, cancel_event = cancel_event, thread_id = "chat-a"
+    )
+    assert reply == "Error: Unity tool timed out."

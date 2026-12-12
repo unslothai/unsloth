@@ -164,6 +164,7 @@ export interface ValidateModelResponse {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Stand-in for a redacted `cache_path`; API-key callers use it to target one copy. */
@@ -583,6 +584,10 @@ export interface ApiMonitorEntry {
   ttft_ms?: number | null;
   tok_per_sec?: number | null;
   prompt_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas per second. */
+  live_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas so far. */
+  live_completion_tokens?: number | null;
   stop_reason?: string | null;
 }
 

@@ -140,6 +140,11 @@ const DELETE_NOTES: Record<string, TranslationKey> = {
   model: "library.dialog.deleteModel",
 };
 
+const CHAT_MEDIA_DELETE_NOTES: Record<string, TranslationKey> = {
+  image: "library.dialog.deleteChatImage",
+  video: "library.dialog.deleteChatVideo",
+};
+
 type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
@@ -242,7 +247,7 @@ function LibraryView({
     useLibraryStore();
   const settings = useLibrarySettingsStore();
   const items = useMemo(
-    () => allItems.filter((item) => includedBySettings(item.id, settings)),
+    () => allItems.filter((item) => includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
     [allItems, settings],
   );
   const view = useLibraryViewStore((s) => s.view);
@@ -680,9 +685,12 @@ function LibraryView({
       };
     }
     const source = target.item.id.split(":", 1)[0]!;
+    const fromChat = target.item.threadId || target.item.projectId;
     return {
       title: t("library.dialog.deleteTitle", { name: target.item.name }),
-      description: t(DELETE_NOTES[source] ?? "library.dialog.deleteUpload"),
+      description: t(
+        (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
+      ),
     };
   };
 

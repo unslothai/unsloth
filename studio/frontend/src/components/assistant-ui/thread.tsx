@@ -43,6 +43,7 @@ import {
 } from "@/components/assistant-ui/generated-image-overlay-context";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
+import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
 import {
   compactionDividerRows,
   compactionToolCallDividers,
@@ -529,7 +530,7 @@ import {
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
-  WinkingIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderAttachmentIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -2576,6 +2577,8 @@ export const Thread: FC<{
               <ThreadScrollToBottom />
             </ThreadPrimitive.ViewportFooter>
           </AuiIf>
+
+          <div className="aui-scroll-stabilizer" aria-hidden={true} />
               </>,
               viewportEl,
             )}
@@ -6506,6 +6509,7 @@ const Composer: FC<{
 
   const composerContent = (
     <>
+      {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
       {!isDictating ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
@@ -6663,7 +6667,6 @@ const Composer: FC<{
     >
       {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
-      <CharacterSpeakerBar />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
         {documentsBar}
@@ -7168,6 +7171,8 @@ const ToolStatusDisplay: FC = () => {
         {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
+        ) : kind === "queue" ? (
+          <HugeiconsIcon icon={Clock01Icon} className="size-3.5" />
         ) : (
           <HugeiconsIcon
             icon={TOOL_STATUS_GLYPHS[kind]}
@@ -7682,7 +7687,7 @@ const ComposerToolsMenu: FC<{
     ),
     characters: (
       <DropdownMenuItem onSelect={() => setCharacterPickerOpen(true)}>
-        <HugeiconsIcon icon={WinkingIcon} strokeWidth={2} />
+        <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} />
         {t("characters.plusMenu")}
       </DropdownMenuItem>
     ),
@@ -9646,6 +9651,7 @@ const UserMessage: FC = () => {
       tabIndex={0}
       {...focusReveal}
     >
+      <ModelSwitchCaption align={characterParts ? "start" : "end"} />
       {characterParts ? (
         <CharacterUserMessageBody parts={characterParts} hasContent={hasContent} />
       ) : (

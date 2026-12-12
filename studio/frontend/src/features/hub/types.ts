@@ -75,6 +75,7 @@ export interface SelectedModelView {
   partialTransport?: string | null;
   partialResumable?: boolean;
   /** Holds only a GGUF load's borrowed companions: deletable, but neither on device nor partial. */
+  isStrataPle?: boolean;
   companionPrefetch?: boolean;
   capabilities: Capability[];
   license: string | null;

@@ -107,11 +107,15 @@ def _fuse_qkv(transformer: Any, logger: Any) -> int:
 
     pads = [p for p in _row_pads(transformer) if p[1] in ("to_q", "to_k", "to_v")]
     _unwrap(pads)
+    # the parent holds the projection; a wrapper still holding it keeps the source alive until pass end (OOM at 32 GB)
+    for _parent, _leaf, wrapper in pads:
+        wrapper._modules.pop("inner", None)
     try:
         fused = fuse_h3_qkv_(transformer, logger = logger)
     finally:
         for parent, leaf, wrapper in pads:
             if leaf in parent._modules:  # left unfused
+                wrapper._modules["inner"] = parent._modules[leaf]
                 setattr(parent, leaf, wrapper)
     for parent, _leaf, _wrapper in pads:
         if getattr(parent, "fused_projections", False) and type(
@@ -190,9 +194,7 @@ def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
-    """Only the pinned streamer copies into the same parameters; ``ModuleListStreamer`` swaps in new ones per call,
-    so the GEMM would always fall back while the row pads were already lost. A ``ModuleListStreamer`` with nothing
-    left to stream (every block resident: the pinned one refuses "nothing streams") swaps no parameter either."""
+    """Whether the DiT streamers keep their parameters: a streaming pageable one that swaps per call drops the GEMM."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
 
     streamers = [
@@ -201,7 +203,9 @@ def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
         if getattr(s, "_unsloth_role", None) == "transformer"
     ]
     return bool(streamers) and not any(
-        isinstance(s, ModuleListStreamer) and int(getattr(s, "streamed", 1) or 0) > 0
+        isinstance(s, ModuleListStreamer)
+        and int(getattr(s, "streamed", 1) or 0) > 0
+        and not getattr(s, "keeps_parameters", False)
         for s in streamers
     )
 

@@ -4693,7 +4693,12 @@ ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
 # Generic speed layer denoisers opt in by class: each measured faster on sm86 with the passing-check route's bytes.
 # Z-Image-Turbo is out: its images differ from both routes.
 ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
-    {"Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel"}
+    {
+        "Flux3Transformer2DModel",
+        "Flux2Transformer2DModel",
+        "QwenImage21Transformer2DModel",
+        "MiniMaxH3Transformer3DModel",
+    }
 )
 
 

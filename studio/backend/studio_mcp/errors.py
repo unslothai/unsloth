@@ -16,7 +16,7 @@ from hub.utils.host_paths import redact_paths_in_text
 from studio_mcp import problems
 from studio_mcp.forward import parse_json
 
-# Route errors sometimes tell a browser client which route to call next ("Call POST /inference/load
+# Route errors sometimes tell a browser client which route to call next ("Call POST /models/load
 # first."). The path scrub turns that route into <path>, and an MCP agent cannot call routes anyway.
 _ROUTE_CLAUSE = re.compile(
     r"\s*\b(?:Call|Use|See) (?:GET|POST|PUT|PATCH|DELETE) /[\w/{}.:-]*(?: first)?\.(?=\s|$)"

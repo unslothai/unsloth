@@ -30,6 +30,7 @@ from core.inference.passthrough_healing import (
     heal_openai_message,
     native_tool_format_for_parser,
 )
+from core.inference.external_provider import with_studio_timings
 from core.inference.http_stream import closing_response_lines
 from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
 from utils.api_errors import openai_error_body
@@ -73,7 +74,14 @@ class ManagedToolTransport:
             template_kwargs = chat_template_kwargs_for_probe(body),
         )
 
-    async def stream(self, *, messages, tools, tool_choice, cancel_event):
+    def stream(self, *, messages, tools, tool_choice, cancel_event):
+        return with_studio_timings(
+            self._stream(
+                messages = messages, tools = tools, tool_choice = tool_choice, cancel_event = cancel_event
+            )
+        )
+
+    async def _stream(self, *, messages, tools, tool_choice, cancel_event):
         from routes import inference as api
 
         truncation_line = max_tokens = None

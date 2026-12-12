@@ -76,6 +76,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   CodeXmlIcon,
+  GitCompareIcon,
   Refresh01Icon,
   Search01Icon,
   ArrowUpRight01Icon,
@@ -95,6 +96,7 @@ import {
   SmartPhone01Icon,
   StarIcon,
   Tablet01Icon,
+  ThreeDViewIcon,
   UndoIcon,
   ViewIcon,
   VolumeMute02Icon,
@@ -152,6 +154,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
+import { isEditorPreviewTab } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -168,6 +171,7 @@ import {
   DEFAULT_FILE_VIEW,
   MAX_TAB_TITLE_CHARS,
   type DeviceMode,
+  type FileViewMode,
   type FileViewState,
   browserFile,
   cachedPage,
@@ -325,7 +329,7 @@ function CircleButton(props: ButtonProps) {
       {...props}
       className={cn(
         PILL,
-        "size-8",
+        "size-8 rounded-full",
         props.className,
       )}
     />
@@ -363,6 +367,7 @@ const INTERNAL_PAGE_ICONS = {
   history: Clock01Icon,
   downloads: Download01Icon,
   bookmarks: StarIcon,
+  editor: ThreeDViewIcon,
 } as const;
 
 function TabIcon({ tab }: { tab: BrowserTab }) {
@@ -1269,6 +1274,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const fileTab = tab !== undefined && currentEntry(tab).kind === "file";
   const device = useBrowserStore((state) => state.device);
   const [clearOpen, setClearOpen] = useState(false);
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
@@ -1404,7 +1410,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
               {t("browser.menu.screenshot")}
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuSeparator />
+          {fileTab && !canScreenshot() ? null : <DropdownMenuSeparator />}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>{t("browser.pages.bookmarks")}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="browser-menu min-w-60 rounded-lg p-1 [&_[data-slot=dropdown-menu-separator]]:mx-3 [&_[data-slot=dropdown-menu-separator]]:my-1.5">
@@ -1443,6 +1449,10 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => store.openInternal("history")}>
             {t("browser.pages.history")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => store.openInternal("editor")}>
+            {t("browser.pages.editor")}
+            {editorPreviewShortcut ? <DropdownMenuShortcut>{editorPreviewShortcut}</DropdownMenuShortcut> : null}
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setClearOpen(true)}>
             {t("browser.menu.clearData")}
@@ -1678,6 +1688,63 @@ function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: bo
   );
 }
 
+const FILE_VIEW_ICONS: Record<FileViewMode, IconSvgElement> = {
+  preview: ViewIcon,
+  source: CodeXmlIcon,
+  changes: GitCompareIcon,
+};
+
+/** Preview and Source where a file has both; Changes when the chat edited it. A sheet or image shows as a preview. */
+function fileViewModes(hasSource: boolean, diff: string | undefined, rendered = false): FileViewMode[] {
+  const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? [rendered ? "preview" : "source"] : [];
+  return diff ? [...base, "changes"] : base;
+}
+
+function FileViewTabs({
+  modes,
+  current,
+  onSelect,
+  className,
+}: {
+  modes: FileViewMode[];
+  current: FileViewMode;
+  onSelect: (mode: FileViewMode) => void;
+  className: string;
+}) {
+  const t = useT();
+  if (modes.length < 2) return null;
+  // A file with no preview reads "preview" as its source.
+  const selected = modes.includes(current) ? current : modes[0];
+  return (
+    <div role="tablist" aria-label={t("browser.file.viewMode")} className={className}>
+      {modes.map((mode) => (
+        <Tooltip key={mode}>
+          <TooltipTrigger asChild={true}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selected === mode}
+              aria-label={t(`browser.file.${mode}`)}
+              onClick={() => onSelect(mode)}
+              className={cn(
+                "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                selected === mode
+                  ? "bg-background text-foreground shadow-sm dark:bg-card"
+                  : "hover:text-foreground",
+              )}
+            >
+              <HugeiconsIcon icon={FILE_VIEW_ICONS[mode]} strokeWidth={1.75} className="size-4" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" className="tooltip-compact">
+            {t(`browser.file.${mode}`)}
+          </TooltipContent>
+        </Tooltip>
+      ))}
+    </div>
+  );
+}
+
 /** HTML and code use the browser chrome; other files keep the floating controls. */
 function usesBrowserChrome(entry: Extract<BrowserEntry, { kind: "file" }>): boolean {
   const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
@@ -1785,38 +1852,12 @@ function BrowserFileToolbar({
         actions={
           <>
             <ZoomBadge tab={tab} />
-            {hasSource ? (
-              <div role="tablist" aria-label={t("browser.file.viewMode")} className="flex shrink-0 items-center gap-0.5">
-                {(["preview", "source"] as const).map((mode) => (
-                  <Tooltip key={mode}>
-                    <TooltipTrigger asChild={true}>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={view.mode === mode}
-                        aria-label={t(`browser.file.${mode}`)}
-                        onClick={() => setView({ mode })}
-                        className={cn(
-                          "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          view.mode === mode
-                            ? "bg-background text-foreground shadow-sm dark:bg-card"
-                            : "hover:text-foreground",
-                        )}
-                      >
-                        <HugeiconsIcon
-                          icon={mode === "preview" ? ViewIcon : CodeXmlIcon}
-                          strokeWidth={1.75}
-                          className="size-4"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom" className="tooltip-compact">
-                      {t(`browser.file.${mode}`)}
-                    </TooltipContent>
-                  </Tooltip>
-                ))}
-              </div>
-            ) : null}
+            <FileViewTabs
+              modes={fileViewModes(hasSource, entry.diff)}
+              current={view.mode}
+              onSelect={(mode) => setView({ mode })}
+              className="flex shrink-0 items-center gap-0.5"
+            />
           </>
         }
       />
@@ -2070,7 +2111,7 @@ function FloatingFileToolbar({
           }
           className={cn(
             PILL,
-            "size-9 rounded-full p-0 text-foreground",
+            "size-8 rounded-full p-0 text-foreground",
             annotating && "text-primary hover:text-primary",
           )}
         >
@@ -2085,42 +2126,12 @@ function FloatingFileToolbar({
         aria-hidden={true}
         className="min-w-0 flex-1 pointer-events-none!"
       />
-      {hasSource ? (
-        <div
-          role="tablist"
-          aria-label={t("browser.file.viewMode")}
-          className={cn(PILL_SURFACE, "flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
-        >
-          {(["preview", "source"] as const).map((mode) => (
-            <Tooltip key={mode}>
-              <TooltipTrigger asChild={true}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view.mode === mode}
-                  aria-label={t(`browser.file.${mode}`)}
-                  onClick={() => setView({ mode })}
-                  className={cn(
-                    "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    view.mode === mode
-                      ? "bg-background text-foreground shadow-sm dark:bg-card"
-                      : "hover:text-foreground",
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={mode === "preview" ? ViewIcon : CodeXmlIcon}
-                    strokeWidth={1.75}
-                    className="size-4"
-                  />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="tooltip-compact">
-                {t(`browser.file.${mode}`)}
-              </TooltipContent>
-            </Tooltip>
-          ))}
-        </div>
-      ) : null}
+      <FileViewTabs
+        modes={fileViewModes(hasSource, entry.diff, kind === null)}
+        current={view.mode}
+        onSelect={(mode) => setView({ mode })}
+        className={cn(PILL_SURFACE, "flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
+      />
       <CopySplit tab={tab} entry={entry} blob={blob} copied={copied} onCopyContents={copyContents} />
       {timed ? null : (
         <ScaleMenu
@@ -2141,9 +2152,8 @@ function FloatingFileToolbar({
         icon={Download01Icon}
         disabled={!download}
         onClick={() => download && void saveBrowserDownload(download)}
-        className="size-9"
       />
-      <DownloadsButton className={cn(PILL, "size-9")} visible={visible} idleHidden={true} />
+      <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
   );
 }
@@ -2458,9 +2468,12 @@ function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string
 
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
   const open = new Set(tabs.map((tab) => tab.id));
-  const typed = new Set(tabs.filter((tab) => tab.typedAt !== undefined).map((tab) => tab.id));
+  // Unmounting ends the editor preview's live session.
+  const kept = new Set(
+    tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
+  );
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
-  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || typed.has(id));
+  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {

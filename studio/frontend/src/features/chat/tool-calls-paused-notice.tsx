@@ -50,7 +50,7 @@ export function ToolCallsPausedNotice({
       data-tool-calls-paused-notice=""
       className="mb-2 px-3 text-pretty text-muted-foreground text-xs leading-relaxed"
     >
-      Tool calls are paused while Cloudflare HTTPS is on, so web search and code
+      Tool calls are paused while Global HTTPS is on, so web search and code
       tools will not run.{" "}
       {isOwner && (
         <button

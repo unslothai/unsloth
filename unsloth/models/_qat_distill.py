@@ -304,7 +304,17 @@ def _transform(logits, scale, softcap, temperature):
     return logits / temperature
 
 
-def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate_k):
+def _dense_row_losses(
+    s,
+    t,
+    labels,
+    beta,
+    temperature,
+    scale,
+    softcap,
+    candidate_k,
+    ids_out = None,
+):
     """(CE sum, KD sum) over rows of student logits `s` and teacher logits `t` (both [rows, V])."""
     vocab = s.shape[-1]
     s = _transform(s, scale, softcap, 1.0)
@@ -313,6 +323,8 @@ def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate
     s_kd, t_kd = s / temperature, t / temperature
     if candidate_k is not None:
         ids = t_kd.topk(min(int(candidate_k), vocab), dim = -1).indices
+        if ids_out is not None:
+            ids_out.copy_(ids)  # Preserve the actual tie choices of this topk.
         s_kd, t_kd = s_kd.gather(-1, ids), t_kd.gather(-1, ids)
     s_lp = torch.log_softmax(s_kd, dim = -1)
     t_lp = torch.log_softmax(t_kd, dim = -1)
@@ -355,9 +367,22 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         ce_grad = need_grad and ce_grad
         # float16 gradients stored before the loss scale is applied would underflow: keep those in float32.
         g_dtype = torch.bfloat16 if student.dtype == torch.bfloat16 else torch.float32
-        g_ce = g_kd = None
+        g_ce = g_kd = kd_ids = None
         if need_grad:
-            g_kd = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
+            # In the Trainer fallback the logits are already transformed. Off the
+            # selected support dKD/dlogit is zero. Keep full storage for other
+            # transforms, extreme divisors and wide candidate sets.
+            width = vocab
+            if (
+                candidate_k is not None
+                and 0 < int(candidate_k) <= vocab // 8
+                and not softcap
+                and scale == 1.0
+                and 1e-20 <= temperature <= 1e20
+            ):
+                width = int(candidate_k)
+                kd_ids = rows.new_empty((rows.numel(), width), dtype = torch.long)
+            g_kd = s_flat.new_empty((rows.numel(), width), dtype = g_dtype)
         if ce_grad:
             g_ce = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
         ce = kd = None
@@ -368,11 +393,16 @@ class _ChunkedDenseQAD(torch.autograd.Function):
                 c, k = _dense_row_losses(
                     s, t_flat.index_select(0, idx), labels[i:j],
                     beta, temperature, scale, softcap, candidate_k,
+                    ids_out = None if kd_ids is None else kd_ids[i:j],
                 )  # fmt: skip
                 if ce_grad:
                     g_ce[i:j] = torch.autograd.grad(c, s, retain_graph = True)[0]
                 if need_grad:
-                    g_kd[i:j] = torch.autograd.grad(k, s)[0]
+                    grad_k = torch.autograd.grad(k, s)[0]
+                    if kd_ids is not None:
+                        grad_k = grad_k.gather(1, kd_ids[i:j])
+                    g_kd[i:j].copy_(grad_k)
+                    del grad_k
             c_sum, k_sum = c.detach(), k.detach()
             del s, c, k
             ce = c_sum if ce is None else ce + c_sum
@@ -382,23 +412,28 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         if not ce_grad:
             ce = ce.clone()  # kd may be the same zero tensor
             ctx.mark_non_differentiable(ce)
-        ctx.save_for_backward(rows, g_ce, g_kd)
+        ctx.save_for_backward(rows, g_ce, g_kd, kd_ids)
         ctx.student_shape, ctx.student_dtype = student.shape, student.dtype
         return ce, kd
 
     @staticmethod
     def backward(ctx, grad_ce, grad_kd):
-        rows, g_ce, g_kd = ctx.saved_tensors
+        rows, g_ce, g_kd, kd_ids = ctx.saved_tensors
         if g_kd is None:
             return (None,) * 10
-        vocab = g_kd.shape[-1]
+        vocab = ctx.student_shape[-1]
         grad = g_kd.new_zeros((math.prod(ctx.student_shape[:-1]), vocab), dtype = ctx.student_dtype)
         for i, j in _dense_chunks(rows.numel(), vocab):
             g = 0.0
             if grad_ce is not None and g_ce is not None:
                 g = g + grad_ce * g_ce[i:j].float()
             if grad_kd is not None:
-                g = g + grad_kd * g_kd[i:j].float()
+                part = g_kd[i:j].float()
+                if kd_ids is not None:
+                    # Expand before applying upstream scales, including Inf/NaN.
+                    part = part.new_zeros((j - i, vocab)).scatter_(1, kd_ids[i:j], part)
+                g = g + grad_kd * part
+                del part
             if torch.is_tensor(g):
                 grad.index_copy_(0, rows[i:j], g.to(grad.dtype))
         return (grad.view(ctx.student_shape),) + (None,) * 9

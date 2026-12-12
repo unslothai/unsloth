@@ -37,7 +37,11 @@ needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs C
 def _load_installer():
     src = open(VISION, encoding = "utf-8").read()
     ns = {"torch": torch}
-    wanted = {"_is_scaled_word_embedding_forward", "_install_offload_embedding_hooks"}
+    wanted = {
+        "_is_scaled_word_embedding_forward",
+        "_head_weight_no_decode",
+        "_install_offload_embedding_hooks",
+    }
     for node in ast.parse(src).body:
         if isinstance(node, ast.FunctionDef) and node.name in wanted:
             exec(ast.get_source_segment(src, node), ns)

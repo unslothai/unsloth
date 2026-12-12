@@ -41,6 +41,8 @@ MAX_SHORT_CHARS = 200
 MAX_GREETINGS = 64
 MAX_TAGS = 64
 MAX_TAG_CHARS = 100
+# Where a character's read-aloud voice lives; it names this install's saved voices, so cards never carry it.
+VOICE_EXTENSION = "unsloth_voice"
 # Every stored avatar is decoded once on import; this bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
 _AVATAR_FORMATS = {
@@ -414,6 +416,7 @@ def normalize_card(
             "This file is not a character card: it has a name but no description, personality, scenario or greeting."
         )
     extensions = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
+    extensions = {k: v for k, v in extensions.items() if k != VOICE_EXTENSION}
     talkativeness = extensions.get("talkativeness", card.get("talkativeness", 0.5))
     try:
         talkativeness = float(talkativeness)
@@ -553,8 +556,9 @@ def normalize_book(book: dict) -> dict:
     return {
         **book,
         "name": _text(book.get("name"))[:200],
-        "scan_depth": _int(book.get("scan_depth"), 4),
-        "token_budget": _int(book.get("token_budget"), 1024),
+        # 0 = not set by the book: the prompt builder then uses the Settings > Characters default.
+        "scan_depth": max(0, _int(book.get("scan_depth"), 0)),
+        "token_budget": max(0, _int(book.get("token_budget"), 0)),
         "recursive_scanning": bool(book.get("recursive_scanning")),
         "extensions": book.get("extensions") if isinstance(book.get("extensions"), dict) else {},
         "entries": entries,
@@ -639,6 +643,7 @@ def _overlay(character: dict, data: dict) -> dict:
     data["tags"] = list(character.get("tags") or [])
     extensions = dict(data["extensions"]) if isinstance(data.get("extensions"), dict) else {}
     extensions.update(character.get("extensions") or {})
+    extensions.pop(VOICE_EXTENSION, None)
     extensions["talkativeness"] = character.get("talkativeness", 0.5)
     extensions["fav"] = bool(character.get("favorite"))
     if character.get("depthPrompt"):
@@ -688,7 +693,11 @@ def export_book(book: dict) -> dict:
             # Not a spec value; extensions.position 4 carries the depth placement.
             out["position"] = "before_char"
         entries.append(out)
-    return {**book, "entries": entries}
+    # An unset limit is left out, so other apps apply their own default rather than 0.
+    return {
+        **{k: v for k, v in book.items() if not (k in ("scan_depth", "token_budget") and not v)},
+        "entries": entries,
+    }
 
 
 def camel(key: str) -> str:
