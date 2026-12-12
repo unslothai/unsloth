@@ -547,6 +547,7 @@ export const cs = {
       requestEditsPrompt: "Upravit {name}: ",
       preview: "Náhled",
       source: "Zdroj",
+      changes: "Změny",
       viewMode: "Zobrazení souboru",
       runAgain: "Spustit znovu",
       console: "Konzole",

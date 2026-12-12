@@ -524,6 +524,7 @@ export const de = {
       requestEditsPrompt: "{name} bearbeiten: ",
       preview: "Vorschau",
       source: "Quelltext",
+      changes: "Änderungen",
       viewMode: "Dateiansicht",
       runAgain: "Erneut ausführen",
       console: "Konsole",

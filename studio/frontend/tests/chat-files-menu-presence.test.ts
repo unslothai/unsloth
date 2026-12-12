@@ -143,29 +143,47 @@ test("new inventories only build file groups and rows while the popover content 
 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
   const pages: unknown[] = [];
-  const opened: { name: string; key?: string; type: string; text: string }[] =
-    [];
+  const views: unknown[] = [];
+  const opened: {
+    name: string;
+    key?: string;
+    type: string;
+    text: string;
+    diff?: string;
+  }[] = [];
   let panel = true;
   const children = (props: { children: React.ReactNode }) => props.children;
-  const { openChatFile } = loadWithStubs<{
+  const { openChatFile, dataUrlBlob } = loadWithStubs<{
     openChatFile: (file: ChatFile) => Promise<boolean>;
+    dataUrlBlob: (url: string) => Blob;
   }>(new URL("chat-files-menu.tsx", components), {
     ...common,
     zustand: { create: () => () => null },
     "@/features/browser": {
+      useBrowserStore: {
+        getState: () => ({
+          activeTabId: "tab",
+          setFileView: (tab: string, patch: unknown) =>
+            views.push([tab, patch]),
+        }),
+      },
       filesOpenInBrowser: () => panel,
       openHtmlInBrowser: (page: unknown) => pages.push(page),
-      openFileInBrowser: (input: { blob: Blob; name: string; key?: string }) =>
-        void input.blob
-          .text()
-          .then((text) =>
-            opened.push({
-              name: input.name,
-              key: input.key,
-              type: input.blob.type,
-              text,
-            }),
-          ),
+      openFileInBrowser: (input: {
+        blob: Blob;
+        name: string;
+        key?: string;
+        diff?: string;
+      }) =>
+        void input.blob.text().then((text) =>
+          opened.push({
+            name: input.name,
+            key: input.key,
+            type: input.blob.type,
+            text,
+            ...(input.diff ? { diff: input.diff } : {}),
+          }),
+        ),
     },
     "@/components/assistant-ui/link-context-menu": {
       loadSandboxFile: async () =>
@@ -211,7 +229,13 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   page.sandbox = { sessionId: "s", name: "game.html" };
   assert.equal(await openChatFile(page), true);
   assert.deepEqual(pages, [
-    { key: "sandbox:s:game.html", name: "game.html", code: "<p>hi</p>" },
+    {
+      key: "sandbox:s:game.html",
+      name: "game.html",
+      code: "<p>hi</p>",
+      diff: undefined,
+      view: "preview",
+    },
   ]);
 
   const snippet = file(2);
@@ -234,6 +258,31 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     },
     { name: "plot.png", key: "chat-file:3", type: "image/png", text: "hi" },
   ]);
+
+  // An edited file carries its diff and opens on the Changes view.
+  const edited = file(4);
+  edited.name = "notes.md";
+  edited.kind = "code";
+  edited.text = "b";
+  edited.edits = ["@@ -1 +1 @@\n-a\n+b"];
+  assert.equal(await openChatFile(edited), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(opened.at(-1), {
+    name: "notes.md",
+    key: "chat-file:4",
+    type: "text/plain",
+    text: "b",
+    diff: "@@ -1 +1 @@\n-a\n+b",
+  });
+  assert.deepEqual(views, [["tab", { mode: "changes" }]]);
+
+  // A percent-encoded binary payload keeps its raw bytes; %89 is not valid UTF-8.
+  const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
+  assert.equal(png.type, "image/png");
+  assert.deepEqual(
+    [...new Uint8Array(await png.arrayBuffer())],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0xe2, 0x9c, 0x93, 0xc3, 0xa9],
+  );
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

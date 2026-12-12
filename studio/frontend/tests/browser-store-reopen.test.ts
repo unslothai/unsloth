@@ -422,3 +422,24 @@ test("Back after a jump to an anchor keeps the loaded page, and a routed page ke
   assert.equal(back.kind === "web" && back.url, "https://spa.example/project/settings");
   assert.equal(back.kind === "web" && back.from, "https://docs.example/guide");
 });
+
+test("reopening unchanged bytes with a diff adds it to the open tab, keeping its viewer", async () => {
+  const store = useBrowserStore.getState();
+  const entry = () => {
+    const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.openKey === "file:sandbox/edited.py");
+    const shown = tab && currentEntry(tab);
+    return shown?.kind === "file" ? shown : null;
+  };
+  const diff = "@@ -1 +1 @@\n-x = 1\n+x = 2";
+  store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py" });
+  const first = entry()?.fileId;
+  assert.equal(entry()?.diff, undefined);
+  store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py", diff });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(entry()?.fileId, first);
+  assert.equal(entry()?.diff, diff);
+  // A later open without one, from a chat card, leaves it.
+  store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(entry()?.diff, diff);
+});

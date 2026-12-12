@@ -41,6 +41,7 @@ import {
   filesOpenInBrowser,
   openFileInBrowser,
   openHtmlInBrowser,
+  useBrowserStore,
 } from "@/features/browser";
 import { isImeComposing, useShortcut } from "@/features/settings";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
@@ -205,13 +206,33 @@ async function saveChatFile(file: ChatFile): Promise<void> {
   }
 }
 
-function dataUrlBlob(url: string): Blob {
+const PERCENT_ESCAPE = /^%[0-9a-f]{2}$/i;
+
+/** Each %XX is one raw byte, as in a binary data URL; anything else is UTF-8. */
+function percentBytes(body: string): Uint8Array<ArrayBuffer> {
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < body.length; ) {
+    const escape = body.slice(i, i + 3);
+    if (PERCENT_ESCAPE.test(escape)) {
+      bytes.push(Number.parseInt(escape.slice(1), 16));
+      i += 3;
+    } else {
+      const char = String.fromCodePoint(body.codePointAt(i) ?? 0);
+      bytes.push(...encoder.encode(char));
+      i += char.length;
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+export function dataUrlBlob(url: string): Blob {
   const comma = url.indexOf(",");
   const head = url.slice(5, comma);
   const body = url.slice(comma + 1);
   const bytes = head.endsWith(";base64")
     ? Uint8Array.from(atob(body), (char) => char.charCodeAt(0))
-    : new TextEncoder().encode(decodeURIComponent(body));
+    : percentBytes(body);
   return new Blob([bytes], { type: head.split(";")[0] });
 }
 
@@ -234,13 +255,23 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
   } else {
     return false;
   }
+  // An edited file opens on what changed.
+  const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
-    openHtmlInBrowser({ key, name: file.name, code: await blob.text() });
+    openHtmlInBrowser({
+      key,
+      name: file.name,
+      code: await blob.text(),
+      diff,
+      view: diff ? "changes" : "preview",
+    });
     return true;
   }
   const contentType =
     blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
-  openFileInBrowser({ blob, name: file.name, contentType, key });
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff });
+  const tabId = useBrowserStore.getState().activeTabId;
+  if (diff && tabId) useBrowserStore.getState().setFileView(tabId, { mode: "changes" });
   return true;
 }
 

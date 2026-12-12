@@ -525,6 +525,7 @@ export const ja = {
       requestEditsPrompt: "{name} を編集: ",
       preview: "プレビュー",
       source: "ソース",
+      changes: "変更点",
       viewMode: "ファイル表示",
       runAgain: "再実行",
       console: "コンソール",

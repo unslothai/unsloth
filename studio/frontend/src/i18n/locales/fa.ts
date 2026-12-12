@@ -546,6 +546,7 @@ export const fa = {
       requestEditsPrompt: "ویرایش {name}: ",
       preview: "پیش‌نمایش",
       source: "منبع",
+      changes: "تغییرات",
       viewMode: "نمای فایل",
       runAgain: "اجرای دوباره",
       console: "کنسول",

@@ -521,6 +521,7 @@ export const it = {
       requestEditsPrompt: "Modifica {name}: ",
       preview: "Anteprima",
       source: "Sorgente",
+      changes: "Modifiche",
       viewMode: "Vista del file",
       runAgain: "Esegui di nuovo",
       console: "Console",

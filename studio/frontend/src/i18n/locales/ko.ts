@@ -524,6 +524,7 @@ export const ko = {
       requestEditsPrompt: "{name} 수정: ",
       preview: "미리보기",
       source: "소스",
+      changes: "변경 사항",
       viewMode: "파일 보기",
       runAgain: "다시 실행",
       console: "콘솔",

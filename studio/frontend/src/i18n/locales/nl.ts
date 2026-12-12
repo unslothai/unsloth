@@ -549,6 +549,7 @@ export const nl = {
       requestEditsPrompt: "{name} bewerken: ",
       preview: "Voorbeeld",
       source: "Bron",
+      changes: "Wijzigingen",
       viewMode: "Bestandsweergave",
       runAgain: "Opnieuw uitvoeren",
       console: "Console",

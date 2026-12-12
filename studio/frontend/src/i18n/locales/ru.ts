@@ -524,6 +524,7 @@ export const ru = {
       requestEditsPrompt: "Отредактируй {name}: ",
       preview: "Просмотр",
       source: "Исходный код",
+      changes: "Изменения",
       viewMode: "Вид файла",
       runAgain: "Запустить снова",
       console: "Консоль",

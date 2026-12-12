@@ -548,6 +548,7 @@ export const uk = {
       requestEditsPrompt: "Відредагуй {name}: ",
       preview: "Попередній перегляд",
       source: "Вихідний код",
+      changes: "Зміни",
       viewMode: "Вигляд файлу",
       runAgain: "Запустити знову",
       console: "Консоль",

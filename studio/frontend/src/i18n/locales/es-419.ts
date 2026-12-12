@@ -549,6 +549,7 @@ export const es419 = {
       requestEditsPrompt: "Edita {name}: ",
       preview: "Vista previa",
       source: "Código fuente",
+      changes: "Cambios",
       viewMode: "Vista del archivo",
       runAgain: "Ejecutar de nuevo",
       console: "Consola",

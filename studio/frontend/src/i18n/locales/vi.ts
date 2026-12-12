@@ -547,6 +547,7 @@ export const vi = {
       requestEditsPrompt: "Chỉnh sửa {name}: ",
       preview: "Xem trước",
       source: "Mã nguồn",
+      changes: "Thay đổi",
       viewMode: "Chế độ xem tệp",
       runAgain: "Chạy lại",
       console: "Bảng điều khiển",

@@ -524,6 +524,7 @@ export const ar = {
       requestEditsPrompt: "عدّل {name}: ",
       preview: "معاينة",
       source: "المصدر",
+      changes: "التغييرات",
       viewMode: "عرض الملف",
       runAgain: "التشغيل مجددًا",
       console: "وحدة التحكم",
