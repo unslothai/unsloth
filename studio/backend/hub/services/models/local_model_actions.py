@@ -29,9 +29,7 @@ def _identity(raw: str | os.PathLike) -> str:
 
 
 def _row_allowed(
-    row: LocalModelInfo,
-    sources: frozenset[str],
-    allow_inactive_hf_cache: bool,
+    row: LocalModelInfo, sources: frozenset[str], allow_inactive_hf_cache: bool
 ) -> bool:
     if row.source in sources:
         return True
