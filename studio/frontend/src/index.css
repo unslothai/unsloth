@@ -2815,15 +2815,6 @@ html[data-chat-font] .aui-root {
 		pointer-events: none;
 	}
 
-	/* Keep the Files list under the pointer when its side preview opens or closes. */
-	[data-radix-popper-content-wrapper]:has(> .chat-files-popover) {
-		@variant sm {
-			--chat-files-expanded-width: min(calc(45rem * var(--ui-space-scale, 1)), calc(100vw - 2rem));
-			width: var(--chat-files-expanded-width);
-			pointer-events: none;
-		}
-	}
-
 	.dialog-soft-surface {
 		@apply border-0 ring-0 bg-background/98 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-none;
 	}
@@ -5387,12 +5378,14 @@ html.force-reduced-motion .sidebar-section-drop-line {
 /* Unlayered, so the global scrollbar rule above cannot win. Each draws its own overlay thumb instead. */
 .composer-model-list,
 .composer-run-settings,
-.composer-tab-strip {
+.composer-tab-strip,
+.chat-files-list {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
-.composer-tab-strip::-webkit-scrollbar {
+.composer-tab-strip::-webkit-scrollbar,
+.chat-files-list::-webkit-scrollbar {
 	display: none;
 }
 /* The scrollbar at the menu's very edge: the side padding moves inside the scrolling viewport. */
@@ -7929,9 +7922,34 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   --page-glass-card-fill: rgb(255 255 255 / min(.96, calc(.3 * var(--glass-opacity, 1))));
   --page-glass-card-edge: var(--glass-light-edge);
 }
+html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page {
+  --page-glass-card-fill: rgb(255 255 255 / min(.96, calc(.3 * var(--glass-opacity, 1))));
+  --page-glass-card-edge: var(--glass-light-edge);
+}
 /* Hide the outer column and row dividers. */
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .api-monitor-page .elevated-card:has(> [class~="bg-card"]) {
   clip-path: inset(0 1px 1px 0 round var(--radius-2xl));
+}
+html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page .elevated-card:has(> [class~="bg-card"]) {
+  clip-path: inset(0 1px 1px 0 round var(--radius-2xl));
+}
+/* Nested stat cells share the card's glass instead of stacking fills. */
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page .elevated-card > :has(> [class~="bg-card"]) {
+  background-color: transparent;
+  clip-path: inset(0 1px 1px 0);
+}
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page .elevated-card > * > [class~="bg-card"] {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: inset -1px 0 0 var(--page-glass-divider, color-mix(in srgb, var(--foreground) 8%, transparent)), inset 0 -1px 0 var(--page-glass-divider, color-mix(in srgb, var(--foreground) 8%, transparent));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page [data-monitor-frame-controls] {
+  background-color: var(--page-glass-card-fill, color-mix(in srgb, var(--glass-composer-fill) 80%, transparent));
+  box-shadow: var(--page-glass-edge, inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 8px * var(--glass-strength, 1))) saturate(var(--glass-saturate));
+  backdrop-filter: blur(calc(var(--glass-blur) + 8px * var(--glass-strength, 1))) saturate(var(--glass-saturate));
 }
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .unsloth-model-selector-trigger {
   background-color: var(--glass-control) !important;

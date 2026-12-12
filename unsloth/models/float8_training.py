@@ -101,6 +101,7 @@ __all__ = [
     "mark_fp8_lora",
     "enable_fp8_lora",
     "restore_fp8_lora_for_inference",
+    "park_fp8_lora_for_rollout",
 ]
 
 # Names and gates come from the precision registry (unsloth/precision/recipes.py).
@@ -735,14 +736,21 @@ def _single_cuda_device(model):
     return device
 
 
-def _host_ram_available():
-    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+def _host_ram_bytes():
+    """(total, available) host bytes for this process (cgroup limit, Windows commit headroom)."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
-        return int(host_memory_bytes()[1])
+        total, available = host_memory_bytes()
     except Exception:
         import psutil
-        return int(psutil.virtual_memory().available)
+        memory = psutil.virtual_memory()
+        total, available = memory.total, memory.available
+    return int(total or 0), int(available)
+
+
+def _host_ram_available():
+    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+    return _host_ram_bytes()[1]
 
 
 def _cuda_free_bytes(index):
@@ -2454,6 +2462,83 @@ def int8_nf4_masters_resident(model):
             )
 
 
+_ROLLOUT_PARK = threading.local()
+
+
+@contextlib.contextmanager
+def park_fp8_lora_for_rollout():
+    previous = getattr(_ROLLOUT_PARK, "on", False)
+    _ROLLOUT_PARK.on = True
+    try:
+        yield
+    finally:
+        _ROLLOUT_PARK.on = previous
+
+
+def _host_ram_fits(nbytes) -> bool:
+    if nbytes <= 0:
+        return True
+    try:
+        total, available = _host_ram_bytes()  # the container's quota, not the host's /proc/meminfo
+    except Exception:
+        return False
+    return nbytes + max(2 << 30, total // 10) <= available
+
+
+# Left free for the rollout (KV cache, decode graphs, logits) once the masters are back beside the codes.
+_ROLLOUT_ROOM_FRACTION = 0.25
+_ROLLOUT_ROOM_MIN = 4 << 30
+
+
+def _rollout_room_for_codes(bases, master_bytes) -> bool:
+    """Each GPU keeps room for the rollout once its own layers' masters are back (a split model: every card)."""
+    masters = {}
+    for module in bases:
+        device = getattr(module.__dict__.get("_unsloth_fp8_lora"), "device", None)
+        if not isinstance(device, torch.device) or device.type != "cuda":
+            return False
+        masters[device] = masters.get(device, 0) + master_bytes(module)
+    if not masters:
+        return False
+    for device, nbytes in masters.items():
+        try:
+            free, total = torch.cuda.mem_get_info(device)
+            free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        except Exception:
+            return False
+        if free - nbytes < max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION)):
+            return False
+    return True
+
+
+def _in_rollout() -> bool:
+    if getattr(_ROLLOUT_PARK, "on", False):
+        return True
+    try:
+        from ._decode_graphs import rl_generating
+        return rl_generating()
+    except Exception:
+        return False
+
+
+def _int8_rollout_decode(bases) -> bool:
+    try:
+        from ..kernels import int8_decode, int8_lora
+        from ..kernels import utils as kernel_utils
+    except Exception:
+        return False
+    # The dispatch reads UNSLOTH_INT8_ROLLOUT_DECODE at import: with it off, kept codes decode via W8A8.
+    if not getattr(kernel_utils, "_INT8_DECODE", False) or int8_decode.triton is None:
+        return False
+    for module in bases:
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if type(state) is not int8_lora.Int8LoRABaseState or not state.offloaded:
+            return False
+        if not int8_decode.state_supported(state):
+            return False
+    return bool(bases)
+
+
 def restore_fp8_lora_for_inference(model):
     owner = _fp8_lora_owner(model)
     try:
@@ -2478,8 +2563,21 @@ def restore_fp8_lora_for_inference(model):
     if not bases:
         return
     kernels = _load_fp8_lora_kernels()
+    if _in_rollout() and _int8_rollout_decode(bases):
+        # Rollout decodes from the int8 codes: stay attached, including RL generate()'s nested for_inference().
+        return
+    mode = kernels.rollout_park_mode() if getattr(_ROLLOUT_PARK, "on", False) else None
+    codes_to = None
+    if mode is not None:
+        codes = sum(kernels.parked_code_bytes(m) for m in bases)
+        if mode == "gpu" and _rollout_room_for_codes(bases, kernels.parked_master_bytes):
+            codes_to = "gpu"
+        elif _host_ram_fits(codes):
+            codes_to = "host"
+        else:
+            codes_to = "drop"
     for module in bases:
-        kernels.detach_fp8_lora_base(module)
+        kernels.detach_fp8_lora_base(module, park = codes_to is not None, codes_to = codes_to or "drop")
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
 
 
@@ -2642,6 +2740,20 @@ def enable_fp8_lora(
     recipe = None,
     allow_cpu = False,
 ):
+    try:
+        return _enable_fp8_lora(model, recipe = recipe, allow_cpu = allow_cpu)
+    finally:
+        try:
+            _load_fp8_lora_kernels().drop_parked_fp8_lora(model)
+        except Exception:
+            pass
+
+
+def _enable_fp8_lora(
+    model,
+    recipe = None,
+    allow_cpu = False,
+):
     """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
     high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
     from .gguf_packed import prepare_gguf_int8
@@ -2660,6 +2772,8 @@ def enable_fp8_lora(
         # settle_int8_lora_auto put this run back on bfloat16.
         return []
     fp8_kernels = _load_fp8_lora_kernels()
+    # One batched check of the parked masters (one device sync), not one per layer.
+    fp8_kernels.verify_parked_fp8_lora(model.modules())
     if int8:
         from ..kernels import int8_lora as kernels
     else:

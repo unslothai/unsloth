@@ -8947,6 +8947,94 @@ def _with_parallel_slots(
     return out
 
 
+# Drafters needing rollback snapshots (llama.cpp need_n_rs_seq()); builds advertise both MTP names.
+_RS_SEQ_SPEC_TYPES = frozenset(
+    {
+        "mtp",
+        "draft-mtp",
+        "draft-eagle3",
+        "draft-dflash",
+        "draft-dspark",
+        "draft-dflash2",
+        "draft-lilicorr",
+    }
+)
+_LLAMA_DEFAULT_DRAFT_N_MAX = 3
+# Warm-up assert in llama.cpp src/llama-batch.cpp: n_ubatch > n_keep_tail (n_max + 1 here).
+_RS_KEEP_TAIL_ASSERT_RE = re.compile(r"GGML_ASSERT\(\s*n_ubatch\s*>\s*n_keep_tail\s*\)")
+_BATCH_FLAGS = ("-b", "--batch-size")
+_UBATCH_FLAGS = ("-ub", "--ubatch-size")
+
+
+def _rs_keep_tail_batch_floor(
+    cmd: Sequence[str],
+    env: Optional[Mapping[str, str]] = None,
+    caps: Optional[Mapping[str, object]] = None,
+) -> Optional[int]:
+    """Smallest micro-batch a recurrent-rollback drafter in ``cmd`` survives (n_max + 2), or None."""
+    args = [str(a) for a in cmd][1:]
+    env = env or {}
+    caps = caps or {}
+    if not (_accumulated_spec_types(args, env) & _RS_SEQ_SPEC_TYPES):
+        return None
+    n_max = _extra_args_spec_draft_n_max(args)
+    if n_max is None:
+        # Same depth rule as load_model: only the env twin of the flag the build carries.
+        flag = caps.get("spec_draft_n_max_flag")
+        if flag == "--draft-max":
+            names = ("LLAMA_ARG_DRAFT_MAX",)
+        elif flag:
+            names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX",)
+        else:
+            names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
+        for name in names:
+            try:
+                n_max = int(str(env.get(name, "")).strip())
+                break
+            except ValueError:
+                continue
+    if n_max is None:
+        n_max = int(caps.get("spec_draft_n_max_default") or _LLAMA_DEFAULT_DRAFT_N_MAX)
+    if n_max <= 0:
+        return None
+    return n_max + 2
+
+
+def _raise_rs_keep_tail_batch(
+    cmd: Sequence[str],
+    env: Optional[Mapping[str, str]] = None,
+    caps: Optional[Mapping[str, object]] = None,
+) -> tuple[list[str], Optional[tuple[int, int, int]]]:
+    """Raise -b / -ub below the floor to it (not -ub 0), hand-typed or not: llama.cpp aborts anyway."""
+    out = [str(a) for a in cmd]
+    floor = _rs_keep_tail_batch_floor(out, env, caps)
+    if floor is None:
+        return out, None
+    batch, ubatch = _launched_batch_sizes(out, env or {}, None, causal = False)
+    if ubatch >= floor:
+        return out, None
+    for i in range(1, len(out)):
+        flag = _flag_name(out[i])
+        if flag not in _BATCH_FLAGS + _UBATCH_FLAGS:
+            continue
+        name, eq, inline = out[i].partition("=")
+        at = i if eq else i + 1
+        if at >= len(out):
+            continue
+        try:
+            value = int(inline if eq else out[at])
+        except ValueError:
+            continue
+        if value == 0 and flag in _UBATCH_FLAGS:
+            continue
+        if value < floor:
+            out[at] = f"{name}={floor}" if eq else str(floor)
+    if _launched_batch_sizes(out, env or {}, None, causal = False)[1] < floor:
+        # Only the environment named the small size: say it on the command line.
+        out.extend(["--batch-size", str(max(floor, batch)), "--ubatch-size", str(floor)])
+    return out, (ubatch, floor, floor - 2)
+
+
 def _extra_args_split_mode(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
@@ -9437,11 +9525,8 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
+# Opt-in only (#22937): on PCIe 3 a full share cut decode 15-30%; CPU-computed misses are never cached.
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Gen cap as well as GB/s: PCIe 4 x8 (15.75 GB/s) lost decode at share 1 on every host measured.
-_MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
-_MOE_CACHE_CPU_SHARE_MAX_LINK_GEN = 3
-_PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9585,6 +9670,18 @@ def _argv_locks_pages(cmd: Sequence[str]) -> bool:
     return locked
 
 
+def _rocm_copies_mapped_experts() -> bool:
+    """HIP on Windows refuses the read-only mapping, so llama.cpp copies the experts."""
+    return sys.platform == "win32"
+
+
+def _rocm_copy_fit(fit_kwargs: Mapping[str, Any], expert_bytes: int) -> dict:
+    fit = dict(fit_kwargs)
+    fit["model_size"] = max(1, fit["model_size"] - expert_bytes)
+    fit["host_only_bytes"] = fit.get("host_only_bytes", 0) + expert_bytes
+    return fit
+
+
 def _spilled_moe_auto_ctx(
     floor: int,
     ceiling: int,
@@ -9651,8 +9748,10 @@ _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
 # spilled card measured, flat in context; 3 lost low-acceptance prose on a 3090.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
-# Qwen4 (12-11): 3 beat 2 on both turns of Studio's tool loop on spilled 4090 and 16 GB cards.
-_SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT = 3
+# Qwen4 (12-11, spilled RTX 5070 Ti 16 GB on Ryzen 5 5600 and Core Ultra 9 285K hosts): on prose 3 ran 7-14% below 1
+# (geomean, worst 20%, acceptance 0.31-0.45) and 2 at most 4% (worst 7%); over prose, thinking and code 2 was within
+# 3% of 3 on the 285K and 4% ahead of it on the 5600.
+_SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT = 2
 _SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
 
 
@@ -9726,8 +9825,6 @@ def _moe_cache_cpu_share_tokens(
     cmd: Sequence[str],
     caps: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, str]] = None,
-    link_gbps: Optional[float] = None,
-    link_gen: Optional[int] = None,
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
@@ -9740,32 +9837,22 @@ def _moe_cache_cpu_share_tokens(
     if str(source_env.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE") or "").strip():
         return []
     raw = (source_env.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
-    if raw in _MOE_SWITCH_OFF:
+    if raw in _MOE_SWITCH_OFF or raw in ("", "auto"):
         return []
-    if raw in ("", "auto"):
-        if (
-            link_gbps is None
-            or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS
-            or link_gen is None
-            or link_gen > _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN
-        ):
-            return []
+    if raw in _MOE_SWITCH_ON:
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
-    elif raw in _MOE_SWITCH_ON:
-        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    # Fail closed: a malformed opt-in must not turn on full CPU execution.
     try:
         share = float(raw)
-        if math.isnan(share):
+        if not math.isfinite(share) or not 0.0 <= share <= 1.0:
             raise ValueError(raw)
     except ValueError:
         logger.warning(
-            "%s=%r is not a number in [0, 1]; using %s.",
+            "%s=%r is not a number in [0, 1]; leaving the CPU share unset.",
             _MOE_CACHE_CPU_SHARE_ENV,
             raw,
-            _MOE_CACHE_CPU_SHARE_DEFAULT,
         )
-        share = float(_MOE_CACHE_CPU_SHARE_DEFAULT)
-    share = min(max(share, 0.0), 1.0)
+        return []
     if share <= 0.0:
         return []
     return ["--moe-cache-cpu-share", f"{share:g}"]
@@ -11272,6 +11359,7 @@ class LlamaCppBackend:
         self._moe_cache_on_rocm_mmap = False
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
+        self._moe_cache_cache_ram_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
         # Memory can replace the load mode; Windows full-offload owns the two cache knobs.
         self._requested_load_mode: Optional[str] = None
@@ -14538,44 +14626,6 @@ class LlamaCppBackend:
             return "rocm"
         return "cuda"
 
-    @staticmethod
-    def _nvidia_host_link() -> Optional[tuple[float, int]]:
-        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
-        try:
-            from utils.hardware import gpu_query
-            result = gpu_query.run_nvidia_smi(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-        except Exception as e:
-            logger.debug("PCIe link query failed: %s", e)
-            return None
-        if result.returncode != 0:
-            return None
-        best: Optional[tuple[float, int]] = None
-        for line in (result.stdout or "").strip().splitlines():
-            parts = [p.strip() for p in line.split(",")]
-            try:
-                lanes = int(parts[1])
-                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
-                    lanes = int(parts[2])
-                gen = int(parts[0])
-                gbps = _PCIE_LANE_GBPS[gen] * lanes
-            except (IndexError, KeyError, ValueError):
-                return None
-            best = (gbps, gen) if best is None else max(best, (gbps, gen))
-        return best
-
     def _auto_dflash_spill_expected(
         self,
         model_path: Optional[str],
@@ -15552,14 +15602,23 @@ class LlamaCppBackend:
             cls._device_backend(d) == "vulkan" for d in cls._selected_devices(devices, gpu_indices)
         )
 
-    def _rocm_expert_copy_fits(self, peak_bytes: int, expert_bytes: int) -> bool:
-        """Whether available RAM holds ``peak_bytes`` (the host peak with llama.cpp's copy of the
-        routed experts) plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
-        avail = self._available_system_memory_mib()
-        if avail is None or expert_bytes <= 0:
+    def _rocm_expert_copy_fits(
+        self,
+        peak_bytes: int,
+        expert_bytes: int,
+        avail_mib: Optional[int],
+        commit_mib: Optional[int] = None,
+        growth_bytes: int = 0,
+    ) -> bool:
+        """Peak plus llama.cpp's margin must fit RAM and, on Windows, commit."""
+        if avail_mib is None or expert_bytes <= 0:
             return False
         margin = max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert_bytes // 16)
-        return int(peak_bytes) + margin <= int(avail) * 1024 * 1024
+        if commit_mib is not None and (
+            int(expert_bytes) + max(0, int(growth_bytes)) + margin > int(commit_mib) * 1024 * 1024
+        ):
+            return False
+        return int(peak_bytes) + margin <= int(avail_mib) * 1024 * 1024
 
     @classmethod
     def _lists_only_rocm_gpus(
@@ -20962,6 +21021,73 @@ class LlamaCppBackend:
             return self._FIT_LOAD_MODE
         return None
 
+    def _host_ram_budget_mib(self) -> Optional[int]:
+        avail = self._available_system_memory_mib()
+        if avail is not None:
+            avail -= self._other_sized_cache_mib()
+        return avail
+
+    def _host_commit_budget_mib(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        detected_gpus: Iterable[tuple],
+        server_caps: Optional[Mapping[str, object]],
+        *,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        is_vulkan_backend: bool = False,
+        checkpoint_bytes: int = 0,
+        draft_bytes: int = 0,
+    ) -> Optional[int]:
+        """Windows commit room for the copy (None off Windows or unread); an unpriced launch (APU,
+        unified memory) charges nothing, as the Windows commit pre-checks do."""
+        headroom = _windows_host_commit_headroom_mib()
+        if headroom is None:
+            return None
+        pagefile = _windows_pagefile_state()
+        growth = pagefile.growth_mib if pagefile is not None else 0
+        budget = int(headroom) + int(growth) - self._other_sized_cache_mib()
+        # Context checkpoints are private host memory the launch pricing leaves out.
+        budget -= (max(0, int(checkpoint_bytes)) + max(0, int(draft_bytes))) // (1024 * 1024)
+        try:
+            rows = list(detected_gpus or ())
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                rows,
+                env,
+                auto_unmapped = self._auto_load_mode_unmapped(
+                    server_caps,
+                    gpu_indices = [row[0] for row in rows] or None,
+                    detected_gpus = rows,
+                    shared_gpu_ids = shared_gpu_ids,
+                    is_vulkan_backend = is_vulkan_backend,
+                    probe_integrated_cuda = False,
+                    extra_args = cmd,
+                    env = env,
+                ),
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+                price_gpu = True,
+            )
+        except Exception:  # noqa: BLE001 -- unpriced: the copy check keeps its own charge only
+            priced = None
+        if priced:
+            budget -= sum(int(v) for v in priced) // (1024 * 1024)
+        return budget
+
+    def _cpu_draft_private_bytes(
+        self, fit_bytes: Optional[int], drafter_path: Optional[str]
+    ) -> int:
+        """A CPU-pinned drafter's private host bytes (KV, compute): its RAM fit minus the mapped weights."""
+        if not fit_bytes or not drafter_path:
+            return 0
+        try:
+            weights = int(self._get_gguf_size_bytes(drafter_path) or 0)
+        except Exception:  # noqa: BLE001 -- unread weights: reserve the whole fit
+            weights = 0
+        return max(0, int(fit_bytes) - max(0, weights))
+
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
     ) -> Optional[int]:
@@ -20970,10 +21096,7 @@ class LlamaCppBackend:
         the default itself does not fit beside the load, the largest size below it that does
         (half of it, 0 turns the cache off)."""
         mib = 1024 * 1024
-        avail = self._available_system_memory_mib()
-        if avail is not None:
-            # Another live server's cap is RAM it may still grow into, not yet out of MemAvailable.
-            avail -= self._other_sized_cache_mib()
+        avail = self._host_ram_budget_mib()
 
         def fits(size: int) -> bool:
             return (
@@ -21125,6 +21248,50 @@ class LlamaCppBackend:
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if keeps(mid):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo if lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+
+    def _rocm_copy_peak_bytes(
+        self, fit_kwargs: Mapping[str, Any], growth_bytes: int, expert_bytes: int, *, locked: bool
+    ) -> Optional[int]:
+        """Host peak with the copy; materialize_mapped frees each mapped expert once copied, but a
+        page-locked launch keeps both copies."""
+        mapped = self._host_peak_bytes(fit_kwargs, growth_bytes)
+        if mapped is None:
+            return None
+        copy = (
+            None
+            if locked
+            else self._host_peak_bytes(_rocm_copy_fit(fit_kwargs, expert_bytes), growth_bytes)
+        )
+        return mapped + expert_bytes if copy is None else max(mapped, copy)
+
+    def _rocm_copy_cache_cap(
+        self,
+        fit_kwargs: Mapping[str, Any],
+        cache_mib: int,
+        state_bytes: int,
+        expert_bytes: int,
+        *,
+        locked: bool,
+        avail_mib: int,
+        commit_mib: Optional[int] = None,
+    ) -> Optional[int]:
+        def fits(mib: int) -> bool:
+            growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
+            peak = self._rocm_copy_peak_bytes(fit_kwargs, growth, expert_bytes, locked = locked)
+            return peak is not None and self._rocm_expert_copy_fits(
+                peak, expert_bytes, avail_mib, commit_mib, growth
+            )
+
+        if cache_mib <= 0 or not fits(0):
+            return None
+        lo, hi = 0, cache_mib - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if fits(mid):
                 lo = mid
             else:
                 hi = mid - 1
@@ -29770,6 +29937,40 @@ class LlamaCppBackend:
             env.pop(name, None)
         return replay
 
+    def _rs_keep_tail_floor_argv(
+        self,
+        argv: "list[str]",
+        env: Optional[Mapping[str, str]],
+        *,
+        force: bool = False,
+    ) -> "list[str]":
+        """``argv`` with -b / -ub raised to the rollback floor; ``force`` skips the target check."""
+        if not force and self._rollback_state_bytes(1) <= 0:
+            return list(argv)
+        caps: dict = {}
+        if argv:
+            try:
+                caps = dict(self.probe_server_capabilities(str(argv[0])) or {})
+            except Exception:
+                caps = {}
+            if caps.get("found") and not caps.get("spec_draft_n_max_default"):
+                # A build that hides its default may draft deeper than 3; a higher floor is cheap.
+                caps["spec_draft_n_max_default"] = self._UNKNOWN_SPEC_DRAFT_N_MAX
+        raised, change = _raise_rs_keep_tail_batch(argv, env, caps)
+        if change is not None:
+            old, new, n_max = change
+            logger.warning(
+                "Raising --batch-size/--ubatch-size micro-batch from %s to %s: with "
+                "--spec-draft-n-max %s this model's recurrent rollback keeps %s tokens in one "
+                "micro-batch, and llama.cpp aborts at %s or fewer (n_ubatch > n_keep_tail).",
+                old,
+                new,
+                n_max,
+                n_max + 1,
+                n_max + 1,
+            )
+        return raised
+
     def _undo_moe_spill_batch(self, argv: "list[str]") -> "list[str]":
         """Restores only the batch tokens Unsloth itself raised; otherwise argv comes back unchanged."""
         tokens = getattr(self, "_moe_spill_batch_tokens", None)
@@ -29810,7 +30011,27 @@ class LlamaCppBackend:
                     logger.info(
                         "MoE experts: --ubatch-size %s -> %s without the expert cache.", *swap
                     )
+        cache_swap = getattr(self, "_moe_cache_cache_ram_swap", None)
+        if tokens and stripped != list(argv) and cache_swap is not None:
+            # The prompt cache gave way to the expert copy, which leaves with the cache.
+            lowered = ["--cache-ram", cache_swap[0]]
+            i = next((j for j in range(len(stripped)) if stripped[j : j + 2] == lowered), None)
+            if i is not None:
+                stripped = [*stripped[:i], "--cache-ram", cache_swap[1], *stripped[i + 2 :]]
+                if why:
+                    logger.info(
+                        "Prompt cache: --cache-ram %s -> %s MiB without the expert cache.",
+                        *cache_swap,
+                    )
         return stripped
+
+    def _follow_swapped_cache_ram(self, argv: Sequence[str]) -> None:
+        swap = getattr(self, "_moe_cache_cache_ram_swap", None)
+        for value in swap or ():
+            pair = ["--cache-ram", value]
+            if any(list(argv[j : j + 2]) == pair for j in range(len(argv))):
+                self._sized_cache_ram_flags = pair
+                return
 
     def _moe_cache_auto_eligible(
         self,
@@ -30134,6 +30355,7 @@ class LlamaCppBackend:
         _skip_rocm_mapped_experts_copy(
             cmd, env, bool(getattr(self, "_moe_cache_on_rocm_mmap", False))
         )
+        self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
@@ -31523,6 +31745,11 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap_rocm = False
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
                 _rocm_copy_peak: Optional[int] = None
+                _rocm_cache_fit: Optional[dict] = None
+                _rocm_cache_state = 0
+                _rocm_copy_growth = 0
+                _rocm_copy_ckpt = 0
+                _rocm_copy_draft = 0
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -37952,12 +38179,22 @@ class LlamaCppBackend:
                         if _moe_cache_on_mmap_rocm:
                             # materialize_mapped releases each source tensor once copied, so the
                             # experts the mapped peak already spills are not paid twice.
-                            _copy_fit = dict(_cache_fit)
-                            _copy_fit["model_size"] = max(
-                                1, _copy_fit["model_size"] - _moe_host_expert_bytes
+                            _rocm_copy_peak = self._host_peak_bytes(
+                                _rocm_copy_fit(_cache_fit, _moe_host_expert_bytes), _peak_growth
                             )
-                            _copy_fit["host_only_bytes"] += _moe_host_expert_bytes
-                            _rocm_copy_peak = self._host_peak_bytes(_copy_fit, _peak_growth)
+                            _rocm_cache_fit = _cache_fit
+                            _rocm_copy_growth = _peak_growth
+                            _rocm_copy_ckpt = _ckpt_host_bytes
+                            # A CPU-pinned drafter's KV and compute are private (its weights stay
+                            # mapped), and so is a host projector: clip reads it into a buffer.
+                            _rocm_copy_draft = self._cpu_draft_private_bytes(
+                                _cpu_draft_fit_bytes, _cpu_draft_path
+                            ) + max(0, int(_cache_fit.get("mmproj_pinned_bytes") or 0))
+                            _rocm_cache_state = (
+                                _cache_fit["kv_cache_bytes"]
+                                + _cache_fit["mtp_bytes"]
+                                + _ckpt_host_bytes
+                            )
                 except Exception as e:
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
                     gpu_indices, use_fit = None, True
@@ -37971,7 +38208,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
-                    _rocm_copy_peak = None
+                    _rocm_copy_peak = _rocm_cache_fit = None
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
@@ -39705,6 +39942,7 @@ class LlamaCppBackend:
                 # Pinned loads only: under mmap the cache measured slower than none.
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
+                self._moe_cache_cache_ram_swap = None
                 self._moe_cache_on_rocm_mmap = False
                 if (
                     _moe_cache_candidate
@@ -39726,10 +39964,7 @@ class LlamaCppBackend:
                     # Measured on NVIDIA CUDA only.
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
-                        _link_gbps, _link_gen = self._nvidia_host_link() or (None, None)
-                        _cpu_share = _moe_cache_cpu_share_tokens(
-                            cmd, server_caps, link_gbps = _link_gbps, link_gen = _link_gen
-                        )
+                        _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
@@ -39810,9 +40045,81 @@ class LlamaCppBackend:
                             _copy_peak = max(_mapped_peak, _rocm_copy_peak)
                     _copy_allowed = _rocm_expert_copy_override(env)
                     if _copy_allowed is None:
-                        _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak, _moe_host_expert_bytes
+                        # One reading decides the copy and the prompt cache that makes room for it.
+                        _copy_budget = self._host_ram_budget_mib()
+                        _copy_commit = self._host_commit_budget_mib(
+                            cmd,
+                            env,
+                            _detected_gpus,
+                            server_caps,
+                            shared_gpu_ids = _shared_gpu_ids,
+                            integrated_gpu_ids = _vulkan_igpu_ids,
+                            is_vulkan_backend = is_vulkan_backend,
+                            checkpoint_bytes = _rocm_copy_ckpt,
+                            # The fit margin keeps a GPU sidecar's VRAM free, so the launch price omits it.
+                            draft_bytes = _rocm_copy_draft
+                            + max(0, int(_sidecar_fit_reserve_mib or 0)) * 1024 * 1024,
                         )
+                        _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
+                            _copy_peak,
+                            _moe_host_expert_bytes,
+                            _copy_budget,
+                            _copy_commit,
+                            _rocm_copy_growth,
+                        )
+                        _sized_cache = list(self._sized_cache_ram_flags or ())
+                        if (
+                            not _copy_allowed
+                            and _copy_budget is not None
+                            and _rocm_copies_mapped_experts()
+                            and _rocm_cache_fit is not None
+                            and len(_sized_cache) == 2
+                            and _sized_cache[1].isdigit()
+                            and _sized_cache[0] in cmd
+                        ):
+                            _locked = _argv_locks_pages(cmd)
+                            _cache_mib = self._rocm_copy_cache_cap(
+                                _rocm_cache_fit,
+                                int(_sized_cache[1]),
+                                _rocm_cache_state,
+                                _moe_host_expert_bytes,
+                                locked = _locked,
+                                avail_mib = _copy_budget,
+                                commit_mib = _copy_commit,
+                            )
+                            if _cache_mib is not None:
+                                _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
+                                cmd[_at + 1] = str(_cache_mib)
+                                self._sized_cache_ram_flags = cmd[_at : _at + 2]
+                                # A retry without the expert cache restores the planned size, at most
+                                # the default: a raised size rests on the fit's proof retries give up.
+                                _restored = max(
+                                    _cache_mib,
+                                    min(int(_sized_cache[1]), _LLAMA_CACHE_RAM_DEFAULT_MIB),
+                                )
+                                if _restored != _cache_mib:
+                                    self._moe_cache_cache_ram_swap = (
+                                        str(_cache_mib),
+                                        str(_restored),
+                                    )
+                                _growth = self._llama_server_growth_bytes(
+                                    _cache_mib * 1024 * 1024, _rocm_cache_state
+                                )
+                                _mapped_peak = self._host_peak_bytes(_rocm_cache_fit, _growth)
+                                _copy_peak = self._rocm_copy_peak_bytes(
+                                    _rocm_cache_fit,
+                                    _growth,
+                                    _moe_host_expert_bytes,
+                                    locked = _locked,
+                                )
+                                self._host_peak_estimate_bytes = _mapped_peak
+                                _copy_allowed = _mapped_peak is not None and _copy_peak is not None
+                                logger.info(
+                                    "MoE cache: lowering the prompt cache from %s to %d MiB so RAM "
+                                    "also holds the copy of the routed experts the GPU lookups read.",
+                                    _sized_cache[1],
+                                    _cache_mib,
+                                )
                         self._moe_cache_on_rocm_mmap = not _copy_allowed
                     if _copy_allowed and _copy_peak is not None:
                         self._host_peak_estimate_bytes = _copy_peak
@@ -40790,10 +41097,13 @@ class LlamaCppBackend:
                         run_cmd = self._drop_moe_cache(
                             run_cmd, f"{label.lstrip('-') or 'unpinned'} launch"
                         )
+                    # Every rung that keeps a rollback drafter keeps its micro-batch floor too.
+                    run_cmd = self._rs_keep_tail_floor_argv(run_cmd, env)
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
                     _did_fit_retry = False
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
+                    _did_keep_tail_retry = False
                     _ctx_halvings = 0
                     for _spawn_attempt in range(5 + _CTX_HALVE_MAX):
                         if _spawn_attempt:
@@ -41114,6 +41424,7 @@ class LlamaCppBackend:
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
+                        self._follow_swapped_cache_ram(run_cmd)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
@@ -41312,6 +41623,24 @@ class LlamaCppBackend:
                                     )
                                 env["LD_LIBRARY_PATH"] = _retry_ld
                                 _did_rocm_retry = True
+                                continue
+                        if (
+                            not _did_keep_tail_retry
+                            and _startup_crashed
+                            and not _capability_crash
+                            and _RS_KEEP_TAIL_ASSERT_RE.search("\n".join(self._stdout_lines))
+                        ):
+                            _floored = self._rs_keep_tail_floor_argv(run_cmd, env, force = True)
+                            if _floored != run_cmd:
+                                logger.warning(
+                                    "llama-server aborted at warm-up on n_ubatch > n_keep_tail; "
+                                    "retrying once at the raised micro-batch, keeping flash "
+                                    "attention, the KV cache types, the expert cache and the "
+                                    "drafter. Crash log: %s",
+                                    self._llama_log_path,
+                                )
+                                run_cmd = _floored
+                                _did_keep_tail_retry = True
                                 continue
                         if (
                             not _did_ubatch_retry

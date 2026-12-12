@@ -91,13 +91,14 @@ def _reference_linear(
     shape,
     bias = None,
 ):
-    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype)
+    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype, fast_cpu = True)
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
 def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
     return torch.matmul(
-        grad_output, _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype)
+        grad_output,
+        _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype, fast_cpu = True),
     )
 
 
@@ -1966,6 +1967,18 @@ def _zoo_symbolic_op(packed_experts):
         return False
 
 
+def _gguf_scale_expert_rows(x, factors):
+    # Tensor-valued FP32 multipliers promote the arithmetic before the single store cast.
+    # The grouped forward and input-gradient wrappers run under no_grad.
+    if (
+        x.dtype in (torch.float16, torch.bfloat16)
+        and factors.dtype == torch.float32
+        and not (torch.is_grad_enabled() and (x.requires_grad or factors.requires_grad))
+    ):
+        return torch.mul(x, factors[:, None], out = torch.empty_like(x))
+    return (x.float() * factors[:, None]).to(x.dtype)
+
+
 @functools.lru_cache(maxsize = None)
 def gguf_expert_param_class():
     """`GgufExpertParam`, or None when this unsloth_zoo cannot run a packed GGUF expert stack."""
@@ -2071,13 +2084,16 @@ def gguf_expert_param_class():
                 scales, counts.to(scales.device), output_size = x.shape[0]
             ).to(x.device)
             if x.dtype != torch.float16:
-                x = (x.float() * rows[:, None]).to(x.dtype)
+                x = _gguf_scale_expert_rows(x, rows)
                 return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
             # fp16 rows are moved by a power of two 2^-p (the output takes 2^p back exactly). Rows whose max
             # |s_e x| reaches 2^15 are lowered below it, so the cast cannot overflow. Rows nearing subnormals are
             # lifted below min(2^-6, 2^15 / the expert's largest row L1 norm), so the lifted product cannot overflow.
             # Other rows stay: the kernel stores the scaled product itself.
-            exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
+            # The extrema are representable in the input dtype. Only widen the row statistics.
+            lo, hi = torch.aminmax(x, dim = 1)
+            magnitude = torch.maximum(lo.abs(), hi.abs()).float()
+            exponent = torch.frexp(magnitude * rows).exponent
             lower = torch.clamp(exponent - 15, min = 0)
             bounds = self._lift_bounds(transpose_b)
             if bounds is None:
@@ -2091,14 +2107,14 @@ def gguf_expert_param_class():
                 p = torch.where(lower > 0, lower, lift)
             post = torch.ldexp(torch.ones_like(rows), p)
             out = grouped(
-                (x.float() * (rows / post)[:, None]).to(x.dtype),
+                _gguf_scale_expert_rows(x, rows / post),
                 blocks,
                 self.ggml_type,
                 shape,
                 counts,
                 transpose_b,
             )
-            return None if out is None else (out.float() * post[:, None]).to(out.dtype)
+            return None if out is None else _gguf_scale_expert_rows(out, post)
 
         def _lift_bounds(self, transpose_b):
             """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
@@ -5919,6 +5935,9 @@ def _base_state_items(model, dtype):
         resident.close()
 
 
+_FROZEN_EXPORT_TILE_BYTES = 4 << 20
+
+
 def _base_state_items_of(base, dtype, resident):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
@@ -5978,7 +5997,8 @@ def _base_state_items_of(base, dtype, resident):
         seen.add(name)
         _check_host_room(name, out_dtype, nbytes)
         value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
-        chunk = 1 << 20
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
         for lo in range(0, module.num_embeddings, chunk):
             ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
             value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
@@ -6090,10 +6110,11 @@ def write_gguf_dense_base(
             continue
         if release_dtypes and value.is_floating_point():
             value = value.to(inkling2_release_dtype(name, dtype))
-        value = value.contiguous().cpu()
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:
+            # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
             flush()
+        value = value.contiguous().cpu()
         shard[name] = value
         size += nbytes
         total += nbytes

@@ -16,12 +16,6 @@ type RunParams = Parameters<
   ReturnType<typeof useExportRuntimeStore.getState>["runExport"]
 >[0];
 
-const exportCall = {
-  merged: "exportMerged",
-  gguf: "exportGGUF",
-  lora: "exportLoRA",
-} as const;
-
 const runExport = (overrides: Record<string, unknown> = {}) =>
   useExportRuntimeStore.getState().runExport({
     sourceMode: "model",
@@ -39,44 +33,43 @@ const runExport = (overrides: Record<string, unknown> = {}) =>
     ...overrides,
   } as unknown as RunParams);
 
-const cleanups = () =>
-  stub.calls.filter((entry) => entry.name === "cleanupExport").length;
+type RunRequest = {
+  load: { checkpoint_path: string };
+  merged: unknown[];
+  gguf: unknown;
+  lora: unknown;
+};
 
-for (const exportMethod of Object.keys(exportCall) as (keyof typeof exportCall)[]) {
+for (const exportMethod of ["merged", "gguf", "lora"] as const) {
   for (const [label, overrides] of [
     ["checkpoint", { sourceMode: "checkpoint", checkpointPath: "/outputs/run-a/checkpoint-10" }],
     ["model", { source: "/models/model-b" }],
   ] as const) {
-    test(`a ${exportMethod} export from a ${label} is tied to what it loaded`, async () => {
+    test(`a ${exportMethod} export from a ${label} is one run with what it loads`, async () => {
       stub.resetStub();
       await runExport({ exportMethod, ...overrides });
-      const load = stub.calls.find((entry) => entry.name === "loadCheckpoint");
-      const exp = stub.calls.find((entry) => entry.name === exportCall[exportMethod]);
-      assert.ok(load && exp, `no load or ${exportMethod} request was made`);
-      const loaded = (load.args[0] as Record<string, unknown>).checkpoint_path;
-      assert.equal(loaded, "checkpointPath" in overrides ? overrides.checkpointPath : overrides.source);
-      assert.equal((exp.args[0] as Record<string, unknown>).expected_checkpoint, loaded);
-      assert.equal(cleanups(), 1);
+      assert.deepEqual(
+        stub.calls.map((entry) => entry.name),
+        ["startExportRun"],
+        "the load, the export and the cleanup are the server's to sequence",
+      );
+      const request = stub.calls[0].args[0] as RunRequest;
+      assert.equal(
+        request.load.checkpoint_path,
+        "checkpointPath" in overrides ? overrides.checkpointPath : overrides.source,
+      );
+      assert.deepEqual(
+        {
+          merged: request.merged.length,
+          gguf: Boolean(request.gguf),
+          lora: Boolean(request.lora),
+        },
+        {
+          merged: exportMethod === "merged" ? 1 : 0,
+          gguf: exportMethod === "gguf",
+          lora: exportMethod === "lora",
+        },
+      );
     });
   }
 }
-
-async function cleanupsAfterFailure(message: string) {
-  stub.resetStub();
-  stub.responses.set("exportGGUF", new Error(message));
-  await runExport();
-  return cleanups();
-}
-
-test("an export refused because another window replaced the checkpoint leaves that worker loaded", async () => {
-  assert.equal(
-    await cleanupsAfterFailure(
-      "The loaded checkpoint changed since this export was requested; nothing was exported.",
-    ),
-    0,
-  );
-});
-
-test("an export that fails for any other reason still frees its worker", async () => {
-  assert.equal(await cleanupsAfterFailure("CUDA out of memory"), 1);
-});

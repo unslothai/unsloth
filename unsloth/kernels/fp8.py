@@ -2047,6 +2047,50 @@ def _e4m3fn_bytes_dequant(
     return out
 
 
+def _per_tensor_dequant_one_pass_ok(weight, weight_scale, out_dtype):
+    # Same bits as (weight.float() * scale.float()).to(out_dtype): fp32 scale, one rounding (fp16 included:
+    # NVIDIA Triton rounds fp32 -> fp16 to nearest even). Trainable or traced tensors keep autograd / tracing.
+    if not (
+        weight.is_cuda
+        and not _is_rocm_torch(torch)
+        and weight.dtype == torch.float8_e4m3fn
+        and weight.dim() == 2
+        and weight.is_contiguous()
+        and weight.numel() > _SCALE_DEQUANT_MIN_NUMEL
+        and out_dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and weight_scale.device == weight.device
+        and not torch.compiler.is_compiling()
+        and not (torch.is_grad_enabled() and (weight.requires_grad or weight_scale.requires_grad))
+    ):
+        return False
+    from .nvfp4 import _raw_launch_declined
+    return not _raw_launch_declined(weight, weight_scale)
+
+
+def _per_tensor_dequant_one_pass(x, s, dtype):
+    m, n = x.shape
+    out = torch.empty((m, n), dtype = dtype, device = x.device)
+    xb = x.view(torch.uint8)
+    BLOCK_M, BLOCK_N, num_warps = _SCALE_DEQUANT_TILE
+    with _fp8_triton_device_context(x):
+        _e4m3fn_scale_dequant_kernel[(triton.cdiv(m, BLOCK_M), triton.cdiv(n, BLOCK_N))](
+            xb,
+            s,
+            out,
+            m,
+            n,
+            0,
+            BLOCK_M = BLOCK_M,
+            BLOCK_N = BLOCK_N,
+            SCALE_ON_COLS = False,
+            ROUND_SCALE = False,
+            LONG_INDEXING = long_indexing(xb, out, block = BLOCK_M * n),
+            num_warps = num_warps,
+            enable_fp_fusion = True,
+        )
+    return out
+
+
 def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dtype):
     """Blockwise fp8 weight dequant for any shape: triton when weight tiles evenly into block_size
     and this GPU can compile the fp8 dtype, else a torch scale expansion."""
@@ -2056,7 +2100,9 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
     # Per-tensor quant: expand scalar to (ceil(m/128), ceil(n/128)) block shape
     if weight_scale.numel() == 1:
         # Per-tensor scale: the normal forward stashes the un-expanded scalar, which repeat_interleave
-        # cannot grow to (m, n).
+        # cannot grow to (m, n). Large eager decodes take one pass (no full-size fp32 temporary).
+        if _per_tensor_dequant_one_pass_ok(weight, weight_scale, out_dtype):
+            return _per_tensor_dequant_one_pass(weight, weight_scale.reshape(1).float(), out_dtype)
         return (weight.to(torch.float32) * weight_scale.float()).to(out_dtype)
     # An fp8 dtype this device cannot compile: fall back instead of raising from the fallback.
     kernel_fp8_unsupported = _fp8_kernel_unsupported(weight)

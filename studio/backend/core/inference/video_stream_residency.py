@@ -6,12 +6,14 @@ request; need estimate stays the lower bound; kill switches UNSLOTH_VIDEO_DIT_RE
 UNSLOTH_VIDEO_DIT_RESIDENT_BLOCKS=0 (top group only), UNSLOTH_VIDEO_DIT_RESIDENT_MEASURED=0
 (estimate only), UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY=0 (stored peaks widen a process's first render too),
 UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY=0 (an out-of-memory render with groups resident fails as is),
-UNSLOTH_VIDEO_DIT_DECODE_LEND=0 (the denoise keeps only what also fits beside the VAE decode). Low VRAM stays
+UNSLOTH_VIDEO_DIT_DECODE_LEND=0 (the denoise keeps only what also fits beside the VAE decode),
+UNSLOTH_VIDEO_DIT_RESIDENT_CARD_CAP=0 (Windows / WSL2: no allocator cap at the card). Low VRAM stays
 streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1."""
 
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any, Optional
 
 VIDEO_DIT_RESIDENT_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT"
@@ -20,6 +22,9 @@ VIDEO_DIT_RESIDENT_MEASURED_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_MEASURED"
 VIDEO_DIT_RESIDENT_WARM_ONLY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY"
 VIDEO_DIT_RESIDENT_OOM_RETRY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY"
 VIDEO_DIT_DECODE_LEND_ENV = "UNSLOTH_VIDEO_DIT_DECODE_LEND"
+VIDEO_DIT_RESIDENT_CARD_CAP_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_CARD_CAP"
+# Left free of this process's cap: CUDA context growth and the encoder worker's allocator slack.
+CARD_CAP_HEADROOM_MIB = 1024
 VIDEO_OOM_LEAN_RETRY_ENV = "UNSLOTH_VIDEO_OOM_LEAN_RETRY"
 _DENOISER_ATTRS = ("transformer", "transformer_2", "unconditional_transformer")
 # "1": keep denoiser groups resident beside a live CFG-parallel replica too (measured slower: 2x RTX 4060 Ti 16 GB,
@@ -173,6 +178,111 @@ def room_mib(
         + estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
     )
     return max(0, available - need)
+
+
+def oversubscribing_host() -> bool:
+    """Windows and WSL2: the driver backs an over-full card with shared system memory instead of failing an
+    allocation, so the caching allocator never flushes its cache and a render spills (minutes per clip)."""
+    if sys.platform == "win32":
+        return True
+    if not sys.platform.startswith("linux"):
+        return False
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        return "microsoft" in os.uname().release.lower()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# device index -> the cap (MiB) this module set; release_card_cap lifts them
+_CAPS: dict = {}
+
+
+def card_cap_mib(*, free_mib: int, reserved_mib: int, total_mib: int) -> int:
+    """This process's share of the card: what it holds plus what is free, less a headroom; never below what it
+    already holds (a cap under the reservation would fail allocations the render already made room for)."""
+    share = min(int(total_mib), int(free_mib) + int(reserved_mib))
+    return max(int(reserved_mib), share - CARD_CAP_HEADROOM_MIB)
+
+
+def _cap_to_card(
+    torch: Any,
+    dev: Any,
+    free: int,
+    total: int,
+    logger: Any = None,
+) -> Optional[int]:
+    """Cap the caching allocator at this process's share of the card on an oversubscribing host, so a full cache is
+    flushed and the allocation retried (native Linux out-of-memory handling) instead of spilling to system memory.
+    Returns the cap in MiB, or None when not applied."""
+    if _off(VIDEO_DIT_RESIDENT_CARD_CAP_ENV) or not oversubscribing_host():
+        return None
+    try:
+        from .rocm_bf16 import is_rocm_torch
+
+        if is_rocm_torch(torch):
+            return None
+        index = dev.index if dev.index is not None else torch.cuda.current_device()
+        cap = card_cap_mib(
+            free_mib = int(free) >> 20,
+            reserved_mib = int(torch.cuda.memory_reserved(dev)) >> 20,
+            total_mib = int(total) >> 20,
+        )
+        torch.cuda.set_per_process_memory_fraction(min(1.0, (cap << 20) / int(total)), index)
+        if logger is not None and _CAPS.get(index) is None:
+            logger.info(
+                "video.dit_resident: allocator capped at %d MiB of the %d MiB card (shared-memory spill host)",
+                cap,
+                int(total) >> 20,
+            )
+        _CAPS[index] = cap
+        return cap
+    except Exception:  # noqa: BLE001 -- uncapped, as before
+        return None
+
+
+def release_card_cap() -> None:
+    """Lift the caps ``_cap_to_card`` set (unload / rollback). Never raises. torch < 2.10 cannot unset a fraction:
+    1.0 leaves the allocator capped at the card's total."""
+    if not _CAPS:
+        return
+    try:
+        import torch
+        for index in list(_CAPS):
+            torch.cuda.set_per_process_memory_fraction(1.0, index)
+            _CAPS.pop(index, None)
+    except Exception:  # noqa: BLE001
+        _CAPS.clear()
+
+
+def physical_unused_mib(
+    *, free_mib: int, total_mib: int, reserved_mib: int, unused_mib: int
+) -> int:
+    """The part of this process's unused allocator cache that is on the card. A driver that backs an over-full card
+    with shared system memory (Windows, WSL2) lets the reservation pass the card: the excess is not room."""
+    spilled = max(0, int(reserved_mib) - max(0, int(total_mib) - int(free_mib)))
+    return max(0, int(unused_mib) - spilled)
+
+
+def _physical_reading(torch: Any, dev: Any, cuda_reusable_cache_bytes: Any) -> tuple[int, int, int]:
+    """``(free, total, unused)`` bytes, the unused cache counted only on the card; a spilled cache is emptied first."""
+    free, total = torch.cuda.mem_get_info(dev)
+    unused = cuda_reusable_cache_bytes(dev)
+    reserved = int(torch.cuda.memory_reserved(dev))
+    if reserved > int(total) - int(free) and unused > 0:
+        # the cache past the card lives in system memory: hand it back before fitting against the card
+        torch.cuda.empty_cache()
+        free, total = torch.cuda.mem_get_info(dev)
+        unused = cuda_reusable_cache_bytes(dev)
+        reserved = int(torch.cuda.memory_reserved(dev))
+    phys = physical_unused_mib(
+        free_mib = int(free) >> 20,
+        total_mib = int(total) >> 20,
+        reserved_mib = reserved >> 20,
+        unused_mib = int(unused) >> 20,
+    )
+    return int(free), int(total), phys << 20
 
 
 def measured_room_mib(
@@ -528,7 +638,12 @@ def begin_denoise(pipe: Any, *, logger: Any = None) -> int:
             return 0
         room_at_fit, pre = lend
         work, start, dev = pending
-        free, total = torch.cuda.mem_get_info(dev)
+        free, total, unused = _physical_reading(torch, dev, cuda_reusable_cache_bytes)
+        if (
+            _CAPS.get(dev.index if dev.index is not None else torch.cuda.current_device())
+            is not None
+        ):
+            free = max(0, int(free) - (CARD_CAP_HEADROOM_MIB << 20))
         held = resident_mib(module)
         room = min(
             int(room_at_fit),
@@ -536,7 +651,7 @@ def begin_denoise(pipe: Any, *, logger: Any = None) -> int:
                 0,
                 lend_room_mib(
                     free_mib = int(free) >> 20,
-                    unused_cache_mib = cuda_reusable_cache_bytes(dev) >> 20,
+                    unused_cache_mib = int(unused) >> 20,
                     resident_mib_now = held,
                     pre_decode_extra_mib = int(pre),
                 )
@@ -774,8 +889,10 @@ def fit_for_request(
         dev = torch.device(device)
         if dev.type != "cuda":
             return None
-        free, total = torch.cuda.mem_get_info(dev)
-        unused = cuda_reusable_cache_bytes(dev)
+        free, total, unused = _physical_reading(torch, dev, cuda_reusable_cache_bytes)
+        if _cap_to_card(torch, dev, free, total, logger) is not None:
+            # the cap keeps its headroom free of this process
+            free = max(0, int(free) - (CARD_CAP_HEADROOM_MIB << 20))
         current = resident_mib(module)
         # an earlier request that never reached record_request_peak (cancelled, failed) leaves nothing measured
         module._unsloth_video_pending = None

@@ -20,6 +20,7 @@ import contextlib
 import math
 import os
 import threading
+import weakref
 from typing import Optional
 
 import torch
@@ -293,15 +294,48 @@ def _rocm_refusal(device) -> Optional[str]:
 _HADAMARD = {}
 
 
+def _in_graph_pool(device) -> bool:
+    """True while a CUDA graph captures, or cudagraph trees warm up, on this device: a tensor made here lands in
+    the graph's private pool, so caching it would leave an untracked live block there ("Detected 1 tensor(s) in
+    the cudagraph pool not tracked as outputs")."""
+    if device.type != "cuda":
+        return False
+    if torch.cuda.is_current_stream_capturing():
+        return True
+    from .dequant_cache import on_graph_tree_stream
+
+    return on_graph_tree_stream(device.index)
+
+
+def _const_device(device):
+    device = torch.device(device)
+    if device.type == "cuda" and device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
 def _hadamard_pm1(device, dtype):
     """The +-1 Sylvester Hadamard of order GROUP (exact in bf16 / fp32; normalized by 1 / sqrt(GROUP) elsewhere)."""
+    raw = (device, dtype)
+    h = _HADAMARD.get(raw)
+    if h is not None:
+        return h
+    device = _const_device(device)
     key = (device, dtype)
     h = _HADAMARD.get(key)
-    if h is None:
-        m = torch.ones((1, 1), dtype = torch.float32)
+    if h is not None:
+        _HADAMARD[raw] = h  # same device spelled differently ("cuda", cuda:0)
+        return h
+    if _in_graph_pool(device):
+        # Built on the device (no host copy, so capture-safe) and not cached.
+        m = torch.ones((1, 1), dtype = dtype, device = device)
         while m.shape[0] < GROUP:
             m = torch.cat([torch.cat([m, m], 1), torch.cat([m, -m], 1)], 0)
-        h = _HADAMARD[key] = m.to(device = device, dtype = dtype).contiguous()
+        return m.contiguous()
+    m = torch.ones((1, 1), dtype = torch.float32)
+    while m.shape[0] < GROUP:
+        m = torch.cat([torch.cat([m, m], 1), torch.cat([m, -m], 1)], 0)
+    h = _HADAMARD[key] = m.to(device = device, dtype = dtype).contiguous()
     return h
 
 
@@ -726,6 +760,10 @@ def _sm75_const(
     dtype,
     n = 0,
 ):
+    t = _SM75_CONST.get((kind, device, dtype, n))
+    if t is not None:
+        return t
+    device = _const_device(device)
     key = (kind, device, dtype, n)
     t = _SM75_CONST.get(key)
     if t is None:
@@ -735,8 +773,24 @@ def _sm75_const(
             h = _hadamard_pm1(device, torch.float32)
             t = (h / GROUP) if kind == "h" else (h.t() / math.sqrt(GROUP))
             t = t.to(dtype).contiguous()
-        t = _SM75_CONST[key] = t
+        if not _in_graph_pool(device):
+            _SM75_CONST[key] = t
     return t
+
+
+def _warm_activation_consts(device, K):
+    """Build the constants the activation quantization of a K-wide input reads, at weight quantization (eager,
+    outside any graph): its first use otherwise runs inside the first graphed block."""
+    device = _const_device(device)
+    if device.type != "cuda" or _in_graph_pool(device):
+        return
+    for dtype in (torch.bfloat16, torch.float16):
+        _hadamard_pm1(device, dtype)
+    if _arch(device).cublas and not _ROCM:
+        for dtype in (torch.bfloat16, torch.float16):
+            _sm75_const("h", device, dtype)
+            _sm75_const("hT", device, dtype)
+        _sm75_const("c", device, torch.float32, K)
 
 
 def _quantize_rotated_rows_cublas(x: torch.Tensor):
@@ -969,11 +1023,16 @@ def _dgrad_mm(dyq, dys, wqt, delta, out_dtype):
 
 
 # One shared activation quantization: q / k / v (and gate / up) read the same X one after the other. Eager only:
-# the key is the identity of the root tensor X is a view of (held, so the id cannot be reused while the entry
-# lives) plus its version counter (bumped by every in-place write through any view). Traced code always
+# keyed by root id and version (bumped by in-place writes); root held weakly, codes die with it. Traced code always
 # quantizes: buffer reuse inside a compiled graph would not bump a version counter. One entry, replaced by the
 # next different input.
 _XQ = [None]
+
+
+def _xq_drop(ref):
+    entry = _XQ[0]
+    if entry is not None and entry[1] is ref:
+        _XQ[0] = None
 
 
 def _xq_key(x):
@@ -999,11 +1058,16 @@ def quantize_x(x):
         return int8_lora_quant_x(x)
     root, key = _xq_key(x)
     entry = _XQ[0]
-    if key is not None and entry is not None and entry[0] == key:
+    if key is not None and entry is not None and entry[0] == key and entry[1]() is root:
         _count("x_quant_shared")
         return entry[2], entry[3]
+    _XQ[0] = None  # the old codes are freed before the new ones are allocated
     q, s = int8_lora_quant_x(x)
-    _XQ[0] = (key, root, q, s) if key is not None else None
+    if key is not None:
+        try:
+            _XQ[0] = (key, weakref.ref(root, _xq_drop), q, s)
+        except TypeError:
+            pass
     return q, s
 
 
@@ -1097,16 +1161,28 @@ def _quantize_weight_rows(
     rows_per_chunk: int = QUANTIZE_ROWS,
 ):
     h = _hadamard_pm1(device, torch.float32) / math.sqrt(GROUP)
+    _warm_activation_consts(device, K)
     q = torch.empty((N, K), device = device, dtype = torch.int8)
     s = torch.empty((N,), device = device, dtype = torch.float32)
     for r0 in range(0, N, rows_per_chunk):
         w = read_rows(r0, min(N, r0 + rows_per_chunk)).float()
         wr = (w.view(-1, K // GROUP, GROUP) @ h).view(-1, K)
-        amax = wr.abs().amax(1).clamp_min(1e-30)
-        q[r0 : r0 + rows_per_chunk] = (
-            torch.round(wr * (127.0 / amax)[:, None]).clamp_(-127, 127).to(torch.int8)
-        )
+        del w
+        if torch.is_grad_enabled() and wr.requires_grad:
+            amax = wr.abs().amax(1).clamp_min(1e-30)
+            q[r0 : r0 + rows_per_chunk] = (
+                torch.round(wr * (127.0 / amax)[:, None]).clamp_(-127, 127).to(torch.int8)
+            )
+        else:
+            # wr is a fresh tile this loop owns; max(max, -min) == abs().amax() without allocating an abs tile.
+            lo, hi = torch.aminmax(wr, dim = 1)
+            amax = torch.maximum(hi, lo.neg_()).clamp_min_(1e-30)
+            del lo, hi
+            q[r0 : r0 + rows_per_chunk].copy_(
+                wr.mul_((127.0 / amax)[:, None]).round_().clamp_(-127, 127)
+            )
         s[r0 : r0 + rows_per_chunk] = amax / 127.0
+        del wr
     return q, s
 
 
@@ -1171,6 +1247,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
                 self.device = w.device
             self.wq, self.ws = quantize_weight(w)
             self.wqt = _fp8.fp8_transpose(self.wq) if _CACHE_T else None
+            self._codes_source = _fp8.codes_source_digest(w)
         self.scaling = "int8_rotated"
         self.dtype = weight.dtype
         self._key = key
@@ -1361,8 +1438,13 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
     if state is None:
         why = eligible_base(module)
         if why is not None:
+            module.__dict__.pop(_fp8._PARKED, None)
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
-        state = Int8LoRABaseState(module.weight)
+        state = _fp8.unpark_fp8_lora_base(
+            module, offload_supported() if offload is None else offload, Int8LoRABaseState
+        )
+        if state is None:
+            state = Int8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)

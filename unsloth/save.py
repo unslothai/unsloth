@@ -399,9 +399,13 @@ def _save_bare_params4bit_quant_state(model):
                 prefix,
                 local_metadata,
                 _names = tuple(names),
+                _dense = _saves_params4bit_dequantized(module),
             ):
                 for name in _names:
                     if prefix + name not in state_dict:
+                        continue
+                    if _dense:
+                        state_dict[prefix + name] = _dequantized_params4bit(getattr(module, name))
                         continue
                     quant_state = getattr(module, name).quant_state
                     for key, value in quant_state.as_dict(packed = True).items():
@@ -412,6 +416,21 @@ def _save_bare_params4bit_quant_state(model):
     finally:
         for handle in handles:
             handle.remove()
+
+
+def _saves_params4bit_dequantized(module):
+    """Inkling 2's experts-only NF4 stacks: the model has no bitsandbytes quantization config, so a checkpoint
+    holding their NF4 bytes and quant state could not be reloaded. Saved as the 16-bit values they decode to."""
+    try:
+        from .models.inkling2_packed import is_inkling2_nf4_experts
+    except Exception:
+        return False
+    return is_inkling2_nf4_experts(module)
+
+
+def _dequantized_params4bit(param):
+    from .models.inkling2_packed import inkling2_nf4_expert_dense
+    return inkling2_nf4_expert_dense(param, device = "cpu")
 
 
 def _add_bare_params4bit_quant_state(model, state_dict):
@@ -438,6 +457,9 @@ def _add_bare_params4bit_quant_state(model, state_dict):
             if key not in state_dict:
                 continue
             supplied = state_dict[key]
+            if _saves_params4bit_dequantized(module) and _is_live_params4bit_data(param, supplied):
+                added[key] = _dequantized_params4bit(param)
+                continue
             quant_state = _supplied_params4bit_quant_state(param, supplied)
             if quant_state is None:
                 continue
@@ -8043,13 +8065,16 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
-    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)
+    and the fp32 linear-attention decay parameters."""
     if is_inkling2_config(getattr(model, "config", None)):
         return {
             k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
             for k, v in state_dict.items()
         }
-    names = set()
+    # Gated DeltaNet / Mamba decay: the modeling code computes it in fp32, a float32 (or FSDP2) full finetune
+    # trains it in fp32, and Qwen3.5 ships A_log as F32. A 16-bit copy would round the learned decay.
+    names = {"A_log", "dt_bias"}
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
         if target_dtype == torch.float16:

@@ -6427,6 +6427,15 @@ def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
         return None
 
 
+def _cond_blocks_last(module: Any, device: Any) -> Optional[Callable[[Any], bool]]:
+    """FLUX.3 Base conditioning blocks run once per render (diffusion_cond_blocks): pinned after the per-step blocks."""
+    try:
+        from .diffusion_cond_blocks import resident_last_test
+        return resident_last_test(module, device)
+    except Exception:  # noqa: BLE001 - block order stands
+        return None
+
+
 def _tied_group_closures(groups: list, tensors_of: Callable[[Any], list]) -> dict:
     """id(group) -> every group that shares a tensor with it, transitively (only for groups that share any)."""
     owners: dict[int, list] = {}
@@ -10070,6 +10079,44 @@ def _registered_pin(src: Any, device: Any = None) -> Any:
     return src.pin_memory()
 
 
+# "0": native Windows background pins go back to one torch pin per tensor, each rounded up to a power of two.
+BACKGROUND_PIN_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_PIN_SLABS"
+
+
+def _background_slab_pins() -> bool:
+    """Native Windows only: Linux pins registered (exact) memory, WSL2 never pins streamed weights."""
+    if sys.platform != "win32" or _env_off(BACKGROUND_PIN_SLABS_ENV):
+        return False
+    from .diffusion_pinned_arena import pin_arena_enabled
+
+    return pin_arena_enabled()
+
+
+def _deferred_pin_mib(module: Any) -> int:
+    """Priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
+    if not _background_slab_pins():
+        return _module_host_mib(module)
+    from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes
+
+    gguf = _gguf_parameter_class()
+    try:
+        tensors = []
+        loose = 0
+        for sub in module.modules():
+            seen: set[int] = set()
+            for tensor in list(sub.parameters(recurse = False)) + list(sub.buffers(recurse = False)):
+                if id(tensor) in seen:
+                    continue
+                seen.add(id(tensor))
+                if gguf is not None and isinstance(tensor, gguf):
+                    loose += _pow2_ceil(tensor.numel() * tensor.element_size())
+                else:
+                    tensors.append(tensor)
+        return -(-(arena_reserved_bytes(tensors) + loose) // (1024 * 1024))
+    except Exception:  # noqa: BLE001 - priced as the per-tensor pin
+        return _module_host_mib(module)
+
+
 class _GroupPinner:
     """Pins a streamed module's offload groups on a worker thread, first block first.
 
@@ -10102,6 +10149,7 @@ class _GroupPinner:
         self.logger = logger
         self.pinned = 0
         self.copied = 0
+        self.arena = None
         self.waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self._stop = threading.Event()
@@ -10288,6 +10336,18 @@ class _GroupPinner:
             ):
                 torch.cuda.set_device(self.device)
             copies: dict = {}
+            arena = None
+            if not self.fast and _background_slab_pins():
+                from .diffusion_pinned_arena import PinnedArena, packable_bytes
+                arena = PinnedArena(
+                    expected_bytes = packable_bytes(
+                        src
+                        for group in self.groups
+                        for _t, src in self._unpinned(group)
+                        if type(src) is torch.Tensor
+                    )
+                )
+                self.arena = arena
             if self.fast:
                 from concurrent.futures import ThreadPoolExecutor
 
@@ -10315,8 +10375,17 @@ class _GroupPinner:
                         (tensor, src, self._fast_result(future, src))
                         for tensor, src, future in copies.pop(id(group))
                     ]
+                elif arena is not None:
+                    # GGUF keeps its own pin, which preserves the class
+                    placed = [
+                        (
+                            tensor,
+                            src,
+                            arena.pin_plain(src) if type(src) is torch.Tensor else src.pin_memory(),
+                        )
+                        for tensor, src in self._unpinned(group)
+                    ]
                 else:
-                    # One pin per tensor, as the eager apply does; chunk views are slower to stream on LTX-2.3.
                     placed = [
                         (tensor, src, src.pin_memory()) for tensor, src in self._unpinned(group)
                     ]
@@ -10347,6 +10416,12 @@ class _GroupPinner:
                         self.label,
                         failed,
                     )
+                if self.fast:
+                    how = ", registered"
+                elif self.arena is not None:
+                    how = ", in %.2f GiB of slabs" % (self.arena.reserved_bytes / 2**30)
+                else:
+                    how = ""
                 self.logger.info(
                     "diffusion.memory: pinned %.1f GiB of %s host weights in the background in %.1f s "
                     "(onloads waited %.1f s%s)",
@@ -10354,7 +10429,7 @@ class _GroupPinner:
                     self.label,
                     time.perf_counter() - start,
                     self.waited_s,
-                    ", registered" if self.fast else "",
+                    how,
                 )
             except Exception:  # noqa: BLE001
                 pass
@@ -10924,8 +10999,8 @@ def _apply_group_offload(
             and "low_cpu_mem_usage" in _params
             and _background_pin_enabled(onload)
         )
-        # an up-front pin packs into slabs (_apply_group_offloading_packed); a deferred one pins per tensor
-        pin_mib = _module_host_mib if defer else _module_pin_mib
+        # up-front pins pack into slabs (_apply_group_offloading_packed); deferred ones too on native Windows
+        pin_mib = _deferred_pin_mib if defer else _module_pin_mib
         # Power-of-two pricing read Wan's 12.5 GiB UMT5 as 17 GiB, so it never pinned on 31-51 GiB hosts.
         exact_defer = defer and _video_exact_pins(pipe, onload, logger)
         if exact_defer:
@@ -11080,7 +11155,9 @@ def _apply_group_offload(
         if resident_transformer_mib:
             room = int(resident_transformer_mib)
             for module in streamed.values():
-                room -= _keep_groups_resident(module, room, onload, logger)
+                room -= _keep_groups_resident(
+                    module, room, onload, logger, last = _cond_blocks_last(module, onload)
+                )
         if defer_dit_pin:
             install_group_pin_wait()
             if logger is not None:
@@ -11889,8 +11966,8 @@ def _apply_streaming_offload(
             and bool(getattr(pipe, _BACKGROUND_PIN_REQUEST_ATTR, False))
             and _background_pin_enabled(onload)
         )
-        # an up-front pin packs into slabs (_apply_group_offloading_packed); a deferred one pins per tensor
-        pin_mib = _module_host_mib if defer else _module_pin_mib
+        # up-front pins pack into slabs (_apply_group_offloading_packed); deferred ones too on native Windows
+        pin_mib = _deferred_pin_mib if defer else _module_pin_mib
         exact_defer = defer and _video_exact_pins(pipe, onload, logger)
         if exact_defer:
             _host_price = pin_mib
@@ -12064,7 +12141,9 @@ def _apply_streaming_offload(
             room = int(resident_transformer_mib)
             for module, offload_type in streamed.values():
                 if offload_type == "block_level":
-                    room -= _keep_groups_resident(module, room, onload, logger)
+                    room -= _keep_groups_resident(
+                        module, room, onload, logger, last = _cond_blocks_last(module, onload)
+                    )
         if resident_transformer_mib and resident_text_encoder_mib:
             te_room = int(resident_text_encoder_mib)
             for comp_name, (module, offload_type) in streamed.items():

@@ -407,6 +407,52 @@ def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
     return moved
 
 
+def restore_split_onto_secondary(
+    pipe: Any, primary: Any, ordinal: int, moved: Sequence[str]
+) -> bool:
+    """Undo ``collapse_split_onto_primary`` once no replica uses the card; a failure returns the parts to the primary and raises."""
+    import torch
+
+    from . import diffusion_multigpu as mg
+
+    names = [str(n) for n in moved or ()]
+    if pipe is None or not names or mg.is_split(pipe):
+        return False
+    components = getattr(pipe, "components", {}) or {}
+    home = torch.device(f"cuda:{int(ordinal)}")
+    primary_dev = torch.device(str(primary))
+    from .diffusion_fast_load import fast_upload
+
+    touched = []
+    try:
+        for name in names:
+            module = components.get(name)
+            if isinstance(module, torch.nn.Module):
+                touched.append(module)
+                with fast_upload([module], home, logger = logger):
+                    module.to(home)
+        torch.cuda.synchronize(home)
+    except BaseException:
+        for module in touched:
+            try:
+                module.to(primary_dev)
+            except Exception as exc:  # noqa: BLE001 -- the original error is the one raised
+                logger.warning(
+                    "%s: %s not moved back to %s: %s",
+                    LOG_NAME,
+                    type(module).__name__,
+                    primary_dev,
+                    exc,
+                )
+        torch.cuda.empty_cache()
+        raise
+    # The parts already sit where the split wants them: this only puts the boundaries and the record back.
+    mg.place_split(
+        pipe, primary = primary_dev, secondary_ordinal = int(ordinal), names = names, logger = logger
+    )
+    return True
+
+
 def backend_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
@@ -719,11 +765,13 @@ class _PrimaryOwner:
         load_kwargs: Mapping[str, Any],
         free_card: Optional[Callable[[int], list[str]]] = None,
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
+        restore_card: Optional[Callable[[int, list[str]], Any]] = None,
     ) -> None:
         self._primary = primary
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
         self._track_cancel = track_cancel
+        self._restore_card = restore_card
         # Reserved before a retired server leaves its lane, so teardown waits for its card to be free.
         self._stopping_cond = threading.Condition()
         self._stopping: list[Any] = []
@@ -736,6 +784,7 @@ class _PrimaryOwner:
         server = ReplicaProcess(lane.ordinal)
         if not pool.publish_server(lane, server):
             raise RuntimeError("the load was unloaded before the replica started")
+        moved: list[str] = []
         if self._free_card is not None:
             with pool.hold_primary():
                 moved = self._free_card(lane.ordinal)
@@ -747,20 +796,51 @@ class _PrimaryOwner:
                     ", ".join(moved),
                     lane.ordinal,
                 )
-        need = pool.plan.need_mib
-        if need is not None:
-            limit = replica_card_limit_mib(lane.ordinal)
-            if limit is None or int(need) > int(limit):
-                raise RuntimeError(
-                    f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
-                )
-        logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
-        started = time.monotonic()
-        info = server.start(self._load_kwargs, lambda: pool.closed)
+        try:
+            need = pool.plan.need_mib
+            if need is not None:
+                limit = replica_card_limit_mib(lane.ordinal)
+                if limit is None or int(need) > int(limit):
+                    raise RuntimeError(
+                        f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
+                    )
+            logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
+            started = time.monotonic()
+            info = server.start(self._load_kwargs, lambda: pool.closed)
+        except BaseException:
+            if moved:
+                self._restore_after_failed_start(pool, lane, server, moved)
+            raise
         pool.note_started(lane.ordinal, time.monotonic() - started, info)
         return ReplicaLaneBackend(
             server, lambda: pool.closed, pool.check_dispatch, self._track_cancel
         )
+
+    def _restore_after_failed_start(
+        self, pool: "ImageReplicaPool", lane: Any, server: Any, moved: list[str]
+    ) -> None:
+        if self._restore_card is None or pool.closed:
+            return
+        try:
+            # The child may still hold the card; it must be gone before the parts go back.
+            server.stop()
+            with pool.hold_primary():
+                self._restore_card(lane.ordinal, list(moved))
+            pool.note_collapsed(lane.ordinal, ())
+            logger.info(
+                "%s: %s moved back to cuda:%s (the replica did not start)",
+                LOG_NAME,
+                ", ".join(moved),
+                lane.ordinal,
+            )
+        except Exception as exc:  # noqa: BLE001 -- the collapsed placement keeps serving
+            logger.warning(
+                "%s: %s stay on the primary, cuda:%s not restored: %s",
+                LOG_NAME,
+                ", ".join(moved),
+                lane.ordinal,
+                exc,
+            )
 
     def _stop_server(self, server: Any) -> None:
         server.stop()
@@ -801,9 +881,13 @@ class ImageReplicaPool(ReplicaPool):
         token: int,
         free_card: Optional[Callable[[int], list[str]]] = None,
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
+        restore_card: Optional[Callable[[int, list[str]], Any]] = None,
     ) -> None:
         super().__init__(
-            _PrimaryOwner(primary, load_kwargs, free_card, track_cancel), state, plan, token
+            _PrimaryOwner(primary, load_kwargs, free_card, track_cancel, restore_card),
+            state,
+            plan,
+            token,
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
@@ -826,7 +910,10 @@ class ImageReplicaPool(ReplicaPool):
 
     def note_collapsed(self, ordinal: int, names: Sequence[str]) -> None:
         with self._cond:
-            self.collapsed[int(ordinal)] = list(names)
+            if names:
+                self.collapsed[int(ordinal)] = list(names)
+            else:
+                self.collapsed.pop(int(ordinal), None)
 
     def hold_primary(self) -> Any:
         """Wait for the running primary render to end; the ticket at the head keeps waiting requests behind it."""

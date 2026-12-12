@@ -236,6 +236,30 @@ export async function deleteCharacter(character: Character, t: T): Promise<boole
   }
 }
 
+export async function deleteCharacters(characters: readonly Character[], t: T): Promise<string[]> {
+  const deleted: string[] = [];
+  let failure: unknown = null;
+  for (const character of characters) {
+    try {
+      await charactersApi.deleteCharacter(character.id);
+      useCharactersStore.getState().remove(character.id);
+      deleted.push(character.id);
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (deleted.length > 0) {
+    toast.success(
+      deleted.length === 1
+        ? t("characters.deleted", { name: characters.find((c) => c.id === deleted[0])?.name ?? "" })
+        : t("characters.deletedMany", { count: deleted.length }),
+    );
+    notifyChatHistoryUpdated();
+  }
+  if (failure) toast.error(t("characters.deleteFailed"), { description: errorMessage(failure) });
+  return deleted;
+}
+
 export async function toggleFavorite(character: Character): Promise<void> {
   const store = useCharactersStore.getState();
   store.upsert({ ...character, favorite: !character.favorite });

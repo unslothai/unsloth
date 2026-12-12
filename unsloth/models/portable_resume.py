@@ -157,8 +157,9 @@ def _full_value(
     p,
     value,
     layouts = None,
+    dst = None,
 ):
-    """Collective over the group sharding `p`: the 1-GPU tensor of `value`, laid out as `p` is."""
+    """Collective over `p`'s group: `value` as a 1-GPU tensor laid out as `p`; for EP `p`, only `dst` receives it."""
     if _is_dtensor(p):
         from .tp_native import _dtensor_api, _full
 
@@ -180,7 +181,11 @@ def _full_value(
         return _full(value, p, layouts().get(id(p))).detach()
     if _ep_layout(p) is not None:
         from .ep_native import _gather_expert, _mesh
-        return _gather_expert(p, _mesh(model).get_group(), value = value.to(p.device))
+
+        group = _mesh(model).get_group()
+        if dst is not None and dst not in _dist().get_process_group_ranks(group):
+            return None
+        return _gather_expert(p, group, value = value.to(p.device), dst = dst)
     return value.detach()
 
 
@@ -192,6 +197,9 @@ def _slice_map(
     """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
+    direct = _shard_runs(p, layouts)
+    if direct is not None:
+        return direct
     local = _local(p)
     rank = _rank()
     ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
@@ -208,6 +216,58 @@ def _slice_map(
     dst = (flat[mine] - low).long()
     del flat, mine
     return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _shard_runs(p, layouts = None):
+    """Eligibility is rank-shared: all ranks gather or none."""
+    if not _is_dtensor(p) or p.device_mesh.ndim != 1 or len(p.placements) != 1:
+        return None
+    placement = p.placements[0]
+    shape = tuple(p.shape)
+    if type(placement).__name__ != "Shard" or not shape:  # not _StridedShard
+        return None
+    dim = placement.dim % len(shape)
+    tp = p.device_mesh.size()
+    layout = None if layouts is None else layouts().get(id(p))
+    if layout is None:
+        tag = getattr(p, "_unsloth_tp_parts", None)
+        layout = None if tag is None else (*tag[:2], tp, *tag[2:])
+    if layout is None:
+        parts = (shape[dim],)
+    elif len(layout) == 3 and layout[0] % len(shape) == dim and layout[2] == tp:
+        parts = tuple(int(n) for n in layout[1])
+    else:
+        return None
+    if sum(parts) != shape[dim] or any(n <= 0 or n % tp for n in parts):
+        return None
+    local_shape = (*shape[:dim], shape[dim] // tp, *shape[dim + 1 :])
+    if tuple(_local(p).shape) != local_shape:
+        return None
+    rank = p.device_mesh.get_local_rank()
+    outer = int(torch.Size(shape[:dim]).numel())
+    inner = int(torch.Size(shape[dim + 1 :]).numel())
+    sizes = torch.tensor(parts, dtype = torch.long)
+    steps = sizes // tp
+    o = torch.arange(outer, dtype = torch.long).unsqueeze(1)
+    src = (
+        o * (shape[dim] * inner) + (torch.cumsum(sizes, 0) - sizes + rank * steps) * inner
+    ).reshape(-1)
+    dst = (o * (local_shape[dim] * inner) + (torch.cumsum(steps, 0) - steps) * inner).reshape(-1)
+    lengths = (steps * inner).repeat(outer)
+    if src.numel() > 1:  # same merge as _as_runs so direct and id-gather maps are identical
+        joined = (src[1:] == src[:-1] + lengths[:-1]) & (dst[1:] == dst[:-1] + lengths[:-1])
+        if bool(joined.any()):
+            starts = torch.cat(
+                (torch.zeros(1, dtype = torch.long), (~joined).nonzero().squeeze(1) + 1)
+            )
+            ends = torch.cat((starts[1:], torch.tensor([src.numel()])))
+            total = torch.cat((torch.zeros(1, dtype = torch.long), torch.cumsum(lengths, 0)))
+            src, dst, lengths = src[starts], dst[starts], total[ends] - total[starts]
+    runs = torch.stack((src, dst, lengths))
+    n = int(lengths.sum())
+    if n < 2 or 3 * runs.shape[1] >= 2 * n:
+        return (shape, *_from_runs(runs), local_shape)
+    return (shape, runs, None, local_shape)
 
 
 def _as_runs(src, dst):
@@ -451,12 +511,12 @@ def _normalize_entry(
     return out
 
 
-def _local_state(optimizer):
-    """{parameter: normalised state} of this rank's optimizer, or (None, why)."""
+def _local_state(optimizer, raw = None):
     inner = _inner(optimizer)
     if _is_bnb(inner) and not _is_bnb_adam(inner):
         return None, f"{type(inner).__name__} (only bitsandbytes Adam / AdamW state is converted)"
-    raw = inner.state_dict()
+    if raw is None:
+        raw = inner.state_dict()
     flat = [p for group in inner.param_groups for p in group["params"]]
     eps_of = [group.get("eps", 1e-8) for group in inner.param_groups for _ in group["params"]]
     out = {}
@@ -587,7 +647,11 @@ def portable_size_decision(model):
     )
 
 
-def portable_optimizer_state(model, optimizer):
+def portable_optimizer_state(
+    model,
+    optimizer,
+    state_dict = None,
+):
     """Collective (every rank): the 1-GPU optimizer state keyed by parameter name on global rank 0 (None on the
     others), or (None, why) on every rank when it is not written (too large, or not convertible)."""
     write, why = portable_size_decision(model)
@@ -596,7 +660,7 @@ def portable_optimizer_state(model, optimizer):
     dist = _dist()
     inner = _inner(optimizer)
     names = {id(p): n for n, p in _named_parameters(model)}
-    state, why = _local_state(optimizer)
+    state, why = _local_state(optimizer, state_dict)
     why = (
         None
         if _agree(why is None)
@@ -643,7 +707,8 @@ def portable_optimizer_state(model, optimizer):
         )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
-    # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
+    # keeps only its own, then sends them one parameter at a time.
+    # An expert parallel tensor gathers onto its owner only (same owner on every rank).
     merged, held = {}, {}
     layouts = _layouts_of(model)
     for n, p in _trainables(model):
@@ -659,7 +724,13 @@ def portable_optimizer_state(model, optimizer):
                     value = torch.zeros(
                         _local(p).shape, dtype = torch.float32, device = _local(p).device
                     )
-                value = _full_value(model, p, value, layouts)
+                value = _full_value(
+                    model,
+                    p,
+                    value,
+                    layouts,
+                    dst = owner[n] if dist is not None and _ep_layout(p) is not None else None,
+                )
             else:
                 value = entry.get(key)
                 if value is None:
@@ -904,9 +975,15 @@ def _named_from_positional(model, inner, state_dict):
     return {"state": state, "param_groups": param_groups}
 
 
-def as_named_state(model, inner, state_dict):
+def as_named_state(
+    model,
+    inner,
+    state_dict,
+    *,
+    packed_out = None,
+):
     """Collective: `state_dict` keyed by parameter name. A name-keyed one is returned as is; one GPU's int-keyed
-    one is mapped through the 1-GPU parameter order, its entries in torch Adam form (float32 moments)."""
+    one is mapped through the 1-GPU parameter order into torch Adam form (float32 moments)."""
     if _is_named(state_dict) or not (state_dict.get("state") or state_dict.get("param_groups")):
         return state_dict
     named = _named_from_positional(model, inner, state_dict)
@@ -924,8 +1001,22 @@ def as_named_state(model, inner, state_dict):
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,
     )
+    keep_packed = packed_out is not None and _torchao_low_bit(inner)
     state = {}
     for name, entry in named["state"].items():
+        if keep_packed and isinstance(entry, dict):
+            # Keep the packed moments before _normalize_entry makes them float32: requantizing moves the block scales.
+            whole = {
+                k: v
+                for k, v in entry.items()
+                if k in _TORCHAO_MOMENTS
+                and type(v) is not torch.Tensor
+                and type(v).__module__.startswith("torchao.optim.")
+                and hasattr(v, "__tensor_flatten__")
+                and tuple(v.shape) == shapes.get(name)
+            }
+            if whole:
+                packed_out[name] = whole
         entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")

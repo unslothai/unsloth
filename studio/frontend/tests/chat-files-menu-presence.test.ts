@@ -7,9 +7,7 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
 
-import type * as Preview from "../src/features/chat/components/chat-file-preview.tsx";
 import { MAX_CHAT_IMAGE_BYTES } from "../src/features/chat/image-normalize.ts";
-import * as previewSource from "../src/features/chat/lib/chat-file-preview-source.ts";
 import {
   type ChatFile,
   groupChatFiles,
@@ -43,7 +41,6 @@ test("new inventories only build file groups and rows while the popover content 
   let present = false;
   const children = (props: { children: React.ReactNode }) => props.children;
   const group = t.mock.fn(groupChatFiles);
-  const inspect = t.mock.fn(previewSource.chatFilePreviewSource);
   const { ChatFilesMenu } = loadWithStubs<{ ChatFilesMenu: React.FC }>(
     new URL("chat-files-menu.tsx", components),
     {
@@ -63,8 +60,12 @@ test("new inventories only build file groups and rows while the popover content 
         TooltipContent: children,
       },
       "radix-ui": { Tooltip: { Trigger: children } },
-      "../lib/chat-files": { groupChatFiles: group },
-      "../lib/chat-file-preview-source": { chatFilePreviewSource: inspect },
+      "../lib/chat-files": {
+        arrangeChatFiles: (files: ChatFile[], query: string) =>
+          group(files, query, true),
+        chatFileBytes: (f: ChatFile) => f.sizeBytes ?? null,
+      },
+      "../lib/chat-file-preview-source": { chatFilePreviewSource: () => null },
       "@/components/assistant-ui/sandbox-download": {},
       "@/components/assistant-ui/sandbox-files": {},
       "@/components/assistant-ui/sandbox-upload": {},
@@ -72,14 +73,57 @@ test("new inventories only build file groups and rows while the popover content 
       "@/components/assistant-ui/chat-snippet-target": {},
       "@/components/assistant-ui/chat-output-target": {},
       "@/components/ui/touch-click": {},
-      "@/features/settings": {},
+      "@/features/library": {
+        formatSize: (bytes: number | null) =>
+          bytes === null ? null : `${bytes} B`,
+        formatCardTime: () => "",
+        fileKind: () => "document",
+        SortRadio: () => null,
+      },
+      "@/components/ui/dropdown-menu": {
+        DropdownMenu: children,
+        DropdownMenuCheckboxItem: children,
+        DropdownMenuContent: children,
+        DropdownMenuItem: children,
+        DropdownMenuLabel: children,
+        DropdownMenuSeparator: () => null,
+        DropdownMenuTrigger: children,
+      },
+      "@/components/assistant-ui/composer-model-picker/list-scrollbar": {
+        ListScrollbar: () => null,
+      },
+      "@/hooks/use-scroll-fades": {
+        useScrollFades: () => ({
+          attach: () => {},
+          onScroll: () => {},
+          refresh: () => {},
+          className: "",
+        }),
+      },
+      "@/components/assistant-ui/use-sandbox-image": {
+        useSandboxImage: () => ({
+          ref: { current: null },
+          state: { status: "idle" },
+        }),
+      },
+      "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
+      "../lib/match-ranges": { matchRanges: () => [] },
+      "@/components/ui/button": { Button: "button" },
+      "@/lib/sort-icon": { SortIcon: [] },
+      "@/features/settings": { useShortcut: () => {} },
       "@/lib/native-files": {},
       "@/lib/toast": {},
       "@assistant-ui/react": {},
       "../chat-project-scope": {},
       "../stores/chat-runtime-store": {},
       "../utils/rewind": {},
-      "./chat-file-preview": {},
+      "./chat-file-icon": {
+        CHAT_FILE_ICON_BUTTON: "",
+        ChatFileIcon: () => null,
+        chatFileExtension: () => "txt",
+      },
+      "@/features/browser": {},
+      "@/components/assistant-ui/link-context-menu": {},
       "./chat-header-menu": {},
     },
   );
@@ -88,7 +132,6 @@ test("new inventories only build file groups and rows while the popover content 
     files = Array.from({ length: size }, (_, i) => file(i));
     assert.match(render(), /aria-label="chatFiles.title"/);
     assert.equal(group.mock.callCount(), 0);
-    assert.equal(inspect.mock.callCount(), 0);
   }
 
   // During the exit animation open is false, but Radix still renders its children.
@@ -96,35 +139,102 @@ test("new inventories only build file groups and rows while the popover content 
   present = true;
   assert.match(render(), /data-chat-file="1"/);
   assert.ok(group.mock.callCount() > 0);
-  assert.ok(inspect.mock.callCount() > 0);
 });
 
-test("selecting a non-image renders no preview and skips the image loader", () => {
-  const { ChatFilePreview } = loadWithStubs<typeof Preview>(
-    new URL("chat-file-preview.tsx", components),
-    {
-      ...common,
-      "@/components/ui/button": { Button: "button" },
-      "@/components/assistant-ui/use-sandbox-image": {
-        useSandboxImage: () =>
-          assert.fail("unexpected image loader for a non-image"),
-      },
-      "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
-      "../lib/chat-file-preview-source": previewSource,
+test("a clicked file opens in the browser panel, as a page or as a file", async () => {
+  const pages: unknown[] = [];
+  const opened: { name: string; key?: string; type: string; text: string }[] =
+    [];
+  let panel = true;
+  const children = (props: { children: React.ReactNode }) => props.children;
+  const { openChatFile } = loadWithStubs<{
+    openChatFile: (file: ChatFile) => Promise<boolean>;
+  }>(new URL("chat-files-menu.tsx", components), {
+    ...common,
+    zustand: { create: () => () => null },
+    "@/features/browser": {
+      filesOpenInBrowser: () => panel,
+      openHtmlInBrowser: (page: unknown) => pages.push(page),
+      openFileInBrowser: (input: { blob: Blob; name: string; key?: string }) =>
+        void input.blob
+          .text()
+          .then((text) =>
+            opened.push({
+              name: input.name,
+              key: input.key,
+              type: input.blob.type,
+              text,
+            }),
+          ),
     },
-  );
-  const text = file(1);
-  text.sandbox = { sessionId: "chat", name: text.name };
-  const noop = () => {};
-  const html = renderToStaticMarkup(
-    React.createElement(ChatFilePreview, {
-      file: text,
-      index: -1,
-      count: 1,
-      onPrevious: noop,
-      onNext: noop,
-      onClose: noop,
-    }),
-  );
-  assert.equal(html, "");
+    "@/components/assistant-ui/link-context-menu": {
+      loadSandboxFile: async () =>
+        new Blob(["<p>hi</p>"], { type: "text/html" }),
+    },
+    "@/components/ui/popover": {
+      Popover: children,
+      PopoverTrigger: children,
+      PopoverContent: children,
+    },
+    "@/components/ui/tooltip": { Tooltip: children, TooltipContent: children },
+    "@/components/ui/button": { Button: "button" },
+    "@/components/ui/dropdown-menu": {},
+    "@/components/assistant-ui/composer-model-picker/list-scrollbar": {},
+    "@/components/assistant-ui/use-sandbox-image": {},
+    "@/hooks/use-scroll-fades": {},
+    "@/features/library": {},
+    "@/features/settings": {},
+    "radix-ui": { Tooltip: { Trigger: children } },
+    "../lib/chat-files": {},
+    "../lib/chat-file-preview-source": {},
+    "../lib/match-ranges": {},
+    "../image-normalize": {},
+    "@/components/assistant-ui/sandbox-download": {},
+    "@/components/assistant-ui/sandbox-files": {},
+    "@/components/assistant-ui/sandbox-upload": {},
+    "@/components/assistant-ui/message-jump": {},
+    "@/components/assistant-ui/chat-snippet-target": {},
+    "@/components/assistant-ui/chat-output-target": {},
+    "@/components/ui/touch-click": {},
+    "@/lib/native-files": {},
+    "@/lib/toast": {},
+    "@assistant-ui/react": {},
+    "../chat-project-scope": {},
+    "../stores/chat-runtime-store": {},
+    "../utils/rewind": {},
+    "./chat-file-icon": {},
+    "./chat-header-menu": {},
+  });
+
+  const page = file(1);
+  page.name = "game.html";
+  page.sandbox = { sessionId: "s", name: "game.html" };
+  assert.equal(await openChatFile(page), true);
+  assert.deepEqual(pages, [
+    { key: "sandbox:s:game.html", name: "game.html", code: "<p>hi</p>" },
+  ]);
+
+  const snippet = file(2);
+  snippet.name = "snippet.py";
+  snippet.kind = "code";
+  snippet.text = "print(1)";
+  assert.equal(await openChatFile(snippet), true);
+  const image = file(3);
+  image.name = "plot.png";
+  image.kind = "image";
+  image.dataUrl = "data:image/png;base64,aGk=";
+  assert.equal(await openChatFile(image), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(opened, [
+    {
+      name: "snippet.py",
+      key: "chat-file:2",
+      type: "text/plain",
+      text: "print(1)",
+    },
+    { name: "plot.png", key: "chat-file:3", type: "image/png", text: "hi" },
+  ]);
+
+  panel = false;
+  assert.equal(await openChatFile(snippet), false);
 });

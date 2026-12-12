@@ -16,6 +16,7 @@ U = base.U
 
 
 def _attention_worker(rank, world, cases):
+    U.UNEVEN_HEADS = False
     for n_heads, n_kv, raw_len, lengths, pads in cases:
         before = U.PADDED_HEAD_CALLS[0]
         base._attention_worker(rank, world, n_heads, n_kv, raw_len, lengths, torch.float64)
@@ -108,7 +109,7 @@ def _phi4_like_attention():
     return fast, attn
 
 
-def _fast_worker(rank, world, packed):
+def _fast_worker(rank, world, packed, uneven):
     fast, attn = _phi4_like_attention()
     fast._install_family_kernels("mistral")
     from unsloth import context_parallel as cp
@@ -148,12 +149,14 @@ def _fast_worker(rank, world, packed):
     sl = slice(rank * local, (rank + 1) * local)
     x_cp = x[:, sl].clone().requires_grad_(True)
     ulysses = importlib.import_module("unsloth.utils.ulysses")
-    before = ulysses.PADDED_HEAD_CALLS[0]
+    ulysses.UNEVEN_HEADS = uneven
+    before = ulysses.PADDED_HEAD_CALLS[0], ulysses.UNEVEN_HEAD_CALLS[0]
     with manager.apply(inputs):
         kwargs = {"packed_seq_lengths": inputs["packed_seq_lengths"]} if packed else {}
         out, _, _ = attn(hidden_states = x_cp, position_ids = inputs["position_ids"], **kwargs)
         (out * weight[:, sl]).sum().backward()
-    assert ulysses.PADDED_HEAD_CALLS[0] - before == 1
+    engaged = ulysses.PADDED_HEAD_CALLS[0] - before[0], ulysses.UNEVEN_HEAD_CALLS[0] - before[1]
+    assert engaged == ((0, 1) if uneven else (1, 0)), engaged
     torch.testing.assert_close(out.detach(), full[:, sl], rtol = 1e-5, atol = 1e-6)
     gathered = [torch.zeros_like(x_cp.grad) for _ in range(world)]
     dist.all_gather(gathered, x_cp.grad)
@@ -164,11 +167,12 @@ def _fast_worker(rank, world, packed):
         torch.testing.assert_close(grad, reference[name], rtol = 1e-4, atol = 1e-6, msg = name)
 
 
+@pytest.mark.parametrize("uneven", [True, False])
 @pytest.mark.parametrize("world, packed", [(4, False), (4, True), (3, False)])
-def test_unsloth_fast_attention_phi4_heads_match_one_process(world, packed):
+def test_unsloth_fast_attention_phi4_heads_match_one_process(world, packed, uneven):
     pytest.importorskip("transformers.models.mistral")
     fast = importlib.import_module("tests.test_cp_unsloth_attention_gloo")
-    fast.generic._spawn(_fast_worker, world, packed)
+    fast.generic._spawn(_fast_worker, world, packed, uneven)
 
 
 def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):

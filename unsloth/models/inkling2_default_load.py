@@ -18,6 +18,9 @@ __all__ = [
     "inkling2_default_load_device_map",
     "pick_inkling2_default_load",
     "resolve_inkling2_default_load",
+    "inkling2_nf4_experts_only",
+    "resolve_inkling2_nf4_experts_only",
+    "inkling2_resolver_target",
 ]
 
 INKLING2_DEFAULT_LOAD_ENV = "UNSLOTH_INKLING2_DEFAULT_LOAD"
@@ -45,6 +48,15 @@ INKLING2_DEFAULT_LOAD_HEADROOM_BYTES = 24 * 1024**3
 _PICK = contextvars.ContextVar("unsloth_inkling2_default_load", default = None)
 _FIT_DEVICE = contextvars.ContextVar("unsloth_inkling2_default_load_device", default = None)
 
+# Opt-in (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1): NF4 on routed experts only, attention 16 bit (better KLD, ~2 s more load).
+_EXPERTS_ONLY = contextvars.ContextVar("unsloth_inkling2_nf4_experts_only", default = False)
+NF4_EXPERTS_ONLY_ENV = "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"
+_HINTED = False
+_INKLING2_NF4_EXPERTS_ONLY_BYTES = {
+    "thinkingmachines/inkling-2-mini": int(16.1 * 1024**3),
+    "unsloth/inkling-2-mini": int(16.1 * 1024**3),
+}
+
 
 def inkling2_default_load_scope(fn):
     """Scope the pick to the outermost from_pretrained; nested delegations reuse it."""
@@ -55,9 +67,11 @@ def inkling2_default_load_scope(fn):
             return fn(*args, **kwargs)
         token = _PICK.set("")
         device_token = _FIT_DEVICE.set(None)
+        experts_token = _EXPERTS_ONLY.set(False)
         try:
             return fn(*args, **kwargs)
         finally:
+            _EXPERTS_ONLY.reset(experts_token)
             _FIT_DEVICE.reset(device_token)
             _PICK.reset(token)
 
@@ -190,23 +204,21 @@ def _released_weights_reachable(
     local_files_only = False,
     use_exact_model_name = False,
     cache_dir = None,
+    revision = None,
 ) -> bool:
-    """Offline, the repo the 16bit / packed load will open must be fully cached; else NF4 as before."""
-    offline = bool(local_files_only) or os.environ.get("HF_HUB_OFFLINE", "0").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-    if not offline:
-        return True
+    """Offline, the repo the 16bit / packed load will open must be fully cached at the revision it will open; else
+    NF4 as before."""
     from .loader_utils import (
         FLOAT_TO_INT_MAPPER,
         INT_TO_FLOAT_MAPPER,
         MAP_TO_UNSLOTH_16bit,
         _complete_in_cache,
+        _env_says_offline,
         _resolve_with_mappers,
     )
+
+    if not (bool(local_files_only) or _env_says_offline()):
+        return True
 
     target = str(model_name).strip().rstrip("/")
     if not use_exact_model_name:
@@ -222,7 +234,9 @@ def _released_weights_reachable(
         except Exception:
             mapped = None
         target = mapped if isinstance(mapped, str) else target
-    return _complete_in_cache(target, cache_dir)
+    if target.lower() != str(model_name).strip().rstrip("/").lower():
+        revision = None  # the loader drops a revision once the name maps to another repo
+    return _complete_in_cache(target, cache_dir, revision)
 
 
 def inkling2_default_load_device_map(device_map):
@@ -263,6 +277,7 @@ def resolve_inkling2_default_load(
     max_memory = None,
     free_bytes = None,
     packed_supported = None,
+    revision = None,
 ):
     """(load_in_4bit, load_in_16bit) for a released Inkling 2 repo with no precision flag; call before name mapping."""
     if _PICK.get() not in ("",):
@@ -285,7 +300,7 @@ def resolve_inkling2_default_load(
         or str(dtype).replace("torch.", "") == "float32"  # sizes assume 16 bit weights
         or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
         or not _released_weights_reachable(
-            model_name, local_files_only, use_exact_model_name, cache_dir
+            model_name, local_files_only, use_exact_model_name, cache_dir, revision
         )
     ):
         _PICK.set("explicit")
@@ -327,3 +342,158 @@ def resolve_inkling2_default_load(
         )
         return False, False
     return load_in_4bit, load_in_16bit
+
+
+def inkling2_resolver_target(
+    model_name,
+    revision = None,
+    token = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """(name, revision) the Inkling 2 picks key on. Under UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 a LoRA adapter keys on the
+    base its adapter_config.json names, so resuming loads that base as loading it directly would; the loader only
+    reads the adapter's base after these picks."""
+    from .nf4_hybrid import nf4_hybrid_experts_only_mode
+
+    if (
+        not isinstance(model_name, str)
+        or nf4_hybrid_experts_only_mode() != "force"
+        or model_name.strip().rstrip("/").lower() in _INKLING2_NF4_EXPERTS_ONLY_BYTES
+    ):
+        return model_name, revision
+    try:
+        import json
+
+        if os.path.isdir(model_name):
+            path = os.path.join(model_name, "adapter_config.json")
+            path = path if os.path.isfile(path) else None
+        else:
+            from transformers.utils import find_adapter_config_file
+            path = find_adapter_config_file(
+                model_name,
+                cache_dir = cache_dir,
+                token = token,
+                revision = revision,
+                local_files_only = local_files_only,
+            )
+        if not path:
+            return model_name, revision
+        with open(path, encoding = "utf-8") as f:
+            adapter = json.load(f)
+    except Exception:
+        return model_name, revision
+    base = adapter.get("base_model_name_or_path") if isinstance(adapter, dict) else None
+    if (
+        not isinstance(base, str)
+        or base.strip().rstrip("/").lower() not in _INKLING2_NF4_EXPERTS_ONLY_BYTES
+    ):
+        return model_name, revision
+    # The loaders open an adapter's base at its default revision, never adapter_config.json's pin.
+    return base, None
+
+
+def inkling2_nf4_experts_only() -> bool:
+    return _EXPERTS_ONLY.get()
+
+
+def _experts_only_fits(needed_bytes: int, free_bytes: Optional[int]) -> bool:
+    if free_bytes is None:
+        return False
+    return needed_bytes + max(2 * 1024**3, int(0.2 * free_bytes)) <= free_bytes
+
+
+def resolve_inkling2_nf4_experts_only(
+    model_name,
+    load_in_4bit,
+    load_in_16bit = False,
+    load_in_8bit = False,
+    load_in_fp8 = False,
+    full_finetuning = False,
+    fast_inference = False,
+    quantization_config = None,
+    llm_int8_skip_modules = None,
+    device_map = None,
+    local_files_only = False,
+    use_exact_model_name = False,
+    cache_dir = None,
+    max_memory = None,
+    free_bytes = None,
+    packed_supported = None,
+    dtype = None,
+    revision = None,
+):
+    """(load_in_4bit, load_in_16bit) after the default pick; UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 opts into experts-only NF4."""
+    unchanged = (load_in_4bit, load_in_16bit)
+    if _PICK.get() is None:
+        return unchanged
+    if _EXPERTS_ONLY.get():
+        return False, False  # the outer from_pretrained already decided
+    key = str(model_name).strip().rstrip("/").lower() if model_name is not None else ""
+    needed = _INKLING2_NF4_EXPERTS_ONLY_BYTES.get(key)
+    from .nf4_hybrid import nf4_hybrid_experts_only_mode
+
+    mode = nf4_hybrid_experts_only_mode()
+    if (
+        needed is None
+        or mode == "off"
+        or load_in_4bit is not True
+        or load_in_8bit
+        or load_in_16bit
+        or load_in_fp8 not in (False, None)
+        or full_finetuning
+        or fast_inference
+        or quantization_config is not None
+        or llm_int8_skip_modules is not None
+        or max_memory
+        or str(dtype).replace("torch.", "") == "float32"  # the size table assumes 16-bit attention
+        or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
+        or _target_device(device_map) == _UNKNOWN_DEVICE
+    ):
+        return unchanged
+    if mode != "force":
+        global _HINTED
+        if not _HINTED:
+            _HINTED = True
+            print(
+                "Unsloth: Inkling 2 NF4 also stores attention in 4 bit. "
+                f"{NF4_EXPERTS_ONLY_ENV}=1 keeps it in 16 bit (Mini, A100: about 46% lower KLD and 13% faster "
+                "steps, for about 2 s longer load and 0.9 GB more GPU memory)."
+            )
+        return unchanged
+    if not _released_weights_reachable(
+        model_name, local_files_only, use_exact_model_name, cache_dir, revision
+    ):
+        print(
+            f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1 needs the released `{model_name}` weights, which are not cached "
+            "offline; loading the NF4 4bit copy."
+        )
+        return unchanged
+    if packed_supported is None:
+        packed_supported = _packed_supported()
+    if not packed_supported:
+        print(
+            f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1 needs the packed Inkling 2 expert loader (transformers 5.x weight "
+            "converters and a newer unsloth_zoo); loading the NF4 4bit copy."
+        )
+        return unchanged
+    if free_bytes is None:
+        free_bytes = _device_free_bytes(_target_device(device_map))
+    if not _experts_only_fits(needed, free_bytes):
+        free = (
+            f"{free_bytes / 1024**3:.1f} GiB free"
+            if free_bytes is not None
+            else "free memory unknown"
+        )
+        print(
+            f"Unsloth: {NF4_EXPERTS_ONLY_ENV}=1: 16-bit attention for `{model_name}` would not fit this card "
+            f"({free}); loading the NF4 4bit copy."
+        )
+        return unchanged
+    _EXPERTS_ONLY.set(True)
+    _PICK.set("packed")
+    print(
+        f"Unsloth: NF4 quantizes only the routed experts of `{model_name}` "
+        f"({free_bytes / 1024**3:.1f} GiB free); attention stays in 16 bit ({NF4_EXPERTS_ONLY_ENV}=1)."
+    )
+    return False, False
