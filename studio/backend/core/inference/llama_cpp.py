@@ -10070,6 +10070,15 @@ def _moe_cache_host_expert_bytes(expert_bytes: int, shortfall_bytes: Optional[fl
     return int(min(expert_bytes, max(0.0, float(shortfall_bytes))))
 
 
+def _spill_cache_cap_load_ok(
+    load_mode: Optional[str], extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
+) -> bool:
+    """Whether the load keeps the expert cache: auto or pinned (``--load-mode none``), not mmap/mlock/dio."""
+    mode = _normalized_load_mode(load_mode)
+    argv = (["--load-mode", mode] if mode else []) + [str(a) for a in (extra_args or ())]
+    return load_mode_left_auto(argv, env) or _argv_loads_pinned(argv, env)
+
+
 def _moe_cache_dropped_by_mmap(
     fit_load_mode: Optional[str],
     requested_load_mode: Optional[str],
@@ -34551,6 +34560,10 @@ class LlamaCppBackend:
                                             and not _extra_args_set_spec_type(extra_args)
                                             and len(ranked) == 1
                                             and _moe_switch(_QWEN4_SPILL_CACHE_CTX_ENV) != "off"
+                                            and _moe_switch(_MOE_CACHE_ENV) != "off"
+                                            and _spill_cache_cap_load_ok(
+                                                load_mode, extra_args, os.environ
+                                            )
                                             # The cache pins the routed experts: on a host whose RAM cannot hold the
                                             # GGUF it is mostly refused, and fewer tokens would buy no cache.
                                             and (self._available_system_memory_mib() or 0)
@@ -34878,6 +34891,11 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and _spill_cache_floor_kv.get("f16")
                                 and "q8_0" in _kv_step_types
+                                # #501 covers one KV stream only, as for _kv_step_cuda_q8.
+                                and (
+                                    planned_kv_unified
+                                    or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
+                                )
                                 and self._cuda_quant_kv_decodes_near_f16(
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )
