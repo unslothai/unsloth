@@ -5293,6 +5293,114 @@ def test_cached_flash_next_quant_needs_managed_mtp_before_it_is_downloaded(
     assert after.variants[0].pending_drafter_size_bytes == 0
 
 
+@pytest.mark.parametrize(
+    "cache_case",
+    [
+        "predates-drafter",
+        "shared-store",
+        "drafter-unfinished",
+        "truncated-main",
+        "manifest-replaced",
+        "main-current",
+    ],
+)
+def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cache_case):
+    """A finished copy of a changed quant offers Update even when today's plan adds a drafter."""
+    with gguf_variants._VARIANT_HASH_LOCK:
+        gguf_variants._VARIANT_REQUIREMENT_CACHE.clear()
+
+    async def _run_inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    repo_id = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    old_commit = "a" * 40
+    hub_cache = tmp_path / "cache"
+    snapshot = hub_cache / "models--unsloth--Qwen3.8-Flash-Next-GGUF" / "snapshots" / old_commit
+    snapshot.mkdir(parents = True)
+    main_name = "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"
+    mtp_name = "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
+    blob = snapshot.parent.parent / "blobs" / ("b" * 64)
+    blob.parent.mkdir()
+    if cache_case == "shared-store":
+        # huggingface_hub >= 1.32: the repo blob links on to <cache>/blobs/<xx>/<xet hash>.
+        stored = hub_cache / "blobs" / "dd" / ("d" * 64)
+        stored.parent.mkdir(parents = True)
+        stored.write_bytes(b"GGUF" + b"m" * 96)
+        blob.symlink_to(os.path.relpath(stored, blob.parent))
+    else:
+        blob.write_bytes(b"GGUF" + b"m" * (60 if cache_case == "truncated-main" else 96))
+    (snapshot / main_name).symlink_to(os.path.relpath(blob, snapshot))
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    if cache_case not in {"predates-drafter", "shared-store", "main-current"}:
+        planned = [download_manifest.ExpectedFile(main_name, 100)]
+        if cache_case != "truncated-main":
+            planned.append(
+                download_manifest.ExpectedFile("MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 12)
+            )
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            "UD-Q4_K_XL",
+            planned,
+            hub_cache = hub_cache,
+            commit_hash = old_commit,
+            metadata_derived = True,
+        )
+    if cache_case == "manifest-replaced":
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            "UD-Q4_K_XL",
+            [download_manifest.ExpectedFile(main_name, 100)],
+            hub_cache = hub_cache,
+            commit_hash = "c" * 40,
+            metadata_derived = True,
+        )
+    local_main = "main" if cache_case == "main-current" else "old-main"
+    monkeypatch.setattr(
+        gguf_variants,
+        "_local_main_gguf_blobs_by_quant",
+        lambda *_args: {"ud-q4_k_xl": {main_name: {local_main}}},
+    )
+    monkeypatch.setattr(gguf_variants.asyncio, "to_thread", _run_inline)
+    monkeypatch.setattr(
+        gguf_variants,
+        "list_gguf_variants",
+        lambda *_args, **_kwargs: (
+            [
+                SimpleNamespace(
+                    filename = main_name,
+                    quant = "UD-Q4_K_XL",
+                    display_label = None,
+                    size_bytes = 100,
+                )
+            ],
+            False,
+            [_sibling(main_name, 100, "main"), _sibling(mtp_name, 20, "mtp")],
+        ),
+    )
+    monkeypatch.setattr(
+        gguf_variants,
+        "iter_hf_cache_snapshots",
+        lambda _repo_id, root = None: [snapshot],
+    )
+    monkeypatch.setattr(
+        gguf_variants.download_registry,
+        "incomplete_blob_hashes",
+        lambda *_args, **_kwargs: set(),
+    )
+
+    row = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
+    if cache_case in {"predates-drafter", "shared-store", "manifest-replaced"}:
+        assert (row.partial, row.downloaded, row.update_available) == (False, True, True)
+        assert row.pending_drafter_filename is None
+        return
+    assert (row.downloaded, row.update_available) == (False, False)
+    if cache_case == "main-current":
+        assert row.partial is True
+        assert row.pending_drafter_filename == mtp_name
+
+
 def test_a_cached_quant_missing_only_its_projector_stays_listed(monkeypatch, tmp_path):
     """Keep cached weights visible when their required projector is missing."""
     with gguf_variants._VARIANT_HASH_LOCK:
