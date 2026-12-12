@@ -138,6 +138,24 @@ export function hasRefetcher(openKey: string): boolean {
   return refetchers.has(openKey);
 }
 
+// Per scope, the newest refresh token. Two refreshes for one file can have fetches in flight at
+// once; the token lets a stale fetch drop itself so the newest bytes win, not whichever resolves last.
+const refreshTokens = new Map<string, number>();
+
+/** Claim the next refresh token for `scope`; the caller checks it with isLatestRefreshToken when the fetch lands. */
+export function nextRefreshToken(scope: string): number {
+  const token = (refreshTokens.get(scope) ?? 0) + 1;
+  refreshTokens.set(scope, token);
+  return token;
+}
+
+/** Whether `token` is still the newest for `scope`; consuming it on success keeps the map bounded. */
+export function isLatestRefreshToken(scope: string, token: number): boolean {
+  if (refreshTokens.get(scope) !== token) return false;
+  refreshTokens.delete(scope);
+  return true;
+}
+
 type PageDownload = { blob: Blob; name: string; contentType: string };
 const pageDownloads = new Map<string, PageDownload>();
 
@@ -903,8 +921,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const refetchKey = shown.kind === "file" ? shown.openKey : undefined;
       const refetch = refetchKey ? refetchers.get(refetchKey) : undefined;
       if (refetch) {
+        // Two quick Reloads can have fetches in flight at once; only the newest may apply.
+        const token = nextRefreshToken(refetchKey as string);
         void refetch()
           .then((blob) => {
+            if (!isLatestRefreshToken(refetchKey as string, token)) return;
             const current = get().tabs.find((candidate) => candidate.id === tabId);
             const entry = current && currentEntry(current);
             if (!current || entry?.kind !== "file") return;

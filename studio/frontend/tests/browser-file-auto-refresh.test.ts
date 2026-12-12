@@ -13,6 +13,8 @@ const {
   browserFile,
   currentEntry,
   hasRefetcher,
+  isLatestRefreshToken,
+  nextRefreshToken,
   useBrowserStore,
 } = await import("../src/features/browser/store.ts");
 const { refreshSandboxFileTabs } = await import("../src/components/assistant-ui/sandbox-file-refresh.ts");
@@ -190,17 +192,35 @@ test("a closed tab's refetcher does not outlive it", () => {
   assert.ok(!hasRefetcher("file:sandbox:s10:log.md"));
 });
 
-test("closing one keyed tab keeps a sibling's refetcher", () => {
-  // The prune keeps any key a remaining tab still shows; a per-chat `remaining` would fail this.
-  const first = openChatFile("sandbox:s11:one.md", "v1", async () => new Blob(["v2"]));
-  const second = openChatFile("sandbox:s11:two.md", "v1", async () => new Blob(["v2"]));
-  useBrowserStore.getState().closeTab(first);
-  assert.ok(!hasRefetcher("file:sandbox:s11:one.md"));
-  assert.ok(hasRefetcher("file:sandbox:s11:two.md"));
+test("the refetcher prune scans every chat, not just the closing tab's", () => {
+  // Two tabs share one openKey across two chats. The prune must look at every remaining tab, so
+  // closing one chat's tab keeps the key the other chat still shows; closing the last drops it.
+  // A per-chat `remaining` would fail the middle assertion.
+  const refetch = async () => new Blob(["v2"], { type: "text/plain" });
+  const openKey = "file:sandbox:s11:shared.md";
+  const first = openChatFile("sandbox:s11:shared.md", "v1", refetch);
+  // Move it to another chat so a second open of the same key makes a new tab in this chat.
+  useBrowserStore.setState((state) => ({
+    tabs: state.tabs.map((tab) => (tab.id === first ? { ...tab, chat: "single:other" } : tab)),
+  }));
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["v1"], { type: "text/plain" }),
+    name: "log.md",
+    contentType: "text/plain",
+    key: "sandbox:s11:shared.md",
+    refetch,
+  });
+  const second = useBrowserStore.getState().tabs.find((tab) => tab.openKey === openKey && tab.id !== first)?.id;
+  assert.ok(second, "the second open should make a new tab");
+  assert.ok(hasRefetcher(openKey));
 
-  // Closing the last sibling drops the key too.
+  // Closing the other chat's tab keeps the key: this chat's tab still shows it.
+  useBrowserStore.getState().closeTab(first);
+  assert.ok(hasRefetcher(openKey));
+
+  // Closing the last tab drops the key.
   useBrowserStore.getState().closeTab(second);
-  assert.ok(!hasRefetcher("file:sandbox:s11:two.md"));
+  assert.ok(!hasRefetcher(openKey));
 });
 
 test("the chat adapter refreshes open tabs for every file a tool result names", () => {
@@ -232,4 +252,47 @@ test("the refresh key's path form matches what chips and links open under", asyn
   // Encoded link targets decode to the marker's literal form.
   assert.equal(sandboxFileForHref("my%20notes.md"), "my notes.md");
   assert.equal(editedFilePath("./my notes.md", {}), "my notes.md");
+});
+
+test("a refresh token is superseded by a newer claim and consumed when it wins", () => {
+  // The token lets a stale fetch drop itself; consuming on success keeps the scope map bounded.
+  const first = nextRefreshToken("unit:scope");
+  const second = nextRefreshToken("unit:scope");
+  assert.equal(isLatestRefreshToken("unit:scope", first), false);
+  assert.equal(isLatestRefreshToken("unit:scope", second), true);
+  // Consumed: a second check finds the scope gone, so a late stale fetch cannot re-apply.
+  assert.equal(isLatestRefreshToken("unit:scope", second), false);
+});
+
+test("an out-of-order refresh fetch does not apply stale bytes last", async () => {
+  const tabId = openChatFile("sandbox:s13:log.md", "v1");
+  // Hold both fetches open, then resolve the newer one first and the older one last.
+  const held: ((text: string) => void)[] = [];
+  globals.__authFetch = () =>
+    new Promise<Response>((resolve) => {
+      held.push((text) => resolve(new Response(text)));
+    });
+
+  refreshSandboxFileTabs("s13", "log.md"); // claims token 1, fetch parked at held[0]
+  refreshSandboxFileTabs("s13", "log.md"); // claims token 2, fetch parked at held[1]
+
+  held[1]("newest"); // the newer fetch resolves first
+  await flush();
+  held[0]("stale"); // the older fetch resolves last
+  await flush();
+
+  // Without the token the stale bytes would land last; the newest must win.
+  assert.equal(await shownText(tabId), "newest");
+});
+
+test("sandbox file links and chips pass a refetch so Reload re-reads the file", () => {
+  // If a refactor drops the refetch from these openers, auto-refresh still works but a manual
+  // Reload on those tabs would silently fall back to the stale snapshot.
+  const markdown = readSrc("components/assistant-ui/markdown-text.tsx");
+  assert.match(
+    markdown,
+    /key: `sandbox:\$\{sessionId\}:\$\{file\}`,\n\s+refetch: \(\) => loadSandboxFile\(sessionId, file\),/,
+  );
+  const view = readSrc("components/assistant-ui/sandbox-files-view.tsx");
+  assert.match(view, /const refetch = \(\) => loadSandboxFile\(sessionId, file\.name\);/);
 });

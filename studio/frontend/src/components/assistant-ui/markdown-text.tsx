@@ -507,6 +507,7 @@ function BackendFileLink({
             name: named(blob),
             contentType: blob.type,
             key: `backend:${href}`,
+            // A stable /api or /v1 path (signed-token URLs route elsewhere), so re-reading is idempotent.
             refetch: () => loadBackendFile(href),
           });
           return;
