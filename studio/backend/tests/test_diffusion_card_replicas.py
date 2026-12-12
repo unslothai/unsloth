@@ -476,11 +476,10 @@ def test_a_planned_load_routes_through_the_line(monkeypatch):
 
 @pytest.mark.parametrize("status", ["refused", "dead"])
 def test_a_plan_whose_every_replica_failed_lets_requests_coalesce_again(status):
-    """A refused or failed replica leaves one serving pipeline: the route's request batching must come back."""
     cr = _cr()
     plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
     b = _backend_stub(plan = plan)
-    assert b.card_replicas_serving()  # planned, nothing spawned yet
+    assert b.card_replicas_serving()
     pool = b._live_card_replica_pool(lambda **kw: kw)
     assert pool is not None and b.card_replicas_serving()
     for lane_status in ("spawning", "ready"):

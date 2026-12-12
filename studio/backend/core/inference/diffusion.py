@@ -7765,8 +7765,7 @@ class DiffusionBackend:
             logger.debug("diffusion.replicas: measurement skipped (%s)", exc)
 
     def card_replicas_serving(self) -> bool:
-        """This load plans one-card copies on other cards: requests are not coalesced into one call. Once every
-        planned copy was refused or failed to start, only the primary serves and requests coalesce again."""
+        """Requests are not coalesced into one call while a planned one-card copy may still serve."""
         with self._card_replicas_lock:
             record = self._card_replicas_next
             if not (

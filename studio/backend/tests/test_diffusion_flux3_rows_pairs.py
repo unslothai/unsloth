@@ -313,8 +313,6 @@ def test_a_pair_the_replica_cannot_take_runs_its_rows_one_by_one_on_the_source()
 
 @needs_flux3
 def test_a_pair_rendered_while_its_compile_is_in_flight_runs_each_row_alone():
-    """A forced-eager render (background compile pending) keeps both branches on the source: the pair must still run
-    one row at a time there, never as a batch of two (solo parity, one image's activation peak)."""
     from core.inference import diffusion_bg_compile as bg
 
     latents, emb = _inputs(2, seed = 7)
@@ -326,8 +324,7 @@ def test_a_pair_rendered_while_its_compile_is_in_flight_runs_each_row_alone():
     assert torch.equal(out, ref)
     assert router.stats["rows_alone_steps"] == STEPS, router.stats
     assert router.stats["batch_splits"] == 0
-    assert not built  # no replica work under forced eager
-    # the same router splits normally once the compile has landed
+    assert not built
     with mg.flux3_rows_pair_render(pipe, True):
         out = _loop(model, latents, emb)
     mg.end_cfg_render(pipe)

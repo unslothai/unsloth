@@ -5029,8 +5029,7 @@ class CfgParallelRouter:
             # Disabled: no branch state to keep. A render that must run eager while its compile is in flight, or the
             # background compile thread itself replaying recorded inputs: both branches stay on the source, which
             # keeps that render bit-identical to an eager one and leaves the router's per-render state untouched.
-            # A FLUX.3 pair still runs one row at a time there (a forced-eager render included): a batch of two is
-            # not its solo render and doubles the source card's activation peak.
+            # Disabled or forced-eager, a FLUX.3 pair runs one row at a time: a batch of two is not its solo render.
             if self.rows_paired and (self.disabled_reason is not None or _eager_forced_render()):
                 kept = (self.prev_latent, self.branch)
                 out = self._rows_one_by_one(_latent_arg(args, kwargs), args, kwargs)
