@@ -78,11 +78,18 @@ export function scrollToReadmeAnchor(link: Element, href: string): void {
   anchor.scrollIntoView();
   // Code blocks above the target take their real height only once scrolled past.
   const settle = new ResizeObserver(() => anchor.scrollIntoView());
-  const stop = () => settle.disconnect();
+  const done = new AbortController();
+  const stop = () => {
+    settle.disconnect();
+    done.abort();
+  };
   settle.observe(readme);
   window.setTimeout(stop, SETTLE_MS);
   for (const type of USER_SCROLL_EVENTS) {
-    window.addEventListener(type, stop, { once: true, capture: true });
+    window.addEventListener(type, stop, {
+      capture: true,
+      signal: done.signal,
+    });
   }
 }
 

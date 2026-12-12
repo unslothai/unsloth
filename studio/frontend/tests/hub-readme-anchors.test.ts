@@ -10,6 +10,7 @@ import { Streamdown } from "streamdown";
 import {
   readmeAnchorIds,
   rehypeReadmeAnchors,
+  scrollToReadmeAnchor,
 } from "../src/features/hub/lib/readme-anchors.ts";
 import { withLiteralUnknownTags } from "../src/lib/markdown-data-images.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -156,4 +157,39 @@ test("hash links in a card scroll inside it instead of opening a new tab", () =>
     source,
     /\? \[\s*rehypeReadmeAnchors,\s*\[rehypeReadmeUrls, \{ baseUrl: current\.baseUrl \}\],\s*\]\s*: \[rehypeReadmeAnchors\]/,
   );
+});
+
+test("a settled scroll leaves no listeners on window", () => {
+  const timers: (() => void)[] = [];
+  let disconnects = 0;
+  const win = Object.assign(new EventTarget(), {
+    setTimeout: (fn: () => void) => timers.push(fn),
+  });
+  const globals = globalThis as Record<string, unknown>;
+  const saved = ["window", "CSS", "ResizeObserver"].map((k) => globals[k]);
+  globals.window = win;
+  globals.CSS = { escape: (id: string) => id };
+  globals.ResizeObserver = class {
+    observe() {}
+    disconnect() {
+      disconnects++;
+    }
+  };
+  try {
+    const anchor = { closest: () => null, scrollIntoView() {} };
+    const readme = { querySelector: () => anchor };
+    const link = { closest: () => readme } as unknown as Element;
+    scrollToReadmeAnchor(link, "#loss");
+    timers.forEach((fn) => fn());
+    assert.equal(disconnects, 1);
+    for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) {
+      win.dispatchEvent(new Event(type));
+    }
+    assert.equal(disconnects, 1);
+  } finally {
+    ["window", "CSS", "ResizeObserver"].forEach((k, i) => {
+      if (saved[i] === undefined) delete globals[k];
+      else globals[k] = saved[i];
+    });
+  }
 });
