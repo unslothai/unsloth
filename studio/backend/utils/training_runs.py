@@ -42,9 +42,10 @@ def _unescape_project_marker(segment: str) -> str:
 
 
 def _appended_project_marker_index(segment: str) -> int:
-    marker_index = segment.rfind(_PROJECT_MARKER)
+    # The first unescaped marker: the model part escapes its own, the project slug does not.
+    marker_index = segment.find(_PROJECT_MARKER)
     while marker_index >= 0 and segment.startswith(_PROJECT_MARKER_ESCAPE, marker_index):
-        marker_index = segment.rfind(_PROJECT_MARKER, 0, marker_index)
+        marker_index = segment.find(_PROJECT_MARKER, marker_index + len(_PROJECT_MARKER_ESCAPE))
     return marker_index
 
 
