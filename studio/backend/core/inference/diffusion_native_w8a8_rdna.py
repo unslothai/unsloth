@@ -72,12 +72,8 @@ def _tile_overrides(raw: Optional[str]) -> dict:
 
 _ROTQ_DEFAULT = _CFG["rotq"]
 _OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
-# Discarded M / N lanes of a partial GEMM tile read row / column 0 (a select) instead of a wrapped one (an int64
-# remainder): no stored element changes (only K is reduced; stores keep the original offsets and mask), the address
-# code shrinks. Per tile, where it measured faster: gfx1151 (Triton 3.6) at the Qwen-Image-2.1 1024^2 shapes, K 4096
-# 64x128x128 / 4 warps 0.88-0.95x the time (N 4096, 12288, 24576), FLUX.3 Klein K 3072 0.96-0.98x. Tiles where it was
-# not faster (64x64 small tile 1.07x, the 8-warp 128x128 long-K tile 1.01-1.02x, the race tiles) keep the remainder.
-# UNSLOTH_NATIVE_INT8_RDNA_ZERO_TAIL=0 turns it off.
+# Discarded M / N lanes read index 0 (a select) instead of a remainder; stores keep the original offsets and mask.
+# Only on the tile where it measured faster on gfx1151 (64x64 and long-K 128x128 were slower).
 ZERO_TAIL_ENV = "UNSLOTH_NATIVE_INT8_RDNA_ZERO_TAIL"
 _ZERO_TAIL_TILES = frozenset({(64, 128, 128, 8, 4, 2)})
 _ZERO_TAIL = os.environ.get(ZERO_TAIL_ENV, "").strip() != "0"
@@ -282,7 +278,6 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         offs_m = pid_m.to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_n = pid_n.to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
         if ZERO_TAIL:
-            # discarded lanes read row / column 0; stores keep offs_m / offs_n and the mask (_ZERO_TAIL_TILES)
             rm = tl.where(offs_m < M, offs_m, 0)
             rn = tl.where(offs_n < N, offs_n, 0)
         else:

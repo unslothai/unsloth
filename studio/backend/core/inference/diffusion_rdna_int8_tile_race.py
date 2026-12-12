@@ -170,7 +170,6 @@ def _skey(key: tuple, today_cfg: tuple) -> str:
     from .diffusion_native_w8a8_rdna import zero_tail
 
     _, n, k, bucket, dtype, bias = key
-    # today's tile with discarded lanes redirected runs faster than the same tile without: its own verdict
     suffix = _ZERO_TAIL_SUFFIX if zero_tail(today_cfg) else ""
     return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}{suffix}"
 
