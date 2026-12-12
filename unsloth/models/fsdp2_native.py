@@ -5813,7 +5813,7 @@ def _q8_local_dequantize(codes, absmax, dtype):
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
     except ImportError:
         from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
-    from ..optimizers.muon_8bit import _LEVELS, BLOCK
+    from ..optimizers.muon_8bit import _LEVELS, BLOCK, q8_blocks, q8_dequantize
 
     local = codes.to_local()
     shape = tuple(codes.shape)
@@ -5827,8 +5827,19 @@ def _q8_local_dequantize(codes, absmax, dtype):
         )
     if not local.numel():
         return torch.zeros(local.shape, dtype = dtype, device = local.device)
-    absmax = absmax.to(local.device)
     per_row = absmax.shape[0] == shape[0] and absmax.shape[0] != 1
+    if len(shape) in (2, 3) and tuple(local.shape[1:]) == shape[1:]:
+        # Whole rows (or experts): this shard's codes line up with a contiguous run of saved scale blocks, so the
+        # block decoder reads them as they are instead of gathering one scale (and an int64 index) per code.
+        row_numel = math.prod(shape[1:])
+        if per_row:
+            scales = absmax.narrow(0, offset[0], local.shape[0])[:, : q8_blocks(row_numel)]
+            return q8_dequantize(local, scales.to(local.device), dtype)
+        start = offset[0] * row_numel
+        if start % BLOCK == 0:
+            scales = absmax.narrow(1, start // BLOCK, q8_blocks(local.numel()))
+            return q8_dequantize(local, scales.to(local.device), dtype)
+    absmax = absmax.to(local.device)
     first = 1 if per_row else 0
     inner = torch.zeros((), dtype = torch.long, device = local.device)
     stride = 1
