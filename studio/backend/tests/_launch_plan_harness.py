@@ -129,7 +129,7 @@ def cells(full = None):
 
 
 def load_manifest():
-    with open(os.path.join(FIXTURES, "manifest.json")) as f:
+    with open(os.path.join(FIXTURES, "manifest.json"), encoding = "utf-8") as f:
         return json.load(f)
 
 
@@ -870,7 +870,7 @@ def main():
     if a.regen:
         if a.only:
             raise SystemExit("--regen covers the whole matrix; drop --only")
-        with open(GOLDEN, "w") as f:
+        with open(GOLDEN, "w", encoding = "utf-8") as f:
             f.write(
                 "# Studio launch plans per hardware cell. Regenerate: python studio/backend/tests/_launch_plan_harness.py --regen\n"
             )

@@ -625,6 +625,9 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
+        # The Files popover's shortcut is enabled only once the chat holds files, which the gate's stub
+        # chats never do (#23076).
+        "openChatFiles",
     ],
 }
 

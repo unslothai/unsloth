@@ -230,7 +230,7 @@ def main() -> int:
             tar.addfile(ti, io.BytesIO(blobs[rel]))
     with open(os.path.join(HERE, "headers.tar.gz"), "wb") as f:
         f.write(gzip.compress(buf.getvalue(), compresslevel = 9, mtime = 0))
-    with open(os.path.join(HERE, "manifest.json"), "w") as f:
+    with open(os.path.join(HERE, "manifest.json"), "w", encoding = "utf-8") as f:
         json.dump(manifest, f, indent = 1, sort_keys = True)
         f.write("\n")
     print("headers.tar.gz", os.path.getsize(os.path.join(HERE, "headers.tar.gz")), "bytes")
