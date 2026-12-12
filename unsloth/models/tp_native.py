@@ -4675,8 +4675,8 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         # raw_target: target id - this rank's first id (may fall outside the slice).
         local_target = torch.where(owned, raw_target, 0)
         with torch.no_grad():
-            m = _all_reduce_max(z.amax(-1), group)
-            m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+            global_max = _all_reduce_max(z.amax(-1), group)
+            m = torch.where(torch.isfinite(global_max), global_max, torch.zeros_like(global_max))
             d = z - m.unsqueeze(-1)
             e = torch.exp(d)
             index = local_target.unsqueeze(-1)
@@ -4695,8 +4695,9 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 top_max, top_target = at_max, d_target == 0
                 if want.get("top1_dtype") is not None:
                     # argmax on logits rounded to the head's half dtype, as the model's own logits are.
-                    zr = z.to(want["top1_dtype"]).float()
-                    mr = _all_reduce_max(zr.amax(-1), group)
+                    # Rounding is monotone: rounded global max = max of rounded logits, so no second all-reduce.
+                    zr = z.to(want["top1_dtype"])
+                    mr = global_max.to(want["top1_dtype"])
                     top_max = zr == mr.unsqueeze(-1)
                     top_target = zr.gather(-1, index).squeeze(-1) == mr
                 parts.append((owned & top_target).to(z.dtype))
