@@ -125,6 +125,23 @@ skips optional web search, image viewing, and agent delegation tools.
 | Pi | `unsloth start pi` |
 | OpenClaw | `unsloth start openclaw` |
 
+## 🤖 Agent skills plugin
+
+This repo ships an agent-skills marketplace so coding agents can install guidance
+for Unsloth (install, `unsloth start`, fine-tuning, Studio MCP). Primary entry:
+[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Plugin
+details: [`plugins/unsloth/README.md`](plugins/unsloth/README.md).
+
+```bash
+# Codex
+codex plugin marketplace add unslothai/unsloth
+codex plugin add unsloth@unsloth
+
+# Claude Code
+claude plugin marketplace add unslothai/unsloth
+claude plugin install unsloth@unsloth
+```
+
 ## 📥 Install
 Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/download)**, the desktop app; **[Unsloth Studio](https://unsloth.ai/docs/new/studio/)**, the web UI; or **Unsloth Core**, the code based version.
 
