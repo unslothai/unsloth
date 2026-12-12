@@ -303,10 +303,12 @@ import {
   findChosenRow,
   hubSizeIds,
   isChatTask,
+  isShadowedByActiveCacheRow,
   isTestFixtureRepo,
   localSection,
   matchesFormat,
   mergeChanged,
+  normalizePathId,
   orderBySection,
   pickerAlignOffset,
   pickerSide,
@@ -2738,6 +2740,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
     const exportVariants = exportVariantLabels(loraModels ?? []);
     for (const lora of loraModels ?? []) {
+      if (
+        isShadowedByActiveCacheRow(
+          lora,
+          inventory.cachedGguf,
+          inventory.cachedModels,
+        )
+      ) {
+        continue;
+      }
       // Trained native-audio checkpoints load only as merged exports; on-disk full ones always load.
       if (
         (lora.audioType &&
@@ -4993,10 +5004,20 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
   };
 
-  const localInfo = useMemo(
-    () => new Map(inventory.localModels.map((m) => [m.id, m])),
-    [inventory.localModels],
-  );
+  const localInfo = useMemo(() => {
+    const map = new Map<string, (typeof inventory.localModels)[number]>();
+    for (const m of inventory.localModels) {
+      const idKey = normalizePathId(m.id);
+      map.set(idKey, m);
+      if (m.load_id) {
+        const loadKey = normalizePathId(m.load_id);
+        if (loadKey && loadKey !== idKey) {
+          map.set(loadKey, m);
+        }
+      }
+    }
+    return map;
+  }, [inventory.localModels]);
   const fineTunedSource = (row: Row): "training" | "exported" | null =>
     row.lora?.source === "training" || row.lora?.source === "exported"
       ? row.lora.source
@@ -5008,7 +5029,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       return () => revealFineTunedModel(row.id, trained);
     }
     const local =
-      row.lora?.source === "local" ? localInfo.get(row.id) : undefined;
+      row.lora?.source === "local"
+        ? localInfo.get(normalizePathId(row.id))
+        : undefined;
     return local ? () => revealLocalModel(local.path, local.id) : undefined;
   };
 
@@ -5035,7 +5058,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         onDeleted: () => source?.onModelsChange({ id: row.id }),
       };
     }
-    const local = lora?.source === "local" ? localInfo.get(row.id) : undefined;
+    const local =
+      lora?.source === "local"
+        ? localInfo.get(normalizePathId(row.id))
+        : undefined;
     if (local && DELETABLE_LOCAL_SOURCES.has(local.source)) {
       return {
         title: t("composerModelPicker.dialogs.deleteLocalTitle"),

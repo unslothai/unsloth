@@ -56,6 +56,7 @@ function toCachedGgufRepo(row: CachedInventoryRow): CachedGgufRepo {
     audio_workflows: row.audioWorkflows ?? null,
     audio_tools: row.audioTools ?? null,
     has_variant_state: row.hasVariantState ?? false,
+    format_variant: row.formatVariant ?? null,
   };
 }
 
@@ -67,6 +68,8 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     cache_path: row.cachePath,
     size_bytes: row.bytes,
     total_size_bytes: row.totalBytes,
+    model_format: row.modelFormat,
+    format_variant: row.formatVariant ?? null,
     opaque: taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, opaqueKind),
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     partial: row.partial,
@@ -86,6 +89,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
 function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArtifactKind): LocalModelInfo {
   return {
     id: row.loadId,
+    load_id: row.loadId,
     display_name: row.displayName ?? row.title,
     path: row.path,
     source: row.source as LocalModelInfo["source"],
