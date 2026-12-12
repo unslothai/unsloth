@@ -156,7 +156,8 @@ def test_training_start_prepares_token_once_before_transport():
     prepare_attempt = fresh_start.split("async function prepareAttemptHfToken", 1)[1].split(
         "async function prepareSelectedDataset", 1
     )[0]
-    submit_attempt = fresh_start.split("async function submitFreshTrainingRun", 1)[1].split(
+    # The payload is built in the transport step submitFreshTrainingRun calls first.
+    submit_attempt = fresh_start.split("function enterFreshTrainingTransport", 1)[1].split(
         "async function checkSelectedDataset", 1
     )[0]
     assert "await prepareHfTokenForUse(attempt.hfToken)" in prepare_attempt
@@ -266,7 +267,7 @@ def test_accepted_training_start_stays_locked_during_preparation():
     assert "stopRequested," in actions
     assert "startBlocked" in cta
     assert "stopRequested" in cta
-    assert "const disabled = startBlocked || !isReady" in cta
+    assert re.search(r"const disabled =\s*startBlocked \|\| !isReady", cta)
     assert "disabled={startBlocked || isResuming}" in history_grid
     assert "disabled={startBlocked || resuming}" in history_view
     assert "startBlocked={startBlocked}" in dataset_preview

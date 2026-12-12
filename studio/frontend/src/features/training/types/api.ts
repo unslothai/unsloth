@@ -148,6 +148,40 @@ export interface TrainingStartRequestStatusResponse {
   error_code?: string | null;
 }
 
+export type TrainingScheduleStatus =
+  | "pending"
+  | "starting"
+  | "started"
+  | "cancelled"
+  | "failed"
+  | "missed";
+
+export interface TrainingSchedule {
+  id: string;
+  status: TrainingScheduleStatus;
+  startAt: number;
+  /** The picked wall clock ("YYYY-MM-DDTHH:MM") in `timezone`. */
+  startAtLocal: string;
+  timezone: string;
+  modelName: string;
+  projectName: string | null;
+  createdAt: number;
+  updatedAt: number;
+  jobId: string | null;
+  error: string | null;
+}
+
+export interface TrainingScheduleList {
+  schedules: TrainingSchedule[];
+  now: number;
+}
+
+export interface TrainingScheduleInput {
+  start_at: string;
+  timezone: string;
+  request: TrainingStartRequest;
+}
+
 export interface TrainingStopResponse {
   status: "stopped" | "idle";
   message: string;

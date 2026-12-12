@@ -10,6 +10,8 @@ import os
 import sys
 import threading
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 
@@ -26,6 +28,9 @@ from utils.paths.storage_roots import (
 _services = weakref.WeakSet()
 _services_lock = threading.RLock()
 _retired: set[str] = set()
+_SCHEDULED_TRAINING_ACCOUNT: ContextVar[AccountContext | None] = ContextVar(
+    "scheduled_training_account", default = None
+)
 
 
 def _multi_user() -> bool:
@@ -467,6 +472,7 @@ def retire_account_jobs(account: AccountContext) -> None:
     from core.rag import folder_sync, ingestion, reembed
     from core.research_runs import retire_account_research
     from core.scheduled_tasks.scheduler import retire_account_scheduled_tasks
+    from core.training.schedule_scheduler import retire_account_training_schedules
     from routes.inference import retire_stt_downloads
 
     for cancel in (
@@ -478,6 +484,7 @@ def retire_account_jobs(account: AccountContext) -> None:
         folder_sync.retire_account_sync,
         lambda: retire_account_research(account),
         lambda: retire_account_scheduled_tasks(account),
+        lambda: retire_account_training_schedules(account),
     ):
         try:
             run_as(account, cancel)
@@ -496,6 +503,28 @@ def restore_account_jobs(account_id: str) -> None:
 
 def account_is_retired() -> bool:
     return current_account().account_id in _retired
+
+
+def account_is_active(account: AccountContext) -> bool:
+    return any(entry.account_id == account.account_id for entry in job_accounts())
+
+
+@contextmanager
+def scheduled_training_fence(account: AccountContext):
+    token = _SCHEDULED_TRAINING_ACCOUNT.set(account)
+    try:
+        yield
+    finally:
+        _SCHEDULED_TRAINING_ACCOUNT.reset(token)
+
+
+def scheduled_training_fence_account() -> AccountContext | None:
+    return _SCHEDULED_TRAINING_ACCOUNT.get()
+
+
+def scheduled_training_account_inactive() -> bool:
+    account = scheduled_training_fence_account()
+    return account is not None and not account_is_active(account)
 
 
 def job_accounts() -> list[AccountContext]:

@@ -8,6 +8,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ScheduledTask } from "../src/features/scheduled-tasks/api.ts";
 import * as schedule from "../src/features/scheduled-tasks/schedule.ts";
+import * as scheduleTime from "../src/lib/schedule-time.ts";
 import type * as TaskDialogModule from "../src/features/scheduled-tasks/task-dialog.tsx";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -68,6 +69,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
     "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en-US" },
     "@/lib/api-base": { isTauri: false },
     "@/lib/chevron-icons": {},
+    "@/lib/schedule-time.ts": scheduleTime,
     "@/lib/native-notifications": { primeNativeNotificationPermission: async () => {} },
     "@/lib/toast": { toast: { error: () => {} } },
     "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
