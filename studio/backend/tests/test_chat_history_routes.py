@@ -1724,3 +1724,31 @@ def test_an_older_database_is_not_rewritten_when_the_disk_is_nearly_full(tmp_pat
 
     assert path.stat().st_size == before
     assert len(studio_db.list_chat_messages("kept")) == 2
+
+
+def test_an_older_database_is_not_rewritten_while_a_reply_is_streaming(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    _save_big_chat(studio_db, "big", 12)
+    _save_big_chat(studio_db, "live", 1)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """INSERT INTO chat_generation_runs (id, owner_subject, thread_id, user_message_id,
+           assistant_message_id, request_hash, request_json, worker_token, status, created_at,
+           updated_at) VALUES ('run-1', 'test-user', 'live', 'live-0', 'live-0', 'h', '{}', 't',
+           'running', 1, 1)"""
+    )
+    conn.commit()
+    conn.close()
+
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size == before
+    assert _pragma(path, "auto_vacuum") == 0
+
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE chat_generation_runs SET status = 'completed'")
+    conn.commit()
+    conn.close()
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size < before // 3

@@ -3746,9 +3746,14 @@ def reclaim_free_space() -> None:
                     conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
             else:
                 live_bytes = (pages - free) * page_size
+                # A full rewrite holds the writer lock past a streaming reply's busy timeout.
                 if (
                     free * 4 < pages
                     or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
+                    or conn.execute(
+                        "SELECT 1 FROM chat_generation_runs"
+                        " WHERE status IN ('queued', 'running', 'cancelling') LIMIT 1"
+                    ).fetchone()
                 ):
                     return
                 conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
