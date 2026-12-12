@@ -788,7 +788,7 @@ def _fast_encoder_body(self: Any, hidden_states: Any) -> Any:
             else:
                 r, rb = _causal_conv(resnet.conv_shortcut, x, xb)
             h, hb = add_residual(h, hb, r, rb), None
-            del x, r  # neither shortcut input is needed during the next convolutions
+            del x, r
         if down_block.downsamplers is not None:
             for ds in down_block.downsamplers:
                 pad = (0, 1, 0, 1) if ds.spatial_stride == 2 else None
@@ -978,7 +978,7 @@ def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm
         proj = ff[0].proj(normed)
         del normed
         activated = _swiglu(proj)
-        del proj  # the wide projection must not survive into the next block
+        del proj
         out = ff[2](activated)
         del activated
         if i + 1 < len(blocks):

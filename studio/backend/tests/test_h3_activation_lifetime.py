@@ -33,7 +33,9 @@ def _tiny_vae():
 
     cls = getattr(diffusers, "AutoencoderKLMiniMaxH3", None)
     if cls is None:
-        pytest.skip("diffusers without AutoencoderKLMiniMaxH3")
+        pytest.skip(
+            reason = "installed diffusers predates AutoencoderKLMiniMaxH3 (added in the 0.42 release Studio pins)"
+        )
     torch.manual_seed(0)
     vae = cls(
         block_out_channels = (16, 32),
@@ -106,7 +108,6 @@ def test_fused_decoder_drops_qkv_and_the_wide_projection_before_the_next_block()
     for block in fast.decoder.transformer_blocks:
         for lin in (block.attn.to_q, block.attn.to_k, block.attn.to_v, block.ff.net[0].proj):
             lin.register_forward_hook(keep)
-        # every Q / K / V and every earlier FC1 output must be gone when FC1 / FC2 run
         block.ff.net[0].proj.register_forward_pre_hook(check)
     z = torch.randn(1, 8, 3, 4, 5)
     with torch.no_grad():
