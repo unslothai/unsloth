@@ -1053,10 +1053,13 @@ def _merged_tensor_bytes(
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
             n = part.stop - part.start
+            # The delta first: its float64 buffers are freed before the dequantized base tile exists.
+            delta = _lora_delta(layer, adapters, device, part)
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            weight += _lora_delta(layer, adapters, device, part)
+            weight += delta
+            del delta
             _check_encodable(weight, info)
             blocks[part] = quantize_rows(weight, info["type"])
             del weight
@@ -1125,10 +1128,12 @@ def _write_merged_tensor(
                 raise StreamMergeFallback(
                     f"{info['name']}: the loaded blocks are not the source tensor's rows"
                 )
+            delta = _lora_delta(layer, adapters, device, part)
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            weight += _lora_delta(layer, adapters, device, part)
+            weight += delta
+            del delta
             _check_encodable(weight, info)
             blocks = quantize_rows(weight, info["type"])
             del weight
