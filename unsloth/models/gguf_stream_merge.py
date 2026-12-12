@@ -936,22 +936,30 @@ def _copy_range(src, dst, offset, count):
         remaining -= len(chunk)
 
 
+# Devices whose matmul runs in float64 (MPS has no float64; some XPUs emulate it slowly).
+_FLOAT64_DELTA_DEVICES = ("cpu", "cuda")
+
+
 def _lora_delta(
     layer,
     adapters,
     device,
     rows = None,
 ):
+    """Float32 LoRA delta for `rows` of the weight. A float32 matmul picks its kernel (and so its summation order) by
+    shape: one row (gemv) or a few rows round differently from the whole matrix, and the choice differs by CPU (MKL's
+    AVX2 path). Summing in float64 and rounding once makes each row's delta independent of the tile it is in."""
+    dtype = torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
     delta = None
     for adapter in adapters:
-        A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = torch.float32)
+        A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = dtype)
         B = layer.lora_B[adapter].weight.detach()
         if rows is not None:
             B = B[rows]
-        B = B.to(device = device, dtype = torch.float32)
+        B = B.to(device = device, dtype = dtype)
         term = (B @ A) * float(layer.scaling[adapter])
         delta = term if delta is None else delta + term
-    return delta
+    return None if delta is None else delta.to(torch.float32)
 
 
 def _float32_math(device):
