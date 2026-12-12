@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The vocab-parallel scorer's checkpoint replay reuses the forward's row statistics: backward runs no
-statistics all-reduce, and every output and gradient stays bitwise equal to an uncheckpointed run."""
-
 import multiprocessing
 import os
 
@@ -67,7 +64,6 @@ def _worker(rank, world, path, out):
             forward = len(calls)
             loss.backward()
             backward = len(calls) - forward
-            # uncheckpointed reference: one forward, its saved tensors feed backward directly
             pristine = tpn._torch_checkpoint
             tpn._torch_checkpoint = lambda: (lambda f, *a, **k: f(*a))
             try:
@@ -98,8 +94,7 @@ def test_checkpoint_replay_skips_statistics_all_reduces():
         mp.spawn(_worker, args = (world, os.path.join(d, "rdzv"), out), nprocs = world, join = True)
         results = [out[r] for r in range(world)]
     for rank, res in enumerate(results):
-        # forward: a max and a packed sum per tile
+        # forward: a max and a packed sum per tile; backward: only copy_to_tp's hidden-gradient all-reduce
         assert res["forward"] == 2 * res["tiles"], (rank, res)
-        # backward: only the hidden-gradient reduction of copy_to_tp; the replay repeats no statistics
         assert res["backward"] == 1, (rank, res)
         assert res["equal"], (rank, res)
