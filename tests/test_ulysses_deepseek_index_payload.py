@@ -88,7 +88,6 @@ def _indexer_worker(rank, world):
     finally:
         dist.all_gather = original
 
-    # Short positions stay uint16 (half of int32) for attention; the values are the int32 path's.
     assert short.dtype == torch.uint16 and wide.dtype == torch.int32
     assert short.shape == (batch, local_seq * world, topk)
     assert torch.equal(short.to(torch.int32), wide)
@@ -141,10 +140,9 @@ def _attention_inputs(
     q = torch.randn(batch, heads, seq, dk, dtype = dtype)
     k = torch.randn(batch, heads, seq, dk, dtype = dtype)
     v = torch.randn(batch, heads, seq, dv, dtype = dtype)
-    # Causal picks plus future fill-ins as the indexer gives them for short rows, some past 32767 (the top bit
-    # of int16): uint16 must widen them unsigned.
+    # Indices past 32767 (int16's top bit) must widen as unsigned, not sign-extend.
     positions = torch.randint(0, seq, (batch, seq, topk), dtype = torch.int32)
-    positions[..., 0] = torch.arange(seq, dtype = torch.int32)  # every row keeps a visible key
+    positions[..., 0] = torch.arange(seq, dtype = torch.int32)
     positions[:, :, -1] = 40000 + torch.arange(seq, dtype = torch.int32)
     return q, k, v, positions
 
@@ -174,7 +172,6 @@ def test_compact_positions_match_int32_through_chunked_attention(monkeypatch):
         saved[name] = sum(sizes)
     for a, b in zip(results["int32"], results["uint16"]):
         assert torch.equal(a, b)
-    # The positions held for backward: half the bytes.
     assert saved["uint16"] * 2 == saved["int32"] == 2 * seq * topk * 4, saved
 
 
@@ -190,5 +187,4 @@ def test_kernel_indices_from_compact_positions():
     for index in (positions, positions.to(torch.int16).view(torch.uint16)):
         got = UD._kernel_indices(index)
         assert got.dtype == torch.int32 and torch.equal(got, want)
-    # The int32 input is left as is (the indices are a copy).
     assert positions[0, -1, 1] == 65535
