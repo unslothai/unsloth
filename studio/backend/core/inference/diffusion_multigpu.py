@@ -4860,6 +4860,8 @@ class CfgParallelRouter:
             "rows_alone_steps": 0,
             "sequence_splits": 0,
             "sequence_split_skip": None,
+            # a guidance branch with more tokens than the replica was priced for, run on the source
+            "branch_room_skip": None,
             "sequence_split_released": None,
             "replica_at_load": None,
         }
@@ -4895,6 +4897,9 @@ class CfgParallelRouter:
         self._pair_job: Optional[dict] = None
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
+        # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
+        self.admitted_tokens: Optional[int] = None
+        self._room_refused: Optional[str] = None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -5038,11 +5043,14 @@ class CfgParallelRouter:
                 self._drop_if_stale()
             self._drop_pending()
             self.b0_leaves = dict(_leaves((args, kwargs)))
+            self._room_refused = None
             if self.cfg_seen and self.replica is not None and self.disabled_reason is None:
-                # Copy inputs before queuing the primary; a later copy serialises the branches.
-                self._prefetch(args, kwargs)
-                sig = self._signature(args, kwargs)
-                self._launch_prediction(latent, sig)
+                self._room_refused = self._split_room_refusal(self.module_ref(), latent)
+                if self._room_refused is None:
+                    # Copy inputs before queuing the primary; a later copy serialises the branches.
+                    self._prefetch(args, kwargs)
+                    sig = self._signature(args, kwargs)
+                    self._launch_prediction(latent, sig)
         if (
             self.branch == 0
             and not self.cfg_seen
@@ -5083,6 +5091,9 @@ class CfgParallelRouter:
             elif prefill:
                 self._drop_pending()
                 self.template = None
+            elif self.cfg_seen and self._room_refused is not None:
+                # a branch larger than the copy was priced for runs on the source this step
+                self.stats["branch_room_skip"] = self._room_refused
             elif self.cfg_seen and self._refused_this_capture():
                 # this step's prefetch or prediction was refused: the branch runs on the source, no further wait
                 self._drop_pending()
@@ -5138,6 +5149,10 @@ class CfgParallelRouter:
         if self._split_scaled[0] is not None:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
+        if self.replica is not None:
+            room = self._split_room_refusal(module, latent)
+            if room is not None:
+                return self._skip_split(room)
         try:
             (a0, k0), (a1, k1) = [
                 (_split_batch(args, n, h), _split_batch(kwargs, n, h)) for h in (0, 1)
@@ -5293,6 +5308,20 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        room = self._split_room_refusal(module, latent)
+        if room is not None:
+            # this step runs whole on the source; the replica stays for the smaller calls it was priced for
+            self.stats["sequence_split_skip"] = room
+            if room != self._split_skip_logged and self.logger is not None:
+                self._split_skip_logged = room
+                self.logger.info(
+                    "diffusion.multigpu: this step runs whole on %s (no token split: %s)",
+                    self.primary,
+                    room,
+                )
+            self.prev_latent = latent
+            self.branch = 0
+            return None
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5360,6 +5389,31 @@ class CfgParallelRouter:
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
         return out
+
+    def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
+        """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
+        else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
+        is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
+        sticky CUDA launch failure."""
+        if module is None:
+            return None
+        tokens = latent_tokens(module, latent)
+        admitted = self.admitted_tokens
+        if not tokens or (admitted is not None and int(tokens) <= int(admitted)):
+            return None
+        free, total = self._secondary_free_total_mib()
+        if free is None:
+            return None
+        need = replica_activation_mib(module, int(tokens)) + max(
+            0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB
+        )
+        reserve = _replica_reserve_mib(free, total)
+        if need + reserve <= free:
+            return None
+        return (
+            f"a {tokens}-token call needs {need} MiB and a {reserve} MiB reserve on {self.secondary}, "
+            f"{free} MiB free beside the replica (built for {admitted} tokens)"
+        )
 
     def _edit_split_failed(self, exc: BaseException) -> None:
         """A failed edit split: later edits run whole on the source; the replica and text-to-image split stay."""
@@ -5662,7 +5716,8 @@ class CfgParallelRouter:
             hooked = _hooks_present(module)
             if hooked is not None:
                 raise RuntimeError(f"denoiser carries hooks ({hooked})")
-            need_mib = replica_need_mib(module, latent_tokens(module, latent))
+            tokens = latent_tokens(module, latent)
+            need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
             # Outside the load scope: read the card directly, before the memory read opens our context (3-7% busy).
             own_mib = int(getattr(self, "own_mib", 0) or 0)
@@ -5705,6 +5760,7 @@ class CfgParallelRouter:
                 self.probe = weights_probe(module, self.probe_index)
                 self.replica = self.replica_factory()
             self.probed_this_render = True
+            self.admitted_tokens = int(tokens or _replica_tokens(module))
             self.pairs = list(zip(module.modules(), self.replica.modules()))
             self.shared_states = _shared_states(self.pairs)
             self.worker = _ReplicaWorker(self.secondary)
