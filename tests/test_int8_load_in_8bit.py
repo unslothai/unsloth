@@ -572,8 +572,6 @@ def test_int8_lora_gemm_ops_are_counted_as_low_precision():
 
 
 def test_auto_pick_reads_the_device_map_target_gpu(monkeypatch):
-    # load_in_8bit = True with device_map on a non-current GPU: capability, kernel support and free memory come
-    # from that GPU, not from the current one.
     import unsloth.kernels.int8_lora as IL
 
     GiB = 2**30
@@ -626,7 +624,6 @@ def test_auto_pick_reads_the_device_map_target_gpu(monkeypatch):
         }
         why = oq._int8_auto_reason(arguments, {})
         assert why is not None and "7.0" in why, (device_map, why)
-    # The current GPU still decides for the default map, and its memory is what the 16-bit stage needs.
     arguments = {"model_name": "m", "load_in_8bit": True, "device_map": "sequential", "kwargs": {}}
     assert oq._int8_auto_reason(arguments, {}) is None
     assert seen[-1] == 0

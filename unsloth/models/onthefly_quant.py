@@ -180,8 +180,7 @@ def _truthy_env(name, default = True):
 
 
 def _auto_target_device(arguments):
-    """The CUDA device the load lands on (device_map's single GPU, as the float8_training recipe check resolves
-    it), else the current device (unknown, CPU or a split map: the current GPU decides there too)."""
+    """device_map's single GPU, resolved as the float8_training recipe check does; else the current device."""
     index = None
     try:
         from .float8_training import _target_cuda_index
@@ -192,8 +191,6 @@ def _auto_target_device(arguments):
 
 
 def _int8_auto_device_reason(device = None):
-    """None when the target GPU (device, default the current one) is one load_in_8bit = True runs the rotated
-    int8 base on, else why not."""
     if not torch.cuda.is_available() or _is_rocm_torch():
         return "not an NVIDIA GPU"
     device = torch.device("cuda") if device is None else torch.device(device)
