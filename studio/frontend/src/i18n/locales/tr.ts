@@ -1471,6 +1471,10 @@ export const tr = {
       active: "Etkin",
       inactive: "Devre dışı",
       regenerate: "Kurulum kodunu yeniden oluştur",
+      setupPending: "Bekliyor",
+      setupWaiting: "Henüz kurulum koduyla oturum açmadı.",
+      setupExpired: "Kurulum kodunun süresi doldu. Yeni bir kod için Kurulum kodunu yeniden oluştur'u kullanın.",
+      setupPasswordNotSet: "Kurulum kodunu kullandı ancak bir parola seçmedi. Oturum açamıyorsa Kurulum kodunu yeniden oluştur'u kullanın.",
       resetTitle: "{username} kullanıcısının parolası sıfırlansın mı?",
       resetDescription:
         "Kurulum kodunu yeniden oluşturmak {username} kullanıcısının parolasını değiştirir, oturumunu kapatır ve API anahtarlarını iptal eder. Yeniden parola seçebilmesi için kullanıcıya yeni kodu verin.",

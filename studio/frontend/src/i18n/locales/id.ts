@@ -1477,6 +1477,10 @@ export const id = {
       active: "Aktif",
       inactive: "Nonaktif",
       regenerate: "Buat ulang kode penyiapan",
+      setupPending: "Tertunda",
+      setupWaiting: "Belum masuk dengan kode penyiapan.",
+      setupExpired: "Kode penyiapan sudah kedaluwarsa. Gunakan Buat ulang kode penyiapan untuk membuat yang baru.",
+      setupPasswordNotSet: "Sudah memakai kode penyiapan tetapi belum memilih kata sandi. Jika tidak bisa masuk, gunakan Buat ulang kode penyiapan.",
       resetTitle: "Atur ulang kata sandi {username}?",
       resetDescription:
         "Membuat ulang kode penyiapan akan mengganti kata sandi {username}, mengeluarkannya dari sesi, dan mencabut kunci API-nya. Berikan kode baru agar mereka dapat memilih kata sandi lagi.",

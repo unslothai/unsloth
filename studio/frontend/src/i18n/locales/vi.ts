@@ -1475,6 +1475,10 @@ export const vi = {
       active: "Đã bật",
       inactive: "Đã tắt",
       regenerate: "Tạo lại mã thiết lập",
+      setupPending: "Đang chờ",
+      setupWaiting: "Chưa đăng nhập bằng mã thiết lập.",
+      setupExpired: "Mã thiết lập đã hết hạn. Dùng Tạo lại mã thiết lập để tạo mã mới.",
+      setupPasswordNotSet: "Đã dùng mã thiết lập nhưng chưa chọn mật khẩu. Nếu không đăng nhập được, hãy dùng Tạo lại mã thiết lập.",
       resetTitle: "Đặt lại mật khẩu của {username}?",
       resetDescription:
         "Việc tạo lại mã thiết lập sẽ thay thế mật khẩu của {username}, đăng xuất họ và thu hồi các khóa API của họ. Hãy đưa họ mã mới để họ có thể chọn lại mật khẩu.",
