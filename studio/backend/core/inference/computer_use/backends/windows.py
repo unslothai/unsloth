@@ -111,6 +111,10 @@ class _MonitorInfo(ctypes.Structure):
     ]
 
 
+class _LastInputInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
 class WindowsBackend(Backend):
     name = "windows"
     shortcut_modifier = "ctrl"
@@ -125,6 +129,9 @@ class WindowsBackend(Backend):
         user32 = self._user32
         user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int]
         user32.SendInput.restype = wintypes.UINT
+        user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LastInputInfo)]
+        user32.GetLastInputInfo.restype = wintypes.BOOL
+        self._kernel32.GetTickCount.restype = wintypes.DWORD
         user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
         user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
         user32.GetForegroundWindow.restype = wintypes.HWND
@@ -249,6 +256,14 @@ class WindowsBackend(Backend):
             if not self._user32.GetCursorPos(ctypes.byref(point)):
                 raise BackendError("the pointer position could not be read.")
         return point.x, point.y
+
+    def _seconds_since_any_input(self) -> Optional[float]:
+        info = _LastInputInfo(cbSize = ctypes.sizeof(_LastInputInfo))
+        if not self._user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        # Both tick counts wrap at 2**32 ms; unsigned subtraction keeps the gap right.
+        now = self._kernel32.GetTickCount() & 0xFFFFFFFF
+        return ((now - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
     def _send(self, *inputs: _Input) -> None:
         batch = (_Input * len(inputs))(*inputs)

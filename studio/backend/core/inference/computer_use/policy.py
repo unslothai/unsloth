@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import re
 import sys
-from typing import Any, Optional
+import time
+from typing import Any, Iterator, Optional
 
 from .actions import INPUT_OPS
 from .backends import Backend, FrontWindow, get_backend
@@ -262,6 +265,66 @@ def unavailable_reason(backend: Optional[Backend] = None) -> Optional[str]:
 
 def offered() -> bool:
     return settings()["enabled"] and unavailable_reason() is None
+
+
+SETTING_OFF = "Computer use is turned off in Unsloth's settings."
+NO_IDLE_TIME = (
+    "This desktop can't report when it was last used, so scheduled tasks can't use the computer."
+)
+USER_IS_BACK = (
+    "The user is back at the computer, so nothing was done. Don't use the computer again in this "
+    "run; finish your answer without it."
+)
+USER_IS_BACK_PARTWAY = (
+    "The user is back at the computer, so the rest was not done. Done before it: {done}. Don't use "
+    "the computer again in this run; finish your answer without it."
+)
+_unattended_since: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "computer_use_unattended_since", default = None
+)
+
+
+def scheduled_unavailable_reason(backend: Optional[Backend] = None) -> Optional[str]:
+    backend = backend or get_backend()
+    problem = unavailable_reason(backend)
+    if problem:
+        return problem
+    if not settings()["enabled"]:
+        return SETTING_OFF
+    if backend.seconds_since_user_input() is None:
+        return NO_IDLE_TIME
+    return None
+
+
+def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
+    """The UI words the two scheduled-only reasons itself; "other" keeps the server's text."""
+    if reason is None:
+        return None
+    return {SETTING_OFF: "off", NO_IDLE_TIME: "no_idle_time"}.get(reason, "other")
+
+
+@contextlib.contextmanager
+def unattended_computer_use(since: float) -> Iterator[None]:
+    """Computer use stops for good once the user touches the computer after `since`."""
+    token = _unattended_since.set(since)
+    try:
+        yield
+    finally:
+        _unattended_since.reset(token)
+
+
+def in_scheduled_run() -> bool:
+    """A scheduled run: what it does must not open the computer to a chat that shares its folder."""
+    return _unattended_since.get() is not None
+
+
+def user_is_back(backend: Backend) -> bool:
+    """Whether the user used the computer since the run started. Unknown counts as back."""
+    since = _unattended_since.get()
+    if since is None:
+        return False
+    idle = backend.seconds_since_user_input()
+    return idle is None or time.time() - idle > since
 
 
 def _sensitive_kind(front: FrontWindow) -> Optional[str]:

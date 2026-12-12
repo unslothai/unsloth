@@ -1019,7 +1019,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             project_id TEXT,
             web_search INTEGER NOT NULL DEFAULT 0,
             mcp_server_ids_json TEXT NOT NULL DEFAULT '[]',
-            thread_id TEXT
+            thread_id TEXT,
+            tools_json TEXT NOT NULL DEFAULT '[]',
+            skills_json TEXT,
+            access TEXT NOT NULL DEFAULT 'sandboxed',
+            sandbox_level TEXT NOT NULL DEFAULT 'high',
+            max_tool_calls INTEGER NOT NULL DEFAULT 50,
+            max_run_minutes INTEGER NOT NULL DEFAULT 30
         )
         """
     )
@@ -1052,6 +1058,37 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "tools_json" not in scheduled_task_cols:
+        # One unit: the column marks the migration done, so it can't land without the backfill.
+        conn.execute("SAVEPOINT scheduled_task_tools")
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN tools_json TEXT NOT NULL DEFAULT '[]'")
+        conn.execute(
+            "UPDATE scheduled_tasks SET tools_json = ? WHERE web_search = 1",
+            ('["web_search"]',),
+        )
+        conn.execute("RELEASE scheduled_task_tools")
+    if "skills_json" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN skills_json TEXT")
+    if "access" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN access TEXT NOT NULL DEFAULT 'sandboxed'"
+        )
+    if "sandbox_level" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN sandbox_level TEXT NOT NULL DEFAULT 'high'"
+        )
+    if "max_tool_calls" not in scheduled_task_cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN max_tool_calls INTEGER NOT NULL DEFAULT 50"
+        )
+    if "max_run_minutes" not in scheduled_task_cols:
+        # Tasks made before the limit had no total cap: they get the largest one, new tasks 30.
+        conn.execute("SAVEPOINT scheduled_task_run_minutes")
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN max_run_minutes INTEGER NOT NULL DEFAULT 30"
+        )
+        conn.execute("UPDATE scheduled_tasks SET max_run_minutes = 360")
+        conn.execute("RELEASE scheduled_task_run_minutes")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run ON scheduled_tasks(next_run_at)"
     )
