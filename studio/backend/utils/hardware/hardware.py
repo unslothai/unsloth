@@ -8367,6 +8367,11 @@ def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
         )
         for row in rows
     ]
+    aggregate_used_gb = None
+    if sys.platform == "win32":
+        # The torch-free Windows counter route: llama-server cannot report other processes'
+        # usage, but the adapter perf counters can, keyed by the LUID from the DirectX registry.
+        aggregate_used_gb = _windows_hip_inference_usage(rows, devices)
     return {
         "available": True,
         "backend": "rocm",
@@ -8374,7 +8379,96 @@ def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
+        **({"vram_used_gb_aggregate": aggregate_used_gb} if aggregate_used_gb is not None else {}),
     }
+
+
+def _windows_hip_inference_usage(
+    rows: list[Dict[str, Any]], devices: list[Dict[str, Any]]
+) -> Optional[float]:
+    """Fill a torch-free Windows ROCm inventory with the adapter counters' live usage, and return
+    the aggregate. llama-server's own free figure is process-local on Windows, so without this a
+    chat-only install showed its card in Settings but never moved. None when the registry or
+    counters cannot establish which adapter belongs to which listed card."""
+    if sys.platform != "win32" or len(rows) != len(devices):
+        return None
+    try:
+        records = _windows_amd_adapter_records_by_luid()
+    except Exception as e:
+        logger.debug("DirectX adapter records unavailable for the ROCm inventory: %s", e)
+        return None
+    if not records:
+        return None
+    # A stale registry record for a removed card must not claim a live card's LUID. Drop the
+    # records the live WMI scan does not corroborate first, one-to-one as the inventory does.
+    live = _windows_live_adapter_names()
+    if live is not None:
+        remaining_live = list(live)
+        live_records = {}
+        for luid in sorted(records):
+            match = _claim_live_adapter(records[luid].get("name"), remaining_live)
+            if match is not None:
+                remaining_live.pop(match)
+                live_records[luid] = records[luid]
+        records = live_records
+    if not records:
+        return None
+
+    remaining = sorted(records.items())
+    luids_by_row: list[Optional[int]] = []
+    for row in rows:
+        match = _claim_live_adapter(
+            row.get("name"), [record.get("name") or "" for _, record in remaining]
+        )
+        if match is None:
+            luids_by_row.append(None)
+            continue
+        luids_by_row.append(remaining.pop(match)[0])
+
+    try:
+        adapters = _rocm_windows_perf_counter_vram_by_adapter()
+    except Exception as e:
+        logger.debug("Windows adapter memory counters unavailable for the ROCm inventory: %s", e)
+        adapters = None
+    used_by_luid: dict[int, float] = {}
+    for instance, used in adapters or ():
+        luid = _parse_adapter_luid(instance)
+        if luid is None or luid not in records:
+            continue
+        used_by_luid[luid] = used_by_luid.get(luid, 0.0) + max(0.0, float(used))
+
+    aggregate = 0.0
+    aggregate_complete = bool(devices)
+    for device, row, luid in zip(devices, rows, luids_by_row):
+        if luid is None:
+            aggregate_complete = False
+            continue
+        # Engine and temperature need only the LUID, so they still answer when the memory
+        # counter did not join.
+        try:
+            utilization = _rocm_windows_perf_counter_gpu_util_pct(luid)
+        except Exception:
+            utilization = None
+        if utilization is not None:
+            device["gpu_utilization_pct"] = utilization
+        try:
+            temperature = _rocm_windows_d3dkmt_temperature_c(luid)
+        except Exception:
+            temperature = None
+        if temperature is not None:
+            device["temperature_c"] = temperature
+
+        used = used_by_luid.get(luid)
+        total = float(row["total_mib"]) * 1024**2
+        if used is None or total <= 0 or used > total:
+            # A counter above the card's capacity belongs to another adapter or a stale record.
+            aggregate_complete = False
+            continue
+        device["vram_used_gb"] = round(used / 1024**3, 2)
+        device["vram_free_gb"] = round((total - used) / 1024**3, 2)
+        device["vram_utilization_pct"] = round((used / total) * 100, 1)
+        aggregate += used
+    return round(aggregate / 1024**3, 2) if aggregate_complete else None
 
 
 def _llama_cpp_offloads_to_metal() -> bool:

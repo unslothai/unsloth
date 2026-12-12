@@ -3683,6 +3683,8 @@ def get_hardware_info(
     shell out, and FastAPI runs sync endpoints in a threadpool.
     """
     from utils.hardware import (
+        get_backend_visible_gpu_info,
+        get_cross_vendor_inference_gpu_info,
         get_gpu_summary,
         get_package_versions,
         export_capability,
@@ -3690,8 +3692,36 @@ def get_hardware_info(
     )
     from utils.hardware.hardware import _backend_label
 
+    gpu_summary = get_gpu_summary()
+    devices = []
+    if include_details or not gpu_summary.get("gpu_name"):
+        try:
+            devices = get_backend_visible_gpu_info().get("devices", [])
+        except Exception as e:
+            logger.debug("Backend GPU inventory failed for /api/system/hardware: %s", e)
+            devices = []
+        if not devices:
+            # A chat-only ROCm install has no torch to enumerate its card; the llama.cpp
+            # inventory still does, and the first-run wizard reads this before any model loads.
+            try:
+                inference_gpu = get_cross_vendor_inference_gpu_info() or {}
+            except Exception as e:
+                logger.debug("Inference GPU inventory failed for /api/system/hardware: %s", e)
+                inference_gpu = {}
+            devices = inference_gpu.get("devices") or []
+        devices = sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
+        if not gpu_summary.get("gpu_name") and devices:
+            # torch cannot see the card, so summarize the OS/llama.cpp row the device list
+            # already shows instead of reporting a CPU-only host.
+            primary = devices[0]
+            gpu_summary = {
+                "gpu_name": primary.get("name"),
+                "vram_total_gb": primary.get("memory_total_gb"),
+                "vram_free_gb": primary.get("vram_free_gb"),
+            }
+
     body = {
-        "gpu": get_gpu_summary(),
+        "gpu": gpu_summary,
         "device_backend": _backend_label(get_device()),
         "versions": get_package_versions(),
         # Export capability + torch-aware reason; the Export UI grays out with the message.
@@ -3703,8 +3733,6 @@ def get_hardware_info(
         from utils.audio_cpp_update import get_installed_audio_cpp_version
         from utils.llama_cpp_update import get_installed_llama_version
 
-        # Sort by visible_ordinal: nvidia-smi returns physical order.
-        devices = get_backend_visible_gpu_info().get("devices", [])
         body["gpus"] = [
             {
                 "name": d.get("name"),
@@ -3714,7 +3742,7 @@ def get_hardware_info(
                 "unified_memory": d.get("unified_memory") is True,
                 "shared_memory_host_backed_gb": d.get("shared_memory_host_backed_gb"),
             }
-            for d in sorted(devices, key = lambda d: d.get("visible_ordinal", 0))
+            for d in devices
         ]
         try:
             from utils.hardware.nvidia import get_row_remap_health
