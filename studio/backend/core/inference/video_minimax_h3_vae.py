@@ -788,6 +788,7 @@ def _fast_encoder_body(self: Any, hidden_states: Any) -> Any:
             else:
                 r, rb = _causal_conv(resnet.conv_shortcut, x, xb)
             h, hb = add_residual(h, hb, r, rb), None
+            del x, r
         if down_block.downsamplers is not None:
             for ds in down_block.downsamplers:
                 pad = (0, 1, 0, 1) if ds.spatial_stride == 2 else None
@@ -961,23 +962,31 @@ def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm
         query = attn.to_q(normed)
         key = attn.to_k(normed)
         value = attn.to_v(normed)
+        del normed
         _qk_norm_rope_(query, cos2, sin2, attn.heads, attn.norm_q.eps)
         _qk_norm_rope_(key, cos2, sin2, attn.heads, attn.norm_k.eps)
         query, key, value = (
             t.view(batch, seq, attn.heads, -1).permute(0, 2, 1, 3) for t in (query, key, value)
         )
         out = F.scaled_dot_product_attention(query, key, value)
+        del query, key, value
         out = out.permute(0, 2, 1, 3).flatten(2, 3)
         out = attn.to_out[0](out)
         normed = _add_rmsnorm(h, out, block.scale1, block.norm2, gemm_dtype)
+        del out
         ff = block.ff.net
         proj = ff[0].proj(normed)
-        out = ff[2](_swiglu(proj))
+        del normed
+        activated = _swiglu(proj)
+        del proj
+        out = ff[2](activated)
+        del activated
         if i + 1 < len(blocks):
             normed = _add_rmsnorm(h, out, block.scale2, blocks[i + 1].norm1, gemm_dtype)
         else:
             # not addcmul: stock rounds the product separately
             h.add_(out * block.scale2)
+        del out
     return h
 
 
