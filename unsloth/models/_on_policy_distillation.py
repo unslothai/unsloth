@@ -760,14 +760,20 @@ def score_completion_logps(
                     SCORING_ROUTES["hidden_states"] += 1
                     del hidden, token
                     continue
-                token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)
                     is_terminal = torch.isin(targets, ids_t) & keep_mask
-                    merged = torch.zeros_like(token)
+                    # The gap is 0 off the stop rows, so only they need the target's own log-prob too. Inputs are
+                    # replicated across a TP group, so every rank takes the same branch and issues the same calls.
+                    token = (
+                        torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                        if terminal_gap
+                        else _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                    )
                     if bool(is_terminal.any()):
                         # Only the stop positions need the set's log-probs: one small kernel call per terminal id.
                         h_t = hidden[is_terminal]
+                        ones = torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device)
                         per_id = [
                             _hidden_state_logps(
                                 route,
@@ -778,18 +784,20 @@ def score_completion_logps(
                                     dtype = targets.dtype,
                                     device = targets.device,
                                 ),
-                                torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device),
+                                ones,
                                 temperature,
                             )
                             for t in ids_t.tolist()
                         ]
-                        merged[is_terminal] = torch.logsumexp(
-                            torch.stack(per_id, dim = -1), dim = -1
-                        ).to(merged.device)
-                    if terminal_gap:
-                        token = torch.where(is_terminal, merged - token, torch.zeros_like(token))
-                    else:
-                        token = torch.where(is_terminal, merged, token)
+                        merged = torch.logsumexp(torch.stack(per_id, dim = -1), dim = -1)
+                        if terminal_gap:
+                            own = _hidden_state_logps(
+                                route, h_t, targets[is_terminal], ones, temperature
+                            )
+                            merged = merged - own
+                        token[is_terminal] = merged.to(token.device, token.dtype)
+                else:
+                    token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 out[rows] = token.to(out.device)
                 SCORING_ROUTES["hidden_states"] += 1
                 del hidden, token
