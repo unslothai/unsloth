@@ -196,7 +196,6 @@ def test_tiny_magnitude_weights_keep_finite_scales_with_search():
 
 
 def test_e2m1_signed_ties_neighbours_and_saturation():
-    # Ties go to the even code, neighbours to the nearer one, everything past 5 (inf too) to 6, -0 stays 0.
     mids = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
     low = torch.arange(7, dtype = torch.uint8)
     for x, expected in (

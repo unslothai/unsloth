@@ -97,8 +97,7 @@ def mxfp4_weight_quant_method(method = None):
 def _round_e2m1(y):
     """Nearest E2M1 code (0..15, bit 3 = sign) of y, saturating at 6, ties to the even code."""
     a = y.abs()
-    # Left insertion into the 7 midpoints puts a tie on the lower code and anything above 5 (saturation) on 7;
-    # only the ties 0.75, 1.75 and 3.5 sit above an odd code and move up to the even one.
+    # Left insertion puts a tie on its lower code; 0.75, 1.75, 3.5 sit on an odd one: step them up to the even code.
     idx = torch.bucketize(a, _E2M1_MIDS.to(device = a.device, dtype = a.dtype), out_int32 = True)
     idx += (a == 0.75) | (a == 1.75) | (a == 3.5)
     del a
