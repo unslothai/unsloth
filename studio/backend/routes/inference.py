@@ -35978,7 +35978,6 @@ async def _connection_memory_window(payload) -> Optional[int]:
     model = payload.external_model or payload.model
     if provider_type and model:
         from routes.providers import cached_catalog_model_context
-
         window = cached_catalog_model_context(provider_type, model)
         if window:
             return window

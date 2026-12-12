@@ -295,7 +295,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     if _meta_get(conn, "legacy_migrated") != "1":
         _migrate_legacy(conn)
         _meta_set(conn, "legacy_migrated", "1")
-    if not conn.execute("SELECT 1 FROM memory_profiles WHERE id = ?", (DEFAULT_PROFILE,)).fetchone():
+    if not conn.execute(
+        "SELECT 1 FROM memory_profiles WHERE id = ?", (DEFAULT_PROFILE,)
+    ).fetchone():
         conn.execute(
             "INSERT INTO memory_profiles(id, name, shared, created_at) VALUES(?,?,?,?)",
             (DEFAULT_PROFILE, "Default", 0, now_ns()),
@@ -371,7 +373,9 @@ def _legacy_load(conn: sqlite3.Connection, scope_key: str):
     return int(row["revision"] or 0), entries
 
 
-def _legacy_save(conn: sqlite3.Connection, scope_key: str, project_id: str | None, revision: int, entries: dict) -> None:
+def _legacy_save(
+    conn: sqlite3.Connection, scope_key: str, project_id: str | None, revision: int, entries: dict
+) -> None:
     conn.execute(
         "INSERT INTO learned_memory(scope, project_id, revision, entries) VALUES(?,?,?,?) "
         "ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision, entries=excluded.entries",
@@ -387,7 +391,12 @@ def _legacy_size(entries: dict) -> int:
     )
 
 
-def mirror_legacy_forget(conn: sqlite3.Connection, row: sqlite3.Row, *, match_key: bool = True) -> None:
+def mirror_legacy_forget(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    match_key: bool = True,
+) -> None:
     """Remove a forgotten fact from the legacy blob.
 
     The old ``learned_memory`` blob is still the fallback when structured
@@ -505,7 +514,12 @@ def validate_key(key: str | None) -> str | None:
     return key
 
 
-def derive_key(fact: str, category: str = "fact", *, unique: bool = False) -> str:
+def derive_key(
+    fact: str,
+    category: str = "fact",
+    *,
+    unique: bool = False,
+) -> str:
     """Derive a readable key. ``unique`` disambiguates automatic capture.
 
     Automatic capture must not supersede a different fact just because both
@@ -562,11 +576,7 @@ def _row_to_record(row: sqlite3.Row) -> dict:
 
 
 def _tombstoned(
-    conn: sqlite3.Connection,
-    digest: str,
-    scope: str,
-    project_id: str | None,
-    profile: str,
+    conn: sqlite3.Connection, digest: str, scope: str, project_id: str | None, profile: str
 ) -> bool:
     return (
         conn.execute(
@@ -580,10 +590,10 @@ def _tombstoned(
 
 def is_forgotten(conn, fact: str, scope: str, project_id: str | None, profile: str) -> bool:
     from core.memory.extraction import canonical_dog_fact
-
     canonical = canonical_dog_fact(fact)
     return _tombstoned(conn, fact_hash(fact), scope, project_id, profile) or (
-        canonical is not None and _tombstoned(conn, fact_hash(canonical), scope, project_id, profile)
+        canonical is not None
+        and _tombstoned(conn, fact_hash(canonical), scope, project_id, profile)
     )
 
 
@@ -598,7 +608,15 @@ def forget_epoch(conn, scope, project_id, profile):
     ).fetchone()[0]
 
 
-def require_current_source(conn, scope, project_id, profile, thread_id, message_ids, fact = None):
+def require_current_source(
+    conn,
+    scope,
+    project_id,
+    profile,
+    thread_id,
+    message_ids,
+    fact = None,
+):
     # Hold the writer lock from validation through mutation, including for
     # delayed operations submitted outside the normal dreaming transaction.
     if not conn.in_transaction:
@@ -613,30 +631,35 @@ def require_current_source(conn, scope, project_id, profile, thread_id, message_
     cutoff = forget_epoch(conn, scope, project_id, profile)
     if cutoff is None:
         return
-    if not thread_id or not message_ids or not _table_exists(conn, "memory_source_epochs") or not all(
-        conn.execute(
-            "SELECT 1 FROM memory_source_epochs e JOIN chat_messages m ON m.id=e.message_id "
-            "WHERE m.id=? AND m.thread_id=? AND m.role='user' AND e.epoch>=?",
-            (mid, thread_id, cutoff),
-        ).fetchone()
-        for mid in message_ids
+    if (
+        not thread_id
+        or not message_ids
+        or not _table_exists(conn, "memory_source_epochs")
+        or not all(
+            conn.execute(
+                "SELECT 1 FROM memory_source_epochs e JOIN chat_messages m ON m.id=e.message_id "
+                "WHERE m.id=? AND m.thread_id=? AND m.role='user' AND e.epoch>=?",
+                (mid, thread_id, cutoff),
+            ).fetchone()
+            for mid in message_ids
+        )
     ):
         raise StaleSource("Memory was forgotten. Ask the user for a new statement.")
     if fact:
         from core.memory.extraction import verify_statement
-
         verify_statement(
-            conn, thread_id, message_ids, scope, project_id, fact,
+            conn,
+            thread_id,
+            message_ids,
+            scope,
+            project_id,
+            fact,
             explicit = is_forgotten(conn, fact, scope, project_id, profile),
         )
 
 
 def _find_by_key(
-    conn: sqlite3.Connection,
-    scope: str,
-    project_id: str | None,
-    profile: str,
-    key: str,
+    conn: sqlite3.Connection, scope: str, project_id: str | None, profile: str, key: str
 ) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
@@ -646,11 +669,7 @@ def _find_by_key(
 
 
 def _find_by_hash(
-    conn: sqlite3.Connection,
-    scope: str,
-    project_id: str | None,
-    profile: str,
-    digest: str,
+    conn: sqlite3.Connection, scope: str, project_id: str | None, profile: str, digest: str
 ) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM memory_records WHERE scope=? AND IFNULL(project_id, '')=IFNULL(?, '') "
@@ -659,12 +678,7 @@ def _find_by_hash(
     ).fetchone()
 
 
-def _supersede(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    new_id: str,
-    actor: str,
-) -> None:
+def _supersede(conn: sqlite3.Connection, row: sqlite3.Row, new_id: str, actor: str) -> None:
     stamp = now_ns()
     conn.execute(
         "UPDATE memory_records SET status='superseded', superseded_by=?, valid_to=?, "
@@ -676,11 +690,7 @@ def _supersede(
 
 
 def _record_conflict(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    fact: str,
-    key: str | None,
-    thread_id: str | None,
+    conn: sqlite3.Connection, row: sqlite3.Row, fact: str, key: str | None, thread_id: str | None
 ) -> None:
     if conn.execute(
         "SELECT 1 FROM memory_conflicts WHERE record_id=? AND resolved=0 AND fact=?",
@@ -733,7 +743,11 @@ def _insert_record(
     key = validate_key(key)
     category = category if category in CATEGORIES else "fact"
     digest = fact_hash(fact)
-    if message_ids or provenance not in ("explicit", "user", "legacy_editor") or event_actor != "user":
+    if (
+        message_ids
+        or provenance not in ("explicit", "user", "legacy_editor")
+        or event_actor != "user"
+    ):
         require_current_source(conn, scope, project_id, profile, thread_id, message_ids, fact)
     elif not allow_forgotten and is_forgotten(conn, fact, scope, project_id, profile):
         raise ValueError("This fact was forgotten; ask the user before saving it again.")
@@ -1007,7 +1021,8 @@ def forget_record(
 
     if row["key"] and dog_name(row["fact"]):
         related = [
-            revision for revision in conn.execute(
+            revision
+            for revision in conn.execute(
                 "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? AND key=?",
                 (row["scope"], row["project_id"], row["profile"], row["key"]),
             )
@@ -1038,15 +1053,18 @@ def _forget_related(conn, rows, *, permanent: bool, actor: str) -> None:
         ).fetchall()
         digests = {fact_hash(fact) for fact in facts}
         rows.extend(
-            row for row in extras
+            row
+            for row in extras
             if row["source_thread_id"] in threads
             and (canonical := extraction.canonical_dog_fact(row["fact"]))
             and fact_hash(canonical) in digests
         )
         for thread_id in threads:
             extraction.retire_dog_compounds(
-                conn, next(row for row in rows if row["source_thread_id"] == thread_id),
-                facts, forgetting = True,
+                conn,
+                next(row for row in rows if row["source_thread_id"] == thread_id),
+                facts,
+                forgetting = True,
             )
     for row in rows:
         if conn.execute("SELECT 1 FROM memory_records WHERE id=?", (row["id"],)).fetchone():
@@ -1082,16 +1100,14 @@ def _write_tombstone(conn, row, digest: str, *, permanent: bool) -> None:
     )
 
 
-def _forget_row(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    *,
-    permanent: bool,
-    actor: str,
-) -> None:
+def _forget_row(conn: sqlite3.Connection, row: sqlite3.Row, *, permanent: bool, actor: str) -> None:
     _write_tombstone(conn, row, row["fact_hash"], permanent = permanent)
     _invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
-    active = _find_by_key(conn, row["scope"], row["project_id"], row["profile"], row["key"]) if row["key"] else None
+    active = (
+        _find_by_key(conn, row["scope"], row["project_id"], row["profile"], row["key"])
+        if row["key"]
+        else None
+    )
     owns_key = active is None or active["id"] == row["id"]
     mirror_legacy_forget(conn, row, match_key = owns_key)
     if row["key"] and owns_key:
@@ -1117,11 +1133,21 @@ def _forget_row(
         _event(conn, row["id"], "suppress", actor, {})
 
 
-def archive_record(conn: sqlite3.Connection, record_id: str, *, actor: str = "user") -> dict:
+def archive_record(
+    conn: sqlite3.Connection,
+    record_id: str,
+    *,
+    actor: str = "user",
+) -> dict:
     return update_record(conn, record_id, {"status": "archived"}, actor = actor)
 
 
-def restore_record(conn: sqlite3.Connection, record_id: str, *, actor: str = "user") -> dict:
+def restore_record(
+    conn: sqlite3.Connection,
+    record_id: str,
+    *,
+    actor: str = "user",
+) -> dict:
     row = conn.execute("SELECT status FROM memory_records WHERE id=?", (record_id,)).fetchone()
     if row is not None and row["status"] == "suppressed":
         # A suppressed row is an unresolved conflict proposal; restoring it
@@ -1130,7 +1156,13 @@ def restore_record(conn: sqlite3.Connection, record_id: str, *, actor: str = "us
     return update_record(conn, record_id, {"status": "active"}, actor = actor)
 
 
-def set_pinned(conn: sqlite3.Connection, record_id: str, pinned: bool, *, actor: str = "user") -> dict:
+def set_pinned(
+    conn: sqlite3.Connection,
+    record_id: str,
+    pinned: bool,
+    *,
+    actor: str = "user",
+) -> dict:
     return update_record(conn, record_id, {"pinned": pinned}, actor = actor)
 
 
@@ -1152,8 +1184,12 @@ def clear_scope(
     rows = conn.execute(f"SELECT * FROM memory_records WHERE {clause}", params).fetchall()
     if not rows and profile:
         # Even an empty scope can have outstanding extraction work.
-        _write_tombstone(conn, dict(scope = scope, project_id = project_id, profile = profile),
-                         fact_hash(""), permanent = True)
+        _write_tombstone(
+            conn,
+            dict(scope = scope, project_id = project_id, profile = profile),
+            fact_hash(""),
+            permanent = True,
+        )
     for row in rows:
         _forget_row(conn, row, permanent = True, actor = actor)
     # Upsert pending proposals (suppressed rows) may reference a different row
@@ -1184,7 +1220,9 @@ def _active_filter(alias: str = "r", now: int | None = None) -> tuple[str, list[
     )
 
 
-def _scope_filter(scopes: list[tuple[str, str | None]], alias: str = "r") -> tuple[str, list[object]]:
+def _scope_filter(
+    scopes: list[tuple[str, str | None]], alias: str = "r"
+) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
     for scope, project_id in scopes:
@@ -1263,11 +1301,7 @@ def _memory_intent(query: str) -> bool:
 
 def _fts_terms(query: str) -> str:
     terms = re.findall(r"[\w\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff]+", query, re.UNICODE)
-    terms = [
-        term
-        for term in terms
-        if len(term) > 1 and term.casefold() not in _STOPWORDS
-    ][:12]
+    terms = [term for term in terms if len(term) > 1 and term.casefold() not in _STOPWORDS][:12]
     if not terms:
         return ""
     return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
@@ -1394,7 +1428,9 @@ def retrieve(
         lexical = 1.0 / (60 + lexical_rank.get(row["id"], len(candidates) + 1))
         dense_score = 1.0 / (60 + dense_rank[row["id"]]) if row["id"] in dense_rank else 0.0
         relevance = lexical + dense_score
-        age_days = max(0.0, (stamp - int(row["confirmed_at"] or row["updated_at"])) / 86_400_000_000_000)
+        age_days = max(
+            0.0, (stamp - int(row["confirmed_at"] or row["updated_at"])) / 86_400_000_000_000
+        )
         half_life = 365.0 if record["category"] in ("identity", "preference", "core") else 90.0
         decay = 2.0 ** (-age_days / half_life)
         score = (
@@ -1465,12 +1501,8 @@ def context_block(
             saved_here = saved_here,
         )
     if query.strip() and _fts_terms(query) and not _memory_intent(query):
-        selected_pool = retrieve(
-            conn, query = query, scopes = scopes, profile = profile, limit = 24
-        )
-        recent = list_records(
-            conn, scopes = scopes, profile = profile, status = "active", limit = 500
-        )
+        selected_pool = retrieve(conn, query = query, scopes = scopes, profile = profile, limit = 24)
+        recent = list_records(conn, scopes = scopes, profile = profile, status = "active", limit = 500)
         pinned = [record for record in recent if record["pinned"] or record["category"] == "core"]
         # A specific question with no lexical hit must not pull in unrelated
         # memories. Only the stable core is unconditional.
@@ -1487,8 +1519,7 @@ def context_block(
         group = [
             record
             for record in selected_pool
-            if record["scope"] == scope
-            and (record["project_id"] or None) == (project_id or None)
+            if record["scope"] == scope and (record["project_id"] or None) == (project_id or None)
         ]
         group.sort(key = lambda record: (record["pinned"], record["updated_at"]), reverse = True)
         groups.append(group)
@@ -1508,9 +1539,11 @@ def context_block(
     def render(record: dict) -> str:
         key = record["key"] or derive_key(record["fact"], record["category"])
         # A remembered fact must not be able to close the wrapper early.
-        rendered = record["fact"].replace(
-            "</remembered_facts>", "< /remembered_facts>"
-        ).replace("<remembered_facts>", "< remembered_facts>")
+        rendered = (
+            record["fact"]
+            .replace("</remembered_facts>", "< /remembered_facts>")
+            .replace("<remembered_facts>", "< remembered_facts>")
+        )
         return f'{record["scope"]}.{key}: {json.dumps(rendered, ensure_ascii = False)}\n'
 
     # Pinned and core facts are the stable core of memory: they are placed
@@ -1549,9 +1582,7 @@ def context_block(
         else:
             omitted += 1
     if query.strip():
-        omitted += max(
-            0, count_active(conn, scopes = scopes, profile = profile) - len(selected_pool)
-        )
+        omitted += max(0, count_active(conn, scopes = scopes, profile = profile) - len(selected_pool))
     facts = []
     for record, _ in selected:
         facts.append(
@@ -1657,9 +1688,7 @@ def status(conn: sqlite3.Connection) -> dict:
             "SELECT status, COUNT(*) AS count FROM memory_records GROUP BY status"
         ).fetchall()
     }
-    last = conn.execute(
-        "SELECT created_at FROM memory_events ORDER BY id DESC LIMIT 1"
-    ).fetchone()
+    last = conn.execute("SELECT created_at FROM memory_events ORDER BY id DESC LIMIT 1").fetchone()
     page = conn.execute("PRAGMA page_count").fetchone()[0]
     size = conn.execute("PRAGMA page_size").fetchone()[0]
     checkpoints = conn.execute(
@@ -1878,9 +1907,7 @@ def resolve_conflict(
             "AND IFNULL(project_id, '')=IFNULL(?, '') AND profile=?",
             (fact_hash(row["fact"]), row["scope"], row["project_id"], row["profile"]),
         )
-    conn.execute(
-        "UPDATE memory_conflicts SET resolved=1, fact='' WHERE id=?", (conflict_id,)
-    )
+    conn.execute("UPDATE memory_conflicts SET resolved=1, fact='' WHERE id=?", (conflict_id,))
     _event(conn, None, "resolve_conflict", actor, {"id": conflict_id, "accept": accept})
     return True
 
@@ -1902,9 +1929,7 @@ def bind_profile(
     )
 
 
-def get_binding(
-    conn: sqlite3.Connection, *, subject_type: str, subject_id: str
-) -> dict | None:
+def get_binding(conn: sqlite3.Connection, *, subject_type: str, subject_id: str) -> dict | None:
     ensure_schema(conn)
     row = conn.execute(
         "SELECT profile_id, can_write FROM memory_bindings WHERE subject_type=? AND subject_id=?",
@@ -1934,7 +1959,12 @@ def list_profiles(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-def upsert_profile(conn: sqlite3.Connection, profile_id: str, name: str, shared: bool = False) -> dict:
+def upsert_profile(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    name: str,
+    shared: bool = False,
+) -> dict:
     ensure_schema(conn)
     profile_id = re.sub(r"[^a-z0-9_-]", "", profile_id.strip().lower())[:64]
     if not profile_id:

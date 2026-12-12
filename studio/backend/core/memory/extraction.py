@@ -166,9 +166,7 @@ def parse_operation(raw: dict, *, default_scope: str = "personal") -> Operation:
         importance = max(0.0, min(1.0, importance)),
         pinned = bool(raw.get("pinned", False)),
         expires_at = expires_at,
-        record_id = _clip(raw.get("record_id"), 128, "record_id")
-        if raw.get("record_id")
-        else None,
+        record_id = _clip(raw.get("record_id"), 128, "record_id") if raw.get("record_id") else None,
         source_message_ids = message_ids,
         reason = _clip(raw.get("reason") or "", 240, "reason"),
     )
@@ -188,12 +186,7 @@ def parse_operations(payload, *, default_scope: str = "personal") -> list[Operat
     return [parse_operation(item, default_scope = default_scope) for item in raw]
 
 
-def _target(
-    conn,
-    operation: Operation,
-    *,
-    default_project_id: str | None,
-):
+def _target(conn, operation: Operation, *, default_project_id: str | None):
     store.ensure_schema(conn)
     if operation.record_id:
         row = conn.execute(
@@ -248,10 +241,17 @@ def apply_operations(
                 results.append(dict(ok = True, op = operation.op, record_id = None))
                 continue
             store.ensure_schema(conn)
-            scope, project_id = store.normalize_scope(operation.scope, operation.project_id or default_project_id)
+            scope, project_id = store.normalize_scope(
+                operation.scope, operation.project_id or default_project_id
+            )
             if operation.op in ("UPDATE", "MERGE", "ARCHIVE", "FORGET") or actor == "user":
                 store.require_current_source(
-                    conn, scope, project_id, operation.profile, thread_id, operation.source_message_ids,
+                    conn,
+                    scope,
+                    project_id,
+                    operation.profile,
+                    thread_id,
+                    operation.source_message_ids,
                     operation.fact,
                 )
             target = _target(conn, operation, default_project_id = default_project_id)
@@ -285,7 +285,10 @@ def apply_operations(
                 store.update_record(
                     conn,
                     target["id"],
-                    dict(fact = operation.fact, importance = max(float(target["importance"]), operation.importance)),
+                    dict(
+                        fact = operation.fact,
+                        importance = max(float(target["importance"]), operation.importance),
+                    ),
                     actor = actor,
                 )
                 results.append(dict(ok = True, op = operation.op, record_id = target["id"]))
@@ -308,9 +311,7 @@ def apply_operations(
                 supersede = operation.op in ("ADD", "UPDATE", "SUPERSEDE"),
                 actor = actor,
             )
-            results.append(
-                dict(ok = True, op = operation.op, record_id = record["id"], created = created)
-            )
+            results.append(dict(ok = True, op = operation.op, record_id = record["id"], created = created))
         except store.StaleSource as exc:
             results.append(dict(ok = False, op = operation.op, stale = True, error = str(exc)))
         except (ValueError, KeyError, sqlite3.Error) as exc:
@@ -348,16 +349,38 @@ def _safe(text: str) -> bool:
 
 _PATTERNS = (
     (re.compile(r"^(?:please\s+)?remember\s+(?:that\s+)?(.+)$", re.IGNORECASE), "fact", "personal"),
-    (re.compile(r"^(?:please\s+)?(?:don['?]?t|do not)\s+forget\s+(?:that\s+)?(.+)$", re.IGNORECASE), "fact", "personal"),
-    (re.compile(r"^(?:please\s+)?keep\s+in\s+mind\s+(?:that\s+)?(.+)$", re.IGNORECASE), "fact", "personal"),
+    (
+        re.compile(
+            r"^(?:please\s+)?(?:don['?]?t|do not)\s+forget\s+(?:that\s+)?(.+)$", re.IGNORECASE
+        ),
+        "fact",
+        "personal",
+    ),
+    (
+        re.compile(r"^(?:please\s+)?keep\s+in\s+mind\s+(?:that\s+)?(.+)$", re.IGNORECASE),
+        "fact",
+        "personal",
+    ),
     (re.compile(r"^I\s+prefer\s+(.+)$", re.IGNORECASE), "preference", "personal"),
     (re.compile(r"^I\s+always\s+(.+)$", re.IGNORECASE), "preference", "personal"),
     (re.compile(r"^I\s+never\s+(.+)$", re.IGNORECASE), "preference", "personal"),
     (re.compile(r"^my\s+name\s+is\s+(.+)$", re.IGNORECASE), "identity", "personal"),
     (re.compile(r"^call\s+me\s+(.+)$", re.IGNORECASE), "identity", "personal"),
-    (re.compile(r"^this\s+project\s+(?:uses|needs|requires)\s+(.+)$", re.IGNORECASE), "project", "project"),
-    (re.compile(r"^we\s+(?:decided|agreed)\s+(?:to\s+)?(.+)$", re.IGNORECASE), "decision", "project"),
-    (re.compile(r"^the\s+project\s+(?:uses|needs|requires)\s+(.+)$", re.IGNORECASE), "project", "project"),
+    (
+        re.compile(r"^this\s+project\s+(?:uses|needs|requires)\s+(.+)$", re.IGNORECASE),
+        "project",
+        "project",
+    ),
+    (
+        re.compile(r"^we\s+(?:decided|agreed)\s+(?:to\s+)?(.+)$", re.IGNORECASE),
+        "decision",
+        "project",
+    ),
+    (
+        re.compile(r"^the\s+project\s+(?:uses|needs|requires)\s+(.+)$", re.IGNORECASE),
+        "project",
+        "project",
+    ),
 )
 
 
@@ -367,17 +390,29 @@ def _rewrite(kind: str, clause: str) -> str:
         return ""
     if kind == "preference" and not clause.lower().startswith("user "):
         if re.match(r"^(?:I\s+)?prefer\b", clause, re.IGNORECASE):
-            return _sentence(re.sub(r"^(?:I\s+)?prefer\b", "User prefers", clause, flags = re.IGNORECASE))
+            return _sentence(
+                re.sub(r"^(?:I\s+)?prefer\b", "User prefers", clause, flags = re.IGNORECASE)
+            )
         if re.match(r"^(?:I\s+)?always\b", clause, re.IGNORECASE):
-            return _sentence(re.sub(r"^(?:I\s+)?always\b", "User always", clause, flags = re.IGNORECASE))
+            return _sentence(
+                re.sub(r"^(?:I\s+)?always\b", "User always", clause, flags = re.IGNORECASE)
+            )
         if re.match(r"^(?:I\s+)?never\b", clause, re.IGNORECASE):
-            return _sentence(re.sub(r"^(?:I\s+)?never\b", "User never", clause, flags = re.IGNORECASE))
+            return _sentence(
+                re.sub(r"^(?:I\s+)?never\b", "User never", clause, flags = re.IGNORECASE)
+            )
         return _sentence("User prefers " + clause)
     if kind == "identity":
         if re.match(r"^my\s+name\s+is\b", clause, re.IGNORECASE):
-            return _sentence(re.sub(r"^my\s+name\s+is\b", "The user's name is", clause, flags = re.IGNORECASE))
+            return _sentence(
+                re.sub(r"^my\s+name\s+is\b", "The user's name is", clause, flags = re.IGNORECASE)
+            )
         if re.match(r"^call\s+me\b", clause, re.IGNORECASE):
-            return _sentence(re.sub(r"^call\s+me\b", "The user prefers to be called", clause, flags = re.IGNORECASE))
+            return _sentence(
+                re.sub(
+                    r"^call\s+me\b", "The user prefers to be called", clause, flags = re.IGNORECASE
+                )
+            )
         return _sentence("The user is " + clause)
     if kind == "project":
         if re.match(r"^(?:this|the)\s+project\b", clause, re.IGNORECASE):
@@ -465,7 +500,14 @@ def _facts(clause: str, *, explicit: bool) -> list[tuple[str, str, str | None, s
     for pattern, category, _ in _PATTERNS[3:]:
         match = pattern.fullmatch(clause)
         if match:
-            return [(_rewrite(category, match[1] if category == "identity" else clause), category, None, "ADD")]
+            return [
+                (
+                    _rewrite(category, match[1] if category == "identity" else clause),
+                    category,
+                    None,
+                    "ADD",
+                )
+            ]
     if explicit and _STATEMENT.match(clause):
         return [(_sentence(clause), "fact", None, "ADD")]
     return []
@@ -486,7 +528,9 @@ def extract_explicit(
     text = re.sub(r"^correction:\s*", "", text, flags = re.I)
     if not text or text.startswith(("/", "!")):
         return []
-    if any(pattern.search(text) for pattern in (_HYPOTHETICAL, _TEMPORARY, _THIRD_PARTY, _INJECTION)):
+    if any(
+        pattern.search(text) for pattern in (_HYPOTHETICAL, _TEMPORARY, _THIRD_PARTY, _INJECTION)
+    ):
         return []
     sentences = re.split(r"(?<=[.!?])\s+", text)
     if any(_NO_CAPTURE.match(sentence) for sentence in sentences):
@@ -496,15 +540,21 @@ def extract_explicit(
     for sentence in sentences:
         if sentence.endswith("?"):
             continue
-        command = next((match for pattern, _, _ in _PATTERNS[:3] if (match := pattern.fullmatch(sentence))), None)
-        for fact, category, key, op in _facts(command[1] if command else sentence, explicit = command is not None):
+        command = next(
+            (match for pattern, _, _ in _PATTERNS[:3] if (match := pattern.fullmatch(sentence))),
+            None,
+        )
+        for fact, category, key, op in _facts(
+            command[1] if command else sentence, explicit = command is not None
+        ):
             identity = _fact_identity(fact)
             if not _safe(fact) or identity in seen:
                 continue
             seen.add(identity)
             project = (
                 project_id
-                if category in ("project", "decision") or re.match(r"^(this|the) project\b", fact, re.I)
+                if category in ("project", "decision")
+                or re.match(r"^(this|the) project\b", fact, re.I)
                 else None
             )
             operations.append(
@@ -543,8 +593,12 @@ def apply_capture(conn, operations, *, thread_id, text):
             _fact_identity(row["fact"]) == candidate
             and (
                 row["status"] == "active"
-                or (row["source_thread_id"] == thread_id and set(operation.source_message_ids)
-                    .intersection(json.loads(row["source_message_ids"])))
+                or (
+                    row["source_thread_id"] == thread_id
+                    and set(operation.source_message_ids).intersection(
+                        json.loads(row["source_message_ids"])
+                    )
+                )
             )
             for row in rows
         ):
@@ -552,8 +606,11 @@ def apply_capture(conn, operations, *, thread_id, text):
         # If a tool write cannot be mapped to an individual clause, any
         # remaining candidate from that turn could duplicate it.
         if any(
-            row["provenance"] == "update_memory" and row["source_thread_id"] == thread_id
-            and set(operation.source_message_ids).intersection(json.loads(row["source_message_ids"]))
+            row["provenance"] == "update_memory"
+            and row["source_thread_id"] == thread_id
+            and set(operation.source_message_ids).intersection(
+                json.loads(row["source_message_ids"])
+            )
             and not any(_fact_identity(row["fact"]) == _fact_identity(op.fact) for op in operations)
             for row in rows
         ):
@@ -564,14 +621,18 @@ def apply_capture(conn, operations, *, thread_id, text):
             if current:
                 correction = _dog_correction(text)
                 if (
-                    operation.op != "SUPERSEDE" or len(current) != 1 or not correction
+                    operation.op != "SUPERSEDE"
+                    or len(current) != 1
+                    or not correction
                     or candidate != _fact_identity(_dog_fact(correction["name"]))
                     or _fact_identity(current[0]["fact"])
                     != _fact_identity(_dog_fact(previous_dog_name(correction)))
                 ):
                     continue
                 operation.key = current[0]["key"]
-                operation.fact = dog_fact_for_storage(dog_name(operation.fact), dog_name(current[0]["fact"]))
+                operation.fact = dog_fact_for_storage(
+                    dog_name(operation.fact), dog_name(current[0]["fact"])
+                )
             elif any(row["status"] == "active" and row["key"] == DOG_NAME_KEY for row in rows):
                 # A tool or user may already use this key for a different subject.
                 operation.key = DOG_NAME_CAPTURE_KEY
@@ -601,7 +662,6 @@ def _dog_correction(text: str) -> re.Match | None:
 
 def _source_text(conn, thread_id, message_id):
     from core.memory.dreaming import _message_text
-
     row = conn.execute(
         "SELECT content_json FROM chat_messages WHERE id=? AND thread_id=? AND role='user'",
         (message_id, thread_id),
@@ -625,13 +685,20 @@ def verify_statement(conn, thread_id, message_ids, scope, project_id, fact, *, e
         text = _source_text(conn, thread_id, mid)
         candidates = extract_explicit(text, project_id = project_id)
         if explicit:
-            if not candidates or not (_PATTERNS[0][0].match(text) or re.match(r"^correction:", text, re.I)):
+            if not candidates or not (
+                _PATTERNS[0][0].match(text) or re.match(r"^correction:", text, re.I)
+            ):
                 continue
             command = re.split(r"(?<=[.!?])\s+", text, maxsplit = 1)[0]
             candidates = extract_explicit(command, project_id = project_id)
-        if any(op.scope == scope and _fact_identity(op.fact) == _fact_identity(fact) for op in candidates):
+        if any(
+            op.scope == scope and _fact_identity(op.fact) == _fact_identity(fact)
+            for op in candidates
+        ):
             return
-    raise store.StaleSource("Memory was forgotten. Use a matching new 'Remember that ...' statement or Memory Manager.")
+    raise store.StaleSource(
+        "Memory was forgotten. Use a matching new 'Remember that ...' statement or Memory Manager."
+    )
 
 
 def source_dog_correction(conn, thread_id, message_id) -> re.Match | None:
@@ -662,7 +729,13 @@ def dog_history(conn, rows) -> set[str]:
     return facts
 
 
-def retire_dog_compounds(conn, target, facts: set[str], *, forgetting = False) -> None:
+def retire_dog_compounds(
+    conn,
+    target,
+    facts: set[str],
+    *,
+    forgetting = False,
+) -> None:
     """Remove old extractor output only when its source proves the overlap."""
     if not facts or not target["source_thread_id"]:
         return
@@ -681,32 +754,49 @@ def retire_dog_compounds(conn, target, facts: set[str], *, forgetting = False) -
         for message_id in json.loads(row["source_message_ids"]):
             text = _source_text(conn, row["source_thread_id"], message_id)
             command = _PATTERNS[0][0].match(text)
-            if not command or store.fact_hash(row["fact"]) != store.fact_hash(_sentence(command[1])):
+            if not command or store.fact_hash(row["fact"]) != store.fact_hash(
+                _sentence(command[1])
+            ):
                 continue
             operations = extract_explicit(
                 text, project_id = source_project, message_id = message_id, profile = row["profile"]
             )
-            overlap = [op for op in operations if op.key == DOG_NAME_KEY and _fact_identity(op.fact) in identities]
+            overlap = [
+                op
+                for op in operations
+                if op.key == DOG_NAME_KEY and _fact_identity(op.fact) in identities
+            ]
             if not overlap or len(operations) < 2:
                 continue
             # Unrelated standalone clauses can be retained independently of
             # the obsolete compound. Honor any existing tombstones.
             unrelated = [op for op in operations if op not in overlap]
-            same_scope = [op for op in unrelated if (op.scope, op.project_id) == (row["scope"], row["project_id"])]
+            same_scope = [
+                op
+                for op in unrelated
+                if (op.scope, op.project_id) == (row["scope"], row["project_id"])
+            ]
             results = apply_capture(
-                conn, same_scope,
-                thread_id = row["source_thread_id"], text = text,
+                conn,
+                same_scope,
+                thread_id = row["source_thread_id"],
+                text = text,
             )
             if len(same_scope) != len(unrelated) or any(not result["ok"] for result in results):
                 # Preserve the unrelated text for review, without promoting
                 # it across scopes or leaving the obsolete name in recall.
                 retained = " ".join(
-                    op.fact for op in unrelated
-                    if not store.is_forgotten(conn, op.fact, row["scope"], row["project_id"], row["profile"])
+                    op.fact
+                    for op in unrelated
+                    if not store.is_forgotten(
+                        conn, op.fact, row["scope"], row["project_id"], row["profile"]
+                    )
                     and not store.is_forgotten(conn, op.fact, op.scope, op.project_id, op.profile)
                 )
                 if retained:
-                    store.update_record(conn, row["id"], {"fact": retained, "status": "archived"}, actor = "dreaming")
+                    store.update_record(
+                        conn, row["id"], {"fact": retained, "status": "archived"}, actor = "dreaming"
+                    )
                     store._write_tombstone(conn, row, row["fact_hash"], permanent = True)
                     store._invalidate_summary(conn, row["scope"], row["project_id"], row["profile"])
                     store.mirror_legacy_forget(conn, row)
@@ -722,14 +812,19 @@ def retire_matching_capture(conn, record, message_id) -> bool:
     automatic = conn.execute(
         "SELECT * FROM memory_records WHERE scope=? AND project_id IS ? AND profile=? "
         "AND source_thread_id=? AND provenance='dreaming' AND status='active' AND pinned=0 AND id!=?",
-        (record["scope"], record["project_id"], record["profile"], record["source_thread_id"], record["id"]),
+        (
+            record["scope"],
+            record["project_id"],
+            record["profile"],
+            record["source_thread_id"],
+            record["id"],
+        ),
     ).fetchall()
     changed = False
     for row in automatic:
-        if (
-            message_id in json.loads(row["source_message_ids"])
-            and _fact_identity(row["fact"]) == _fact_identity(record["fact"])
-        ):
+        if message_id in json.loads(row["source_message_ids"]) and _fact_identity(
+            row["fact"]
+        ) == _fact_identity(record["fact"]):
             store._supersede(conn, row, record["id"], "tool")
             store.mirror_legacy_forget(conn, row)
             changed = True

@@ -81,7 +81,8 @@ def _scope_state(conn, project_id, profile):
     ).fetchall()
     entries = {
         row["key"]: dict(
-            value = row["fact"], updated_at = row["updated_at"],
+            value = row["fact"],
+            updated_at = row["updated_at"],
             source_thread_id = row["source_thread_id"],
         )
         for row in rows
@@ -151,15 +152,24 @@ def update(
         use_legacy = profile == memory_store.DEFAULT_PROFILE
         if value is None:
             removed = memory_store.forget_key(
-                conn, scope = "project" if project_id else "personal",
-                project_id = project_id, key = key, profile = profile,
+                conn,
+                scope = "project" if project_id else "personal",
+                project_id = project_id,
+                key = key,
+                profile = profile,
             )
             if key not in entries and not removed:
                 return current
             if not removed:
                 memory_store._write_tombstone(
-                    conn, dict(scope = "project" if project_id else "personal", project_id = project_id, profile = profile),
-                    memory_store.fact_hash(entries[key]["value"]), permanent = True,
+                    conn,
+                    dict(
+                        scope = "project" if project_id else "personal",
+                        project_id = project_id,
+                        profile = profile,
+                    ),
+                    memory_store.fact_hash(entries[key]["value"]),
+                    permanent = True,
                 )
             # Forgetting can also remove legacy aliases of the same fact.
             _, entries = _scope_state(conn, project_id, profile)
@@ -168,17 +178,23 @@ def update(
         else:
             value = value.strip()
             kind = "project" if project_id else "personal"
-            previous = memory_store._find_by_key(
-                conn, kind, project_id, profile, key
-            )
-            if message_id and previous is None and memory_store.forget_epoch(conn, kind, project_id, profile):
-                value = extraction.requested_fact(conn, thread_id, message_id, kind, project_id) or value
+            previous = memory_store._find_by_key(conn, kind, project_id, profile, key)
+            if (
+                message_id
+                and previous is None
+                and memory_store.forget_epoch(conn, kind, project_id, profile)
+            ):
+                value = (
+                    extraction.requested_fact(conn, thread_id, message_id, kind, project_id)
+                    or value
+                )
             dog_name = extraction.dog_name(value)
             previous_name = extraction.dog_name(previous["fact"]) if previous else None
             if previous_name and message_id:
                 correction = extraction.source_dog_correction(conn, thread_id, message_id)
                 if correction and (
-                    extraction.previous_dog_name(correction).casefold() == previous_name["name"].casefold()
+                    extraction.previous_dog_name(correction).casefold()
+                    == previous_name["name"].casefold()
                 ):
                     dog_name = correction
             if dog_name:
@@ -258,7 +274,9 @@ def context(
     try:
         profile, _ = _profile_for_thread(conn, thread_id)
         blocks = [(scope, _scope_state(conn, project_id, profile)) for scope, project_id in scopes]
-        _snapshot.set((thread_id, project, profile, {scope: state[0] for scope, state in blocks}, set()))
+        _snapshot.set(
+            (thread_id, project, profile, {scope: state[0] for scope, state in blocks}, set())
+        )
         retrieval = studio_db.get_app_setting("memory_retrieval_enabled", True) is not False
         if retrieval or profile != memory_store.DEFAULT_PROFILE:
             try:
@@ -394,9 +412,18 @@ def execute(arguments, thread_id):
             try:
                 if not memory_store._find_by_key(conn, scope, project_id, profile, key):
                     automatic = [
-                        row for capture_key in (extraction.DOG_NAME_KEY, extraction.DOG_NAME_CAPTURE_KEY)
-                        if (row := memory_store._find_by_key(conn, scope, project_id, profile, capture_key))
-                        and row["provenance"] == "dreaming" and extraction.dog_name(row["fact"])
+                        row
+                        for capture_key in (
+                            extraction.DOG_NAME_KEY,
+                            extraction.DOG_NAME_CAPTURE_KEY,
+                        )
+                        if (
+                            row := memory_store._find_by_key(
+                                conn, scope, project_id, profile, capture_key
+                            )
+                        )
+                        and row["provenance"] == "dreaming"
+                        and extraction.dog_name(row["fact"])
                     ]
                     if len(automatic) == 1:
                         key = automatic[0]["key"]
@@ -491,7 +518,10 @@ def apply_to_request(payload, resident_context_length = None):
         # Older callers and tests replace ``context`` with a three-argument
         # function. The query only improves ranking, so fall back rather than
         # break the injection path outright.
-        if error.__traceback__.tb_next is not None or "unexpected keyword argument 'query'" not in str(error):
+        if (
+            error.__traceback__.tb_next is not None
+            or "unexpected keyword argument 'query'" not in str(error)
+        ):
             raise
         block = context(thread_id, limit, scheduled)
     messages = list(payload.messages or [])
@@ -502,7 +532,9 @@ def apply_to_request(payload, resident_context_length = None):
             "Background capture, if enabled, runs separately after the chat is saved. "
             "You cannot confirm its results from this reply."
         )
-        block["text"] = f"{memory_guidance}\n\n{selected_text}" if selected_text else memory_guidance
+        block["text"] = (
+            f"{memory_guidance}\n\n{selected_text}" if selected_text else memory_guidance
+        )
     elif not selected_text:
         if (
             getattr(payload, "studio_tool_history", None) is True
@@ -533,7 +565,11 @@ def apply_to_request(payload, resident_context_length = None):
     return selected_text or None
 
 
-def clear(project_id, revision, thread_id = None):
+def clear(
+    project_id,
+    revision,
+    thread_id = None,
+):
     conn = _connection()
     scope = "project:" + project_id if project_id else "personal"
     try:

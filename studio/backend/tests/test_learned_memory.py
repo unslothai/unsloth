@@ -264,7 +264,11 @@ def test_client_contracts_keep_the_memory_tool_out(db, contract):
 
 @pytest.mark.parametrize(
     "fields",
-    [{}, {"enable_tools": False}, {"messages": _history("update_memory"), "studio_tool_history": True}],
+    [
+        {},
+        {"enable_tools": False},
+        {"messages": _history("update_memory"), "studio_tool_history": True},
+    ],
 )
 def test_saved_chats_get_the_memory_tool(db, fields):
     assert _routed(**fields)

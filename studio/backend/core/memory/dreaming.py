@@ -142,7 +142,12 @@ def _messages_since(conn, thread_id: str, since: int, limit: int) -> list[dict]:
         return []
 
 
-def process_thread(conn, thread_id: str, *, profile: str = store.DEFAULT_PROFILE) -> dict:
+def process_thread(
+    conn,
+    thread_id: str,
+    *,
+    profile: str = store.DEFAULT_PROFILE,
+) -> dict:
     checkpoint = _checkpoint(conn, thread_id)
     binding = store.get_binding(conn, subject_type = "thread", subject_id = thread_id)
     if binding and not binding.get("can_write", True):
@@ -264,9 +269,7 @@ def consolidate_scope(
                 "UPDATE memory_records SET status='archived', updated_at=?, revision=revision+1 WHERE id=?",
                 (stamp, row["id"]),
             )
-            store._event(
-                conn, row["id"], "dedupe", "dreaming", {"kept": duplicate["id"]}
-            )
+            store._event(conn, row["id"], "dedupe", "dreaming", {"kept": duplicate["id"]})
             changed += 1
             continue
         by_hash[digest] = row
@@ -330,11 +333,7 @@ def run_once(
 
 
 def _run_once_locked(
-    *,
-    limit: int,
-    force: bool,
-    cancel: threading.Event | None,
-    profile: str | None,
+    *, limit: int, force: bool, cancel: threading.Event | None, profile: str | None
 ) -> dict:
     settings = store.settings()
     profile = profile or settings.get("profile") or store.DEFAULT_PROFILE
@@ -413,7 +412,6 @@ def _inference_running() -> bool:
     """
     try:
         from core.rag import conversation_archive
-
         return int(getattr(conversation_archive, "_inference_depth", 0) or 0) > 0
     except Exception:
         return False
@@ -423,9 +421,7 @@ def maintenance_status() -> dict:
     conn = studio_db.get_connection()
     try:
         data = store.status(conn)
-        row = conn.execute(
-            "SELECT value FROM memory_meta WHERE key='last_dream_at'"
-        ).fetchone()
+        row = conn.execute("SELECT value FROM memory_meta WHERE key='last_dream_at'").fetchone()
         data["last_dream_at"] = int(row[0]) if row else None
         data["worker_running"] = worker_running()
         data["settings"] = store.settings()
@@ -436,7 +432,6 @@ def maintenance_status() -> dict:
 
 def worker_running() -> bool:
     from utils import account_context
-
     state = _workers.get(account_context.current_account_id())
     return bool(state and state.thread and state.thread.is_alive())
 
@@ -483,7 +478,6 @@ def stop_worker(account_id: str | None = None) -> None:
 
 def wake() -> None:
     from utils import account_context
-
     state = _workers.get(account_context.current_account_id())
     if state is not None:
         state.wake.set()

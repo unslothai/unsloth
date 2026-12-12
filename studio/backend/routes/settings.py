@@ -6832,7 +6832,14 @@ def put_learned_memory(
             else:
                 if "value" not in payload.model_fields_set:
                     raise ValueError("Provide a fact, or null to forget it.")
-                chat_memory.update(project_id, payload.key, payload.value, payload.revision, thread_id, user_edit = True)
+                chat_memory.update(
+                    project_id,
+                    payload.key,
+                    payload.value,
+                    payload.revision,
+                    thread_id,
+                    user_edit = True,
+                )
         if payload.enabled is not None:
             studio_db.upsert_app_settings(
                 {"learned_memory_enabled": payload.enabled}, read_back = False
@@ -6907,7 +6914,9 @@ def _memory_scopes(project_id: Optional[str]) -> list[tuple[str, Optional[str]]]
     return [("personal", None)] + ([("project", project_id)] if project_id else [])
 
 
-def _memory_profile(conn, *, thread_id: Optional[str], requested: Optional[str]) -> tuple[str, bool]:
+def _memory_profile(
+    conn, *, thread_id: Optional[str], requested: Optional[str]
+) -> tuple[str, bool]:
     from core.memory import store
 
     settings = store.settings()
@@ -7034,9 +7043,7 @@ def put_memory_record(
                 ).items()
                 if value is not None
             }
-            record = store.update_record(
-                conn, payload.id, patch, revision = payload.revision
-            )
+            record = store.update_record(conn, payload.id, patch, revision = payload.revision)
             if previous["key"] != record["key"]:
                 store.mirror_legacy_forget(conn, {**previous, "fact": None})
         else:
@@ -7048,7 +7055,8 @@ def put_memory_record(
                 project_id = project_id,
                 fact = payload.fact,
                 key = payload.key,
-                category = payload.category or ("preference" if payload.scope == "personal" else "project"),
+                category = payload.category
+                or ("preference" if payload.scope == "personal" else "project"),
                 profile = active_profile,
                 thread_id = thread_id,
                 confidence = payload.confidence if payload.confidence is not None else 0.95,
@@ -7244,7 +7252,6 @@ def get_memory_maintenance(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming
-
     return dreaming.maintenance_status()
 
 
@@ -7255,7 +7262,6 @@ def run_memory_maintenance(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming
-
     dream = dreaming.ensure_worker()
     return dict(started = dream, **dreaming.run_once(limit = max(1, min(8, limit)), force = True))
 
