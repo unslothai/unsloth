@@ -2632,6 +2632,7 @@ async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
     finally:
         if not task.done():
             task.cancel()
+            await asyncio.wait({task})
     raise McpAccessRefused(refused[0])
 
 

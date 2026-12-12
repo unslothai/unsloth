@@ -245,3 +245,25 @@ def test_an_oauth_client_keeps_its_own_401_handling():
     http = sys.modules[type(plain).__module__.split(".")[0]]
     signed_in = mcp_client._tool_http_client_factory(auth = http.Auth())
     assert plain.event_hooks["response"] and not signed_in.event_hooks["response"]
+
+
+def test_a_stopped_session_call_waits_for_its_rpc_to_unwind():
+    cleaned = []
+
+    async def rpc():
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.2)
+            cleaned.append(True)
+
+    async def stop_mid_call():
+        mcp_client.watch_refusals()
+        slot = mcp_client._PostSlot(None)
+        call = asyncio.create_task(mcp_client._enqueued(mcp_client._PostTracker(), slot, rpc()))
+        await asyncio.sleep(0.1)
+        call.cancel()
+        await asyncio.wait({call})
+        return list(cleaned)
+
+    assert asyncio.run(stop_mid_call()) == [True]
