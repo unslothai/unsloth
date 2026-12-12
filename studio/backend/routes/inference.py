@@ -4123,6 +4123,7 @@ from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
     llama_cpp_template_controls,
+    resolve_provider_api_type,
     _client as _external_http_client,
     _is_kimi_k3,
     _is_openai_family_cloud,
@@ -31623,8 +31624,7 @@ def _request_local_image_payloads(payload) -> list[str]:
 
 
 # ── External provider proxy ──────────────────────────────────────
-# Only these helpers translate input_document; generic passthroughs would 400 on it.
-_INPUT_DOCUMENT_PROVIDERS = frozenset({"anthropic", "openai"})
+# Anthropic and Responses translators handle input_document; generic passthroughs would 400.
 
 # Frontend ids "<provider id>:<uuid4>" are 66 chars; OpenAI caps call ids at 64.
 _MINTED_TOOL_CALL_ID_SUFFIX = _re.compile(
@@ -31715,11 +31715,16 @@ def _build_external_messages(
     preserve_thinking: Optional[bool] = None,
 ) -> list[dict]:
     """Strips input_document unless the provider translates it, and image_url unless vision; promote_mcp_images must not be passed as the vision flag."""
-    document_provider = provider_type in _INPUT_DOCUMENT_PROVIDERS or (
-        provider_type == "custom" and api_type == "responses"
+    openai_responses = provider_type == "openai" and (
+        resolve_provider_api_type(provider_type, base_url, api_type) == "responses"
+    )
+    document_provider = (
+        provider_type == "anthropic"
+        or openai_responses
+        or (provider_type == "custom" and api_type == "responses")
     )
     anthropic = provider_type == "anthropic"
-    responses_native_parts = provider_type == "openai" or (
+    responses_native_parts = openai_responses or (
         provider_type == "custom" and api_type == "responses"
     )
     # emit `extra_content` only to endpoints that understand Gemini `thoughtSignature` metadata.
@@ -31839,7 +31844,7 @@ def _build_external_messages(
             ):
                 replay["extra_content"] = {"anthropic": {"content": native["content"]}}
         if (
-            provider_type == "openai"
+            openai_responses
             and not emit_message_extra_content
             and msg.role == "assistant"
             and isinstance(msg.extra_content, dict)
@@ -33087,6 +33092,41 @@ async def _proxy_to_external_provider(
             status_code = 400,
             detail = "Either provider_id or provider_type is required for external provider routing.",
         )
+    _provider_info_entry = get_provider_info(provider_type)
+    if _provider_info_entry is None or (managed is None and _provider_info_entry.get("managed")):
+        raise HTTPException(
+            status_code = 400,
+            detail = f"Unknown provider type: {provider_type}",
+        )
+    if not base_url:
+        base_url = get_base_url(provider_type)
+    if not base_url:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"Base URL is required for provider type: {provider_type}",
+        )
+    # Validate the proxy destination before the API key is decrypted, so a
+    # refused target never sees a credential. A managed upstream is Unsloth's own loopback.
+    if managed is None:
+        try:
+            base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from None
+    # Resolve once, from the effective URL (registry default applied, validated), so routing,
+    # message shape, reasoning and usage all agree with the client.
+    api_type = resolve_provider_api_type(provider_type, base_url, api_type)
+    if api_type == "chat_completions" and provider_type == "openai":
+        # Chat Completions has no portable document part. Fail loudly instead of silently
+        # dropping user content; the same request works on a Responses connection.
+        for message in payload.messages:
+            content = message.content
+            if isinstance(content, list) and any(
+                getattr(part, "type", None) == "input_document" for part in content
+            ):
+                raise HTTPException(
+                    status_code = 400,
+                    detail = "This OpenAI-compatible connection uses Chat Completions, which cannot carry document parts. Use a Responses connection or send the document as text.",
+                )
     _refuse_decision_connection(provider_type, api_type)
     if _request_has_video(payload):
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
@@ -33162,26 +33202,6 @@ async def _proxy_to_external_provider(
                 param = "confirm_tool_calls",
             ),
         )
-    _provider_info_entry = get_provider_info(provider_type)
-    if _provider_info_entry is None or (managed is None and _provider_info_entry.get("managed")):
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Unknown provider type: {provider_type}",
-        )
-    if not base_url:
-        base_url = get_base_url(provider_type)
-    if not base_url:
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Base URL is required for provider type: {provider_type}",
-        )
-    # Validate the proxy destination before the API key is decrypted, so a
-    # refused target never sees a credential. A managed upstream is Unsloth's own loopback.
-    if managed is None:
-        try:
-            base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
-        except ValueError as exc:
-            raise HTTPException(status_code = 400, detail = str(exc)) from None
 
     if provider_type == "openai_codex":
         from core.inference.openai_codex_auth import (

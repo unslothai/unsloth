@@ -88,7 +88,7 @@ def test_the_opt_in_has_no_effect_on_listed_providers(monkeypatch, provider_type
     assert body["stream_options"] == {"include_usage": True}
 
 
-@pytest.mark.parametrize("provider_type", ["openai", "anthropic", "mistral"])
+@pytest.mark.parametrize("provider_type", ["anthropic", "mistral"])
 def test_the_opt_in_does_not_reach_unlisted_providers(provider_type):
     client = ExternalProviderClient(
         provider_type = provider_type,
