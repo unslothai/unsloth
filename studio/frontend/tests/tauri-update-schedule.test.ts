@@ -34,6 +34,8 @@ interface HookHarnessOptions {
   updateConfirmed?: boolean | (() => boolean);
   engineUpdateInFlight?: () => boolean;
   bundleStates?: BundleState[];
+  target?: "local" | "remote";
+  installFails?: boolean;
 }
 
 function createEventTarget() {
@@ -244,6 +246,8 @@ function hookHarness(
     updateConfirmed = true,
     engineUpdateInFlight = () => false,
     bundleStates = [{ version: null, downloaded: false, downloading: false }],
+    target = "local",
+    installFails = false,
   }: HookHarnessOptions = {},
 ) {
   const browser = installBrowserClock();
@@ -256,6 +260,7 @@ function hookHarness(
   let polls = 0;
   let relaunches = 0;
   let backendUpdates = 0;
+  const commands: string[] = [];
   const events = new Map<string, Set<(event: { payload: unknown }) => void>>();
   const emit = (name: string, payload?: unknown) => {
     for (const callback of events.get(name) ?? []) callback({ payload });
@@ -277,7 +282,17 @@ function hookHarness(
     useTauriUpdate: () => UpdateController;
   }>(new URL("../src/hooks/use-tauri-update.ts", import.meta.url), {
     react: host.react,
-    "@/lib/api-base": { isTauri: tauri },
+    "@/lib/api-base": {
+      isTauri: tauri,
+      getApiTarget: () =>
+        target === "remote"
+          ? {
+              kind: "remote",
+              profileId: "office",
+              baseUrl: "https://studio.example.com",
+            }
+          : { kind: "local", port: 0 },
+    },
     "@/lib/desktop-update-activity": { engineUpdateInFlight },
     "@/lib/tauri-diagnostics": {
       copySupportDiagnostics: async () => ({ copied: true }),
@@ -302,7 +317,10 @@ function hookHarness(
         download.started += 1;
         return Promise.resolve();
       },
-      installDesktopUpdate: () => Promise.resolve(),
+      installDesktopUpdate: () =>
+        installFails
+          ? Promise.reject(new Error("shell install failed"))
+          : Promise.resolve(),
       listenDesktopUpdateDownload: (
         version: string,
         onProgress: (percent: number) => void,
@@ -319,6 +337,7 @@ function hookHarness(
     "@/lib/toast": { toast: { error: () => undefined } },
     "@tauri-apps/api/core": {
       invoke: async (command: string) => {
+        commands.push(command);
         if (command === "desktop_update_policy") {
           return {
             mode: "in_app",
@@ -339,6 +358,8 @@ function hookHarness(
         }
         if (command === "set_renderer_activity") return undefined;
         if (command === "mark_in_app_relaunch") return undefined;
+        if (command === "resume_desktop_update_cleanup") return undefined;
+        if (command === "start_server") return undefined;
         throw new Error(`unexpected invoke: ${command}`);
       },
     },
@@ -374,6 +395,7 @@ function hookHarness(
     progressUpdates: host.progressUpdates,
     relaunches: () => relaunches,
     backendUpdates: () => backendUpdates,
+    commands: () => commands,
     statusUpdates: host.statusUpdates,
   };
 }
@@ -509,6 +531,47 @@ test("retries keep the engine snapshot and a fresh install takes a new one", asy
   await hook.controller.installUpdate();
   assert.equal(hook.backendUpdates(), 3);
   assert.deepEqual(snapshots, [true, false]);
+});
+
+test("a remote app update skips the local backend phase and starts no server", async (t) => {
+  const hook = hookHarness(t, { target: "remote" });
+  hook.browser.fireTimeouts(STARTUP_DELAY_MS);
+  await settle();
+  assert.equal(hook.statusUpdates.at(-1), "available");
+
+  await hook.controller.installUpdate();
+  await settle();
+
+  for (const command of [
+    "confirm_backend_update",
+    "start_backend_update",
+    "start_server",
+    "stop_server",
+  ]) {
+    assert.equal(
+      hook.commands().includes(command),
+      false,
+      `remote update invoked local backend command ${command}`,
+    );
+  }
+  assert.equal(hook.relaunches(), 1, "the shell update did not finish");
+});
+
+test("a failed remote shell update recovers without starting a local backend", async (t) => {
+  const hook = hookHarness(t, {
+    target: "remote",
+    backendUpdate: "completes",
+    installFails: true,
+  });
+  hook.browser.fireTimeouts(STARTUP_DELAY_MS);
+  await settle();
+
+  await hook.controller.installUpdate();
+  await settle();
+
+  assert.equal(hook.commands().includes("start_server"), false);
+  assert.equal(hook.commands().includes("start_backend_update"), false);
+  assert.equal(hook.statusUpdates.at(-1), "error");
 });
 
 test("a bundle download the update did not start reports its progress", async (t) => {

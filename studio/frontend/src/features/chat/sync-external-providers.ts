@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: restore saved MLX connections to the MLX preset.
 
 import {
   reconcileLegacyProviderKeys,
@@ -115,15 +116,24 @@ export function resolveUiProviderTypeFromConfig(
   configBaseUrl: string | null | undefined,
   _registryRows: ProviderRegistryEntry[],
   _existingProviderType: string | undefined,
+  meshNodeId?: string | null,
 ): string {
+  if (meshNodeId) {
+    return "unsloth";
+  }
   if (configProviderType === "gemini" && isVertexBaseUrl(configBaseUrl)) {
     return "vertex";
   }
-  if (
-    configProviderType === LEGACY_CUSTOM_PROVIDER_TYPE &&
-    (configDisplayName ?? "").trim().toLowerCase() === "sglang"
-  ) {
-    return "sglang";
+  if (configProviderType === LEGACY_CUSTOM_PROVIDER_TYPE) {
+    const displayName = (configDisplayName ?? "").trim().toLowerCase();
+    const matchingPreset = CUSTOM_PROVIDER_PRESETS.find(
+      (preset) =>
+        preset.displayName.toLowerCase() === displayName &&
+        toExternalBackendProviderType(preset.providerType) === LEGACY_CUSTOM_PROVIDER_TYPE,
+    );
+    if (matchingPreset) {
+      return matchingPreset.providerType;
+    }
   }
   if (configProviderType !== CUSTOM_BACKEND_PROVIDER_TYPE) {
     return configProviderType;
@@ -293,6 +303,7 @@ export async function syncExternalProvidersFromBackend(
         config.base_url,
         registryRows,
         existing?.providerType,
+        config.mesh_node_id,
       );
       const createdAt = Number.isFinite(Date.parse(config.created_at))
         ? Date.parse(config.created_at)

@@ -1,13 +1,24 @@
-import { apiUrl, isTauri } from "@/lib/api-base";
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: keep remote hub health separate from local native path-lease readiness.
+
+import { apiUrl, getApiTarget, isTauri } from "@/lib/api-base";
 import { useEffect, useState } from "react";
 
 const MAX_READINESS_POLLS = 720;
 
 export function useNativePathLeasesSupported(): boolean {
   const [supported, setSupported] = useState(false);
+  const [readyTargetKey, setReadyTargetKey] = useState<string | null>(null);
+  const target = getApiTarget();
+  const targetKey =
+    target.kind === "local"
+      ? `local:${target.port}`
+      : `remote:${target.profileId}:${target.baseUrl}`;
+  const localTargetKey = target.kind === "local" ? targetKey : null;
 
   useEffect(() => {
-    if (!isTauri) return;
+    if (!isTauri || !localTargetKey) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
@@ -31,6 +42,7 @@ export function useNativePathLeasesSupported(): boolean {
             const usable = await invoke<boolean>("native_path_leases_usable");
             if (disposed) return;
             if (usable) setSupported(true);
+            if (usable) setReadyTargetKey(localTargetKey);
             else check(5000);
           })
           .catch(() => {
@@ -45,7 +57,7 @@ export function useNativePathLeasesSupported(): boolean {
       if (timer) clearTimeout(timer);
       controller?.abort();
     };
-  }, []);
+  }, [targetKey, localTargetKey]);
 
-  return supported;
+  return supported && localTargetKey !== null && readyTargetKey === localTargetKey;
 }

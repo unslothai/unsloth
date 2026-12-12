@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: cover remote profile session storage boundaries.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -33,6 +34,16 @@ const { runtimeRegistry } = await import(
 const { publishStagedQueue, useStagedDownloadQueues } = await import(
   "../src/features/hub/download-manager/staged-download-queue.ts"
 );
+const { resetApiBase } = await import(
+  "../src/lib/api-base.ts"
+);
+const { setRemoteApiBase } = await import(
+  "../src/lib/api-target.ts"
+);
+const {
+  PROFILE_SESSION_STORAGE_PREFIX,
+  writeProfileSession,
+} = await import("../src/features/auth/profile-sessions.ts");
 
 const boundaries: [
   string,
@@ -99,3 +110,75 @@ for (const [name, eventType, event] of boundaries) {
     }
   });
 }
+
+test("a remote session change clears downloads, but refresh and another profile do not", async () => {
+  const profileKey = PROFILE_SESSION_STORAGE_PREFIX + JSON.stringify("hub-a");
+  const otherKey = PROFILE_SESSION_STORAGE_PREFIX + JSON.stringify("hub-b");
+  const job = {
+    key: jobKeyOf("model", "private-org/private-model", "Q4_K_M"),
+    kind: "model" as const,
+    repoId: "private-org/private-model",
+    variant: "Q4_K_M",
+    state: "running" as const,
+    downloadedBytes: 1_024,
+    completedBytes: 0,
+    completeOnDisk: false,
+    expectedBytes: 4_096,
+    fraction: 0.25,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    error: null,
+    startedAt: 1,
+    transport: "http" as const,
+  };
+  setRemoteApiBase("hub-a", "https://a.example.com");
+  try {
+    writeProfileSession("hub-a", {
+      accessToken: "a-access",
+      refreshToken: "a-refresh",
+      sessionMark: "a-mark",
+    });
+    writeProfileSession("hub-b", {
+      accessToken: "b-access",
+      refreshToken: "b-refresh",
+      sessionMark: "b-mark",
+    });
+    putJob(job);
+    const before = store.get(profileKey) ?? null;
+    writeProfileSession("hub-a", {
+      accessToken: "a-rotated-access",
+      refreshToken: "a-rotated-refresh",
+      sessionMark: "a-mark",
+    });
+    fireWindowEvent("storage", {
+      key: profileKey,
+      oldValue: before,
+      newValue: store.get(profileKey),
+    });
+    assert.equal(getState().jobs[job.key]?.state, "running");
+
+    fireWindowEvent("storage", {
+      key: otherKey,
+      oldValue: store.get(otherKey),
+      newValue: null,
+    });
+    assert.equal(getState().jobs[job.key]?.state, "running");
+
+    const rotated = store.get(profileKey) ?? null;
+    writeProfileSession("hub-a", {
+      accessToken: "a-next-access",
+      refreshToken: "a-next-refresh",
+      sessionMark: "a-next-mark",
+    });
+    fireWindowEvent("storage", {
+      key: profileKey,
+      oldValue: rotated,
+      newValue: store.get(profileKey),
+    });
+    assert.deepEqual(getState().jobs, {});
+  } finally {
+    resetApiBase();
+    controller.__resetDownloadManagerForTests();
+    await useDownloadManagerStore.persist.clearStorage();
+  }
+});

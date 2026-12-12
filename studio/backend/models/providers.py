@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified 2026-11-26: expose managed mesh-node identity on saved connections.
 
 """Pydantic schemas for the external LLM providers API."""
 
@@ -435,6 +436,10 @@ class ProviderResponse(BaseModel):
     shared_by_owner: bool = Field(
         False,
         description = "The installation owner shared this connection; this account can use but not edit it",
+    )
+    mesh_node_id: Optional[str] = Field(
+        None,
+        description = "Managed Studio mesh node ID; absent for passive external connections",
     )
     created_at: str = Field(..., description = "ISO 8601 creation timestamp")
     updated_at: str = Field(..., description = "ISO 8601 last-update timestamp")

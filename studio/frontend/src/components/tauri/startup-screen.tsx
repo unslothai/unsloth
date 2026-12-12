@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: a failed remote hub offers retry, sign-in, and explicit local recovery.
 
 import { DiagnosticsCopyActions } from "@/components/tauri/diagnostics-copy-actions";
 import InstallLocation from "@/components/tauri/install-location";
@@ -43,6 +44,14 @@ interface StartupScreenProps {
   onApproveElevation: () => void;
   onStartServer: () => void;
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
+  /** Present only when a remote hub failed; local startup keeps the ordinary error screen. */
+  remoteRecovery?: {
+    retry: () => void;
+    signIn: () => void;
+    useLocal: () => void;
+    profileName: string;
+    hubUrl: string;
+  } | null;
 }
 
 const EASE_OUT_QUART: [number, number, number, number] = [0.165, 0.84, 0.44, 1];
@@ -506,6 +515,54 @@ function ErrorContent({
   );
 }
 
+function RemoteRecoveryContent({
+  error,
+  profileName,
+  hubUrl,
+  onRetry,
+  onSignIn,
+  onUseLocal,
+  onCopyDiagnostics,
+}: {
+  error: string | null;
+  profileName: string;
+  hubUrl: string;
+  onRetry: () => void;
+  onSignIn: () => void;
+  onUseLocal: () => void;
+  onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
+}) {
+  return (
+    <>
+      <Logo />
+      <div className="mt-8 flex flex-col items-center gap-2">
+        <p className="text-sm font-medium text-destructive">
+          Can&apos;t connect to {profileName}
+        </p>
+        <p className="max-w-md break-all text-center text-xs text-muted-foreground">
+          {hubUrl}
+        </p>
+        {error && (
+          <p className="max-w-md text-center text-xs text-muted-foreground">{error}</p>
+        )}
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <DiagnosticsCopyActions onCopyDiagnostics={onCopyDiagnostics}>
+            <Button variant="dark" size="hero" onClick={onRetry}>
+              Retry connection
+            </Button>
+          </DiagnosticsCopyActions>
+          <Button variant="muted" size="hero" onClick={onSignIn}>
+            Sign in
+          </Button>
+          <Button variant="muted" size="hero" onClick={onUseLocal}>
+            Use this computer
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 export function StartupScreen({
@@ -524,6 +581,7 @@ export function StartupScreen({
   onApproveElevation,
   onStartServer,
   onCopyDiagnostics,
+  remoteRecovery = null,
 }: StartupScreenProps) {
   function renderContent() {
     switch (status) {
@@ -580,7 +638,17 @@ export function StartupScreen({
       case "stopped":
         return <StoppedContent onStartServer={onStartServer} />;
       case "error":
-        return (
+        return remoteRecovery ? (
+          <RemoteRecoveryContent
+            error={error}
+            profileName={remoteRecovery.profileName}
+            hubUrl={remoteRecovery.hubUrl}
+            onRetry={remoteRecovery.retry}
+            onSignIn={remoteRecovery.signIn}
+            onUseLocal={remoteRecovery.useLocal}
+            onCopyDiagnostics={onCopyDiagnostics}
+          />
+        ) : (
           <ErrorContent
             error={error}
             onRetry={onRetry}

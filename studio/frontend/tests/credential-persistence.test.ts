@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: follow session-start detection through the active profile record.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -703,7 +704,7 @@ test("credential gate follows authentication session transitions", () => {
     rootSource,
     /\{active && !ready \? <RouteFallback \/> : children\}/,
   );
-  assert.match(sessionSource, /const sessionStarted = !localStorage\.getItem\(AUTH_TOKEN_KEY\)/);
+  assert.match(sessionSource, /const sessionStarted = !current\.accessToken/);
   assert.match(sessionSource, /dispatchEvent\(new Event\(AUTH_SESSION_STORED_EVENT\)\)/);
   assert.match(sessionSource, /authSessionEpoch \+= 1/);
   assert.match(BOOTSTRAP, /const sessionEpoch = getAuthSessionEpoch\(\)/);

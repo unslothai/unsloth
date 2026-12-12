@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: permit explicitly configured remote hub origins in Desktop connect-src.
+// Modified 2026-11-27: restore the public remote-profile origin mirror before webview creation.
+// Modified 2026-11-27: register native pre-CSP Studio hub verification.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_layout;
@@ -48,6 +54,7 @@ mod native_vibrancy;
 mod preflight;
 mod process;
 mod process_identity;
+mod remote_profiles;
 mod renderer_recovery;
 mod shell_path;
 mod spellcheck_language;
@@ -2158,10 +2165,19 @@ fn configured_hf_endpoints() -> Vec<String> {
         .collect();
     // An adopted backend may have been started with an HF_ENDPOINT this process lacks.
     raw.extend(desktop_backend_owner::recorded_hf_endpoints());
-    csp_sources_from(raw)
+    csp_sources_from(raw, false)
 }
 
-fn csp_sources_from(raw: Vec<String>) -> Vec<String> {
+/// Semicolon-separated, user-configured Studio hubs. Each entry is reduced to one explicit origin.
+fn configured_hub_endpoints() -> Vec<String> {
+    let raw = std::env::var("UNSLOTH_STUDIO_HUB_URLS").unwrap_or_default();
+    csp_sources_from(
+        raw.split(';').map(str::to_string).collect(),
+        true,
+    )
+}
+
+fn csp_sources_from(raw: Vec<String>, allow_remote_http: bool) -> Vec<String> {
     let mut sources: Vec<String> = Vec::new();
     for value in raw {
         let value = value.trim().to_string();
@@ -2175,7 +2191,7 @@ fn csp_sources_from(raw: Vec<String>) -> Vec<String> {
             Some((scheme, rest)) => format!("{scheme}://{rest}"),
             None => trimmed.to_string(),
         };
-        if !is_usable_csp_source(&normalised) {
+        if !is_usable_csp_source_with_policy(&normalised, allow_remote_http) {
             continue;
         }
         let source = csp_origin_of(&normalised);
@@ -2235,6 +2251,10 @@ fn csp_origin_of(endpoint: &str) -> String {
 
 /// Mirrors `utils/hf_endpoint.py::_sanitize`, so the CSP and /api/health agree.
 fn is_usable_csp_source(endpoint: &str) -> bool {
+    is_usable_csp_source_with_policy(endpoint, false)
+}
+
+fn is_usable_csp_source_with_policy(endpoint: &str, allow_remote_http: bool) -> bool {
     let (scheme, authority) = match split_scheme(endpoint) {
         Some((scheme, rest)) if scheme == "http" || scheme == "https" => (scheme, rest),
         _ => return false,
@@ -2259,8 +2279,9 @@ fn is_usable_csp_source(endpoint: &str) -> bool {
     if host.contains('*') {
         return false;
     }
-    // Hub calls carry the user's token: http off-box puts it on the wire.
-    if scheme == "http" && !is_loopback_host(host) {
+    // HF calls carry the user's token: keep their HTTP sources loopback-only. A Studio hub may
+    // deliberately use HTTP on a user-managed private transport, but only as an explicit origin.
+    if scheme == "http" && !allow_remote_http && !is_loopback_host(host) {
         return false;
     }
     // "javascript:alert(1)" arrives as "https://javascript:alert(1)".
@@ -2331,6 +2352,19 @@ fn extend_csp_with_hf_endpoints<R: tauri::Runtime>(context: &mut tauri::Context<
     }
 }
 
+/// Remote hubs extend only fetches: media and frame policy remain separate and default-src is untouched.
+fn extend_csp_with_hub_endpoints<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
+    let endpoints = configured_hub_endpoints();
+    if endpoints.is_empty() {
+        return;
+    }
+    if let Some(tauri::utils::config::Csp::Policy(policy)) =
+        context.config_mut().app.security.csp.as_mut()
+    {
+        append_connect_sources(policy, &endpoints);
+    }
+}
+
 fn main() {
     // AppRun's host-stack probe: answer and exit before anything else loads or logs.
     #[cfg(target_os = "linux")]
@@ -2353,6 +2387,9 @@ fn main() {
 
     let mut context = tauri::generate_context!();
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
+    if let Some(dir) = config_dir.as_deref() {
+        remote_profiles::load_hub_urls_into_environment(dir);
+    }
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
@@ -2537,6 +2574,7 @@ fn main() {
     windows_job::initialize();
 
     extend_csp_with_hf_endpoints(&mut context);
+    extend_csp_with_hub_endpoints(&mut context);
     // Restore while hidden, else the 760x560 setup size overwrites the saved layout.
     let restore_initial_layout = dirs::config_dir().is_some_and(|dir| {
         app_layout::should_restore_initial_window_state(
@@ -2675,6 +2713,8 @@ fn main() {
             desktop_auth::desktop_auth,
             desktop_auth::desktop_mark_signed_out,
             desktop_auth::desktop_clear_signed_out,
+            remote_profiles::sync_remote_profiles,
+            remote_profiles::verify_remote_hub,
             desktop_update_policy::check_desktop_manual_update,
             desktop_update_policy::desktop_update_policy,
             desktop_updater::check_desktop_update,
@@ -3033,15 +3073,35 @@ mod tests {
     }
 
     #[test]
+    fn explicit_hub_policy_allows_plain_http_without_relaxing_hf_policy() {
+        let raw = vec![
+            "https://studio.example.com/".to_string(),
+            "http://100.100.23.23:8000/".to_string(),
+            "http://user:password@100.100.23.24:8000/".to_string(),
+        ];
+        assert_eq!(
+            csp_sources_from(raw.clone(), false),
+            vec!["https://studio.example.com"]
+        );
+        assert_eq!(
+            csp_sources_from(raw, true),
+            vec!["https://studio.example.com", "http://100.100.23.23:8000"]
+        );
+    }
+
+    #[test]
     fn csp_sources_are_normalised_and_deduplicated() {
-        let sources = csp_sources_from(vec![
-            "https://hf-mirror.com".to_string(),
-            "HTTPS://hf-mirror.com/".to_string(),
-            "hf-mirror.com".to_string(),
-            "  ".to_string(),
-            "http://192.168.1.10".to_string(),
-            "https://ds.internal/hf".to_string(),
-        ]);
+        let sources = csp_sources_from(
+            vec![
+                "https://hf-mirror.com".to_string(),
+                "HTTPS://hf-mirror.com/".to_string(),
+                "hf-mirror.com".to_string(),
+                "  ".to_string(),
+                "http://192.168.1.10".to_string(),
+                "https://ds.internal/hf".to_string(),
+            ],
+            false,
+        );
         assert_eq!(sources, vec!["https://hf-mirror.com", "https://ds.internal"]);
     }
 

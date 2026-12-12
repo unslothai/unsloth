@@ -109,10 +109,11 @@ test("the completion payload carries user_message_id on the local and external t
     adapter,
     /\? \{ session_id: sandboxSessionId \}\s*: \{\}\),\s*\.\.\.userMessageIdField,/,
   );
-  // The durable run posts the same requestPayload, so the field rides inside it, not beside it.
+  // The durable run posts the guarded requestPayload, so the field rides inside it,
+  // not beside it.
   assert.match(
     adapter,
-    /userMessageId: generationUserMessage!\.id,\s*assistantMessageId: unstable_assistantMessageId!,\s*requestPayload,/,
+    /userMessageId: generationUserMessage!\.id,\s*assistantMessageId: unstable_assistantMessageId!,\s*requestPayload: durablePayload,/,
   );
 });
 

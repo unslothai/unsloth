@@ -27,7 +27,10 @@ const accountUrl = new URL(
   "../src/features/auth/account-session.ts",
   import.meta.url,
 );
-const base = { apiUrl: (path: string) => path };
+const base = {
+  apiUrl: (path: string) => path,
+  getApiTarget: () => ({ kind: "local", port: 8888 }),
+};
 const token = {
   access_token: "access",
   refresh_token: "refresh",
@@ -107,6 +110,7 @@ function mountForm(
     "@/components/app-readiness": { useAppShellReadySignal: () => () => {} },
     "@/lib/api-base": desktop ? { ...base, isTauri: true } : base,
     "@/lib/format-fastapi-error": formatFastApiError,
+    "../connection-profiles": { requestLocalConnection: () => undefined },
     "../tauri-auto-auth": {
       clearDesktopSignedOut: async () => {
         desktop?.calls.push("clear");

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: read health authentication from the active profile-scoped session.
 
-import { apiUrl, getApiPort, isTauri } from "@/lib/api-base";
+import { apiUrl, getApiPort, getApiTarget, isTauri } from "@/lib/api-base";
+// eslint-disable-next-line no-restricted-imports -- Leaf storage module; the auth barrel cycles here.
+import { readProfileSession } from "@/features/auth/profile-sessions";
 import { DEFAULT_HF_ENDPOINT, setHfEndpoints, setHubPageLinks } from "@/lib/hf-endpoint";
 import {
   isDetectionDeferred,
@@ -173,11 +176,15 @@ let sharedHealthRead: {
 } | null = null;
 
 function readAuthToken(): string | null {
-  // device_type is only reported to authed callers. Read the token directly: importing
-  // features/auth would cycle.
-  return typeof window === "undefined"
-    ? null
-    : localStorage.getItem("unsloth_auth_token");
+  // device_type is only reported to authed callers. Use the storage-only profile reader:
+  // importing the complete session facade would cycle.
+  if (typeof window === "undefined") return null;
+  const target = getApiTarget();
+  return readProfileSession(
+    target.kind === "remote" ? target.profileId : null,
+    undefined,
+    target.kind === "remote" ? target.baseUrl : undefined,
+  ).accessToken;
 }
 
 // `force` re-reads /api/health even if cached, to pick up a late-arriving tunnel URL.
@@ -189,7 +196,9 @@ export async function fetchDeviceType(options?: {
   if (fetched && !options?.force && !options?.detectHardware)
     return usePlatformStore.getState().deviceType;
   // Desktop before server-port: port 0 never connects, so take the refused-fetch fallback.
-  if (isTauri && getApiPort() === null) {
+  // A remote target has no local port by design; it must still read its hub's health
+  // verdict instead of reporting this computer's platform.
+  if (isTauri && getApiTarget().kind === "local" && getApiPort() === null) {
     return localPlatformFallback(options?.force);
   }
   if (options?.detectHardware) return readHealth({ ...options, force: true });

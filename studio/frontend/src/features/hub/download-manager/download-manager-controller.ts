@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: clear downloads on active-profile session storage boundaries.
 
 import {
   AUTH_SESSION_CLEARED_EVENT,
-  AUTH_SESSION_MARK_KEY,
   AUTH_SESSION_STORED_EVENT,
-  AUTH_TOKEN_KEY,
+  isAuthSessionBoundaryEvent,
 } from "@/features/auth";
 import { isTauri } from "@/lib/api-base";
 import { resetDownloadApiAdapterState } from "./download-api-adapter";
@@ -69,12 +69,7 @@ function clearWebSessionDownloads(): void {
 }
 
 function handleAuthStorageChange(event: StorageEvent): void {
-  if (
-    event.key === AUTH_SESSION_MARK_KEY ||
-    (event.key === AUTH_TOKEN_KEY && event.newValue === null)
-  ) {
-    clearWebSessionDownloads();
-  }
+  if (isAuthSessionBoundaryEvent(event)) clearWebSessionDownloads();
 }
 
 if (typeof window !== "undefined") {

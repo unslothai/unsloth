@@ -62,6 +62,7 @@ function runRetry(status: string, forced: boolean): Run {
     setElevationPackages: noop,
     setExternalServerPort: noop,
     stopExternalServerPoll: noop,
+    stopRemoteHubHealthPoll: noop,
     stopManagedEnvironmentWait: noop,
   };
   const keys = Object.keys(scope);
