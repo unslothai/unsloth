@@ -371,6 +371,7 @@ Cap Unsloth's native CPU thread pools on high-core hosts at launch: `UNSLOTH_CPU
 | Variable | Local flag | Effect |
 | --- | --- | --- |
 | `UNSLOTH_TORCH_INDEX_FAMILY=cpu` | | Set the PyTorch index family, e.g. `cpu` or `rocm7.2`. |
+| `UNSLOTH_TORCH_INDEX_URL=https://...` | | Use a full PyTorch index URL instead; it takes precedence over the family. |
 | `UNSLOTH_ISOLATE_UV_CACHE=1` | `--isolated-uv-cache` | Keep the package cache under the Studio directory instead of reusing an existing uv cache. Slower first download; an explicit `UV_CACHE_DIR` still wins. |
 | `UNSLOTH_INSTALL_NO_ROLLBACK=1` | `--no-rollback` | Discard the previous environment immediately on reinstall. Needs disk room for one environment instead of two, but a failed install cannot be undone. |
 | `UNSLOTH_NPM_REGISTRY=https://...` | | Point the frontend build at a corporate npm mirror or proxy (`./install.sh --local`). |
@@ -383,6 +384,24 @@ Setup also installs [audio.cpp](https://github.com/0xShug0/audio.cpp) (prebuilt 
 - `AUDIOCPP_SERVER_PATH=/path/to/audiocpp_server` uses your own build.
 
 </details>
+
+#### NVIDIA and AMD GPUs in one machine:
+
+Each engine picks its own GPU:
+- PyTorch (training, image, video): one install drives one vendor, and the installer picks CUDA.
+- llama.cpp (GGUF chat and vision): Settings > System and Engine > GGUF inference engine > Compute backend. Vulkan sees both cards; to pin a model to one, tick it under GPUs in the model's load settings. ROCm needs the HIP SDK on Windows, or ROCm and the `render` and `video` groups on Linux.
+- audio.cpp (speech, music, speech-to-text): the CUDA build, on the NVIDIA card.
+
+To move PyTorch to the AMD card (the NVIDIA card is then not used for it):
+```bash
+curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_FORCE_ROCM_TORCH=1 sh
+```
+```powershell
+$env:UNSLOTH_FORCE_ROCM_TORCH=1; irm https://unsloth.ai/install.ps1 | iex
+```
+In Unsloth Desktop, launch it with `UNSLOTH_FORCE_ROCM_TORCH=1` set, then use Settings > General > Repair installation.
+
+ROCm also reads `CUDA_VISIBLE_DEVICES` when `HIP_VISIBLE_DEVICES` is unset, so `CUDA_VISIBLE_DEVICES=""` hides the AMD cards too. Pick AMD cards with `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES`.
 
 #### Uninstall
 
