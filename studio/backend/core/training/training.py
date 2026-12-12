@@ -2008,6 +2008,11 @@ class TrainingBackend:
             from .rocm_blas_env import worker_blas_env
 
             cache_env.update(worker_blas_env(config, hf_token))
+            try:
+                from utils.rocm_pal_env import training_worker_copy_serialize_env
+                cache_env.update(training_worker_copy_serialize_env())
+            except Exception:
+                pass
 
             try:
                 with (
@@ -2712,6 +2717,11 @@ class TrainingBackend:
 
                 cache_env = get_hf_cache_paths().child_env({})
                 cache_env.update(worker_blas_env(config))
+            try:
+                from utils.rocm_pal_env import training_worker_copy_serialize_env
+                cache_env = {**cache_env, **training_worker_copy_serialize_env()}
+            except Exception:
+                pass
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 

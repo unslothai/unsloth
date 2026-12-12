@@ -40,6 +40,25 @@ def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
     return True
 
 
+def training_worker_copy_serialize_env(environ: Optional[MutableMapping[str, str]] = None) -> dict:
+    """Env for an LLM training worker: ``AMD_SERIALIZE_COPY=0`` when the inherited 3 is Studio's own default.
+
+    3 waits on every copy, which made a Windows gfx1151 Qwen3-1.7B LoRA step 13% slower with bit-identical
+    weights; ``PAL_DISABLE_SDMA`` (the copy-ordering fix) stays. An explicit 0, not a removal, since
+    ``core.inference`` re-applies the default to an env without it. A user's value is kept. Never raises.
+    """
+    env = os.environ if environ is None else environ
+    try:
+        if (
+            env.get(AMD_SERIALIZE_COPY_MARKER_ENV) == "1"
+            and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT
+        ):
+            return {AMD_SERIALIZE_COPY_ENV: "0"}
+    except Exception:  # noqa: BLE001 - a spawn default must never stop a training start
+        pass
+    return {}
+
+
 def _installed_torch_version() -> Optional[str]:
     """The installed torch distribution's version string, read from metadata (torch is not imported)."""
     try:
