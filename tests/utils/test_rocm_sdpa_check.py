@@ -171,6 +171,24 @@ def test_rerouted_xformers_call_skips_refused_kernels(rocm):
     assert seen == [(False, True, True)]
 
 
+def test_hugging_face_sdpa_skips_refused_kernels(rocm):
+    """FastModel / full finetuning attention (and its compiled decoder blocks) is transformers'
+    sdpa_attention_forward, which calls torch.nn.functional.scaled_dot_product_attention itself."""
+    sdpa_attention = pytest.importorskip("transformers.integrations.sdpa_attention")
+    verdict, seen = rocm
+    getattr(ad, "_install_rocm_sdpa_guard", lambda: None)()
+    module = torch.nn.Module()
+    module.is_causal = True
+    module.num_key_value_groups = 2
+    Q, K, V = _qkv()
+    sdpa_attention.sdpa_attention_forward(module, Q, K, V, None)
+    verdict.update(flash = False, efficient = False)
+    sdpa_attention.sdpa_attention_forward(module, Q, K, V, None)
+    before = _flags()
+    assert seen == [before, (False, False, True)], seen
+    assert _flags() == before
+
+
 def test_dispatch_has_no_unguarded_sdpa_call():
     """Every SDPA call in the dispatch goes through its guarded scaled_dot_product_attention, so a
     new direct torch call (or an alias of it) cannot run kernels the ROCm self-check refused."""
@@ -196,8 +214,8 @@ def test_dispatch_has_no_unguarded_sdpa_call():
         parent = parents.get(node)
         if isinstance(parent, ast.Attribute) and parent.attr == "__doc__":
             continue  # reads the docstring, runs nothing
-        if function_of(node) == "scaled_dot_product_attention":
-            continue  # the guarded wrapper itself
+        if function_of(node) in ("scaled_dot_product_attention", "_install_rocm_sdpa_guard"):
+            continue  # the guarded wrappers themselves
         direct.append((node.lineno, function_of(node)))
     assert not direct, f"{path.name}: SDPA reached without the ROCm guard at {direct}"
 

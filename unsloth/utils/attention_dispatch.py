@@ -3178,6 +3178,35 @@ def _run_attention(
         return out if cp_out_dtype is None else out.to(cp_out_dtype)
 
 
+_ROCM_SDPA_GUARD_FLAG = "_unsloth_rocm_sdpa_guard"
+
+
+def _install_rocm_sdpa_guard():
+    """ROCm: Hugging Face attention (FastModel, full finetuning and its compiled decoder blocks) calls
+    torch.nn.functional.scaled_dot_product_attention itself, so kernels refused by rocm_sdpa_check are
+    kept out of that call too. A passing verdict leaves the call as is; compiled, the verdict is a constant."""
+    original = F.scaled_dot_product_attention
+    if not _ROCM_SDPA_GUARD or getattr(original, _ROCM_SDPA_GUARD_FLAG, False):
+        return
+
+    @functools.wraps(original)
+    def guarded(*args, **kwargs):
+        query = args[0] if args else kwargs.get("query")
+        if isinstance(query, Tensor) and query.is_cuda:
+            backends = _CUDNN_FREE_BACKENDS[_rocm_sdpa_index(query.device.index)]
+            if backends is not None:
+                with _sdpa_kernel(backends):
+                    return original(*args, **kwargs)
+        return original(*args, **kwargs)
+
+    guarded.__wrapped__ = original
+    setattr(guarded, _ROCM_SDPA_GUARD_FLAG, True)
+    F.scaled_dot_product_attention = guarded
+
+
+_install_rocm_sdpa_guard()
+
+
 __all__ = [
     "AttentionConfig",
     "AttentionContext",
