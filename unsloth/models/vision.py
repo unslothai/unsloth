@@ -329,6 +329,7 @@ from ._utils import (
     cap_expert_lora_rank,
     raise_if_expert_lora_shortfall,
 )
+from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -347,6 +348,7 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _dequantize_leftover_fp8_params,
+    _load_fp8_weight_map,
     _drop_fp8_dequantize_conversions,
     _restore_dropped_fp8_scales,
     _dequantize_multihead_attention_out_proj,
@@ -5862,8 +5864,41 @@ class FastBaseModel:
                 _apply_user_rope_scaling(model_config, user_rope_scaling) or user_rope_scaling
             )
 
+        # sm80 / sm86: an experts-only block-FP8 checkpoint keeps its experts FP8 (fused W8A16 software decode).
+        _keep_fp8_experts = False
+        from unsloth_zoo.utils import get_quant_type as _get_quant_type
+
+        if _get_quant_type(model_config) == "fp8":
+            from ._fp8_experts_sm80 import fp8_experts_stay_fp8_below_sm89
+            def _fp8_weight_map():
+                return _load_fp8_weight_map(
+                    model_name,
+                    kwargs.get("local_files_only", False),
+                    token,
+                    revision = kwargs.get("revision"),
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    variant = kwargs.get("variant"),
+                    index_only = True,
+                )
+
+            _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
+                model_config,
+                _fp8_weight_map,
+                dtype = dtype,
+                load_in_4bit = load_in_4bit,
+                load_in_8bit = load_in_8bit,
+                full_finetuning = full_finetuning,
+                fast_inference = bool(fast_inference),
+                load_in_16bit = load_in_16bit,
+                # The checkpoint's own config rebuilt above is fine; a caller's config or a dequantizing one is not.
+                quantization_config = user_quantization_config,
+                dequantize = bool(getattr(kwargs.get("quantization_config"), "dequantize", False)),
+            )
         verify_fp8_support_if_applicable(
-            model_config, fast_inference = bool(fast_inference and is_vLLM_available())
+            model_config,
+            fast_inference = bool(fast_inference and is_vLLM_available()),
+            keep_fp8_experts = _keep_fp8_experts,
         )
 
         raise_handler = RaiseUninitialized()
@@ -5913,6 +5948,7 @@ class FastBaseModel:
                             sync_load_when_quantizing(
                                 kwargs.get("quantization_config"), model_config
                             ),
+                            keep_fp8_experts_below_sm89(_keep_fp8_experts),
                         ):
                             try:
                                 model = auto_model.from_pretrained(
