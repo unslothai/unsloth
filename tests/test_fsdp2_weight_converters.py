@@ -126,8 +126,9 @@ def test_chunk_qkv_weight_and_bias_sharded_and_read_once(monkeypatch):
                 stacked_experts = True,
             )
 
-            # Each fused tensor was read from safetensors exactly once.
-            assert read_counts == {"attn.qkv.weight": 1, "attn.qkv.bias": 1}
+            # Fused weight was sliced directly via _chunk_dim0_slice (0 whole-tensor reads);
+            # fused bias was read once via _ConversionCache.
+            assert read_counts == {"attn.qkv.bias": 1}
             assert reader._conversion_cache._pending == {}
             assert sharded_numel == 3 * hidden * hidden
             assert full_numel == 3 * hidden
@@ -142,7 +143,7 @@ def test_chunk_qkv_weight_and_bias_sharded_and_read_once(monkeypatch):
 
 def test_conversion_cache_validates_tensor_type_and_shape():
     import pytest
-    from unsloth.models import tp_native as tp
+    tp = _tp()
 
     class _FakeConverter:
         def __init__(self, result):
@@ -184,7 +185,7 @@ def test_conversion_cache_validates_tensor_type_and_shape():
 
 def test_match_converter_preserves_shared_source_pattern_across_scopes():
     from types import SimpleNamespace
-    from unsloth.models import tp_native as tp
+    tp = _tp()
 
     vision_conv = SimpleNamespace(
         scope_prefix = "vision_model",
@@ -218,7 +219,7 @@ def test_match_converter_preserves_shared_source_pattern_across_scopes():
 def test_keys_to_ignore_on_load_missing_initialized_via_init_weights():
     from accelerate import init_empty_weights
     from safetensors.torch import save_file
-    from unsloth.models import tp_native as tp
+    tp = _tp()
 
     class _LayerScale(nn.Module):
         def __init__(self, hidden):

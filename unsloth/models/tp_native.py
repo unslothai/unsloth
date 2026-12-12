@@ -6617,6 +6617,46 @@ class _SliceReader:
         self.slice_bytes += t.numel() * t.element_size()
         return t
 
+    def _chunk_dim0_slice(self, key, start, stop, dtype, device):
+        """Direct safetensors slice for single-source Chunk(dim=0) converters (avoids whole-tensor CPU read)."""
+        group = key.group
+        if len(group.sources) != 1:
+            return None
+        conv = group.converter
+        ops = getattr(conv, "operations", None) or ()
+        if len(ops) != 1:
+            return None
+        op = ops[0]
+        if type(op).__name__ != "Chunk" or getattr(op, "dim", None) != 0:
+            return None
+        targets = getattr(conv, "target_patterns", None) or ()
+        if not targets or targets[0] not in group.first_param_name:
+            return None
+        pre, _, suf = group.first_param_name.partition(targets[0])
+        target_names = [pre + tp + suf for tp in targets]
+        if key.target_name not in target_names:
+            return None
+        chunk_idx = target_names.index(key.target_name)
+        num_chunks = len(target_names)
+        ckpt_key = group.sources[0][1]
+        view = self._open(ckpt_key).get_slice(ckpt_key)
+        shape = tuple(view.get_shape())
+        if not shape or shape[0] % num_chunks != 0:
+            return None
+        chunk_size = shape[0] // num_chunks
+        if self._conversion_cache is not None:
+            expected = self._conversion_cache._expected_shapes.get(key.target_name)
+            chunk_shape = (chunk_size,) + shape[1:]
+            if expected is not None and chunk_shape != expected:
+                raise ValueError(
+                    f"Unsloth: converted tensor '{key.target_name}' has shape {chunk_shape}, "
+                    f"the model expects {expected}."
+                )
+        offset = chunk_idx * chunk_size
+        t = view[offset + start : offset + stop]
+        self.slice_bytes += t.numel() * t.element_size()
+        return t.to(device = device, dtype = dtype, copy = True)
+
     def rows(self, key, start, stop):
         """Rows [start, stop) of dim 0 (an FSDP2 chunk); only those bytes are read."""
         t = self._open(key).get_slice(key)[start:stop]
@@ -6635,6 +6675,9 @@ class _SliceReader:
         """Rows [start, stop) as `dtype` on `device`, read in ~_READ_SLICE_BYTES slices (no whole-table host copy).
         A tuple key: row i is expert i's checkpoint tensors concatenated on dim 0."""
         if isinstance(key, _ConversionKey):
+            direct = self._chunk_dim0_slice(key, start, stop, dtype, device)
+            if direct is not None:
+                return direct
             t = self._conversion_cache.pop(key)
             return t[start:stop].to(device = device, dtype = dtype, copy = True)
         if isinstance(key, tuple):
@@ -6794,6 +6837,9 @@ def _checkpoint_aliases(
         if experts and all(sorted(p) == list(range(experts)) for p in parts):
             out[name] = tuple(tuple(p[e] for p in parts) for e in range(experts))
     for first_param_name, (conv, entries) in conv_groups.items():
+        present_sources = {src for src, _ in entries}
+        if not all(src in present_sources for src in conv.source_patterns):
+            continue  # keep the None refusal when any required source pattern is missing
         entries.sort(key = lambda pair: dot_natural_key(pair[1]))
         group = _ConversionGroup(conv, first_param_name, tuple(entries))
         targets = conv.target_patterns
@@ -7019,16 +7065,23 @@ def _fill_from_checkpoint(
             if key is None:
                 target = torch.device("cpu") if id(old) in host else device
                 new = nn.Parameter(
-                    torch.empty(old.shape, dtype = old.dtype, device = target),
+                    torch.zeros(old.shape, dtype = old.dtype, device = target),
                     requires_grad = old.requires_grad,
                 )
                 for module, pname in where:
+                    saved_params = {
+                        k: p.data.clone()
+                        for k, p in module._parameters.items()
+                        if k != pname and p is not None and not p.is_meta
+                    }
                     module._parameters[pname] = new
                     owner = pretrained_owners.get(id(module), model)
                     init_fn = getattr(owner, "_init_weights", None)
                     if callable(init_fn):
                         with torch.no_grad():
                             init_fn(module)
+                    for k, orig_data in saved_params.items():
+                        module._parameters[k].data.copy_(orig_data)
                 full_numel += old.numel()
                 continue
             new = read_local(old, reader, key)
