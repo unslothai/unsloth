@@ -9,6 +9,7 @@ import logging
 import os
 import platform
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -292,6 +293,182 @@ def _reuse_gsq_files(launch: Launch, gguf_file: str, build: str, folder: Path) -
     return (folder / gguf_file).is_file() or table.is_file()
 
 
+_FIRST_OF_TWO = re.compile(r"^(?P<stem>.+)-00001-of-00002\.gguf$", re.IGNORECASE)
+_PLE_TENSOR = "per_layer_token_embd.weight"
+# Studio's own file sets (a build's file 1 plus a table as file 2), one folder per build.
+_OWN_SETS = "own"
+
+
+def _tensor_shapes(path: Path, limit: int) -> list[tuple[str, tuple[int, ...]]] | None:
+    """Names and shapes of a GGUF's tensors, or None when it has more than ``limit``."""
+    from utils.models.gguf_metadata import _skip_gguf_value
+
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if len(head) < 24 or head[:4] != b"GGUF":
+                return None
+            _, count, kvs = struct.unpack_from("<IQQ", head, 4)
+            if count > limit:
+                return None
+            for _ in range(kvs):
+                (length,) = struct.unpack("<Q", f.read(8))
+                f.seek(length, 1)
+                (vtype,) = struct.unpack("<I", f.read(4))
+                if not _skip_gguf_value(f, vtype):
+                    return None
+            shapes = []
+            for _ in range(count):
+                (length,) = struct.unpack("<Q", f.read(8))
+                name = f.read(length).decode("utf-8", "replace")
+                (dims,) = struct.unpack("<I", f.read(4))
+                shapes.append((name, struct.unpack(f"<{dims}Q", f.read(8 * dims))))
+                f.seek(12, 1)  # type and offset
+            return shapes
+    except (OSError, struct.error, ValueError):
+        return None
+
+
+# The table's rows are the n-gram heads' vocabularies, padded (to 512 rows in Qwen4's).
+_TABLE_ROW_PADDING = 4096
+
+
+def _missing_table(first: Path) -> tuple[tuple[int, int], int] | None:
+    """``((width, rows), split.tensors.count)`` when ``first`` is file 1 of 2 and the absent
+    file 2 can only be the n-gram table: file 1 holds every tensor of the set but one."""
+    from utils.models.gguf_metadata import read_gguf_architecture, read_gguf_ints
+
+    arch = read_gguf_architecture(str(first))
+    if not arch:
+        return None
+    width_key = f"{arch}.embedding_length_per_layer_input"
+    vocab_key = f"{arch}.ple.head_vocab_sizes"
+    ints = read_gguf_ints(str(first), {"split.tensors.count", width_key, vocab_key})
+    total, width, vocab = (ints.get(k) for k in ("split.tensors.count", width_key, vocab_key))
+    try:
+        with open(first, "rb") as f:
+            (count,) = struct.unpack_from("<Q", f.read(16), 8)
+    except (OSError, struct.error):
+        return None
+    if not (isinstance(total, int) and isinstance(width, int) and isinstance(vocab, list)):
+        return None
+    return ((width, sum(vocab)), total) if vocab and count == total - 1 else None
+
+
+def _table_fits(path: Path, shape: tuple[int, int], total: int) -> bool:
+    from utils.models.gguf_metadata import read_gguf_ints
+
+    tensors = _tensor_shapes(path, 1)
+    if not tensors or tensors[0][0] != _PLE_TENSOR or len(tensors[0][1]) != 2:
+        return False
+    width, rows = tensors[0][1]
+    if width != shape[0] or not 0 <= rows - shape[1] < _TABLE_ROW_PADDING:
+        return False
+    return read_gguf_ints(str(path), {"split.tensors.count"}).get("split.tensors.count") == total
+
+
+def _table_dirs(env_path: Path, hub_cache: Path | None) -> list[Path]:
+    """Where Strata keeps the Qwen4 tables it downloaded for its catalog builds."""
+    original = _original_data_dir(env_path, platform.system() == "Windows")
+    dirs = [_saved_data_dir(env_path), original, original / "Strata-data"]
+    dirs += [hub_cache / STRATA_CACHE_DIR] if hub_cache else []
+    return [d / "models" / _FAMILY for d in dirs if d]
+
+
+def _table_candidates(first: Path, hub_cache: Path | None, data_dirs: list[Path]):
+    """GGUFs that may be ``first``'s table, largest (most precise) first: beside it, in its
+    repo's snapshots, in the Qwen4 repos that publish one, and in Strata's own folders."""
+    from hub.utils.gguf import iter_hf_cache_snapshots
+
+    roots = [first.parent]
+    snapshot = next((p for p in first.parents if p.parent.name == "snapshots"), None)
+    if snapshot is not None:
+        roots += sorted(snapshot.parent.iterdir())
+    for repo in (_GSQ_REPO, _QWEN4_REPO):
+        try:
+            roots += list(iter_hf_cache_snapshots(repo, root = hub_cache))
+        except Exception:  # noqa: BLE001 -- an unreadable cache only narrows the search
+            continue
+    roots += data_dirs
+    found: dict[Path, int] = {}
+    for root in roots:
+        for folder, _dirs, names in os.walk(root):
+            for name in names:
+                path = Path(folder) / name
+                if not name.lower().endswith(".gguf") or path == first:
+                    continue
+                try:
+                    with open(path, "rb") as f:
+                        head = f.read(24)
+                    if head[:4] != b"GGUF" or struct.unpack_from("<Q", head, 8)[0] != 1:
+                        continue
+                    found.setdefault(path.resolve(), path.stat().st_size)
+                except (OSError, struct.error):
+                    continue
+    return sorted(found, key = lambda p: (-found[p], str(p)))
+
+
+def _prune_own_sets(root: Path, keep: Path) -> None:
+    """Drops the folders whose build Hugging Face no longer holds: the link is their last copy."""
+    try:
+        folders = [f for f in root.iterdir() if f.is_dir() and f != keep]
+    except OSError:
+        return
+    for folder in folders:
+        firsts = list(folder.glob("*-00001-of-00002.gguf"))
+        try:
+            if firsts and all(f.stat().st_nlink > 1 for f in firsts):
+                continue
+            for path in folder.iterdir():
+                path.unlink()
+            folder.rmdir()
+        except OSError:
+            continue
+
+
+def with_own_table(model_path: str, hub_cache: Path | None, data_dirs: list[Path]) -> str:
+    """``model_path``, or the same build in a folder with its n-gram table beside it as file 2.
+
+    ISTA-DASLab ships its Qwen4 builds as file 1 of 2 and keeps the table, shared by every
+    build, apart; copies such as huihui-ai's have none. Strata reads the table as file 2 and
+    refuses the set without it, so Studio links a cached table under that name.
+    """
+    first = Path(model_path)
+    match = _FIRST_OF_TWO.match(first.name)
+    if not match or not first.is_file():
+        return model_path
+    second = first.with_name(f"{match['stem']}-00002-of-00002.gguf")
+    gap = None if second.exists() else _missing_table(first)
+    if gap is None:
+        return model_path
+    table = next((p for p in _table_candidates(first, hub_cache, data_dirs) if _table_fits(p, *gap)), None)
+    if table is None:
+        raise ValueError(
+            f"{first.name} is file 1 of 2, and its n-gram table (file 2) is not on this computer. "
+            f"Download the table (for Qwen4-35B-A3B: ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf from "
+            f"{_GSQ_REPO}, or any {_QWEN4_REPO} quant, which ships one) and load again, or put "
+            f"it beside {first.name} as {second.name}."
+        )
+    root = (hub_cache or first.parent) / STRATA_CACHE_DIR / _OWN_SETS
+    folder = root / hashlib.sha256(str(first.resolve()).encode()).hexdigest()[:16]
+    extras = [(p, p.name) for p in sorted(first.parent.glob("mmproj*.gguf"))]
+    try:
+        folder.mkdir(parents = True, exist_ok = True)
+        for source, name in ((first, first.name), (table, second.name), *extras):
+            dest = folder / name
+            if dest.exists() and dest.samefile(source):
+                continue
+            dest.unlink(missing_ok = True)
+            os.link(source.resolve(strict = True), dest)
+    except OSError as exc:
+        raise ValueError(
+            f"{first.name} is file 1 of 2 and its n-gram table is cached, but Studio could not "
+            f"put them together for Strata ({type(exc).__name__}; hard links need both on one "
+            f"drive). Put the table beside {first.name} as {second.name} and load again."
+        ) from exc
+    _prune_own_sets(root, folder)
+    return str(folder / first.name)
+
 
 def _count_message(message: dict) -> dict:
     role = message.get("role")
@@ -399,6 +576,13 @@ class Strata(ServerEngine):
                 raise ValueError("Install Strata before loading a local model.")
             env_path = Path(info["path"])
             selected = Path(getattr(config, "gguf_file", None) or model_dir).expanduser().absolute()
+            from utils.hf_cache_settings import get_hf_cache_paths
+
+            hub_cache = Path(get_hf_cache_paths().hub_cache)
+            # The launch links the same table, so the plan checks the set Strata will read.
+            selected = Path(
+                with_own_table(str(selected), hub_cache, _table_dirs(env_path, hub_cache))
+            )
             env = {**install_environment(), **_homes(env_path), "PYTHONIOENCODING": "utf-8"}
             if platform.system() == "Windows":
                 env.update(
@@ -477,7 +661,9 @@ class Strata(ServerEngine):
             ):
                 data = keep or linked
         else:
-            model_args = ["--model-path", launch.model_path]
+            dirs = [launch.model_data_dir / "models" / _FAMILY] if launch.model_data_dir else []
+            dirs += _table_dirs(launch.env_path, launch.hub_cache)
+            model_args = ["--model-path", with_own_table(launch.model_path, launch.hub_cache, dirs)]
         return Command(
             [
                 sys.executable,
