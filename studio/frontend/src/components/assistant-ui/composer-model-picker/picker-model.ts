@@ -262,7 +262,7 @@ export function sortConnectedRows<T extends PickerRow>(
 const norm = (value: string | null | undefined): string =>
   (value ?? "").trim().toLowerCase();
 
-const WINDOWS_PATH_LIKE = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+const WINDOWS_PATH_LIKE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/[^/\\]+[\\/][^/\\]+)/;
 
 /** Normalize Windows paths case-insensitively and POSIX paths with exact case (stripping trailing slashes). */
 export function normalizePathId(value: string | null | undefined): string {

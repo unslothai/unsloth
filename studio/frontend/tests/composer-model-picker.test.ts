@@ -2421,7 +2421,7 @@ test("normalizePathId preserves literal backslashes and case in POSIX paths whil
   assert.equal(findChosenRow(rows, posixBackslash)?.key, "bs");
   assert.equal(findChosenRow(rows, posixSlash)?.key, "sl");
 
-  // Windows drive and backslash UNC paths continue to normalize case- and separator-insensitively.
+  // Windows drive and UNC paths (backslash or slash form) normalize case- and separator-insensitively.
   assert.equal(
     normalizePathId("C:\\Models\\Qwen"),
     normalizePathId("c:/models/qwen/"),
@@ -2436,7 +2436,28 @@ test("normalizePathId preserves literal backslashes and case in POSIX paths whil
     "//server/share/model",
   );
 
-  // All-slash POSIX paths are preserved verbatim without collapsing.
+  const uncSlash = "//SERVER/share/model";
+  const uncBackslash = "\\\\server\\share\\model";
+  assert.equal(normalizePathId(uncSlash), normalizePathId(uncBackslash));
+  assert.equal(normalizePathId(uncSlash), "//server/share/model");
+
+  const uncRows = [
+    row({ key: "unc-slash", id: uncSlash, kind: "local", section: "custom" }),
+    row({ key: "unc-bs", id: uncBackslash, kind: "local", section: "custom" }),
+  ];
+  assert.deepEqual(
+    dedupeRows(uncRows).map((r) => r.key),
+    ["unc-slash"],
+  );
+  assert.equal(rowMatchesCheckpoint(uncRows[0], uncBackslash), true);
+  assert.equal(rowMatchesCheckpoint(uncRows[1], uncSlash), true);
+  assert.equal(findChosenRow([uncRows[0]], uncBackslash)?.key, "unc-slash");
+  assert.equal(findChosenRow([uncRows[1]], uncSlash)?.key, "unc-bs");
+
+  // Triple-slash and all-slash POSIX paths stay in the POSIX branch.
+  const posixTripleSlash = String.raw`///mnt/models/Foo\Bar`;
+  assert.equal(normalizePathId(posixTripleSlash), posixTripleSlash);
+  assert.equal(normalizePathId(`${posixTripleSlash}/`), posixTripleSlash);
   assert.equal(normalizePathId("/"), "/");
   assert.equal(normalizePathId("//"), "//");
   assert.equal(normalizePathId("///"), "///");
