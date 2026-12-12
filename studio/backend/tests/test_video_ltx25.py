@@ -3473,9 +3473,8 @@ def test_a_cancelled_encode_stops_the_busy_worker_and_a_finished_one_does_not(mo
 
 
 def _partial_move_model(monkeypatch, fail):
-    """``model.to(dev)`` runs torch's real ``Module.to`` (float64 stands in for the card; the CPU home is float32), and
-    ``layers[1]._apply`` raises after torch has already converted the embedding and ``layers[0]``. The worker sees the
-    accelerator as ``cpu:0``: not ``"cpu"``, not a discrete card, so it takes the plain ``model.to`` onload as on MPS."""
+    """Real ``Module.to`` (float64 = card, float32 = home); ``layers[1]`` raises after earlier modules moved. ``cpu:0``
+    is neither ``"cpu"`` nor a discrete card, so the worker takes the plain ``model.to`` onload as on MPS."""
     import torch
 
     model = _stack_model()
@@ -3509,8 +3508,7 @@ def _partial_move_model(monkeypatch, fail):
 
 @pytest.mark.parametrize("kind", ["oom", "error"])
 def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
-    """A whole-model onload without the discrete-card copy (MPS, unified memory, a custom ``_apply``) that fails part
-    way returns every weight home: an OOM retries on the CPU with the same model, any other error propagates."""
+    """A plain ``model.to`` onload failing part way returns every weight home: OOM retries on the CPU, else raises."""
     import torch
 
     from core.inference import video_ltx25_te_worker as worker
@@ -3538,7 +3536,6 @@ def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
     )
     if kind == "oom":
         assert torch.equal(embeds, ref_embeds) and torch.equal(mask, ref_mask)
-    # The same worker then serves the next request on the accelerator path.
     events.clear()
     again, again_mask, device = worker._encode_on(_FakeTokenizer(), model, config, ["a fox"], 6)
     assert device == "cpu:0" and events == ["to:cpu:0", "forward", "to:cpu"]
@@ -3547,7 +3544,6 @@ def test_te_partial_whole_move_restores_before_cpu_retry(monkeypatch, kind):
 
 
 def test_te_whole_move_success_path_order_is_unchanged(monkeypatch):
-    """Healthy nonresident whole-model onload: one move up, the forward, one move home."""
     import torch
 
     from core.inference import video_ltx25_te_worker as worker

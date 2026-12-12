@@ -1416,7 +1416,7 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
     )
     try:
         if whole is None and onloaded:
-            # Inside the try: Module.to can fail after moving only a prefix, and the CPU retry needs every weight home.
+            # Inside the try: a Module.to failing part way must still move every weight home for the CPU retry.
             model.to(device)
         if whole is not None:
             whole.add([model])
