@@ -999,7 +999,9 @@ def test_repack_checks_every_value_in_row_chunks(layout, sym, monkeypatch):
     words, scale, zp = _random_words(N, K, 128, sym)
     if layout == "tinygemm":
         if not hasattr(torch, "_convert_weight_to_int4pack"):
-            pytest.skip("needs torch's tinygemm converter")
+            pytest.skip(
+                reason = "this torch build has no _convert_weight_to_int4pack, so no tinygemm repack to check"
+            )
         good = ip._repack_words("tinygemm", words, N, K)
     else:
         good = _marlin_words(ip, words, N, K)
