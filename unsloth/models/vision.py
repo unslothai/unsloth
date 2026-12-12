@@ -1081,6 +1081,36 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
         except Exception:
             op = None
 
+    def _compact_host_embedding(module, ids, target):
+        """Host table lookup that copies each distinct row to the GPU once and expands it there (None: not worth it).
+        The eager path otherwise gathers and transfers one row per token, repeats included."""
+        weight = module.weight
+        if (
+            target is None
+            or torch.device(target).type != "cuda"
+            or not isinstance(ids, torch.Tensor)
+            or ids.device.type != "cpu"
+            or ids.dtype not in (torch.int32, torch.int64)
+            or ids.numel() < 1024
+            or weight.device.type != "cpu"
+            or weight.requires_grad
+            or not weight.is_floating_point()
+        ):
+            return None
+        if ids.numel() * weight.shape[1] * weight.element_size() < (4 << 20):
+            return None
+        flat = ids.reshape(-1)
+        # A diverse batch is turned away on a 1,024 id sample before paying for the full sort.
+        if torch.unique(flat[:1024]).numel() > 768:
+            return None
+        unique, inverse = torch.unique(flat, return_inverse = True)
+        # Half the rows or fewer: the compact rows sit next to the output on the GPU for one gather.
+        if unique.numel() * 2 > ids.numel():
+            return None
+        rows = torch.nn.Embedding.forward(module, unique).to(target)
+        out = rows.index_select(0, inverse.to(target))
+        return out.view(*ids.shape, rows.shape[-1])
+
     if op is not None:
         slow_pre_hook, slow_post_hook = _unsloth_offload_pre_hook, _unsloth_offload_post_hook
 
@@ -1119,6 +1149,18 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
                 return op(
                     args[0], self.weight, self.padding_idx, self.embed_scale if scaled else None
                 )
+            if (
+                len(args) == 1
+                and not kwargs
+                and cls_forward is base_forward
+                and type(self).forward is cls_forward
+                and type(self.weight) is torch.nn.Parameter
+                and len(self._forward_pre_hooks) == 1
+                and not torch.compiler.is_compiling()
+            ):
+                out = _compact_host_embedding(self, args[0], _decoder_device())
+                if out is not None:
+                    return out
             return type(self).forward(self, *args, **kwargs)
 
         import types
