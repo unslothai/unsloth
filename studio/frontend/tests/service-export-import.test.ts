@@ -194,6 +194,28 @@ test("an imported ChatGPT chat keeps the time of each message", () => {
   ]);
 });
 
+test("an imported chat keeps its creation date when its first message is later", () => {
+  const text = (value: string) => ({ content_type: "text", parts: [value] });
+  const march = Date.UTC(2025, 2, 10, 9) / 1000;
+  const november = Date.UTC(2025, 10, 25, 18, 30) / 1000;
+  const [conversation] = parseImportText(
+    JSON.stringify({
+      title: "Edited",
+      create_time: march,
+      current_node: "a1",
+      mapping: {
+        root: node("root", null, null),
+        u0: node("u0", "root", { author: { role: "user" }, create_time: march, content: text("First try") }),
+        u1: node("u1", "root", { author: { role: "user" }, create_time: november, content: text("Edited") }),
+        a1: node("a1", "u1", { author: { role: "assistant" }, create_time: november + 5, content: text("Sure") }),
+      },
+    }),
+    "conversations.json",
+  );
+  assert.equal(conversation.messages[0].createdAt, november * 1000);
+  assert.equal(conversation.thread?.createdAt, march * 1000);
+});
+
 test("an imported Claude chat keeps the time of each message", () => {
   const february = Date.parse("2025-02-02T08:00:00Z");
   const december = Date.parse("2025-12-01T16:45:00Z");

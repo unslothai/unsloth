@@ -722,7 +722,12 @@ export function recordToConversation(
   }
 
   if (messages.length === 0) return null;
-  return { title, threadId, messages };
+  return {
+    title,
+    threadId,
+    messages,
+    ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
+  };
 }
 
 export function parseImportText(
