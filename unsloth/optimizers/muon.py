@@ -849,8 +849,14 @@ def _zeropower_2d(
             target = None
             # A tall weight would write through out.T, a column-major view: BLAS then runs the last product in
             # another layout and rounds differently (MKL's AVX2 path), so the slice would differ from a separate
-            # 2-D step. Tall experts take the copy instead.
-            if out is not None and ns_steps > 0 and out.dtype == ortho_grad.dtype and not tall:
+            # 2-D step. Tall experts and non-contiguous slices (a .mT expert stack) take the copy instead.
+            if (
+                out is not None
+                and ns_steps > 0
+                and out.dtype == ortho_grad.dtype
+                and not tall
+                and out.is_contiguous()
+            ):
                 target = out
             for step in range(ns_steps):
                 gram_matrix = ortho_grad @ ortho_grad.T
