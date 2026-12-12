@@ -1,0 +1,690 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""ClawService end to end against the fake Bot API, with the model replaced by a script.
+
+Covers the chat lane (replies, bursts, retries, /stop, /retry), job delivery policies, failure
+notices, file sends and strangers, without a GPU.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import pytest
+import pytest_asyncio
+
+from core.claw import config as claw_config
+from core.claw import service as claw_service
+from core.claw import store, tools, workspace
+from core.claw.engine import TurnFailed, TurnResult
+from ._fake_telegram_api import OWNER_ID, STRANGER_ID, FakeTelegram
+
+TOKEN = "123456789:TEST_token_for_the_claw_service_tests_x"
+
+
+class Script:
+    """Stands in for engine.run_turn: `reply(messages, context, thread_id)` returns text or raises."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.reply: Callable[[list[dict], Optional[tools.ClawContext], str], Any] = (
+            lambda m, c, t: "ok"
+        )
+        self.delay = 0.0
+        self.gate_cancelled = True
+        self.finish_reason = None
+
+    async def __call__(
+        self,
+        app,
+        *,
+        run_id,
+        owner_subject,
+        messages,
+        tool_fields,
+        model,
+        timezone,
+        cancel_event,
+        timeout_s,
+        extra_fields = None,
+        private_attrs = None,
+        sampling = None,
+    ):
+        thread_id = (extra_fields or {}).get("thread_id")
+        context = tools.context_for(thread_id)
+        self.calls.append(
+            {
+                "messages": messages,
+                "thread_id": thread_id,
+                "tools": tool_fields,
+                "kind": context.kind if context else None,
+                "extra": extra_fields or {},
+                "cancel": cancel_event,
+            }
+        )
+        if self.gate_cancelled and cancel_event.is_set():
+            # Studio's lifecycle gate raises CancelledError when the request's event is already set.
+            raise asyncio.CancelledError()
+        waited = 0.0
+        while waited < self.delay:
+            if cancel_event.is_set():
+                raise TurnFailed("cancelled")
+            await asyncio.sleep(0.05)
+            waited += 0.05
+        text = self.reply(messages, context, thread_id)
+        if isinstance(text, TurnFailed) and text.code == "timeout":
+            # The engine sets the request's event when a turn times out.
+            cancel_event.set()
+        if isinstance(text, BaseException):
+            raise text
+        now = store.now_ms()
+        return TurnResult(
+            content = text,
+            reasoning = "",
+            model = "fake-model",
+            checkpoint = "fake-model",
+            gguf_variant = None,
+            provider = None,
+            steps = [],
+            reasoning_durations = [],
+            replay = {},
+            usage = {"prompt_tokens": 100},
+            started_at = now,
+            finished_at = now + 1,
+            finish_reason = self.finish_reason,
+        )
+
+
+@pytest.fixture()
+def fake(tmp_path):
+    server = FakeTelegram(token = TOKEN, upload_dir = tmp_path / "uploads")
+    server.base = server.start()
+    yield server
+    server.stop()
+
+
+@pytest_asyncio.fixture()
+async def claw(fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
+    config = claw_config.load_config()
+    config["timezone"] = "Europe/Berlin"
+    config["telegram"].update(
+        {"api_base": fake.base, "owner_user_id": OWNER_ID, "owner_chat_id": OWNER_ID}
+    )
+    claw_config.save_config(config)
+    claw_config.save_token(TOKEN)
+    script = Script()
+    monkeypatch.setattr(claw_service, "run_turn", script)
+
+    async def ready(self):
+        return {
+            "ready": True,
+            "loading": False,
+            "model": "fake-model",
+            "context": 32768,
+            "vision": False,
+        }
+
+    monkeypatch.setattr(claw_service.ClawService, "model_state", ready)
+    service = claw_service.ClawService(None)
+    queue = service.subscribe()
+    await service.start(
+        lease_id = str(uuid.uuid4()), owner_subject = "unsloth", base_url = "http://127.0.0.1:9"
+    )
+    try:
+        yield service, script, fake
+    finally:
+        service.unsubscribe(queue)
+        await service.stop()
+
+
+async def _sent(
+    fake: FakeTelegram,
+    seq: int,
+    count: int = 1,
+    timeout: float = 10.0,
+    predicate = None,
+) -> list[dict]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        out = [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"]
+        if len(out) >= count and (predicate is None or predicate(out)):
+            return out
+        await asyncio.sleep(0.05)
+    return [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"]
+
+
+def _texts(out: list[dict]) -> list[str]:
+    return [m.get("text") or m.get("caption") or "" for m in out]
+
+
+@pytest.mark.asyncio
+async def test_reply_is_delivered_and_saved(claw):
+    service, script, fake = claw
+    script.reply = lambda messages, context, thread: "**Hello** <you> & welcome"
+    fake.inject_text("hi")
+    out = await _sent(fake, 0)
+    assert out[0]["method"] == "sendMessage" and out[0]["parse_mode"] == "HTML"
+    assert out[0]["text"] == "<b>Hello</b> &lt;you&gt; &amp; welcome"
+    call = script.calls[0]
+    assert call["kind"] == "chat"
+    assert call["messages"][0]["role"] == "system" and "# SOUL.md" in call["messages"][0]["content"]
+    assert call["messages"][-1]["role"] == "user" and call["messages"][-1]["content"].endswith(
+        "\nhi"
+    )
+    assert (
+        call["messages"][-1]["content"].startswith("[")
+        and "Europe/Berlin" in call["messages"][-1]["content"]
+    )
+    assert call["tools"]["permission_mode"] == "off" and "python" in call["tools"]["enabled_tools"]
+    from storage import studio_db
+
+    thread = store.get_state(claw_service.THREAD_STATE_KEY)
+    roles = [m["role"] for m in studio_db.list_chat_messages(thread)]
+    assert roles == ["user", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_stranger_and_group_messages_are_ignored(claw):
+    service, script, fake = claw
+    fake.inject_text("hello", from_id = STRANGER_ID)
+    fake.inject_text("hello group", from_id = OWNER_ID, chat_id = -100)
+    await asyncio.sleep(1.5)
+    assert [m for m in fake.sent if m["method"] != "sendChatAction"] == []
+    assert script.calls == []
+    assert service.strangers == 2
+
+
+@pytest.mark.asyncio
+async def test_messages_during_a_turn_are_merged_into_the_next(claw):
+    service, script, fake = claw
+    script.delay = 1.0
+    script.reply = lambda messages, context, thread: f"answer {len(script.calls)}"
+    fake.inject_text("first")
+    await asyncio.sleep(0.4)
+    fake.inject_text("second")
+    fake.inject_text("third")
+    out = await _sent(fake, 0, count = 2, timeout = 15)
+    assert _texts(out) == ["answer 1", "answer 2"]
+    second_turn = script.calls[1]["messages"]
+    assert second_turn[-2] == {"role": "assistant", "content": "answer 1"}
+    assert "second" in second_turn[-1]["content"] and "third" in second_turn[-1]["content"]
+    from core.scheduled_tasks.scheduler import _shown_branch
+    from storage import studio_db
+
+    thread = store.get_state(claw_service.THREAD_STATE_KEY)
+    branch = _shown_branch(studio_db.list_chat_messages(thread))
+    assert [m["role"] for m in branch] == ["user", "assistant", "user", "user", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_transient_failure_is_retried(claw, monkeypatch):
+    service, script, fake = claw
+    monkeypatch.setattr(claw_service, "RETRY_DELAYS_S", (0.1, 0.1))
+    attempts = []
+
+    def reply(messages, context, thread):
+        attempts.append(1)
+        return TurnFailed("connection", "reset") if len(attempts) < 2 else "recovered"
+
+    script.reply = reply
+    fake.inject_text("hello")
+    out = await _sent(fake, 0)
+    assert _texts(out) == ["recovered"]
+
+
+@pytest.mark.asyncio
+async def test_permanent_failure_retries_once_with_text_only_history(claw):
+    service, script, fake = claw
+    seen = []
+
+    def reply(messages, context, thread):
+        seen.append(any(m.get("role") == "tool" for m in messages))
+        return TurnFailed("failed", "template error") if len(seen) == 1 else "fine"
+
+    script.reply = reply
+    fake.inject_text("hello")
+    out = await _sent(fake, 0)
+    assert _texts(out) == ["fine"] and len(seen) == 2
+
+
+@pytest.mark.asyncio
+async def test_permanent_failure_notice_then_retry(claw):
+    service, script, fake = claw
+    script.reply = lambda messages, context, thread: TurnFailed("failed", "template error")
+    fake.inject_text("hello")
+    out = await _sent(fake, 0)
+    assert out[0]["text"].startswith("[claw] Could not answer (failed): template error")
+    assert out[0].get("parse_mode") is None
+    script.reply = lambda messages, context, thread: "second try works"
+    seq = len(fake.sent)
+    fake.inject_text("/retry")
+    out = await _sent(fake, seq, count = 2)
+    assert _texts(out) == ["Retrying 1 message(s).", "second try works"]
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_the_turn(claw):
+    service, script, fake = claw
+    script.delay = 30
+    fake.inject_text("write an essay")
+    await asyncio.sleep(0.5)
+    fake.inject_text("/stop")
+    out = await _sent(fake, 0)
+    assert _texts(out) == ["[claw] Stopped."]
+
+
+@pytest.mark.asyncio
+async def test_send_file_goes_out_after_the_text(claw):
+    service, script, fake = claw
+    from PIL import Image
+
+    def reply(messages, context, thread):
+        path = Path(context.workspace) / "out" / "plot.png"
+        image = Image.new("RGB", (32, 32), (0, 0, 0))
+        image.putpixel((3, 3), (255, 255, 255))
+        image.save(path)
+        assert tools.execute(
+            "send_file", {"path": "out/plot.png", "caption": "the plot"}, thread
+        ).startswith("Queued")
+        return "Here it is."
+
+    script.reply = reply
+    fake.inject_text("plot something")
+    out = await _sent(fake, 0, count = 2)
+    assert [m["method"] for m in out] == ["sendMessage", "sendPhoto"]
+    assert out[1]["caption"] == "the plot"
+
+
+@pytest.mark.asyncio
+async def test_image_from_the_owner_is_saved_and_described(claw, tmp_path):
+    service, script, fake = claw
+    from PIL import Image
+
+    photo = tmp_path / "in.png"
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(photo)
+    fake.inject_photo(str(photo), caption = "what is this?")
+    await _sent(fake, 0)
+    last = script.calls[0]["messages"][-1]["content"]
+    assert "what is this?" in last and "[Image received, saved as inbox/" in last
+    saved = list((Path(workspace.workspace_dir()) / "inbox").rglob("*"))
+    assert any(path.is_file() for path in saved)
+
+
+def _run_job(service, slug: str) -> None:
+    job = store.get_job(slug)
+    store.update_job(job["id"], nextRunAt = store.now_ms() - 1)
+    service._jobs_wake.set()
+
+
+async def _job_finished(
+    service,
+    slug: str,
+    count: int,
+    timeout: float = 15,
+) -> list[dict]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        finished = [
+            e
+            for e in service.recent_events()
+            if e["type"] == "job_run" and e.get("job") == slug and e.get("phase") == "finished"
+        ]
+        if len(finished) >= count:
+            return finished
+        await asyncio.sleep(0.05)
+    return finished
+
+
+@pytest.mark.asyncio
+async def test_job_on_finding_policy_and_repeats(claw):
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage(
+        {"action": "add", "name": "price-watch", "schedule": "every 1h", "goal": "search"},
+        "Europe/Berlin",
+    )
+    outcomes = iter(
+        [
+            {"notify": False, "message": "", "state": "up to 2e6"},
+            {"notify": True, "message": "The price crossed 100!", "state": "found"},
+            {"notify": True, "message": "The price crossed 100!", "state": "found again"},
+        ]
+    )
+
+    def reply(messages, context, thread):
+        assert context.kind == "job" and "GOAL:\nsearch" in messages[-1]["content"]
+        tools.execute("job_done", next(outcomes), thread)
+        return "run done"
+
+    script.reply = reply
+    _run_job(service, "price-watch")
+    await _job_finished(service, "price-watch", 1)
+    assert [m for m in fake.sent if m["method"] != "sendChatAction"] == []
+    assert workspace.read_job_state("price-watch") == "up to 2e6"
+    _run_job(service, "price-watch")
+    out = await _sent(fake, 0)
+    assert "<b>price-watch</b>" in out[0]["text"] and "The price crossed 100!" in out[0]["text"]
+    seq = len(fake.sent)
+    _run_job(service, "price-watch")
+    finished = await _job_finished(service, "price-watch", 3)
+    assert finished[-1]["outcome"] == "finding-repeat" and not finished[-1]["delivered"]
+    assert [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"] == []
+    assert all(call["kind"] == "job" for call in script.calls)
+    assert "job" not in [name for name in (script.calls[0]["tools"]["enabled_tools"])]
+
+
+@pytest.mark.asyncio
+async def test_job_without_job_done_is_nudged_then_unreported(claw):
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "silent",
+            "schedule": "every 2h",
+            "goal": "x",
+            "deliver": "on_finding",
+        },
+        "UTC",
+    )
+    script.reply = lambda messages, context, thread: "I did things."
+    _run_job(service, "silent")
+    finished = await _job_finished(service, "silent", 1)
+    assert finished[-1]["outcome"] == "unreported" and not finished[-1]["delivered"]
+    assert (
+        len(script.calls) == 2
+        and "You did not call job_done" in script.calls[1]["messages"][-1]["content"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_job_failure_notice_once_then_recovered(claw):
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "digest",
+            "schedule": "daily 09:00",
+            "goal": "x",
+            "deliver": "always",
+        },
+        "UTC",
+    )
+    script.reply = lambda messages, context, thread: TurnFailed(
+        "timeout", "No answer within 900 s."
+    )
+    _run_job(service, "digest")
+    out = await _sent(fake, 0)
+    assert out[0]["text"].startswith("[claw] Job digest failed (timeout)")
+    seq = len(fake.sent)
+    _run_job(service, "digest")
+    await _job_finished(service, "digest", 2)
+    assert [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"] == []
+
+    def ok(messages, context, thread):
+        tools.execute("job_done", {"notify": True, "message": "Here is the news.", "state": "s"}, thread)
+        return "done"
+
+    script.reply = ok
+    seq = len(fake.sent)
+    _run_job(service, "digest")
+    out = await _sent(fake, seq, count = 2)
+    texts = _texts(out)
+    assert texts[0] == "[claw] Job digest is working again." and "Here is the news." in texts[1]
+
+
+@pytest.mark.asyncio
+async def test_error_text_without_job_done_is_a_failure(claw):
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage(
+        {
+            "action": "add",
+            "name": "flaky",
+            "schedule": "every 1h",
+            "goal": "x",
+            "deliver": "always",
+        },
+        "UTC",
+    )
+    script.reply = lambda messages, context, thread: "503 Loading model"
+    _run_job(service, "flaky")
+    finished = await _job_finished(service, "flaky", 1)
+    assert finished[-1]["status"] == "failed" and finished[-1]["delivered"] is False
+    out = await _sent(fake, 0)
+    assert out[0]["text"].startswith("[claw] Job flaky failed (error_reply)")
+
+
+@pytest.mark.asyncio
+async def test_slash_commands(claw):
+    service, script, fake = claw
+    fake.inject_text("/jobs")
+    out = await _sent(fake, 0)
+    assert out[0]["text"] == "No jobs yet."
+    seq = len(fake.sent)
+    fake.inject_text("/run ghost")
+    out = await _sent(fake, seq)
+    assert "No job named 'ghost'" in out[0]["text"]
+    seq = len(fake.sent)
+    fake.inject_text("/bogus")
+    out = await _sent(fake, seq)
+    assert out[0]["text"].startswith("Unknown command /bogus")
+    assert script.calls == []
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_without_tasks_never_calls_the_model(claw):
+    service, script, fake = claw
+    fake.inject_text("/heartbeat on")
+    out = await _sent(fake, 0)
+    assert out[0]["text"].startswith("Heartbeat is on")
+    job = store.get_job("heartbeat")
+    assert job["kind"] == "heartbeat" and job["enabled"]
+    _run_job(service, "heartbeat")
+    await asyncio.sleep(1.0)
+    assert script.calls == []
+    workspace.heartbeat_add("Check the render")
+
+    def reply(messages, context, thread):
+        assert context.kind == "heartbeat" and "1. Check the render" in messages[-1]["content"]
+        tools.execute("heartbeat", {"action": "done", "task": "render"}, thread)
+        tools.execute("job_done", {"notify": True, "message": "The render finished."}, thread)
+        return "ok"
+
+    script.reply = reply
+    seq = len(fake.sent)
+    _run_job(service, "heartbeat")
+    out = await _sent(fake, seq)
+    assert _texts(out) == ["The render finished."]
+    assert workspace.heartbeat_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_timeout_does_not_kill_the_lane(claw):
+    """2026-12-12: a timed-out turn left its event set, the retry hit Studio's gate with it, and
+    the CancelledError ended the chat lane; nothing was answered after that."""
+    service, script, fake = claw
+    attempts = []
+
+    def reply(messages, context, thread):
+        attempts.append(1)
+        return TurnFailed("timeout", "No answer within 1800 s.") if len(attempts) == 1 else "alive"
+
+    script.reply = reply
+    fake.inject_text("research something huge")
+    out = await _sent(fake, 0)
+    assert out[0]["text"].startswith("[claw] Could not answer (timeout)")
+    assert len(attempts) == 1  # a timeout is not retried with text-only history
+    seq = len(fake.sent)
+    fake.inject_text("are you there?")
+    out = await _sent(fake, seq)
+    assert _texts(out) == ["alive"]
+    assert script.calls[0]["cancel"] is not script.calls[1]["cancel"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_from_below_keeps_the_lane(claw):
+    service, script, fake = claw
+    calls = []
+
+    def reply(messages, context, thread):
+        calls.append(1)
+        return asyncio.CancelledError() if len(calls) == 1 else "still here"
+
+    script.reply = reply
+    fake.inject_text("first")
+    out = await _sent(fake, 0)
+    assert out[0]["text"].startswith("[claw] The reply was interrupted")
+    seq = len(fake.sent)
+    fake.inject_text("second")
+    out = await _sent(fake, seq)
+    assert _texts(out) == ["still here"]
+
+
+@pytest.mark.asyncio
+async def test_a_dead_loop_is_restarted(claw):
+    service, script, fake = claw
+    lane = next(task for task in service._tasks if task.get_name() == "claw-lane")
+    lane.cancel()
+    await asyncio.sleep(0.1)
+    service._revive_loops()
+    revived = next(task for task in service._tasks if task.get_name() == "claw-lane")
+    assert revived is not lane and not revived.done()
+    fake.inject_text("hello again")
+    out = await _sent(fake, 0)
+    assert _texts(out) == ["ok"]
+
+
+@pytest.mark.asyncio
+async def test_mid_turn_message_is_acknowledged_once_and_status_shows_work(claw, monkeypatch):
+    service, script, fake = claw
+    monkeypatch.setattr(claw_service, "ACK_AFTER_S", 0.2)
+    monkeypatch.setattr(claw_service, "LONG_TURN_NOTICE_S", 0.3)
+    script.delay = 2.0
+    script.reply = lambda messages, context, thread: "done"
+    fake.inject_text("long task")
+    await asyncio.sleep(0.6)
+    fake.inject_text("taking a while?")
+    fake.inject_text("/status")
+    fake.inject_text("hello?")
+    out = await _sent(fake, 0, count = 4, timeout = 15)
+    texts = _texts(out)
+    assert sum(t.startswith("[claw] Got it.") for t in texts) == 1
+    assert any(t.startswith("Working on a reply for 0 min") for t in texts)
+    assert not any("Still working" in t for t in texts)  # progress notices are opt-in
+    assert texts.count("done") == 2
+
+
+@pytest.mark.asyncio
+async def test_no_claw_limits_and_a_cut_reply_says_so(claw):
+    service, script, fake = claw
+    script.finish_reason = "length"
+    script.reply = lambda messages, context, thread: "partial answer"
+    fake.inject_text("write forever")
+    out = await _sent(fake, 0)
+    # Length and context follow Studio's settings; the claw adds no caps of its own.
+    assert "max_tokens" not in script.calls[0]["extra"]
+    assert "cut off" in out[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_owner_gets_a_new_thread(claw):
+    service, script, fake = claw
+    fake.inject_text("hi")
+    await _sent(fake, 0)
+    first = store.get_state(claw_service.THREAD_STATE_KEY)
+    store.set_state(claw_service.THREAD_OWNER_KEY, 424242)
+    seq = len(fake.sent)
+    fake.inject_text("hi again")
+    await _sent(fake, seq)
+    assert store.get_state(claw_service.THREAD_STATE_KEY) != first
+    history = script.calls[-1]["messages"][1:]
+    assert len(history) == 1 and history[0]["content"].endswith("hi again")
+
+
+@pytest.mark.asyncio
+async def test_context_command_counts_like_the_ui_and_falls_back(claw, monkeypatch):
+    service, script, fake = claw
+    fake.inject_text("hi")
+    await _sent(fake, 0)
+    while service._turn_active:
+        await asyncio.sleep(0.05)
+    sent_bodies = []
+
+    async def fake_api(
+        self,
+        method,
+        path,
+        body = None,
+        timeout = 30.0,
+    ):
+        sent_bodies.append((path, body))
+        return 200, {
+            "input_tokens": 23456,
+            "breakdown": {
+                "system": 3100,
+                "tools": 6200,
+                "messages": 14156,
+                "tool_names": ["a", "b"],
+            },
+        }
+
+    monkeypatch.setattr(claw_service.ClawService, "_api", fake_api)
+    seq = len(fake.sent)
+    fake.inject_text("/context")
+    out = await _sent(fake, seq)
+    text = out[0]["text"]
+    assert text.startswith("Context: 23.5k of 32.8k tokens (71%)")
+    assert (
+        "Tool definitions: 6.2k (2 tools)" in text
+        and "Conversation: 14.2k (2 messages since /new)" in text
+    )
+    path, body = sent_bodies[-1]
+    assert path == "/api/inference/chat/count_tokens" and body["breakdown"] is True
+    assert body["messages"][0]["role"] == "system" and body["enabled_tools"]
+
+    async def busy_api(
+        self,
+        method,
+        path,
+        body = None,
+        timeout = 30.0,
+    ):
+        return 503, {"detail": "busy"}
+
+    monkeypatch.setattr(claw_service.ClawService, "_api", busy_api)
+    seq = len(fake.sent)
+    fake.inject_text("/context")
+    out = await _sent(fake, seq)
+    assert out[0]["text"].startswith("Context after the last reply:")
+
+
+@pytest.mark.asyncio
+async def test_help_lists_every_command(claw):
+    service, script, fake = claw
+    fake.inject_text("/help")
+    out = await _sent(fake, 0)
+    for command in (
+        "/help",
+        "/status",
+        "/context",
+        "/jobs",
+        "/run",
+        "/heartbeat",
+        "/model",
+        "/stop",
+        "/retry",
+        "/new",
+    ):
+        assert command in out[0]["text"]

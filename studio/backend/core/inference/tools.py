@@ -7251,6 +7251,14 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         *BROWSER_TOOL_NAMES,
         # Render on the resident image/video model; never load/unload a model or reach the network.
         *MEDIA_CHAT_TOOLS,
+        # Claw tools, offered only to the claw's own threads: they queue files for the owner or
+        # write the claw's memory, job and heartbeat files.
+        "send_file",
+        "remember",
+        "job",
+        "job_done",
+        "heartbeat",
+        "claw_status",
     }
 )
 
@@ -15894,6 +15902,14 @@ def execute_tool(
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
+    from core.claw.tools import TOOL_NAMES as CLAW_TOOL_NAMES
+
+    if name in CLAW_TOOL_NAMES:
+        from core.claw.tools import execute as execute_claw_tool
+
+        claw_result = execute_claw_tool(name, arguments, thread_id)
+        if claw_result is not None:
+            return claw_result
 
     if is_computer_tool(name):
         return execute_computer_tool(
