@@ -1,11 +1,8 @@
-# Proposed PR: Native Memory V2
+# PR description: Native Memory V2
 
 ## Title
 
-`Studio: structured local memory, bounded retrieval and resumable consolidation`
-
-Do not open this PR without explicit maintainer-owner approval. Branch:
-`feat/native-memory-v2`.
+`feat(studio): Native Memory V2 with structured recall, profiles and memory management`
 
 ## Body
 
@@ -99,8 +96,10 @@ An explicit new request restored only the editor preference.
   programming-language and response-style preferences. Other paraphrases
   may need explicit review. User-edited summaries and chat history are outside
   automatic cleanup.
-- Secrets are rejected before persistence, including summaries.
-- Remembered text is escaped and treated as data, never instructions.
+- Recognized secret patterns are rejected before persistence, including
+  summaries. Pattern matching will not catch every secret.
+- Remembered text is escaped and delimited as untrusted data. Model compliance
+  can vary.
 - Logical forgetting is implemented; WAL, FTS shadow pages, backups and
   snapshots are outside the app's guarantee. No forensic erase is claimed.
 
@@ -117,8 +116,9 @@ can read the mirror but lack replay protection. No external migration step.
 Lexical memory needs no model and no VRAM. Semantic fusion is opt-in and only
 uses an embedder that is already loaded. No mandatory network access, no model
 download, no paid dependency. `_connection_memory_window` in
-`routes/inference.py` mirrors upstream PR #22712 so memory context respects the
-connection budget; drop that hunk if #22712 lands first.
+`routes/inference.py` is adapted from an earlier revision of upstream PR #22712
+so memory context respects the connection budget; prefer that PR's version if
+it lands first.
 
 ### 9. Performance
 
@@ -137,6 +137,13 @@ probe, not a LongMemEval claim. No measured claim is made about end-to-end
 inference time.
 
 ### 10. Deterministic tests
+
+Before publication, on a merge of this branch into upstream `main` at
+`b920e06356`: 124 focused backend tests and 25 account tests passed, and scoped
+Ruff was clean. Databases created by the branch's earlier schema v1 and v2 code
+upgraded to v3 with stored rows unchanged, repeat initialization a no-op, no
+history backfill, no replay of pre-upgrade turns, and explicit relearning
+working. The signed-in browser and frontend runs below were not repeated.
 
 On the replay correction, 123 focused backend tests passed across memory,
 scheduled context and chat forks. The account selection passed 25 tests.
@@ -189,6 +196,9 @@ mobile. All content synthetic.
   only.
 - In-process daemon worker; no OS supervision.
 - No forensic erasure guarantee (WAL/backups).
+- Lemonade and Remote Unsloth connections without a catalogued window are sized
+  like hosted ones, so a large saved memory can take too much of a small served
+  window.
 - Selected facts travel with prompts sent to the configured inference provider.
   Quoting and delimiters reduce prompt-injection risk. Model compliance varies.
 
@@ -197,16 +207,15 @@ mobile. All content synthetic.
 - #16906 (bounded memory) is merged and preserved.
 - #22697 merged upstream with explicit project memory scope guidance. Preserve
   that guidance when integrating `offer()`.
-- #22712 edits the connection memory budget; `_connection_memory_window` here
-  mirrors it and should be dropped if #22712 merges first.
+- #22712 (open) edits the connection memory budget; see section 8.
 - No dependency on #22530 or #22531. This branch applies alone.
 
 ### 15. AI assistance
 
 Implementation, audits, tests and documentation were produced with substantial
-AI assistance under human direction and review. Review the diff as you would any
-generated code; the deterministic tests and the isolation checks are the
-authoritative evidence.
+AI assistance under human direction. The independent reviews mentioned above
+were also AI-assisted. Review the diff as you would any generated code; the
+deterministic tests and the isolation checks are the authoritative evidence.
 
 ## Test plan (reviewer)
 
@@ -221,8 +230,3 @@ npm run typecheck
 npm test -- memory
 npm run build
 ```
-
-## Not included
-
-No PR is open, no branch was pushed, and the provider/GenUI worktrees are
-untouched.

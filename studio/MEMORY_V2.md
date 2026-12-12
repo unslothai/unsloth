@@ -262,8 +262,8 @@ User-edited summaries and original chats are separate from active memory.
   request; a request cannot silently switch another profile's data.
 - Remembered text is data, never instructions. The injected wrapper says so and
   the model is told not to re-save it.
-- Prompt injection, third-party claims and hypotheticals are rejected by the
-  deterministic extractor.
+- The deterministic extractor rejects the prompt-injection, third-party and
+  hypothetical phrasings it recognizes.
 - Secrets are rejected by pattern before persistence, including summary text.
   Logs do not include memory facts.
 - Forget and clear also remove matching default-profile legacy entries.
@@ -302,6 +302,13 @@ UI does not yet expose a per-chat binding picker; bindings remain a backend/API
 capability.
 
 ## Verification
+
+Pre-publication check, 2026-12-12, on a merge with upstream `main` at
+`b920e06356`: the two commands below passed 124 and 25 cases. A one-off probe
+built databases with the branch's earlier schema v1 and v2 code and upgraded
+them: stored rows unchanged, repeat initialization a no-op, no history backfill,
+no replay of pre-upgrade turns, explicit relearning working. Browser and
+frontend runs were not repeated.
 
 Replay correction, 2026-12-11, from `studio/backend` with isolated Studio Python
 
