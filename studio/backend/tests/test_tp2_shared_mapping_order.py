@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto TP copies the denoiser's shards to the cards from the host weights. On ROCm a copy from a private file
-mapping turns every page into anonymous memory, so the shared-mapping hook has to run before TP engages, not only
-inside apply_memory_plan after it."""
+"""The ROCm shared-mapping hook must run before auto TP copies shards from the host weights."""
 
 import ast
 from pathlib import Path
