@@ -128,6 +128,8 @@ _HTML_IMPLIED_BY = {
 }
 # other optional-end elements have no tracked end, so a hidden one would swallow the rest
 _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
+# a browser never displays these; not <canvas>, whose fallback shows when scripting is off
+_HTML_UNRENDERED = frozenset(("annotation", "annotation-xml", "audio", "video"))
 
 
 class _HtmlPre(str):
@@ -337,7 +339,7 @@ class _Stripper(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = _html_hidden(tag, attrs) and not any(
+        hidden = (_html_hidden(tag, attrs) or tag in _HTML_UNRENDERED) and not any(
             self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
         )
         self._close_implied(tag, self._hidden_at is not None or hidden)

@@ -1457,6 +1457,38 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
 @pytest.mark.parametrize(
     "body, expected",
     [
+        (
+            "<p>Let <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>2</mn></mrow>"
+            '<annotation encoding="application/x-tex">x+2</annotation></semantics></math> be.</p>',
+            "Let x+2 be.",
+        ),
+        (
+            '<p>Let <math><semantics><mi>y</mi><annotation-xml encoding="text/html">'
+            "<p>Copy</p></annotation-xml></semantics></math> be.</p><p>After</p>",
+            "Let y be.\nAfter",
+        ),
+        (
+            '<p>Listen.</p><audio src="a.mp3"><track src="a.vtt">'
+            "Your browser does not support audio.</audio><p>Next.</p>",
+            "Listen.\nNext.",
+        ),
+        ('<p>A<video src="v.mp4">No video.</video>B</p>', "AB"),
+        ("<table><tr><td>One<video>No video.</video></td><td>Two</td></tr></table>", "One | Two"),
+    ],
+)
+def test_html_skips_content_a_browser_never_displays(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+def test_html_keeps_canvas_fallback_text(tmp_path):
+    # a browser shows it when scripting is off
+    text = _parse_html(tmp_path, "<canvas>Monthly sales chart</canvas><p>After</p>")
+    assert text == "Monthly sales chart\nAfter"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
         ("<p>Current</p><div hidden><p>Obsolete</p></div><p>After</p>", "Current\nAfter"),
         ('<p>A<span hidden="">obsolete<b>nested</b></span>B</p>', "AB"),
         ('<p>Current</p><div hidden="false">Obsolete</div>', "Current"),
