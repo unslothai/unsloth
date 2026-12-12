@@ -79,13 +79,18 @@ def _arch(
     identifier,
     n_ctx = 0,
     caps_extra = None,
+    sidecar_bytes = None,
     **load_kwargs,
 ):
-    """test_spilled_moe_auto_context._spilled_arch with a context request."""
     tmp_path.mkdir(parents = True, exist_ok = True)
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = True
     )
+    if sidecar_bytes is not None:
+        _size = backend._get_gguf_size_bytes
+        backend._get_gguf_size_bytes = lambda path: (
+            sidecar_bytes if Path(str(path)).name.startswith("dflash-") else _size(path)
+        )
     backend._context_length = 1048576
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
@@ -120,6 +125,7 @@ def _ctx(cmd):
 def _cache_share_binds(monkeypatch):
     # The fake card's cache holds about 0.75 of its experts at the 25% context; ask for more so the cap binds.
     monkeypatch.setattr(lc, "_QWEN4_SPILL_MIN_CACHE_SHARE", 0.9)
+    monkeypatch.setattr(lc, "_QWEN4_SPILL_CTX_CACHE_SHARE_CUDA", 0.9)
 
 
 def test_auto_context_keeps_the_expert_cache_share(
@@ -266,4 +272,40 @@ def test_a_disabled_expert_cache_keeps_the_context(
     assert not placement._has_moe_cache(on), on
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
     _, off = _spilled_qwen4(tmp_path / "off")
+    assert _ctx(on) == _ctx(off), (on, off)
+
+
+def _auto_dflash_spill(tmp_path, monkeypatch, **load_kwargs):
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    draft = tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf"
+    draft.write_bytes(b"GGUF")
+    monkeypatch.setattr(LlamaCppBackend, "_auto_dflash_spill_expected", lambda self, *a, **k: True)
+    monkeypatch.setattr(lc, "_qwen4_dflash2_lacks_tap_fix", lambda *a, **k: False)
+    return _spilled_qwen4(
+        tmp_path,
+        dflash_draft_path = str(draft),
+        caps_extra = {"supports_dflash": True},
+        sidecar_bytes = 431_124_544,  # the shipped Q8_0 sidecar
+        **load_kwargs,
+    )[1]
+
+
+def test_an_auto_promoted_dflash_spill_keeps_the_expert_cache_share(
+    tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
+):
+    on = _auto_dflash_spill(tmp_path / "on", monkeypatch)
+    assert _flag(on, "--spec-type") == "draft-dflash", on
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    off = _auto_dflash_spill(tmp_path / "off", monkeypatch)
+    assert _flag(off, "--spec-type") == "draft-dflash", off
+    assert lc._REASONING_SLOT_CTX_FLOOR <= _ctx(on) < _ctx(off), (on, off)
+
+
+def test_a_chosen_dflash_keeps_the_context(
+    tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
+):
+    on = _auto_dflash_spill(tmp_path / "on", monkeypatch, speculative_type = "dflash")
+    assert _flag(on, "--spec-type") == "draft-dflash", on
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    off = _auto_dflash_spill(tmp_path / "off", monkeypatch, speculative_type = "dflash")
     assert _ctx(on) == _ctx(off), (on, off)

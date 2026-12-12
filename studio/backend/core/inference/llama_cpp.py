@@ -5263,6 +5263,8 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 # PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
 # faster, with MTP n1 on top a further 5-18%.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
+# Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
+_QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 # Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
 # UD-Q4_K_XL: fit-target 512 beat 992 by 3-9% decode with the same text); where the cache is still under the share at
@@ -34600,8 +34602,8 @@ class LlamaCppBackend:
                                         if (
                                             _qwen4_ctx_policy
                                             and not explicit_ctx
-                                            # A chosen drafter or none keeps today's plan.
-                                            and _spec_canon == "auto"
+                                            # Keyed on the request: a drafter Auto promoted still counts as Auto.
+                                            and _spec_canon_requested == "auto"
                                             and not _extra_args_set_spec_type(extra_args)
                                             and len(ranked) == 1
                                             and _moe_switch(_QWEN4_SPILL_CACHE_CTX_ENV) != "off"
@@ -34642,7 +34644,11 @@ class LlamaCppBackend:
                                                 * max(1, n_parallel),
                                                 n_gpus = len(ranked),
                                                 subset = ranked,
-                                                min_share = _QWEN4_SPILL_MIN_CACHE_SHARE,
+                                                min_share = (
+                                                    _QWEN4_SPILL_MIN_CACHE_SHARE
+                                                    if self._llama_server_runs_on_rocm(binary)
+                                                    else _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
+                                                ),
                                                 subset_bytes = _subset_ms,
                                                 budget_mib = lambda s: _pool_budget_mib(
                                                     s, pin_fraction
