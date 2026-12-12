@@ -456,12 +456,13 @@ def _normalize_entry(
     return out
 
 
-def _local_state(optimizer):
-    """{parameter: normalised state} of this rank's optimizer, or (None, why)."""
+def _local_state(optimizer, raw = None):
+    """{parameter: normalised state} of this rank's optimizer, or (None, why). raw: its state_dict(), when taken."""
     inner = _inner(optimizer)
     if _is_bnb(inner) and not _is_bnb_adam(inner):
         return None, f"{type(inner).__name__} (only bitsandbytes Adam / AdamW state is converted)"
-    raw = inner.state_dict()
+    if raw is None:
+        raw = inner.state_dict()
     flat = [p for group in inner.param_groups for p in group["params"]]
     eps_of = [group.get("eps", 1e-8) for group in inner.param_groups for _ in group["params"]]
     out = {}
@@ -592,7 +593,11 @@ def portable_size_decision(model):
     )
 
 
-def portable_optimizer_state(model, optimizer):
+def portable_optimizer_state(
+    model,
+    optimizer,
+    state_dict = None,
+):
     """Collective (every rank): the 1-GPU optimizer state keyed by parameter name on global rank 0 (None on the
     others), or (None, why) on every rank when it is not written (too large, or not convertible)."""
     write, why = portable_size_decision(model)
@@ -601,7 +606,7 @@ def portable_optimizer_state(model, optimizer):
     dist = _dist()
     inner = _inner(optimizer)
     names = {id(p): n for n, p in _named_parameters(model)}
-    state, why = _local_state(optimizer)
+    state, why = _local_state(optimizer, state_dict)
     why = (
         None
         if _agree(why is None)

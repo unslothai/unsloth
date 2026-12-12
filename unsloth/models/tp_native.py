@@ -8712,10 +8712,28 @@ def _tp_ownership(trainer):
     return out
 
 
-def _optimizer_local_state(optimizer):
+def _shared_low_bit_state(optimizer):
+    """One state_dict() of a low-bit optimizer whose export decodes every local shard to float32 (AdamW4bit), for
+    the rank file and the 1-GPU optimizer.pt to share; None (each calls state_dict() itself, as before) for any other
+    optimizer, or one with state_dict hooks or an instance override that may expect a call per consumer."""
     from .fsdp2_native import _inner_optimizer
 
-    state_dict = _inner_optimizer(optimizer).state_dict()
+    inner = _inner_optimizer(optimizer)
+    if (
+        getattr(type(inner), "_unsloth_exports_local_shards", False) is not True
+        or getattr(inner, "_optimizer_state_dict_pre_hooks", None)
+        or getattr(inner, "_optimizer_state_dict_post_hooks", None)
+        or "state_dict" in vars(inner)
+    ):
+        return None
+    return inner.state_dict()
+
+
+def _optimizer_local_state(optimizer, state_dict = None):
+    from .fsdp2_native import _inner_optimizer
+
+    if state_dict is None:
+        state_dict = _inner_optimizer(optimizer).state_dict()
     dtensors, state = [], {}
     for index, entry in state_dict["state"].items():
         out = {}
@@ -8824,23 +8842,25 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         for name, p in self.model.named_parameters()
         if p.requires_grad
     }
+    # Both files hold the same moments: decode a 4-bit optimizer's shards once, not once per file (two float32
+    # copies of every local moment alive together).
+    optimizer = getattr(self, "optimizer", None)
+    shared = _shared_low_bit_state(optimizer) if optimizer is not None else None
     payload = {
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
         # Outside "layout" so an older Unsloth still resumes this checkpoint.
         "ownership": _tp_ownership(self),
-        "optimizer": _optimizer_local_state(self.optimizer)
-        if getattr(self, "optimizer", None) is not None
-        else None,
+        "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
 
     portable, why = (
-        portable_optimizer_state(self.model, self.optimizer)
-        if getattr(self, "optimizer", None) is not None
+        portable_optimizer_state(self.model, optimizer, state_dict = shared)
+        if optimizer is not None
         else (None, None)
     )
 
