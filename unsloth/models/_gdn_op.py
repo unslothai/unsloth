@@ -6,6 +6,8 @@
 import functools
 import inspect
 import os
+import sys
+import types
 from typing import Optional
 
 import torch
@@ -398,6 +400,123 @@ try:
     _gdn_chunk.register_autograd(_gdn_chunk_backward, setup_context = _gdn_chunk_setup)
 except Exception:
     _gdn_chunk = None
+
+
+# float32 on ROCm gfx11, where fla's float32 kernels fault: the callable the block adapter wrapped (zoo's
+# pure-torch path, behind torch.compiler.disable) runs inside an opaque op, so a compiled block keeps one
+# graph (fullgraph=True works) and packed rows' Python document loop never meets the tracer.
+# The op is registered once per process; a re-imported module must share its callables.
+_FP32_FNS = sys.modules.setdefault(
+    "unsloth._gdn_fp32_registry", types.ModuleType("unsloth._gdn_fp32_registry")
+).__dict__.setdefault("fns", [])
+
+
+def fp32_fn_id(fn):
+    for index, known in enumerate(_FP32_FNS):
+        if known is fn:
+            return index
+    _FP32_FNS.append(fn)
+    return len(_FP32_FNS) - 1
+
+
+def _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens):
+    kwargs = {"use_qk_l2norm_in_kernel": True}
+    if cu_seqlens is not None:
+        kwargs["cu_seqlens"] = cu_seqlens
+    return _FP32_FNS[fn_id](q, k, v, g, beta, **kwargs)[0]
+
+
+def _autograd_inside_op():
+    # A custom op's body runs with the autograd keys excluded; the backward recompute needs them back.
+    import contextlib
+
+    stack = contextlib.ExitStack()
+    for name in ("AutogradFunctionality", "AutogradOther", "AutogradNestedTensor"):
+        key = getattr(torch._C.DispatchKey, name, None)
+        if key is not None:
+            stack.enter_context(torch._C._SetExcludeDispatchKeyGuard(key, False))
+    stack.enter_context(torch.enable_grad())
+    return stack
+
+
+try:
+
+    @torch.library.custom_op("unsloth::qwen3_5_gdn_fp32_torch", mutates_args = ())
+    def _gdn_fp32(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        beta: torch.Tensor,
+        fn_id: int,
+        cu_seqlens: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.no_grad():
+            return _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens).contiguous()
+
+    @_gdn_fp32.register_fake
+    def _gdn_fp32_fake(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        fn_id,
+        cu_seqlens = None,
+    ):
+        return v.new_empty(v.shape, dtype = q.dtype)
+
+    @torch.library.custom_op("unsloth::qwen3_5_gdn_fp32_torch_bwd", mutates_args = ())
+    def _gdn_fp32_bwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        beta: torch.Tensor,
+        do: torch.Tensor,
+        fn_id: int,
+        cu_seqlens: Optional[torch.Tensor] = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
+        with _autograd_inside_op():
+            out = _fp32_scan(fn_id, *ins, cu_seqlens)
+            grads = torch.autograd.grad(out, ins, do, allow_unused = True)
+        return tuple(
+            (torch.zeros_like(t) if grad is None else grad.to(t.dtype)).contiguous()
+            for grad, t in zip(grads, ins)
+        )
+
+    @_gdn_fp32_bwd.register_fake
+    def _gdn_fp32_bwd_fake(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        do,
+        fn_id,
+        cu_seqlens = None,
+    ):
+        return tuple(t.new_empty(t.shape) for t in (q, k, v, g, beta))
+
+    def _gdn_fp32_setup(ctx, inputs, output):
+        q, k, v, g, beta, fn_id = inputs[:6]
+        cu_seqlens = inputs[6] if len(inputs) > 6 else None
+        ctx.save_for_backward(q, k, v, g, beta, cu_seqlens)
+        ctx.fn_id = fn_id
+
+    def _gdn_fp32_backward(ctx, do):
+        q, k, v, g, beta, cu_seqlens = ctx.saved_tensors
+        grads = _gdn_fp32_bwd(q, k, v, g, beta, do.contiguous(), ctx.fn_id, cu_seqlens)
+        return (*grads, None, None)
+
+    _gdn_fp32.register_autograd(_gdn_fp32_backward, setup_context = _gdn_fp32_setup)
+except Exception:
+    # Re-imported module: the op from the first import still runs, on the shared registry.
+    try:
+        _gdn_fp32 = getattr(torch.ops.unsloth, "qwen3_5_gdn_fp32_torch", None)
+    except Exception:
+        _gdn_fp32 = None
 
 
 def _self_check(q, k, v, g, beta):
