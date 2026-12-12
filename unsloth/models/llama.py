@@ -5120,6 +5120,16 @@ class FastLlamaModel:
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
         )
+        if (
+            _offload_layers_auto
+            and _embedding_needed is not None
+            and not _ddp_auto_swap
+            and not _is_distributed()
+            and getattr(model, "_unsloth_block_swap", None) is None
+        ):
+            # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
+            # mark when gradient checkpointing is off).
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
