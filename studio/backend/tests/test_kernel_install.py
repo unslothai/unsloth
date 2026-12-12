@@ -1231,6 +1231,10 @@ _COLAB_MSLK = f"{_PT}/cu130/mslk-1.1.1%2Bcu130-cp313-cp313-manylinux_2_28_x86_64
             _env("2.13.0+cu130", "13.0", platform_tag = "win_amd64"),
             f"{_PT}/cu130/mslk-1.3.0%2Bcu130-py3-none-win_amd64.whl",
         ),
+        (
+            _env("2.11.0+cu129", "12.9"),
+            f"{_PT}/cu129/mslk-1.1.0%2Bcu129-cp313-cp313-manylinux_2_28_x86_64.whl",
+        ),
         (_env("2.9.1+cu128", "12.8"), None),
         (_env("2.11.0", ""), None),
         (_env("2.11.0+cu130", "13.0", platform_tag = "macosx_11_0_arm64"), None),

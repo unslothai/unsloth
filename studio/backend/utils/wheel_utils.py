@@ -561,6 +561,8 @@ _MSLK_WHEEL_VERSIONS = {
     "2.13": "1.3.0",
     "2.15": "1.4.0",
 }
+# The index skipped a CUDA family in a patch release; the minor's earlier release still serves it.
+_MSLK_FAMILY_WHEEL_VERSIONS = {("2.11", "cu129"): "1.1.0"}
 _MSLK_PLATFORM_LEAVES = {
     "linux_x86_64": "manylinux_2_28_x86_64",
     "linux_aarch64": "manylinux_2_28_aarch64",
@@ -573,7 +575,8 @@ def mslk_wheel_url(env: dict[str, str] | None) -> str | None:
         return None
     family = xformers_cuda_family(env.get("cuda_version"))
     release = str(env.get("torch_version") or "").split("+", 1)[0]
-    version = _MSLK_WHEEL_VERSIONS.get(".".join(release.split(".")[:2]))
+    minor = ".".join(release.split(".")[:2])
+    version = _MSLK_FAMILY_WHEEL_VERSIONS.get((minor, family)) or _MSLK_WHEEL_VERSIONS.get(minor)
     python_tag = str(env.get("python_tag") or "")
     platform_tag = str(env.get("platform_tag") or "")
     if family is None or version is None or not python_tag:
