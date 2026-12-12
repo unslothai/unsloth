@@ -2113,7 +2113,16 @@ def resolved_set(install_cell: str, colab: dict[str, str]) -> dict[str, str]:
     pinned: set[str] = set()
     upper_bounds: dict[str, str] = {}
     environment = _marker_environment(colab)
+    covered_by_string = _string_literal_lines(install_cell)
+    foreign_lines = _foreign_body_lines(install_cell)
+    source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
+        if inv.line_no in covered_by_string and not source_lines[
+            inv.line_no - 1
+        ].lstrip().startswith(("!", "%")):
+            continue  # the "command" sits inside a Python string; nothing executed it
         if _is_dry_run(inv):
             continue
         if inv.action == "uninstall":
@@ -2154,7 +2163,11 @@ _GIT_SOURCE_RE = re.compile(r"""git\+[^\s'"]+""", re.IGNORECASE)
 
 
 def _git_source_repository(source: str) -> str:
-    """`git+https://user@github.com/Org/Repo.git@ref` -> `github.com/org/repo`.
+    return _split_git_source(source)[0]
+
+
+def _split_git_source(source: str) -> tuple[str, str]:
+    """`git+https://user@github.com/Org/Repo.git@ref` -> `(github.com/org/repo, ref)`.
 
     Matched as a path, not a substring: an arbitrary repository can carry
     `github.com/unslothai/unsloth` inside its own path, which a substring test reads as permission."""
@@ -2166,7 +2179,8 @@ def _git_source_repository(source: str) -> str:
     host = host.rsplit("@", 1)[-1]  # drop any credentials
     path = path.split("#", 1)[0].split("?", 1)[0]
     # The last `@` is the revision delimiter, so `repo@fake/../../x@main` cannot pass.
-    path = path.rsplit("@", 1)[0].rstrip("/")
+    path, _, revision = path.rpartition("@") if "@" in path else (path, "", "")
+    path = path.rstrip("/")
     # Case-insensitive `.git` strip, since host and path are lowered below.
     if path.lower().endswith(".git"):
         path = path[: -len(".git")]
@@ -2180,12 +2194,18 @@ def _git_source_repository(source: str) -> str:
                 segments.pop()
             continue
         segments.append(segment)
-    return "/".join([host.lower(), *(segment.lower() for segment in segments)])
+    return "/".join([host.lower(), *(segment.lower() for segment in segments)]), revision
+
+
+# Immutable revisions: a full commit SHA or a `vX.Y.Z` release tag. Branches stay volatile.
+_PINNED_REVISION_RE = re.compile(r"[0-9a-f]{40}|v\d+\.\d+\.\d+")
 
 
 def _git_source_is_allowed(source: str) -> bool:
     """Exact host/org/repo match; pip's subdirectory lives in the URL fragment, so no prefix."""
-    repository = _git_source_repository(source)
+    repository, revision = _split_git_source(source)
+    if _PINNED_REVISION_RE.fullmatch(revision):
+        return True
     return any(repository == allowed.lower() for allowed in GIT_PLUS_ALLOWLIST)
 
 
@@ -2218,7 +2238,7 @@ def rule_inst_001_git_plus(install_cell: str, file: str, cell_idx: int) -> list[
                 line = line_no,
                 severity = "error",
                 message = "install line uses `git+` (volatile, not pinned to a release)",
-                hint = f"replace with a `pip install foo==X.Y.Z` from PyPI; allow-list is {GIT_PLUS_ALLOWLIST}",
+                hint = f"replace with a `pip install foo==X.Y.Z` from PyPI or pin a commit SHA or vX.Y.Z tag; allow-list is {GIT_PLUS_ALLOWLIST}",
             )
         )
     return findings
@@ -2235,7 +2255,10 @@ def _removed_by_cell(
     nothing", but removing what a `--no-deps` install needs is the state they exist to catch."""
     wanted = _canonical_project(name)
     removed = False
+    foreign_lines = _foreign_body_lines(install_cell)
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
         for raw in inv.packages:
             sp = parse_spec(raw)
             if sp is None or _canonical_project(sp.name) != wanted:
@@ -2307,6 +2330,428 @@ def rule_inst_002_no_deps_transitive(
     return findings
 
 
+_CELL_BOUNDARY = "# __notebook_cell_boundary__"
+
+# Cell magics whose body never runs as Python in this notebook: a shell body runs in a
+# subshell, and a file body is written out, so an assignment written in either is file
+# content, not a binding the notebook executes.
+_NON_PYTHON_CELL_MAGICS = frozenset(
+    {
+        "bash",
+        "sh",
+        "script",
+        "writefile",
+        "file",
+        "html",
+        "javascript",
+        "js",
+        "svg",
+        "latex",
+        "ruby",
+        "perl",
+        "cython",
+    }
+)
+
+
+def _foreign_body_lines(install_cell: str) -> set[int]:
+    """Lines inside a non-Python cell magic body, where a `pip install` is file or shell
+    content a later script may run, not a command this notebook executes."""
+    lines = install_cell.splitlines()
+    has_boundary = any(line.strip() == _CELL_BOUNDARY for line in lines)
+    covered: set[int] = set()
+    foreign_body = False
+    for line_no, line in enumerate(lines, start = 1):
+        if line.strip() == _CELL_BOUNDARY:
+            foreign_body = False
+            continue
+        if foreign_body:
+            if not has_boundary and line.lstrip().startswith(("!", "%")):
+                foreign_body = False  # a later cell starts (boundary-less merges only)
+            else:
+                covered.add(line_no)
+                continue
+        magic = re.match(r"%%\s*([A-Za-z_][\w-]*)", line.lstrip())
+        if magic and magic.group(1).lower() in _NON_PYTHON_CELL_MAGICS:
+            foreign_body = True
+    return covered
+
+
+def _python_stream(install_cell: str) -> list[str]:
+    """The install cell read as Python: shell and magic lines become `pass` at their indent."""
+    lines = install_cell.splitlines()
+    has_boundary = any(line.strip() == _CELL_BOUNDARY for line in lines)
+    python, continued, foreign_body = [], False, False
+    for line in lines:
+        if line.strip() == _CELL_BOUNDARY:
+            foreign_body = False
+            python.append(line)
+            continue
+        if foreign_body:
+            if not has_boundary and line.lstrip().startswith(("!", "%")):
+                foreign_body = False  # a later cell starts (boundary-less merges only)
+            else:
+                python.append("")  # file or shell content, never executed as Python
+                continue
+        # Shell and magic lines become `pass` at their indent; their continuations disappear.
+        if continued:
+            python.append("")
+        elif line.lstrip().startswith(("!", "%")):
+            python.append(line[: len(line) - len(line.lstrip())] + "pass")
+            magic = re.match(r"%%\s*([A-Za-z_][\w-]*)", line.lstrip())
+            if magic and magic.group(1).lower() in _NON_PYTHON_CELL_MAGICS:
+                foreign_body = True
+        else:
+            python.append(line)
+            continue
+        continued = line.rstrip().endswith("\\")
+    return python
+
+
+def _constant_truthiness(node) -> bool | None:
+    """True/False for a literal test (`False`, `0`, `not True`), or None when not literal."""
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        inner = _constant_truthiness(node.operand)
+        return None if inner is None else not inner
+    return None
+
+
+def _dead_code_lines(install_cell: str) -> set[int]:
+    """Lines in a branch Python always skips (`if False:` body, `if True:` orelse, `while False:` body).
+
+    A name bound to a literal earlier in the same block (`upgrade = False`, then
+    `if upgrade:`) is as settled as the literal itself, so it marks the same lines dead.
+    The sanitized parse keeps this working when a later non-Python cell would otherwise
+    fail the whole-stream parse."""
+    tree = _parse_python_stream(_python_stream(install_cell))
+    if tree is None:
+        return set()
+    dead: set[int] = set()
+    try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+
+    def mark(stmts: list) -> None:
+        for stmt in stmts:
+            dead.update(range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1))
+
+    def truth(test, env: dict[str, bool]) -> bool | None:
+        settled = _constant_truthiness(test)
+        if settled is not None:
+            return settled
+        if isinstance(test, ast.Name):
+            return env.get(test.id)
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            inner = truth(test.operand, env)
+            return None if inner is None else not inner
+        return None
+
+    def literal_of(stmt) -> tuple[str, bool | None] | None:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name, value = stmt.targets[0].id, stmt.value
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.value is not None
+        ):
+            name, value = stmt.target.id, stmt.value
+        else:
+            return None
+        return name, bool(value.value) if isinstance(value, ast.Constant) else None
+
+    def invalidate(node, env: dict[str, bool]) -> None:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                env.pop(sub.id, None)
+
+    def visit_block(stmts: list, env: dict[str, bool]) -> None:
+        for stmt in stmts:
+            visit_stmt(stmt, env)
+
+    def visit_stmt(stmt, env: dict[str, bool]) -> None:
+        bound = literal_of(stmt)
+        if bound is not None:
+            name, settled = bound
+            if settled is None:
+                env.pop(name, None)
+            else:
+                env[name] = settled
+            return
+        if isinstance(stmt, ast.AugAssign):
+            invalidate(stmt.target, env)  # `legacy |= True` rewrites the cached value
+            return
+        if isinstance(stmt, (ast.Assign, ast.Delete)):
+            for target in stmt.targets:  # unpacking writes settle nothing here
+                invalidate(target, env)
+            return
+        if isinstance(stmt, ast.If):
+            invalidate(stmt.test, env)
+            settled = truth(stmt.test, env)
+            if settled is True:
+                mark(stmt.orelse)
+                visit_block(stmt.body, env)  # guaranteed to run, so its writes stand
+            elif settled is False:
+                mark(stmt.body)
+                visit_block(stmt.orelse, env)
+            else:
+                visit_block(stmt.body, dict(env))
+                visit_block(stmt.orelse, dict(env))
+            return
+        if isinstance(stmt, ast.While):
+            invalidate(stmt.test, env)
+            settled = truth(stmt.test, env)
+            if settled is False:
+                mark(stmt.body)
+            else:
+                visit_block(stmt.body, dict(env))
+            if settled is not True:
+                # `while True:` orelse runs on break-out paths too, so it is never dead.
+                visit_block(stmt.orelse, dict(env))
+            return
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            invalidate(stmt.target, env)  # the loop variable holds the last item, if any ran
+            visit_block(stmt.body, dict(env))
+            for sub in stmt.body:
+                # A write in the body may run, so no cached value for it survives the loop.
+                invalidate(sub, env)
+            visit_block(stmt.orelse, dict(env))
+            return
+        if isinstance(stmt, try_types):
+            visit_block(stmt.body, dict(env))
+            for handler in stmt.handlers:
+                visit_block(handler.body, dict(env))
+            visit_block(stmt.orelse, dict(env))
+            visit_block(stmt.finalbody, dict(env))
+            return
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit_block(stmt.body, {})
+            return
+        if isinstance(stmt, ast.ClassDef):
+            visit_block(stmt.body, dict(env))
+            return
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                visit_stmt(child, dict(env))
+            elif isinstance(child, ast.ExceptHandler):
+                visit_block(child.body, dict(env))
+            elif type(child).__name__ == "match_case":
+                visit_block(child.body, dict(env))
+
+    visit_block(tree.body, {})
+    return dead
+
+
+def _string_literal_lines(install_cell: str) -> set[int]:
+    """Lines covered by a Python string literal, where `; pip install ...` is text, not a command.
+
+    The sanitized parse blanks only the lines it cannot read, so a later non-Python
+    cell keeps the spans of readable Python cells instead of dropping the whole set."""
+    tree = _parse_python_stream(_python_stream(install_cell))
+    if tree is None:
+        return set()
+    covered: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            covered.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return covered
+
+
+def _parse_python_stream(python_lines: list[str]):
+    """Parse the Python stream, blanking offending non-Python lines to `pass` in place.
+
+    Replacing only the line the parser rejects keeps every later line (and its line
+    number) reachable, unlike truncating the stream at the first bad cell.
+    """
+    lines = list(python_lines)
+    for _attempt in range(len(lines) + 1):
+        try:
+            return ast.parse("\n".join(lines))
+        except SyntaxError as exc:
+            if exc.lineno is None or not 1 <= exc.lineno <= len(lines):
+                return None
+            index = exc.lineno - 1
+            indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+            if lines[index].strip() == "pass":
+                return None
+            lines[index] = indent + "pass"
+    return None
+
+
+def _is_lazy_function(node) -> bool:
+    """A generator or coroutine body runs nothing on a bare call: creation only."""
+    if isinstance(node, ast.AsyncFunctionDef):
+        return True
+    stack = list(node.body)
+    while stack:
+        child = stack.pop()
+        if isinstance(child, (ast.Yield, ast.YieldFrom)):
+            return True
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue  # a nested body's yields belong to that body, not this one
+        stack.extend(ast.iter_child_nodes(child))
+    return False
+
+
+def _execution_order_by_line(
+    install_cell: str, lines: list[int]
+) -> dict[int, list[tuple[int, ...]] | None]:
+    """Every execution-order path each pip line runs at, or None when it never runs.
+
+    A module-level line runs at its own line. A line inside a helper body runs once per
+    call-site path that reaches it (module call, then each inner call), so replaying
+    invocations in lexicographic path order matches runtime order; a helper whose only
+    calls are dead or absent never runs its installs at all. Unparseable cells keep
+    source order.
+    """
+    python = _python_stream(install_cell)
+    tree = _parse_python_stream(python)
+    if tree is None:
+        return {line: [(line,)] for line in lines}
+    dead_lines = _dead_code_lines(install_cell)
+
+    def call_sites(stmts: list) -> list[tuple[str, int]]:
+        sites: list[tuple[str, int]] = []
+
+        def visit(node) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                return
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.lineno not in dead_lines
+            ):
+                sites.append((node.func.id, node.lineno))
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+        for stmt in stmts:
+            visit(stmt)
+        return sites
+
+    functions = [
+        node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    by_name: dict[str, list] = {}
+    for node in functions:
+        by_name.setdefault(node.name, []).append(node)
+    # A name defined twice reaches only the definition in force at each call, which a
+    # name-only lookup cannot tell apart, and a generator or coroutine body runs nothing
+    # on a bare call, so installs in either sort of body credit nothing here.
+    ambiguous = {name for name, defs in by_name.items() if len(defs) > 1}
+    ambiguous.update(node.name for node in functions if _is_lazy_function(node))
+    paths_by_name: dict[str, list[tuple[int, ...]]] = {}
+    work: list[tuple[str, tuple[int, ...], tuple[str, ...]]] = []
+    for name, line in call_sites(tree.body):
+        if name in ambiguous:
+            continue
+        path = (line,)
+        paths_by_name.setdefault(name, []).append(path)
+        work.append((name, path, (name,)))
+    index = 0
+    while index < len(work) and index < 500:
+        name, path, chain = work[index]
+        index += 1
+        for node in by_name.get(name, []):
+            for callee, line in call_sites(node.body):
+                if callee in chain or callee in ambiguous:
+                    continue
+                next_path = path + (line,)
+                known = paths_by_name.setdefault(callee, [])
+                if next_path in known:
+                    continue
+                known.append(next_path)
+                work.append((callee, next_path, chain + (callee,)))
+    orders: dict[int, list[tuple[int, ...]] | None] = {}
+    for line in lines:
+        enclosing = None
+        for node in functions:
+            if node.lineno <= line <= (node.end_lineno or node.lineno) and (
+                enclosing is None
+                or (node.end_lineno or node.lineno) - node.lineno
+                < (enclosing.end_lineno or enclosing.lineno) - enclosing.lineno
+            ):
+                enclosing = node
+        if enclosing is None:
+            orders[line] = [(line,)]
+        elif enclosing.name in paths_by_name:
+            orders[line] = [path + (line,) for path in paths_by_name[enclosing.name]]
+        else:
+            orders[line] = None
+    return orders
+
+
+def _guard_data(install_cell: str) -> tuple[dict[int, frozenset], set[int]]:
+    """Branch guards by line plus the If node ids they use, from one shared parse.
+
+    The ids are only meaningful against this parse's nodes, so a caller comparing
+    guards against If suites must take both halves from here."""
+    tree = _parse_python_stream(_python_stream(install_cell))
+    if tree is None:
+        return {}, set()
+    if_ids = {id(node) for node in ast.walk(tree) if isinstance(node, ast.If)}
+    try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+    guards_by_line: dict[int, frozenset] = {}
+
+    def visit(node, guards: frozenset) -> None:
+        lineno = getattr(node, "lineno", None)
+        if lineno is not None:
+            guards_by_line.setdefault(lineno, guards)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for stmt in node.body:
+                visit(stmt, frozenset())  # guards inside a helper are relative to its body
+            return
+        if isinstance(node, ast.Lambda):
+            return
+        if isinstance(node, ast.If):
+            visit(node.test, guards)
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            visit(node.target, guards)
+            visit(node.iter, guards)
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+        elif isinstance(node, ast.While):
+            visit(node.test, guards)
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+        elif isinstance(node, try_types):
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for handler in node.handlers:
+                visit(handler, guards | {(id(handler), "handler")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+            for stmt in node.finalbody:
+                visit(stmt, guards | {(id(node), "final")})
+        elif isinstance(node, ast.Match):
+            visit(node.subject, guards)
+            for case in node.cases:
+                visit(case, guards | {(id(case), "case")})
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, guards)
+
+    for stmt in tree.body:
+        visit(stmt, frozenset())
+    return guards_by_line, if_ids
+
+
+def _line_guard_map(install_cell: str) -> dict[int, frozenset]:
+    """Branch guards enclosing each line, as (node id, branch) pairs like the binding scan."""
+    return _guard_data(install_cell)[0]
+
+
 def _install_cell_lower_bound(
     install_cell: str,
     target: str,
@@ -2314,27 +2759,935 @@ def _install_cell_lower_bound(
 ) -> str | None:
     """Return the highest lower bound any install line places on `target` (treating `==V` as both bounds), or None. Used by R-INST-003 so a `torchao>=0.16.0` line satisfies the floor without a `==` pin."""
     best: str | None = None
-    for inv in unconditional_pip_invocations(install_cell):
+    covered_by_string = _string_literal_lines(install_cell)
+    foreign_lines = _foreign_body_lines(install_cell)
+    dead_lines = _dead_code_lines(install_cell)
+    source_lines = install_cell.splitlines()
+    invocations = list(unconditional_pip_invocations(install_cell))
+    orders = _execution_order_by_line(install_cell, [inv.line_no for inv in invocations])
+    sequenced = []
+    for inv in invocations:
+        paths = orders.get(inv.line_no, [(inv.line_no,)])
+        if paths is None:
+            continue  # inside a helper nothing calls, so this install never runs
+        for path in paths:
+            sequenced.append((path, inv.line_no, inv))
+    sequenced.sort(key = lambda item: (item[0], item[1]))
+    guard_map, if_ids = _guard_data(install_cell)
+
+    def _entry_guard(path: tuple[int, ...], line: int) -> frozenset:
+        guards: set = set()
+        for call_line in path[:-1]:
+            guards |= guard_map.get(call_line, frozenset())
+        guards |= guard_map.get(line, frozenset())
+        return frozenset(guards)
+
+    def _guards_conflict(first: frozenset, second: frozenset) -> bool:
+        # Only an If's two suites are alternatives. A Try body and its finally suite, or a
+        # loop body and its else suite, run in sequence, so their installs replay in order.
+        return any(
+            node_id == other_id
+            and node_id in if_ids
+            and {branch, other_branch} == {"body", "orelse"}
+            for node_id, branch in first
+            for other_id, other_branch in second
+        )
+
+    def _independent_guards(first: frozenset, second: frozenset) -> bool:
+        first_ids = {node_id for node_id, _branch in first if node_id in if_ids}
+        second_ids = {node_id for node_id, _branch in second if node_id in if_ids}
+        return bool(first_ids and second_ids and first_ids.isdisjoint(second_ids))
+
+    def _closes_nested_guard(first: frozenset, second: frozenset) -> bool:
+        first_map = {node_id: branch for node_id, branch in first if node_id in if_ids}
+        second_map = {node_id: branch for node_id, branch in second if node_id in if_ids}
+        return bool(
+            second_map
+            and len(second_map) < len(first_map)
+            and all(first_map.get(node_id) == branch for node_id, branch in second_map.items())
+        )
+
+    # Invocations in mutually exclusive branches are alternative outcomes of one
+    # decision, not sequential installs: replay each branch from the same base and
+    # merge its outcomes instead of letting the last suite overwrite the first.
+    branch_base: str | None = None
+    branch_outcomes: list[str | None] = []
+    branch_guard: frozenset | None = None
+    group_active = False
+    for _order, _line, inv in sequenced:
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
+        if inv.line_no in dead_lines:
+            continue  # Python always skips this branch, so the install never executes
+        if inv.line_no in covered_by_string and not source_lines[
+            inv.line_no - 1
+        ].lstrip().startswith(("!", "%")):
+            continue  # the "command" sits inside a Python string; nothing executed it
         if _is_dry_run(inv):
             continue  # pip makes no environment changes, so it places no floor on anything
+        entry_guard = _entry_guard(_order, inv.line_no)
+        if group_active:
+            if not entry_guard:
+                outcomes = branch_outcomes + [best]
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+                group_active = False
+                branch_outcomes = []
+                branch_guard = None
+                branch_base = None
+            elif _guards_conflict(branch_guard or frozenset(), entry_guard):
+                branch_outcomes.append(best)
+                best = branch_base
+                branch_guard = entry_guard
+            elif _independent_guards(branch_guard or frozenset(), entry_guard):
+                # A second, unrelated decision supersedes the first one's outcomes:
+                # merge and close that group before replaying this invocation's branch.
+                outcomes = branch_outcomes + [best]
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+                branch_base = best
+                branch_outcomes = []
+                branch_guard = entry_guard
+            elif _closes_nested_guard(branch_guard or frozenset(), entry_guard):
+                # Leaving an inner decision for the shared suffix after it: merge the
+                # inner outcomes first, so the suffix supersedes them on this path.
+                # The outer decision's base stays in place: entering its other branch
+                # still restores the installation the outer decision started from.
+                outcomes = branch_outcomes + [best]
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+                branch_outcomes = []
+                branch_guard = entry_guard
+            else:
+                branch_guard = entry_guard
+        elif entry_guard:
+            group_active = True
+            branch_base = best
+            branch_outcomes = []
+            branch_guard = entry_guard
         if inv.action == "uninstall":
-            # The cell removed it, so no earlier line still floors it.
-            if any(
-                (sp := parse_spec(raw)) is not None and sp.name == target for raw in inv.packages
-            ):
+            # The cell removed it, so no earlier line still floors it. An interpolation that
+            # resolves to the target removes it just the same, quoted or (when the value is a
+            # clean single argument) unquoted.
+            removes = False
+            for raw in inv.packages:
+                if (sp := parse_spec(raw)) is not None and sp.name == target:
+                    removes = True
+                variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}?", raw.strip())
+                if variable is not None:
+                    quoted = _placeholder_is_quoted(inv.raw, variable.group(1))
+                    literals = _interpolated_literals(
+                        install_cell,
+                        variable.group(1),
+                        inv.line_no,
+                        at_line = _order[0] if len(_order) > 1 else None,
+                    )
+                    if literals and any(
+                        (named := parse_spec(literal)) is not None
+                        and named.name == target
+                        and (quoted or not any(char in literal for char in "<>&|;$`'\" \t\n(){}"))
+                        for literal in literals
+                    ):
+                        removes = True
+            if removes:
                 best = None
             continue
+        # One invocation is one resolution, so its packages are aggregated before any of them
+        # replaces an earlier line: an unreadable argument beside an explicit target spec in the
+        # same command cannot supersede that spec, and a bounded range floors at its own lower
+        # bound when its cap excludes whatever an earlier line installed.
+        floors: list[str] = []
+        exacts: list[str] = []
+        caps: list[tuple[str, bool]] = []
+        unknown = False
+        inv_best = best
+        alt_outcomes: list[list[str | None]] = []
         for raw in inv.packages:
-            sp = parse_spec(raw)
-            if sp is None or sp.name != target:
+            # The closing brace is optional: the tokeniser eats it as brace expansion when unquoted.
+            variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}?", raw.strip())
+            if variable is not None:
+                # Quoting is required to establish a floor (an unquoted `>=` redirects), but an
+                # unquoted expansion can still replace one: resolve it too, invalidating on any
+                # alternative the shell would not pass through as a single clean argument.
+                quoted = _placeholder_is_quoted(inv.raw, variable.group(1))
+                literals = _interpolated_literals(
+                    install_cell,
+                    variable.group(1),
+                    inv.line_no,
+                    at_line = _order[0] if len(_order) > 1 else None,
+                )
+                if literals is None or not literals:
+                    unknown = True  # installs an unknown spec, which may be the target
+                    continue
+
+                def _is_target_literal(literal: str) -> bool:
+                    if (sp := parse_spec(literal)) is not None and sp.name == target:
+                        return True
+                    archived = _archive_requirement(literal)
+                    return archived is not None and _canonical_project(archived[0]) == (
+                        _canonical_project(target)
+                    )
+
+                if not any(_is_target_literal(literal) for literal in literals):
+                    continue  # the interpolated packages are not the target
+                if len(literals) == 1:
+                    # One readable spec: aggregate it with the invocation's other
+                    # arguments instead of replaying it against the floor on its own,
+                    # so a bare sibling cannot clear a floor this spec establishes.
+                    literal = literals[0]
+                    archived = _archive_requirement(literal)
+                    if archived is not None and _canonical_project(archived[0]) == (
+                        _canonical_project(target)
+                    ):
+                        if not _requirement_applies(literal, environment):
+                            continue  # the archive marker excludes this environment
+                        if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                            unknown = True
+                        elif archived[1] is not None:
+                            exacts.append(archived[1])
+                        else:
+                            unknown = True
+                        continue
+                    sp = parse_spec(literal)
+                    if (
+                        sp is None
+                        or sp.name != target
+                        or not _requirement_applies(literal, environment)
+                    ):
+                        continue
+                    if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                        unknown = True  # unquoted, the shell redirects or splits it
+                        continue
+                    if not sp.pins and _forces_resolution(inv.flags):
+                        unknown = True  # unbounded forced reinstall resolves elsewhere
+                        continue
+                    exact_ver = explicit_pin(sp)
+                    if exact_ver is not None:
+                        exacts.append(exact_ver)
+                        continue
+                    floor_ver = _spec_lower_bound(literal, target, environment)
+                    if floor_ver is not None:
+                        floors.append(floor_ver)
+                    cap = _spec_upper_bound(literal, target, environment)
+                    if cap is not None:
+                        caps.append(cap)
+                    continue
+                # Replay each alternative against the previous installation, then merge: an
+                # exact-pin branch replaces the old floor on its path even when a sibling
+                # branch only floors it, and a branch installing something else (or nothing,
+                # by marker) leaves the previous installation standing.
+                outcomes: list[str | None] = []
+                for literal in literals:
+                    archived = _archive_requirement(literal)
+                    if archived is not None and _canonical_project(archived[0]) == (
+                        _canonical_project(target)
+                    ):
+                        if not _requirement_applies(literal, environment):
+                            outcomes.append(inv_best)  # marker excludes this environment
+                        elif not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                            outcomes.append(None)
+                        else:
+                            outcomes.append(archived[1])
+                        continue
+                    sp = parse_spec(literal)
+                    if (
+                        sp is None
+                        or sp.name != target
+                        or not _requirement_applies(literal, environment)
+                    ):
+                        outcomes.append(inv_best)
+                        continue
+                    if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                        outcomes.append(None)  # unquoted, the shell redirects or splits it
+                        continue
+                    if not sp.pins and _forces_resolution(inv.flags):
+                        outcomes.append(None)  # unbounded forced reinstall resolves elsewhere
+                        continue
+                    exact_ver = explicit_pin(sp)
+                    if exact_ver is not None:
+                        outcomes.append(exact_ver)
+                        continue
+                    floor_ver = _spec_lower_bound(literal, target, environment)
+                    cap = _spec_upper_bound(literal, target, environment)
+                    if floor_ver is not None:
+                        if _discards_installed(inv.flags):
+                            # Discarding the installed candidate re-picks from wherever pip
+                            # looks now, so only this spec's own floor is guaranteed.
+                            outcomes.append(floor_ver)
+                        elif (
+                            cap is not None
+                            and inv_best is not None
+                            and _cap_excludes(cap, inv_best)
+                        ):
+                            outcomes.append(floor_ver)
+                        elif inv_best is None or cmp_versions(floor_ver, inv_best) > 0:
+                            outcomes.append(floor_ver)
+                        else:
+                            outcomes.append(inv_best)
+                    elif cap is not None:
+                        outcomes.append(
+                            None
+                            if _discards_installed(inv.flags)
+                            or (inv_best is not None and _cap_excludes(cap, inv_best))
+                            else inv_best
+                        )
+                    else:
+                        outcomes.append(inv_best)
+                alt_outcomes.append(outcomes)
                 continue
             if not _requirement_applies(raw, environment):
-                continue  # pip skips it, so it satisfies no floor
-            for op, ver in sp.pins:
-                if op in ("==", ">="):
-                    if best is None or cmp_versions(ver, best) > 0:
-                        best = ver
+                continue  # pip skips this requirement, so nothing here touches the floor
+            bare = parse_spec(raw)
+            if (
+                bare is not None
+                and bare.name == target
+                and not bare.pins
+                and _forces_resolution(inv.flags)
+            ):
+                # An unbounded forced reinstall (bare name plus --force-reinstall) resolves
+                # from wherever pip looks now, e.g. a --no-index wheelhouse, not the floor.
+                unknown = True
+            ver = _spec_lower_bound(raw, target, environment)
+            if ver is not None:
+                (exacts if _spec_is_exact_pin(raw, target, environment) else floors).append(ver)
+            cap = _spec_upper_bound(raw, target, environment)
+            if cap is not None:
+                caps.append(cap)
+            archived = _archive_requirement(raw)
+            if (
+                archived is not None
+                and _canonical_project(archived[0]) == _canonical_project(target)
+                and _requirement_applies(raw, environment)
+            ):
+                # A wheel or archive installs its own version, replacing earlier lines like a pin.
+                if archived[1] is not None:
+                    exacts.append(archived[1])
+                else:
+                    unknown = True
+        if exacts:
+            # An exact pin in this resolution replaces whatever an earlier line installed.
+            aggregated = exacts[-1]
+        elif floors or caps:
+            if _discards_installed(inv.flags):
+                # Discarding the installed candidate re-picks from wherever pip looks
+                # now (e.g. a --no-index wheelhouse), so an earlier floor no longer
+                # stands. An ordinary --upgrade keeps a satisfying install instead.
+                aggregated = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+            elif inv_best is not None and any(_cap_excludes(cap, inv_best) for cap in caps):
+                aggregated = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+            elif floors:
+                ver = max(floors, key = functools.cmp_to_key(cmp_versions))
+                aggregated = (
+                    ver if inv_best is None or cmp_versions(ver, inv_best) > 0 else inv_best
+                )
+            else:
+                aggregated = inv_best
+        elif unknown:
+            aggregated = None
+        else:
+            aggregated = inv_best
+        sibling_constraints = bool(floors or exacts)
+        for outcomes in alt_outcomes:
+            if aggregated == inv_best and not sibling_constraints:
+                aggregated = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+            else:
+                # Each alternative must also satisfy this invocation's sibling specs, so
+                # combine it with the aggregated floor before merging the paths.
+                combined: list[str | None] = []
+                for outcome in outcomes:
+                    if outcome is None:
+                        combined.append(aggregated)
+                    elif inv_best is not None and cmp_versions(outcome, inv_best) == 0:
+                        # This alternative left the previous installation unchanged, so it
+                        # constrains nothing beside the sibling specs already aggregated.
+                        combined.append(aggregated)
+                    elif aggregated is None or cmp_versions(outcome, aggregated) > 0:
+                        combined.append(outcome)
+                    else:
+                        combined.append(aggregated)
+                aggregated = (
+                    None
+                    if any(item is None for item in combined)
+                    else min(combined, key = functools.cmp_to_key(cmp_versions))
+                )
+        best = aggregated
+    if group_active:
+        outcomes = branch_outcomes + [best]
+        if len(outcomes) > 1:
+            best = (
+                None
+                if any(outcome is None for outcome in outcomes)
+                else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+            )
     return best
+
+
+def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None) -> str | None:
+    sp = parse_spec(raw)
+    if sp is None or sp.name != target or not _requirement_applies(raw, environment):
+        return None  # pip skips an excluded requirement, so it satisfies no floor
+    # A strict `>` endpoint still bounds the landing version from below.
+    floors = [ver for op, ver in sp.pins if op in ("==", ">=", "~=", ">")]
+    return max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+
+
+def _spec_is_exact_pin(raw: str, target: str, environment: dict[str, str] | None) -> bool:
+    sp = parse_spec(raw)
+    return (
+        sp is not None
+        and sp.name == target
+        and explicit_pin(sp) is not None
+        and _requirement_applies(raw, environment)
+    )
+
+
+def _spec_upper_bound(
+    raw: str, target: str, environment: dict[str, str] | None
+) -> tuple[str, bool] | None:
+    """The most restrictive cap a spec places on `target`, as (version, inclusive), or None."""
+    sp = parse_spec(raw)
+    if sp is None or sp.name != target or not _requirement_applies(raw, environment):
+        return None
+    caps = [(ver, op == "<=") for op, ver in sp.pins if op in ("<=", "<")]
+    for op, ver in sp.pins:
+        if op == "~=":
+            # A compatible release also ceilings: ~=0.10.0 admits 0.10.x only, so it excludes
+            # whatever an earlier floor installed above that range.
+            implied = _compatible_release_ceiling(ver)
+            if implied is not None:
+                caps.append((implied, False))
+    if not caps:
+        return None
+
+    def by_restrictiveness(left: tuple[str, bool], right: tuple[str, bool]) -> int:
+        by_version = cmp_versions(left[0], right[0])
+        if by_version:
+            return by_version
+        return (left[1] > right[1]) - (left[1] < right[1])  # on a tie, `<` restricts more
+
+    return min(caps, key = functools.cmp_to_key(by_restrictiveness))
+
+
+def _cap_excludes(cap: tuple[str, bool], floor: str) -> bool:
+    """Whether no version at or above `floor` satisfies the cap (version, inclusive)."""
+    version, inclusive = cap
+    return cmp_versions(version, floor) < 0 if inclusive else cmp_versions(version, floor) <= 0
+
+
+def _placeholder_is_quoted(raw_line: str, variable: str) -> bool:
+    """Whether every `{variable}` in the shell line sits inside quotes, so `>` in its value cannot redirect."""
+    occurrences = list(re.finditer(r"\{\s*" + re.escape(variable) + r"\s*\}", raw_line))
+    if not occurrences:
+        return False
+    for match in occurrences:
+        before = raw_line[: match.start()].rstrip()
+        after = raw_line[match.end() :].lstrip()
+        if not before or not after or before[-1] not in "\"'" or after[0] != before[-1]:
+            return False
+    return True
+
+
+def _interpolated_literals(
+    install_cell: str,
+    variable: str,
+    before_line: int,
+    at_line: int | None = None,
+) -> list[str] | None:
+    """The string literals `pip install "{_torchao}"` can expand to, or None when they cannot be read.
+
+    Every binding before the install must be a plain assignment of a string literal, or a conditional choosing
+    between literals; anything else, a parameter or import binding included, could hold any value, so it
+    guarantees nothing. At least one binding must be guaranteed to reach the install (a skipped conditional
+    assignment leaves whatever an earlier cell bound), and only bindings from the last guaranteed assignment
+    onward can reach it, since that assignment overwrites every earlier one. An empty list means no binding
+    in the merged stream reaches the install at all."""
+    python = _python_stream(install_cell)
+    tree = _parse_python_stream(python)
+    if tree is None:
+        # A later non-Python cell (%%file and friends) must not invalidate bindings that were
+        # already readable at an earlier install, so retry on the stream up to that install.
+        try:
+            tree = ast.parse("\n".join(python[:before_line]))
+        except SyntaxError:
+            return None
+    # Only a parameter of a scope enclosing the install shadows its binding; an unrelated
+    # function's parameter of the same name is never read here.
+    enclosing = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        and node.lineno <= before_line <= (node.end_lineno or node.lineno)
+    ]
+    if any(
+        arg is not None and arg.arg == variable
+        for fn in enclosing
+        for arg in [
+            *fn.args.posonlyargs,
+            *fn.args.args,
+            *fn.args.kwonlyargs,
+            fn.args.vararg,
+            fn.args.kwarg,
+        ]
+    ):
+        return None  # a helper parameter shadows any global literal at the call site
+
+    try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+
+    def line_guards(body: list) -> frozenset:
+        """Conditions that must hold for the install line to run within `body`, as (node id, branch) pairs."""
+        guards: set = set()
+
+        def contains(section: list) -> bool:
+            return any(s.lineno <= before_line <= (s.end_lineno or s.lineno) for s in section)
+
+        def visit(node) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                return  # a nested scope's lines are judged in that scope, not this one
+            sections: list[tuple[tuple, list]] = []
+            if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                sections = [
+                    ((id(node), "body"), node.body),
+                    ((id(node), "orelse"), node.orelse),
+                ]
+            elif isinstance(node, try_types):
+                sections = [
+                    ((id(node), "body"), node.body),
+                    ((id(node), "orelse"), node.orelse),
+                    ((id(node), "final"), node.finalbody),
+                ] + [((id(handler), "handler"), handler.body) for handler in node.handlers]
+            elif isinstance(node, ast.Match):
+                sections = [((id(case), "case"), case.body) for case in node.cases]
+            for key, section in sections:
+                if contains(section):
+                    guards.add(key)
+                    for stmt in section:
+                        visit(stmt)
+                    return
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+        for stmt in body:
+            visit(stmt)
+        return frozenset(guards)
+
+    def scoped_bindings(
+        body: list,
+        install_guards: frozenset,
+        upto_line: int | None = None,
+    ) -> tuple[list, list]:
+        upto = before_line if upto_line is None else upto_line
+        found: list = []
+        stores: list = []
+
+        def visit(node, guards: frozenset) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                return  # a nested scope's assignments do not reach the install
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno <= upto:
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if bound == variable or bound == "*":
+                        # An import can rebind it to a value no literal here names.
+                        stores.append((node.lineno, guards, install_guards))
+                return
+            if isinstance(node, ast.ExceptHandler) and node.name == variable:
+                stores.append((node.lineno, guards, install_guards))
+            if (
+                isinstance(node, ast.Assign)
+                and node.lineno <= upto
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == variable
+            ):
+                found.append((node.value, guards, install_guards, node.lineno))
+            if (
+                isinstance(node, ast.Name)
+                and node.id == variable
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and node.lineno <= upto
+            ):
+                stores.append((node.lineno, guards, install_guards))
+            if isinstance(node, ast.If):
+                visit(node.test, guards)
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                visit(node.target, guards)
+                visit(node.iter, guards)
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+            elif isinstance(node, ast.While):
+                visit(node.test, guards)
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+            elif isinstance(node, try_types):
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for handler in node.handlers:
+                    visit(handler, guards | {(id(handler), "handler")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+                for stmt in node.finalbody:
+                    visit(stmt, guards | {(id(node), "final")})
+            elif isinstance(node, ast.Match):
+                visit(node.subject, guards)
+                for case in node.cases:
+                    visit(case, guards | {(id(case), "case")})
+            else:
+                for child in ast.iter_child_nodes(node):
+                    visit(child, guards)
+
+        for stmt in body:
+            visit(stmt, frozenset())
+        return found, stores
+
+    values, stores = scoped_bindings(tree.body, line_guards(tree.body))
+    innermost_function = None
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.lineno <= before_line <= (node.end_lineno or before_line) and (
+            innermost_function is None
+            or (node.end_lineno or before_line) - node.lineno
+            < (innermost_function.end_lineno or before_line) - innermost_function.lineno
+        ):
+            innermost_function = node
+    function_values: list = []
+    call_lines: list[int] = []
+    if innermost_function is not None:
+        function_values, function_stores = scoped_bindings(
+            innermost_function.body, line_guards(innermost_function.body)
+        )
+        values += function_values
+        stores += function_stores
+        if any(
+            isinstance(node, ast.Nonlocal) and variable in node.names
+            for node in ast.walk(innermost_function)
+        ):
+            return None  # reads an enclosing binding this lookup does not name
+        if not function_values:
+            # A free read with no local binding resolves in an enclosing scope first,
+            # captured or not, so a binding there hides every module literal.
+            for ancestor in enclosing:
+                if ancestor is innermost_function or not isinstance(
+                    ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)
+                ):
+                    continue
+                anc_values, anc_stores = scoped_bindings(
+                    ancestor.body,
+                    line_guards(ancestor.body),
+                    upto_line = ancestor.end_lineno or before_line,
+                )
+                if anc_values or anc_stores:
+                    return None
+        if (
+            sum(
+                1
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == innermost_function.name
+            )
+            > 1
+        ):
+            return []  # redefined before the call, so this body may never be the one that runs
+        if _is_lazy_function(innermost_function):
+            return []  # a bare call creates the generator or coroutine without running it
+
+        dead_lines = _dead_code_lines(install_cell)
+
+        def call_sites(stmts: list) -> list[tuple[str, int]]:
+            sites: list[tuple[str, int]] = []
+
+            def visit(node) -> None:
+                if isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+                ):
+                    return
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.lineno not in dead_lines
+                ):
+                    sites.append((node.func.id, node.lineno))
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+
+            for stmt in stmts:
+                visit(stmt)
+            return sites
+
+        # A helper body runs only when called. It is reachable when a module-level call
+        # names it, or a call from an already reachable helper does; a call inside an
+        # uncalled or dead body never executes. Each site keeps the outermost module
+        # call line that reaches it, which is where its globals are read.
+        reached_sites = [(name, line, line) for name, line in call_sites(tree.body)]
+        reached = {name for name, _line, _outer in reached_sites}
+        outer_by_name: dict[str, list[int]] = {}
+        for name, _line, outer in reached_sites:
+            outer_by_name.setdefault(name, []).append(outer)
+        seen_defs: set[int] = set()
+        queue = list(reached)
+        while queue:
+            callee = queue.pop()
+            for node in ast.walk(tree):
+                if (
+                    not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    or node.name != callee
+                    or id(node) in seen_defs
+                ):
+                    continue
+                seen_defs.add(id(node))
+                for name, line in call_sites(node.body):
+                    for outer in list(outer_by_name.get(callee, [])):
+                        reached_sites.append((name, line, outer))
+                        known = outer_by_name.setdefault(name, [])
+                        if outer not in known:
+                            known.append(outer)
+                    if name not in reached:
+                        reached.add(name)
+                        queue.append(name)
+        if innermost_function.name not in reached:
+            return []
+        call_lines = [
+            outer for name, _line, outer in reached_sites if name == innermost_function.name
+        ]
+        if not function_values and call_lines:
+            # A helper reads the global at call time, declared or not, so bindings after
+            # its definition and before (or at) the reaching call being replayed reach
+            # the install, not just the ones above the definition line.
+            values, module_stores = scoped_bindings(
+                tree.body,
+                line_guards(tree.body),
+                upto_line = max(
+                    [before_line, at_line] if at_line is not None else [before_line] + call_lines
+                ),
+            )
+            stores = module_stores + function_stores
+
+    if_ids = {id(node) for node in ast.walk(tree) if isinstance(node, ast.If)}
+
+    def conflicts(guards: frozenset, install_guards: frozenset) -> bool:
+        # Only an If's two suites are mutually exclusive; a Try body and its else suite (or a
+        # loop's) both run on the successful path, so their bindings can reach each other.
+        opposed = {
+            (nid, "orelse" if branch == "body" else "body")
+            for nid, branch in install_guards
+            if branch in ("body", "orelse") and nid in if_ids
+        }
+        return bool(guards & opposed)
+
+    def guaranteed_suites() -> set[tuple[int, str]]:
+        """Suites a settled guard always runs, so bindings there carry no condition."""
+        suites: set[tuple[int, str]] = set()
+
+        def settled(test, env: dict[str, bool]) -> bool | None:
+            lit = _constant_truthiness(test)
+            if lit is not None:
+                return lit
+            if isinstance(test, ast.Name):
+                return env.get(test.id)
+            if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                inner = settled(test.operand, env)
+                return None if inner is None else not inner
+            return None
+
+        def invalidate(node, env: dict[str, bool]) -> None:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    env.pop(sub.id, None)
+
+        def visit_block(stmts: list, env: dict[str, bool]) -> None:
+            for stmt in stmts:
+                visit(stmt, env)
+
+        def visit(stmt, env: dict[str, bool]) -> None:
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+            ):
+                if isinstance(stmt.value, ast.Constant):
+                    env[stmt.targets[0].id] = bool(stmt.value.value)
+                else:
+                    env.pop(stmt.targets[0].id, None)
+                return
+            if isinstance(stmt, ast.AugAssign):
+                invalidate(stmt.target, env)
+                return
+            if isinstance(stmt, ast.If):
+                invalidate(stmt.test, env)
+                outcome = settled(stmt.test, env)
+                if outcome is True:
+                    suites.add((id(stmt), "body"))
+                    visit_block(stmt.body, env)
+                elif outcome is False:
+                    suites.add((id(stmt), "orelse"))
+                    visit_block(stmt.orelse, env)
+                else:
+                    visit_block(stmt.body, dict(env))
+                    visit_block(stmt.orelse, dict(env))
+                return
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                invalidate(stmt.target, env)
+                visit_block(stmt.body, dict(env))
+                visit_block(stmt.orelse, dict(env))
+                return
+            if isinstance(stmt, try_types):
+                visit_block(stmt.body, dict(env))
+                for handler in stmt.handlers:
+                    visit_block(handler.body, dict(env))
+                visit_block(stmt.orelse, dict(env))
+                visit_block(stmt.finalbody, dict(env))
+                return
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit_block(stmt.body, {})
+                return
+            if isinstance(stmt, ast.ClassDef):
+                visit_block(stmt.body, dict(env))
+                return
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    visit(child, dict(env))
+                elif isinstance(child, ast.ExceptHandler):
+                    visit_block(child.body, dict(env))
+                elif type(child).__name__ == "match_case":
+                    visit_block(child.body, dict(env))
+
+        visit_block(tree.body, {})
+        return suites
+
+    # A binding in the branch opposite the install's own branch can never reach it, and
+    # neither can a binding or store in a branch Python always skips. A suite a settled
+    # guard always runs leaves its bindings unconditional.
+    dead_lines = _dead_code_lines(install_cell)
+    values = [entry for entry in values if entry[3] not in dead_lines]
+    stores = [entry for entry in stores if entry[0] not in dead_lines]
+    pairs = guaranteed_suites()
+    if pairs:
+        values = [(v, guards - pairs, ig, line) for v, guards, ig, line in values]
+        stores = [(line, guards - pairs, ig) for line, guards, ig in stores]
+    values = [entry for entry in values if not conflicts(entry[1], entry[2])]
+    # A helper's globals are read at its reaching call, so a write by any helper called
+    # up to that call (not just up to the install's definition line) replaces the value.
+    reaching_line = max(
+        [before_line, at_line] if at_line is not None else [before_line] + call_lines
+    )
+
+    # A call reaches a helper's global write only when the call itself can run: at module
+    # level, or inside a helper some reachable call invokes. A call parked in a helper
+    # nothing calls never executes, so it invalidates nothing.
+    def _call_sites(node) -> list:
+        sites: list = []
+
+        def visit_call(n, scope) -> None:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for stmt in n.body:
+                    visit_call(stmt, n.name)
+                return
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                sites.append((n.func.id, scope, n.lineno))
+            for child in ast.iter_child_nodes(n):
+                visit_call(child, scope)
+
+        visit_call(node, None)
+        return sites
+
+    call_sites = _call_sites(tree)
+    reachable_helpers = {name for name, scope, _line in call_sites if scope is None}
+    settled_helpers = False
+    while not settled_helpers:
+        settled_helpers = True
+        for name, scope, _line in call_sites:
+            if scope in reachable_helpers and name not in reachable_helpers:
+                reachable_helpers.add(name)
+                settled_helpers = False
+    # A helper called before the install that writes the variable as a global replaces its
+    # value with one no literal here names.
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not any(
+            isinstance(inner, ast.Global) and variable in inner.names for inner in ast.walk(node)
+        ):
+            continue
+        if not any(
+            isinstance(inner, ast.Name)
+            and inner.id == variable
+            and isinstance(inner.ctx, ast.Store)
+            for inner in ast.walk(node)
+        ):
+            continue
+        if any(
+            called == node.name
+            and line <= reaching_line
+            and scope != node.name
+            and (scope is None or scope in reachable_helpers)
+            for called, scope, line in call_sites
+        ):
+            return None
+    guaranteed = [line for _, guards, install_guards, line in values if guards <= install_guards]
+    # An if/else whose suites both assign also reaches the install on every path, from the
+    # earlier of its two branch assignments onward.
+    branch_first: dict[tuple[int, str], int] = {}
+    for _, guards, entry_guards, line in values:
+        for nid, branch in guards:
+            if nid in if_ids and guards - {(nid, branch)} <= entry_guards:
+                key = (nid, branch)
+                branch_first[key] = min(line, branch_first.get(key, line))
+    exhaustive = [
+        min(branch_first[(nid, "body")], branch_first[(nid, "orelse")])
+        for nid, _branch in branch_first
+        if (nid, "body") in branch_first and (nid, "orelse") in branch_first
+    ]
+    covering = guaranteed + exhaustive
+    if values and not covering:
+        return None  # every known binding can be skipped, so an earlier cell's value may reach the install
+    cutoff = max(covering) if covering else 0
+    # An unknown write (an import, `+=`, a loop target) only reaches the install when no
+    # guaranteed literal assignment at or after it overwrites the name first: writes before
+    # the cutoff are superseded by that assignment, writes from it onward are not.
+    reaching_stores = [
+        entry for entry in stores if entry[0] >= cutoff and not conflicts(entry[1], entry[2])
+    ]
+    reaching_values = [entry for entry in values if entry[3] >= cutoff]
+    if len(reaching_stores) > len(reaching_values):
+        return None  # bound some other way too, such as `+=`, a loop or an unpacking
+    literals: list[str] = []
+    pending = [value for value, _, _, line in values if line >= cutoff]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.IfExp):
+            pending += [node.body, node.orelse]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.append(node.value)
+        else:
+            return None
+    for literal in literals:
+        head = literal.split(";", 1)[0].strip().strip('"').strip("'")
+        pieces = head.split()
+        # Whitespace inside one requirement (`>=0.16.0, <0.18.0`) is fine; a second package
+        # name means several requirements, and a later pin may not belong to the target.
+        if not pieces or any(piece[0] not in "<>=~!," for piece in pieces[1:]):
+            return None
+    return literals
 
 
 def _compatible_release_ceiling(version: str) -> str | None:
@@ -2488,6 +3841,22 @@ def _forces_resolution(flags: set[str]) -> bool:
     )
 
 
+_DISCARD_INSTALLED_LONG = frozenset({"--force-reinstall", "--ignore-installed"})
+
+
+def _discards_installed(flags: set[str]) -> bool:
+    """Flags that throw the installed candidate away before resolving. An ordinary
+    `--upgrade` keeps it when it still satisfies the requirement (a wheelhouse holding
+    only an older release leaves a satisfying install unchanged), so only these
+    replace an earlier floor with the new spec's own bound."""
+    if flags & _DISCARD_INSTALLED_LONG:
+        return True
+    return any(
+        not flag.startswith("--") and flag.startswith("-") and "I" in set(flag[1:])
+        for flag in flags
+    )
+
+
 def _highest_minor_below(ceiling: str) -> str:
     """The newest minor an exclusive `<ceiling` can still land on: `<0.11` -> `0.10`.
 
@@ -2531,7 +3900,16 @@ def _effective_version(
     version at or above it gives the same answer."""
     current = resolved
     exact_known = True
+    covered_by_string = _string_literal_lines(install_cell)
+    foreign_lines = _foreign_body_lines(install_cell)
+    source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
+        if inv.line_no in covered_by_string and not source_lines[
+            inv.line_no - 1
+        ].lstrip().startswith(("!", "%")):
+            continue  # the "command" sits inside a Python string; nothing executed it
         if "--dry-run" in inv.flags:
             # A resolution probe leaves the environment unchanged.
             continue
@@ -3089,8 +4467,10 @@ def cmd_lint(args: argparse.Namespace) -> int:
         for idx, cell in cells:
             findings += rule_inst_001_git_plus(cell, rel, idx)
             findings += rule_inst_006_double_bang(cell, rel, idx)
-        # Install steps may span cells, so merge before resolving.
-        merged = "\n".join(c for _, c in cells)
+        # Install steps may span cells, so merge before resolving. Every code cell joins the
+        # merge, so a rebinding in a Python-only cell between install cells resolves too.
+        # The boundary line keeps a cell magic body in its own cell for the Python reads.
+        merged = f"\n{_CELL_BOUNDARY}\n".join(c for _, c in code_cells(nb))
         # Compat rules replay only unconditional invocations; R-INST-001 already saw conditional ones.
         if not any(True for _ in unconditional_pip_invocations(merged)):
             merged = ""

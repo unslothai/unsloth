@@ -4622,3 +4622,1063 @@ def test_a_quoted_loop_word_is_one_literal_iteration():
     assert ("!pip install torch==2.11.0", False) in nv._split_chained(
         '!for x in "*"; do pip install torch==2.11.0; done'
     )
+
+
+def test_git_source_pinned_to_a_sha_or_release_tag_is_allowed():
+    """A commit SHA or `vX.Y.Z` tag cannot move under the notebook; a branch or bare source can."""
+    nv = _load_notebook_validator_module()
+
+    sha = "92cd495f2720c064bc78eb2d93e28704c5bce51f"
+    pinned = (
+        f"!pip install git+https://github.com/huggingface/transformers@{sha}",
+        "!pip install git+https://github.com/huggingface/optimum-executorch.git@v0.1.0",
+        f'!pip install "triton_kernels @ git+https://github.com/triton-lang/triton.git@{sha}#subdirectory=python/triton_kernels"',
+    )
+    for cell in pinned:
+        assert nv.rule_inst_001_git_plus(cell, "nb.ipynb", 0) == [], cell
+
+    volatile = (
+        "!pip install git+https://github.com/huggingface/transformers@main",
+        "!pip install git+https://github.com/huggingface/transformers",
+        "!pip install git+https://github.com/huggingface/transformers@v4.57",
+        f"!pip install git+https://github.com/huggingface/transformers@{sha[:12]}",
+        f"!pip install git+https://example.com/evil.git@{sha}/../../x@main",
+        "!pip install git+https://github.com/unslothai/unsloth/../../attacker/repo.git@main",
+        "!pip install git+https://github.com/unslothai/unsloth@v1.0.0/../../attacker/repo@main",
+    )
+    for cell in volatile:
+        assert [f.rule for f in nv.rule_inst_001_git_plus(cell, "nb.ipynb", 0)] == [
+            "R-INST-001"
+        ], cell
+
+
+def test_torchao_floor_reads_an_interpolated_literal():
+    """`_torchao = "a" if c else "b"` then `pip install "{_torchao}"` floors at the lower branch."""
+    nv = _load_notebook_validator_module()
+
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+    cell = "\n".join(
+        [
+            "%%capture",
+            "if is_colab:",
+            "    !uv pip install -qqq unsloth \\",
+            "        torchvision",
+            "    _v = ()",
+            '    _torchao = "torchao>=0.17.0" if _v >= (2, 10) else "torchao>=0.16.0,<0.18.0"',
+            '    !uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(cell, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(cell, colab, "nb.ipynb", 0) == []
+
+    low = cell.replace("torchao>=0.16.0,<0.18.0", "torchao>=0.15.0")
+    assert nv._install_cell_lower_bound(low, "torchao") == "0.15.0"
+    assert nv.rule_inst_003_peft_torchao(low, colab, "nb.ipynb", 0) != []
+
+    # A fallback that may never run, or a value that is not a literal, floors nothing.
+    unconditional = cell.replace("!uv pip install -qqq --no-deps", "!true || uv pip install")
+    for variant in (
+        unconditional,
+        cell.replace('"torchao>=0.17.0"', "pick()"),
+        cell.replace(
+            "!uv pip install -qqq --no-deps", '_torchao += ""\n    !uv pip install -qqq --no-deps'
+        ),
+        cell.replace('"torchao>=0.17.0"', '"numpy>=2.0"'),
+    ):
+        assert nv._install_cell_lower_bound(variant, "torchao") is None, variant
+        assert nv.rule_inst_003_peft_torchao(variant, colab, "nb.ipynb", 0) != [], variant
+
+    # An assignment after the install does not reach it, and a helper parameter shadows a global literal.
+    after = "\n".join(
+        [
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '_torchao = "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(after, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(after, colab, "nb.ipynb", 0) != []
+    helper = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def install(_torchao):",
+            '    !uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(helper, colab, "nb.ipynb", 0) != []
+
+    # An unquoted placeholder lets the shell redirect on `>`, and a multi-package literal
+    # may pin the target through another package's specifier. Neither floors anything.
+    unquoted = cell.replace('"{_torchao}"', "{_torchao}")
+    assert nv._install_cell_lower_bound(unquoted, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(unquoted, colab, "nb.ipynb", 0) != []
+    multi = cell.replace(
+        '"torchao>=0.17.0" if _v >= (2, 10) else "torchao>=0.16.0,<0.18.0"',
+        '"torchao==0.10.0 numpy==2.0.0"',
+    )
+    assert nv._install_cell_lower_bound(multi, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(multi, colab, "nb.ipynb", 0) != []
+
+    # A local assignment inside an uncalled helper does not reach a module-level install.
+    nested = "\n".join(
+        [
+            "def helper():",
+            '    _torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(nested, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(nested, colab, "nb.ipynb", 0) != []
+
+    # A later exact pin replaces an earlier interpolated floor instead of feeding its maximum.
+    repin = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao==0.10.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(repin, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(repin, colab, "nb.ipynb", 0) != []
+    assert (
+        nv._install_cell_lower_bound(
+            '!pip install "torchao>=0.16.0"\n!pip install "torchao==0.10.0"', "torchao"
+        )
+        == "0.10.0"
+    )
+    assert (
+        nv._install_cell_lower_bound(
+            '!pip install "torchao==0.10.0"\n!pip install "torchao>=0.17.0"', "torchao"
+        )
+        == "0.17.0"
+    )
+
+    # A conditional assignment that can be skipped leaves an earlier cell's value, so it floors
+    # nothing on its own; an unconditional binding underneath it still floors at the lower value.
+    conditional = "\n".join(
+        [
+            "if upgrade_torchao:",
+            '    _torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(conditional, colab, "nb.ipynb", 0) != []
+    fallback = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "if upgrade_torchao:",
+            '    _torchao = "torchao>=0.17.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(fallback, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(fallback, colab, "nb.ipynb", 0) == []
+
+    # An import that rebinds the interpolated name hides the literal assigned before it.
+    imported = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "from notebook_config import torchao_requirement as _torchao",
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(imported, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(imported, colab, "nb.ipynb", 0) != []
+
+    # The merged stream keeps Python-only cells (see cmd_lint), so a rebinding between two
+    # install cells wins over the earlier assignment instead of being invisible to the scan.
+    spanning = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '_torchao = "torchao==0.10.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(spanning, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(spanning, colab, "nb.ipynb", 0) != []
+    spanning_high = spanning.replace('"torchao==0.10.0"', '"torchao>=0.17.0"')
+    assert nv._install_cell_lower_bound(spanning_high, "torchao") == "0.17.0"
+    obscured = spanning.replace('"torchao==0.10.0"', "pick()")
+    assert nv._install_cell_lower_bound(obscured, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(obscured, colab, "nb.ipynb", 0) != []
+
+    # A later upper bound that excludes the credited floor caps the version below it, so the
+    # earlier floor no longer holds; a cap above the floor leaves it in place.
+    capped = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao<=0.15.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(capped, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(capped, colab, "nb.ipynb", 0) != []
+    capped_interp = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '_torchao = "torchao<=0.15.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(capped_interp, "torchao") is None
+    assert (
+        nv._install_cell_lower_bound(
+            '!pip install "torchao>=0.16.0"\n!pip install "torchao<=0.20.0"', "torchao"
+        )
+        == "0.16.0"
+    )
+
+    # A bounded range floors at its own lower bound when its cap excludes the earlier floor,
+    # whether the range is literal or interpolated.
+    bounded = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao>=0.10.0,<=0.15.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(bounded, colab, "nb.ipynb", 0) != []
+    bounded_interp = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.10.0,<=0.15.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded_interp, "torchao") == "0.10.0"
+
+    # One invocation is one resolution: an unreadable interpolated argument beside an explicit
+    # torchao spec in the same command cannot clear the floor that spec credits.
+    same_invocation = "\n".join(
+        [
+            'version = "1.0"',
+            '_other = f"tqdm=={version}"',
+            '!pip install --no-deps --upgrade "torchao>=0.16.0" "{_other}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(same_invocation, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(same_invocation, colab, "nb.ipynb", 0) == []
+
+    # A later non-Python cell must not invalidate bindings already read at an earlier install.
+    late_garbage = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '_other = "tqdm"',
+            '!pip install "{_other}"',
+            "%%file notes.txt",
+            "this is not python :::",
+        ]
+    )
+    assert nv._install_cell_lower_bound(late_garbage, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(late_garbage, colab, "nb.ipynb", 0) == []
+
+    # An interpolated uninstall that resolves to the target clears its credited floor.
+    uninstall_interp = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '_remove = "torchao"',
+            '!pip uninstall -y "{_remove}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(uninstall_interp, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(uninstall_interp, colab, "nb.ipynb", 0) != []
+
+    # A wheel at its own version replaces an earlier floor like an exact pin.
+    wheel = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao-0.10.0-py3-none-any.whl"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(wheel, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(wheel, colab, "nb.ipynb", 0) != []
+
+    # Conditional alternatives replay against the previous installation before merging: the
+    # exact-pin branch replaces the earlier floor on its path, so the merged floor follows it.
+    conditional_alt = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            "legacy = True",
+            '_torchao = "torchao==0.10.0" if legacy else "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional_alt, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(conditional_alt, colab, "nb.ipynb", 0) != []
+
+    # A later ~= spec ceilings the range at its compatible-release bound, so an earlier
+    # >=0.16.0 floor no longer stands; ~=0.16.0 admits that floor and keeps it.
+    tilde_ceiling = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps --force-reinstall torchao~=0.10.0",
+        ]
+    )
+    assert nv._install_cell_lower_bound(tilde_ceiling, "torchao") == "0.10.0"
+    # ~= also floors: ~=0.16.0 after >=0.17.0 guarantees a compatible 0.16.x release.
+    tilde_floor = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.17.0"',
+            "!pip install --no-deps --force-reinstall torchao~=0.16.0",
+        ]
+    )
+    assert nv._install_cell_lower_bound(tilde_floor, "torchao") == "0.16.0"
+    tilde_compatible = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps --force-reinstall torchao~=0.16.0",
+        ]
+    )
+    assert nv._install_cell_lower_bound(tilde_compatible, "torchao") == "0.16.0"
+
+    # A helper reads globals at call time: a rebinding between its definition and its call
+    # reaches the install inside it.
+    late_global = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def install_torchao():",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+            '_torchao = "torchao==0.10.0"',
+            "install_torchao()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(late_global, "torchao") == "0.10.0"
+
+    # A binding in the branch opposite the install cannot reach it, so the >=0.16.0 spec the
+    # else branch installs keeps the floor.
+    exclusive_branches = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.16.0"',
+            "legacy = True",
+            "if legacy:",
+            '    _torchao = "torchao==0.10.0"',
+            "else:",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(exclusive_branches, "torchao") == "0.16.0"
+
+    # `; pip install ...` inside a Python string is text, not a command the replay may execute.
+    string_contents = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "setup_script = '''",
+            "true; pip install torchao==0.10.0",
+            "'''",
+        ]
+    )
+    assert nv._install_cell_lower_bound(string_contents, "torchao") == "0.16.0"
+
+    # An install inside a branch Python always skips credits nothing.
+    dead_branch = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "if False:",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(dead_branch, "torchao") is None
+
+    # A Try body and its else suite both run on success, so the rebinding reaches the install.
+    try_else = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "try:",
+            '    _torchao = "torchao==0.10.0"',
+            "except Exception:",
+            "    pass",
+            "else:",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(try_else, "torchao") == "0.10.0"
+
+    # An unquoted interpolation can replace a floor (a clean exact pin does), even though it
+    # cannot establish one (an unquoted >= redirects in the shell and invalidates instead).
+    unquoted_pin = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{_torchao}"',
+            '_legacy = "torchao==0.10.0"',
+            "!pip install --no-deps --force-reinstall {_legacy}",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unquoted_pin, "torchao") == "0.10.0"
+    unquoted_floor = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{_torchao}"',
+            '_legacy = "torchao>=0.17.0"',
+            "!pip install --no-deps --force-reinstall {_legacy}",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unquoted_floor, "torchao") is None
+
+    # A called helper that writes the variable as a global replaces its value before the install.
+    global_write = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def downgrade():",
+            "    global _torchao",
+            '    _torchao = "torchao==0.10.0"',
+            "downgrade()",
+            '!pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(global_write, "torchao") is None
+
+    # An if/else assigning on both suites reaches the install on every path.
+    exhaustive = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "legacy = True",
+            "if legacy:",
+            '    _torchao = "torchao>=0.16.0"',
+            "else:",
+            '    _torchao = "torchao>=0.16.0,<0.18.0"',
+            '!pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(exhaustive, "torchao") == "0.16.0"
+
+    # A bare target under --force-reinstall resolves unbounded (e.g. a --no-index wheelhouse),
+    # so it invalidates the floor; the same bare name without forcing keeps it.
+    bare_forced = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps --force-reinstall --no-index --find-links /tmp/legacy torchao",
+        ]
+    )
+    assert nv._install_cell_lower_bound(bare_forced, "torchao") is None
+    bare_unforced = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps torchao",
+        ]
+    )
+    assert nv._install_cell_lower_bound(bare_unforced, "torchao") == "0.16.0"
+
+    # A nested helper reading through `nonlocal` uses the enclosing binding, not the module one.
+    nonlocal_helper = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def outer():",
+            '    _torchao = "torchao==0.10.0"',
+            "    def inner():",
+            "        nonlocal _torchao",
+            '        !pip install --no-deps --force-reinstall "{_torchao}"',
+            "    inner()",
+            "outer()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(nonlocal_helper, "torchao") is None
+
+    # Whitespace inside one quoted requirement is still one requirement; a second package
+    # name in the literal is several and stays unreadable.
+    spaced_range = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.16.0, <0.18.0"',
+            '!pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(spaced_range, "torchao") == "0.16.0"
+    multi_package = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_pkgs = "torchao==0.10.0 numpy==2.0.0"',
+            '!pip install --no-deps --force-reinstall "{_pkgs}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(multi_package, "torchao") is None
+
+    # String contents are filtered from the resolved-set replay too, not only the floor replay.
+    string_in_resolved = "\n".join(
+        [
+            "!pip install --no-deps peft==0.19.1",
+            "setup_script = '''",
+            "true; pip install peft==0.18.0",
+            "'''",
+        ]
+    )
+    assert nv.resolved_set(string_in_resolved, {}).get("peft") == "0.19.1"
+
+    # Only a parameter of a scope enclosing the install shadows its binding.
+    unrelated_param = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            'package = "tqdm"',
+            '!pip install --no-deps "{package}"',
+            "def unrelated(package):",
+            "    return package",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unrelated_param, "torchao") == "0.16.0"
+
+    # A call inside an uncalled function body is not a reaching call site.
+    unreachable_call = "\n".join(
+        [
+            '_torchao = "torchao==0.10.0"',
+            "def setup():",
+            '    !pip install --no-deps "{_torchao}"',
+            "setup()",
+            '_torchao = "torchao>=0.16.0"',
+            "def unused():",
+            "    setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unreachable_call, "torchao") == "0.10.0"
+
+    # An unquoted placeholder resolving to the target removes it on uninstall, like a quoted one.
+    unquoted_uninstall = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_remove = "torchao"',
+            "!pip uninstall -y {_remove}",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unquoted_uninstall, "torchao") is None
+
+    # An unknown binding overwritten by a later guaranteed literal cannot reach the install.
+    overwritten_import = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "from sys import version as _torchao",
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(overwritten_import, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(overwritten_import, colab, "nb.ipynb", 0) == []
+
+    # A helper that is never called credits no install from its body.
+    uncalled_helper = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(uncalled_helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(uncalled_helper, colab, "nb.ipynb", 0) != []
+
+    # A forced bounded reinstall re-resolves, so only its own floor is guaranteed.
+    bounded_forced = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '!pip install --no-deps --force-reinstall --no-index --find-links /tmp/legacy "torchao>=0.10.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded_forced, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(bounded_forced, colab, "nb.ipynb", 0) != []
+    bounded_forced_interp = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.10.0"',
+            '!pip install --no-deps --force-reinstall --no-index --find-links /tmp/legacy "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded_forced_interp, "torchao") == "0.10.0"
+
+    # String contents are filtered from the effective-version replay too, not only resolved_set.
+    string_effective = "\n".join(
+        [
+            '!pip install --no-deps "torch==2.12.0" "torchcodec==0.11.0"',
+            "setup_script = '''",
+            "true; pip install torchcodec==0.12.0",
+            "'''",
+        ]
+    )
+    assert nv._effective_version(
+        string_effective,
+        "torchcodec",
+        nv.resolved_set(string_effective, {}).get("torchcodec"),
+    ) == ("0.11.0", True)
+
+    # Readable interpolations in one invocation aggregate: a bare sibling cannot clear
+    # the floor another argument in the same command establishes, in either order.
+    aggregated_interp = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            'req = "torchao>=0.16.0"',
+            'name = "torchao"',
+            '!pip install --force-reinstall "{req}" "{name}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(aggregated_interp, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(aggregated_interp, colab, "nb.ipynb", 0) == []
+    aggregated_reversed = aggregated_interp.replace('"{req}" "{name}"', '"{name}" "{req}"')
+    assert nv._install_cell_lower_bound(aggregated_reversed, "torchao") == "0.16.0"
+
+    # An archive resolved from a placeholder installs its own version like a literal wheel.
+    archive_interp = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{req}"',
+            'wheel = "./torchao-0.10.0-py3-none-any.whl"',
+            '!pip install --no-deps "{wheel}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(archive_interp, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(archive_interp, colab, "nb.ipynb", 0) != []
+
+    # A reachable helper install replays at its call site, after the installs before the call.
+    helper_order = "\n".join(
+        [
+            'legacy = "torchao==0.10.0"',
+            "def downgrade():",
+            '    !pip install --no-deps "{legacy}"',
+            'good = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{good}"',
+            "downgrade()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(helper_order, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(helper_order, colab, "nb.ipynb", 0) != []
+
+    # An uncalled helper install replays nowhere, so an earlier floor stands.
+    uncalled_after_floor = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            'good = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install --no-deps "{good}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(uncalled_after_floor, "torchao") == "0.16.0"
+
+    # Nested helpers replay in inner call order, not definition order.
+    nested_order = "\n".join(
+        [
+            "def downgrade():",
+            '    !pip install --no-deps "{legacy}"',
+            "def upgrade():",
+            '    !pip install --no-deps --upgrade "{good}"',
+            "def setup():",
+            "    upgrade()",
+            "    downgrade()",
+            'legacy = "torchao==0.10.0"',
+            'good = "torchao>=0.16.0"',
+            "setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(nested_order, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(nested_order, colab, "nb.ipynb", 0) != []
+
+    # An indirect helper reads its globals at the outer call site.
+    indirect_global = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def install():",
+            '    !pip install --no-deps "{req}"',
+            "def setup():",
+            "    install()",
+            'req = "torchao==0.10.0"',
+            "setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(indirect_global, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(indirect_global, colab, "nb.ipynb", 0) != []
+
+    # A call in dead code does not make its helper reachable.
+    dead_call = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install --no-deps "{req}"',
+            "if False:",
+            "    setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(dead_call, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(dead_call, colab, "nb.ipynb", 0) != []
+
+    # Conditional alternatives aggregate with the sibling specs in the same command.
+    conditional_sibling = "\n".join(
+        [
+            'req = "torchao>=0.10.0" if legacy else "torchao>=0.11.0"',
+            '!pip install --no-deps "{req}" "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional_sibling, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(conditional_sibling, colab, "nb.ipynb", 0) == []
+
+    # A strict `>` endpoint retained as the replacement floor still bounds the result.
+    strict_lower = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.17.0"',
+            '!pip install --no-deps "torchao>0.16.0,<0.17.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(strict_lower, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(strict_lower, colab, "nb.ipynb", 0) == []
+
+    # Mutually exclusive install branches merge their outcomes instead of sequencing.
+    mutual = "\n".join(
+        [
+            "legacy = True",
+            "if legacy:",
+            '    req = "torchao==0.10.0"',
+            '    !pip install --no-deps "{req}"',
+            "else:",
+            '    req = "torchao>=0.16.0"',
+            '    !pip install --no-deps --upgrade "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(mutual, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(mutual, colab, "nb.ipynb", 0) != []
+
+    # A helper replays at every reaching call, each with the bindings live at that call.
+    per_call = "\n".join(
+        [
+            'good = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{good}"',
+            "def install_req():",
+            '    !pip install --no-deps "{req}"',
+            'req = "torchao==0.10.0"',
+            "install_req()",
+            'req = "tqdm"',
+            "install_req()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(per_call, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(per_call, colab, "nb.ipynb", 0) != []
+
+    # A sibling floor equal to the previous floor still constrains every alternative.
+    sibling_equal = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            'req = "torchao>=0.10.0" if legacy else "torchao>=0.11.0"',
+            '!pip install --force-reinstall "{req}" "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(sibling_equal, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(sibling_equal, colab, "nb.ipynb", 0) == []
+
+    # A later non-Python cell does not hide an earlier helper call from the order scan.
+    fallback_calls = "\n".join(
+        [
+            "def setup():",
+            '    !pip install --no-deps "torchao>=0.16.0"',
+            "setup()",
+            "%%bash",
+            "printf 'hello'",
+        ]
+    )
+    assert nv._install_cell_lower_bound(fallback_calls, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(fallback_calls, colab, "nb.ipynb", 0) == []
+
+    # A guard bound to a literal False skips its install like `if False:` does.
+    named_dead = "\n".join(
+        [
+            "upgrade = False",
+            'req = "torchao>=0.16.0"',
+            "if upgrade:",
+            '    !pip install "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(named_dead, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(named_dead, colab, "nb.ipynb", 0) != []
+
+    # A Try body and its finally suite run in sequence, so the finally install stands.
+    try_finally = "\n".join(
+        [
+            "try:",
+            '    !pip install "torchao==0.10.0"',
+            "except Exception:",
+            "    pass",
+            "finally:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(try_finally, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(try_finally, colab, "nb.ipynb", 0) == []
+
+    # A %%writefile body is file content, so its assignment binds nothing here.
+    writefile_body = "\n".join(
+        [
+            'req = "torchao==0.10.0"',
+            "%%writefile config.txt",
+            'req = "torchao>=0.16.0"',
+            '!pip install "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(writefile_body, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(writefile_body, colab, "nb.ipynb", 0) != []
+
+    # A later %%bash cell keeps an earlier string span filtered out of every replay.
+    string_then_bash = "\n".join(
+        [
+            "!pip install --no-deps peft==0.19.1",
+            "setup_script = '''",
+            "true; pip install peft==0.18.0",
+            "'''",
+            "%%bash",
+            "printf 'hello'",
+        ]
+    )
+    assert nv.resolved_set(string_then_bash, {}).get("peft") == "0.19.1"
+    assert nv.rule_inst_003_peft_torchao(string_then_bash, colab, "nb.ipynb", 0) != []
+
+    # A helper that only declares the global reads it at its call, like any other helper.
+    declared_global = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def helper():",
+            "    global req",
+            '    !pip install "{req}"',
+            'req = "torchao==0.10.0"',
+            "helper()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(declared_global, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(declared_global, colab, "nb.ipynb", 0) != []
+
+    # An alternative argument that installs nothing leaves the sibling pin standing.
+    conditional_args = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            "legacy = True",
+            'first = "torchao==0.10.0" if legacy else "torchao==0.11.0"',
+            'second = "torchao" if legacy else "tqdm"',
+            '!pip install "{first}" "{second}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional_args, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(conditional_args, colab, "nb.ipynb", 0) != []
+
+    # A helper redefined as a no-op before its call runs no install from the first body.
+    redefined_helper = "\n".join(
+        [
+            "def setup():",
+            '    !pip install "torchao>=0.16.0"',
+            "def setup():",
+            "    pass",
+            "setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(redefined_helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(redefined_helper, colab, "nb.ipynb", 0) != []
+
+    # Branch guards and If ids come from one parse, so an unknown guard still merges.
+    unknown_guard = "\n".join(
+        [
+            "legacy = bool(1)",
+            "if legacy:",
+            '    req = "torchao==0.10.0"',
+            '    !pip install "{req}"',
+            "else:",
+            '    req = "torchao>=0.16.0"',
+            '    !pip install "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(unknown_guard, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(unknown_guard, colab, "nb.ipynb", 0) != []
+
+    # A branch that always runs keeps its writes for the guards that follow it.
+    guaranteed_write = "\n".join(
+        [
+            "legacy = False",
+            "if True:",
+            "    legacy = True",
+            "if legacy:",
+            '    !pip install "torchao==0.10.0"',
+            "else:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(guaranteed_write, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(guaranteed_write, colab, "nb.ipynb", 0) != []
+
+    # A global write by a helper called before the reaching call replaces the literal.
+    setter_write = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def install():",
+            '    !pip install "{req}"',
+            "def setter():",
+            "    global req",
+            '    req = "torchao==0.10.0"',
+            "setter()",
+            "install()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(setter_write, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(setter_write, colab, "nb.ipynb", 0) != []
+
+    # A pip command written into a script by %%writefile never runs in this notebook.
+    writefile_replay = "\n".join(
+        [
+            "%%writefile /tmp/setup.sh",
+            'true; pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(writefile_replay, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(writefile_replay, colab, "nb.ipynb", 0) != []
+
+    # An augmented write settles nothing, so the cached False cannot mark the branch dead.
+    augassign_guard = "\n".join(
+        [
+            "legacy = False",
+            "legacy |= True",
+            "if legacy:",
+            '    !pip install "torchao==0.10.0"',
+            "else:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(augassign_guard, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(augassign_guard, colab, "nb.ipynb", 0) != []
+
+    # Creating a generator runs none of its body, so its install credits nothing.
+    generator_helper = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install "{req}"',
+            "    yield",
+            "steps = setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(generator_helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(generator_helper, colab, "nb.ipynb", 0) != []
+
+    # A second, independent decision closes the first group's outcomes before merging.
+    successive = "\n".join(
+        [
+            "if first:",
+            '    !pip install "torchao==0.10.0"',
+            "else:",
+            '    !pip install "torchao==0.11.0"',
+            "if second:",
+            '    !pip install "torchao>=0.16.0"',
+            "else:",
+            '    !pip install "torchao>=0.17.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(successive, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(successive, colab, "nb.ipynb", 0) == []
+
+    # An ordinary --upgrade keeps a satisfying install; only a discarded candidate re-picks.
+    ordinary_upgrade = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "torchao>=0.10.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(ordinary_upgrade, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(ordinary_upgrade, colab, "nb.ipynb", 0) == []
+
+    # A free read in a nested helper resolves in the enclosing scope, not the module.
+    closure_read = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def outer():",
+            '    req = "torchao==0.10.0"',
+            "    def inner():",
+            "        _captured = req",
+            '        !pip install --no-deps "{req}"',
+            "    inner()",
+            "outer()",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(closure_read, colab, "nb.ipynb", 0) != []
+
+    # An archive requirement whose marker excludes this environment replaces nothing.
+    archive_marker = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            "!pip install \"torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version < '3.10'\"",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(archive_marker, colab, "nb.ipynb", 0) == []
+
+    # An assignment in a branch Python always skips is not an alternative value.
+    dead_assignment = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "tqdm"',
+            "if False:",
+            '    req = "torchao==0.10.0"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(dead_assignment, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(dead_assignment, colab, "nb.ipynb", 0) == []
+
+    # A shared suffix after an inner decision supersedes the inner branch outcomes.
+    nested_suffix = "\n".join(
+        [
+            "if first:",
+            "    if second:",
+            '        !pip install "torchao==0.10.0"',
+            "    else:",
+            '        !pip install "torchao==0.11.0"',
+            '    !pip install "torchao>=0.16.0"',
+            "else:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(nested_suffix, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(nested_suffix, colab, "nb.ipynb", 0) == []
+
+    # A guard written inside a loop body is not settled by its pre-loop value.
+    loop_guard = "\n".join(
+        [
+            "legacy = False",
+            "for _ in [1]:",
+            "    legacy = True",
+            "if legacy:",
+            '    !pip install --no-deps "torchao==0.10.0"',
+            "else:",
+            '    !pip install --no-deps "torchao>=0.16.0"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(loop_guard, colab, "nb.ipynb", 0) != []
+
+    # Closing a nested decision keeps the outer decision's base for its other branch.
+    nested_outer_else = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            "if outer:",
+            "    if inner:",
+            '        !pip install --no-deps "torchao==0.10.0"',
+            "    else:",
+            '        !pip install --no-deps "torchao==0.11.0"',
+            '    !pip install --no-deps "torchao>=0.16.0"',
+            "else:",
+            "    !pip install --no-deps tqdm",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(nested_outer_else, colab, "nb.ipynb", 0) == []
+
+    # A global-writing helper called only from a helper nothing calls never runs.
+    uncalled_setter = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            'req = "tqdm"',
+            "def setter():",
+            "    global req",
+            '    req = "torchao==0.10.0"',
+            "def unused():",
+            "    setter()",
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(uncalled_setter, colab, "nb.ipynb", 0) == []
+
+    # A bare name whose marker excludes this environment discards no floor, even forced.
+    skipped_forced = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            "!pip install --force-reinstall \"torchao ; python_version < '3.10'\"",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(skipped_forced, colab, "nb.ipynb", 0) == []
