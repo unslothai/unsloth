@@ -62,6 +62,8 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 PROFILES = {
     "auto": {},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
+    # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
+    "x8c64": {"width": 8, "cpus": 128, "phys": 64},
 }
 
 
@@ -121,6 +123,10 @@ def cells(full = None):
             add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 32, "i22854")
         if group.startswith("cuda"):
             add(group, "qwen4_35b_a3b_iq3xxs", 12, 3, 32, "i22854")
+    for group in ("cuda-linux", "cuda-win"):
+        for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+            for gen in (3, 4):
+                add(group, model, 8, gen, 64, "x8c64")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -315,9 +321,10 @@ def fake_gpu(cell):
         return vendor, None, 0, 0
     total = S * 1024 - S * 5
     free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    width = PROFILES[cell["profile"]].get("width", 16)
     if vendor == "cuda":
         name, cc = CUDA_CARDS[S]
-        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|16" % (name, total, free, cc, cell["gen"])
+        spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (name, total, free, cc, cell["gen"], width)
     else:
         name = AMD_CARDS[S]
         spec = "%s|%d|%d|0.0|0|0|%d|16|16" % (name, total, free, cell["gen"])
@@ -527,7 +534,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ["FAKE_GPU"] = spec
     else:
         os.environ.pop("FAKE_GPU", None)
-    cpus, phys = 16, 8
+    cpus = PROFILES[cell["profile"]].get("cpus", 16)
+    phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(cell["ram_gb"] * 1024) * MIB
     avail = int(_ram_avail_gb(cell["ram_gb"]) * 1024) * MIB
 
