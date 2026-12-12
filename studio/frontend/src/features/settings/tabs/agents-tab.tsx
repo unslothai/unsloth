@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { ClaudeDesktopSection } from "../components/claude-desktop-section";
 import {
   type BackendModelDetails,
   type GgufVariantDetail,
@@ -1079,6 +1080,8 @@ export function AgentsTab() {
         </a>{" "}
         {t("settings.agents.intro")}
       </p>
+
+      <ClaudeDesktopSection />
 
       {/* Shared track + pill selector. The legend is sr-only: the two shell
           names already say what the control picks. */}

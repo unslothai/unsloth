@@ -12,6 +12,7 @@ import {
   type OpenAIAutoSwitchSettings,
   type OpenAIAutoSwitchUpdate,
   loadOpenAIAutoSwitchSettings,
+  subscribeOpenAIAutoSwitchSettings,
   updateOpenAIAutoSwitchSettings,
 } from "../api/openai-auto-switch";
 import { SettingsRow } from "./settings-row";
@@ -259,6 +260,14 @@ export function ModelAutoSwitchSection({
   const draftIdleSeconds = idleEdit ?? String(settings?.autoUnloadIdleSeconds ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Live: another control writing the same setting (Settings → Agents → Keep model loaded)
+  // shows up here at once. An in-progress idle edit (idleEdit) survives, so a number being
+  // typed is never replaced; otherwise the draft is derived from the fresh settings.
+  useEffect(
+    () => subscribeOpenAIAutoSwitchSettings((next) => setSettings(next)),
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
