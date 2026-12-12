@@ -15,7 +15,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-pytestmark = pytest.mark.xdist_group("torch_threads_reset_between_tests")
+pytestmark = [
+    pytest.mark.xdist_group("torch_threads_reset_between_tests"),
+    pytest.mark.skipif(
+        "parallel backend: OpenMP" not in torch.__config__.parallel_info(),
+        reason = "per-thread counts and the conftest reset apply to the OpenMP backend only",
+    ),
+]
 
 _SEEN = {}
 

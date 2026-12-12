@@ -221,10 +221,18 @@ def _main_torch_threads_reasserted():
         yield
         return
     if not _MAIN_TORCH_THREADS:
-        _MAIN_TORCH_THREADS.extend((torch.get_num_threads(), torch.set_num_threads))
+        # Only OpenMP keeps a per-thread count; the native backend fixes its one count on the first set call.
+        try:
+            openmp = "parallel backend: OpenMP" in torch.__config__.parallel_info()
+        except Exception:
+            openmp = False
+        _MAIN_TORCH_THREADS.extend(
+            (torch.get_num_threads(), torch.set_num_threads if openmp else None)
+        )
     yield
     count, set_num_threads = _MAIN_TORCH_THREADS
-    set_num_threads(count)
+    if set_num_threads is not None:
+        set_num_threads(count)
 
 
 @pytest.fixture(autouse = True)
