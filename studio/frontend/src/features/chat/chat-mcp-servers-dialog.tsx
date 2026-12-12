@@ -915,6 +915,7 @@ export function ChatMcpServersDialog({
       const result = await refreshMcpServerTools(server.id);
       if (actionGenerationRef.current !== generation || !openRef.current)
         return;
+      void refresh();
       if (result.ok) {
         toast.success(
           `Refreshed "${server.display_name}" (${result.tool_count} tool${result.tool_count === 1 ? "" : "s"})`,
@@ -1284,6 +1285,11 @@ export function ChatMcpServersDialog({
                       <div className="truncate text-xs text-muted-foreground">
                         {server.url}
                       </div>
+                      {server.probe_error ? (
+                        <div className="text-xs text-destructive">
+                          {server.probe_error}
+                        </div>
+                      ) : null}
                     </div>
                     <div className="flex items-center gap-1">
                       <Switch
