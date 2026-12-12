@@ -5377,6 +5377,8 @@ def _kv_step_pick(
     best_ctx = -1
     for kv_type in order:
         ctx = ctx_at(kv_type)
+        if kv_type is None and spills_at is not None and spills_at(None):
+            f16_enough = 0  # a spilled f16 plan decodes slower than any resident quantized one
         if kv_type is None and f16_enough > 0 and ctx >= f16_enough:
             return None, reaches
         if ctx >= target_ctx:

@@ -47,6 +47,16 @@ def test_f16_holding_the_old_target_is_kept():
     assert _pick({"f16": 155136, "q8_0": 210944, "q4_0": 274432}, f16_enough = 131072) is None
 
 
+def test_f16_spilling_at_the_floor_yields_to_a_resident_q8_0():
+    # 20 GB 7900 XT: f16 reached 131K only by spilling weights (7-8 tok/s); q8_0 held it on the card.
+    reach = {"f16": 131072, "q8_0": 131072, "q4_0": 131072}
+    spills = {"f16": True, "q8_0": False, "q4_0": False}
+    spill = lambda t: spills[t or "f16"]  # noqa: E731
+    assert _pick(reach, spills_at = spill, f16_enough = 131072) == "q8_0"
+    spills["f16"] = False
+    assert _pick(reach, spills_at = spill, f16_enough = 131072) is None
+
+
 def test_the_step_never_picks_q4_0():
     assert lc._KV_STEP_TYPES == ("q8_0",)
 
