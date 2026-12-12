@@ -552,17 +552,21 @@ def _quantize_4bit(m, v, st, table, eps, seed):
     tab = table.to(st["m_scale"].device)
     lv = tab[32:48]
     n = m.numel()
-    m = m.reshape(-1).to(device = tab.device, dtype = torch.float32)
-    s = v.reshape(-1).to(device = tab.device, dtype = torch.float32).clamp_min(0).sqrt()
+    # Moments are converted one chunk at a time: a whole float32 copy of a large weight's m and sqrt(v) on the
+    # target device would be the peak of a dense restore.
+    m, v = m.reshape(-1), v.reshape(-1)
     cols = st["v_col"].numel() if "v_col" in st else 0
     if cols:
-        col = torch.zeros(cols, dtype = torch.float32, device = tab.device)
+        # Column maxima are reduced where v lives; clamp and sqrt are monotone, so sqrt(max) == max(sqrt).
+        col = torch.zeros(cols, dtype = torch.float32, device = v.device)
         for e0, e1 in _chunks(n, cols):
-            col = torch.maximum(col, s[e0:e1].view(-1, cols).amax(0))
-        st["v_col"].copy_(col)
+            col = torch.maximum(col, v[e0:e1].view(-1, cols).amax(0).float())
+        st["v_col"].copy_(col.to(tab.device).clamp_min_(0).sqrt_())
     for e0, e1 in _chunks(n, cols):
         b0, b1 = e0 // BLOCK, e1 // BLOCK
-        sc = s[e0:e1]
+        sc = (
+            v[e0:e1].to(device = tab.device, dtype = torch.float32).clamp_min(0).sqrt_()
+        )  # never in place on v
         vsn = sc.view(-1, BLOCK).amax(1)
         nn = vsn.repeat_interleave(BLOCK)
         if cols:
@@ -571,7 +575,9 @@ def _quantize_4bit(m, v, st, table, eps, seed):
         q = _sr_code(sc, nn, lv, idx, seed)
         st["v_codes"][e0 // 2 : e1 // 2] = _pack(q)
         st["v_scale"][b0:b1] = vsn
-        r = (m[e0:e1] / (lv[q] * nn + eps)).view(-1, BLOCK)
+        r = (m[e0:e1].to(device = tab.device, dtype = torch.float32) / (lv[q] * nn + eps)).view(
+            -1, BLOCK
+        )
         msn = r.abs().amax(1)
         st["m_codes"][e0 // 2 : e1 // 2] = _pack(_nf4_code(r, msn[:, None], tab[16:31]))
         st["m_scale"][b0:b1] = msn
