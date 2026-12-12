@@ -389,7 +389,10 @@ def PatchRL(FastLanguageModel):
         with unwrap_model_for_generation(model, *args, **kwargs) as unwrapped_model:
             from unsloth.models.gguf_packed import keep_gguf_int8_codes
 
-            with keep_gguf_int8_codes():
+            from unsloth.models.float8_training import park_fp8_lora_for_rollout
+
+            # The for_training() below re-attaches the int8 / fp8 LoRA bases this detaches.
+            with keep_gguf_int8_codes(), park_fp8_lora_for_rollout():
                 FastLanguageModel.for_inference(model)
 
             # PPO's PolicyAndValueWrapper has no generate(); TRL generates through its .policy.
@@ -828,10 +831,19 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
             except Exception:
                 pass
         super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
+            try:
+                from unsloth.utils.nonfinite_debug import install_nonfinite_debug
+                install_nonfinite_debug(self)
+            except Exception as _unsloth_exc:
+                print(f"Unsloth: could not enable the non-finite module check ({{_unsloth_exc}}).")
         # A tensor parallel model (tp_native.tp_trainer_setup) stays on its training path: for_inference would
         # route the decoder layers onto decode paths outside the tensor parallel regions.
         if "model" in locals() and hasattr(model, "for_inference") and not getattr(self, "_unsloth_tensor_parallel", False):
             model.for_inference()
+        # Opt-in UNSLOTH_NVTX=1 phase ranges; a no-op otherwise.
+        from unsloth.utils.nvtx_ranges import maybe_install_nvtx_ranges
+        maybe_install_nvtx_ranges(self)
 {RLTrainer_post}
 pass
 '''
@@ -5725,6 +5737,7 @@ class _UnslothFusedLinearHead:
         outputs = ("entropy", "log_sum_sq_probs", "mean_logits", "is_top1"),
         support_ids = None,
         score_ids = None,
+        vocab_size = None,
     ):
         if self._legacy:
             args = (
@@ -5750,6 +5763,9 @@ class _UnslothFusedLinearHead:
                 logit_scale,
                 outputs,
             )
+        if vocab_size is not None:
+            # Only TRL's kernel takes the vocab_size bound; the zoo kernel does not.
+            return self.function.apply(*args, support_ids, score_ids, vocab_size)
         if self._score_ids:
             if support_ids is not None or score_ids is not None:
                 return self.function.apply(*args, support_ids, score_ids)
@@ -6613,6 +6629,8 @@ def _async_grpo_gguf_merged_sync(
         # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
         # TRL's walk skips the persistent buffers vLLM loads as weights.
         if sharded:
+            from ._async_sharded_sync import install_sharded_stream
+            install_sharded_stream(trainer)
             return
         # Merging into packed 4 / 8-bit weights needs TRL's own path, renamed or split experts included:
         # PEFT's bitsandbytes merge swaps in a new live weight and the stream would carry packed bytes.
@@ -7121,6 +7139,19 @@ def _async_grpo_topr_compute_loss(compute_loss):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
+def _async_grpo_trl_normalizes_by_window(get_batch_samples):
+    """True when TRL's own AsyncGRPO get_batch_samples sums global_n_tokens over the window (TRL >= 1.20)."""
+    if get_batch_samples is None:
+        return False
+    if hasattr(get_batch_samples, "_unsloth_trl_window_mean"):
+        # Unsloth's own wrapper (patched twice): it recorded what TRL's method does.
+        return get_batch_samples._unsloth_trl_window_mean
+    try:
+        return "global_n_tokens" in inspect.getsource(get_batch_samples)
+    except (OSError, TypeError):
+        return False
+
+
 def _async_grpo_ga_window_tokens(batch_samples):
     # TRL divides each micro-batch by its own token count, then by the micro-batch count, so a 1-token micro-batch
     # weighs as much as a 7-token one. The window mean in every micro-batch makes that the window total.
@@ -7366,7 +7397,11 @@ def patch_trl_async_grpo():
         return original_create(model_id, *args, **kwargs)
 
     async_module.create_model_from_path = create_model_from_path
-    if callable(getattr(async_module, "patch_tree_recurrent", None)):
+    if callable(getattr(async_module, "patch_tree_ops", None)):
+        # TRL >= 1.20 renamed patch_tree_recurrent to patch_tree_ops (same arguments) and added indexed attention,
+        # which has no Unsloth namespace to follow and keeps TRL's result.
+        async_module.patch_tree_ops = _unsloth_patch_tree_recurrent(async_module.patch_tree_ops)
+    elif callable(getattr(async_module, "patch_tree_recurrent", None)):
         async_module.patch_tree_recurrent = _unsloth_patch_tree_recurrent(
             async_module.patch_tree_recurrent
         )
@@ -7553,6 +7588,9 @@ def patch_trl_async_grpo():
 
     trainer_class.__init__ = __init__
     own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+    # TRL >= 1.20 normalizes by the window's trained tokens itself (num_items_in_batch from global_n_tokens), so the
+    # window mean below would only be redone.
+    trl_window_mean = _async_grpo_trl_normalizes_by_window(own_get_batch_samples)
 
     def get_batch_samples(self, *args, **kwargs):
         if own_get_batch_samples is not None:
@@ -7561,10 +7599,11 @@ def patch_trl_async_grpo():
             batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
                 *args, **kwargs
             )
-        if getattr(self, "_unsloth_ga_token_mean", False):
+        if getattr(self, "_unsloth_ga_token_mean", False) and not trl_window_mean:
             batch_samples = _async_grpo_ga_window_tokens(batch_samples)
         return batch_samples, num_items_in_batch
 
+    get_batch_samples._unsloth_trl_window_mean = trl_window_mean
     trainer_class.get_batch_samples = get_batch_samples
     if original_train is not None:
 
@@ -7812,19 +7851,22 @@ def patch_trl_async_distillation():
 
         trainer_class._compute_loss = _compute_loss
     own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+    trl_window_mean = _async_grpo_trl_normalizes_by_window(own_get_batch_samples)
 
     def get_batch_samples(self, *args, **kwargs):
-        # TRL divides each micro-batch by its own token count; split the window total evenly, as for AsyncGRPO.
+        # TRL <= 1.19 divides each micro-batch by its own token count; split the window total evenly, as for
+        # AsyncGRPO. TRL >= 1.20 normalizes by the window total itself.
         if own_get_batch_samples is not None:
             batch_samples, num_items_in_batch = own_get_batch_samples(self, *args, **kwargs)
         else:
             batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
                 *args, **kwargs
             )
-        if getattr(self, "_unsloth_ga_token_mean", False):
+        if getattr(self, "_unsloth_ga_token_mean", False) and not trl_window_mean:
             batch_samples = _async_grpo_ga_window_tokens(batch_samples)
         return batch_samples, num_items_in_batch
 
+    get_batch_samples._unsloth_trl_window_mean = trl_window_mean
     trainer_class.get_batch_samples = get_batch_samples
 
 

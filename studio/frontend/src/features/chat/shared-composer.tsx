@@ -4,6 +4,7 @@
 import {
   engineDisplayName,
   engineForModel,
+  ggufOnManagedEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -141,6 +142,7 @@ import { FolderAddIcon } from "@/lib/folder-icons";
 import { StopIcon } from "@/lib/media-control-icons";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatActive } from "./runtime-provider";
+import { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 import { useChatProjectScope } from "./chat-project-scope";
 import { claimThreadCreation } from "./utils/chat-thread-creation-claim";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -1249,6 +1251,7 @@ export function SharedComposer({
       let droppedImageForUnavailable = false;
       let audioAddError: string | null = null;
       let videoUnsupported = false;
+      let otherUnsupported = false;
       let conversionError: string | null = null;
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
@@ -1293,7 +1296,10 @@ export function SharedComposer({
           videoUnsupported = true;
           continue;
         }
-        if (!isChatImageFile(file)) continue;
+        if (!isChatImageFile(file)) {
+          otherUnsupported = true;
+          continue;
+        }
         if (attachUnavailableReason) {
           droppedImageForUnavailable = true;
           continue;
@@ -1328,6 +1334,11 @@ export function SharedComposer({
       if (videoUnsupported) {
         toast.error("Video can't be attached in compare mode", {
           description: "Open a single chat with a video-capable model instead.",
+        });
+      }
+      if (otherUnsupported) {
+        toast.error("Only images and audio can be attached in compare mode", {
+          description: "Open a single chat to attach documents and other files.",
         });
       }
       setPendingImages((prev) => [...prev, ...next]);
@@ -1794,17 +1805,21 @@ export function SharedComposer({
           resolvedIsDiffusion
             ? 0
             : (ownConfig.nCpuMoe ?? compareLoadKnobs.nCpuMoe);
+        const llamaGguf =
+          targetIsGguf && !diffusionUnknown && !ggufOnManagedEngine(true, ownConfig.engine);
         const effectiveSelectedGpuIds =
           ownConfig.selectedGpuIds !== undefined
             ? reconcilePersistedGpuIds(
                 ownConfig.selectedGpuIds,
                 ownConfig.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
+                llamaGguf,
               )
             : reconcilePersistedGpuIds(
                 compareLoadKnobs.selectedGpuIds,
                 compareLoadKnobs.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
+                llamaGguf,
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;
@@ -2584,6 +2599,8 @@ export function SharedComposer({
   const plusMenuNodes: Record<PlusMenuItemId, ReactNode> = {
     // Compare runs no research, so the item has nothing to offer here.
     deepResearch: null,
+    // A compare pane is one model per side, never a character chat.
+    characters: null,
     // Two drafts here, nothing single to rewrite.
     enhancePrompt: null,
     browserUse: <BrowserAgentMenuItem />,
@@ -2759,6 +2776,9 @@ export function SharedComposer({
       data-writing-expanded={isWritingExpanded ? "true" : undefined}
     >
       <ChatAudioUploadMount audioUpload={audioUpload} />
+      <ToolCallsPausedNotice
+        checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
+      />
 
       <PromptStorageDialog
         open={promptStorageOpen}
@@ -2883,7 +2903,8 @@ export function SharedComposer({
                 <button
                   type="button"
                   aria-label="Tools and attachments"
-                  data-pill-label="Add files and more"
+                  data-tooltip-side="top"
+                  title={plusOpen ? undefined : "Add files and more"}
                   className="unsloth-composer-plus"
                 >
                   <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />

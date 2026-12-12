@@ -1092,9 +1092,17 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
         with TrainingDownloadProgress(on_event) as report:
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
+        import traceback
+
         # Emit both keys: the diffusion service reads ``message``, the generic worker reads ``error``.
         event_queue.put(
-            {"type": "error", "message": str(exc), "error": str(exc), "ts": time.time()}
+            {
+                "type": "error",
+                "message": str(exc),
+                "error": str(exc),
+                "stack": traceback.format_exc(limit = -20),
+                "ts": time.time(),
+            }
         )
 
 

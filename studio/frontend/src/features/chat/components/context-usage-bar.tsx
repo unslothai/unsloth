@@ -502,7 +502,7 @@ export const ContextUsageBar: FC<
         align="end"
         sideOffset={8}
         aria-label={t("context.title")}
-        className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
+        className="dropdown-surface w-80 gap-3 rounded-lg px-4"
         onPointerEnter={() => clearTimeout(hoverTimer.current)}
         onPointerLeave={() => hoverIntent(false)}
         onOpenAutoFocus={(event) => {

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -67,13 +68,24 @@ def test_unknown_layer_count_omits_the_total():
     assert checkpoint_keep_note(model).startswith("Gradient checkpointing keeps 1 decoder layers'")
 
 
+def _function_source(source, name):
+    tree = ast.parse(source)
+    node = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    assert node is not None, f"unsloth/models/_utils.py no longer defines {name}"
+    return ast.get_source_segment(source, node)
+
+
 def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
     source = CORE_UTILS.read_text(encoding = "utf-8")
     assert 'layer.__dict__["_unsloth_skip_checkpoint"] = True' in source
     pp = (REPO / "unsloth" / "models" / "pp_native.py").read_text(encoding = "utf-8")
     assert "_unsloth_pipeline_stand_in = True" in pp
-    usable = source[source.index("def usable_cuda_bytes") :][:1200]
-    assert "get_per_process_memory_fraction" in usable
+    # Read the function bodies, not a window after the def: #22778 put new helpers between the two.
+    usable = _function_source(source, "usable_cuda_bytes")
+    cap = usable if "get_per_process_memory_fraction" in usable else ""
+    if "_memory_fraction(device)" in usable:
+        cap = _function_source(source, "_memory_fraction")
+    assert "get_per_process_memory_fraction" in cap, usable
     assert "usable = usable_cuda_bytes(device)" in source
     assert 'os.environ.get("UNSLOTH_GC_KEEP_MAX_GB"' in source
 

@@ -331,13 +331,35 @@ def ulysses_deepseek_v4_forward(
     return output, None
 
 
+_SHORT_POSITIONS_MAX = 1 << 16
+
+
+def _position_dtype(full_seq):
+    return torch.int16 if full_seq <= _SHORT_POSITIONS_MAX else torch.int32
+
+
+def _all_gather_positions(local, group):
+    """All-gather positions; int16 travels as bytes (gloo/NCCL lack int16 collectives) and comes back as uint16."""
+    world = dist.get_world_size(group)
+    if local.dtype != torch.int16:
+        gathered = [torch.empty_like(local) for _ in range(world)]
+        dist.all_gather(gathered, local.contiguous(), group = group)
+        return torch.cat(gathered, dim = 1)
+    send = local.contiguous().view(torch.uint8)
+    gathered = [torch.empty_like(send) for _ in range(world)]
+    dist.all_gather(gathered, send, group = group)
+    batch, rows, k = local.shape
+    out = torch.cat([part.view(batch, rows, 2 * k) for part in gathered], dim = 1)
+    return out.view(torch.uint16)
+
+
 @torch.no_grad()
 def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group, module):
     """DSA indexer top-k for this rank's queries against the *full* key sequence, then gathered.
 
     Indexer keys are a single 128-d vector per token, so gathering them is cheap. Scores are
     ``[B, chunk, H_idx, S]`` in fp32, so queries are processed in chunks.
-    Returns int32 indices ``[B, S_full, topk]`` identical on every rank.
+    Returns ``[B, S_full, topk]`` positions, uint16 up to 65,536 tokens else int32, identical on every rank.
     """
     cp = dist.get_world_size(group)
     rank = dist.get_rank(group)
@@ -363,6 +385,8 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_t = k_full.transpose(-1, -2).float().unsqueeze(1)  # [B, 1, D, S]
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
+    # Invariant for the int16 wire format: every index is in [0, full_seq); the -1 fill comes later.
+    position_dtype = _position_dtype(full_seq)
     chunk = max(1, _attn_chunk() // 4)
     q_start = rank * local_seq
 
@@ -375,12 +399,10 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
         q_pos = torch.arange(q_start + s, q_start + e, device = hidden_states.device)
         causal = q_pos[:, None] >= k_idx[None, :]
         index_scores = index_scores.masked_fill(~causal.unsqueeze(0), float("-inf"))
-        parts.append(index_scores.topk(topk, dim = -1).indices.to(torch.int32))
-    local_topk = torch.cat(parts, dim = 1).contiguous()
-
-    gathered = [torch.empty_like(local_topk) for _ in range(cp)]
-    dist.all_gather(gathered, local_topk, group = group)
-    return torch.cat(gathered, dim = 1)
+        parts.append(index_scores.topk(topk, dim = -1).indices.to(position_dtype))
+    local_topk = torch.cat(parts, dim = 1)
+    del parts
+    return _all_gather_positions(local_topk, group)
 
 
 def _sparse_mla_chunk(q, k, v, topk, q_start, scaling, dropout_p, training):
@@ -461,6 +483,13 @@ def _kernel_device_ok(q):
 _SPARSE_MLA_KERNEL_FAILED = {}
 
 
+def _kernel_indices(topk):
+    """[B, S, K] positions -> signed int32 kernel indices, future fill-ins -1 (skipped); input is not mutated."""
+    idx = topk.to(torch.int32, copy = True)
+    q_pos = torch.arange(topk.shape[1], dtype = torch.int32, device = topk.device).view(1, -1, 1)
+    return idx.masked_fill_(idx > q_pos, -1)
+
+
 def _sparse_mla_kernel(q, k, v, topk, scaling):
     """Zoo sparse-kernel attention, or None when it does not apply (CPU, sm75: no faster than chunked)."""
     zoo = _zoo_sparse_gqa()
@@ -475,8 +504,7 @@ def _sparse_mla_kernel(q, k, v, topk, scaling):
     if not sparse_gqa_fast_path(q, k, v):
         return None
     # Future fill-in keys become -1 (skipped); each row keeps a visible key, so no softmax row is empty.
-    q_pos = torch.arange(q.shape[2], device = topk.device).view(1, -1, 1)
-    idx = torch.where(topk.long() <= q_pos, topk, torch.full_like(topk, -1))
+    idx = _kernel_indices(topk)
     if os.environ.get("UNSLOTH_SPARSE_ATTN_BACKEND", "").strip():
         return sparse_gqa_attn(q, k, v, idx, scaling).contiguous()
     # MLA's dk + dv (192 + 128) has no [K | V] fold kernel, so flex is the only kernel. Unforced, a flex failure

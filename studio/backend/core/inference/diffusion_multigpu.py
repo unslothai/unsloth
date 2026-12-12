@@ -395,14 +395,29 @@ def models_kept_loaded() -> bool:
         return False
 
 
+def _rocm_mask_var() -> Optional[str]:
+    """The visibility variable HIP applies on ROCm: HIP_VISIBLE_DEVICES, else ROCR_VISIBLE_DEVICES (Linux only), else
+    CUDA_VISIBLE_DEVICES (the order of hardware._get_parent_visible_gpu_spec)."""
+    for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        if name == "ROCR_VISIBLE_DEVICES" and sys.platform == "win32":
+            continue
+        if os.environ.get(name) is not None:
+            return name
+    return None
+
+
 def _masked_host_reason() -> Optional[str]:
-    """Why Automatic stays on one card when CUDA_VISIBLE_DEVICES shows one card of a host nvidia-smi counts several
-    on, else None. Cached device, mask and count only."""
+    """Why Automatic stays on one card when the visibility mask shows one card of a host nvidia-smi (amd-smi on ROCm)
+    counts several on, else None. Cached device, mask and count only."""
     try:
         from utils.hardware import hardware as hw
 
-        mask = os.environ.get("CUDA_VISIBLE_DEVICES")
-        if mask is None or hw.IS_ROCM or hw.get_device() != hw.DeviceType.CUDA:
+        if hw.IS_ROCM:
+            name, kind = _rocm_mask_var(), "ROCm"
+        else:
+            name, kind = "CUDA_VISIBLE_DEVICES", "CUDA"
+        mask = os.environ.get(name) if name is not None else None
+        if mask is None or hw.get_device() != hw.DeviceType.CUDA:
             return None
         visible = hw.get_parent_visible_gpu_ids()
         if len(visible) != 1:
@@ -411,8 +426,8 @@ def _masked_host_reason() -> Optional[str]:
         if not hw._physical_gpu_count_from_smi or physical < 2:
             return None
         return (
-            f"only 1 of the {physical} CUDA cards on this host is visible to Studio "
-            f"(CUDA_VISIBLE_DEVICES={mask.strip()}); Automatic placement can use another card only when it is visible"
+            f"only 1 of the {physical} {kind} cards on this host is visible to Studio "
+            f"({name}={mask.strip()}); Automatic placement can use another card only when it is visible"
         )
     except Exception:  # noqa: BLE001 -- informational only
         return None
@@ -420,23 +435,30 @@ def _masked_host_reason() -> Optional[str]:
 
 def automatic_selection(primary: Optional[int]) -> Optional[MultiGpuSelection]:
     """The selection of an automatic load: the ranked card (or the current one) plus every other parent-visible CUDA
-    card. None on one GPU, ROCm, XPU, MPS and CPU (the same cheap gate automatic ranking uses)."""
+    card. None on one GPU, XPU, MPS and CPU (the same cheap gate automatic ranking uses); a ROCm host with several
+    cards selects its discrete cards around the current one (no ranking)."""
     return automatic_selection_and_reason(primary)[0]
 
 
 def automatic_selection_and_reason(
     primary: Optional[int],
 ) -> tuple[Optional[MultiGpuSelection], Optional[str]]:
-    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card."""
+    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card.
+
+    A ROCm host with several parent-visible cards passes too (:func:`_rocm_automatic_host`): card ranking stays off
+    there (the primary is the current device), but its discrete cards are selected like NVIDIA ones."""
     if multigpu_mode() == "off":
         return None, None
+    rocm = False
     try:
         from .diffusion_device import auto_cuda_ranking_possible, resolve_diffusion_device_target
         if not auto_cuda_ranking_possible():
-            masked = _masked_host_reason()
-            if masked is None or resolve_diffusion_device_target().device != "cuda":
-                return None, None
-            return None, masked
+            rocm = _rocm_automatic_host()
+            if not rocm:
+                masked = _masked_host_reason()
+                if masked is None or resolve_diffusion_device_target().device != "cuda":
+                    return None, None
+                return None, masked
         if resolve_diffusion_device_target().device != "cuda":
             return None, None
     except Exception:  # noqa: BLE001 -- an unreadable host keeps one card
@@ -448,7 +470,52 @@ def automatic_selection_and_reason(
         count = int(torch.cuda.device_count())
     except Exception as exc:  # noqa: BLE001 -- an unreadable host keeps one card
         return None, f"the CUDA card count could not be read ({type(exc).__name__})"
-    return selection_and_reason(primary, range(count), automatic = True)
+    ordinals: Sequence[int] = range(count)
+    if rocm:
+        ordinals, why = _rocm_discrete_ordinals(int(primary), count)
+        if why is not None:
+            return None, why
+    return selection_and_reason(primary, ordinals, automatic = True)
+
+
+def _rocm_automatic_host() -> bool:
+    """A ROCm host Automatic may spread over: AMD CUDA device with 2+ parent-visible cards (cached device, mask and
+    count only, like the ranking gate). Never raises."""
+    try:
+        from utils.hardware import hardware as hw
+
+        device = hw.get_device()
+        if not hw.IS_ROCM or device != hw.DeviceType.CUDA:
+            return False
+        return len(hw.get_parent_visible_gpu_ids()) >= 2
+    except Exception:  # noqa: BLE001 -- unknown host keeps one card
+        return False
+
+
+def _rocm_discrete_ordinals(primary: int, count: int) -> tuple[tuple[int, ...], Optional[str]]:
+    """The discrete cards of a ROCm host for an Automatic load, or why it stays on one card. An APU's memory is the
+    host pool (its free reading would outbid a discrete card), and an unclassifiable card is kept out too; the
+    explicit gpu_ids path keeps its own rules."""
+    from .host_pinning import device_integrated_status
+
+    status = {o: device_integrated_status(o) for o in range(int(count))}
+    if status.get(int(primary)) is not False:
+        kind = (
+            "an integrated GPU" if status.get(int(primary)) else "not classified as a discrete card"
+        )
+        return (), (
+            f"cuda:{int(primary)} is {kind}; Automatic placement spreads only over discrete AMD cards "
+            f"(pick the cards with gpu_ids to use them)"
+        )
+    kept = tuple(o for o, integrated in status.items() if integrated is False)
+    left = [
+        f"cuda:{o} left out: {'integrated GPU (its memory is the host pool)' if integrated else 'not classified as a discrete card'}"
+        for o, integrated in status.items()
+        if integrated is not False
+    ]
+    if len(kept) < 2 and left:
+        return (), "; ".join(left)
+    return kept, None
 
 
 def _capability(ordinal: int) -> Optional[tuple[int, int]]:
@@ -2491,6 +2558,8 @@ def refine_plan_for_multigpu(
     if not sizes:
         return one_card_plan("component sizes are unreadable")
     mode = getattr(plan, "requested_mode", None)
+    if plan.estimates.get("fast_fell_back_to_auto"):
+        mode = "fast"
     secondary = best_secondary(selection, mode = mode)
     if secondary is None:
         return one_card_plan("no second card")
@@ -4719,6 +4788,15 @@ def _background_compile_call() -> bool:
     return bool(eager_forced() or capture_suppressed())
 
 
+def _eager_forced_render() -> bool:
+    """A foreground render running eager while its compile is in flight (not the compile thread's own replay)."""
+    try:
+        from .diffusion_bg_compile import capture_suppressed, eager_forced
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(eager_forced() and not capture_suppressed())
+
+
 class CfgParallelRouter:
     """Installed as the denoiser's ``forward``: routes odd branches of a step to the replica.
 
@@ -4791,6 +4869,8 @@ class CfgParallelRouter:
             "rows_alone_steps": 0,
             "sequence_splits": 0,
             "sequence_split_skip": None,
+            # a guidance branch with more tokens than the replica was priced for, run on the source
+            "branch_room_skip": None,
             "sequence_split_released": None,
             "replica_at_load": None,
         }
@@ -4826,6 +4906,9 @@ class CfgParallelRouter:
         self._pair_job: Optional[dict] = None
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
+        # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
+        self.admitted_tokens: Optional[int] = None
+        self._room_refused: Optional[str] = None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -4946,8 +5029,12 @@ class CfgParallelRouter:
             # Disabled: no branch state to keep. A render that must run eager while its compile is in flight, or the
             # background compile thread itself replaying recorded inputs: both branches stay on the source, which
             # keeps that render bit-identical to an eager one and leaves the router's per-render state untouched.
-            if self.rows_paired and self.disabled_reason is not None:
+            # Disabled or forced-eager, a FLUX.3 pair runs one row at a time: a batch of two is not its solo render.
+            if self.rows_paired and (self.disabled_reason is not None or _eager_forced_render()):
+                kept = (self.prev_latent, self.branch)
                 out = self._rows_one_by_one(_latent_arg(args, kwargs), args, kwargs)
+                if self.disabled_reason is None:
+                    self.prev_latent, self.branch = kept
                 if out is not None:
                     return out
             self.stats["primary_calls"] += 1
@@ -4969,11 +5056,14 @@ class CfgParallelRouter:
                 self._drop_if_stale()
             self._drop_pending()
             self.b0_leaves = dict(_leaves((args, kwargs)))
+            self._room_refused = None
             if self.cfg_seen and self.replica is not None and self.disabled_reason is None:
-                # Copy inputs before queuing the primary; a later copy serialises the branches.
-                self._prefetch(args, kwargs)
-                sig = self._signature(args, kwargs)
-                self._launch_prediction(latent, sig)
+                self._room_refused = self._split_room_refusal(self.module_ref(), latent)
+                if self._room_refused is None:
+                    # Copy inputs before queuing the primary; a later copy serialises the branches.
+                    self._prefetch(args, kwargs)
+                    sig = self._signature(args, kwargs)
+                    self._launch_prediction(latent, sig)
         if (
             self.branch == 0
             and not self.cfg_seen
@@ -5014,6 +5104,9 @@ class CfgParallelRouter:
             elif prefill:
                 self._drop_pending()
                 self.template = None
+            elif self.cfg_seen and self._room_refused is not None:
+                # a branch larger than the copy was priced for runs on the source this step
+                self.stats["branch_room_skip"] = self._room_refused
             elif self.cfg_seen and self._refused_this_capture():
                 # this step's prefetch or prediction was refused: the branch runs on the source, no further wait
                 self._drop_pending()
@@ -5069,6 +5162,10 @@ class CfgParallelRouter:
         if self._split_scaled[0] is not None:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
+        if self.replica is not None:
+            room = self._split_room_refusal(module, latent)
+            if room is not None:
+                return self._skip_split(room)
         try:
             (a0, k0), (a1, k1) = [
                 (_split_batch(args, n, h), _split_batch(kwargs, n, h)) for h in (0, 1)
@@ -5224,6 +5321,20 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        room = self._split_room_refusal(module, latent)
+        if room is not None:
+            # this step runs whole on the source; the replica stays for the smaller calls it was priced for
+            self.stats["sequence_split_skip"] = room
+            if room != self._split_skip_logged and self.logger is not None:
+                self._split_skip_logged = room
+                self.logger.info(
+                    "diffusion.multigpu: this step runs whole on %s (no token split: %s)",
+                    self.primary,
+                    room,
+                )
+            self.prev_latent = latent
+            self.branch = 0
+            return None
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5291,6 +5402,31 @@ class CfgParallelRouter:
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
         return out
+
+    def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
+        """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
+        else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
+        is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
+        sticky CUDA launch failure."""
+        if module is None:
+            return None
+        tokens = latent_tokens(module, latent)
+        admitted = self.admitted_tokens
+        if not tokens or (admitted is not None and int(tokens) <= int(admitted)):
+            return None
+        free, total = self._secondary_free_total_mib()
+        if free is None:
+            return None
+        need = replica_activation_mib(module, int(tokens)) + max(
+            0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB
+        )
+        reserve = _replica_reserve_mib(free, total)
+        if need + reserve <= free:
+            return None
+        return (
+            f"a {tokens}-token call needs {need} MiB and a {reserve} MiB reserve on {self.secondary}, "
+            f"{free} MiB free beside the replica (built for {admitted} tokens)"
+        )
 
     def _edit_split_failed(self, exc: BaseException) -> None:
         """A failed edit split: later edits run whole on the source; the replica and text-to-image split stay."""
@@ -5593,7 +5729,8 @@ class CfgParallelRouter:
             hooked = _hooks_present(module)
             if hooked is not None:
                 raise RuntimeError(f"denoiser carries hooks ({hooked})")
-            need_mib = replica_need_mib(module, latent_tokens(module, latent))
+            tokens = latent_tokens(module, latent)
+            need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
             # Outside the load scope: read the card directly, before the memory read opens our context (3-7% busy).
             own_mib = int(getattr(self, "own_mib", 0) or 0)
@@ -5636,6 +5773,7 @@ class CfgParallelRouter:
                 self.probe = weights_probe(module, self.probe_index)
                 self.replica = self.replica_factory()
             self.probed_this_render = True
+            self.admitted_tokens = int(tokens or _replica_tokens(module))
             self.pairs = list(zip(module.modules(), self.replica.modules()))
             self.shared_states = _shared_states(self.pairs)
             self.worker = _ReplicaWorker(self.secondary)

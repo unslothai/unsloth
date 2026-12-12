@@ -623,10 +623,29 @@ def _load_quantizing(
     return loaded
 
 
+def _gguf_scaled_params(hf_quantizer):
+    """Model parameter names a `.scale` tensor of the GGUF scales; None when they cannot be resolved (every
+    parameter is then treated as scaled)."""
+    if not getattr(hf_quantizer, "_unsloth_weight_scales", None):
+        return frozenset()
+    if "_unsloth_fsdp2_scaled_params" in hf_quantizer.__dict__:
+        return hf_quantizer.__dict__["_unsloth_fsdp2_scaled_params"]
+    try:
+        from .gguf_packed import _weight_scale_targets
+        names = frozenset(_weight_scale_targets(hf_quantizer)[0])
+    except Exception:
+        names = None
+    hf_quantizer.__dict__["_unsloth_fsdp2_scaled_params"] = names
+    return names
+
+
 def _gguf_chunk_target(model, module_path, module, pname, p, hf_quantizer):
     if not isinstance(p, torch.Tensor) or p.is_meta or p.dtype != torch.uint8 or p.dim() < 2:
         return False
-    if _preload(p) is not None or getattr(hf_quantizer, "_unsloth_weight_scales", None):
+    if _preload(p) is not None:
+        return False
+    scaled = _gguf_scaled_params(hf_quantizer)
+    if scaled is None or f"{module_path}.{pname}" in scaled:
         return False  # a GGUF weight scale is folded into the whole weight after the load
     if pname in (module.__dict__.get("_unsloth_gguf_expert_types") or {}):
         # Expert parallel loading reads its own expert range (gguf_packed._cut_expert_rows).
@@ -730,7 +749,7 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
     if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
         print(
             "Unsloth: this GGUF has weight scales, which are folded into whole weights after the load, so native "
-            "FSDP2 loads it in full on every rank (and shards it afterwards)."
+            "FSDP2 loads the scaled weights in full on every rank (and shards them afterwards)."
         )
     if live and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
         whole = counts["loaded_bytes"]
@@ -1039,7 +1058,7 @@ _BYTE_GATHER_DTYPES = tuple(
     if hasattr(torch, n)
 )
 
-# Rows per all-gather slice of a replicated chunk: about this many bytes per rank.
+# Rows per all-gather slice of a replicated chunk: about this many bytes received per slice, all ranks together.
 _GATHER_SLICE_BYTES = 64 << 20
 
 
@@ -1094,7 +1113,8 @@ def _full_from_chunks(
     size = math.ceil(rows / world)
     tail = tuple(info["shape"][1:])
     row_bytes = max(1, math.prod(tail) * local.element_size())
-    step = max(1, min(size, _GATHER_SLICE_BYTES // row_bytes)) if size else 1
+    # Budget the world pieces together, not each rank's piece (8 ranks held 8 x 64 MiB beside the full table).
+    step = max(1, min(size, _GATHER_SLICE_BYTES // (row_bytes * world))) if size else 1
     comm = local.device  # the group's device: every slice is gathered there
     target = comm if device is None else torch.device(device)
     if (
@@ -1107,14 +1127,23 @@ def _full_from_chunks(
         _release_cached(comm)
     full = torch.empty((rows,) + tail, dtype = local.dtype, device = target)
     group = mesh.get_group()
+    # NCCL's list all_gather stages through its own flat buffer: gather straight into one.
+    packed = comm.type == "cuda" and "nccl" in str(dist.get_backend(group))
+    # torch 2.14 deprecates all_gather_into_tensor for all_gather_single.
+    gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
     for start in range(0, size, step):
         n = min(step, size - start)
         piece = torch.zeros((n,) + tail, dtype = local.dtype, device = comm)
         have = max(0, min(n, local.shape[0] - start))
         if have:
             piece[:have].copy_(local[start : start + have])
-        pieces = [torch.empty_like(piece) for _ in range(world)]
-        dist.all_gather(pieces, piece, group = group)
+        if packed:
+            pieces = piece.new_empty((world * n,) + tail)
+            gather_into(pieces, piece, group = group)
+            pieces = pieces.split(n)
+        else:
+            pieces = [torch.empty_like(piece) for _ in range(world)]
+            dist.all_gather(pieces, piece, group = group)
         for r, got in enumerate(pieces):
             first = r * size + start
             keep = min(n, rows - first)

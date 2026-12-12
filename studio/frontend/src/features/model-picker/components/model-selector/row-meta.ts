@@ -64,6 +64,38 @@ export function loraOptionLabel(
   return option.name.split("/")[0].trim();
 }
 
+const RUN_SEPARATOR_RE = /^[-_.\s]+/;
+
+/** Names each export of a run that has several, by id: its folder, minus the run name it repeats. */
+export function exportVariantLabels(
+  options: readonly Pick<LoraModelOption, "id" | "name" | "source">[],
+): Map<string, string> {
+  const byRun = new Map<string, { id: string; folder: string }[]>();
+  for (const option of options) {
+    const slash = option.name.indexOf("/");
+    if (option.source !== "exported" || slash < 0) {
+      continue;
+    }
+    const run = option.name.slice(0, slash).trim();
+    const folder = option.name.slice(slash + 1).trim();
+    const rest = folder.startsWith(run)
+      ? folder.slice(run.length).replace(RUN_SEPARATOR_RE, "")
+      : "";
+    const exports = byRun.get(run) ?? [];
+    exports.push({ id: option.id, folder: rest || folder });
+    byRun.set(run, exports);
+  }
+  const labels = new Map<string, string>();
+  for (const exports of byRun.values()) {
+    if (exports.length > 1) {
+      for (const { id, folder } of exports) {
+        labels.set(id, folder);
+      }
+    }
+  }
+  return labels;
+}
+
 export type MetaToken =
   | { kind: "format"; label: string; tone: FormatTone }
   | { kind: "size"; label: string }

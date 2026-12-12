@@ -223,6 +223,8 @@ class rl_generation:
         _TLS.rl_depth = getattr(_TLS, "rl_depth", 0) + 1
         if type(self) is rl_generation:
             _TLS.rollout_depth = getattr(_TLS, "rollout_depth", 0) + 1
+            if not _ROLLOUT_STOP_CHECK["tried"]:
+                install_rollout_stop_check()
         return self
 
     def __exit__(self, *exc):
@@ -235,6 +237,84 @@ class rl_generation:
 def rl_generating():
     """Whether this thread is in an RL trainer's generate() (rl_generation), not Studio scopes."""
     return getattr(_TLS, "rollout_depth", 0) > 0
+
+
+# transformers >= 5.17 can read the "every sequence finished?" flag one step late (DeferredStopCheck) so the
+# host never waits on the device between decode steps, but enables it only on MPS (5.26+: also a compiled CUDA
+# forward). RL rollouts on CUDA are device bound (graph replays), and the per-token read stalls the launch
+# queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.80-9.85 -> 9.66-9.70 s (0.6B: -2.5%). The tokens returned are the
+# same; when every row stops on EOS one extra step runs (pad tokens, one more sampler draw) and is undone.
+# UNSLOTH_ROLLOUT_DEFERRED_STOP=0 keeps transformers' own choice.
+_ROLLOUT_STOP_CHECK = {"tried": False, "installed": False, "deferred": 0}
+
+
+def _rollout_deferred_stop_enabled():
+    return os.environ.get("UNSLOTH_ROLLOUT_DEFERRED_STOP", "1") != "0"
+
+
+def install_rollout_stop_check():
+    """Lets DeferredStopCheck defer on CUDA inside rl_generation(); a no-op without it (transformers < 5.17)."""
+    _ROLLOUT_STOP_CHECK["tried"] = True
+    try:
+        import inspect
+        from transformers.generation import utils as generation_utils
+    except Exception:
+        return False
+    cls = getattr(generation_utils, "DeferredStopCheck", None)
+    original = getattr(cls, "is_supported", None) if cls is not None else None
+    if original is None or not isinstance(
+        inspect.getattr_static(cls, "is_supported"), staticmethod
+    ):
+        return False
+    if getattr(original, "_unsloth_rollout_stop_check", False):
+        _ROLLOUT_STOP_CHECK["installed"] = True
+        return True
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        return False
+    if not {"device", "cache", "cache_is_returned", "is_assistant"} <= set(signature.parameters):
+        return False
+    # 5.26+ already defers a compiled CUDA forward: answer as that, so its cache rules (no linear attention or
+    # compressed layers in a returned cache) apply unchanged.
+    has_compiled = "is_compiled" in signature.parameters
+
+    def is_supported(*args, **kwargs):
+        if original(*args, **kwargs):
+            return True
+        if not rl_generating() or not _rollout_deferred_stop_enabled():
+            return False
+        try:
+            bound = signature.bind(*args, **kwargs).arguments
+        except TypeError:
+            return False
+        device = bound.get("device")
+        if has_compiled:
+            if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
+                return False
+            bound["is_compiled"] = True
+            if not original(**bound):
+                return False
+            _ROLLOUT_STOP_CHECK["deferred"] += 1
+            return True
+        if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
+            return False
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step; transformers checks the same.
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
+        _ROLLOUT_STOP_CHECK["deferred"] += 1
+        return True
+
+    is_supported._unsloth_rollout_stop_check = True
+    is_supported.__wrapped__ = original
+    cls.is_supported = staticmethod(is_supported)
+    _ROLLOUT_STOP_CHECK["installed"] = True
+    return True
 
 
 # Native Windows CUDA capture is unverified: Studio default off there (=1 still forces).
@@ -1186,7 +1266,12 @@ def _fingerprint(
 
     items = []
     devices = set()
+    # The captured step never reads an int8-decoded host master; the codes' addresses are fingerprinted below.
+    host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
     for p in model.parameters():
+        if p.device.type == "cpu" and id(p) in host_masters:
+            items.append((p.data_ptr(), p.dtype, p.shape))
+            continue
         devices.add(p.device)
         items.append((p.data_ptr(), p.dtype, p.shape))
     if len(devices) != 1 or next(iter(devices)).type != "cuda":
@@ -1225,6 +1310,8 @@ def _fingerprint(
                         None if cast is None else (cast[1].data_ptr(), cast[2].data_ptr()),
                     )
                 )
+                if id(W) in host_masters:
+                    items.append((W_quant.wq.data_ptr(), W_quant.ws.data_ptr()))
         rope = getattr(attn, "rotary_emb", None)
         if rope is not None and id(rope) not in seen_rope:
             seen_rope.add(id(rope))
@@ -1242,8 +1329,22 @@ def _fingerprint(
     return tuple(items)
 
 
+def _int8_decode_masters(model, K):
+    out = set()
+    for module in model.modules():
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if (
+            type(state) is K._Int8LoRABaseState
+            and state.offloaded
+            and state.wq is not None
+            and state.wq.is_cuda
+            and K._int8_decode_mod.device_supported(state.wq.device)
+        ):
+            out.add(id(module.weight))
+    return out
+
+
 def _adapter_state(model):
-    """(module, disabled, active adapters, merged) of every adapter-aware module; None if unreadable."""
     items = []
     for module in model.modules():
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):

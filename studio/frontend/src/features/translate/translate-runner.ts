@@ -54,8 +54,10 @@ import {
   type NameSpelling,
   annotateNames,
   findNames,
+  nameInsideName,
   nameSpelling,
   namesAreCapitalised,
+  spellingWithin,
   stripTags,
 } from "./translate-names";
 import {
@@ -487,15 +489,35 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
   };
 }
 
+const probeCache = new WeakMap<
+  Map<string, string | null>,
+  Map<string, string | null>
+>();
+
 async function spellNames(
   text: string,
   complete: Complete,
   known: Map<string, string | null>,
   signal: AbortSignal,
-): Promise<NameSpelling[]> {
+): Promise<{ names: NameSpelling[]; unused: Map<string, string> }> {
+  const found = findNames(text);
+  // Full names first, so a surname in the same passage is checked against them.
+  const ordered = [
+    ...found.filter((name) => !found.some((o) => nameInsideName(name, o))),
+    ...found.filter((name) => found.some((o) => nameInsideName(name, o))),
+  ];
   const names: NameSpelling[] = [];
-  for (const source of findNames(text)) {
-    if (!known.has(source)) {
+  // Spellings of names left out of the guide: they still claim their mentions.
+  const unused = new Map<string, string>();
+  // Unaccepted answers live here, so a rejected one never becomes a longer name.
+  let probes = probeCache.get(known);
+  if (!probes) {
+    probes = new Map();
+    probeCache.set(known, probes);
+  }
+  const ask = async (source: string): Promise<string | null> => {
+    if (known.has(source)) return known.get(source) ?? null;
+    if (!probes.has(source)) {
       let target: string | null = null;
       try {
         target = nameSpelling(source, await complete(source));
@@ -503,12 +525,31 @@ async function spellNames(
         signal.throwIfAborted();
         if (!(error instanceof TranslateRunError)) throw error;
       }
-      known.set(source, target);
+      probes.set(source, target);
     }
-    const target = known.get(source);
-    if (target) names.push({ source, target });
+    return probes.get(source) ?? null;
+  };
+  for (const source of ordered) {
+    // Any spelled longer name counts, from this passage or an earlier one.
+    const longer = [...known].flatMap(([other, target]) =>
+      target && nameInsideName(source, other) ? [target] : [],
+    );
+    const spelled = await ask(source);
+    if (longer.length === 0) {
+      known.set(source, spelled);
+    } else if (!spelled) {
+      continue;
+    } else if (!longer.some((target) => spellingWithin(spelled, target))) {
+      // A different answer may be a misreading (Way as a common word) or
+      // another referent (Jordan beside Michael Jordan): the passage decides.
+      unused.set(source, spelled);
+      continue;
+    } else {
+      known.set(source, spelled);
+    }
+    if (spelled) names.push({ source, target: spelled });
   }
-  return names;
+  return { names, unused };
 }
 
 export async function runTranslation(
@@ -528,6 +569,8 @@ export async function runTranslation(
         ),
     );
   const spellings = new Map<string, string | null>();
+  // Cues are annotated right after their batch, so its rejections apply.
+  let leftOut = new Map<string, string>();
   const annotated = new Set<string>();
   let output = "";
   if (subtitles) {
@@ -538,7 +581,12 @@ export async function runTranslation(
           source,
           undefined,
           keepNames
-            ? await spellNames(source, complete, spellings, signal)
+            ? await spellNames(source, complete, spellings, signal).then(
+                ({ names, unused }) => {
+                  leftOut = unused;
+                  return names;
+                },
+              )
             : [],
         ),
       {
@@ -551,9 +599,15 @@ export async function runTranslation(
                 cue,
                 findNames(source).flatMap((name) => {
                   const target = spellings.get(name);
-                  return target ? [{ source: name, target }] : [];
+                  return target && !leftOut.has(name)
+                    ? [{ source: name, target }]
+                    : [];
                 }),
                 annotated,
+                findNames(source).flatMap((name) => {
+                  const target = leftOut.get(name);
+                  return target ? [target] : [];
+                }),
               )
           : undefined,
       },
@@ -572,9 +626,9 @@ export async function runTranslation(
       }
       part += 1;
       onPhase({ kind: "translating", part, parts });
-      const names = keepNames
+      const { names, unused } = keepNames
         ? await spellNames(chunk.text, complete, spellings, signal)
-        : [];
+        : { names: [], unused: new Map<string, string>() };
       const translated = annotateNames(
         await complete(
           chunk.text,
@@ -583,6 +637,7 @@ export async function runTranslation(
         ),
         names,
         annotated,
+        [...unused.values()],
       );
       output = joinPassage(
         output,

@@ -164,10 +164,10 @@ def native(monkeypatch):
                     ],
                 },
             ]
-        chunks += [
-            {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-            {"id": "native-id", "choices": [], "usage": usage},
-        ]
+        last = {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
+        if getattr(backend, "native_timings", None):
+            last["timings"] = backend.native_timings
+        chunks += [last, {"id": "native-id", "choices": [], "usage": usage}]
         return httpx.Response(
             200,
             text = "".join("data: " + json.dumps(e) + "\n\n" for e in chunks) + "data: [DONE]\n\n",
@@ -778,6 +778,37 @@ def test_reaping_a_crashed_engine_drops_its_claim_and_sharers(monkeypatch):
     monkeypatch.setattr(gpu_arbiter, "current_owner", lambda: gpu_arbiter.CHAT)
     api.reap_dead_managed_engine(SimpleNamespace(reap_dead_managed_engine = lambda: True))
     assert calls == []
+
+
+def test_finish_chunk_timings_reach_usage_after_tools_are_turned_off(native):
+    backend, _ = native
+    backend.native_timings = {"predicted_n": 3, "predicted_ms": 33.3, "predicted_per_second": 90.0}
+    history = [
+        {"role": "user", "content": "search cats"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "web_search", "arguments": '{"query":"cats"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "Cats are mammals."},
+    ]
+    events = run(
+        route_test._request(
+            messages = history,
+            stream = True,
+            stream_options = {"include_usage": True},
+            enable_tools = False,
+        )
+    )
+    usage = [e for e in events if e.get("usage")]
+    assert len(usage) == 1
+    assert usage[0]["timings"] == backend.native_timings
 
 
 @pytest.mark.parametrize("stream", [False, True])

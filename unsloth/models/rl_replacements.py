@@ -3225,6 +3225,43 @@ def grpo_trainer__prepare_inputs(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs)
 
 
+_LENGTH_SORTED_GENERATION_ANCHOR = re.compile(
+    r"\n([ \t]+)generation_batch = self\._generate_and_score_completions\(generation_batch\)\n"
+)
+
+
+def grpo_trainer__prepare_inputs_length_sorted(function_name, function):
+    """TRL >= 1.20 orders each optimizer step's rows by completion length and drops each micro-batch's trailing
+    all-padding completion columns. Unsloth's old / ref logps span the left-pad window too (completion width plus
+    max_left_pad, which the zoo loss reads back off their width), so cut the same number of columns off their right
+    end instead of keeping the first completion-width ones. Also flag the sort for the micro-batch scorer."""
+    if function_name != "_prepare_inputs":
+        return function
+    trim = "batch[key] = batch[key][:, :length]"
+    if "keys.argsort(stable=True)" not in function or function.count(trim) != 1:
+        return function
+    match = _LENGTH_SORTED_GENERATION_ANCHOR.search(function)
+    if match is None:
+        return function
+    # Same columns as TRL's for completion-width tensors (excess = width - length).
+    function = function.replace(trim, "batch[key] = batch[key][:, : batch[key].size(1) - excess]")
+    # On-policy distillation's per-token advantages are completion-width too.
+    function = re.sub(
+        r'(for key in \()(\s*"completion_ids",)',
+        r'\1"unsloth_distillation_advantages",\2',
+        function,
+        count = 1,
+    )
+    return function.replace(
+        match.group(0),
+        f"\n{match.group(1)}self._unsloth_grpo_length_sorted = True" + match.group(0),
+        1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs_length_sorted)
+
+
 _RESUME_GENERATION_STEP_ANCHOR = re.compile(
     r"\n([ \t]+)generate_every = self\.args\.steps_per_generation \* self\.num_iterations\n"
 )
@@ -3388,6 +3425,9 @@ def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad)
     for i, ids in enumerate(completion_ids):
         if tail_cut is not None and tail_cut[i]:
             is_truncated.append(True)
+        elif len(ids) == 0:
+            # Without this branch, ids[-1] raises on one rank and desyncs.
+            is_truncated.append(False)
         elif ids[-1] in eos_and_pad:
             is_truncated.append(False)
         elif limit is None or len(ids) >= limit:
@@ -3529,6 +3569,22 @@ def _unsloth_wrap_vllm_generate_with_sleep(function):
         )
         patched = patched[: match.start()] + wrapped + patched[match.end() :]
     return patched
+
+
+def _unsloth_patch_grpo_constant_objectives(function):
+    """normalize_then_sum (GDPO): zero each objective that is constant within its group before the weighted sum, so a
+    float32 mean residue cannot become an advantage. Anchored on TRL's own line, which only that branch has: the
+    default sum_then_normalize path and TRL versions without the branch are left byte-identical."""
+    anchor = "reward_k = (grouped - mean_k) / (std_k + 1e-4)\n"
+    match = re.search(r"\n([ \t]*)" + re.escape(anchor), function)
+    if match is None or function.count(anchor) != 1:
+        return function
+    return function.replace(
+        anchor,
+        anchor
+        + match.group(1)
+        + "reward_k = _unsloth_grpo_zero_constant_objectives(grouped, reward_k)\n",
+    )
 
 
 # Older TRL mishandles special tokens: 0.19.0 passed skip_special_tokens = True where it should be False.
@@ -4005,6 +4061,8 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
                 + function[_signature.end() :]
             )
 
+    function = _unsloth_patch_grpo_constant_objectives(function)
+
     # Opt-in ScaleRL loss weights (zero-variance group exclusion, prompt-level aggregation). They need
     # the group layout, which only exists here: the loss sees shuffled micro-batches.
     _zero_std_anchor = (
@@ -4031,6 +4089,15 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             "not be installed for this TRL version and are ignored.",
         )
 
+    # TRL >= 1.20 scores pi_old under the vLLM IS correction only when generation is misaligned (its _compute_loss
+    # falls back to the detached policy logps). Unsloth's loss needs pi_old there unless the flags below opt out
+    # (a stochastic forward, UNSLOTH_GRPO_OLD_LOGPS_FROM_POLICY=0), so put the older condition back.
+    function = re.sub(
+        r"(\n[ \t]*if self\.args\.gradient_accumulation_steps % generate_every != 0):[ \t]*\n",
+        r"\1 or (self.use_vllm and getattr(self, 'vllm_importance_sampling_correction', False)):\n",
+        function,
+        count = 1,
+    )
     _old_logps_if = re.search(
         r"\n([ \t]*)if self\.args\.gradient_accumulation_steps % generate_every != 0",
         function,
@@ -4332,6 +4399,66 @@ def _unsloth_rank_count_process_slice(source):
         ),
         source,
         count = 1,
+    )
+
+
+_TP_OUTPUT_ROWS = re.compile(
+    r"^(?P<indent>[ \t]*)all_prompt_ids = \[output\.prompt_token_ids for output in all_outputs\]\n",
+    re.MULTILINE,
+)
+_TP_OUTPUT_BOUNDS = re.compile(
+    r"^(?P<indent>[ \t]*)local_rank_in_group = torch\.distributed\.get_rank\(group=self\.tp_group\)\n"
+    r"(?:(?P=indent)[^\n]*\n)*?"
+    r"(?P=indent)tp_slice = slice\([^\n]*\)\n",
+    re.MULTILINE,
+)
+
+
+def _unsloth_tp_rows_local_ok(all_outputs, gathered_prompts):
+    """Slice early only with one completion per request and logprobs on every row (else TRL nulls all logprobs)."""
+    if os.environ.get("UNSLOTH_VLLM_TP_LOCAL_OUTPUTS", "1") == "0":
+        return False
+    try:
+        if len(all_outputs) != sum(len(x) for x in gathered_prompts):
+            return False
+        for request in all_outputs:
+            if len(request.outputs) != 1:
+                return False
+            if request.outputs[0].logprobs is None:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _unsloth_tp_local_outputs(source):
+    rows = list(_TP_OUTPUT_ROWS.finditer(source))
+    bounds = list(_TP_OUTPUT_BOUNDS.finditer(source))
+    convert = source.find("extract_logprobs(all_outputs)")
+    if len(rows) != 1 or len(bounds) != 1 or convert == -1:
+        raise ValueError("unknown TRL tensor parallel output layout")
+    rows, bounds = rows[0], bounds[0]
+    if (
+        not (rows.start() < convert < bounds.start())
+        or "gathered_prompts" not in source[: rows.start()]
+    ):
+        raise ValueError("unexpected TRL tensor parallel output order")
+    indent, inner = rows.group("indent"), bounds.group("indent")
+    copied = textwrap.indent(textwrap.dedent(bounds.group(0)), indent + "    ")
+    early = (
+        f"{indent}_unsloth_local_tp_outputs = self.tensor_parallel_size > 1 and "
+        "_unsloth_tp_rows_local_ok(all_outputs, gathered_prompts)\n"
+        f"{indent}if _unsloth_local_tp_outputs:\n"
+        + copied
+        + f"{indent}    all_outputs = all_outputs[tp_slice]\n"
+    )
+    late = f"{inner}if _unsloth_local_tp_outputs:\n{inner}    tp_slice = slice(None)\n"
+    return (
+        source[: rows.start()]
+        + early
+        + source[rows.start() : bounds.end()]
+        + late
+        + source[bounds.end() :]
     )
 
 
@@ -6071,7 +6198,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     *args,
                     **kwargs,
                 )
-            _policy_rows = _unsloth_grpo_policy_micro_batches(self, input_ids, args, kwargs)
+            _policy_rows = _unsloth_grpo_policy_micro_batches(
+                self, input_ids, args, kwargs, attention_mask, logits_to_keep
+            )
             _batch_input_ids, _batch_attention_mask = input_ids, attention_mask
             _unsloth_grpo_autocast(self)
 
@@ -6660,7 +6789,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         and not (_pk_unsafe is not None and _pk_T >= _pk_unsafe)
                     )
                     if _pk_fits:
-                        _pk_flat = input_ids[_pk_keep].unsqueeze(0)
                         # Per-row completion mask (same as the loss); prompt-only rows count as inactive.
                         if _real is not None:
                             _pk_cmask = _real_cmask(
@@ -6682,8 +6810,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 _pk_pad,
                                 **({} if _eos_rows is None else {"eos_rows": _eos_rows}),
                             )
-                        # Completion tokens per row, one read: active rows and the re-verify row pick.
-                        _pk_ccount_cpu = _pk_cmask.sum(dim = 1).tolist()
+                        # Per-row completion start after left-packing, matching create_completion_attention_mask.
+                        _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
+                        _pk_csum = _pk_keep.cumsum(dim = 1)
+                        # Scored targets per row: real, in the completion, and not the row's first real token.
+                        _pk_target = (_pk_keep & (_pk_csum > 1)) & (
+                            torch.arange(_pk_L, device = input_ids.device) >= _pk_cstart.unsqueeze(1)
+                        )
+                        # One host read: completion counts (active rows, verify pick) and target counts (static index sizes).
+                        _pk_ccount_cpu, _pk_ntgt_cpu = torch.stack(
+                            (_pk_cmask.sum(dim = 1).long(), _pk_target.sum(dim = 1))
+                        ).tolist()
+                        _pk_target = None
                         # With several bins, re-verify picks rows only from multi-row bins: a one-row bin shares no forward.
                         _pk_vcount_cpu = (
                             _pk_ccount_cpu
@@ -6695,13 +6833,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             for _pk_lo, _pk_hi in _pk_bins
                         )
                     if _pk_fits and (_pk_ok is True or _pk_active >= 2):
-                        _pk_pos = (_pk_keep.cumsum(dim = 1) - 1)[_pk_keep].unsqueeze(0)
-                        _pk_nz_idx = _pk_keep.nonzero(
-                            as_tuple = False
-                        )  # [T, 2] = (row, col), row-major
+                        try:
+                            from unsloth_zoo.rl_replacements import (
+                                grpo_nonzero_static as _pk_nonzero,
+                            )
+                        except Exception:
+                            _pk_nonzero = lambda _m, _n: _m.nonzero(as_tuple = False)
+                        # [sum(lengths), 2] = (row, col), row-major.
+                        _pk_nz_idx = _pk_nonzero(_pk_keep, sum(_pk_len_cpu))
+                        _pk_flat = input_ids[_pk_nz_idx[:, 0], _pk_nz_idx[:, 1]].unsqueeze(0)
+                        _pk_pos = (_pk_csum[_pk_nz_idx[:, 0], _pk_nz_idx[:, 1]] - 1).unsqueeze(0)
+                        _pk_csum = None
                         _pk_within = _pk_nz_idx[1:, 0] == _pk_nz_idx[:-1, 0]  # [T-1]
-                        # Per-row completion start after left-packing, matching create_completion_attention_mask.
-                        _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
                         _pk_ctgt = (_pk_nz_idx[1:, 1] >= _pk_cstart[_pk_nz_idx[1:, 0]]) & _pk_within
                         _pk_offs = [0]
                         for _pk_n in _pk_len_cpu:
@@ -6713,7 +6856,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             if _pk_e - _pk_s < 2:
                                 continue
                             # Bin-internal targets: the pair across a bin edge is excluded.
-                            _pk_bctgt = _pk_ctgt[_pk_s : _pk_e - 1]
+                            _pk_bctgt = _pk_nonzero(
+                                _pk_ctgt[_pk_s : _pk_e - 1], sum(_pk_ntgt_cpu[_pk_lo:_pk_hi])
+                            ).squeeze(1)
                             _pk_bflat = _pk_flat[:, _pk_s:_pk_e]
                             with torch.no_grad():
                                 with torch.amp.autocast(
@@ -7034,6 +7179,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 _pg_layout = _pg_forward_fn = None
                 # Index buffers of a declined packed batch would otherwise live through the padded loop.
                 _pk_keep = _pk_len = _pk_flat = _pk_pos = _pk_cmask = None
+                _pk_csum = _pk_target = _pk_bctgt = None
                 _pk_nz_idx = _pk_within = _pk_cstart = _pk_ctgt = _pk_tgt = _pk_ids = _pk_cm = None
 
             with torch.no_grad():
@@ -8043,7 +8189,14 @@ def _unsloth_grpo_old_logps_from_new(trainer):
     return supported
 
 
-def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
+def _unsloth_grpo_policy_micro_batches(
+    trainer,
+    input_ids,
+    args,
+    kwargs,
+    attention_mask = None,
+    logits_to_keep = None,
+):
     """The loss's micro-batch rows when a no-grad pass scores a whole training generation batch, else None.
 
     Row order matters even at steps_per_generation=1: Gemma 3's packed flex attention rounds by row offset."""
@@ -8087,6 +8240,24 @@ def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
     finally:
         torch.set_rng_state(state)
     order = order.to(input_ids.device)
+    if getattr(trainer, "_unsloth_grpo_length_sorted", False):
+        # TRL >= 1.20 then orders each optimizer step's rows by completion length (_prepare_inputs, stable sort).
+        if attention_mask is None or not isinstance(logits_to_keep, int):
+            return None
+        try:
+            accumulation = int(trainer.args.gradient_accumulation_steps)
+            iterations = int(trainer.num_iterations)
+            step = int(trainer._step)
+        except Exception:
+            return None
+        lengths = attention_mask[:, -logits_to_keep:].sum(dim = 1)[order]
+        batch_index = torch.arange(total, device = lengths.device) // rows
+        start = step - step % (steps * iterations)
+        optimizer_steps = sum(
+            (start + i * steps + batch_index) // accumulation for i in range(iterations)
+        )
+        keys = optimizer_steps * (logits_to_keep + 1) + lengths
+        order = order[keys.argsort(stable = True).to(order.device)]
     return [order[start : start + rows] for start in range(0, total, rows)]
 
 
@@ -8104,16 +8275,31 @@ def _unsloth_grpo_score_micro_batches(
 ):
     """Score each micro-batch alone over the batch's window, then scatter the rows back into batch order."""
     outputs = []
+    excesses = []
+    # TRL >= 1.20 drops each micro-batch's trailing all-padding completion columns before the loss: score that width.
+    trims = getattr(trainer, "_unsloth_grpo_length_sorted", False)
+    multiple = getattr(trainer, "pad_to_multiple_of", None) if trims else None
     trainer._unsloth_grpo_micro_batch_scoring = True
     trainer._unsloth_grpo_micro_batch_left_pad = int(max_left_pad)
     try:
         for rows in row_groups:
+            ids, mask, keep = input_ids[rows], attention_mask[rows], logits_to_keep
+            if trims:
+                used = mask[:, -logits_to_keep:].any(dim = 0).nonzero()
+                keep = int(used[-1]) + 1 if len(used) else 1
+                if isinstance(multiple, int) and multiple > 0:
+                    keep = -(-keep // multiple) * multiple
+                keep = min(keep, logits_to_keep)
+                if keep < logits_to_keep:
+                    ids = ids[:, : ids.shape[1] - (logits_to_keep - keep)]
+                    mask = mask[:, : mask.shape[1] - (logits_to_keep - keep)]
+            excesses.append(logits_to_keep - keep)
             outputs.append(
                 trainer._get_per_token_logps_and_entropies(
                     model,
-                    input_ids[rows],
-                    attention_mask[rows],
-                    logits_to_keep,
+                    ids,
+                    mask,
+                    keep,
                     batch_size,
                     compute_entropy,
                     False,
@@ -8127,9 +8313,12 @@ def _unsloth_grpo_score_micro_batches(
     def _merge(parts):
         if any(part is None for part in parts):
             return None
-        merged = parts[0].new_zeros((input_ids.shape[0],) + tuple(parts[0].shape[1:]))
+        merged = parts[0].new_zeros(
+            (input_ids.shape[0], parts[0].shape[1] + excesses[0]) + tuple(parts[0].shape[2:])
+        )
         for rows, part in zip(row_groups, parts):
-            merged[rows] = part
+            # A trimmed micro-batch's window ends `excess` padding columns early; TRL drops those before the loss.
+            merged[rows, : part.shape[1]] = part
         return merged
 
     trainer._unsloth_grpo_micro_batch_scored = (
@@ -8204,6 +8393,18 @@ def _unsloth_trl_masks_unscorable():
         return True
 
 
+def _unsloth_grpo_zero_constant_objectives(grouped, reward_k):
+    """normalize_then_sum: an objective whose observed rewards are exactly equal within a group carries no signal,
+    but its float32 mean need not round back to the value, and dividing that residue by a std + 1e-4 near 1e-4
+    (then the batch standardisation) turns it into an advantage. Zero such contributions; missing (NaN) rewards
+    stay NaN, and a column with any variation is returned unchanged. grouped: (groups, generations, functions)."""
+    missing = torch.isnan(grouped)
+    largest = grouped.masked_fill(missing, -float("inf")).amax(dim = 1, keepdim = True)
+    smallest = grouped.masked_fill(missing, float("inf")).amin(dim = 1, keepdim = True)
+    constant = (largest == smallest) & ~missing
+    return reward_k.masked_fill(constant.view_as(reward_k), 0.0)
+
+
 def _unsloth_grpo_sample_weight(
     trainer, mode, rewards_per_func, completion_mask, tool_mask, process_slice
 ):
@@ -8256,10 +8457,11 @@ def _unsloth_grpo_sample_weight(
     weights = trainer.reward_weights.to(rewards_per_func.device).unsqueeze(0)
     if getattr(trainer, "multi_objective_aggregation", None) == "normalize_then_sum":
         # TRL normalises each reward function within its group before the weighted sum.
-        per_func = rewards_per_func.view(-1, num_generations, rewards_per_func.shape[1])
-        per_func = (per_func - torch.nanmean(per_func, dim = 1, keepdim = True)) / (
-            nan_variance(per_func, 1).sqrt() + 1e-4
+        grouped = rewards_per_func.view(-1, num_generations, rewards_per_func.shape[1])
+        per_func = (grouped - torch.nanmean(grouped, dim = 1, keepdim = True)) / (
+            nan_variance(grouped, 1).sqrt() + 1e-4
         )
+        per_func = _unsloth_grpo_zero_constant_objectives(grouped, per_func)
         rewards = (per_func.view_as(rewards_per_func) * weights).nansum(dim = 1)
     else:
         rewards = (rewards_per_func * weights).nansum(dim = 1)
@@ -8275,7 +8477,10 @@ def _unsloth_grpo_sample_weight(
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
     if prompt_level:
         group_tokens = (lengths * keep).view(-1, num_generations).sum(dim = 1)
-        groups = group_keep.sum().to(torch.float32).clamp(min = 1.0)
+        # Counting all-masked groups would shrink every active group's gradient.
+        active = group_tokens > 0
+        groups = active.sum().to(torch.float32).clamp(min = 1.0)
+        keep = keep * active.repeat_interleave(num_generations).to(keep.dtype)
         weight = keep / (group_tokens.clamp(min = 1.0).repeat_interleave(num_generations) * groups)
     else:
         weight = keep / (lengths * keep).sum().clamp(min = 1.0)
@@ -8769,6 +8974,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_old_logps_st
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_policy_micro_batches))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_score_micro_batches))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_trl_masks_unscorable))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_zero_constant_objectives))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_sample_weight))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_settings))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_key))
@@ -10001,6 +10207,22 @@ def vllm_generation_init_patch():
                 logger.info("Unsloth: Patched trl VLLMGeneration.generate server slice")
         except Exception as e:
             logger.info(f"Unsloth: Could not patch the VLLMGeneration.generate server slice: {e}")
+
+    # Also before install_generate_wrapper().
+    if os.environ.get("UNSLOTH_VLLM_TP_LOCAL_OUTPUTS", "1") != "0":
+        try:
+            vllm_generation._unsloth_tp_rows_local_ok = _unsloth_tp_rows_local_ok
+            if patch_vllm_generation_method(
+                "generate",
+                _unsloth_tp_local_outputs,
+                "_unsloth_local_tp_outputs",
+                "local_tp_outputs",
+            ):
+                logger.info(
+                    "Unsloth: Patched trl VLLMGeneration.generate tensor parallel output slice"
+                )
+        except Exception as e:
+            logger.info(f"Unsloth: Kept TRL's tensor parallel output extraction: {e}")
 
     # Snapshot before patching: a HALF-patched VLLMGeneration is worse than none, since _init_vllm plus sync_weights without the generate-side adapter injection means no weight sync AND no LoRA, i.e. base-model rollouts with no error. If one of the three fails, restore all three.
     method_names = ("_init_vllm", "sync_weights", "generate")

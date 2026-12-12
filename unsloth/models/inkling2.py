@@ -529,9 +529,28 @@ def save_inkling2_merged_16bit(
         dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
     expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
     expert_lora = sorted(set(deltas) & expert_names)
+    # Experts-only NF4 trained against NF4 experts. Like every QLoRA merged_16bit export, LoRA merges into the
+    # released weights by default; UNSLOTH_QLORA_MERGE_BASE=dequant merges into what training saw instead.
+    from unsloth.models.inkling2_packed import inkling2_nf4_expert_dense, inkling2_nf4_expert_stacks
+
+    nf4_experts = {_peft_name(k): p for k, p in inkling2_nf4_expert_stacks(model).items()}
+    nf4_base = bool(nf4_experts) and os.environ.get(
+        "UNSLOTH_QLORA_MERGE_BASE", "auto"
+    ).strip().lower() in ("dequant", "dequantized", "4bit")
+    if nf4_base:
+        print(
+            f"Unsloth: merging into the {len(nf4_experts)} NF4 Inkling 2 expert stacks this model trained against "
+            "(UNSLOTH_QLORA_MERGE_BASE=dequant), not the released ones."
+        )
+    elif nf4_experts:
+        print(
+            "Unsloth: the merged export reads the released Inkling 2 experts, not the NF4 copies this model trained "
+            "against, as QLoRA merged exports do; UNSLOTH_QLORA_MERGE_BASE=dequant merges into the NF4 ones."
+        )
     keep_experts = (
         not float32
         and not dequantize_experts
+        and not nf4_base
         and not expert_lora
         and os.path.isfile(os.path.join(source, "hf_quant_config.json"))
         and any(_EXPERT_KEY.search(key) and key + "_scale" in weight_map for key in weight_map)
@@ -548,19 +567,25 @@ def save_inkling2_merged_16bit(
 
     def merged_experts(key):
         name, converter = hf_name(key)
-        found = {
-            p: tensor(key + p[len("weight") :])
-            for p in patterns
-            if key + p[len("weight") :] in weight_map
-        }
-        W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
+        interleaved = converter is not None and any(
+            isinstance(op, Interleave) for op in converter.operations
+        )
+        live = nf4_experts.get(name) if nf4_base else None
+        if live is not None:
+            W = inkling2_nf4_expert_dense(live).to(expert_dtype)
+            if interleaved:  # the model holds gate / up halved, the checkpoint interleaves them
+                W = Interleave(dim = 1, inverse = True).convert({"x": W}, ["x"], ["x"])["x"]
+        else:
+            found = {
+                p: tensor(key + p[len("weight") :])
+                for p in patterns
+                if key + p[len("weight") :] in weight_map
+            }
+            W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
         delta = deltas.get(name)
         if delta is None:
             return W
         used.add(name)
-        interleaved = converter is not None and any(
-            isinstance(op, Interleave) for op in converter.operations
-        )
         step = 8
         for start in range(0, W.shape[0], step):
             experts = slice(start, start + step)

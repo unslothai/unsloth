@@ -25,7 +25,7 @@ import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/ig
 import { consumeNativePathToken } from "@/features/native-intents/api";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
-import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type ModelRuntime,
   withModelLoadNotice,
@@ -435,6 +435,13 @@ export async function clearApiMonitor(): Promise<void> {
   await parseJsonOrThrow<{ cleared: boolean }>(response);
 }
 
+export async function deleteApiMonitorEntry(id: string): Promise<void> {
+  const response = await authFetch(`/api/inference/monitor/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  await parseJsonOrThrow<{ removed: boolean }>(response);
+}
+
 export interface ActiveGenerationsResponse {
   count: number;
   /** Conversations with a generation in flight. Shorter than `count` when a first turn started
@@ -767,8 +774,8 @@ export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
 export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight. */
-  phase: ModelLoadPhase | "starting" | "loading_weights" | "warming_up";
+   *  load is in flight; "downloading" has bytes while a managed engine downloads the model. */
+  phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
@@ -783,6 +790,7 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 }
 
 export interface LocalModelInfo {
+  is_strata_ple?: boolean;
   id: string;
   display_name: string;
   path: string;
@@ -2349,6 +2357,10 @@ export async function* streamChatCompletions(
           yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;
           continue;
         }
+        if ("type" in parsed && parsed.type === "admission_status") {
+          yield { _admissionStatus: parsed } as unknown as OpenAIChatChunk;
+          continue;
+        }
         if ("type" in parsed && parsed.type === "tool_status") {
           yield {
             _toolStatus: parsed.content ?? "",
@@ -2417,13 +2429,34 @@ export async function* streamChatCompletions(
   }
 }
 
+/** One non-streamed local completion's text; a failure throws the server's message, else `${failure} (status)`. */
+export async function completeChat(
+  payload: Omit<OpenAIChatCompletionsRequest, "stream">,
+  options: { signal?: AbortSignal; failure: string },
+): Promise<string> {
+  const response = await authFetch("/api/inference/chat/completions", {
+    method: "POST",
+    signal: options.signal,
+    // A speech model would echo the prompt back as content; refuse instead.
+    headers: { "Content-Type": "application/json", "X-Unsloth-Require-Text": "1" },
+    body: JSON.stringify({ ...payload, stream: false }),
+  });
+  if (!response.ok) throw new Error(await readFastApiError(response, options.failure));
+  const data = (await response.json()) as { choices?: { message?: { content?: string | null } }[] };
+  return data.choices?.[0]?.message?.content ?? "";
+}
+
 export async function generateAudio(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal,
+  options: { requireText?: boolean } = {},
 ): Promise<AudioGenerationResponse> {
   const response = await authFetch("/api/inference/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.requireText ? { "X-Unsloth-Require-Text": "1" } : {}),
+    },
     body: JSON.stringify({ ...payload, stream: false }),
     signal,
   });

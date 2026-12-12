@@ -452,6 +452,14 @@ jobs:
               --ignore-glob=tests/test_to*.py
               --ignore-glob=tests/test_w*.py
               --ignore-glob=tests/test_y*.py
+              --ignore-glob=tests/test_layer_major_ga*.py
+              --ignore-glob=tests/test_bnb*.py
+              --ignore-glob=tests/test_qat*.py
+              --ignore-glob=tests/test_fle*.py
+              --ignore-glob=tests/test_off*.py
+              --ignore-glob=tests/test_pef*.py
+              --ignore-glob=tests/test_lor*.py
+              --ignore-glob=tests/test_pyt*.py
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
@@ -461,22 +469,45 @@ jobs:
               tests/diffusion
               tests/kaggle
               tests/test_cpu*.py
+              tests/test_dp*.py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_ge*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
+              tests/test_sh*.py
               tests/test_to*.py
               tests/test_w*.py
               tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
-          # Gloo files starting with d, i, m, s or u run here or in rest-3, not in distributed-cpu-ci.yml;
+          # Gloo files starting with d, i, m, s or u run here, in rest-3 or (test_mu*) rest-4, not in distributed-cpu-ci.yml;
           # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
+          # Collection order is the order xdist hands tests out. The multi-process gloo files (Muon
+          # DDP / FSDP2, Ulysses, DDP) go first, so the light files fill the other workers while they
+          # run; listed last they ran nearly alone for 7-11 minutes and pushed the shard past 2100 s.
           - shard: rest-2
             selection: >-
+              tests/test_[iu]*.py
+              tests/test_d[!p]*.py
               tests/security
-              tests/test_[disu]*.py
+              tests/test_s[!h]*.py
+          # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
+          # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
+          # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
+          # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
+          # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
+          # Muon DDP / FSDP2 gloo files go first, as in rest-2 before.
+          - shard: rest-4
+            selection: >-
               tests/test_mu*.py
+              tests/test_layer_major_ga*.py
+              tests/test_bnb*.py
+              tests/test_qat*.py
+              tests/test_fle*.py
+              tests/test_off*.py
+              tests/test_pef*.py
+              tests/test_lor*.py
+              tests/test_pyt*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -496,7 +527,7 @@ jobs:
             studio/backend/requirements/*.txt
 
       # node and uv are optional; dependent suites self-skip without them.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
