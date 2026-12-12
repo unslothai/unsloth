@@ -99,6 +99,17 @@ def h3_kohya_module(module: str) -> Optional[str]:
 _H3_HEAD_DIM = 128
 
 
+def checked_lora_alpha(alpha: float, file: str, module: str) -> float:
+    """``alpha`` once it is resolved (``.alpha`` key, adapter config or rank): a NaN / inf or negative alpha would be
+    merged into the dense weights as NaN / inf or a sign flip with no error, so refuse the file instead."""
+    if not (math.isfinite(alpha) and alpha > 0):
+        raise ValueError(
+            f"{file}: {module} has LoRA alpha {alpha}; a LoRA alpha must be a positive number "
+            "(the adapter is scaled by alpha / rank)"
+        )
+    return alpha
+
+
 def h3_community_key_map(
     module: str,
     rows: int,
@@ -645,6 +656,7 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
                     or rank
                 )
+            alpha = checked_lora_alpha(float(alpha), Path(str(path)).name, module)
             scale = alpha / (math.sqrt(rank) if meta.get("use_rslora") else rank)
             split = (
                 _h3_community_targets(module, b, slots.get("per_head_qkv", False))
