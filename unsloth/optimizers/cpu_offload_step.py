@@ -112,16 +112,25 @@ def _ring_numel(
     sizes,
     stage_numel = None,
     at_most_total = False,
+    sliced = False,
 ):
     """An eighth of the owned elements (at most 256M), at least two of the largest weight; _GA_STAGE_MB overrides.
-    at_most_total: one region per weight is all a step uses (one or two owned weights would otherwise pin more)."""
+    at_most_total: one region per weight is all a step uses (one or two owned weights would otherwise pin more).
+    sliced: a bfloat16 accumulator streams a larger gradient through the ring in pieces, so a size asked for is kept
+    as is instead of growing to the largest weight."""
     sizes = [int(n) for n in sizes] or [MIN_NUMEL]
     if stage_numel is None:
         stage_numel = _stage_numel()
+    elif sliced:
+        sliced = (
+            False  # only the _GA_STAGE_MB budget is a cap; a caller's own size keeps the old floor
+        )
     if stage_numel is None:
         stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
         if at_most_total:
             stage_numel = min(stage_numel, sum(sizes))
+    elif sliced:
+        return max(1, int(stage_numel))
     return max(int(stage_numel), max(sizes))
 
 
@@ -704,6 +713,7 @@ class _Slot:
         "busy",
         "index",
         "version",
+        "acc_bad",
     )
 
 
@@ -811,7 +821,7 @@ class CpuStepEngine:
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
         s.busy = 0
-        s.acc, s.acc_n, s.acc_final = None, 0, False
+        s.acc, s.acc_n, s.acc_final, s.acc_bad = None, 0, False, False
         if self.acc_dtype is not None:
             self._accumulator(s)
         s.version = p._version
@@ -854,7 +864,7 @@ class CpuStepEngine:
             self._accumulator(s)
         if sizes is None:
             sizes = [s.master.numel() for s in self.slots.values()]
-        self._ring = _Ring(_ring_numel(sizes, stage_numel))
+        self._ring = _Ring(_ring_numel(sizes, stage_numel, sliced = dtype == torch.bfloat16))
 
     def enable_grad_ring(
         self,
@@ -883,7 +893,7 @@ class CpuStepEngine:
         """Drop what was accumulated (an abandoned step)."""
         self._wait()
         for s in self.slots.values():
-            s.acc_n, s.acc_final = 0, False
+            s.acc_n, s.acc_final, s.acc_bad = 0, False, False
 
     def reset_state(self, s):
         self._wait([s])
@@ -1082,6 +1092,8 @@ class CpuStepEngine:
             direct = (
                 s.acc is s.grad and s.acc_n == 0 and not s.busy
             )  # bfloat16, first micro-batch, slot idle
+        if not direct and s.acc is s.grad and n > self._ring.size:
+            return self._accumulate_sliced(s, p, grad, final, hparams, policy, key)
         if direct:
             start, staged = None, s.acc
         else:
@@ -1107,6 +1119,58 @@ class CpuStepEngine:
                 self._ring.give(start)
             raise
         self._queue.put(("acc", s, start, n, bool(final), hparams, policy, key, copied, ready))
+
+    def _accumulate_sliced(self, s, p, grad, final, hparams, policy, key):
+        """A bfloat16 accumulator's gradient larger than the staging ring: pieces of half the ring (one copies while the
+        worker adds the other), each queued before the next take(); only the last one counts the micro-batch."""
+        n = s.master.numel()
+        piece = max(1, self._ring.size // 2)
+        flat = grad.view(-1)
+        queued = False
+        compute = torch.cuda.current_stream(self.device)
+        ready = torch.cuda.Event()
+        ready.record(compute)
+        self.d2h.wait_event(ready)
+        grad.record_stream(self.d2h)  # kept until every piece was copied
+        try:
+            for offset in range(0, n, piece):
+                length = min(piece, n - offset)
+                last = offset + length == n
+                began = time.perf_counter()
+                start, staged = self._ring.take(length)
+                self.stage_wait_seconds += time.perf_counter() - began
+                try:
+                    with torch.cuda.stream(self.d2h):
+                        if final and last:
+                            self._stale_master(s, p)
+                        staged.copy_(flat.narrow(0, offset, length), non_blocking = True)
+                    copied = torch.cuda.Event()
+                    copied.record(self.d2h)
+                    with self._cond:
+                        s.busy += 1
+                except BaseException:
+                    self._ring.give(start)
+                    raise
+                queued = True
+                item = (
+                    start,
+                    offset,
+                    length,
+                    last,
+                    bool(final),
+                    hparams,
+                    policy,
+                    key,
+                    copied,
+                    ready,
+                )
+                self._queue.put(("acc_part", s) + item)
+        except BaseException:
+            if queued:  # a micro-batch only partly added: the worker drops the accumulation after those pieces
+                with self._cond:
+                    s.busy += 1
+                self._queue.put(("acc_abort", s))
+            raise
 
     def step_accumulated_async(
         self,
@@ -1143,6 +1207,15 @@ class CpuStepEngine:
         start = None
         s = item[1]
         try:
+            if item[0] == "acc_abort":
+                s.acc_n, s.acc_final, s.acc_bad = 0, False, False
+                return
+            if item[0] == "acc_part":
+                _, s, start, offset, length, last, final, hp, policy, key, copied, ready = item
+                self._process_part(
+                    s, start, offset, length, last, final, hp, policy, key, copied, ready
+                )
+                return
             if item[0] == "acc":
                 _, s, start, n, final, hp, policy, key, copied, ready = item
                 began = time.perf_counter()
@@ -1189,6 +1262,42 @@ class CpuStepEngine:
                 with self._cond:
                     s.busy -= 1
                     self._cond.notify_all()
+
+    def _process_part(self, s, start, offset, length, last, final, hp, policy, key, copied, ready):
+        try:
+            began = time.perf_counter()
+            copied.synchronize()
+            self.d2h_wait_seconds += time.perf_counter() - began
+            if not s.acc_bad:
+                began = time.perf_counter()
+                staged = self._ring.buffer.narrow(0, start, length)
+                view = s.acc.view(-1).narrow(0, offset, length)
+                with torch.no_grad():
+                    if s.acc_n == 0:
+                        view.copy_(staged)
+                    else:
+                        view.add_(staged)
+                self.acc_seconds += time.perf_counter() - began
+        except BaseException:
+            s.acc_bad = True
+            if last:
+                s.acc_n, s.acc_final, s.acc_bad = 0, False, False
+            raise
+        if not last:
+            return
+        if s.acc_bad:  # an earlier piece failed: drop the incomplete accumulation
+            s.acc_n, s.acc_final, s.acc_bad = 0, False, False
+            return
+        s.acc_n += 1
+        self.acc_adds += 1
+        if not final:
+            return
+        s.acc_final = True
+        square = float(torch.linalg.vector_norm(s.acc, dtype = torch.float32)) ** 2
+        coef = policy(key, square) if policy is not None else None
+        if coef is _DEFER:
+            return
+        self._step_accumulated(s, None, hp, coef, ready)
 
     def _step_accumulated(self, s, scratch, hp, coef, ready):
         self._fence(s)
