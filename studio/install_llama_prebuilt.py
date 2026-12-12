@@ -11088,9 +11088,9 @@ def _kfd_rocm_gfx_targets() -> list[str]:
 
 def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
     """For an explicit ROCm choice only: the bundle carries its own HIP runtime, so an AMD GPU in
-    the amdkfd topology with an openable /dev/kfd and AMD render node is enough, with no rocminfo or amd-smi. Without
-    this, a host that dropped (or never had) system ROCm cannot pick ROCm again once the installed
-    bundle stops remembering its arch. Automatic still needs the tools."""
+    the amdkfd topology with an openable /dev/kfd and AMD render node is enough, no rocminfo or
+    amd-smi needed. Without this, a host that dropped (or never had) system ROCm cannot pick ROCm
+    again once the installed bundle stops remembering its arch. Automatic still needs the tools."""
     if (
         host.has_rocm
         or not host.is_linux
