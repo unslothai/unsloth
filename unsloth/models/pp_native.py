@@ -395,12 +395,7 @@ def _stage_class(adjacent, train, schedule_cls):
 
 @functools.lru_cache(maxsize = None)
 def _static_metadata_stage_class(base):
-    """`base` for stages under FSDP2: torch >= 2.12 ends a fresh schedule's first step with
-    _post_metadata_inference_cleanup, which reshards every FSDP2 module of the stage and sets its gradients
-    to None. With static metadata (the example inputs / outputs given here) no dummy forward / backward ran,
-    so there is nothing to clean, while an eval of a new shape between accumulating training steps dropped
-    their gradients (and on torch 2.15 the reshard made the next training step overwrite instead of add).
-    Dynamic metadata keeps torch's cleanup."""
+    """Skip torch's post-metadata cleanup for STATIC stages: it would reshard FSDP2 modules and clear their grads."""
     if not hasattr(base, "_post_metadata_inference_cleanup"):
         return base
     try:

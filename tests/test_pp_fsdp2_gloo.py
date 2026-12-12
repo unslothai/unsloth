@@ -416,7 +416,6 @@ def _case_eval_mid_accumulation(
     tmp,
     evaluate = True,
 ):
-    # An eval batch of a new length builds a fresh schedule between two accumulating training steps.
     from torch.distributed.device_mesh import init_device_mesh
 
     native = _native()
