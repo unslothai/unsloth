@@ -145,3 +145,39 @@ def test_repo_injects_the_local_helper():
     assert [ast.literal_eval(d) for d in node.args.defaults] == [None]
     assert f'RL_REPLACEMENTS["{HELPER}"]' not in src
     assert f'RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource({HELPER}))' in src
+
+
+@dataclass
+class DetokenizingSamplingParams(SamplingParams):
+    detokenize: bool = True
+
+
+def test_token_only_rollouts_skip_detokenize_by_default(helper):
+    result = helper(DetokenizingSamplingParams, _trl_generation_kwargs(), None)
+    assert result["detokenize"] is False
+    assert DetokenizingSamplingParams(**result).detokenize is False
+
+
+def test_text_stop_strings_keep_detokenize(helper):
+    generation_kwargs = {**_trl_generation_kwargs(), "stop": [EOS]}
+    result = helper(DetokenizingSamplingParams, generation_kwargs, None)
+    assert "detokenize" not in result
+    assert result["stop"] == [EOS]
+
+
+def test_explicit_detokenize_is_kept(helper):
+    generation_kwargs = {**_trl_generation_kwargs(), "detokenize": True}
+    result = helper(DetokenizingSamplingParams, generation_kwargs, None)
+    assert result["detokenize"] is True
+
+
+def test_user_vllm_sampling_params_keep_detokenize(helper):
+    user = DetokenizingSamplingParams(min_p = 0.1)
+    result = helper(DetokenizingSamplingParams, _trl_generation_kwargs(), user)
+    assert "detokenize" not in result
+    assert DetokenizingSamplingParams(**result).detokenize is True
+
+
+def test_sampling_params_without_detokenize_field_are_untouched(helper):
+    result = helper(SamplingParams, _trl_generation_kwargs(), None)
+    assert "detokenize" not in result

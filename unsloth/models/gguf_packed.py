@@ -5920,6 +5920,9 @@ def _base_state_items(model, dtype):
         resident.close()
 
 
+_FROZEN_EXPORT_TILE_BYTES = 4 << 20
+
+
 def _base_state_items_of(base, dtype, resident):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
@@ -5979,7 +5982,8 @@ def _base_state_items_of(base, dtype, resident):
         seen.add(name)
         _check_host_room(name, out_dtype, nbytes)
         value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
-        chunk = 1 << 20
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
         for lo in range(0, module.num_embeddings, chunk):
             ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
             value[lo : lo + ids.numel()] = module.frozen_table_store.gather(

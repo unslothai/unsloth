@@ -8070,6 +8070,13 @@ def grpo_update_SamplingParams(
                     stops = list(overwrited_key or [])
                     overwrited_key = stops + [t for t in generation_kwargs[key] if t not in stops]
                 generation_kwargs[key] = overwrited_key
+    elif (
+        "detokenize" in good_sampling_params_keys
+        and "detokenize" not in generation_kwargs
+        and not generation_kwargs.get("stop")
+    ):
+        # Colocated consumers read only token ids and logprobs; stop strings need text, so they keep detokenize.
+        generation_kwargs["detokenize"] = False
     return generation_kwargs
 
 
@@ -10084,6 +10091,12 @@ def vllm_generation_init_patch():
     if "CUDA_VISIBLE_DEVICES" in os.environ:
         lora_name += "_" + os.environ.get("CUDA_VISIBLE_DEVICES", "0").replace(",", "")
 
+    def _accepts_detokenize(sampling_params_cls):
+        try:
+            return "detokenize" in inspect.signature(sampling_params_cls).parameters
+        except (TypeError, ValueError):
+            return False
+
     def install_generate_wrapper():
         original_generate = getattr(vllm_generation.VLLMGeneration, "generate", None)
         if original_generate is None:
@@ -10160,6 +10173,16 @@ def vllm_generation_init_patch():
                             original_sampling_params, sp_kwargs, user_sampling_params
                         )
                     )
+
+                vllm_generation.SamplingParams = unsloth_sampling_params
+            elif original_sampling_params is not None and _accepts_detokenize(
+                original_sampling_params
+            ):
+
+                def unsloth_sampling_params(*sp_args, **sp_kwargs):
+                    if not sp_args and "detokenize" not in sp_kwargs and not sp_kwargs.get("stop"):
+                        sp_kwargs["detokenize"] = False
+                    return original_sampling_params(*sp_args, **sp_kwargs)
 
                 vllm_generation.SamplingParams = unsloth_sampling_params
             else:
