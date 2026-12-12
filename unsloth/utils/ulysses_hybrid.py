@@ -725,8 +725,7 @@ def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
 
 
 def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
-    """CPU sdpa keeps each layer's [T, T] mask alive until backward; layers of one forward can share one. Only
-    the geometry-only mask (no documents) during an eager, grad-enabled forward."""
+    """CPU sdpa keeps each layer's [T, T] mask alive until backward; layers of one forward can share one."""
     return (
         implementation == "sdpa"
         and query.device.type == "cpu"
@@ -738,8 +737,7 @@ def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
 
 
 def _shared_window_mask(owner, total, query, window):
-    """The mask an earlier layer built for the same length, device, dtype and window while backward still holds
-    it, else a fresh one. Only a weak reference is kept, so no [T, T] tensor outlives its graph."""
+    """Only a weak reference is kept, so no [T, T] tensor outlives its graph."""
     key = (total, query.device, query.dtype, window)
     cached = getattr(owner, "_window_mask", None)
     mask = cached[1]() if cached is not None and cached[0] == key else None

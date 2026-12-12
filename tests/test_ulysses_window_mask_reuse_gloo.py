@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Generic Ulysses on CPU sdpa with a sliding window: the layers of one forward share one whole-sequence
-mask while backward still holds it (one build instead of one per layer), outputs and gradients stay
-bitwise equal to a build per layer, and the shared mask is not kept alive past backward."""
 
 import gc
 import os
@@ -31,7 +28,6 @@ class _Attention(torch.nn.Module):
 
 
 def _chain(rank, world, attention, manager, rebuild, dtype, window):
-    """LAYERS attention calls, each layer's queries derived from the previous output, then backward."""
     gen = torch.Generator().manual_seed(0)
     total = LOCAL * world
     q0 = torch.randn(1, HEADS, total, DIM, generator = gen, dtype = torch.float64)
@@ -55,7 +51,7 @@ def _chain(rank, world, attention, manager, rebuild, dtype, window):
         if rebuild:
             manager.__dict__.pop("_window_mask", None)
         out, _ = attention(module, hidden, k, v, None, dropout = 0.0, scaling = module.scaling)
-        hidden = out.transpose(1, 2)  # [B, T / N, H, D] -> [B, H, T / N, D]
+        hidden = out.transpose(1, 2)
     loss = (hidden.double() ** 2).sum()
     loss.backward()
     grads = [leaf.grad] + [t.grad for pair in kv for t in pair]
@@ -63,7 +59,6 @@ def _chain(rank, world, attention, manager, rebuild, dtype, window):
 
 
 def _oracle(full, window, rank, world):
-    """float64, one process, a fresh mask per layer: the whole sequence end to end."""
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
     q0, ks, vs = full
@@ -112,19 +107,15 @@ def _worker(rank, world, window):
             gc.collect()
             cached = getattr(manager, "_window_mask", None)
             assert cached is None or cached[1]() is None, "the shared mask outlived backward"
-        # One build per layer before; one build shared by every layer now.
         assert results[True][2] == LAYERS
         assert results[False][2] == 1
-        # Bitwise equal to a mask built per layer.
         assert torch.equal(results[True][0], results[False][0])
         for a, b in zip(results[True][1], results[False][1]):
             assert torch.equal(a, b)
-        # And close to a float64 single-process oracle.
         ref_out, ref_grads = _oracle(full, window, rank, world)
         torch.testing.assert_close(results[False][0].double(), ref_out, rtol = 1e-4, atol = 1e-5)
         for a, b in zip(results[False][1], ref_grads):
             torch.testing.assert_close(a.double(), b, rtol = 1e-4, atol = 1e-4)
-        # No grad (evaluation): nothing is shared, a build per layer as before.
         builds.clear()
         with torch.no_grad():
             _chain_no_grad(rank, world, attention, window)
