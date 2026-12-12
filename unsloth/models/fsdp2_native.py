@@ -4956,7 +4956,6 @@ def _wait_packed_state(state):
 
 
 def _uneven_dtensor(value):
-    """True if a sharded dimension of the DTensor `value` does not split evenly over its mesh dimension."""
     sizes = list(value.shape)
     for axis, placement in enumerate(value.placements):
         if placement.is_shard():
@@ -4968,11 +4967,7 @@ def _uneven_dtensor(value):
 
 
 def _float32_uneven_torchao_moments(optimizer, state_dict):
-    """state_dict post-hook for the full export: torchao packs a moment shard only when its LOCAL element count
-    is whole quantization blocks, so on an uneven split one rank gathers codes + scales (or fails padding its
-    packed last shard) while its peer gathers one float32 tensor. Packed shards of unevenly split moments are
-    handed to the gather as float32 (decided from the global layout, the same on every rank); the live state
-    and evenly split moments are untouched."""
+    """Packing depends on local element count, so unevenly split torchao moments reach the gather as float32."""
     from torch.distributed.tensor import DTensor
     from .portable_resume import _TORCHAO_MOMENTS, _dense
 

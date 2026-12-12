@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 optimizer.pt save of torchao AdamW8bit / AdamW4bit state when a parameter's rows do not split
-evenly over the mesh (gloo world of 2). torchao packs a moment shard only when its local element count is
-whole quantization blocks, so one rank holds codes + scales and its peer float32: the full gather must
-still agree. The saved moments equal the gathered (dequantized) live state and the resume repacks them."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import warnings  # noqa: E402
@@ -173,7 +168,6 @@ def test_native_optimizer_pt_saves_uneven_torchao_shards(tmp_path, class_name):
     pytest.importorskip("transformers")
     pytest.importorskip("torchao.optim")
     results = _run(str(tmp_path), class_name)
-    # The layout under test: an unevenly split moment that one rank holds packed.
     assert any(r.get("uneven_packed") for r in results.values()), results
     for r in results.values():
         assert "save_error" not in r, r
