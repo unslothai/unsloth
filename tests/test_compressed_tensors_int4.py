@@ -992,3 +992,23 @@ def test_tinygemm_repack_swaps_nibbles_in_bytes():
     assert peak <= 4 * words.nbytes / 2**20, peak
     strided = words.t().contiguous().t()
     assert torch.equal(ip._repack_words("tinygemm", strided, N, K), want)
+
+
+@needs_gpu
+@needs_sm80
+@pytest.mark.parametrize("sym", [True, False])
+def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
+    import unsloth.kernels.int4_packed as ip
+
+    if not hasattr(torch, "_convert_weight_to_int4pack"):
+        pytest.skip(reason = "torch lacks _convert_weight_to_int4pack (tinygemm layout)")
+    monkeypatch.setattr(ip, "_MARLIN_API", False)
+    N, K = 2048, 4096
+    words, scale, zp = _random_words(N, K, 128, sym)
+    checkpoint = words.clone()
+    qs = ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
+    assert ip.int4_repack_(words, qs) == "tinygemm"
+    got, peak = _peak_mib(lambda: ip.int4_unpack(words, qs))
+    assert got.dtype == torch.int32 and got.is_contiguous() and torch.equal(got, checkpoint)
+    # Output only: dense int8 codes plus their int32 cast would be ~11x the words.
+    assert peak <= 1.5 * words.nbytes / 2**20, peak

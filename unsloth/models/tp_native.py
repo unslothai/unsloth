@@ -6013,6 +6013,10 @@ def tp_clip_grad_norm_(
     return total
 
 
+# CUDA only. ROCm's fp16 * fp32 multiply turns -0.0 into +0.0 (gfx1151), so it keeps the fp32 copy.
+_DIRECT_SCALE_DEVICES = () if getattr(torch.version, "hip", None) else ("cuda",)
+
+
 def _scale_grads_(params, total, max_norm, eps):
     """torch's clip: a tensor coefficient clamped at 1 and applied unconditionally (no host sync, no
     data-dependent branch). DTensor grads are scaled through their local shard."""
@@ -6029,14 +6033,17 @@ def _scale_tensors_(tensors, total, max_norm, eps):
             if local.dtype in (torch.float16, torch.bfloat16):
                 # Coefficient cast to grad dtype (fp16 rounds small values to 0); elementwise slices
                 # bound the fp32 copy; strided only if no two indices share an element.
-                parts = (
-                    _grad_slices(local, _SQUARE_SUM_CHUNK)
-                    if local.layout == torch.strided
-                    and (local.is_contiguous() or _disjoint_strides(local))
-                    else (local,)
+                sliced = local.layout == torch.strided and (
+                    local.is_contiguous() or _disjoint_strides(local)
                 )
+                parts = _grad_slices(local, _SQUARE_SUM_CHUNK) if sliced else (local,)
+                direct = sliced and local.ndim > 0 and local.device.type in _DIRECT_SCALE_DEVICES
                 for part in parts:
-                    part.copy_(part.float().mul_(c))
+                    if direct:
+                        # One-element fp32, not 0-d (a 0-d scalar is cast to the grad dtype first).
+                        part.mul_(c.reshape((1,) * part.ndim))
+                    else:
+                        part.copy_(part.float().mul_(c))
             else:
                 local.mul_(c.to(local.dtype))
 
@@ -8758,10 +8765,26 @@ def _tp_ownership(trainer):
     return out
 
 
-def _optimizer_local_state(optimizer):
+def _shared_low_bit_state(optimizer):
+    """Shared state_dict() for both files; None for other optimizers, or hooks/overrides expecting a call per file."""
     from .fsdp2_native import _inner_optimizer
 
-    state_dict = _inner_optimizer(optimizer).state_dict()
+    inner = _inner_optimizer(optimizer)
+    if (
+        getattr(type(inner), "_unsloth_exports_local_shards", False) is not True
+        or getattr(inner, "_optimizer_state_dict_pre_hooks", None)
+        or getattr(inner, "_optimizer_state_dict_post_hooks", None)
+        or "state_dict" in vars(inner)
+    ):
+        return None
+    return inner.state_dict()
+
+
+def _optimizer_local_state(optimizer, state_dict = None):
+    from .fsdp2_native import _inner_optimizer
+
+    if state_dict is None:
+        state_dict = _inner_optimizer(optimizer).state_dict()
     dtensors, state = [], {}
     for index, entry in state_dict["state"].items():
         out = {}
@@ -8870,23 +8893,23 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         for name, p in self.model.named_parameters()
         if p.requires_grad
     }
+    optimizer = getattr(self, "optimizer", None)
+    shared = _shared_low_bit_state(optimizer) if optimizer is not None else None
     payload = {
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
         # Outside "layout" so an older Unsloth still resumes this checkpoint.
         "ownership": _tp_ownership(self),
-        "optimizer": _optimizer_local_state(self.optimizer)
-        if getattr(self, "optimizer", None) is not None
-        else None,
+        "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
 
     portable, why = (
-        portable_optimizer_state(self.model, self.optimizer)
-        if getattr(self, "optimizer", None) is not None
+        portable_optimizer_state(self.model, optimizer, state_dict = shared)
+        if optimizer is not None
         else (None, None)
     )
 
@@ -9040,20 +9063,41 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     return None
 
 
+def _dp_gather_rows(t, size, group):
+    """Concatenate all ranks' rows on dim 0; gather into the result when supported, else list + cat (2x memory)."""
+    import torch.distributed as dist
+
+    t = t.reshape(1) if t.ndim == 0 else t.contiguous()
+    # all_gather_into_tensor warns FutureWarning on torch >= 2.14 (renamed all_gather_single).
+    gather_into = getattr(dist, "all_gather_single", None) or getattr(
+        dist, "all_gather_into_tensor", None
+    )
+    # Substring match: a mixed default group reports "cpu:gloo,cuda:nccl".
+    backend = str(dist.get_backend(group)).lower()
+    if (
+        gather_into is not None
+        and t.numel()
+        and "mpi" not in backend
+        and ("nccl" in backend or "gloo" in backend)
+    ):
+        out = t.new_empty((size * t.shape[0], *t.shape[1:]))
+        gather_into(out, t, group = group)
+        return out
+    parts = [torch.empty_like(t) for _ in range(size)]
+    dist.all_gather(parts, t, group = group)
+    return torch.cat(parts, dim = 0)
+
+
 def _dp_gather(data, dp_mesh):
     """Gathers over dp replicas only (tp ranks hold identical results); dp=1 returns input."""
     if dp_mesh is None or dp_mesh.size() == 1:
         return data
-    import torch.distributed as dist
     from accelerate.utils import recursively_apply
 
     group, size = dp_mesh.get_group(), dp_mesh.size()
 
     def one(t):
-        t = t.clone()[None] if t.ndim == 0 else t.contiguous()
-        out = [torch.empty_like(t) for _ in range(size)]
-        dist.all_gather(out, t, group = group)
-        return torch.cat(out, dim = 0)
+        return _dp_gather_rows(t, size, group)
 
     return recursively_apply(one, data, error_on_other_type = True)
 
