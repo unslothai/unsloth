@@ -108,6 +108,44 @@ def test_sink_attention_matches_full_width(seq, chunk, window, n_blocks, dtype, 
         _close(ud._sink_attention(q, kv, bias, sinks, window, 0.3, 0.0, False), ref, dtype)
 
 
+@pytest.mark.parametrize("window,n_blocks", [(8, 3), (8, 0), (None, 3), (1, 0)])
+def test_sink_backward_replays_only_visible_keys(window, n_blocks, monkeypatch):
+    # The backward replay gets kv rows [lo, end) plus the compressed tail, never the whole kv, so
+    # no chunk builds a full-length kv gradient; gradients still match the full-width reference.
+    seq, chunk = 40, 7
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", str(chunk))
+    g = torch.Generator().manual_seed(5)
+    q = torch.randn(2, 3, seq, 8, generator = g)
+    kv = torch.randn(2, 1, seq + n_blocks, 8, generator = g)
+    sinks = torch.randn(3, generator = g)
+    bias = _block_bias(2, seq, n_blocks, 4, torch.float32) if n_blocks else None
+    widths = []
+    real = ud._sink_attention_chunk
+
+    def spy(q_rows, kv_rows, *args):
+        if torch.is_grad_enabled():
+            widths.append((q_rows.shape[2], kv_rows.shape[2]))
+        return real(q_rows, kv_rows, *args)
+
+    monkeypatch.setattr(ud, "_sink_attention_chunk", spy)
+    leaves = [x.clone().requires_grad_() for x in (q, kv, sinks)]
+    out = ud._sink_attention(leaves[0], leaves[1], bias, leaves[2], window, 0.3, 0.0, True)
+    grad_out = torch.randn(out.shape, generator = g)
+    out.backward(grad_out)
+    assert len(widths) == -(-seq // chunk)
+    for i, (rows, width) in enumerate(widths):
+        start = i * chunk
+        end = start + rows
+        lo = 0 if window is None else max(0, start - window + 1)
+        assert width == end - lo + n_blocks, (i, width)
+    ref_leaves = [x.double().requires_grad_() for x in (q, kv, sinks)]
+    ref_bias = None if bias is None else bias.double()
+    ref = _dense_sink(ref_leaves[0], ref_leaves[1], ref_bias, ref_leaves[2], window, 0.3)
+    ref.backward(grad_out.double())
+    for got, want in zip(leaves, ref_leaves):
+        _close(got.grad, want.grad, torch.float32)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("seq", [5, 8, 9, 16, 17, 33])
 @pytest.mark.parametrize("chunk", [16, 7])

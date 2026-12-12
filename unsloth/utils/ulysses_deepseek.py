@@ -149,6 +149,13 @@ def _recompute_rows(
             full = [t.detach() for t in full_inputs]
             spans = None if first_spans is None else first_spans(start, end)
             if spans is not None:
+                merged = []
+                for lo, hi in spans:  # adjacent spans as one view: no cat copy of the whole kv
+                    if merged and merged[-1][1] == lo:
+                        merged[-1] = (merged[-1][0], hi)
+                    else:
+                        merged.append((lo, hi))
+                spans = merged
                 parts = [full[0][:, :, lo:hi] for lo, hi in spans]
                 full[0] = (parts[0] if len(parts) == 1 else torch.cat(parts, dim = 2)).detach()
             full = [t.requires_grad_(n) for t, n in zip(full, full_need)]
