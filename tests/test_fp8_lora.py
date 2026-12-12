@@ -2005,8 +2005,7 @@ def test_native_operator_binding_preserves_keywords_and_restores_instances(
 
 
 def test_host_master_decode_rows_follow_an_in_place_edit(offload_on_cpu):
-    # Below the fp8 row threshold the forward dequantizes the cached codes: a tracked edit of the host
-    # master must re-quantize them, as the fp8 GEMM path already does.
+    # Below the fp8 row threshold the forward dequantizes cached codes, which must follow a host master edit.
     lin = _frozen_linear()
     state = FL.attach_fp8_lora_base(lin)
     x = torch.randn(1, 3, 256).bfloat16()
