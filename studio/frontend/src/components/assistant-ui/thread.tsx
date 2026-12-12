@@ -66,6 +66,7 @@ import { MessageHtmlArtifacts } from "@/components/assistant-ui/message-html-art
 import {
   MessageResponseDetailsSheet,
   MessageResponseModelBadge,
+  MessageResponseModelTrigger,
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
@@ -181,6 +182,7 @@ import {
   YoutubeTranscriptPrompt,
   stripSearchImageTokens,
   ChatComposerFocusableContext,
+  shouldShowFloatingResponseModel,
   useChatActive,
   useChatAudioUpload,
   useInComparePane,
@@ -9382,15 +9384,18 @@ const AssistantActionBar: FC = () => {
   const aui = useAui();
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   // Not built on DropdownMenuContent, so clear the titlebar and cap the height here.
   const moreMenuCollisionPadding = useWindowChromeCollisionPadding(undefined);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
   const activeProjectId = useChatRuntimeStore((s) => s.activeProjectId);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpenedFromModel, setDetailsOpenedFromModel] = useState(false);
   const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
+  const inCharacterReply = useInCharacterReply();
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -9411,7 +9416,7 @@ const AssistantActionBar: FC = () => {
         // Autohide drops each bar's ~8 tooltip subscriptions; "not-last" keeps the newest reply's bar
         // tabbable, useActionBarFocusReveal remounts others on focus, "never" while speaking.
         autohide={speaking ? "never" : "not-last"}
-        className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
+        className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger]):not([data-slot=message-model-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
       >
         <CopyButton />
         {inlineEdit && <EditAssistantMessageButton />}
@@ -9470,7 +9475,12 @@ const AssistantActionBar: FC = () => {
             <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
               {/* Keep the click that dismisses the menu off the bar's buttons. */}
               <MenuDismissGuard triggerRef={moreMenuTriggerRef} />
-              <MessageMenuTime onShowDetails={() => setDetailsOpen(true)} />
+              <MessageMenuTime
+                onShowDetails={() => {
+                  setDetailsOpenedFromModel(false);
+                  setDetailsOpen(true);
+                }}
+              />
               <ContinueResponseMenuItem />
               {!inlineEdit && <EditAssistantMessageMenuItem />}
               <ActionBarPrimitive.ExportMarkdown
@@ -9538,22 +9548,47 @@ const AssistantActionBar: FC = () => {
           </ActionBarMorePrimitive.Content>
         </ActionBarMorePrimitive.Root>
         <MessageTiming side="top" className="h-8 px-2" />
+        <MessageResponseModelTrigger
+          buttonRef={modelTriggerRef}
+          onClick={() => {
+            setDetailsOpenedFromModel(true);
+            setDetailsOpen(true);
+          }}
+          inCharacterReply={inCharacterReply}
+          className="h-8 max-w-[min(22rem,100%)] px-2"
+        />
       </ActionBarPrimitive.Root>
       <MessageResponseDetailsSheet
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
+        returnFocusRef={detailsOpenedFromModel ? modelTriggerRef : undefined}
       />
     </>
   );
 };
 
-// A character reply shows the model in its name line instead.
-const FloatingResponseModelBadge: FC = () =>
-  useInCharacterReply() ? null : (
+// A character reply shows the model in its name line instead; a finished last reply shows it in the action bar.
+const FloatingResponseModelBadge: FC = () => {
+  const inCharacterReply = useInCharacterReply();
+  const isLast = useAuiState(({ message }) => message.isLast);
+  const speaking = useAuiState(({ message }) => message.speech != null);
+  const isRunning = useAuiState(({ thread }) => thread.isRunning);
+  if (
+    !shouldShowFloatingResponseModel({
+      isLast,
+      isRunning,
+      speaking,
+      inCharacterReply,
+    })
+  ) {
+    return null;
+  }
+  return (
     <div className="pointer-events-none relative h-0 min-w-0">
       <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
     </div>
   );
+};
 
 const UserMessageAudio: FC<{ align?: SentMessageAlign }> = ({ align = "end" }) => {
   const audioName = useAuiState(({ message }) =>
