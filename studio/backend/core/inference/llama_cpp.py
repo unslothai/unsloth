@@ -9741,19 +9741,18 @@ def _moe_cache_cpu_share_tokens(
         return []
     if raw in _MOE_SWITCH_ON:
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    # Fail closed: a malformed opt-in must not turn on full CPU execution.
     try:
         share = float(raw)
-        if math.isnan(share):
+        if not math.isfinite(share) or not 0.0 <= share <= 1.0:
             raise ValueError(raw)
     except ValueError:
         logger.warning(
-            "%s=%r is not a number in [0, 1]; using %s.",
+            "%s=%r is not a number in [0, 1]; leaving the CPU share unset.",
             _MOE_CACHE_CPU_SHARE_ENV,
             raw,
-            _MOE_CACHE_CPU_SHARE_DEFAULT,
         )
-        share = float(_MOE_CACHE_CPU_SHARE_DEFAULT)
-    share = min(max(share, 0.0), 1.0)
+        return []
     if share <= 0.0:
         return []
     return ["--moe-cache-cpu-share", f"{share:g}"]
