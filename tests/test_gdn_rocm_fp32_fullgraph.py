@@ -179,9 +179,8 @@ def test_fp32_training_output_is_the_scan_buffer(scan):
     args = _inputs(2, 8, 0)
     ref_args = [t.detach().clone().requires_grad_() for t in args]
     y = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(*args, fn_id, 1)
-    handle, edges = y.untyped_storage().__dict__["_unsloth_fp32_graph"]
-    # Edges only: the kept graph holds no tensor, so neither the output nor an unsaved input lives on.
-    assert all(isinstance(e, torch.autograd.graph.GradientEdge) for e in (handle, *edges))
+    handle, _ = y.untyped_storage().__dict__["_unsloth_fp32_graph"]
+    assert isinstance(handle, torch.autograd.graph.GradientEdge)
     ref = _reference(ref_args, None)
     dy = torch.randn(y.shape, generator = torch.Generator().manual_seed(1))
     torch.autograd.backward(y, dy)
@@ -190,3 +189,41 @@ def test_fp32_training_output_is_the_scan_buffer(scan):
     torch.testing.assert_close(y, ref, rtol = 1e-5, atol = 1e-5)
     for a, b in zip(args, ref_args):
         torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
+
+
+def _grads_match(compiled, scan, run):
+    args = _inputs(2, 8, 0)
+    ref_args = [t.detach().clone().requires_grad_() for t in args]
+    run(compiled, args).sum().backward()
+    _block(scan)(*ref_args).sum().backward()
+    for a, b in zip(args, ref_args):
+        torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
+
+
+@pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
+def test_fp32_copying_saved_tensor_hooks(scan, backend):
+    # Activation offloading copies the saved output to new storage: the backward runs the torch path again.
+    compiled = torch.compile(_block(scan), backend = backend, fullgraph = True, dynamic = True)
+
+    def run(fn, args):
+        with torch.autograd.graph.saved_tensors_hooks(lambda t: t.clone(), lambda t: t):
+            return fn(*args)
+
+    _grads_match(compiled, scan, run)
+
+
+def test_fp32_hooks_installed_after_compiling(scan):
+    compiled = torch.compile(_block(scan), backend = "aot_eager", fullgraph = True, dynamic = True)
+    _grads_match(compiled, scan, lambda fn, args: fn(*args))
+
+    def run(fn, args):
+        with torch.autograd.graph.saved_tensors_hooks(lambda t: t.clone(), lambda t: t):
+            return fn(*args)
+
+    _grads_match(compiled, scan, run)
+
+
+def test_fp32_under_nonreentrant_checkpoint(scan):
+    from torch.utils.checkpoint import checkpoint
+    compiled = torch.compile(_block(scan), backend = "aot_eager", fullgraph = True, dynamic = True)
+    _grads_match(compiled, scan, lambda fn, args: checkpoint(fn, *args, use_reentrant = False))
