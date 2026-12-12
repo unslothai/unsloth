@@ -1319,6 +1319,8 @@ class LoRA_MLP(torch.autograd.Function):
         if upM is not None:
             df, d_upM = _dora_scale_backward(df, g_z, upM, upN, out = df)
             d_upM = d_upM if _grad_needed(ctx, 26) else None
+        # h owns DW's storage: drop the alias so the dropout replay below can free the pre-mask h.
+        del DW
         if down_mask is not None:
             h = _dropout_replay(h, down_mask, down_p)
 
@@ -1335,6 +1337,8 @@ class LoRA_MLP(torch.autograd.Function):
         if need_downB:
             d_downB = torch.empty_like(downB)
             _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
+        # The gate / up gradients below never read h: free it before they allocate.
+        del h
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(
