@@ -48,6 +48,7 @@ const section = loadWithStubs<typeof SectionModule>(
     "./idle-draft": await import(
       "../src/features/settings/components/idle-draft.ts"
     ),
+    "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
     "../api/openai-auto-switch": {
       AUTO_SWITCH_UPDATED_EVENT: "settings-updated",
       loadOpenAIAutoSwitchSettings: async () => ({ ...stored }),

@@ -33,5 +33,5 @@ test("a settings row's info icon sits inline on the label's baseline, like a gly
     "features/settings/components/settings-row.tsx",
   );
 
-  assert.match(source, /aria-label=\{hint\}\s*className="[^"]*\binline-flex align-baseline\b/);
+  assert.match(source, /aria-label=\{hint\}\s*className=\{cn\(\s*"[^"]*\binline-flex align-baseline\b/);
 });

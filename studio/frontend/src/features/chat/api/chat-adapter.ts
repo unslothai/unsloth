@@ -3,6 +3,7 @@
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
+import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
@@ -29,6 +30,7 @@ import {
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
 import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { translate } from "@/i18n";
 import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
@@ -3970,6 +3972,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       await ensureGpuDeviceCache();
     }
     let isDiffusion = false;
+    // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+    let diffusionUnknown = false;
     if (
       candidate.kind === "gguf" &&
       (config.selectedGpuIds != null || config.tensorParallel === true)
@@ -3984,17 +3988,17 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         recordCandidateFailure(failureLabel, cancelled);
         throw cancelled;
       }
-      isDiffusion = (
-        await fetchGgufStagedMetadata({
-          model_path: modelPath,
-          gguf_variant: candidate.ggufVariant,
-          hf_token: preparedToken.token,
-        }).catch((error: unknown) => {
-          // Same authFetch as validate and load, so a dead backend throws here first.
-          recordCandidateFailure(failureLabel, error);
-          throw error;
-        })
-      ).isDiffusion;
+      const staged = await fetchGgufStagedMetadata({
+        model_path: modelPath,
+        gguf_variant: candidate.ggufVariant,
+        hf_token: preparedToken.token,
+      }).catch((error: unknown) => {
+        // Same authFetch as validate and load, so a dead backend throws here first.
+        recordCandidateFailure(failureLabel, error);
+        throw error;
+      });
+      isDiffusion = staged.isDiffusion;
+      diffusionUnknown = staged.diffusionUnknown;
     }
     // The override may live only on the server, and nothing is resident at startup to inherit;
     // sanitized into an explicit list /load validates strictly.
@@ -4043,6 +4047,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIds,
             config.selectedGpuIndexKind,
             isDiffusion,
+            candidate.kind === "gguf" && !diffusionUnknown,
           )
         : null;
     // Reconciled against the raw pick: a ratio only applies to the GPU set it was saved with.
@@ -4557,6 +4562,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       const defaultGpuIds = reconcilePersistedGpuIds(
         rt.selectedGpuIds,
         rt.selectedGpuIndexKind,
+        false,
+        true,
       );
       const request: LoadModelRequest = {
         model_path: DEFAULT_CHAT_MODEL_REPO,
@@ -6195,6 +6202,16 @@ export function createOpenAIStreamAdapter(
             }
           : {}),
       });
+      // Before the audio branch, which returns early: its replies are captioned too.
+      const modelStamp: ModelStamp = {
+        modelId: params.checkpoint,
+        ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
+        ...((externalSelection?.modelId ?? selectedModelSummary?.name)
+          ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
+          : {}),
+        providerType: externalProvider?.providerType ?? "local",
+        ...(externalProvider?.name ? { providerName: externalProvider.name } : {}),
+      };
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
@@ -6203,7 +6220,7 @@ export function createOpenAIStreamAdapter(
         runtime.setThreadRunning(threadKey, true, { owner: audioCancel });
         try {
           // Group rounds read the speaker and plan off the reply, audio ones included.
-          const audioMetadata = characterRun ? { metadata: { custom: roleplayCustom } } : {};
+          const audioMetadata = { metadata: { custom: { modelStamp, ...roleplayCustom } } };
           yield {
             content: [{ type: "text" as const, text: "Generating audio..." }],
             ...audioMetadata,
@@ -6421,6 +6438,7 @@ export function createOpenAIStreamAdapter(
       let quoteCut = false;
       // Provisional reason per yield since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
+        modelStamp,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -7302,6 +7320,7 @@ export function createOpenAIStreamAdapter(
               externalSelection?.modelId,
               externalProvider?.maxOutputTokens,
               params.maxTokens,
+              externalProvider,
             );
             return {
               model: externalSelection.modelId,
@@ -7857,6 +7876,27 @@ export function createOpenAIStreamAdapter(
               const chunkModel = (chunk as { model?: unknown }).model;
               if (typeof chunkModel === "string" && chunkModel.length > 0) {
                 responseModelId = chunkModel;
+              }
+
+              const admissionStatus = (
+                chunk as unknown as {
+                  _admissionStatus?: { state?: unknown; reason?: unknown };
+                }
+              )._admissionStatus;
+              if (admissionStatus !== undefined) {
+                const threadKey = liveThreadKey(serverCancel);
+                if (admissionStatus.state === "waiting") {
+                  runtime.setToolStatus(
+                    threadKey,
+                    admissionStatus.reason === "context_capacity"
+                      ? translate("settings.chat.admissionContextCapacity")
+                      : translate("settings.chat.admissionServingSlot"),
+                    serverCancel,
+                  );
+                } else {
+                  runtime.setToolStatus(threadKey, null, serverCancel);
+                }
+                continue;
               }
 
               const toolStatusText = (
@@ -9581,6 +9621,7 @@ export function createOpenAIStreamAdapter(
                   }
                 : undefined,
               responseDetails: buildResponseDetails(finishedAt),
+              modelStamp,
               timing: finalTiming,
               ...generationCustom(),
               ...roleplayCustom,

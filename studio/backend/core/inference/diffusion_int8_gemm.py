@@ -3309,6 +3309,9 @@ def device_config(index: int) -> Optional[tuple]:
 _UNLISTED_CARDS: set = set()
 _UNLISTED_PROBE: dict = {}
 _UNLISTED_OK: dict = {}
+# (index, mode, tile) -> the latency check completed (or was stored) and the Triton GEMM lost it
+_UNLISTED_LOST: dict = {}
+_UNLISTED_KEY: dict = {}  # index -> the key of the latest unlisted_config decision
 _UNLISTED_TIMING: dict = {}
 # (M, N, K): Qwen-Image-2.1 attention projection, MLP in, MLP down
 _UNLISTED_LATENCY_SHAPES = ((2048, 4096, 4096), (2048, 12288, 4096), (2048, 4096, 12288))
@@ -3433,6 +3436,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
 
     mode = unlisted_mode()
     cfg = None
+    _UNLISTED_KEY.pop(index, None)
     try:
         if unlisted_wanted(torch.cuda.get_device_capability(index), mode):
             if index not in _UNLISTED_PROBE:
@@ -3446,12 +3450,14 @@ def unlisted_config(index: int) -> Optional[tuple]:
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
                     ok = True
+                    lost = False
                     if mode != "force":
                         slot = f"latency|{_cfg_key(tile)}"
                         stored = _stored_latency(index, slot)
                         if stored is not None:
                             ok, timing = stored
                             _UNLISTED_TIMING[index] = dict(timing)
+                            lost = _lost_check(ok, timing)
                         else:
                             try:
                                 timing = _unlisted_latency(index, tile)
@@ -3459,6 +3465,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
                                     k: round(v, 1) for k, v in timing.items()
                                 }
                                 ok = timing["fused"] <= timing["stock"]
+                                lost = _lost_check(ok, timing)
                                 if _latency_clear(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
                             except Exception:  # noqa: BLE001
@@ -3466,6 +3473,8 @@ def unlisted_config(index: int) -> Optional[tuple]:
                         if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
                     _UNLISTED_OK[key] = ok
+                    _UNLISTED_LOST[key] = lost
+                _UNLISTED_KEY[index] = key
                 cfg = tile if _UNLISTED_OK[key] else None
     except Exception:  # noqa: BLE001
         cfg = None
@@ -4677,6 +4686,60 @@ def _gates(capability: Optional[tuple]) -> tuple:
     return gemm, rotq
 
 
+ROTQ_WITHOUT_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM"
+ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
+# Only sm86 is measured (RTX 3060 / 3090); sm87/sm90/sm121 also race the Triton GEMM but keep today's route.
+ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
+# Generic speed layer denoisers opt in by class: each measured faster on sm86 with the passing-check route's bytes.
+# Z-Image-Turbo is out: its images differ from both routes.
+ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
+    {
+        "Flux3Transformer2DModel",
+        "Flux2Transformer2DModel",
+        "QwenImage21Transformer2DModel",
+        "MiniMaxH3Transformer3DModel",
+    }
+)
+
+
+def rotq_without_gemm_wanted(transformer: Any) -> bool:
+    raw = (os.environ.get(ROTQ_WITHOUT_GEMM_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if type(transformer).__name__ in ROTQ_WITHOUT_GEMM_CLASSES:
+        return True
+    return bool(getattr(transformer, "__dict__", {}).get(ROTQ_WITHOUT_GEMM_ATTR))
+
+
+def _lost_check(ok: bool, timing: Any) -> bool:
+    import math
+    try:
+        fused, stock = float(timing["fused"]), float(timing["stock"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return not ok and math.isfinite(fused) and math.isfinite(stock) and stock > 0
+
+
+def gemm_lost_latency(index: int) -> bool:
+    """True only when the latest decision for this card was a completed or stored latency loss to cuBLAS (not a failed
+    probe, a raised timer, or force mode); never another tile's stale timing."""
+    key = _UNLISTED_KEY.get(index)
+    return bool(key is not None and _UNLISTED_PROBE.get(index) and _UNLISTED_LOST.get(key))
+
+
+def fused_gemm_state(module: Any) -> Optional[bool]:
+    """True if any swapped int8 Linear runs the fused GEMM, False if all are rotation-only, None if none is swapped."""
+    seen = False
+    for m in module.modules() if hasattr(module, "modules") else ():
+        rec = getattr(m, "__dict__", {}).get(_REC)
+        if rec is None:
+            continue
+        seen = True
+        if len(rec) > 4 and rec[4]:
+            return True
+    return False if seen else None
+
+
 def _unlisted_rotated(index: int) -> bool:
     """Unlisted card: ``rotq_h16`` armed for it (probe + its own latency check). Takes no ``diffusion_int8_fused``
     lock: its SwiGLU fusion reaches this through ``rotated_ff`` while holding it."""
@@ -5178,6 +5241,19 @@ def _swap_on(
         if not exact:
             from .diffusion_convrot_quant import sm100_arm
             rotq = sm100_arm(index)
+    elif (
+        not gemm
+        and not exact
+        and rotated
+        and not rotq
+        and index in _UNLISTED_CARDS
+        and tuple(torch.cuda.get_device_capability(index)) in ROTQ_WITHOUT_GEMM_ARCHS
+        and unlisted_wanted(torch.cuda.get_device_capability(index))
+        and gemm_lost_latency(index)
+        and rotq_without_gemm_wanted(transformer)
+    ):
+        # Triton GEMM lost the sm86 check by 2% (RTX 3060); the rotation + act quant kernel has its own probe and check.
+        rotq = _unlisted_rotated(index)
     elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
         # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
         rotq = _unlisted_rotated(index)
@@ -5374,7 +5450,11 @@ def after_layer_split(transformer: Any, logger: Any = None) -> dict:
         pass
     if int8_gemm_mode() != "off" and any(_MARK in m.__dict__ for m in transformer.modules()):
         try:
-            out["gemm"] = sum(_swap_on(transformer, logger, index) for index in cards)
+            # an eager install keeps its bit-identical routes on every card
+            exact = any(
+                m.__dict__.get(_EXACT) for m in transformer.modules() if _MARK in m.__dict__
+            )
+            out["gemm"] = sum(_swap_on(transformer, logger, index, exact = exact) for index in cards)
         except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.warning(

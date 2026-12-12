@@ -27,9 +27,11 @@ import type { ProviderApiType } from "@/features/chat/api/providers-api";
 import type { CustomReasoningConfig } from "@/features/chat/custom-reasoning";
 import {
   modelCatalogVersion,
+  parseExternalModelId,
   reconcilePinnedReasoningEffort,
   subscribeModelCatalog,
   useChatRuntimeStore,
+  useExternalProvidersStore,
 } from "@/features/chat";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import {
@@ -38,7 +40,11 @@ import {
   getExternalMinOutputTokens,
   getExternalReasoningCapabilities,
 } from "@/features/chat/provider-capabilities";
-import { useState, useSyncExternalStore } from "react";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { ensureServedWindow } from "@/features/chat/served-window-refresh";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { servedWindowsVersion, subscribeServedWindows } from "@/features/chat/served-windows";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useModelReasoningEffortStore } from "./model-reasoning-effort";
 
 /** A Select cannot carry an empty value, so absence needs a name. */
@@ -105,12 +111,21 @@ export function ConnectedModelSettingsDialog({
 
   // The OpenRouter cap comes from the live catalogue, which can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
+  useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
+  const connectionId = parseExternalModelId(checkpointId)?.providerId;
+  const connection = useExternalProvidersStore((state) =>
+    state.providers.find((provider) => provider.id === connectionId),
+  );
+  useEffect(() => {
+    if (open) ensureServedWindow(connection);
+  }, [connection, open]);
   // Same bounds the adapter clamps every request to.
   const minCap = getExternalMinOutputTokens(providerType);
   const maxCap = getExternalMaxOutputTokens(
     providerType,
     modelId,
     connectionMaxOutputTokens,
+    connection,
   );
   const clampCap = (value: number) =>
     Math.min(Math.max(value, minCap), maxCap);

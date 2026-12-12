@@ -40,6 +40,8 @@ from .inkling2_default_load import (
     inkling2_default_load_device_map,
     inkling2_default_load_scope,
     resolve_inkling2_default_load,
+    resolve_inkling2_nf4_experts_only,
+    inkling2_resolver_target,
 )
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
@@ -68,6 +70,7 @@ from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
+    warn_fp8_checkpoint_remapped,
     DEFAULT_DEVICE_MAP,
     deepspeed_zero3_device_map,
     OFFLOAD_EMBEDDING_AUTO,
@@ -1956,8 +1959,15 @@ class FastLanguageModel(FastLlamaModel):
             if _wants_bnb:
                 kwargs.pop("quantization_config", None)
 
-        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+        inkling2_name, inkling2_revision = inkling2_resolver_target(
             model_name,
+            revision,
+            token = token,
+            cache_dir = kwargs.get("cache_dir", None),
+            local_files_only = kwargs.get("local_files_only", False),
+        )
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            inkling2_name,
             load_in_4bit,
             load_in_8bit = load_in_8bit,
             load_in_16bit = load_in_16bit,
@@ -1972,6 +1982,26 @@ class FastLanguageModel(FastLlamaModel):
             cache_dir = kwargs.get("cache_dir", None),
             max_memory = kwargs.get("max_memory", None)
             or (device_map_planner_kwargs or {}).get("max_memory", None),
+            revision = inkling2_revision,
+        )
+        load_in_4bit, load_in_16bit = resolve_inkling2_nf4_experts_only(
+            inkling2_name,
+            load_in_4bit,
+            load_in_16bit,
+            load_in_8bit = load_in_8bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,
+            quantization_config = kwargs.get("quantization_config", None),
+            llm_int8_skip_modules = kwargs.get("llm_int8_skip_modules", None),
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+            dtype = dtype,
+            revision = inkling2_revision,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
@@ -2049,6 +2079,7 @@ class FastLanguageModel(FastLlamaModel):
                 )
                 new_model_name = old_model_name
                 fp8_kept_for_int8 = True
+            warn_fp8_checkpoint_remapped(old_model_name, new_model_name, load_in_fp8)
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -3087,8 +3118,15 @@ class FastModel(FastBaseModel):
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
-        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+        inkling2_name, inkling2_revision = inkling2_resolver_target(
             model_name,
+            revision,
+            token = token,
+            cache_dir = kwargs.get("cache_dir", None),
+            local_files_only = kwargs.get("local_files_only", False),
+        )
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            inkling2_name,
             load_in_4bit,
             load_in_8bit = load_in_8bit,
             load_in_16bit = load_in_16bit,
@@ -3103,6 +3141,26 @@ class FastModel(FastBaseModel):
             cache_dir = kwargs.get("cache_dir", None),
             max_memory = kwargs.get("max_memory", None)
             or (device_map_planner_kwargs or {}).get("max_memory", None),
+            revision = inkling2_revision,
+        )
+        load_in_4bit, load_in_16bit = resolve_inkling2_nf4_experts_only(
+            inkling2_name,
+            load_in_4bit,
+            load_in_16bit,
+            load_in_8bit = load_in_8bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,
+            quantization_config = kwargs.get("quantization_config", None),
+            llm_int8_skip_modules = kwargs.get("llm_int8_skip_modules", None),
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+            dtype = dtype,
+            revision = inkling2_revision,
         )
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
@@ -3178,6 +3236,7 @@ class FastModel(FastBaseModel):
                 )
                 new_model_name = old_model_name
                 fp8_kept_for_int8 = True
+            warn_fp8_checkpoint_remapped(old_model_name, new_model_name, load_in_fp8)
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:

@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from fastapi import HTTPException
 
 from utils.hardware import DeviceType
@@ -28,6 +29,12 @@ _spec = importlib.util.spec_from_file_location(
 )
 tv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tv)
+
+
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
 
 
 def _gguf_cfg(**overrides):
@@ -1854,6 +1861,78 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(no_mtp_binary, 5000 / (1024**3), places = 9)
         self.assertAlmostEqual(resident_tensor, 7000 / (1024**3), places = 9)
         self.assertAlmostEqual(resident_layer, 5000 / (1024**3), places = 9)
+
+    def test_auto_prices_the_mtp_sidecar_without_the_dflash_opt_in(self):
+        """Auto keeps MTP unless UNSLOTH_AUTO_DFLASH is set, so the guard charges MTP, not the cached DFlash."""
+        import os
+
+        import core.inference.llama_cpp as llama_cpp_module
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            target = p / "model.gguf"
+            sidecar = p / "dflash-kquant.gguf"
+            mtp = p / "MTP" / "mtp-model.gguf"
+            mtp.parent.mkdir()
+            target.write_bytes(b"x" * 2000)
+            sidecar.write_bytes(b"y" * 3000)
+            mtp.write_bytes(b"z" * 5000)
+            cfg = _gguf_cfg(
+                gguf_file = str(target),
+                gguf_dflash_file = str(sidecar),
+                gguf_mtp_file = str(mtp),
+                gguf_hf_repo = None,
+                gguf_variant = None,
+            )
+
+            qwen4_cfg = _gguf_cfg(**{**vars(cfg), "identifier": "unsloth/Qwen4-35B-A3B-GGUF"})
+
+            big_sidecar = p / "dflash-big.gguf"
+            big_sidecar.write_bytes(b"w" * 6000)
+            qwen4_big_cfg = _gguf_cfg(**{**vars(qwen4_cfg), "gguf_dflash_file": str(big_sidecar)})
+
+            def _estimate(
+                opt_in,
+                qwen4 = False,
+                **kw,
+            ):
+                env = {"UNSLOTH_AUTO_DFLASH": opt_in} if opt_in is not None else {}
+                with (
+                    patch.dict(os.environ, env),
+                    patch.object(self.route, "_estimate_gguf_kv_gb", return_value = 0.0),
+                    patch.object(self.route, "_remote_gguf_compute_reserve_gb", return_value = 0.0),
+                    patch.object(
+                        llama_cpp_module, "_mtp_drafter_loads_standalone", lambda _p: True
+                    ),
+                    patch.object(
+                        LlamaCppBackend,
+                        "probe_server_capabilities",
+                        classmethod(
+                            lambda cls, binary = None: {
+                                "supports_dflash": True,
+                                "mtp_token": "draft-mtp",
+                            }
+                        ),
+                    ),
+                ):
+                    if opt_in is None:
+                        os.environ.pop("UNSLOTH_AUTO_DFLASH", None)
+                    chosen = qwen4 if not isinstance(qwen4, bool) else (qwen4_cfg if qwen4 else cfg)
+                    return self.route._estimate_gguf_required_gb(chosen, **kw)
+
+            unset = _estimate(None, speculative_type = "auto")
+            unset_qwen4 = _estimate(None, qwen4 = True, speculative_type = "auto")
+            unset_qwen4_big_dflash = _estimate(None, qwen4 = qwen4_big_cfg, speculative_type = "auto")
+            off = _estimate("0", qwen4 = True, speculative_type = "auto")
+            opted_in = _estimate("1", speculative_type = "auto")
+            forced = _estimate(None, speculative_type = "dflash")
+        self.assertAlmostEqual(unset, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(unset_qwen4, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(unset_qwen4_big_dflash, 8000 / (1024**3), places = 9)
+        self.assertAlmostEqual(off, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(opted_in, 5000 / (1024**3), places = 9)
+        self.assertAlmostEqual(forced, 5000 / (1024**3), places = 9)
 
     def test_auto_drops_a_neox_dflash_charge_on_an_mrope_vision_load(self):
         """#13511: Auto launches no DFlash drafter that an image would break, so none is charged."""

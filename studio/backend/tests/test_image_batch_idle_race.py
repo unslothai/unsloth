@@ -1349,7 +1349,9 @@ def test_a_forced_eager_forward_never_marks_the_mixed_signature_warm(monkeypatch
     model = types.SimpleNamespace()
     import torch
 
-    monkeypatch.setattr(torch.compiler, "set_stance", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(
+        torch.compiler, "set_stance", lambda *a, **k: contextlib.nullcontext(), raising = False
+    )
     with race.dynamo_stance(True):
         assert race.stance_forced_eager()
         q21._note_mixed_forward(model, 4)
@@ -1535,7 +1537,7 @@ def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch
         def __exit__(self, *exc):
             return False
 
-    monkeypatch.setattr(torch.compiler, "set_stance", _Stance)
+    monkeypatch.setattr(torch.compiler, "set_stance", _Stance, raising = False)
     with race.dynamo_stance(False, no_compile = True):
         pass
     with race.dynamo_stance(True, no_compile = True):

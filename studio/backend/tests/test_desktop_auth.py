@@ -823,6 +823,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     profile_stats_module.router = APIRouter()
     accounts_module = ModuleType("routes.accounts")
     accounts_module.router = APIRouter()
+    system_live_module = ModuleType("routes.system_live")
+    system_live_module.router = APIRouter()
     # main.py wires this one with __import__("routes.tool_tasks"), which the
     # stubbed routes package cannot satisfy; stub it the same way.
     tool_tasks_module = ModuleType("routes.tool_tasks")
@@ -873,6 +875,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.video_restyle", video_restyle_module)
     monkeypatch.setitem(sys.modules, "routes.profile_stats", profile_stats_module)
     monkeypatch.setitem(sys.modules, "routes.accounts", accounts_module)
+    monkeypatch.setitem(sys.modules, "routes.system_live", system_live_module)
     monkeypatch.setitem(sys.modules, "routes.tool_tasks", tool_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
     monkeypatch.setitem(sys.modules, "routes.sandbox_capability", sandbox_capability_module)

@@ -25,6 +25,7 @@ from .utils import (
     _base_quant_state,
     get_lora_parameters,
     get_lora_parameters_bias,
+    get_lora_master_parameters_bias,
     _lora_fused_ok,
     matmul_lora,
     torch_amp_custom_fwd,
@@ -198,6 +199,9 @@ def _autocast_dtype_mismatch(X):
 # Set by patch_peft_model on attention / MLP modules whose LoRA bases are float32: their fused kernels run
 # only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
 _BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
+
+# Set when an earlier sibling branch also reads this QKV input (FalconH1 Mamba); QKV must not write dX into X.
+_QKV_INPUT_SHARED = "_unsloth_fused_lora_qkv_input_shared"
 
 
 def _autocast_master_dtype(module, projs, X):
@@ -460,12 +464,43 @@ def _ktail_pad(x):
     return bool(_KTAIL_DEVICES) and x.is_cuda and x.device.index in _KTAIL_DEVICES
 
 
+_KTAIL_KEEP = {}
+
+
+def _ktail_keep(t, device):
+    # Bool mask over the last _KTAIL tokens: True for the t tail tokens the aligned main GEMM misses.
+    key = (t, device)
+    keep = _KTAIL_KEEP.get(key)
+    if keep is None:
+        with torch.inference_mode(False):
+            if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+                # Captured kernels do not run now: a mask built here is valid only inside the graph.
+                return torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
+            # Blocking host copy: the mask is ready before any other stream can read it from the cache.
+            keep = (torch.arange(_KTAIL) >= (_KTAIL - t)).to(device)
+        _KTAIL_KEEP[key] = keep
+    return keep
+
+
 def _tokens_addmm_(out, a, b, alpha):
     # Device first: off-ROCm, a traced backward must not guard on the token count.
     if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
         return out.addmm_(a, b, alpha = alpha, beta = 0)
     K = a.shape[1]
     K0 = K - K % _KTAIL
+    if K0 and not _is_compiling():
+        # Tail GEMM reads the last 64 tokens in place (overlap with the main GEMM masked to 0); view must be 16-byte aligned.
+        tail_a, tail_b = a[:, K - _KTAIL :], b[K - _KTAIL :]
+        copy_a = a.shape[0] <= b.shape[1]
+        if (tail_b if copy_a else tail_a).data_ptr() % 16 == 0:
+            keep = _ktail_keep(K - K0, a.device)
+            if copy_a:
+                tail_a = torch.where(keep, tail_a, 0)
+            else:
+                tail_b = torch.where(keep[:, None], tail_b, 0)
+            out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+            out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+            return out
     tail_a = a.new_zeros((a.shape[0], _KTAIL))
     tail_a[:, : K - K0] = a[:, K0:]
     tail_b = b.new_zeros((_KTAIL, b.shape[1]))
@@ -1063,7 +1098,7 @@ class LoRA_MLP(torch.autograd.Function):
             gateXA = upXA = None
             # Eager only: traced, the shared intermediate fails the block compile (saved output aliasing).
             if fused and not _is_compiling() and gateA is not None and upA is not None:
-                gateXA, upXA = _shared_XA(X.view(-1, X.shape[-1]), (gateA, upA), dtype)
+                gateXA, upXA = _shared_XA(X.reshape(-1, X.shape[-1]), (gateA, upA), dtype)
             checked = dtype if fused else None
             e = matmul_lora(
                 X,
@@ -1189,9 +1224,10 @@ class LoRA_MLP(torch.autograd.Function):
         ) = ctx.saved_tensors
         gate_p, up_p, down_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         e = e.view(-1, e.shape[-1])
         g = g.view(-1, g.shape[-1])
         dtype = X.dtype
@@ -1283,6 +1319,8 @@ class LoRA_MLP(torch.autograd.Function):
         if upM is not None:
             df, d_upM = _dora_scale_backward(df, g_z, upM, upN, out = df)
             d_upM = d_upM if _grad_needed(ctx, 26) else None
+        # h aliases DW's storage; drop DW so the dropout replay can free the pre-mask h.
+        del DW
         if down_mask is not None:
             h = _dropout_replay(h, down_mask, down_p)
 
@@ -1299,6 +1337,8 @@ class LoRA_MLP(torch.autograd.Function):
         if need_downB:
             d_downB = torch.empty_like(downB)
             _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
+        # The gate / up gradients below never read h: free it before they allocate.
+        del h
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(
@@ -1324,7 +1364,7 @@ class LoRA_MLP(torch.autograd.Function):
             d_gateBias = d_upBias = None
             d_downBias = _lora_bias_grad(dY, downS) if ctx.biases[2] else None
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_gateA),
@@ -1395,7 +1435,7 @@ class LoRA_MLP(torch.autograd.Function):
         _add_lora_dX(dX, gate_dB, gateA, gateS, gate_mask, gate_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_gateA),
@@ -1824,7 +1864,7 @@ class LoRA_QKV(torch.autograd.Function):
         orig_shape = X.shape
         X_for_matmul = X
         if X.dim() == 3:
-            X_for_matmul = X.view(-1, X.shape[-1])
+            X_for_matmul = X.reshape(-1, X.shape[-1])  # a sliced X cannot be viewed flat
         if dropout_p is None and QBias is None and KBias is None and VBias is None:
             fused = _qkv_fused_ok(
                 QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16
@@ -1916,11 +1956,12 @@ class LoRA_QKV(torch.autograd.Function):
         ) = ctx.saved_tensors
         Q_p, K_p, V_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dQ = dQ.reshape(-1, dQ.shape[-1])
         dK = dK.reshape(-1, dK.shape[-1])  # view doesn't work on K.T
         dV = dV.reshape(-1, dV.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         dtype = X.dtype
 
         QA, QB, KA, KB, VA, VB = (
@@ -1968,7 +2009,7 @@ class LoRA_QKV(torch.autograd.Function):
                     _base_dgrad_accum(dX, dY_, W_, W_quant_)
                 del W_
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_QA),
@@ -2032,7 +2073,7 @@ class LoRA_QKV(torch.autograd.Function):
         _add_lora_dX(dX, v_dB, VA, VS, V_mask, V_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_QA),
@@ -2063,6 +2104,8 @@ def apply_lora_qkv(
     inplace = True,
 ):
     projs = (self.q_proj, self.k_proj, self.v_proj)
+    if self.__dict__.get(_QKV_INPUT_SHARED, False):
+        inplace = False
     route = _dora_route(self, projs, X)
     if route is not None:
         scales, X = route
@@ -2214,9 +2257,10 @@ class LoRA_W(torch.autograd.Function):
         W, W_quant, S = ctx.custom_saved_tensors
         A, B, X, mask = ctx.saved_tensors
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])  # Must be reshape
-        X = X.reshape(-1, X.shape[-1])  # Must be reshape
+        X = X.reshape(-1, hd)
         if mask is not None:
             mask = mask.reshape(-1, hd)
         dtype = X.dtype
@@ -2255,7 +2299,7 @@ class LoRA_W(torch.autograd.Function):
             del W
             _add_lora_dX(dX, y_dB, A, S, mask, ctx.dropout_p)
 
-        return dX.view(batch, seq_len, hd), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
+        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
 
 
 def apply_lora_o(self, X):

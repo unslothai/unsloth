@@ -526,7 +526,18 @@ def _fp8_lora_state(base_layer, W):
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is None or W.requires_grad:
         return None
+    if getattr(type(state), "_unsloth_int8_nf4", False):
+        # W is the state's proxy; the codes follow the packed 4-bit master.
+        return state.refresh(base_layer.weight)
     return state.refresh(W)
+
+
+def _int8_nf4_proxy(base_layer, W):
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
+        if state.refresh(base_layer.weight).wq is not None:
+            return state.proxy
+    return W
 
 
 def _is_packed_state(quant_state):
@@ -544,6 +555,8 @@ def get_lora_parameters(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None:
+        W = _int8_nf4_proxy(base_layer, W)
 
     # Optionally apply fake quantization to base layer weights for QAT.
     if hasattr(base_layer, "weight_fake_quantizer"):
@@ -615,7 +628,7 @@ def get_lora_parameters(proj):
     )
 
 
-def get_lora_parameters_bias(proj):
+def get_lora_parameters_bias(proj, _master = False):
     localize = proj.__dict__.get("_unsloth_tp_local")
     if localize is not None:
         return localize(proj, bias = True)
@@ -623,6 +636,8 @@ def get_lora_parameters_bias(proj):
     base_layer = getattr(proj, "base_layer", proj)
     packed = _packed_base(base_layer)
     W = base_layer.weight if packed is None else packed[0]
+    if packed is None and not _master:
+        W = _int8_nf4_proxy(base_layer, W)
 
     W_quant = getattr(W, "quant_state", None)
     if W_quant is None:
@@ -672,6 +687,20 @@ def get_lora_parameters_bias(proj):
         proj.scaling[adapter],
         base_layer.bias,
     )
+
+
+def get_lora_master_parameters_bias(proj):
+    base_layer = getattr(proj, "base_layer", proj)
+    state = base_layer.__dict__.get("_unsloth_fp8_lora")
+    if state is None or not getattr(type(state), "_unsloth_int8_nf4", False):
+        return get_lora_parameters_bias(proj)
+    # The state stays attached: a forward running beside the read still finds it.
+    W, W_quant, A, B, s, bias = get_lora_parameters_bias(proj, _master = True)
+    if W_quant is None or W_quant is state:
+        W_quant = state.quant_state
+    if W.device != state.device:
+        W = W.data.to(state.device)
+    return W, W_quant, A, B, s, bias
 
 
 def _unpack_quant_state(quant_state):
@@ -767,6 +796,15 @@ if (
             _ROCM_SKINNY_LINEAR = True
     except Exception:
         pass
+_INT8_DECODE = False
+try:
+    from . import int8_decode as _int8_decode_mod
+    if _int8_decode_mod.enabled() and _int8_decode_mod.triton is not None:
+        from .int8_lora import Int8LoRABaseState as _Int8LoRABaseState
+        _int8_decode_for_state = _int8_decode_mod.decode_linear_for_state
+        _INT8_DECODE = True
+except Exception:
+    pass
 _current_device = torch.cuda.current_device
 if (
     DEVICE_TYPE in ("cuda", "hip")
@@ -2326,6 +2364,24 @@ def fast_linear_forward(
         return result
 
     lora_cast = None
+    if (
+        _INT8_DECODE
+        and temp_lora is None
+        and type(W_quant) is _Int8LoRABaseState
+        and not _is_compiling()
+        and (lora_A is None or lora_B is not None)
+        and not (
+            torch.is_grad_enabled()
+            and lora_A is not None
+            and (lora_A.requires_grad or lora_B.requires_grad)
+        )
+    ):
+        A, B = _fast_lora_weights(lora_A, lora_B, X.dtype) if lora_A is not None else (None, None)
+        fused = _int8_decode_for_state(W_quant, X, A, B, lora_S, out)
+        if fused is not None:
+            if bias is not None:
+                fused += bias
+            return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
         # gfx11 ROCm / L4: base GEMM + LoRA in one launch (rocBLAS skinny GEMMs, cuBLAS rank-r GEMMs are slow
         # there). Decided before the LoRA cast: other devices cast once below, and trainable adapters under grad
@@ -2752,7 +2808,7 @@ def matmul_lora(
 
     if X.dim() == 3:
         batch, seq_len, d = X.shape
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, X.shape[-1])
         reshape = True
     else:
         reshape = False

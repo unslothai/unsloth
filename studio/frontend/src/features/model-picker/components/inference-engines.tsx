@@ -3,6 +3,7 @@
 
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -19,12 +20,22 @@ import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import { useLocale, useT } from "@/i18n";
-import { isEngineGpuDevice, useGpuDevices } from "@/hooks/use-gpu-info";
+import {
+  type GpuIndexKind,
+  isEngineGpuDevice,
+  useGpuDevices,
+} from "@/hooks/use-gpu-info";
+import { useSystemInfo } from "@/hooks/use-system";
 import { formatGiB } from "@/lib/memory/format";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
-import { engineDisplayName, isStackEngine } from "@/lib/managed-engine";
+import {
+  engineDisplayName,
+  engineGpusPickable,
+  engineStage,
+  isStackEngine,
+} from "@/lib/managed-engine";
 import {
   type EngineStatus,
   hasPrecisionChoice,
@@ -348,6 +359,26 @@ function StrataFullInstallNotice({
   );
 }
 
+function EngineStageBadge({
+  engine,
+  className,
+}: {
+  engine: string;
+  className?: string;
+}) {
+  const t = useT();
+  const stage = engineStage(engine);
+  if (!stage) return null;
+  return (
+    <Badge
+      variant="secondary"
+      className={cn("h-4 px-1.5 text-ui-10 text-muted-foreground", className)}
+    >
+      {t(stage === "alpha" ? "shell.alpha" : "shell.beta")}
+    </Badge>
+  );
+}
+
 export function InferenceEnginesSection({
   ref,
 }: { ref?: Ref<HTMLElement> } = {}) {
@@ -382,6 +413,7 @@ export function InferenceEnginesSection({
         <SettingsRow
           key={engine.engine}
           label={nameOf(engine)}
+          badge={<EngineStageBadge engine={engine.engine} />}
           description={engineNote(engine)}
         >
           <EngineInstall engine={engine} management={true} />
@@ -438,13 +470,15 @@ export function InferenceEnginePicker({
   onGpuMemoryUtilizationChange: (fraction: number | null) => void;
   seed?: number | null;
   onSeedChange: (seed: number | null) => void;
-  onGpuChange: (ids: number[]) => void;
+  // Physical cards, or CUDA devices on an R570+ MIG host: the kind the listed cards carry.
+  onGpuChange: (ids: number[], indexKind: GpuIndexKind | null) => void;
   isGguf?: boolean;
 }) {
   const { engines: allEngines, error } = useEngines();
   const engines = enginesForModel(allEngines, { isGguf });
   const t = useT();
   const devices = useGpuDevices(true)?.filter(isEngineGpuDevice);
+  const gpuPickable = engineGpusPickable(isGguf, useSystemInfo());
   // The backend's default for an unpicked GPU, so a first pick cannot keep a hidden GPU 0.
   const selectedGpuIds = gpuIds?.length
     ? gpuIds
@@ -511,6 +545,10 @@ export function InferenceEnginePicker({
                   disabled={!!engine.unsupported_reason}
                 >
                   {nameOf(engine)}
+                  <EngineStageBadge
+                    engine={engine.engine}
+                    className="in-data-[slot=select-trigger]:hidden"
+                  />
                   {engine.installed
                     ? ""
                     : ` (${t("managedEngines.installRequired")})`}
@@ -538,7 +576,7 @@ export function InferenceEnginePicker({
               {t("managedEngines.scope")}
             </p>
           )}
-          {!isGguf && devices && devices.length > 0 && (
+          {gpuPickable && devices && devices.length > 0 && (
             <div
               role="group"
               aria-label={t("managedEngines.gpu")}
@@ -570,6 +608,7 @@ export function InferenceEnginePicker({
                             : selectedGpuIds.filter(
                                 (id) => id !== device.index,
                               ),
+                          device.indexKind,
                         )
                       }
                     />
