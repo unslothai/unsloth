@@ -62,3 +62,21 @@ def test_ple_packed_call_drops_decoder_kwargs():
     assert torch.equal(module.ple_embedding.forward(ids, None, output_router_logits = True), ids * 2)
     assert seen == [("conv", {}), ("embedding", {})]
     assert module._unsloth_varlen_conv_hit and module._unsloth_varlen_embedding_hit
+
+
+def test_ple_packed_output_and_varlen_carry_dynamic_marks():
+    from unsloth.utils.packing import _mark_varlen_dynamic
+
+    module = _module([])
+    varlen = (
+        torch.tensor([0, 2, 4], dtype = torch.int32),
+        torch.tensor([[0, 0, 1, 1]], dtype = torch.int32),
+    )
+    _mark_varlen_dynamic(varlen)
+    assert getattr(varlen[0], "_dynamo_weak_dynamic_indices", set()) == {0}
+    assert getattr(varlen[1], "_dynamo_weak_dynamic_indices", set()) == {1}
+    module._unsloth_varlen = varlen
+    out = module._short_conv(torch.zeros(1, 4, 2), None)
+    ids = module.ple_embedding.forward(torch.ones(1, 4, dtype = torch.long), None)
+    assert 1 in getattr(out, "_dynamo_weak_dynamic_indices", set())
+    assert 1 in getattr(ids, "_dynamo_weak_dynamic_indices", set())
