@@ -1721,8 +1721,7 @@ def ep_sync_expert_grads(model):
 
 
 def _copy_reduced_bucket(tensors, flat):
-    """Copy a reduced flat bucket back into its gradients in place (the optimizer's grad objects stay): one
-    _foreach_copy_ for the bucket instead of a Python copy_ per tensor (thousands for per-expert LoRA lists)."""
+    """In place: the optimizer holds these grad objects, so never rebind p.grad here."""
     from torch._utils import _unflatten_dense_tensors
 
     views = _unflatten_dense_tensors(flat, tensors)

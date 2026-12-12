@@ -112,7 +112,6 @@ def _case_buckets(rank, world, tmp):
                     epn.ep_sync_expert_grads(model)
                 finally:
                     dist.all_reduce, torch._foreach_copy_ = real, real_copy
-                # Written back in place: the optimizer's grad objects stay.
                 out["grads_kept"] &= all(
                     p.grad is before[k] for k, p in epn._ep_params(model) if k in before
                 )
@@ -206,7 +205,6 @@ def test_replica_sum_in_bounded_buckets_is_bitwise_the_one_buffer_sum():
             assert step["expert_grads"] > 0 and step["grads_equal"] and step["params_equal"], step
             assert step["largest_grad"] > CAP, step  # an oversized stack is reduced in place
         assert r["in_place"] > 0, r
-        # Multi-gradient buckets are written back with one _foreach_copy_ each, into the same grad tensors.
         assert r["foreach_copies"] > 0 and r["grads_kept"], r
         assert 0 < r["max_staging"] <= CAP, r["max_staging"]
         assert r["none_grad_kept"] and r["others_summed"], r

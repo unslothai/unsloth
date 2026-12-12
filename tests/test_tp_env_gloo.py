@@ -900,7 +900,6 @@ def test_dp_average_caps_buckets_and_matches_per_tensor_mean():
         assert all(res["equal"]) and all(res["dtypes"]), res
         # An uncapped flatten makes one buffer per dtype (3 all-reduces); a 64-byte cap must split them.
         assert res["reduces"] > 3, res
-        # bf16 / fp32 buckets of several gradients: one _foreach_copy_ each, into the same grad tensors.
         assert res["foreach_copies"] and min(res["foreach_copies"]) > 1 and res["grads_kept"], res
 
 
