@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A patched FP8Linear with a non-128 block size tags weight / weight_scale with it, and the block kernels read
-the tag. torch 2.10 compiles FP8BlockQuantLinear.forward without its inputs' Python attributes, so a compiled
-layer fell back to 128x128: 32 wrong output channels per row and a wrong dX (or a ValueError), silently. The tag
-is now read before the autograd.Function and passed in."""
+"""Non-128 block sizes must survive torch.compile: torch 2.10 drops the weight / weight_scale block_size tags."""
 
 import pytest
 import torch
@@ -30,7 +27,6 @@ def test_imports_this_tree():
 
 
 def test_explicit_block_size_overrides_missing_tags():
-    # Untagged tensors, as a compiled forward on torch 2.10 sees them: the passed block size must be used.
     w = torch.ones(180, 100).to(torch.float8_e4m3fn)
     s = torch.tensor([[1.0], [2.0]])
     X = torch.ones(3, 100, requires_grad = True)
@@ -64,7 +60,6 @@ def test_compiled_layer_keeps_a_non_128_block(rows, block, warm):
 
 @pytest.mark.parametrize("rows, block", [(180, 96), (200, 64)])
 def test_fbgemm_block_linear_keeps_a_non_128_block(rows, block):
-    # fp8_fbgemm_block_linear is itself torch.compiled, so on torch 2.10 its autograd.Function lost the tag too.
     torch._dynamo.reset()
     w = torch.ones(rows, 100).to(torch.float8_e4m3fn)
     r = -(-rows // block)

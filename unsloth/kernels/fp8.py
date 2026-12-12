@@ -2139,8 +2139,6 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         weight_scale,
         block_size = None,
     ):
-        # block_size: the caller's tag. torch 2.10 compiles this forward without the Python attributes of its
-        # tensor inputs, so a non-128 block read off weight / weight_scale here fell back to 128x128.
         m, n = weight.shape
 
         if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
@@ -2220,7 +2218,6 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         )
         grad_X = torch_matmul(grad_output, W_deq)
         del W_deq
-        # One None per non-X input: block_size is optional, so apply() may get 3 or 4 inputs.
         return (grad_X,) + (None,) * (len(ctx.needs_input_grad) - 1)
 
 
@@ -2992,7 +2989,7 @@ class FP8_fbgemm_block_linear(torch.autograd.Function):
         orig_shape = X.shape
         X = X.reshape(-1, X.shape[-1])  # reshape, not view: X may be strided
 
-        # block_size: the caller's tag, as for FP8BlockQuantLinear (torch 2.10 drops it in here).
+        # block_size: the caller's tag; torch 2.10 compile drops the weight / weight_scale tags read below.
         bs_n, bs_k = (
             block_size
             or getattr(weight, "block_size", None)
