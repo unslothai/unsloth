@@ -4564,30 +4564,25 @@ def _check_vocab_labels(labels, vocab):
         )
 
 
-def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
-    """Summed cross entropy of one chunk of tokens from this rank's vocab slice (every rank gets the same)."""
+def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width, max_cache):
+    """Checkpoint the projection and local statistics, retaining only the global row maxima for replay."""
     logits = _vocab_head_local(head, x).float()
     if scale:
         logits = logits * scale
     if softcap:
         logits = softcap * torch.tanh(logits / softcap)
     with torch.no_grad():
-        m = _all_reduce_max(logits.amax(-1), group)
+        if max_cache:
+            m = max_cache[0]
+        else:
+            m = _all_reduce_max(logits.amax(-1), group)
+            if max_cache is not None:
+                max_cache.append(m)
     valid = labels != -100
     local = labels - lo
     owned = valid & (local >= 0) & (local < width)
     picked = logits.gather(-1, torch.where(owned, local, 0).unsqueeze(-1)).squeeze(-1)
-    if _vocab_ce_compact():
-        # Both partials are SUM over one group: stack them into a single all-reduce.
-        partial = torch.stack(
-            (torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0))
-        )
-        sum_exp, target = reduce_from_tp(partial, group).unbind(0)
-    else:
-        sum_exp = reduce_from_tp(torch.exp(logits - m.unsqueeze(-1)).sum(-1), group)
-        target = reduce_from_tp(torch.where(owned, picked, 0.0), group)
-    lse = m + torch.log(sum_exp)
-    return torch.where(valid, lse - target, 0.0).sum()
+    return m, torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0), valid
 
 
 def vocab_parallel_active(head) -> bool:
@@ -4663,7 +4658,7 @@ def vocab_parallel_cross_entropy(
     total = None
     for start in range(0, x.shape[0], chunk_tokens):
         xs, ls = x[start : start + chunk_tokens], labels[start : start + chunk_tokens]
-        part = checkpoint(
+        m, mass, picked, valid = checkpoint(
             _vocab_ce_chunk,
             head,
             xs,
@@ -4673,8 +4668,17 @@ def vocab_parallel_cross_entropy(
             group,
             lo,
             width,
+            None if torch.compiler.is_compiling() else [],
             use_reentrant = False,
         )
+        # Keep the small SUM reductions outside checkpoint replay. Only local logits need recomputing.
+        if _vocab_ce_compact():
+            sum_exp, target = reduce_from_tp(torch.stack((mass, picked)), group).unbind(0)
+        else:
+            sum_exp = reduce_from_tp(mass, group)
+            target = reduce_from_tp(picked, group)
+        lse = m + torch.log(sum_exp)
+        part = torch.where(valid, lse - target, 0.0).sum()
         total = part if total is None else total + part
     if torch.is_tensor(n_items):
         n_items = n_items.to(total.device)

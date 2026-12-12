@@ -124,7 +124,7 @@ def cells(full = None):
         if group.startswith("cuda"):
             add(group, "qwen4_35b_a3b_iq3xxs", 12, 3, 32, "i22854")
     for group in ("cuda-linux", "cuda-win"):
-        for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+        for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
                 add(group, model, 8, gen, 64, "x8c64")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")

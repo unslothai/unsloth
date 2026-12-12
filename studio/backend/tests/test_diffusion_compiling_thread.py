@@ -127,6 +127,29 @@ def test_ltx25_row_index_path_engages_while_another_thread_compiles(monkeypatch,
     assert parked_compile == {"global": True, "thread": True}
 
 
+@torch.no_grad()
+def test_ltx2_deferred_columns_engage_while_another_thread_compiles(monkeypatch, parked_compile):
+    from types import SimpleNamespace
+
+    from core.inference import video_ltx2_vae_tiles as vt
+
+    z = torch.randn(1, 3, 17, 6, 40, generator = torch.Generator().manual_seed(7))
+    vae = SimpleNamespace(
+        decoder = lambda part, temb, causal: (part + part[..., :1]).to(torch.bfloat16),
+        spatial_compression_ratio = 1,
+    )
+    monkeypatch.setenv(vt.DEFER_COLUMNS_ENV, "0")
+    ref = vt._decode_tiles(vae, z, 5, False, 6, 24, True)
+    blended = []
+    orig = vt._blend_columns
+    monkeypatch.setattr(vt, "_blend_columns", lambda *a, **k: blended.append(1) or orig(*a, **k))
+    monkeypatch.setenv(vt.DEFER_COLUMNS_ENV, "1")
+    got = vt._decode_tiles(vae, z, 5, False, 6, 24, True)
+    assert blended == [1]
+    assert torch.equal(got.view(torch.uint8), ref.view(torch.uint8))
+    assert parked_compile == {"global": True, "thread": True}
+
+
 def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
     from core.inference.diffusion_compiling import is_compiling
 
