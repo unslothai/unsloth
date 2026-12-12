@@ -6586,6 +6586,17 @@ class _SliceReader:
         return self.handles[path]
 
     def shape(self, key):
+        if isinstance(key, _ConversionKey):
+            ckpt_key = key.group.sources[0][1]
+            shape = tuple(self._open(ckpt_key).get_slice(ckpt_key).get_shape())
+            targets = getattr(key.group.converter, "target_patterns", None) or ()
+            num_chunks = len(targets)
+            if not shape or num_chunks < 1 or shape[0] % num_chunks != 0:
+                raise _TensorByTensorUnsupported(
+                    f"Unsloth: checkpoint tensor '{ckpt_key}' {shape} cannot be evenly chunked into "
+                    f"{num_chunks} parts for '{key.target_name}'."
+                )
+            return (shape[0] // num_chunks,) + shape[1:]
         if isinstance(key, tuple):
             parts = [self.shape(source) for source in key[0]]
             tail = parts[0][1:]
@@ -6794,6 +6805,8 @@ def _checkpoint_aliases(
     if stacked_experts and converters:
         stack_sources = _expert_stack_sources(converters)
         for conv in converters:
+            if not _is_chunk_dim0_converter(conv):
+                continue
             for src in conv.source_patterns:
                 if src not in stack_sources:
                     converters_by_source.setdefault(src, []).append(conv)
@@ -6851,6 +6864,20 @@ def _checkpoint_aliases(
         for target_name in target_names:
             out[target_name] = _ConversionKey(group, target_name)
     return out
+
+
+def _is_chunk_dim0_converter(conv):
+    """True for single-source Chunk(dim=0) converters that can be sliced directly from safetensors."""
+    sources = getattr(conv, "source_patterns", None) or ()
+    targets = getattr(conv, "target_patterns", None) or ()
+    ops = getattr(conv, "operations", None) or ()
+    return (
+        len(sources) == 1
+        and len(targets) >= 1
+        and len(ops) == 1
+        and type(ops[0]).__name__ == "Chunk"
+        and getattr(ops[0], "dim", None) == 0
+    )
 
 
 def _match_converter(candidates, renamed_key, base_prefix):
@@ -6992,11 +7019,15 @@ def _fill_from_checkpoint(
                 return aliases[n]
         return None
 
-    ignore_missing_patterns = [
-        re.compile(pattern)
-        for mod in model.modules()
-        for pattern in (getattr(mod, "_keys_to_ignore_on_load_missing", None) or ())
-    ]
+    ignore_missing_patterns = (
+        [
+            re.compile(pattern)
+            for mod in model.modules()
+            for pattern in (getattr(mod, "_keys_to_ignore_on_load_missing", None) or ())
+        ]
+        if stacked_experts
+        else []
+    )
     pretrained_owners = {}
     for mod in model.modules():
         if callable(getattr(mod, "_init_weights", None)):
@@ -7016,14 +7047,11 @@ def _fill_from_checkpoint(
                 f"this model without sharded loading ({fallback})."
             )
         quantized_module = quantized.get(id(old))
-        if isinstance(key, _ConversionKey):
-            if quantized_module is not None:
-                raise _TensorByTensorUnsupported(
-                    f"Unsloth: {label} sharded loading cannot read quantized '{names[0]}' through a weight "
-                    f"converter; load this model without sharded loading ({fallback})."
-                )
-            slots.append((old, where, key, quantized_module))
-            continue
+        if isinstance(key, _ConversionKey) and quantized_module is not None:
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: {label} sharded loading cannot read quantized '{names[0]}' through a weight "
+                f"converter; load this model without sharded loading ({fallback})."
+            )
         stored = reader.shape(key)
         if quantized_module is not None:
             shape = (quantized_module.out_features, quantized_module.in_features)
