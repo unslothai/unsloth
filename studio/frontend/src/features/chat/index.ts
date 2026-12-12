@@ -16,7 +16,12 @@ export {
   type BackgroundTask,
   type BackgroundTaskLookup,
 } from "./background-tasks";
-export { listMcpServers, type McpServerConfig } from "./api/mcp-servers-api";
+export {
+  decodeMcpStdioCommand,
+  listMcpServers,
+  type McpServerConfig,
+} from "./api/mcp-servers-api";
+export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
   loadedChatPage,
