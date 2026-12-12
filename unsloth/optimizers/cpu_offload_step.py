@@ -443,8 +443,7 @@ def _load_moment(moment, key, state, shape):
 
 
 class _Q8Ranges:
-    """float32 reads of one saved 8-bit moment, decoded per range: the 4-bit encoder only slices it, so a
-    format change never holds both moments as whole float32 tensors (8 bytes per element of the weight)."""
+    """float32 reads of a saved 8-bit moment, decoded per range: the 4-bit encoder never gets a whole float32 moment."""
 
     __slots__ = ("codes", "absmax", "signed", "device")
 
@@ -471,7 +470,6 @@ class _Q8Ranges:
         first = start // BLOCK  # a column-aligned range can start inside a 256 block
         codes = _q8_codes(self.codes[first * BLOCK : stop])
         absmax = _q8_absmax(self.absmax[first : -(-stop // BLOCK)])
-        # q8_dequantize's lookup and scaling (same values bit for bit); an int32 index halves its scratch.
         out = _map(self.signed)[0].index_select(0, codes.int())
         full = out.numel() // BLOCK * BLOCK
         if full:

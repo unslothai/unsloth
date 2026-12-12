@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resuming 8-bit CPU step moments into 4-bit slots decodes the 8-bit codes one range at a time. The packed
-4-bit state must equal the dense decode bit for bit, and no whole-weight float32 moment may be allocated."""
-
 import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -18,7 +15,7 @@ def _q8_state(shape, seed):
     n = shape[0] * shape[1]
     m = torch.randn(n, generator = g) * 1e-3
     v = torch.rand(n, generator = g) ** 4 * 1e-5
-    v[: n // 7] = 0  # never stepped rows
+    v[: n // 7] = 0
     state = {"step": torch.tensor(5.0)}
     for key, x, signed in (("exp_avg", m, True), ("exp_avg_sq", v, False)):
         codes = torch.empty(n, dtype = torch.uint8)
@@ -51,11 +48,11 @@ def _same(a, b):
 def test_q8_into_q4_matches_dense_decode(monkeypatch, columns, shape, chunk, float_codes):
     monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_COLUMNS", columns)
     if chunk is not None:
-        # Small chunks take the range reader; one 384 row ranges start halfway into a 256 block.
+        # A chunk smaller than the tensor takes the range reader; a 384-wide row starts halfway into a 256 block.
         monkeypatch.setattr(A, "_CHUNK_ROWS_ELEMS", chunk)
     eps = 1e-8
     state = _q8_state(shape, seed = shape[0])
-    if float_codes:  # torch's load_state_dict casts codes to the weight dtype
+    if float_codes:
         state = {k: (t.float() if t.dtype == torch.uint8 else t) for k, t in state.items()}
     ref = _reference(state, shape, eps)
     st = C._new_q4(shape)
