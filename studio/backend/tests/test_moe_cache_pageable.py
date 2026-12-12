@@ -307,7 +307,7 @@ def _copy_kept_within(backend, cmd, env, avail_mib):
     assert backend._host_peak_estimate_bytes + 2 * GIB <= avail_mib * MIB
 
 
-@pytest.mark.parametrize("lock", [None, "setting", "extra_args"])
+@pytest.mark.parametrize("lock", [None, "setting", "extra_args", "no_reserve_strips_mlock"])
 def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, lock):
     # v0.1.933 skipped the copy when the full prompt cache left no room for it (#22854).
     _windows_hip(monkeypatch)
@@ -320,11 +320,18 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
         )
     elif lock == "extra_args":
         kwargs["extra_args"] = ["--mlock"]
+    elif lock == "no_reserve_strips_mlock":
+        # "No RAM reserve" strips the user's --mlock, so the launch prices the copy unlocked.
+        import utils.model_memory_settings as memory_settings
+        monkeypatch.setattr(
+            memory_settings, "capture_model_memory_settings", lambda publish: (False, True)
+        )
+        kwargs["extra_args"] = ["--mlock"]
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs)
     _rocm_cache_env.clear()
     backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib, **kwargs)
     # A page-locked launch prices the copy as the mapped peak plus every expert byte.
-    assert lc._argv_locks_pages(cmd) is (lock is not None)
+    assert lc._argv_locks_pages(cmd) is (lock in ("setting", "extra_args"))
     _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
     assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full_mib, lowered)
     assert backend._sized_cache_ram_flags == ["--cache-ram", lowered]
