@@ -651,8 +651,6 @@ def test_dense_fallback_pure_kd_keeps_one_gradient():
 
 @pytest.mark.parametrize("coef", [1.0, 0.5])
 def test_fused_pure_kd_builds_no_ce_gradient(coef, monkeypatch):
-    """The fused CE takes its gradient in forward. coef 1 (the default) only logs CE, so it runs without grad:
-    same loss, logged CE / KD and LoRA grads as the grad-on call, which a mixed coef still makes."""
     from unsloth_zoo.fused_losses import fused_linear as fl
 
     real, modes = fl.fused_linear_cross_entropy, []
@@ -671,7 +669,6 @@ def test_fused_pure_kd_builds_no_ce_gradient(coef, monkeypatch):
         )
         student.train()
         if arm == "grad_on":
-            # The pre-change behaviour: CE always under grad.
             monkeypatch.setattr(
                 fl, "fused_linear_cross_entropy", lambda *a, **k: torch.enable_grad()(real)(*a, **k)
             )
