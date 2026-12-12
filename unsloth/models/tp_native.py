@@ -9003,7 +9003,14 @@ def _dp_gather_rows(t, size, group):
     gather_into = getattr(dist, "all_gather_single", None) or getattr(
         dist, "all_gather_into_tensor", None
     )
-    if gather_into is not None and t.numel() and dist.get_backend(group) in ("nccl", "gloo"):
+    # Substring match: a mixed default group reports "cpu:gloo,cuda:nccl".
+    backend = str(dist.get_backend(group)).lower()
+    if (
+        gather_into is not None
+        and t.numel()
+        and "mpi" not in backend
+        and ("nccl" in backend or "gloo" in backend)
+    ):
         out = t.new_empty((size * t.shape[0], *t.shape[1:]))
         gather_into(out, t, group = group)
         return out
