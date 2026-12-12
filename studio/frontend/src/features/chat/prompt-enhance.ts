@@ -10,6 +10,7 @@ import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
 import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
 import { isExternalModelId } from "./external-providers";
+import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { buildTitleRequest } from "./utils/chat-title";
 
@@ -152,8 +153,6 @@ const SYSTEM_PROMPT = [
   "Reply with the rewritten draft only, with no preamble, explanation or surrounding quotes.",
 ].join(" ");
 
-const MAX_TOKENS = 2048;
-
 function deltaText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -193,11 +192,10 @@ export async function enhancePrompt(
   const stream = streamChatCompletions(
     {
       ...base,
-      // A provider's own minimum can sit above this cap.
-      max_tokens: Math.max(
-        base.max_tokens ?? 0,
-        MAX_TOKENS,
-        isExternalModelId(model) ? 0 : draft.length,
+      max_tokens: enhanceMaxTokens(
+        isExternalModelId(model),
+        base.max_tokens,
+        draft.length,
       ),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },

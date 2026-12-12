@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enhanceMaxTokens } from "../src/features/chat/utils/enhance-max-tokens.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const MENU = readSrc("components/assistant-ui/prompt-enhance-menu.tsx");
@@ -164,10 +165,13 @@ test("a pasted chip alone enables Enhance prompt", () => {
   assert.match(THREAD, /disabled=\{!modelLoaded \|\| !composerHasDraft \|\|/);
 });
 
-test("a long local draft gets a token budget that fits its rewrite", () => {
-  const options = readSrc("features/chat/prompt-enhance.ts");
+test("a long local draft leaves the budget to the window, not its length", () => {
   assert.match(
-    options,
-    /max_tokens: Math\.max\(\n\s+base\.max_tokens \?\? 0,\n\s+MAX_TOKENS,\n\s+isExternalModelId\(model\) \? 0 : draft\.length,\n\s+\),/,
+    readSrc("features/chat/prompt-enhance.ts"),
+    /max_tokens: enhanceMaxTokens\(\n\s+isExternalModelId\(model\),\n\s+base\.max_tokens,\n\s+draft\.length,\n\s+\),/,
   );
+  assert.equal(enhanceMaxTokens(false, 24, 8000), undefined);
+  assert.equal(enhanceMaxTokens(false, 24, 500), 2048);
+  assert.equal(enhanceMaxTokens(true, 24, 8000), 2048);
+  assert.equal(enhanceMaxTokens(true, 4096, 100), 4096);
 });
