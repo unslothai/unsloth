@@ -456,8 +456,6 @@ class _LargestFloat32(torch.utils._python_dispatch.TorchDispatchMode):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("columns", [False, True])
 def test_dense_to_4bit_streams_moments_bitwise(monkeypatch, columns, dtype):
-    # A dense restore converts m and sqrt(v) one chunk at a time (not a whole float32 copy each), with the
-    # same codes, scales and column maxima as converting the whole tensor, and leaves the inputs untouched.
     torch.manual_seed(117)
     p = torch.nn.Parameter(torch.empty(40, 256))
     opt = A.AdamW4bit([p])

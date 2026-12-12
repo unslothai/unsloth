@@ -552,12 +552,11 @@ def _quantize_4bit(m, v, st, table, eps, seed):
     tab = table.to(st["m_scale"].device)
     lv = tab[32:48]
     n = m.numel()
-    # Moments are converted one chunk at a time: a whole float32 copy of a large weight's m and sqrt(v) on the
-    # target device would be the peak of a dense restore.
+    # Chunked so a dense restore never materializes a whole float32 copy of m or sqrt(v).
     m, v = m.reshape(-1), v.reshape(-1)
     cols = st["v_col"].numel() if "v_col" in st else 0
     if cols:
-        # Column maxima are reduced where v lives; clamp and sqrt are monotone, so sqrt(max) == max(sqrt).
+        # clamp and sqrt are monotone, so sqrt(max) == max(sqrt).
         col = torch.zeros(cols, dtype = torch.float32, device = v.device)
         for e0, e1 in _chunks(n, cols):
             col = torch.maximum(col, v[e0:e1].view(-1, cols).amax(0).float())
