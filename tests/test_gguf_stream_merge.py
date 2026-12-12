@@ -827,7 +827,9 @@ def test_lora_delta_added_in_row_and_column_blocks_matches_the_whole_delta():
         torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
 
 
-def test_lora_delta_falls_back_to_float32_when_float64_blocks_outgrow_the_tile(monkeypatch):
+def test_lora_delta_falls_back_to_float32_once_per_tensor_when_float64_blocks_outgrow_the_tile(
+    monkeypatch,
+):
     # Rank 2048 beside a 128 x 4096 tile: the float64 copies of A and B would pass the float32 path's buffers.
     gen = torch.Generator().manual_seed(0)
     rows, cols, rank = 128, 4096, 2048
@@ -849,9 +851,17 @@ def test_lora_delta_falls_back_to_float32_when_float64_blocks_outgrow_the_tile(m
     )
     weight = torch.zeros(rows, cols)
     sm._add_lora_delta(weight, layer, ("a",), torch.device("cpu"), slice(0, rows))
-    monkeypatch.undo()
     assert torch.float64 not in dtypes
     torch.testing.assert_close(weight, sm._lora_delta(layer, ("a",), "cpu"), rtol = 1e-5, atol = 1e-6)
+    # The same rows as the short last tile of a 4096-row tensor keep the float64 delta its full tiles chose.
+    dtypes.clear()
+    weight = torch.zeros(rows, cols)
+    sm._add_lora_delta(weight, layer, ("a",), torch.device("cpu"), slice(0, rows), 4096)
+    monkeypatch.undo()
+    assert torch.float64 in dtypes
+    whole = sm._lora_delta(layer, ("a",), "cpu")
+    assert int((weight != whole).sum()) <= 2
+    torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
 
 
 @pytest.mark.parametrize("split", (False, True))

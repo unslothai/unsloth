@@ -984,15 +984,24 @@ def _lora_delta(
     return delta
 
 
-def _add_lora_delta(weight, layer, adapters, device, rows):
+def _add_lora_delta(
+    weight,
+    layer,
+    adapters,
+    device,
+    rows,
+    tile_rows = None,
+):
     """`weight += _lora_delta(...)` for `rows`, one adapter at a time and in float64 blocks of at most an eighth of
     this tile. LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a
     short tile). Each factor moves once per tile in its stored dtype and is cast per block, and only one adapter's
     factors are on the device at a time, so the buffers stay under the float32 path's whole-tile delta and its scaled
     copy, whatever the shape, rank or number of adapters. An adapter whose float64 blocks would still exceed the tile
     (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32 delta instead, so its rows can
-    round differently across tile sizes."""
+    round differently across tile sizes. `tile_rows` (the tensor's full tile) makes that choice once per tensor, so a
+    short last tile cannot switch precision."""
     n, cols = weight.shape
+    budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
     # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
     total = weight if len(adapters) <= 1 else torch.empty_like(weight)
     for index, adapter in enumerate(adapters):
@@ -1003,7 +1012,10 @@ def _add_lora_delta(weight, layer, adapters, device, rows):
         row_block = max(1, min(n, (n * cols // 8) // col_block))
         rank = int(A.shape[0])
         dtype = _delta_dtype(device)
-        if rank * col_block + row_block * (rank + col_block) > max(n * cols, _FLOAT64_DELTA_FLOOR):
+        full = tile_rows or n
+        full_col = min(cols, max(256, full * cols // (16 * max(1, rank))))
+        full_row = max(1, min(full, (full * cols // 8) // full_col))
+        if rank * full_col + full_row * (rank + full_col) > budget:
             dtype = torch.float32
         for col in range(0, cols, col_block):
             col_part = slice(col, min(col + col_block, cols))
@@ -1140,7 +1152,7 @@ def _write_rotary_tensor(
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            _add_lora_delta(weight, layer, adapters, device, part)
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
             _check_encodable(weight, info)
             blocks = quantize_rows(weight, info["type"])
             del weight
@@ -1220,7 +1232,7 @@ def _write_merged_tensor(
             weight = _effective_weight(
                 packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
             )
-            _add_lora_delta(weight, layer, adapters, device, part)
+            _add_lora_delta(weight, layer, adapters, device, part, min(step, rows))
             _check_encodable(weight, info)
             blocks = quantize_rows(weight, info["type"])
             del weight
