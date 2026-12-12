@@ -220,7 +220,7 @@ def test_each_runtime_profile_covers_its_measured_peak(
         # #16627's 10 GB card (about 9.4 GiB free) fits these two on CUDA.
         ("yue2", 4531978293, 9.23, 9.51),
         ("stable_audio", 5834365856, 9.32, 10.43),
-        ("qwen3_tts", int(1.854 * GIB), 7.22, 10.91),
+        ("qwen3_tts", int(1.854 * GIB), 6.78, 10.91),
         ("chatterbox", int(1.945 * GIB), 6.08, 5.74),
     ],
 )
@@ -248,6 +248,26 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     assert af.estimate_resident_gb(int(9.5 * gb), "neutts") == at_9_5
     assert af.estimate_resident_gb(10581659618, "vibevoice") == 21.33
     assert af.estimate_resident_gb(12 * gb, "vibevoice") == 31.5
+
+
+@pytest.mark.parametrize(
+    "size_gib, expected",
+    [
+        # 0.6B Q8_0 / BF16 (#22815): their own line, so an 8 GB card with ~0.9 GB in use fits Q8_0.
+        (1.854, 6.78),
+        (2.343, 7.27),
+        # 1.7B packages keep the line they had.
+        (2.51, 8.2),
+        (2.624, 8.38),
+        (4.232, 10.79),
+        # Past the last line's measured size, the larger of it and the generic formula.
+        (5.0, 14.0),
+    ],
+)
+def test_qwen3_tts_sizes_each_package_from_its_own_line(monkeypatch, size_gib, expected):
+    monkeypatch.setattr(af, "_runtime_backend", lambda: "cuda")
+    monkeypatch.setattr(af, "_may_have_pre_ampere_nvidia_card", lambda: False)
+    assert af.estimate_resident_gb(int(size_gib * GIB), "qwen3_tts") == expected
 
 
 def test_the_runtime_backend_is_the_installed_servers(monkeypatch):

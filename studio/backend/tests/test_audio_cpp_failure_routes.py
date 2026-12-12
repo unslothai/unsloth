@@ -173,6 +173,10 @@ def test_with_nothing_to_unload_the_refusal_reads_the_cards_free_memory(monkeypa
         # #22049: VibeVoice 7B Q8_0 on a 24 GB card with nothing else loaded.
         ("vibevoice", 9.855, 23.0, True),
         ("vibevoice", 9.855, 20.0, False),
+        # #22815: Qwen3-TTS 0.6B Q8_0 on an 8 GB card with about 0.9 GB in use; 1.7B Q8_0 still not.
+        ("qwen3_tts", 1.854, 7.17, True),
+        ("qwen3_tts", 1.854, 6.7, False),
+        ("qwen3_tts", 2.624, 7.17, False),
         # Families whose measured peak is above the generic formula are refused where it fit.
         ("voxcpm2", 2.75, 9.5, False),
         ("neutts", 2.75, 9.5, True),
