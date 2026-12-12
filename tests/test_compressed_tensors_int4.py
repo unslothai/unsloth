@@ -975,7 +975,9 @@ def test_tinygemm_repack_swaps_nibbles_in_bytes():
     import unsloth.kernels.int4_packed as ip
 
     if not hasattr(torch, "_convert_weight_to_int4pack"):
-        pytest.skip("needs torch's tinygemm converter")
+        pytest.skip(
+            reason = "torch build lacks _convert_weight_to_int4pack, so there is no tinygemm repack to test"
+        )
     N, K = 2048, 4096
     words, _, _ = _random_words(N, K, 128, True)
     # Reference: every byte widened to int32 before its two nibbles trade places.
