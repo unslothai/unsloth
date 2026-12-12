@@ -1544,6 +1544,34 @@ def test_a_cancel_during_the_upsample_skips_stage_two():
     assert len(pipe.calls) == 1
 
 
+def test_upsampler_partial_move_rolls_back_before_retry(monkeypatch):
+    import torch
+
+    class Partial(_OffloadedUpsampler):
+        other = torch.device("meta")
+
+        def to(self, device):
+            super().to(device)
+            if len(self.moves) == 1:
+                raise torch.OutOfMemoryError("second parameter")
+            self.other = self.param.device
+            return self
+
+        def __call__(self, latents):
+            assert self.param.device == self.other == latents.device
+            return super().__call__(latents)
+
+    up = Partial()
+    pipe = _FakePipe(SimpleNamespace(keep_tokens = None))
+    with pytest.raises(torch.OutOfMemoryError, match = "second parameter"):
+        v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 1
+    assert up.param.device == up.other == torch.device("meta")
+    v25.render(pipe, _kwargs(), dev = False, upsampler = up)
+    assert len(pipe.calls) == 3
+    assert up.moves == [torch.device("cpu"), torch.device("meta")] * 2
+
+
 def test_an_offloaded_upsampler_goes_back_where_it_was():
     import torch
 

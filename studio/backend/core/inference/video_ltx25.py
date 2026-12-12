@@ -2503,9 +2503,10 @@ def _render(
             # Saved before the move: Module.to() swaps the parameter's storage in place, so param.device follows it.
             home = param.device
             moved = home != video_latents.device
-            if moved:
-                upsampler.to(video_latents.device)
             try:
+                if moved:
+                    # Inside the try: Module.to can move the first parameters before a later allocation fails.
+                    upsampler.to(video_latents.device)
                 # ``dtype`` reads a per-layer cast's compute dtype (fp16-card low-RAM route), else the weights'
                 stage1_latents = video_latents.to(getattr(upsampler, "dtype", None) or param.dtype)
                 if stage1_latents.shape[0] > 1:
