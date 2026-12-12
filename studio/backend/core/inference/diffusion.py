@@ -7765,12 +7765,17 @@ class DiffusionBackend:
             logger.debug("diffusion.replicas: measurement skipped (%s)", exc)
 
     def card_replicas_serving(self) -> bool:
-        """This load plans one-card copies on other cards: requests are not coalesced into one call."""
+        """Requests are not coalesced into one call while a planned one-card copy may still serve."""
         with self._card_replicas_lock:
             record = self._card_replicas_next
-            return bool(
+            if not (
                 record is not None and record.plan is not None and record.token == self._load_token
-            )
+            ):
+                return False
+            pool = self._card_replica_pool
+            if pool is None or pool.closed or pool.state is not self._state:
+                return True
+            return pool.may_serve_on_a_replica()
 
     def _stop_card_replicas(self) -> None:
         with self._card_replicas_lock:
