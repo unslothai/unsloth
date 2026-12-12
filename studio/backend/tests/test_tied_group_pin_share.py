@@ -137,7 +137,6 @@ def test_the_kill_switch_pins_each_group_again(monkeypatch):
 
 def test_a_refused_registration_falls_back_per_group_without_failing(monkeypatch):
     pins, (a, b), emb, lin, before, pinner = _run(monkeypatch, fast = True, refuse = True)
-    # each group falls back to the allocator pin of its own view, as before
     assert pins.calls == 3
     assert torch.equal(a.cpu_param_dict[emb], before["emb"])
     assert torch.equal(b.cpu_param_dict[emb], before["emb"])

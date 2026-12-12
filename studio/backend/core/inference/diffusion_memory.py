@@ -10327,9 +10327,8 @@ class _GroupPinner:
         return min(need, max(0, int(cap) - int(self.pinned)))
 
     def _tied_pin_sharer(self, arena: Any) -> Callable[[Any, Any, Callable[[Any], Any]], Any]:
-        """``pin(tensor, src, make)``: ``make(src)``, except that a Parameter tied across admitted groups (each group's
-        dict holds its own view of the one host storage) reuses the first group's pinned copy or pending future.
-        Both dicts then point at one pinned tensor, which lives while either group does."""
+        """``pin(tensor, src, make)`` = ``make(src)``, except a Parameter tied across admitted groups reuses the first
+        group's pinned copy (or pending future), so both dicts hold one pinned tensor that lives while either does."""
         import torch
 
         def plain(tensor: Any, src: Any, make: Callable[[Any], Any]) -> Any:
