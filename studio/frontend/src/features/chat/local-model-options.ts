@@ -53,7 +53,7 @@ export function chatLocalModelOptions(
     if (
       model.partial ||
       model.companion_prefetch === true ||
-      model.capabilities?.can_chat === false ||
+      (!model.audio_type && model.capabilities?.can_chat === false) ||
       (!CHAT_LOCAL_SOURCES.has(model.source) && !isCustomHfCache) ||
       (isCustomHfCache && !model.audio_type && !isChatTask(model.task)) ||
       seen.has(seenKey) ||

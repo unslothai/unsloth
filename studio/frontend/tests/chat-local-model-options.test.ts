@@ -16,6 +16,9 @@ const { chatLocalModelOptions } =
 const { localGgufKindFor } =
   await import("../src/features/model-picker/components/model-selector/local-gguf-policy.ts");
 
+const { audioPickIsRoutable, audioPipelineTagFor } =
+  await import("../src/features/model-picker/components/model-selector/audio-picker-policy.ts");
+
 function row(over: Record<string, unknown> = {}) {
   return {
     id: "/models/demo",
@@ -312,6 +315,92 @@ test("image and video checkpoints stay out of chat, and speech rows carry their 
   );
   assert.equal(options[0]?.audioType, "csm");
   assert.equal(options[1]?.audioType, undefined);
+});
+
+test("audio-only local models with can_chat: false stay routable while non-audio non-chat models stay excluded", () => {
+  const customHfTtsSnap =
+    String.raw`E:\old\hub\models--unsloth--orpheus-3b-0.1-ft\snapshots\abc123`;
+  const customHfEmbSnap =
+    String.raw`E:\old\hub\models--BAAI--bge-large-en\snapshots\def456`;
+
+  const options = chatLocalModelOptions([
+    row({
+      id: "/models/orpheus-local",
+      path: "/models/orpheus-local",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "orpheus-local",
+      source: "custom",
+      task: "text-to-speech",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      audio_type: "snac",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: false },
+    }),
+    row({
+      id: customHfTtsSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: customHfTtsSnap,
+      path: customHfTtsSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "orpheus-3b-0.1-ft",
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_id: "unsloth/orpheus-3b-0.1-ft",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "safetensors",
+      task: "text-to-speech",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      audio_type: "snac",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: false },
+    }),
+    row({
+      id: "/models/bge-local",
+      path: "/models/bge-local",
+      source: "models_dir",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: false },
+    }),
+    row({
+      id: customHfEmbSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: customHfEmbSnap,
+      path: customHfEmbSnap,
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "safetensors",
+      task: "text-generation",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: false },
+    }),
+  ]);
+
+  assert.deepEqual(
+    options.map((option) => [option.id, option.audioType]),
+    [
+      ["/models/orpheus-local", "snac"],
+      [customHfTtsSnap, "snac"],
+    ],
+  );
+  for (const option of options) {
+    const pipelineTag = audioPipelineTagFor(option.audioType, true, false);
+    assert.equal(pipelineTag, "text-to-speech");
+    assert.equal(
+      audioPickIsRoutable({
+        id: option.id,
+        task: pipelineTag,
+        isGguf: Boolean(option.isGguf),
+        isCurated: false,
+        isLocalCheckpoint: true,
+        audioType: option.audioType,
+      }),
+      true,
+    );
+  }
 });
 
 test("a GGUF directory without gguf in its name is still offered as GGUF", () => {
