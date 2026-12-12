@@ -30,6 +30,7 @@ from utils.wheel_utils import (
     install_wheel,
     mslk_wheel_url,
     package_installs_offline_env,
+    pinned_source_build_supported,
     probe_torch_wheel_env,
     redact_url_credentials,
     url_exists,
@@ -678,6 +679,20 @@ def install_kernel(
     torch_desc = f"torch {env.get('torch_version')}" if env else "this environment"
     # Only a 404 proves nothing is published; an unreachable check falls through to the install.
     if url is None or exists(url) is False:
+        source_built = (
+            name == "mamba_ssm"
+            and env
+            and env.get("hip_version")
+            and str(env.get("platform_tag") or "").startswith("linux")
+            and pinned_source_build_supported(env)
+        )
+        if source_built:
+            # The Unsloth Studio worker builds it for the families with no torch path (Linux ROCm).
+            return skip(
+                f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
+                "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "
+                "SDK, else its Triton-only wheel); other models use the torch fallback."
+            )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
     # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.
     if name == "mamba_ssm" and sys.platform == "win32" and not _loads("import triton", run):
