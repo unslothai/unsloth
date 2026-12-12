@@ -485,10 +485,9 @@ def _q8_ranges(state, n):
     from .adamw_4bit import _CHUNK_ROWS_ELEMS
     from .cpu_adamw_lowmem import BLOCK
 
+    # One encoder chunk: the dense decode is no larger and decodes v once, not twice.
     if n <= _CHUNK_ROWS_ELEMS:
-        return (
-            None  # one encoder chunk: the dense decode is no larger and decodes v once, not twice
-        )
+        return None
     out = []
     for key in _MOMENTS:
         codes, absmax = state.get(key), state.get(key + "_absmax")
