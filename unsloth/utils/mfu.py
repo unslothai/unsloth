@@ -542,11 +542,15 @@ def _collective_device():
 
     if "gloo" in str(dist.get_backend()).lower():
         return torch.device("cpu")
+    if torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
     accelerator = getattr(torch, "accelerator", None)
     if accelerator is not None and accelerator.is_available():
-        return torch.device(
-            accelerator.current_accelerator().type, accelerator.current_device_index()
+        # torch 2.6 spells it current_device_idx; current_device_index arrived in 2.7.
+        index = getattr(accelerator, "current_device_index", None) or getattr(
+            accelerator, "current_device_idx"
         )
+        return torch.device(accelerator.current_accelerator().type, index())
     return torch.device("cpu")
 
 
@@ -671,13 +675,12 @@ class UnslothMFUCallback(TrainerCallback):
         if self._dp_world > 1:
             # Every candidate rank joins, whatever its own model says: the on_log gather is a collective.
             import torch.distributed as dist
-
             try:
                 local = _model_is_replica(model, self._dp_world)
             except Exception:
                 local = False
-            flag = torch.tensor([int(local)], dtype = torch.int64, device = _collective_device())
             try:
+                flag = torch.tensor([int(local)], dtype = torch.int64, device = _collective_device())
                 dist.all_reduce(flag, op = dist.ReduceOp.MIN)
                 self._dp_world = self._dp_world if int(flag) == 1 else 1
             except Exception:
