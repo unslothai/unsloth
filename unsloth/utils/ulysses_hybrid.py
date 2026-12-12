@@ -187,7 +187,7 @@ def ulysses_gated_delta_forward(
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, b, a)]
     widths = [p.shape[-1] for p in pieces]
     mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
-    q, k, v, b, a = torch.split(mixed, widths, dim = -1)
+    del pieces, q, k, v
 
     weight = module.conv1d.weight.squeeze(1)
     bias = module.conv1d.bias
@@ -212,7 +212,15 @@ def ulysses_gated_delta_forward(
                 "Unsloth: Ulysses context parallelism with packing needs a gated delta rule kernel "
                 "that takes cu_seqlens (install flash-linear-attention or use unsloth_zoo's kernels)."
             )
-    mixed_qkv = torch.cat([q, k, v], dim = -1).transpose(1, 2)
+    qkv_width = sum(widths[:3])
+    if boundaries is not None and getattr(conv, "_unsloth_triton_causal_conv1d", False):
+        # unsloth_zoo's packed (seq_idx) conv reads strided rows: the q | k | v prefix of the receive buffer
+        # goes in as a view, with no [B, T, qkv] concat copy. Other kernels may need dense rows.
+        mixed_qkv, b, a = torch.split(mixed, [qkv_width, widths[3], widths[4]], dim = -1)
+    else:
+        q, k, v, b, a = torch.split(mixed, widths, dim = -1)
+        mixed_qkv = torch.cat([q, k, v], dim = -1)
+    mixed_qkv = mixed_qkv.transpose(1, 2)
     if conv is None:
         mixed_qkv = F.conv1d(
             mixed_qkv.to(weight.dtype),
@@ -783,7 +791,9 @@ def _chunked_masked_attention(
         # dk / dv sum over chunks: in 16-bit the error grows with the chunk count (1.5x dense at 64 chunks).
         key, value = key.float(), value.float()
     outs = []
-    for lo in range(0, total, rows):
+    # One split, not a slice per chunk: each slice's backward writes a zero filled full-length dq, and
+    # autograd sums all of them (chunks x the q gradient); the split's backward is a single cat.
+    for lo, q_rows in zip(range(0, total, rows), query.split(rows, dim = 2)):
         hi = min(total, lo + rows)
         key_lo = 0
         if window is not None and window < total:
@@ -803,7 +813,7 @@ def _chunked_masked_attention(
             mask = _chunk_mask(lo, hi, key_lo, q.device, q.dtype, window, cu_seqlens)
             return attention_fn(shard, q, k.to(q.dtype), v.to(q.dtype), mask, **kwargs)[0]
 
-        args = (query[:, :, lo:hi], key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
         outs.append(checkpoint(run, *args, use_reentrant = False) if grad else run(*args))
     return torch.cat(outs, dim = 1)
 
