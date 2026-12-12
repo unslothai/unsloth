@@ -175,18 +175,14 @@ export interface VoiceSettingsState {
   ttsStudioVoiceId: string;
   setTtsStudioVoiceId: (value: string) => void;
 
-  /** Built-in speaker per speech model (speechModelKey), used when no saved voice is chosen. */
   ttsStudioBuiltinVoices: Record<string, string>;
-  /** Each choice's model family, so Settings names a stored speaker while its model is unloaded. */
   ttsStudioBuiltinFamilies: Record<string, string>;
-  /** "" goes back to the model's own default speaker. */
   setTtsStudioBuiltinVoice: (
     model: string,
     voice: string,
     family?: string | null,
   ) => void;
-  /** The speech model read aloud last named: after an idle unload none is listed, and the
-   *  server reloads it unnamed, so this keeps its speaker. */
+  /** After an idle unload the server reloads this model unnamed. */
   ttsStudioLastModel: string;
   setTtsStudioLastModel: (value: string) => void;
 
@@ -496,7 +492,6 @@ function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value ? value : fallback;
 }
 
-/** A saved per-model string map, rekeyed with speechModelKey and stripped of anything else. */
 function normalizeModelMap(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const entries: Record<string, string> = {};

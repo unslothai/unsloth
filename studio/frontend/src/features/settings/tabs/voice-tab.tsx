@@ -661,7 +661,6 @@ export function VoiceTab() {
   );
   const builtinTarget = builtinVoiceTarget(audioModels, ttsStudioLastModel);
   const builtinVoices = builtinTarget.voices;
-  // An unloaded model is not listed; the family stored with the choice still names it.
   const builtinVoiceFamily =
     builtinTarget.family ??
     (builtinVoiceFor(ttsStudioBuiltinFamilies, builtinTarget.model) || null);
@@ -1943,7 +1942,6 @@ export function VoiceTab() {
                           {audioVoiceLabel(voice, builtinVoiceFamily)}
                         </SelectItem>
                       ))}
-                      {/* The model is not loaded now: keep its stored speaker visible. */}
                       {ttsStudioBuiltinVoice &&
                       !builtinVoices.includes(ttsStudioBuiltinVoice) ? (
                         <SelectItem value={`builtin:${ttsStudioBuiltinVoice}`}>

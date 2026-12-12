@@ -337,16 +337,11 @@ export async function generateStudioTtsAudio(
   const model = speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
-  // Read after the model resolves: a load can take minutes, and a speaker picked meanwhile applies.
+  // Read after the load: a voice picked meanwhile applies.
   const settings = useVoiceSettingsStore.getState();
   if (model && !speechModel && model !== settings.ttsStudioLastModel) {
     settings.setTtsStudioLastModel(model);
   }
-  // A character's model is listed under its own path (ensureSpeechModel matches the listing on
-  // it), while a fresh load may answer with another id. Unnamed (an idle unload the server
-  // reloads by itself): the last named model's speaker. The server ignores a speaker the model
-  // it runs does not list, so a stale one is harmless. A saved voice wins, also one picked
-  // while the model loaded: picking it keeps the built-in entry.
   const builtinVoice =
     ttsStudioVoiceId || (!voiceId && settings.ttsStudioVoiceId)
       ? ""

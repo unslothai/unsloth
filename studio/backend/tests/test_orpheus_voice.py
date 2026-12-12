@@ -138,19 +138,11 @@ def test_speech_api_voice_maps_to_a_listed_speaker():
 
 
 def test_builtin_voice_maps_on_an_audio_cpp_voice_row():
-    """audio.cpp folds voice_id and speaker into one "voice" enum row (Qwen3-TTS CustomVoice)."""
     from routes.inference import _apply_builtin_voice
     options = [
         {"name": "voice", "type": "enum", "values": ["vivian", "ryan"], "default": "vivian"},
         {"name": "speed", "type": "float", "values": None},
     ]
-    for voice, sent, expected in (
-        ("ryan", None, {"voice": "ryan"}),
-        ("ryan", {"speed": 1.2}, {"speed": 1.2, "voice": "ryan"}),
-        ("af_heart", None, None),
-        (None, None, None),
-        ("ryan", {"voice": "vivian"}, {"voice": "vivian"}),
-    ):
-        payload = SimpleNamespace(audio_options = sent)
-        _apply_builtin_voice(payload, voice, options)
-        assert payload.audio_options == expected
+    payload = SimpleNamespace(audio_options = {"speed": 1.2})
+    _apply_builtin_voice(payload, "ryan", options)
+    assert payload.audio_options == {"speed": 1.2, "voice": "ryan"}

@@ -1136,7 +1136,6 @@ def test_audio_generate_answers_with_the_text_the_clip_speaks(monkeypatch):
 
 
 def test_audio_generate_passes_a_builtin_voice(monkeypatch):
-    """Read aloud names the user's built-in speaker; _generate_tts_wav applies it."""
     cli, calls, _saved = _make_client(monkeypatch)
     body = {"messages": [{"role": "user", "content": "Hi."}], "voice": "ryan", "persist": False}
     assert cli.post("/v1/audio/generate", json = body).status_code == 200
@@ -1161,13 +1160,11 @@ def test_audio_generate_saved_voice_wins_over_a_builtin_voice(monkeypatch):
     assert cli.post("/v1/audio/generate", json = body).status_code == 200
     assert calls == []
     assert runs[0]["run"].inputs.reference.voice_id == "voice1"
-    # The built-in speaker must not reach the saved-voice run, as a kwarg or as an option.
     assert "voice" not in runs[0]
     assert "voice" not in (runs[0]["run"].options or {})
 
 
 def test_audio_generate_from_chat_completions_sends_no_voice(monkeypatch):
-    """/chat/completions hands its own request, which may carry an extra "voice" key."""
     from models.inference import ChatCompletionRequest
 
     _cli, calls, _saved = _make_client(monkeypatch)

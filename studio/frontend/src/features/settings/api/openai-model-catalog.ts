@@ -33,9 +33,7 @@ export type AudioApiModel = {
   // text-to-speech also covers music models, which /v1/audio/speech serves too.
   task: AudioApiTask;
   workflows?: string[];
-  /** Built-in speakers a loaded TTS model offers, the names /audio/generate's voice accepts. */
   voices?: string[];
-  /** Names the voices as the Audio page does (Kokoro's am_adam: Adam, American, male). */
   family?: string;
 };
 
@@ -103,9 +101,7 @@ export function audioModelsFromCatalog(body: unknown): AudioApiModel[] {
   );
 }
 
-/** One key per speech model, so a choice stored under a listed id (which may carry a `:quant`
- *  pin) is found again under the id a character names the model by. The pins are the quant
- *  labels of GGUF_QUANT_RE in studio/backend/utils/gguf_names.py. */
+/** Quant pins mirror GGUF_QUANT_RE in studio/backend/utils/gguf_names.py. */
 export function speechModelKey(model: string | null | undefined): string {
   return (model ?? "")
     .trim()
@@ -114,18 +110,13 @@ export function speechModelKey(model: string | null | undefined): string {
     .toLowerCase();
 }
 
-/** The built-in speaker the user picked for this speech model, or "" for its default. */
 export function builtinVoiceFor(
-  voices: Readonly<Record<string, string>> | null | undefined,
+  voices: Readonly<Record<string, string>> | undefined,
   model: string | null | undefined,
 ): string {
-  const key = speechModelKey(model);
-  const voice = key ? voices?.[key] : undefined;
-  return typeof voice === "string" ? voice : "";
+  return voices?.[speechModelKey(model)] ?? "";
 }
 
-/** Whose built-in speakers Settings lists, and which model a pick is stored under: the model that
- *  speaks without a saved voice, else (none loaded) the one read aloud last used. */
 export function builtinVoiceTarget(
   models: readonly AudioApiModel[],
   lastModel: string,
@@ -139,14 +130,11 @@ export function builtinVoiceTarget(
   };
 }
 
-/** The Voice picker's value: a saved voice wins, then the stored built-in, else the model's own. */
 export function studioVoiceValue(savedVoiceId: string, builtinVoice: string): string {
   if (savedVoiceId) return `saved:${savedVoiceId}`;
   return builtinVoice ? `builtin:${builtinVoice}` : "model";
 }
 
-/** Store a Voice picker choice. A saved voice keeps the built-in entry (it wins while set);
- *  a built-in or the model's own clears the saved voice. */
 export function applyStudioVoicePick(
   value: string,
   target: { model: string | null; family: string | null },

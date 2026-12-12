@@ -142,7 +142,6 @@ def test_a_resident_quant_is_advertised_without_letting_the_probe_scan(
 
 
 def test_loaded_tts_models_list_their_builtin_voices(resident_backends):
-    """Settings offers these to read aloud; one voice is no choice, so it is left out."""
     from core.inference.chat_template_helpers import ORPHEUS_VOICES
 
     llama, backend = resident_backends

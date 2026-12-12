@@ -26240,7 +26240,6 @@ def _audio_convert_problem(model_info: dict, label: str, run_inputs: dict) -> Op
 
 
 def _builtin_voice_names(options) -> list:
-    """The built-in speakers an ``audio_options`` list offers in its ``voice`` row."""
     speakers = next((o.get("values") for o in options or () if o.get("name") == "voice"), None)
     return [v for v in speakers or () if isinstance(v, str)]
 
@@ -26612,7 +26611,6 @@ async def generate_audio(
     # /chat/completions hands its own request here: no saved voice, and the clip is kept.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
-    # A saved voice wins; a built-in name the loaded model does not list is ignored downstream.
     builtin_voice = (
         payload.voice if isinstance(payload, AudioGenerateRequest) and not voice_id else None
     )
@@ -41828,8 +41826,6 @@ def _openai_model_objects() -> list[dict]:
 
 
 def _add_audio_voices(entry: dict, options, family: Optional[str] = None) -> None:
-    """List a loaded TTS model's built-in speakers, the names ``voice`` accepts; one is no choice.
-    The family lets a client name them as the Audio page does (Kokoro's am_adam: Adam, male)."""
     voices = _builtin_voice_names(options)
     if len(voices) > 1:
         entry["audio_voices"] = voices

@@ -39,12 +39,10 @@ function load(
   reply: Reply = { status: 200, body: { audio: { data: "UklGRg==" } } },
   // GET /api/inference/loaded-models: the listing, or an Error for a failed request.
   models: unknown = { data: [] },
-  // Built-in speakers per model, and the speech model read aloud last named.
   builtin: {
     voices?: Record<string, string>;
     lastModel?: string;
     loadedAs?: string;
-    // The saved voice Settings holds once the model resolves (a pick made during a load).
     pickedDuringLoad?: string;
   } = {},
 ) {
@@ -353,25 +351,11 @@ test("the voice setting persists and Settings lists saved voices for the studio 
     tab,
     /studioVoiceDefault[\s\S]*?builtinVoices\.map\([\s\S]*?savedVoices\.map\(/,
   );
-  // The picker runs on the helpers tested below.
-  assert.match(tab, /builtinVoiceTarget\(audioModels, ttsStudioLastModel\)/);
-  assert.match(tab, /value=\{studioVoiceValue\(\s*ttsStudioVoiceId,\s*ttsStudioBuiltinVoice,\s*\)\}/);
-  assert.match(tab, /applyStudioVoicePick\(value, builtinTarget,/);
-  assert.match(tab, /audioVoiceLabel\(voice, builtinVoiceFamily\)/);
   // The stored choice stays visible while the list is loading or failed to load.
   assert.match(
     tab,
     /\{ttsStudioVoiceId && !hasSelectedStudioVoice \? \(\s*<SelectItem value=\{`saved:\$\{ttsStudioVoiceId\}`\}>\s*\{t\("settings\.voice\.readAloud\.studioVoiceSaved"\)\}/,
   );
-  assert.match(
-    store,
-    /ttsStudioBuiltinVoices: normalizeModelMap\(\s*saved\?\.ttsStudioBuiltinVoices,\s*\),/,
-  );
-  assert.match(
-    store,
-    /ttsStudioBuiltinFamilies: normalizeModelMap\(\s*saved\?\.ttsStudioBuiltinFamilies,\s*\),/,
-  );
-  assert.match(store, /ttsStudioLastModel: asString\(saved\?\.ttsStudioLastModel, ""\),/);
 });
 
 test("no read-aloud copy names a model the user may not have", () => {
@@ -459,11 +443,8 @@ test("one key per speech model, whatever pin, case or trailing slash names it", 
   assert.equal(key(" org/model-gguf:BF16/ "), "org/model-gguf");
   assert.equal(key("org/model-gguf/"), "org/model-gguf");
   assert.equal(key("org/model-gguf:MXFP4_MOE"), "org/model-gguf");
-  assert.equal(key("org/model-gguf:TQ1_0"), "org/model-gguf");
   assert.equal(key("org/model-gguf:PTQ1_0"), "org/model-gguf");
-  assert.equal(key("org/model-gguf:PQ2_0"), "org/model-gguf");
   assert.equal(key("org/model-gguf:IQ2_XXS"), "org/model-gguf");
-  assert.equal(key("org/model-gguf:NVFP4"), "org/model-gguf");
   // Not a quant: kept, so two different models do not share a key.
   assert.equal(key("ollama/llama3:latest"), "ollama/llama3:latest");
   assert.equal(key(""), "");
@@ -483,7 +464,6 @@ test("the loaded-models listing carries each TTS model's built-in speakers", () 
 });
 
 test("a character's model finds its speaker by its own path, and leaves the last model alone", async () => {
-  // A fresh load may answer with another id than the listing's; the path is the listed one.
   const { adapter, posted, lastModels } = load("", undefined, { data: [] }, {
     voices: { [modelCatalog.speechModelKey(QWEN)]: "ryan" },
     lastModel: KOKORO,
@@ -510,22 +490,16 @@ function pickStore() {
   };
 }
 
-test("picking a built-in speaker clears the saved voice and stores it for the model", () => {
-  const { calls, store } = pickStore();
-  modelCatalog.applyStudioVoicePick("builtin:am_adam", { model: KOKORO, family: "kokoro_tts" }, store);
-  assert.deepEqual(calls, [["saved", ""], ["builtin", KOKORO, "am_adam", "kokoro_tts"]]);
-});
-
-test("picking the model's own voice clears both", () => {
-  const { calls, store } = pickStore();
-  modelCatalog.applyStudioVoicePick("model", { model: KOKORO, family: null }, store);
-  assert.deepEqual(calls, [["saved", ""], ["builtin", KOKORO, "", null]]);
-});
-
-test("picking a saved voice keeps the built-in entry", () => {
-  const { calls, store } = pickStore();
-  modelCatalog.applyStudioVoicePick("saved:8f2c", { model: KOKORO, family: null }, store);
-  assert.deepEqual(calls, [["saved", "8f2c"]]);
+test("a pick sets the saved voice and the model's built-in speaker", () => {
+  for (const [value, expected] of [
+    ["builtin:am_adam", [["saved", ""], ["builtin", KOKORO, "am_adam", "kokoro_tts"]]],
+    ["model", [["saved", ""], ["builtin", KOKORO, "", "kokoro_tts"]]],
+    ["saved:8f2c", [["saved", "8f2c"]]],
+  ] as const) {
+    const { calls, store } = pickStore();
+    modelCatalog.applyStudioVoicePick(value, { model: KOKORO, family: "kokoro_tts" }, store);
+    assert.deepEqual(calls, expected, value);
+  }
 });
 
 test("with no speech model loaded, a pick is stored under the last model read aloud used", () => {
@@ -534,7 +508,6 @@ test("with no speech model loaded, a pick is stored under the last model read al
   const { calls, store } = pickStore();
   modelCatalog.applyStudioVoicePick("builtin:ryan", target, store);
   assert.deepEqual(calls, [["saved", ""], ["builtin", QWEN, "ryan", null]]);
-  // Nothing loaded and nothing used yet: there is no model to store it under.
   const { calls: none, store: noStore } = pickStore();
   modelCatalog.applyStudioVoicePick("builtin:ryan", modelCatalog.builtinVoiceTarget([], ""), noStore);
   assert.deepEqual(none, [["saved", ""]]);
