@@ -30441,7 +30441,11 @@ class LlamaCppBackend:
                 _vram_frac = min(
                     [
                         _vram_frac_global,
-                        *(_vram_frac_by_gpu[int(i)] for i in gpu_ids if int(i) in _vram_frac_by_gpu),
+                        *(
+                            _vram_frac_by_gpu[int(i)]
+                            for i in gpu_ids
+                            if int(i) in _vram_frac_by_gpu
+                        ),
                     ]
                 )
 
@@ -43401,9 +43405,7 @@ class LlamaCppBackend:
                 # duplicate or failed load keeps the previous marker and the route keeps asking for
                 # reload; None when placement never used it (_budget_priced_placement).
                 self._vram_fraction_by_gpu_launched = (
-                    _vram_budget_parts
-                    if _budget_priced_placement() is not None
-                    else None
+                    _vram_budget_parts if _budget_priced_placement() is not None else None
                 )
                 self._vram_fraction_launched = _budget_priced_placement()
                 self._vram_fraction_pending = None

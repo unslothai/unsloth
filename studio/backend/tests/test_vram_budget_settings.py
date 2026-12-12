@@ -570,7 +570,9 @@ class TestLaunchFinalization:
         gate = compact.index(
             "ifintent.audio_codec_pathisnotNone:_vram_frac,_vram_frac_by_gpu=_vram_frac_global,{}"
         )
-        assert compact.index("_vram_budget_parts=(_vram_frac_global,dict(_vram_frac_by_gpu))") < gate
+        assert (
+            compact.index("_vram_budget_parts=(_vram_frac_global,dict(_vram_frac_by_gpu))") < gate
+        )
         assert gate < compact.index("ifgpu_ids:#Unselectedcards")
         assert "self._vram_fraction_by_gpu_pending=_vram_budget_parts" in compact
 

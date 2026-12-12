@@ -132,9 +132,10 @@ def test_a_cap_on_another_gpu_leaves_the_runner_card_alone(monkeypatch):
 
 def test_an_explicit_fraction_overrides_the_live_budget():
     assert llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 4096, 7_800, 8_188) == 8
-    assert llama_cpp_module._diffusion_auto_ngl(
-        _Q4, 30, 16, 4096, 7_800, 8_188, vram_fraction = 0.5
-    ) == 1
+    assert (
+        llama_cpp_module._diffusion_auto_ngl(_Q4, 30, 16, 4096, 7_800, 8_188, vram_fraction = 0.5)
+        == 1
+    )
 
 
 def test_fit_leaves_an_ngl_override_alone(monkeypatch):
