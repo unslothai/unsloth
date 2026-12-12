@@ -32,6 +32,7 @@ from core.inference.engram_tables import (
     engram_tables,
     remember_listing,
     remembered_listing,
+    standalone_table_cached,
 )
 from hub.schemas.inventory import EngramTableDetail, GgufVariantDetail, GgufVariantsResponse
 from hub.utils import download_manifest
@@ -300,6 +301,7 @@ def _with_remembered_engram(
                     filename = t.filename,
                     size_bytes = t.size_bytes,
                     downloaded = cached[t.precision],
+                    deletable = standalone_table_cached(repo_id, t.precision),
                 )
                 for t in tables
             ],
@@ -3126,6 +3128,7 @@ async def get_gguf_variants_answer(
                     filename = table.filename,
                     size_bytes = table.size_bytes,
                     downloaded = _table_cached(table.filename, table.size_bytes),
+                    deletable = standalone_table_cached(repo_id, table.precision),
                 )
                 for table in repo_tables
             ],

@@ -262,7 +262,15 @@ import {
   subscribeAdvancedSettingsOpen,
   sameEngramPrecision,
 } from "../model-config/per-model-config";
-import { type EngramTableDetail, formatBytes, listGgufVariants } from "@/features/hub";
+import {
+  DeleteConfirmDialog,
+  type EngramTableDetail,
+  deleteEngramTable,
+  formatBytes,
+  listGgufVariants,
+  useGgufVariantsCacheVersion,
+} from "@/features/hub";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { isAudioRuntimeGguf } from "../../audio/audio-cpp-catalog";
 import {
   isNpuModelId,
@@ -2098,8 +2106,12 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
   const repoId = source?.repoId ?? null;
   const ggufVariant = source?.ggufVariant ?? null;
   const hfToken = source?.hfToken ?? null;
+  // A delete invalidates the repo's listing, which bumps this and refetches in place.
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
   useEffect(() => {
     setListing(null);
+  }, [repoId, ggufVariant, hfToken]);
+  useEffect(() => {
     if (!repoId || !ggufVariant) return;
     const controller = new AbortController();
     // Not preferLocalCache: a cache-only answer has no Hub listing, so it cannot name the tables.
@@ -2111,7 +2123,10 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
           (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
         );
         const own = variant?.engram_precision ?? null;
-        if (tables.length === 0 || !variant || !own) return;
+        if (tables.length === 0 || !variant || !own) {
+          setListing(null);
+          return;
+        }
         setListing({
           tables,
           own,
@@ -2122,7 +2137,7 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [repoId, ggufVariant, hfToken]);
+  }, [repoId, ggufVariant, hfToken, variantsVersion]);
   return listing;
 }
 
@@ -2137,6 +2152,9 @@ function EngramTableRow({
 }) {
   const noteId = useId();
   const listing = useEngramTables(source);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<EngramTableDetail | null>(null);
+  const [deleting, setDeleting] = useState(false);
   if (!listing) return null;
   const { tables, own, ready, quantDownloaded, supported } = listing;
   const chosen = config.engramPrecision ?? null;
@@ -2179,6 +2197,8 @@ function EngramTableRow({
         </div>
         <Select
           value={selected}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
           disabled={supported === false && !swapped}
           onValueChange={(v) =>
             update({ engramPrecision: sameEngramPrecision(v, own) ? null : v })
@@ -2197,6 +2217,8 @@ function EngramTableRow({
             {tables.map((t) => {
               const builtIn = sameEngramPrecision(t.precision, own);
               const downloaded = !builtIn && t.downloaded;
+              const deletable =
+                downloaded && t.deletable === true && !sameEngramPrecision(t.precision, selected);
               return (
                 <SelectItem key={t.precision} value={t.precision}>
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -2206,6 +2228,23 @@ function EngramTableRow({
                       {builtIn ? " · built-in" : downloaded ? " · downloaded" : ""}
                     </span>
                   </span>
+                  {deletable && (
+                    // Radix selects the item on pointer up, so the button keeps its events.
+                    <button
+                      type="button"
+                      aria-label={`Delete the ${t.precision} Engram table`}
+                      className="ml-auto flex size-5 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground/80 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onPointerUp={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                        setPendingDelete(t);
+                      }}
+                    >
+                      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+                    </button>
+                  )}
                 </SelectItem>
               );
             })}
@@ -2217,6 +2256,32 @@ function EngramTableRow({
           {note}
         </p>
       )}
+      <DeleteConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+        title={`Delete the ${pendingDelete?.precision ?? ""} Engram table?`}
+        description={
+          pendingDelete
+            ? `This frees ${formatBytes(pendingDelete.size_bytes)}. The quants and their built-in tables stay; choosing ${pendingDelete.precision} again downloads it again.`
+            : ""
+        }
+        deleting={deleting}
+        onConfirm={() => {
+          if (!pendingDelete || !source) return;
+          setDeleting(true);
+          deleteEngramTable(source.repoId, pendingDelete.precision)
+            .then(() => {
+              toast.success(`Deleted the ${pendingDelete.precision} Engram table`);
+              setPendingDelete(null);
+            })
+            .catch((err: unknown) =>
+              toast.error(err instanceof Error ? err.message : "Failed to delete the Engram table"),
+            )
+            .finally(() => setDeleting(false));
+        }}
+      />
     </div>
   );
 }

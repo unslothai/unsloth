@@ -275,6 +275,24 @@ def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
     return tables
 
 
+def standalone_table_cached(repo_id: str, precision: str) -> bool:
+    """Whether a standalone file of this precision is cached; a quant's shard does not count."""
+    wanted = precision.strip().upper()
+    return any(
+        (engram_table_precision(f"{ENGRAM_FOLDER}/{entry.name}") or "").upper() == wanted
+        for snapshot in repo_snapshots(repo_id)
+        for entry in cached_engram_tables(snapshot)
+    )
+
+
+def builtin_table_precisions(repo_id: str) -> set[str]:
+    """Precisions some quant of the repo ships as its own table: remembered, or read off a cached shard."""
+    listing = remembered_listing(repo_id)
+    own = {p.upper() for p in listing[1].values()} if listing else set()
+    shards = _shard_tables(repo_snapshots(repo_id))
+    return own | {(engram_table_precision(name) or "").upper() for name in shards}
+
+
 def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
     """Sizes of the cached ``split`` shards and standalone tables, for a load with no Hub listing."""
     sizes: dict[str, int] = {}
