@@ -2180,6 +2180,8 @@ class FP8BlockQuantLinear(torch.autograd.Function):
 
         if (
             X.shape[-1] % block_size[1] != 0
+            # The Triton block GEMMs tile by the block size, and tl.arange needs a power of two.
+            or any(b & (b - 1) for b in block_size)
             or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
             or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
         ):

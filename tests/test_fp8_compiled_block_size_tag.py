@@ -74,3 +74,24 @@ def test_fbgemm_block_linear_keeps_a_non_128_block(rows, block):
         torch.testing.assert_close(x.grad, target.sum().expand_as(x), rtol = 0, atol = 0)
     finally:
         torch._dynamo.reset()
+
+
+def test_non_power_of_two_block_takes_the_dequant_route(monkeypatch):
+    # A 96-row block does not compile in the Triton block GEMM: route it to dequant + matmul even where the
+    # fp8 kernels are otherwise usable.
+    monkeypatch.setattr(F8, "_fp8_kernel_unsupported", lambda *a, **k: False)
+    monkeypatch.setattr(F8, "_fp8_device_lacks_mma", lambda *a, **k: False)
+
+    def _no_gemm(*a, **k):
+        raise AssertionError("block GEMM called for a non power of two block")
+
+    monkeypatch.setattr(F8, "fp8_block_matmul", _no_gemm)
+    monkeypatch.setattr(F8, "act_quant", _no_gemm)
+    w = torch.ones(180, 128).to(torch.float8_e4m3fn)
+    s = torch.tensor([[1.0], [2.0]])
+    X = torch.ones(3, 128, requires_grad = True)
+    y = F8.FP8BlockQuantLinear.apply(X, w, s, [96, 128])
+    target = (torch.arange(180) // 96 + 1).float()
+    torch.testing.assert_close(y, 128 * target.expand_as(y), rtol = 0, atol = 0)
+    y.sum().backward()
+    torch.testing.assert_close(X.grad, target.sum().expand_as(X), rtol = 0, atol = 0)
