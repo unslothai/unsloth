@@ -2827,6 +2827,7 @@ def _run_attention(
             base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
         if (
             sliding_window is not None
+            and context.seq_info is None
             and q_len == kv_seq_len > sliding_window
             and type(base_mask).__name__ == "LowerTriangularMask"
             and XFORMERS_BLOCK_DIAG_CLS is not None

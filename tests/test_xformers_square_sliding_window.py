@@ -194,3 +194,30 @@ def test_no_window_keeps_the_plain_causal_bias(stub_xformers):
     out, ref = _run(32, 32, None)
     torch.testing.assert_close(out, ref, atol = 1e-5, rtol = 0)
     assert _SEEN == [(LowerTriangularMask, True)]
+
+
+def test_packed_rows_keep_their_document_mask(stub_xformers, monkeypatch):
+    seen = {}
+    real = ad.build_xformers_block_causal_mask
+
+    def spy(seq_info, **kwargs):
+        seen["seq_info"] = seq_info
+        return real(seq_info, **kwargs)
+
+    monkeypatch.setattr(ad, "build_xformers_block_causal_mask", spy)
+    monkeypatch.setattr(
+        ad,
+        "_xformers_square_local_bias",
+        lambda *a: pytest.fail("packed row took the per-row bias"),
+    )
+    lengths = torch.tensor([20, 12], dtype = torch.int32)
+    seq_info = (lengths, torch.tensor([0, 20, 32], dtype = torch.int32), 20)
+    config = ad.AttentionConfig(backend = ad.XFORMERS, n_kv_heads = 4, n_groups = 1)
+    context = ad.AttentionContext(
+        bsz = 1, q_len = 32, kv_seq_len = 32, n_heads = 4, head_dim = 16, requires_grad = False,
+        seq_info = seq_info, training = False, attention_mask = None,
+        causal_mask = LowerTriangularMask(), sliding_window = 8,
+    )  # fmt: skip
+    Q, K, V = (torch.randn(1, 4, 32, 16) for _ in range(3))
+    ad.run_attention(config = config, context = context, Q = Q, K = K, V = V)
+    assert seen.get("seq_info") is seq_info
