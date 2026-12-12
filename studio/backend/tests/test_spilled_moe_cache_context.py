@@ -228,3 +228,43 @@ def test_a_floor_capped_cache_takes_q8_kv_where_it_decodes_near_f16(
     assert placement._has_moe_cache(cmd), cmd
     assert _ctx(cmd) == lc._REASONING_SLOT_CTX_FLOOR, cmd
     assert flashnext._kv(cmd) == (("q8_0", "q8_0") if near_f16 else (None, None)), cmd
+
+
+@pytest.mark.parametrize(
+    "load_mode, extra_args, env, ok",
+    [
+        (None, None, {}, True),
+        ("auto", None, {}, True),
+        ("none", None, {}, True),
+        ("mmap", None, {}, False),
+        ("mlock", None, {}, False),
+        ("dio", None, {}, False),
+        (None, ["--load-mode", "mmap"], {}, False),
+        (None, ["--load-mode", "none"], {}, True),
+        ("mmap", ["--load-mode", "none"], {}, True),
+        (None, None, {"LLAMA_ARG_MLOCK": "1"}, False),
+    ],
+)
+def test_the_cap_needs_a_load_that_carries_the_cache(load_mode, extra_args, env, ok):
+    assert lc._spill_cache_cap_load_ok(load_mode, extra_args, env) is ok
+
+
+def test_a_chosen_mmap_load_keeps_the_context(
+    tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
+):
+    # A chosen mmap load launches without --moe-cache-mib: a smaller context would buy nothing.
+    _, on = _spilled_qwen4(tmp_path / "on", load_mode = "mmap")
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    _, off = _spilled_qwen4(tmp_path / "off", load_mode = "mmap")
+    assert _ctx(on) == _ctx(off), (on, off)
+
+
+def test_a_disabled_expert_cache_keeps_the_context(
+    tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
+):
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
+    _, on = _spilled_qwen4(tmp_path / "on")
+    assert not placement._has_moe_cache(on), on
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    _, off = _spilled_qwen4(tmp_path / "off")
+    assert _ctx(on) == _ctx(off), (on, off)
