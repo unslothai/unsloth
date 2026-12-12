@@ -4627,7 +4627,7 @@ class FastLlamaModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
-        # get_peft_model and the trainer re-plan (and promote) only a swap "auto" planned.
+        # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
         _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))

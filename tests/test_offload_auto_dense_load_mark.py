@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Dense FastLanguageModel loads (llama.py) build their swapped tail through attach_offload_layers. An
-offload_layers = "auto" load must leave the same mark finish_block_swap_load leaves on the other loaders, or
-get_peft_model never re-plans it and the trainer never arms its host-to-GPU promotion."""
-
 import ast, os, types
 
 import torch
@@ -47,7 +43,6 @@ def _model():
     model = torch.nn.Module()
     model.layers = torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(2)])
     model.config = types.SimpleNamespace(num_hidden_layers = 2)
-    # The head names the card the tail streams onto; no real GPU is touched.
     head = types.SimpleNamespace(weight = types.SimpleNamespace(device = torch.device("cuda", 0)))
     model.get_output_embeddings = lambda: head
     return model
@@ -85,7 +80,6 @@ def test_llama_loader_passes_the_auto_request():
         auto = [k for k in call.keywords if k.arg == "auto"]
         assert auto and isinstance(auto[0].value, ast.Name), "attach_offload_layers needs auto ="
         flag = auto[0].value.id
-        # The flag is the caller's "auto" request, taken before resolve_auto_block_swap turns it into a count.
         assigns = [
             n
             for n in ast.walk(tree)

@@ -16245,8 +16245,6 @@ def attach_offload_layers(
     auto = False,
     **hub_kwargs,
 ):
-    """`auto`: the count came from offload_layers = "auto", so get_peft_model and the trainer may re-plan it
-    (as finish_block_swap_load marks it)."""
     if saved is None:
         return None
     layers = find_decoder_layers(model)
