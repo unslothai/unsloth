@@ -5923,6 +5923,11 @@ export const cs = {
     deleteBody: "Chaty zůstanou ve vaší historii, ale {name} v nich už nebude moci odpovídat.",
     deleted: "Smazáno: {name}",
     deleteFailed: "Postavu se nepodařilo smazat",
+    deleteManyTitle: "Smazat postavy ({count})?",
+    deleteManyBody: "Chaty zůstanou ve vaší historii, ale tyto postavy v nich už nebudou moci odpovídat.",
+    deletedMany: "Smazané postavy: {count}",
+    selectCharacter: "Vybrat {name}",
+    clearSelection: "Zrušit výběr",
     allCharacters: "Všechny postavy",
     notFound: "Tato postava už neexistuje.",
     profile: {

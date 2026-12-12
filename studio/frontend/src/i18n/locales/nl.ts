@@ -5948,6 +5948,11 @@ export const nl = {
     deleteBody: "De chats blijven in je geschiedenis, maar {name} kan er niet meer in reageren.",
     deleted: "{name} verwijderd",
     deleteFailed: "Kan het personage niet verwijderen",
+    deleteManyTitle: "{count} personages verwijderen?",
+    deleteManyBody: "De chats blijven in je geschiedenis, maar deze personages kunnen er niet meer in reageren.",
+    deletedMany: "{count} personages verwijderd",
+    selectCharacter: "{name} selecteren",
+    clearSelection: "Selectie wissen",
     allCharacters: "Alle personages",
     notFound: "Dit personage bestaat niet meer.",
     profile: {

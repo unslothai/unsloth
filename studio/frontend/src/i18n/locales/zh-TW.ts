@@ -5612,6 +5612,11 @@ export const zhTW = {
     deleteBody: "相關聊天會保留在記錄中，但 {name} 將無法再於其中回覆。",
     deleted: "已刪除 {name}",
     deleteFailed: "無法刪除角色",
+    deleteManyTitle: "要刪除 {count} 個角色嗎？",
+    deleteManyBody: "相關聊天會保留在記錄中，但這些角色將無法再於其中回覆。",
+    deletedMany: "已刪除 {count} 個角色",
+    selectCharacter: "選取 {name}",
+    clearSelection: "清除選取",
     allCharacters: "所有角色",
     notFound: "這個角色已不存在。",
     profile: {

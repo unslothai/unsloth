@@ -5571,6 +5571,11 @@ export const hi = {
     deleteBody: "उनकी चैट आपके इतिहास में रहेंगी, लेकिन {name} उनमें अब जवाब नहीं दे पाएगा।",
     deleted: "{name} हटाया गया",
     deleteFailed: "किरदार हटाया नहीं जा सका",
+    deleteManyTitle: "{count} किरदार हटाएँ?",
+    deleteManyBody: "उनकी चैट आपके इतिहास में रहेंगी, लेकिन ये किरदार उनमें अब जवाब नहीं दे पाएँगे।",
+    deletedMany: "{count} किरदार हटाए गए",
+    selectCharacter: "{name} चुनें",
+    clearSelection: "चयन हटाएँ",
     allCharacters: "सभी किरदार",
     notFound: "यह किरदार अब मौजूद नहीं है।",
     profile: {

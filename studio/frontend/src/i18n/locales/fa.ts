@@ -5876,6 +5876,11 @@ export const fa = {
     deleteBody: "گفتگوهایش در تاریخچهٔ شما می‌ماند، اما {name} دیگر نمی‌تواند در آن‌ها پاسخ دهد.",
     deleted: "{name} حذف شد",
     deleteFailed: "حذف شخصیت ممکن نشد",
+    deleteManyTitle: "{count} شخصیت حذف شود؟",
+    deleteManyBody: "گفتگوهایشان در تاریخچهٔ شما می‌ماند، اما این شخصیت‌ها دیگر نمی‌توانند در آن‌ها پاسخ دهند.",
+    deletedMany: "{count} شخصیت حذف شد",
+    selectCharacter: "انتخاب {name}",
+    clearSelection: "پاک کردن انتخاب",
     allCharacters: "همهٔ شخصیت‌ها",
     notFound: "این شخصیت دیگر وجود ندارد.",
     profile: {

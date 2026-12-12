@@ -5897,6 +5897,11 @@ export const vi = {
     deleteBody: "Các cuộc trò chuyện vẫn còn trong lịch sử, nhưng {name} sẽ không thể trả lời trong đó nữa.",
     deleted: "Đã xóa {name}",
     deleteFailed: "Không thể xóa nhân vật",
+    deleteManyTitle: "Xóa {count} nhân vật?",
+    deleteManyBody: "Các cuộc trò chuyện vẫn còn trong lịch sử, nhưng những nhân vật này sẽ không thể trả lời trong đó nữa.",
+    deletedMany: "Đã xóa {count} nhân vật",
+    selectCharacter: "Chọn {name}",
+    clearSelection: "Bỏ chọn",
     allCharacters: "Tất cả nhân vật",
     notFound: "Nhân vật này không còn tồn tại.",
     profile: {

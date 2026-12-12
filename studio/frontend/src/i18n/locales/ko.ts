@@ -5533,6 +5533,11 @@ export const ko = {
     deleteBody: "채팅은 기록에 남지만 {name}은(는) 더 이상 그 채팅에서 답할 수 없습니다.",
     deleted: "{name}을(를) 삭제했습니다",
     deleteFailed: "캐릭터를 삭제할 수 없습니다",
+    deleteManyTitle: "캐릭터 {count}개를 삭제할까요?",
+    deleteManyBody: "채팅은 기록에 남지만 이 캐릭터들은 더 이상 그 채팅에서 답할 수 없습니다.",
+    deletedMany: "캐릭터 {count}개를 삭제했습니다",
+    selectCharacter: "{name} 선택",
+    clearSelection: "선택 해제",
     allCharacters: "모든 캐릭터",
     notFound: "이 캐릭터는 더 이상 존재하지 않습니다.",
     profile: {

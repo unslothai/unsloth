@@ -5632,6 +5632,11 @@ export const it = {
     deleteBody: "Le chat restano nella cronologia, ma {name} non potrà più rispondere.",
     deleted: "{name} eliminato",
     deleteFailed: "Impossibile eliminare il personaggio",
+    deleteManyTitle: "Eliminare {count} personaggi?",
+    deleteManyBody: "Le chat restano nella cronologia, ma questi personaggi non potranno più rispondere.",
+    deletedMany: "{count} personaggi eliminati",
+    selectCharacter: "Seleziona {name}",
+    clearSelection: "Cancella selezione",
     allCharacters: "Tutti i personaggi",
     notFound: "Questo personaggio non esiste più.",
     profile: {

@@ -5591,6 +5591,11 @@ export const ptBR = {
     deleteBody: "Os chats continuam no seu histórico, mas {name} não poderá mais responder neles.",
     deleted: "{name} excluído",
     deleteFailed: "Não foi possível excluir o personagem",
+    deleteManyTitle: "Excluir {count} personagens?",
+    deleteManyBody: "Os chats continuam no seu histórico, mas esses personagens não poderão mais responder neles.",
+    deletedMany: "{count} personagens excluídos",
+    selectCharacter: "Selecionar {name}",
+    clearSelection: "Limpar seleção",
     allCharacters: "Todos os personagens",
     notFound: "Este personagem não existe mais.",
     profile: {

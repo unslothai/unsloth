@@ -5637,6 +5637,11 @@ export const es = {
     deleteBody: "Sus chats se quedan en tu historial, pero {name} ya no podrá responder en ellos.",
     deleted: "{name} eliminado",
     deleteFailed: "No se pudo eliminar el personaje",
+    deleteManyTitle: "¿Eliminar {count} personajes?",
+    deleteManyBody: "Sus chats se quedan en tu historial, pero estos personajes ya no podrán responder en ellos.",
+    deletedMany: "Se eliminaron {count} personajes",
+    selectCharacter: "Seleccionar a {name}",
+    clearSelection: "Borrar selección",
     allCharacters: "Todos los personajes",
     notFound: "Este personaje ya no existe.",
     profile: {

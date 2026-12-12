@@ -5443,6 +5443,11 @@ export const zhCN = {
     deleteBody: "相关聊天会保留在历史记录中，但 {name} 将无法再在其中回复。",
     deleted: "已删除 {name}",
     deleteFailed: "无法删除角色",
+    deleteManyTitle: "删除 {count} 个角色？",
+    deleteManyBody: "相关聊天会保留在历史记录中，但这些角色将无法再在其中回复。",
+    deletedMany: "已删除 {count} 个角色",
+    selectCharacter: "选择 {name}",
+    clearSelection: "清除选择",
     allCharacters: "所有角色",
     notFound: "此角色已不存在。",
     profile: {

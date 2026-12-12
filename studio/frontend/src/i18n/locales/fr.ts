@@ -5651,6 +5651,11 @@ export const fr = {
     deleteBody: "Ses discussions restent dans votre historique, mais {name} ne pourra plus y répondre.",
     deleted: "{name} supprimé",
     deleteFailed: "Impossible de supprimer le personnage",
+    deleteManyTitle: "Supprimer {count} personnages ?",
+    deleteManyBody: "Leurs discussions restent dans votre historique, mais ces personnages ne pourront plus y répondre.",
+    deletedMany: "{count} personnages supprimés",
+    selectCharacter: "Sélectionner {name}",
+    clearSelection: "Effacer la sélection",
     allCharacters: "Tous les personnages",
     notFound: "Ce personnage n'existe plus.",
     profile: {
