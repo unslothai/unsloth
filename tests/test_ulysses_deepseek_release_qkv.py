@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DeepSeek-V3.2 Ulysses forward: the local query / key / value are dropped once exchanged, so they are not
-alive while attention runs (the all-to-all saves nothing for backward). CPU gloo ranks."""
-
 import os
 import tempfile
 import weakref
@@ -86,11 +83,9 @@ def _worker(rank, world):
     finally:
         ud._AllToAll.apply, ud._sparse_mla_attention = exchange, attention
     out.sum().backward()
-    # Backward still reaches the query, key / value and output projections (the indexer runs without grad).
     assert hidden.grad is not None
     for proj in (attn.q_b_proj, attn.kv_b_proj, attn.o_proj):
         assert proj.weight.grad is not None
-    # Q, K and V went through the exchange before attention; none of the local tensors outlives it.
     assert len(alive_at_attention) == 3, alive_at_attention
     assert alive_at_attention == [False, False, False], alive_at_attention
 

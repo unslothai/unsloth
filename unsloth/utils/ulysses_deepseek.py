@@ -585,8 +585,7 @@ def ulysses_deepseek_v32_forward(
         module.indexer, hidden_states, q_resid, position_embeddings, group, modeling
     )
 
-    # The local query is built after the indexer's scratch is gone, and each local Q / K / V is dropped once
-    # exchanged (the all-to-all saves nothing for backward), so they are not alive during attention.
+    # Each local Q/K/V is dropped once exchanged; all-to-all saves nothing for backward.
     # [B, H, S_local, D] -> [B, H/cp, S_full, D]
     query_states = torch.cat((q_pass, q_rot), dim = -1)
     del q_states, q_pass, q_rot
