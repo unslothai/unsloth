@@ -1922,6 +1922,9 @@ class TrainingBackend:
             gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
+        if config.get("fp8_experts_keep_sm80") is True:
+            # The worker sets UNSLOTH_FP8_EXPERTS_KEEP_SM80 for this run; size the experts Core keeps FP8.
+            gpu_selection_kwargs["fp8_experts_keep_sm80"] = True
 
         # A GGUF has no config.json or safetensors to size, so price it from its own header.
         if config.get("gguf_file"):
