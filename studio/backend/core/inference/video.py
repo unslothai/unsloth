@@ -5100,16 +5100,21 @@ def _video_native_hosted_reads_without_torchao(fam: Any, transformer_quant: Opti
         return False
 
 
-def _h3_video_rdna_reads_without_torchao(fam: Any, transformer_quant: Optional[str]) -> bool:
+def _h3_video_rdna_reads_without_torchao(
+    fam: Any,
+    transformer_quant: Optional[str],
+    gpu_ordinal: Optional[int] = None,
+) -> bool:
     """An explicit int8 MiniMax-H3 load the RDNA route takes on this card reads the hosted ConvRot safetensors file with
-    plain safetensors (``video_minimax_h3_rdna``), so it needs no torchao (the Windows ROCm stub). Never raises."""
+    plain safetensors (``video_minimax_h3_rdna``), so it needs no torchao (the Windows ROCm stub). ``gpu_ordinal``
+    names the selected card: the planner runs outside the device scope, where the default is card 0. Never raises."""
     try:
         if getattr(fam, "name", None) != "minimax-h3":
             return False
         return (
             _h3_video_rdna_int8_reason(
                 fam,
-                resolve_diffusion_device_target(),
+                resolve_diffusion_device_target(ordinal = gpu_ordinal),
                 normalize_transformer_quant(transformer_quant),
             )
             is not None
@@ -8469,6 +8474,7 @@ class VideoBackend:
                 kwargs.get("hf_token"),
                 local_files_only = local_files_only,
                 kind = kind,
+                gpu_ordinal = kwargs.get("gpu_ordinal"),
             )
             # Offloaded int8 read from the hosted file as native Linears: its dense shards are not staged either.
             native_hosted_planned = None
@@ -8485,6 +8491,7 @@ class VideoBackend:
                     local_files_only = local_files_only,
                     kind = kind,
                     native_hosted = True,
+                    gpu_ordinal = kwargs.get("gpu_ordinal"),
                 )
             ):
                 skip_transformer_weights = True
@@ -8528,6 +8535,7 @@ class VideoBackend:
                     base,
                     kwargs.get("h3_task"),
                     hf_token = kwargs.get("hf_token"),
+                    gpu_ordinal = kwargs.get("gpu_ordinal"),
                 )
                 if skip_transformer_weights
                 else []
@@ -9860,6 +9868,7 @@ class VideoBackend:
         local_files_only: bool = False,
         kind: str = "pipeline",
         native_hosted: bool = False,
+        gpu_ordinal: Optional[int] = None,
     ) -> bool:
         """``_denoiser_prequant_covered`` plus the Hub check, for the decisions that COMMIT.
 
@@ -9874,7 +9883,7 @@ class VideoBackend:
         from .diffusion_prequant import restricted_prequant_load_supported
 
         readable = None
-        rdna = _h3_video_rdna_reads_without_torchao(fam, transformer_quant)
+        rdna = _h3_video_rdna_reads_without_torchao(fam, transformer_quant, gpu_ordinal)
         if rdna:
             readable = _convrot_safetensors_name
         if not restricted_prequant_load_supported(transformer_quant):
@@ -10481,6 +10490,7 @@ class VideoBackend:
         h3_task: Optional[str] = None,
         *,
         hf_token: Optional[str] = None,
+        gpu_ordinal: Optional[int] = None,
     ) -> list[Any]:
         """Every ``PrequantSource`` a seeded load would open, or ``[]``; never raises. A hosted source the
         loader would refuse from its header is dropped; ``hf_token`` lets that probe read a gated repo."""
@@ -10498,7 +10508,7 @@ class VideoBackend:
                     source, scheme, base, hf_token = hf_token
                 ):
                     return []
-                if _h3_video_rdna_reads_without_torchao(fam, scheme):
+                if _h3_video_rdna_reads_without_torchao(fam, scheme, gpu_ordinal):
                     # The RDNA read opens only the ConvRot safetensors file: never plan a cached pickle twin.
                     from .diffusion_rocm_hosted_int8 import rocm_convrot_source
                     source = rocm_convrot_source(source) or source
