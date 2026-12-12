@@ -5574,6 +5574,11 @@ export const en = {
     deleteBody: "Their chats stay in your history, but {name} can no longer reply in them.",
     deleted: "Deleted {name}",
     deleteFailed: "Couldn't delete the character",
+    deleteManyTitle: "Delete {count} characters?",
+    deleteManyBody: "Their chats stay in your history, but these characters can no longer reply in them.",
+    deletedMany: "Deleted {count} characters",
+    selectCharacter: "Select {name}",
+    clearSelection: "Clear selection",
     allCharacters: "All characters",
     notFound: "This character doesn't exist anymore.",
     profile: {
