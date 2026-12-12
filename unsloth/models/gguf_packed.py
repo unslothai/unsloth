@@ -2629,7 +2629,10 @@ def _install_gguf_metadata_memo():
     except Exception:
         _GGUF_METADATA_HOOKED.append(None)
         return
-    import copy
+    from .gguf_fast_metadata import copy_parsed, fast_load_gguf_checkpoint, fast_read_metadata
+
+    # Same output, large arrays (the vocabulary) read whole instead of element by element.
+    fast = fast_load_gguf_checkpoint(original) or original
 
     @functools.wraps(original)
     def load_gguf_checkpoint(
@@ -2639,18 +2642,20 @@ def _install_gguf_metadata_memo():
         **kwargs,
     ):
         memo = _GGUF_METADATA_MEMO.get()
-        if memo is None or return_tensors or args or kwargs:
+        if memo is None:
             return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
+        if return_tensors or args or kwargs:
+            return fast(gguf_checkpoint_path, return_tensors, *args, **kwargs)
         try:
             stat = os.stat(gguf_checkpoint_path)
             key = (os.path.realpath(gguf_checkpoint_path), stat.st_size, stat.st_mtime_ns)
         except (OSError, TypeError, ValueError):
-            return original(gguf_checkpoint_path, return_tensors)
+            return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
         if parsed is None:
-            parsed = memo[key] = original(gguf_checkpoint_path, return_tensors)
+            parsed = memo[key] = fast(gguf_checkpoint_path, return_tensors)
         # Callers edit what they get (the config dict): never hand out the kept one.
-        return copy.deepcopy(parsed)
+        return copy_parsed(parsed)
 
     module.load_gguf_checkpoint = load_gguf_checkpoint
     # Older transformers (4.57) bind the name at import: rebind loaded modules; later imports get the wrapper.
@@ -2663,6 +2668,24 @@ def _install_gguf_metadata_memo():
                 other.load_gguf_checkpoint = load_gguf_checkpoint
             except Exception:
                 pass
+    # transformers >= 5.18 reads metadata (config, tokenizer, tensor table) with its own reader too.
+    try:
+        import transformers.integrations.gguf.reader as reader_module
+        stock_read = reader_module._read_metadata
+        reader_module._GGUF_VERSIONS, reader_module._read_string, reader_module._read_value
+    except Exception:
+        reader_module = None
+    if reader_module is not None and not getattr(stock_read, "_unsloth_fast_gguf", False):
+        fast_read = fast_read_metadata(stock_read, reader_module)
+
+        @functools.wraps(stock_read)
+        def _read_metadata(*args, **kwargs):
+            if _GGUF_METADATA_MEMO.get() is None:
+                return stock_read(*args, **kwargs)
+            return fast_read(*args, **kwargs)
+
+        _read_metadata._unsloth_fast_gguf = True
+        reader_module._read_metadata = _read_metadata
     _GGUF_METADATA_HOOKED.append(original)
 
 
