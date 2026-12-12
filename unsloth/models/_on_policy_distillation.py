@@ -543,6 +543,10 @@ def _vocab_parallel_route(model):
         or getattr(head, "_backward_pre_hooks", None)
     ):
         return None
+    # The sharded scorer normalizes over every row, padding included: score a padded head from the gathered logits.
+    rows = head.__dict__["_unsloth_vocab_rows"][2]
+    if _logical_head_vocab(model, rows) < rows:
+        return None
     transforms = _unsloth_pref_logit_transforms(unwrapped)
     if transforms is None:
         return None
@@ -857,33 +861,33 @@ def _logical_head_vocab(model, rows):
     """``rows`` (the head's output rows), or ``unpadded_vocab_size`` when the head is padded past it."""
     if rows is None:
         return None
-    try:
-        from .rl_replacements import _unsloth_head_logical_vocab
+    # teacher_model = "base" holds no modules: its config is the student's.
+    config, text_config = _configs(
+        _unwrap(getattr(model, "__dict__", {}).get("_unsloth_student", model))
+    )
+    for holder in (config, text_config):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < rows:
+            return unpadded
+    return rows
 
-        # teacher_model = "base" holds no modules: its config is the student's.
-        return _unsloth_head_logical_vocab(
-            _unwrap(model.__dict__.get("_unsloth_student", model)), rows
-        )
-    except Exception:
-        return rows
 
-
-def _vocab_size(model):
-    """The logical vocab size: ``unpadded_vocab_size`` when the config pads the head past it, else ``vocab_size``."""
+def _configs(model):
+    """``(config, text config)`` of ``model``; either may be None."""
     config = getattr(model, "config", None)
     if config is None:
         # A PEFT model forwards its config; read the causal LM it wraps when the wrapper does not.
         config = getattr(getattr(getattr(model, "base_model", None), "model", None), "config", None)
     try:
-        text_config = config.get_text_config()
+        return config, config.get_text_config()
     except Exception:
-        text_config = config
-    vocab = getattr(text_config, "vocab_size", None)
-    for holder in (config, text_config):
-        unpadded = getattr(holder, "unpadded_vocab_size", None)
-        if type(unpadded) is int and type(vocab) is int and 0 < unpadded < vocab:
-            return unpadded
-    return vocab
+        return config, config
+
+
+def _vocab_size(model):
+    """The logical vocab size: ``unpadded_vocab_size`` when the config pads the head past it, else ``vocab_size``."""
+    vocab = getattr(_configs(model)[1], "vocab_size", None)
+    return _logical_head_vocab(model, vocab) if type(vocab) is int else vocab
 
 
 def grpo_check_sampler_kl(trainer):

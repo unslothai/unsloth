@@ -7360,21 +7360,15 @@ def _unsloth_grpo_returns_hidden_states(model, tensor, lm_head):
     return _unsloth_grpo_hidden_states_signal(model) is not False
 
 
-def _unsloth_head_logical_vocab(model, rows):
-    """The logical vocabulary of a head with ``rows`` output rows: ``unpadded_vocab_size`` when the head is padded past
-    it (the rows beyond are padding, never real tokens), else ``rows``."""
-    for config in _unsloth_text_configs(_unsloth_get_model_config(model)):
-        unpadded = getattr(config, "unpadded_vocab_size", None)
-        if type(unpadded) is int and 0 < unpadded < rows:
-            return unpadded
-    return rows
-
-
 def _unsloth_head_vocab_padded(model, weight):
     """Head padded past ``unpadded_vocab_size``: a scorer reading ``weight`` would normalize over the padding rows."""
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
         return False
-    return _unsloth_head_logical_vocab(model, weight.shape[0]) < weight.shape[0]
+    for config in _unsloth_text_configs(_unsloth_get_model_config(model)):
+        unpadded = getattr(config, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return True
+    return False
 
 
 def _unsloth_grpo_head_hooked(model):
