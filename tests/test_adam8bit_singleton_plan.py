@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A one-weight 8-bit MultiTensorPlan (the embedding step builds one every step) derives each program's
-(weight, chunk) from the program id instead of building repeat_interleave tables, which cost a device to
-host sync per build; multi-weight plans keep the tables, and the update bits do not change."""
 
 import contextlib
 

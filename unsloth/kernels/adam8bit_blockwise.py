@@ -492,8 +492,6 @@ def _adam8bit_multi_kernel(
     V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
 ):  # fmt: skip
     b = tl.program_id(0)
-    # One weight (embedding state, built every step): program b is its chunk b, no tables to read.
-    # A runtime branch, so T stays unspecialized.
     if T == 1:
         t = tl.full((), 0, tl.int32)
         j = b.to(tl.int64)
@@ -1071,8 +1069,7 @@ class MultiTensorPlan:
             self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
             self.stochastic = False
             if eight and self.T == 1:
-                # The 8-bit kernel derives (weight, chunk) from the program id for one weight; any int32
-                # tensor fills the unread table arguments.
+                # The T == 1 8-bit kernel never reads these tables; any int32 tensor fills them.
                 self.block_t = self.block_j = self.groups
             else:
                 starts = torch.cumsum(nblocks, 0) - nblocks
