@@ -5471,7 +5471,6 @@ def _cpu_share(cmd):
 @pytest.mark.parametrize(
     "cell, env, extra, want",
     [
-        # Opt-in: a full share lost 15-30% decode on a PCIe 3 RTX 3060 12 GB (#22937).
         ("default", None, None, []),
         ("env_auto", "auto", None, []),
         ("env_on", "on", None, ["1"]),
@@ -5521,7 +5520,6 @@ def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, monkeypatch, 
 
 @pytest.mark.parametrize("gen", ["1", "3", "4", "5"])
 def test_cpu_share_default_ignores_the_pcie_link(tmp_path, _moe_cache_host, monkeypatch, gen):
-    """No link reading turns the share on: Auto never adds it, a PCIe 3 link included (#22937)."""
     from utils.hardware import gpu_query
 
     monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", raising = False)
