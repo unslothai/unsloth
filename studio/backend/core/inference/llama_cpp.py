@@ -21004,6 +21004,8 @@ class LlamaCppBackend:
         is_vulkan_backend: bool = False,
         checkpoint_bytes: int = 0,
     ) -> Optional[int]:
+        """Windows commit room for the copy (None off Windows or unread); an unpriced launch (APU,
+        unified memory) charges nothing, as the Windows commit pre-checks do."""
         headroom = _windows_host_commit_headroom_mib()
         if headroom is None:
             return None
@@ -21206,7 +21208,8 @@ class LlamaCppBackend:
     def _rocm_copy_peak_bytes(
         self, fit_kwargs: Mapping[str, Any], growth_bytes: int, expert_bytes: int, *, locked: bool
     ) -> Optional[int]:
-        """Host peak with the copy: a page-locked launch keeps both copies."""
+        """Host peak with the copy; materialize_mapped frees each mapped expert once copied, but a
+        page-locked launch keeps both copies."""
         mapped = self._host_peak_bytes(fit_kwargs, growth_bytes)
         if mapped is None:
             return None
