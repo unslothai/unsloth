@@ -1003,7 +1003,7 @@ def dequantize_gguf(
 # UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling.
 # The graphs are static over fixed slices of _CPU_COMPILE_ELEMS elements and a quarter of that (the tail zero
 # padded): two graphs per type. A dynamic-shape graph ran about 2x slower (Q8_0 at one thread slower than eager).
-_CPU_DECODERS = {}
+_CPU_DECODERS = {}  # ggml type -> [eager seconds, {_compile_key: decoder} | None | False (eager for good)]
 _CPU_DECODER_LOCK = threading.Lock()
 _CPU_COMPILE_ELEMS = 1 << 20
 
