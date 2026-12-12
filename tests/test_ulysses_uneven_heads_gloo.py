@@ -16,7 +16,6 @@ U = base.U
 
 
 def _attention_worker(rank, world, cases):
-    # Zero-padded path; uneven kv exchange is on by default.
     U.UNEVEN_HEADS = False
     for n_heads, n_kv, raw_len, lengths, pads in cases:
         before = U.PADDED_HEAD_CALLS[0]

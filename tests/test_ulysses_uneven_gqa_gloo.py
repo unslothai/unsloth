@@ -48,13 +48,12 @@ def _worker(rank, world, cases):
                 f"cp{world} {n_heads}/{n_kv}: padded {int(total[0])} B, uneven {int(total[1])} B",
                 flush = True,
             )
-        # Q, K, V and the output, forward and backward: bytes scale with 2 * heads + 2 * kv heads.
+        # Q, K, V and output, fwd and bwd: bytes scale with 2 * heads + 2 * kv heads.
         assert int(total[1]) * (p.n_heads + p.n_kv_heads) == int(total[0]) * (n_heads + n_kv)
         assert int(total[1]) < int(total[0])
 
 
 _CASES = {
-    # (heads, kv heads, unpadded length, packed document lengths, kv heads per rank)
     3: [
         (16, 4, 3 * 4 + 2, None, [2, 1, 1]),
         (32, 8, 3 * 4 + 1, [4, 6, 3], [3, 3, 2]),

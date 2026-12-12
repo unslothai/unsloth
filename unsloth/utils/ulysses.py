@@ -75,7 +75,6 @@ def _uneven_all_to_all(x, send_counts, recv_counts, group):
 
 
 def _uneven_seq_to_head(x, counts, rank, group):
-    """[B, H, T/N, D] -> [B, counts[rank], T, D]: rank r gets the counts[r] heads after sum(counts[:r])."""
     B, _, S, D = x.shape
     world, mine = len(counts), counts[rank]
     recv = _UnevenAllToAll.apply(x.transpose(0, 1), counts, [mine] * world, group)
@@ -92,7 +91,6 @@ def _uneven_head_to_seq(x, counts, rank, group):
 
 
 def ulysses_uneven_kv_counts(n_heads, n_kv_heads, cp_size):
-    """Kv groups per rank when kv outnumber cp but do not split over it, else None; nothing is padded or slower."""
     if (
         cp_size <= 1
         or n_kv_heads <= cp_size
@@ -188,7 +186,6 @@ def ulysses_padded_head_plan(n_heads, n_kv_heads, cp_size):
 # Calls that ran on zero-padded heads (tests read it to prove the padded path engaged).
 PADDED_HEAD_CALLS = [0]
 UNEVEN_HEAD_CALLS = [0]
-# Kill switch: UNSLOTH_CP_UNEVEN_HEADS=0 restores zero padding.
 UNEVEN_HEADS = os.environ.get("UNSLOTH_CP_UNEVEN_HEADS", "1").strip().lower() not in (
     "0",
     "false",
