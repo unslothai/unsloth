@@ -10130,6 +10130,8 @@ def _registered_pin(src: Any, device: Any = None) -> Any:
 
 # "0": native Windows background pins go back to one torch pin per tensor, each rounded up to a power of two.
 BACKGROUND_PIN_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_PIN_SLABS"
+# "0": a Parameter tied across two offload groups (UMT5's 2 GiB embedding) is pinned once per group again.
+SHARE_TIED_PINS_ENV = "UNSLOTH_DIFFUSION_SHARE_TIED_PINS"
 
 
 def _background_slab_pins() -> bool:
@@ -10198,6 +10200,8 @@ class _GroupPinner:
         self.logger = logger
         self.pinned = 0
         self.copied = 0
+        # logical bytes served by a tied partner's pinned copy (``pinned`` still counts them, as the cap charged them)
+        self.shared_bytes = 0
         self.arena = None
         self.waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
@@ -10322,6 +10326,58 @@ class _GroupPinner:
             return need
         return min(need, max(0, int(cap) - int(self.pinned)))
 
+    def _tied_pin_sharer(self, arena: Any) -> Callable[[Any, Any, Callable[[Any], Any]], Any]:
+        """``pin(tensor, src, make)`` = ``make(src)``, except a Parameter tied across admitted groups reuses the first
+        group's pinned copy (or pending future), so both dicts hold one pinned tensor that lives while either does."""
+        import torch
+
+        def plain(tensor: Any, src: Any, make: Callable[[Any], Any]) -> Any:
+            return make(src)
+
+        if _env_off(SHARE_TIED_PINS_ENV):
+            return plain
+        owners: dict[int, int] = {}
+        for group in self.groups:
+            for tensor in list(group.cpu_param_dict):
+                if type(tensor) is torch.nn.Parameter:
+                    owners[id(tensor)] = owners.get(id(tensor), 0) + 1
+        tied = {key: n for key, n in owners.items() if n > 1}
+        if not tied:
+            return plain
+        shared: dict = {}
+
+        def pin(tensor: Any, src: Any, make: Callable[[Any], Any]) -> Any:
+            if (
+                id(tensor) not in tied
+                or type(src) is not torch.Tensor
+                or not src.is_contiguous()
+                or src.is_conj()
+                or src.is_neg()
+            ):
+                return make(src)
+            key = (id(tensor), src.storage_offset(), tuple(src.shape), src.stride(), src.dtype)
+            prior = shared.get(key)
+            # Same storage, offset and view: the same bytes. A replaced or re-snapshotted weight pins its own copy.
+            if (
+                prior is not None
+                and prior[0].untyped_storage().data_ptr() == src.untyped_storage().data_ptr()
+            ):
+                prior[2] -= 1
+                if prior[2] <= 1:
+                    shared.pop(key, None)  # every owner served: stop holding the pageable source
+                if arena is not None and arena.expected_bytes is not None:
+                    from .diffusion_pinned_arena import packable_bytes
+                    arena.expected_bytes = max(
+                        0, int(arena.expected_bytes) - packable_bytes((src,))
+                    )
+                self.shared_bytes += int(src.nbytes)
+                return prior[1]
+            job = make(src)
+            shared[key] = [src, job, tied[id(tensor)]]
+            return job
+
+        return pin
+
     def _capped_groups(self) -> list:
         if self.byte_cap is None:
             return list(self.groups)
@@ -10397,6 +10453,7 @@ class _GroupPinner:
                     )
                 )
                 self.arena = arena
+            pin = self._tied_pin_sharer(arena)
             if self.fast:
                 from concurrent.futures import ThreadPoolExecutor
 
@@ -10409,11 +10466,7 @@ class _GroupPinner:
                 )
                 for group in self.groups:
                     copies[id(group)] = [
-                        (
-                            tensor,
-                            src,
-                            self._submit(pool, src),
-                        )
+                        (tensor, src, pin(tensor, src, lambda s: self._submit(pool, s)))
                         for tensor, src in self._unpinned(group)
                     ]
             for group in self.groups:
@@ -10430,13 +10483,20 @@ class _GroupPinner:
                         (
                             tensor,
                             src,
-                            arena.pin_plain(src) if type(src) is torch.Tensor else src.pin_memory(),
+                            pin(
+                                tensor,
+                                src,
+                                lambda s: arena.pin_plain(s)
+                                if type(s) is torch.Tensor
+                                else s.pin_memory(),
+                            ),
                         )
                         for tensor, src in self._unpinned(group)
                     ]
                 else:
                     placed = [
-                        (tensor, src, src.pin_memory()) for tensor, src in self._unpinned(group)
+                        (tensor, src, pin(tensor, src, lambda s: s.pin_memory()))
+                        for tensor, src in self._unpinned(group)
                     ]
                 cpu = group.cpu_param_dict
                 for tensor, src, pinned in placed:
@@ -10471,6 +10531,8 @@ class _GroupPinner:
                     how = ", in %.2f GiB of slabs" % (self.arena.reserved_bytes / 2**30)
                 else:
                     how = ""
+                if self.shared_bytes:
+                    how += ", %.1f GiB of it shared by tied groups" % (self.shared_bytes / 2**30)
                 self.logger.info(
                     "diffusion.memory: pinned %.1f GiB of %s host weights in the background in %.1f s "
                     "(onloads waited %.1f s%s)",
