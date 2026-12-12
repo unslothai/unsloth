@@ -489,8 +489,7 @@ def _repack_words(layout, packed, N, K):
         else:
             words = ops.gptq_marlin_repack(gptq, K, N, 4)
     else:
-        # Nibble i of word w is column 8w + i; tinygemm wants bytes (q[2j] << 4) | q[2j + 1]. CUDA is little-endian,
-        # so byte j of a word already holds q[2j] (low) and q[2j + 1] (high): swap nibbles in uint8, no int32 copies.
+        # tinygemm wants bytes (q[2j] << 4) | q[2j + 1]; little-endian byte j of a word holds q[2j] low, q[2j + 1] high.
         b = packed.contiguous().view(torch.uint8).reshape(N, K // 2)
         pairs = (b << 4).bitwise_or_(b >> 4)
         words = torch._convert_weight_to_int4pack(pairs, 8)

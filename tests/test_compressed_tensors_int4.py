@@ -980,7 +980,7 @@ def test_tinygemm_repack_swaps_nibbles_in_bytes():
         )
     N, K = 2048, 4096
     words, _, _ = _random_words(N, K, 128, True)
-    # Reference: every byte widened to int32 before its two nibbles trade places.
+    # Old int32-widening swap as the reference.
     b = words.unsqueeze(-1) >> torch.arange(0, 32, 8, device = "cuda", dtype = torch.int32)
     pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
     want = torch._convert_weight_to_int4pack(pairs, 8).reshape(N, K // 8)
@@ -988,7 +988,7 @@ def test_tinygemm_repack_swaps_nibbles_in_bytes():
     checkpoint = words.clone()
     got, peak = _peak_mib(lambda: ip._repack_words("tinygemm", words, N, K))
     assert torch.equal(got, want) and torch.equal(words, checkpoint)
-    # Output plus two byte-sized buffers (4 MiB each here); widening to int32 took 16x the checkpoint words.
+    # Output plus two byte buffers; the old int32 widening needed 16x the words.
     assert peak <= 4 * words.nbytes / 2**20, peak
     strided = words.t().contiguous().t()
     assert torch.equal(ip._repack_words("tinygemm", strided, N, K), want)
