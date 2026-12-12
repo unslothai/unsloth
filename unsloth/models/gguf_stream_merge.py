@@ -947,6 +947,10 @@ def _copy_range(src, dst, offset, count):
 _FLOAT64_DELTA_DEVICES = ("cpu", "cuda")
 
 
+# Float64 elements a block may hold beyond the tile's own size before an adapter falls back to the float32 delta.
+_FLOAT64_DELTA_FLOOR = 1 << 19
+
+
 def _delta_dtype(device):
     return torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
 
@@ -985,9 +989,10 @@ def _add_lora_delta(weight, layer, adapters, device, rows):
     this tile. LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a
     short tile). Each factor moves once per tile in its stored dtype and is cast per block, and only one adapter's
     factors are on the device at a time, so the buffers stay under the float32 path's whole-tile delta and its scaled
-    copy, whatever the shape, rank or number of adapters."""
+    copy, whatever the shape, rank or number of adapters. An adapter whose float64 blocks would still exceed the tile
+    (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32 delta instead, so its rows can
+    round differently across tile sizes."""
     n, cols = weight.shape
-    dtype = _delta_dtype(device)
     # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
     total = weight if len(adapters) <= 1 else torch.empty_like(weight)
     for index, adapter in enumerate(adapters):
@@ -996,6 +1001,10 @@ def _add_lora_delta(weight, layer, adapters, device, rows):
         scaling = float(layer.scaling[adapter])
         col_block = min(cols, max(256, n * cols // (16 * max(1, int(A.shape[0])))))
         row_block = max(1, min(n, (n * cols // 8) // col_block))
+        rank = int(A.shape[0])
+        dtype = _delta_dtype(device)
+        if rank * col_block + row_block * (rank + col_block) > max(n * cols, _FLOAT64_DELTA_FLOOR):
+            dtype = torch.float32
         for col in range(0, cols, col_block):
             col_part = slice(col, min(col + col_block, cols))
             A_part = A[:, col_part].to(dtype)

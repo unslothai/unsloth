@@ -827,6 +827,33 @@ def test_lora_delta_added_in_row_and_column_blocks_matches_the_whole_delta():
         torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
 
 
+def test_lora_delta_falls_back_to_float32_when_float64_blocks_outgrow_the_tile(monkeypatch):
+    # Rank 2048 beside a 128 x 4096 tile: the float64 copies of A and B would pass the float32 path's buffers.
+    gen = torch.Generator().manual_seed(0)
+    rows, cols, rank = 128, 4096, 2048
+    layer = SimpleNamespace(
+        lora_A = {"a": nn.Linear(cols, rank, bias = False)},
+        lora_B = {"a": nn.Linear(rank, rows, bias = False)},
+        scaling = {"a": 2.0},
+    )
+    with torch.no_grad():
+        for module in (*layer.lora_A.values(), *layer.lora_B.values()):
+            module.weight.copy_(torch.randn(module.weight.shape, generator = gen) * 0.02)
+    dtypes = []
+    real = torch.Tensor.to
+    monkeypatch.setattr(
+        torch.Tensor,
+        "to",
+        lambda self, *a, **k: dtypes.extend(x for x in a if isinstance(x, torch.dtype))
+        or real(self, *a, **k),
+    )
+    weight = torch.zeros(rows, cols)
+    sm._add_lora_delta(weight, layer, ("a",), torch.device("cpu"), slice(0, rows))
+    monkeypatch.undo()
+    assert torch.float64 not in dtypes
+    torch.testing.assert_close(weight, sm._lora_delta(layer, ("a",), "cpu"), rtol = 1e-5, atol = 1e-6)
+
+
 @pytest.mark.parametrize("split", (False, True))
 def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
     model = _packed_lora(tmp_path, split = split)
