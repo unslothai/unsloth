@@ -154,3 +154,20 @@ def test_ulysses_cpu_sdpa_layers_share_one_window_mask(window):
             join = True,
             start_method = "fork",
         )
+
+
+def test_window_mask_sharing_skips_compile_and_fake_tensors():
+    query = torch.randn(1, HEADS, LOCAL, DIM)
+
+    @torch.compile(backend = "eager", fullgraph = True)
+    def compiled(q):
+        return q * 2 if uh._shares_window_mask("sdpa", q, None) else q + 1
+
+    assert torch.equal(compiled(query), query + 1)
+    assert uh._shares_window_mask("sdpa", query, None)
+
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode() as mode:
+        fake = mode.from_tensor(query)
+        assert not uh._shares_window_mask("sdpa", fake, None)

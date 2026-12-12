@@ -726,13 +726,16 @@ def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
 
 def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
     """CPU sdpa keeps each layer's [T, T] mask alive until backward; layers of one forward can share one."""
+    # is_compiling first: Dynamo cannot trace is_inference_mode_enabled. Plain tensors only, so a FakeTensor
+    # mask is never cached for a later real forward.
     return (
-        implementation == "sdpa"
+        not torch.compiler.is_compiling()
+        and implementation == "sdpa"
+        and type(query) is torch.Tensor
         and query.device.type == "cpu"
         and cu_seqlens is None
         and torch.is_grad_enabled()
         and not torch.is_inference_mode_enabled()
-        and not torch.compiler.is_compiling()
     )
 
 
