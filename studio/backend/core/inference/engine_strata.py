@@ -302,7 +302,6 @@ _OWN_SETS = "own"
 def _tensor_shapes(path: Path, limit: int) -> list[tuple[str, tuple[int, ...]]] | None:
     """Names and shapes of a GGUF's tensors, or None when it has more than ``limit``."""
     from utils.models.gguf_metadata import _skip_gguf_value
-
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -441,7 +440,9 @@ def with_own_table(model_path: str, hub_cache: Path | None, data_dirs: list[Path
     gap = None if second.exists() else _missing_table(first)
     if gap is None:
         return model_path
-    table = next((p for p in _table_candidates(first, hub_cache, data_dirs) if _table_fits(p, *gap)), None)
+    table = next(
+        (p for p in _table_candidates(first, hub_cache, data_dirs) if _table_fits(p, *gap)), None
+    )
     if table is None:
         raise ValueError(
             f"{first.name} is file 1 of 2, and its n-gram table (file 2) is not on this computer. "

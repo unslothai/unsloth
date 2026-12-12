@@ -69,7 +69,12 @@ def _first(path: Path, tensors: int = TOTAL - 1) -> Path:
     return _gguf(path, kv, [(f"blk.{i}.weight", (4, 4)) for i in range(tensors)])
 
 
-def _table(path: Path, shape = (WIDTH, ROWS), total = TOTAL, pad = 0) -> Path:
+def _table(
+    path: Path,
+    shape = (WIDTH, ROWS),
+    total = TOTAL,
+    pad = 0,
+) -> Path:
     _gguf(path, {"split.no": 1, "split.count": 2, "split.tensors.count": total}, [(PLE, shape)])
     with path.open("ab") as f:
         f.write(b"\0" * pad)
@@ -112,7 +117,9 @@ def test_strata_is_pinned_to_the_release_with_the_gsq_rco_builds(tmp_path):
 def test_an_ista_gsq_rco_pick_launches_strata_s_catalog_build(tmp_path, build):
     name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
     assert engine_strata.qwen4_catalog_build(ISTA, name) == build
-    argv = [str(a) for a in STRATA.command(_launch(tmp_path, None, options = {"gguf_file": name})).argv]
+    argv = [
+        str(a) for a in STRATA.command(_launch(tmp_path, None, options = {"gguf_file": name})).argv
+    ]
     assert argv[argv.index("--family") + 1] == "qwen4-35b-a3b"
     assert argv[argv.index("--model") + 1] == build
     assert "--model-path" not in argv
@@ -153,7 +160,11 @@ def test_a_cached_gsq_rco_file_and_q8_table_are_reused(tmp_path, monkeypatch, ta
     if table_from == "ista-ngram":
         source = _snapshot(cache, ISTA) / "ngram" / "Qwen4-35B-A3B-ngram-Q8_0.gguf"
     elif table_from in ("unsloth-shard", "wrong-hash"):
-        source = _snapshot(cache, UNSLOTH) / "UD-Q8_K_XL" / "Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf"
+        source = (
+            _snapshot(cache, UNSLOTH)
+            / "UD-Q8_K_XL"
+            / "Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf"
+        )
     if source is not None:
         source.parent.mkdir(parents = True)
         source.write_bytes(b"tabl!" if table_from == "wrong-hash" else b"table")
@@ -205,7 +216,9 @@ def test_a_custom_build_without_its_table_gets_a_cached_one_as_file_2(tmp_path):
     # table that ships with a model beside it.
     _table(_snapshot(cache, UNSLOTH) / "x" / "wrong-shape.gguf", shape = (WIDTH + 1, ROWS), pad = 4096)
     _table(_snapshot(cache, UNSLOTH) / "x" / "too-few-rows.gguf", shape = (WIDTH, 7), pad = 4096)
-    _table(_snapshot(cache, UNSLOTH) / "x" / "too-many-rows.gguf", shape = (WIDTH, 8 + 4096), pad = 4096)
+    _table(
+        _snapshot(cache, UNSLOTH) / "x" / "too-many-rows.gguf", shape = (WIDTH, 8 + 4096), pad = 4096
+    )
     _table(_snapshot(cache, UNSLOTH) / "x" / "other-split.gguf", total = TOTAL + 1, pad = 4096)
     small = _table(_snapshot(cache, UNSLOTH) / "UD-Q4_K_XL" / "q4-00002-of-00002.gguf")
     big = _table(_snapshot(cache, ISTA) / "ngram" / "Qwen4-35B-A3B-ngram-BF16.gguf", pad = 64)
@@ -231,7 +244,10 @@ def test_a_table_strata_downloaded_for_its_catalog_serves_too(tmp_path):
     cache, first = _own_set(tmp_path)
     mmproj = _gguf(first.with_name("mmproj-Qwen4-35B-A3B-BF16.gguf"), {}, [])
     strata_table = _table(
-        cache / engine_strata.STRATA_CACHE_DIR / "models" / "qwen4-35b-a3b"
+        cache
+        / engine_strata.STRATA_CACHE_DIR
+        / "models"
+        / "qwen4-35b-a3b"
         / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
     )
     launch = _launch(tmp_path, cache, served_name = HUIHUI, model_path = str(first))
@@ -268,7 +284,11 @@ def test_other_file_sets_go_to_strata_unchanged(tmp_path, case):
     elif case == "single-file":
         first = _first(first.with_name("Qwen4-own-IQ3_XXS.gguf"))
     else:
-        _gguf(first, {"general.architecture": "llama", "split.tensors.count": TOTAL}, [("a", (1,))] * 2)
+        _gguf(
+            first,
+            {"general.architecture": "llama", "split.tensors.count": TOTAL},
+            [("a", (1,))] * 2,
+        )
     launch = _launch(tmp_path, cache, served_name = HUIHUI, model_path = str(first))
 
     argv = [str(a) for a in STRATA.command(launch).argv]
@@ -281,9 +301,7 @@ def test_a_set_whose_build_left_the_cache_is_dropped(tmp_path):
     cache, first = _own_set(tmp_path)
     _table(_snapshot(cache, ISTA) / "ngram" / "Qwen4-35B-A3B-ngram-Q8_0.gguf")
     gone = _first(tmp_path / "elsewhere" / "Gone-IQ2_S-00001-of-00002.gguf")
-    old = Path(
-        engine_strata.with_own_table(str(gone), cache, [])
-    ).parent
+    old = Path(engine_strata.with_own_table(str(gone), cache, [])).parent
     assert old.is_dir()
     gone.unlink()  # deleted from the Hub cache: the link is now its only copy
 
