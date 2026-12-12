@@ -1521,6 +1521,24 @@ def test_html_keeps_visible_annotations(tmp_path, body, expected):
 
 
 @pytest.mark.parametrize(
+    "encoding, expected",
+    [
+        ("TEXT/HTML", "Read this x"),
+        ("application/xhtml+xml", "Read this x"),
+        ("application/mathml+xml", "Read x"),
+    ],
+)
+def test_html_annotation_xml_respects_encoding(tmp_path, encoding, expected):
+    body = (
+        f'<math><semantics><annotation-xml encoding="{encoding}">'
+        "<semantics><mi>Read</mi> <annotation>this</annotation></semantics></annotation-xml>"
+        "<annotation>Copy</annotation></semantics> "
+        "<semantics><mi>x</mi><annotation>Copy</annotation></semantics></math>"
+    )
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "<plaintext>Before <video>keep this</video> After",

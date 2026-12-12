@@ -134,6 +134,7 @@ _HTML_UNRENDERED = frozenset(("audio", "video"))
 _MATH_ANNOTATIONS = frozenset(("annotation", "annotation-xml"))
 # inside these, a MathML or SVG parent's children parse as HTML again
 _MATH_HTML_POINTS = frozenset("foreignobject mi mn mo ms mtext".split())
+_MATH_HTML_ENCODINGS = frozenset(("text/html", "application/xhtml+xml"))
 
 
 class _HtmlPre(str):
@@ -189,6 +190,7 @@ class _Stripper(HTMLParser):
         self._tag_positions: dict[str, list[int]] = {}
         # stack index of each open MathML <semantics> -> whether its first child has started
         self._semantics_started: dict[int, bool] = {}
+        self._html_annotation_positions: list[int] = []
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
@@ -318,7 +320,11 @@ class _Stripper(HTMLParser):
 
     def _in_mathml(self) -> bool:
         math = self._tag_positions.get("math")
-        return bool(math) and all(
+        if not math or (
+            self._html_annotation_positions and self._html_annotation_positions[-1] > math[-1]
+        ):
+            return False
+        return all(
             not self._tag_positions.get(point) or self._tag_positions[point][-1] < math[-1]
             for point in _MATH_HTML_POINTS
         )
@@ -329,6 +335,8 @@ class _Stripper(HTMLParser):
             self._tag_positions[tag].pop()
             if tag == "semantics":
                 self._semantics_started.pop(len(self._open_tags), None)
+        while self._html_annotation_positions and self._html_annotation_positions[-1] >= index:
+            self._html_annotation_positions.pop()
         if self._hidden_at is not None and self._hidden_at >= index:
             self._hidden_at = None
 
@@ -369,6 +377,12 @@ class _Stripper(HTMLParser):
             self._open_tags.append(tag)
             if tag == "semantics" and self._in_mathml():
                 self._semantics_started[index] = False
+            elif (
+                tag == "annotation-xml"
+                and (dict(attrs).get("encoding") or "").lower() in _MATH_HTML_ENCODINGS
+                and self._in_mathml()
+            ):
+                self._html_annotation_positions.append(index)
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
         if self._hidden_at is not None or hidden:
