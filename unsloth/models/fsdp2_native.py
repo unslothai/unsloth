@@ -1787,18 +1787,16 @@ def _keep_unsharded_for_block_cudagraphs(model):
     blocks = _compiled_block_modules(model, roots)
     if not blocks:
         return 0
-    FSDPModule = _fsdp_module_class()
     per_block = {}
-    for module in model.modules():
-        if not isinstance(module, FSDPModule):
-            continue
-        try:
-            group = getattr(module._get_fsdp_state(), "_fsdp_param_group", None)
-        except Exception:
-            group = None
+    seen = set()
+    # Each state once (one fully_shard([a, b]) state is reachable from both modules) and every group of it
+    # (per-parameter meshes from shard_placement_fn split one unit into several; the singular accessor raises).
+    groups = [group for state in _fsdp_states(model) for group in _groups_of(state)]
+    for group in groups:
         for fsdp_param in getattr(group, "fsdp_params", None) or ():
-            if getattr(fsdp_param, "_unsloth_keep_unsharded", False):
+            if id(fsdp_param) in seen or getattr(fsdp_param, "_unsloth_keep_unsharded", False):
                 continue
+            seen.add(id(fsdp_param))
             info = getattr(fsdp_param, "_module_info", None)
             owner = id(getattr(info, "module", None))
             if owner not in blocks:
