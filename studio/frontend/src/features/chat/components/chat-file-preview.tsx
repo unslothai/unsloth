@@ -31,7 +31,7 @@ import {
   inlineImageExceedsLimit,
 } from "../lib/chat-file-preview-source";
 import type { ChatFile } from "../lib/chat-files";
-import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
+import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 
 const SURFACE = "min-h-0 overflow-hidden border-t bg-background";
 const BODY_HEIGHT =
@@ -354,7 +354,6 @@ export function ChatFilePreview({
         )}
         {/* The browser's address pill, holding the file instead of a URL. */}
         <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] ps-3 pe-1">
-          <ChatFileIcon file={file} />
           <p
             title={file.name}
             dir="auto"
