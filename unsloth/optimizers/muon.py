@@ -186,7 +186,7 @@ def _gram_ns_block(Y, ns_coefficients, ns_steps):
         P.diagonal(dim1 = -2, dim2 = -1).add_(a)
         Q = P if Q is None else P @ Q
         if k + 1 < ns_steps:
-            # Rebind after the inner product so the old Gram dies before the outer one.
+            # Not `A = P @ (P @ A)`: the old Gram must die before the second product allocates.
             A = P @ A
             A = P @ A
         del P

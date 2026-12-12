@@ -504,7 +504,6 @@ def test_cpu_bf16_opt_in_declines_on_windows_arm(monkeypatch):
 
 
 def test_gram_recurrence_frees_grams_before_the_projection():
-    # Only Q may survive into Q @ Y: the recurrence used to hold A, P and P @ A beside it.
     Y = torch.randn(3, 64, 160, generator = torch.Generator().manual_seed(0))
     Y = Y / Y.norm(dim = (-2, -1), keepdim = True)
     W, G = Y.numel() * 4, 3 * 64 * 64 * 4
