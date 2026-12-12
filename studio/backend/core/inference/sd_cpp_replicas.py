@@ -579,6 +579,13 @@ class ReplicaPool:
                 with lock:
                     pass
 
+    def may_serve_on_a_replica(self) -> bool:
+        """Some lane is planned, starting or serving; False once every one was refused or retired."""
+        with self._cond:
+            return not self.closed and any(
+                lane.status in ("planned", "spawning", "ready") for lane in self.lanes
+            )
+
     def holds_server(self) -> bool:
         return any(lane.server is not None for lane in self.lanes)
 
