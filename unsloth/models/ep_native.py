@@ -1687,7 +1687,7 @@ def ep_sync_expert_grads(model):
     """ep < world: sum the expert gradients over the replica groups (each holds the same experts). A no-op for
     ep = world. Call once per optimizer step, after the last backward (ep_trainer_setup does)."""
     import torch.distributed as dist
-    from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
+    from torch._utils import _flatten_dense_tensors
 
     rep = _replicas(model)
     if rep is None:
@@ -1716,9 +1716,30 @@ def ep_sync_expert_grads(model):
                 continue
             flat = _flatten_dense_tensors(tensors)
             dist.all_reduce(flat, group = group)
-            for t, v in zip(tensors, _unflatten_dense_tensors(flat, tensors)):
-                t.copy_(v)
-            del flat, v  # a view of flat in v would keep it alive beside the next bucket's buffer
+            _copy_reduced_bucket(tensors, flat)
+            del flat
+
+
+def _copy_reduced_bucket(tensors, flat):
+    """Copy a reduced flat bucket back into its gradients in place (the optimizer's grad objects stay): one
+    _foreach_copy_ for the bucket instead of a Python copy_ per tensor (thousands for per-expert LoRA lists)."""
+    from torch._utils import _unflatten_dense_tensors
+
+    views = _unflatten_dense_tensors(flat, tensors)
+    copy_many = getattr(torch, "_foreach_copy_", None)
+    if (
+        copy_many is not None
+        and len(tensors) > 1
+        and not torch.compiler.is_compiling()
+        and all(type(t) is torch.Tensor and t.dtype == flat.dtype for t in tensors)
+    ):
+        try:
+            copy_many(tensors, views)
+            return
+        except (RuntimeError, NotImplementedError, TypeError):
+            pass  # copying again from the unchanged flat buffer below is safe
+    for t, v in zip(tensors, views):
+        t.copy_(v)
 
 
 # One flat copy of every expert gradient would double their memory.
