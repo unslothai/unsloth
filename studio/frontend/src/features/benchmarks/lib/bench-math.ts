@@ -863,6 +863,28 @@ export interface PromptSet {
 // Each turn is the request chat would send with what chat has on (system and project prompt, tools,
 // MCP, reasoning), replaying the whole history the way chat does. See api/chat-session.ts.
 
+/** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max
+ *  Tokens) and the history's own `rolling` flag, which rides in the extras, not the body. */
+export function sessionRequestBody(parts: {
+  replay: { rolling?: boolean } & Record<string, unknown>;
+  extras: Record<string, unknown>;
+  reasoning: Record<string, unknown>;
+  permissionMode: string;
+  seed: number | null | undefined;
+}): Record<string, unknown> {
+  const { rolling: _rolling, ...replay } = parts.replay;
+  const { thread_id: _thread, max_tokens: _max, ...tools } = parts.extras;
+  const mode = parts.permissionMode;
+  return {
+    ...replay,
+    ...tools,
+    ...parts.reasoning,
+    // Chat's own rule: "ask" sends true, "full" false, "auto" and "off" omit it.
+    ...(mode === "auto" || mode === "off" ? {} : { confirm_tool_calls: mode === "ask" }),
+    ...(typeof parts.seed === "number" ? { seed: parts.seed } : {}),
+  };
+}
+
 export const SESSION_PROMPT_ID = "session";
 export const SESSION_TURNS = 4;
 

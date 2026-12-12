@@ -9,7 +9,7 @@
 import type { ThreadMessage } from "@assistant-ui/react";
 import { useChatRuntimeStore } from "@/features/chat";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import type { ChatFeatures } from "../lib/bench-math";
+import { type ChatFeatures, sessionRequestBody } from "../lib/bench-math";
 
 export interface SessionToolCall {
   id: string;
@@ -70,28 +70,23 @@ export async function chatSessionFields(
     const content = (m.content as readonly { type: string; text?: string }[]) ?? [];
     return { role: m.role, content: content.map((p) => p.text ?? "").join("\n") };
   });
-  const [replay, extras] = await Promise.all([
-    chat.buildLocalTokenCountHistory(
-      history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
-      undefined,
-    ),
-    chat.buildLocalTokenCountExtras(undefined, plain),
-  ]);
+  const replay = await chat.buildLocalTokenCountHistory(
+    history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
+    undefined,
+  );
+  // A character chat asks for rolling compaction through its extras, as chat's reply does.
+  const extras = await chat.buildLocalTokenCountExtras(undefined, plain, replay.rolling);
   const state = useChatRuntimeStore.getState();
-  const reasoning = chat.buildLocalTokenCountReasoning(state);
-  const { thread_id: _thread, max_tokens: _max, ...tools } = extras;
-  // Chat's own rule: "ask" sends true, "full" false, "auto" and "off" omit it.
-  const mode = state.permissionMode;
   // Sent only when the loaded model reads one, as chat's request does.
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
   const seed = modelReadsSamplingSeed(activeModel, state.loadedEngine) ? state.params.seed : null;
-  const fields: Record<string, unknown> = {
-    ...replay,
-    ...tools,
-    ...reasoning,
-    ...(mode === "auto" || mode === "off" ? {} : { confirm_tool_calls: mode === "ask" }),
-    ...(typeof seed === "number" ? { seed } : {}),
-  };
+  const fields = sessionRequestBody({
+    replay,
+    extras,
+    reasoning: chat.buildLocalTokenCountReasoning(state),
+    permissionMode: state.permissionMode,
+    seed,
+  });
   const system = replay.messages[0]?.role === "system";
   return { fields, features: chatFeatures(fields, system) };
 }
