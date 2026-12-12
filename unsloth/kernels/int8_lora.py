@@ -1174,8 +1174,7 @@ def _quantize_weight_rows(
                 torch.round(wr * (127.0 / amax)[:, None]).clamp_(-127, 127).to(torch.int8)
             )
         else:
-            # wr is this chunk's own rotation output: max(max, -min) is abs().amax without an abs tile, and the
-            # scale, round and clamp run in place (same values), so one FP32 tile is live instead of four.
+            # wr is a fresh tile this loop owns; max(max, -min) == abs().amax() without allocating an abs tile.
             lo, hi = torch.aminmax(wr, dim = 1)
             amax = torch.maximum(hi, lo.neg_()).clamp_min_(1e-30)
             del lo, hi
