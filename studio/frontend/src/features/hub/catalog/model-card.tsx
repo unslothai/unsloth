@@ -296,6 +296,7 @@ export const ModelCard = memo(function ModelCard({
           repoName={row.repo}
           className="size-11 shrink-0 rounded-md text-ui-17 ring-1 ring-[rgb(255_255_255_/_calc(0.1*var(--contrast-edge-gain,1)))]"
           remote={false}
+          imageUrl={iconUrl}
         />
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="hub-trending-title line-clamp-2 text-ui-13p5 font-semibold leading-ui-16 text-foreground">
