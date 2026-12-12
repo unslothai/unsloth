@@ -455,6 +455,31 @@ def test_spawn_fails_loud_on_early_exit(monkeypatch):
         b._spawn()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")
+def test_server_outlives_the_ingestion_thread_that_started_it(monkeypatch, tmp_path):
+    binary = tmp_path / "llama-server"
+    binary.write_text("#!/bin/sh\nexec sleep 60\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("UNSLOTH_LLAMA_SERVER_API_KEY", "0")
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    monkeypatch.setattr(config, "EMBED_PORT", 0)
+    monkeypatch.setattr(LlamaServerBackend, "_resolve_binary", lambda self: str(binary))
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_model_path", lambda self, model_name = None: "/m/bge.gguf"
+    )
+    monkeypatch.setattr(LlamaServerBackend, "_find_free_port", staticmethod(lambda: 54321))
+    b = LlamaServerBackend()
+    monkeypatch.setattr(b, "_wait_for_health", lambda *a, **k: True)
+    t = threading.Thread(target = b._spawn)
+    t.start()
+    t.join()
+    try:
+        time.sleep(1.0)
+        assert b._process.poll() is None, f"server exited with {b._process.returncode}"
+    finally:
+        b._kill_process()
+
+
 def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
     monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
