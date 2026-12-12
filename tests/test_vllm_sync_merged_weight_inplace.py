@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 """The out of place LoRA merge used for vLLM weight sync keeps one full-size fp32 buffer.
 
 It reuses the fresh fp32 LoRA product for the scale and the base add, so the sync no longer
