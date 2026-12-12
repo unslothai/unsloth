@@ -1482,6 +1482,16 @@ PARAMETER top_p 0.95
 PARAMETER presence_penalty 1.5
 '''
 
+# Ollama from https://ollama.com/library/qwen3.8: its own renderer, the qwen3.5 parser
+qwen38_ollama = '''
+FROM {__FILE_LOCATION__}
+RENDERER qwen3.8
+PARSER qwen3.5
+PARAMETER temperature 1
+PARAMETER top_k 20
+PARAMETER top_p 0.95
+'''
+
 qwen4_ollama = '''
 FROM {__FILE_LOCATION__}
 RENDERER qwen4
@@ -1494,6 +1504,7 @@ PARAMETER top_p 0.95
 OLLAMA_TEMPLATES["qwen3.5"] = qwen35_ollama
 OLLAMA_TEMPLATES["qwen3.6"] = qwen35_ollama
 OLLAMA_TEMPLATES["qwen4"] = qwen4_ollama
+OLLAMA_TEMPLATES["qwen3.8"] = qwen38_ollama
 
 
 
@@ -2026,6 +2037,10 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/gemma-4-26B-A4B-it",
         "google/gemma-4-26B-A4B-it",
         "unsloth/gemma-4-26B-A4B",
+        "unsloth/gemma-4-12b-it",
+        "google/gemma-4-12B-it",
+        "unsloth/gemma-4-12b",
+        "google/gemma-4-12B",
     ),
     "gemma3n": (
         "unsloth/gemma-3n-E4B-it-unsloth-bnb-4bit",
@@ -2220,6 +2235,10 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Qwen3.6-35B-A3B",
         "Qwen/Qwen3.6-35B-A3B",
     ),
+    "qwen3.8": (
+        "unsloth/Qwen3.8-27B",
+        "Qwen/Qwen3.8-27B",
+    ),
     "qwen4": (
         "unsloth/Qwen4-35B-A3B",
         "Qwen/Qwen4-35B-A3B",
@@ -2246,6 +2265,10 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/gpt-oss-120b",
         "openai/gpt-oss-120b",
         "unsloth/gpt-oss-120b-unsloth-bnb-4bit",
+        "unsloth/gpt-oss-safeguard-20b",
+        "openai/gpt-oss-safeguard-20b",
+        "unsloth/gpt-oss-safeguard-120b",
+        "openai/gpt-oss-safeguard-120b",
     ),
     "starling": (
         "unsloth/Starling-LM-7B-beta-bnb-4bit",

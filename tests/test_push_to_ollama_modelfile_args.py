@@ -223,3 +223,33 @@ def test_push_to_ollama_accepts_qwen35_qwen36_qwen4(tmp_path, monkeypatch, base_
     assert "FROM ./model.gguf" in text.splitlines()
     assert f"RENDERER {QWEN_RENDERERS[base_model_name]}" in text
     assert [c[0] for c in calls] == ["create", "push"]
+
+
+# Ollama's library qwen3.8 uses its own renderer with the qwen3.5 parser; gemma4:12b uses the gemma4
+# renderer; gpt-oss-safeguard uses the gpt-oss template blob (fa6710a93d78).
+NEWER_MODELS = {
+    "unsloth/Qwen3.8-27B": ("RENDERER qwen3.8", "PARSER qwen3.5"),
+    "Qwen/Qwen3.8-27B": ("RENDERER qwen3.8", "PARSER qwen3.5"),
+    "unsloth/gemma-4-12b-it": ("<|turn>model",),
+    "google/gemma-4-12B-it": ("<|turn>model",),
+    "unsloth/gemma-4-12b": ("<|turn>model",),
+    "unsloth/gpt-oss-safeguard-20b": ("<|start|>assistant",),
+    "openai/gpt-oss-safeguard-120b": ("<|start|>assistant",),
+}
+
+
+@pytest.mark.parametrize("base_model_name", sorted(NEWER_MODELS))
+def test_qwen38_gemma4_12b_and_gpt_oss_safeguard_get_a_modelfile(base_model_name):
+    _, _, mappers = _load_real()
+    namespace = {
+        "OLLAMA_TEMPLATES": mappers.OLLAMA_TEMPLATES,
+        "MODEL_TO_OLLAMA_TEMPLATE_MAPPER": mappers.MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    }
+    exec(compile(_extract("create_ollama_modelfile"), "create_ollama_modelfile", "exec"), namespace)
+
+    modelfile = namespace["create_ollama_modelfile"](_Tokenizer(), base_model_name, "model.gguf")
+
+    assert modelfile is not None
+    assert "FROM model.gguf" in modelfile.splitlines()
+    for expected in NEWER_MODELS[base_model_name]:
+        assert expected in modelfile
