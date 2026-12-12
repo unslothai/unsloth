@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping, Optional
 
 # The standalone installer imports this map, so both share one vocabulary.
@@ -31,6 +32,25 @@ INSTALL_KIND_BACKENDS: dict[str, str] = {
 
 # metal is absent: it is the only macOS build, so there is nothing to choose.
 REQUESTABLE_BACKENDS = ("auto", "cpu", "cuda", "rocm", "vulkan")
+
+# The build a backend switch replaced, one per backend, parked next to the install so switching back is a rename instead of a download.
+BACKEND_CACHE_DIR_NAME = ".backend-cache"
+PARKABLE_BACKENDS = tuple(sorted(set(INSTALL_KIND_BACKENDS.values())))
+
+
+def backend_cache_root(install_dir: Path) -> Path:
+    """Inside the install once a mounted one parked there (its parent is another, often throwaway, filesystem), else beside it."""
+    inner = Path(install_dir) / BACKEND_CACHE_DIR_NAME
+    return inner if inner.is_dir() else Path(install_dir).parent / BACKEND_CACHE_DIR_NAME
+
+
+def backend_cache_slot(
+    install_dir: Path,
+    backend: str,
+    root: Optional[Path] = None,
+) -> Path:
+    return (root or backend_cache_root(install_dir)) / f"{Path(install_dir).name}.{backend}"
+
 
 # Longest-token-first, so "cuda13-older" cannot read as something else.
 _ASSET_BACKEND_TOKENS = (
