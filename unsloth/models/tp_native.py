@@ -5967,8 +5967,7 @@ def tp_clip_grad_norm_(
     return total
 
 
-# Devices whose kernels cast mixed-dtype elementwise operands on the fly (no full-size fp32 copy).
-# Not ROCm: its mixed fp16 * fp32 multiply turns -0.0 into +0.0 (gfx1151), so it keeps the copy.
+# CUDA only. ROCm's fp16 * fp32 multiply turns -0.0 into +0.0 (gfx1151), so it keeps the fp32 copy.
 _DIRECT_SCALE_DEVICES = () if getattr(torch.version, "hip", None) else ("cuda",)
 
 
@@ -5995,9 +5994,7 @@ def _scale_tensors_(tensors, total, max_norm, eps):
                 direct = sliced and local.ndim > 0 and local.device.type in _DIRECT_SCALE_DEVICES
                 for part in parts:
                     if direct:
-                        # A one-element fp32 tensor (not a 0-d scalar, which would be cast to the grad
-                        # dtype first) makes the multiply run in fp32 and round once on store: the same
-                        # values as the fp32 copy, without allocating it.
+                        # One-element fp32, not 0-d (a 0-d scalar is cast to the grad dtype first).
                         part.mul_(c.reshape((1,) * part.ndim))
                     else:
                         part.copy_(part.float().mul_(c))

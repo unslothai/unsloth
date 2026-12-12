@@ -264,9 +264,6 @@ def test_only_non_overlapping_layouts_are_sliced_for_scaling():
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("strided", [False, True])
 def test_direct_scaling_allocates_no_fp32_copy(monkeypatch, dtype, strided):
-    """On devices whose kernels cast mixed operands on the fly (CUDA), 16-bit gradients are multiplied by the
-    one-element fp32 coefficient in place: no fp32 copy of a slice, the same bits as the fp32 formula. Before:
-    every slice was copied to fp32, scaled and copied back. Forced onto CPU here to see the dispatched ops."""
     monkeypatch.setattr(tpn, "_DIRECT_SCALE_DEVICES", ("cpu",), raising = False)
     params = _strided_params(dtype) if strided else _params(dtype)
     before = [p.grad.clone() for p in params]
@@ -280,7 +277,6 @@ def test_direct_scaling_allocates_no_fp32_copy(monkeypatch, dtype, strided):
 
 
 def test_rocm_keeps_the_fp32_copy(monkeypatch):
-    """ROCm reports device type "cuda" but its mixed-dtype fp16 multiply flips -0.0 to +0.0."""
     assert tpn._DIRECT_SCALE_DEVICES == (() if torch.version.hip else ("cuda",))
     monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
     spec = importlib.util.spec_from_file_location(
