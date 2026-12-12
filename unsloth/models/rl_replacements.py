@@ -5092,7 +5092,6 @@ def _unsloth_vllm_merged_weight(module, weight):
     # unmerge_adapter would round twice in place and drift the frozen base every sync.
     weight = _unsloth_vllm_full_tensor(weight)
     merged = None
-    # True while `merged` is a fresh fp32 buffer only this function holds, so it can be updated in place.
     owned = False
     if not getattr(module, "disable_adapters", False) and not getattr(module, "merged", False):
         for adapter in module.active_adapters:
@@ -5102,7 +5101,6 @@ def _unsloth_vllm_merged_weight(module, weight):
                 lora_B = _unsloth_vllm_full_tensor(module.lora_B[adapter].weight)
                 delta = lora_B.float() @ _unsloth_vllm_full_tensor(lora_A.weight).float()
                 scale = module.scaling[adapter]
-                # matmul saves only its inputs for backward, so the fresh product can be scaled in place.
                 fresh = isinstance(scale, (int, float)) and delta.dtype == torch.float32
                 delta = delta.mul_(scale) if fresh else delta * scale
                 if getattr(module, "fan_in_fan_out", False):
@@ -5133,7 +5131,6 @@ def _unsloth_vllm_merged_weight(module, weight):
         and weight.shape == merged.shape
         and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
     ):
-        # Same fp32 sum as weight.float() + merged (addition commutes), without the widened base copy.
         return merged.add_(weight).to(weight.dtype)
     return (weight.float() + merged).to(weight.dtype)
 
