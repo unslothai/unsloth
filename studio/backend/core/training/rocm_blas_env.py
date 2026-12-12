@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""hipBLASLt for the Windows ROCm training worker, where measured faster.
-
-On gfx1151 Linux, unsloth_zoo switches training GEMMs to hipBLASLt when the model is prepared. Windows ROCm torch
-ignores the runtime BLAS setter, so there only TORCH_BLAS_PREFER_HIPBLASLT=1 set before torch is imported switches
-it, and it is process wide. Studio knows the run's config before it spawns the worker, so it sets the variable in
-the worker's environment only for configs measured faster (gfx1151, Windows 11, torch 2.11.0+rocm7.14.0, rocBLAS
-vs hipBLASLt step time on Qwen3 0.6B / 1.7B / 4B):
-  LoRA (16-bit) and QLoRA (4-bit), 1.7B: 5-10% faster; 4B: 9-17% faster (seq 512 / 1024 / 2048).
-  0.6B: LoRA +1 to +3% slower at seq 1024 / 2048 (faster at 512), QLoRA up to +6% slower.
-  Full finetuning: 0.6B +8 to +15% slower, 1.7B +1 to +2% slower, 4B no change.
-So the rule is LoRA/QLoRA on a dense text model of at least 1.7B parameters; anything else keeps rocBLAS.
-
-A user-set TORCH_BLAS_PREFER_HIPBLASLT / TORCH_BLAS_PREFER_CUBLASLT always wins. UNSLOTH_ROCM_PREFER_ROCBLAS=1 keeps
-rocBLAS (kill switch); =0 asks for hipBLASLt for every config. Linux, macOS, CUDA, CPU: nothing is set.
-"""
+"""Windows ROCm training worker env: hipBLASLt for measured-faster configs, or when explicitly requested."""
 
 from __future__ import annotations
 
@@ -30,13 +16,11 @@ logger = get_logger(__name__)
 ENV = "TORCH_BLAS_PREFER_HIPBLASLT"
 USER_PINS = ("TORCH_BLAS_PREFER_HIPBLASLT", "TORCH_BLAS_PREFER_CUBLASLT")
 PREFER_ROCBLAS_ENV = "UNSLOTH_ROCM_PREFER_ROCBLAS"
-# Measured archs only; widen with evidence.
 MEASURED_ARCHES = frozenset({"gfx1151"})
 MIN_HIP = (7, 13)
 # Smallest measured-faster model (Qwen3-1.7B, 1.72B parameters); 0.6B was slower.
 MIN_PARAMS = 1_700_000_000
 TRAINING_TYPE = "LoRA/QLoRA"
-# Measured on text-only dense runs; these run another GEMM mix.
 _UNMEASURED_KINDS = ("is_embedding", "is_decision", "is_dataset_image", "is_dataset_audio")
 
 
@@ -61,7 +45,6 @@ def _hip_at_least(version: Any, minimum: tuple) -> bool:
 
 
 def _visible_rocm_arches(torch_module: Any) -> list[str]:
-    """gfx names of every device this process sees, [] when torch is not a ROCm build or the read fails."""
     try:
         if not getattr(getattr(torch_module, "version", None), "hip", None):
             return []
@@ -78,8 +61,6 @@ def _visible_rocm_arches(torch_module: Any) -> list[str]:
 
 
 def _model_params(config: Mapping[str, Any], hf_token: Optional[str]) -> Optional[int]:
-    """Total parameters of a dense model from its config.json (cached; never runs remote code), None if unknown
-    or a mixture of experts."""
     try:
         from utils.hardware.hardware import (
             _load_config_for_gpu_estimate,
@@ -104,8 +85,6 @@ def _model_params(config: Mapping[str, Any], hf_token: Optional[str]) -> Optiona
 
 
 def config_measured_faster(*, training_type: str, params: Optional[int]) -> bool:
-    """True only inside the measured-faster region: LoRA/QLoRA (16-bit or 4-bit, every tested seq length), dense
-    model >= MIN_PARAMS."""
     return training_type == TRAINING_TYPE and params is not None and params >= MIN_PARAMS
 
 

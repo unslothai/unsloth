@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm training worker: TORCH_BLAS_PREFER_HIPBLASLT=1 only for measured-faster configs."""
-
 import ast
 import sys
 import types
@@ -13,9 +11,9 @@ import pytest
 from core.training import rocm_blas_env as rbe
 
 ENV = {"TORCH_BLAS_PREFER_HIPBLASLT": "1"}
-B17 = 1_720_565_760  # Qwen3-1.7B
-B4 = 4_022_456_320  # Qwen3-4B
-B06 = 596_041_728  # Qwen3-0.6B
+B17 = 1_720_565_760
+B4 = 4_022_456_320
+B06 = 596_041_728
 
 
 def fake_torch(
@@ -82,14 +80,14 @@ def test_windows_gfx1151_lora_qlora_from_1_7b_sets_hipblaslt(load_in_4bit, seq, 
 @pytest.mark.parametrize(
     "config, params",
     [
-        (cfg(), B06),  # 0.6B LoRA measured slower at seq 1024 / 2048
-        (cfg(load_in_4bit = True), B06),  # 0.6B QLoRA measured slower
+        (cfg(), B06),
+        (cfg(load_in_4bit = True), B06),
         (cfg("Full Finetuning"), B06),
         (cfg("Full Finetuning"), B17),
         (cfg("Full Finetuning"), B4),
-        (cfg("Continued Pretraining"), B4),  # not measured
-        (cfg(), None),  # size unknown (or MoE)
-        (cfg(), 1_500_000_000),  # below the smallest measured-faster size
+        (cfg("Continued Pretraining"), B4),
+        (cfg(), None),
+        (cfg(), 1_500_000_000),
         (cfg(batch_members = [{"run_id": "a"}]), B4),
         (cfg(is_embedding = True), B4),
         (cfg(is_decision = True), B4),
@@ -136,7 +134,6 @@ def test_unmeasured_arches_keep_rocblas(arches):
 
 @pytest.mark.parametrize("attr", ["gcn_arch_name", "arch_name", "gfx_arch_name"])
 def test_arch_read_from_sdk_wheel_spellings(attr):
-    # AMD SDK / Radeon wheels leave gcnArchName empty and carry the arch under another name.
     props = types.SimpleNamespace(gcnArchName = "", **{attr: "GFX1151:xnack-"})
     torch_module = fake_torch()
     torch_module.cuda.get_device_properties = lambda i: props
@@ -158,7 +155,6 @@ def test_old_hip_keeps_rocblas():
     ],
 )
 def test_user_value_is_never_overridden(environ):
-    # Nothing added: the worker inherits the user's own value unchanged.
     out, calls = decide(cfg(), B4, environ = environ)
     assert out == {} and calls == []
 
