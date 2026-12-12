@@ -602,8 +602,11 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
 def test_api_key_callers_get_outcome_reasons_without_host_paths():
     run = _run()
     run["outcomes"] = [
-        {"label": "MTP · 2 draft tokens", "state": "error",
-         "reason": "Failed to load /home/someone/models/Qwen4-35B-A3B-UD-Q4_K_XL.gguf: out of memory"},
+        {
+            "label": "MTP · 2 draft tokens",
+            "state": "error",
+            "reason": "Failed to load /home/someone/models/Qwen4-35B-A3B-UD-Q4_K_XL.gguf: out of memory",
+        },
         {"label": "Speculation off", "state": "done"},
     ]
     redacted = benchmarks_routes._redact_run(run, via_api_key = True)["outcomes"]
