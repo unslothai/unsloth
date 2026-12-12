@@ -108,7 +108,7 @@ def test_an_oom_part_way_through_a_group_moves_it_back_and_keeps_it_streaming(mo
 
     def copy(src, device):
         calls[0] += 1
-        if calls[0] == 4:  # the second group's second tensor
+        if calls[0] == 4:
             raise RuntimeError("CUDA out of memory (simulated)")
         return src.detach().clone()
 
@@ -123,7 +123,6 @@ def test_an_oom_part_way_through_a_group_moves_it_back_and_keeps_it_streaming(mo
         if id(p) in moved_ids:
             assert p.data.data_ptr() != host[name].data_ptr(), name
         else:
-            # the failed group's first tensor went back to its host data: nothing is stranded
             assert p.data.data_ptr() == host[name].data_ptr(), name
 
 
@@ -144,7 +143,6 @@ def test_a_wrapper_rollback_leaves_the_host_copy_alone(monkeypatch):
         source,
         go = None,
     ):
-        # diffusers' wrapper swap: ``source`` gets ``param``'s old contents
         param.data, source.data = source.data, param.data
 
     monkeypatch.setattr(go_compat, "is_wrapper_or_false", lambda go = None: (lambda t: True))

@@ -6225,7 +6225,6 @@ def _resident_device_copy(src: Any, device: Any) -> Any:
 def _undo_partial_resident_move(
     module: Any, undo: list, arena: list, is_torchao: Callable[[Any], bool], go: Any, go_compat: Any
 ) -> None:
-    """Point every tensor a failed resident move already copied back at its host data. Never raises."""
     for t, prev, host in reversed(undo):
         try:
             if is_torchao(t):
@@ -6240,7 +6239,7 @@ def _undo_partial_resident_move(
                 t.data = (
                     prev if prev is not None else host if host is not None else t.detach().to("cpu")
                 )
-        except Exception:  # noqa: BLE001 - best effort: the group's next offload moves it back too
+        except Exception:  # noqa: BLE001
             pass
     if arena:
         try:
@@ -6355,7 +6354,6 @@ def _keep_groups_resident(
             ):
                 # too large (a later, smaller group may still fit), or another release's group
                 continue
-            # (tensor, previous data, host copy) per moved tensor: an OOM part way rolls the closure back.
             undo: list = []
             arena: list = []
             try:
@@ -6382,9 +6380,8 @@ def _keep_groups_resident(
                                     for t in members_tensors
                                     if id(t) in placed
                                 )
-                        except Exception as exc:  # noqa: BLE001 - the stock move still places the group
+                        except Exception as exc:  # noqa: BLE001
                             placed = set()
-                            # Unmap an empty range so the stock move below does not pay for a second copy.
                             try:
                                 from .diffusion_stable_arena import release_group_range
                                 release_group_range(module, member, members_tensors)
@@ -6407,7 +6404,7 @@ def _keep_groups_resident(
                         else:
                             undo.append((t, t.data, None))
                             t.data = moved
-            except Exception as exc:  # noqa: BLE001 - a failed move must not strand part of a group on the card
+            except Exception as exc:  # noqa: BLE001
                 _undo_partial_resident_move(module, undo, arena, is_torchao, go, go_compat)
                 if logger is not None:
                     logger.warning(
