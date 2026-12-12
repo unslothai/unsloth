@@ -299,3 +299,59 @@ def test_compiled_lora_backward_has_no_graph_break(ktail, force):
 
     explained = torch._dynamo.explain(step)(X, A, B)
     assert explained.graph_break_count == 0, [r.reason for r in explained.break_reasons]
+
+
+class _Ops(TorchDispatchMode):
+    def __init__(self):
+        super().__init__()
+        self.ops = []
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        self.ops.append(func.overloadpacket.__name__)
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize("K", [65, 127, 154, 1495])
+@pytest.mark.parametrize("wide_a", [True, False])
+def test_eager_tail_reads_last_tokens_in_place(ktail, K, wide_a):
+    ktail(True)
+    g = torch.Generator().manual_seed(K)
+    M, N = (96, 8) if wide_a else (8, 96)
+    a = torch.randn(K, M, generator = g).t()
+    b = torch.randn(K, N, generator = g)
+    out = torch.full((M, N), float("nan"))
+    with _Ops() as rec:
+        fast_lora._tokens_addmm_(out, a, b, 0.5)
+    assert rec.ops.count("addmm_") == 2, rec.ops
+    assert rec.ops.count("where") == 1, rec.ops
+    assert not {"zeros", "new_zeros", "fill_", "zero_", "copy_"} & set(rec.ops), rec.ops
+    assert _rel(out, 0.5 * (a.double() @ b.double())) < 1e-5
+
+
+def test_eager_tail_misaligned_view_falls_back(ktail):
+    ktail(True)
+    K, M, N = 101, 3, 5
+    g = torch.Generator().manual_seed(1)
+    a = torch.randn(K, M, generator = g).t()
+    b = torch.randn(K, N, generator = g)
+    assert b[K - 64 :].data_ptr() % 16
+    out = torch.empty((M, N))
+    with _Ops() as rec:
+        fast_lora._tokens_addmm_(out, a, b, 1.0)
+    assert "where" not in rec.ops and "new_zeros" in rec.ops, rec.ops
+    assert _rel(out, a.double() @ b.double()) < 1e-5
+
+
+def test_tail_mask_cached_outside_inference_mode(ktail, monkeypatch):
+    monkeypatch.setattr(fast_lora, "_KTAIL_KEEP", {})
+    with torch.inference_mode():
+        keep = fast_lora._ktail_keep(5, torch.device("cpu"))
+    assert not keep.is_inference()
+    assert keep.sum().item() == 5 and bool(keep[-5:].all())
+    assert fast_lora._ktail_keep(5, torch.device("cpu")) is keep

@@ -3566,6 +3566,8 @@ export const zhTW = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回覆" },
         thinkingTools: { title: "思考與工具" },
@@ -4529,6 +4531,9 @@ export const zhTW = {
       overrideHint: "自動模式會選擇可容納模型的最快方式。取消勾選某個 GPU，可將其留給聊天或其他訓練。",
       modeLabel: "模式",
       specLabel: "配置",
+      rowShardedEmbedding: "按列分片的嵌入",
+      rowShardedEmbeddingHint:
+        "FSDP2 完整微調：每張 GPU 只查找可訓練輸入嵌入中屬於自己的列，因此不會彙整整張表。適合大型詞彙表。嵌入卸載到 CPU 時會被忽略。",
       unavailable: "此處無法使用",
       runChip: "{mode} · {count} 個 GPU",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5049,6 +5054,8 @@ export const zhTW = {
       prefetchDepth: "預先擷取深度",
       prefetchDepthTooltip:
         "在執行中的層之前預先複製多少個已卸載的層。「自動」從 1 開始，只有在明顯減少等待複製的時間時才維持較深的緩衝池。",
+      offloadExpertLoraLowerRank: "降低專家 LoRA 秩",
+      offloadExpertLoraLowerRankTooltip: "使用自動卸載的 MoE 模型：當任何卸載層數都無法在專家層上為此 LoRA 秩留出空間時，以秩 8 或 4 訓練專家層，而不是跳過它們。更新尺度相同，可訓練參數更多，每步更慢。",
       offloadPanelTitle: "已卸載的層",
       offloadPanelGpu: "在 GPU 上",
       offloadPanelHost: "在系統 RAM 中",

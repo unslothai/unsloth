@@ -3714,6 +3714,8 @@ export const fa = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "پاسخ‌ها" },
         thinkingTools: { title: "تفکر و ابزارها" },
@@ -4729,6 +4731,9 @@ export const fa = {
       overrideHint: "خودکار سریع‌ترین حالتی را که جا می‌شود انتخاب می‌کند. تیک یک GPU را بردارید تا برای گفتگو یا اجرای دیگر آزاد بماند.",
       modeLabel: "حالت",
       specLabel: "چیدمان",
+      rowShardedEmbedding: "امبدینگ تقسیم‌شده بر اساس سطر",
+      rowShardedEmbeddingHint:
+        "تنظیم کامل با FSDP2: هر GPU فقط سطرهای خودش از امبدینگ ورودی قابل آموزش را می‌خواند، پس کل جدول هرگز جمع‌آوری نمی‌شود. برای واژگان بزرگ مفید است. وقتی امبدینگ به CPU منتقل شده باشد نادیده گرفته می‌شود.",
       unavailable: "اینجا در دسترس نیست",
       runChip: "{mode} · {count} GPU",
       rankGpu: "رتبه {rank} · GPU {index}",
@@ -5288,6 +5293,8 @@ export const fa = {
       prefetchDepth: "عمق پیش‌واکشی",
       prefetchDepthTooltip:
         "تعداد لایه‌های برون‌سپاری‌شده‌ای که پیش از لایهٔ در حال اجرا کپی می‌شوند. حالت خودکار از 1 شروع می‌کند و فقط تا زمانی که انتظار برای کپی‌ها به‌طور محسوسی کاهش یابد، مخزن عمیق‌تری نگه می‌دارد.",
+      offloadExpertLoraLowerRank: "رتبه LoRA پایین‌تر برای متخصص‌ها",
+      offloadExpertLoraLowerRankTooltip: "مدل‌های MoE با تخلیه خودکار: وقتی هیچ تعداد لایه تخلیه‌شده‌ای جا برای این رتبه LoRA روی لایه‌های متخصص باقی نگذارد، به‌جای کنار گذاشتن، با رتبه 8 یا 4 آموزش می‌بینند. همان مقیاس به‌روزرسانی، پارامترهای قابل آموزش بیشتر، گام‌های کندتر.",
       offloadPanelTitle: "لایه‌های برون‌سپاری‌شده",
       offloadPanelGpu: "روی GPU",
       offloadPanelHost: "در RAM سیستم",

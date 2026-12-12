@@ -3755,6 +3755,8 @@ export const uk = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Відповіді" },
         thinkingTools: { title: "Міркування та інструменти" },
@@ -4778,6 +4780,9 @@ export const uk = {
       overrideHint: "Автоматичний режим вибирає найшвидший варіант, що вміщується. Зніміть позначку з GPU, щоб залишити його вільним для чату чи іншого запуску.",
       modeLabel: "Режим",
       specLabel: "Схема",
+      rowShardedEmbedding: "Ембединг із розбиттям за рядками",
+      rowShardedEmbeddingHint:
+        "Повне донавчання з FSDP2: кожен GPU читає лише свої рядки навчуваного вхідного ембедингу, тож уся таблиця ніколи не збирається. Корисно для великих словників. Ігнорується, якщо ембединг вивантажено на CPU.",
       unavailable: "Тут недоступно",
       runChip: "{mode} · GPU: {count}",
       rankGpu: "Ранг {rank} · GPU {index}",
@@ -5352,6 +5357,8 @@ export const uk = {
       prefetchDepth: "Глибина попередньої вибірки",
       prefetchDepthTooltip:
         "Скільки перенесених шарів копіюється заздалегідь перед поточним. «Авто» починає з 1 і зберігає глибший пул лише тоді, коли це помітно скорочує очікування копіювання.",
+      offloadExpertLoraLowerRank: "Знижений ранг LoRA для експертів",
+      offloadExpertLoraLowerRankTooltip: "MoE-моделі з автоматичним вивантаженням: якщо жодна кількість вивантажених шарів не залишає місця для цього рангу LoRA на шарах експертів, вони навчаються з рангом 8 або 4 замість пропуску. Той самий масштаб оновлення, більше параметрів для навчання, повільніші кроки.",
       offloadPanelTitle: "Перенесені шари",
       offloadPanelGpu: "На GPU",
       offloadPanelHost: "У системній RAM",

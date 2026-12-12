@@ -3541,6 +3541,8 @@ export const fr = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Réponses" },
         thinkingTools: { title: "Réflexion et outils" },
@@ -4507,6 +4509,9 @@ export const fr = {
       overrideHint: "Automatique choisit le mode le plus rapide qui convient. Décochez un GPU pour le laisser libre pour le chat ou un autre entraînement.",
       modeLabel: "Mode",
       specLabel: "Disposition",
+      rowShardedEmbedding: "Embedding partitionné par lignes",
+      rowShardedEmbeddingHint:
+        "Finetuning complet FSDP2 : chaque GPU ne lit que ses propres lignes d'un embedding d'entrée entraînable, la table entière n'est jamais rassemblée. Utile pour les grands vocabulaires. Ignoré quand l'embedding est déchargé sur le CPU.",
       unavailable: "Indisponible ici",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rang {rank} · GPU {index}",
@@ -5070,6 +5075,8 @@ export const fr = {
       offloadVramBudgetGpu: "Budget VRAM GPU {index} (Gio)",
       prefetchDepth: "Profondeur de préchargement",
       prefetchDepthTooltip: "Nombre de couches déchargées copiées avant celle qui s'exécute. Auto commence à 1 et ne garde une réserve plus profonde que si elle réduit l'attente des copies de façon mesurable.",
+      offloadExpertLoraLowerRank: "Rang LoRA réduit pour les experts",
+      offloadExpertLoraLowerRankTooltip: "Modèles MoE avec déchargement auto : quand aucun nombre de couches déchargées ne laisse de place pour ce rang LoRA sur les couches d'experts, elles sont entraînées au rang 8 ou 4 au lieu d'être ignorées. Même échelle de mise à jour, plus de paramètres entraînables, étapes plus lentes.",
       offloadPanelTitle: "Couches déchargées",
       offloadPanelGpu: "Sur le GPU",
       offloadPanelHost: "En RAM système",

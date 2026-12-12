@@ -100,9 +100,11 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   offload_layers: "host",
   offload_vram_gb: "host",
   offload_vram_gb_per_device: "host",
+  offload_expert_lora_lower_rank: "host",
   // This machine's GPUs.
   parallel_mode: "host",
   parallel_spec: "host",
+  fsdp2_row_sharded_embedding: "host",
   gpu_ids: "host",
   prefetch_depth: "host",
   enable_wandb: "host",

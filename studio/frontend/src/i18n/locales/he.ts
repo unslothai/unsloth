@@ -3561,6 +3561,8 @@ export const he = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "תשובות" },
         thinkingTools: { title: "חשיבה וכלים" },
@@ -4522,6 +4524,9 @@ export const he = {
       overrideHint: "אוטומטי בוחר את המצב המהיר ביותר שנכנס. בטלו סימון של GPU כדי להשאיר אותו פנוי לצ'אט או להרצה אחרת.",
       modeLabel: "מצב",
       specLabel: "פריסה",
+      rowShardedEmbedding: "הטמעה מפוצלת לפי שורות",
+      rowShardedEmbeddingHint:
+        "כוונון מלא עם FSDP2: כל GPU קורא רק את השורות שלו מהטמעת קלט ניתנת לאימון, כך שהטבלה כולה אף פעם לא נאספת. עוזר עם אוצר מילים גדול. מתעלמים ממנו כשההטמעה מועברת ל-CPU.",
       unavailable: "לא זמין כאן",
       runChip: "{mode} · {count} GPU",
       rankGpu: "דרגה {rank} · GPU {index}",
@@ -5059,6 +5064,8 @@ export const he = {
       offloadWholeCard: "הכרטיס כולו",
       prefetchDepth: "עומק טעינה מוקדמת",
       prefetchDepthTooltip: "כמה שכבות מועברות מועתקות מראש לפני השכבה שרצה. אוטומטי מתחיל ב-1 ושומר מאגר עמוק יותר רק כל עוד הוא מקצר בפועל את ההמתנה להעתקות.",
+      offloadExpertLoraLowerRank: "דרגת LoRA נמוכה יותר למומחים",
+      offloadExpertLoraLowerRankTooltip: "מודלי MoE עם העברה אוטומטית: כשאף מספר של שכבות מועברות לא משאיר מקום לדרגת LoRA זו בשכבות המומחים, הן מאומנות בדרגה 8 או 4 במקום לדלג עליהן. אותו קנה מידה לעדכון, יותר פרמטרים לאימון, צעדים איטיים יותר.",
       offloadPanelTitle: "שכבות שהועברו",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "כרטיס לא ידוע",

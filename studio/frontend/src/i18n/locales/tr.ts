@@ -3728,6 +3728,8 @@ export const tr = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Yanıtlar" },
         thinkingTools: { title: "Düşünme ve araçlar" },
@@ -4744,6 +4746,9 @@ export const tr = {
       overrideHint: "Otomatik, sığan en hızlı modu seçer. Sohbet veya başka bir çalıştırma için boş bırakmak istediğiniz GPU'nun işaretini kaldırın.",
       modeLabel: "Mod",
       specLabel: "Düzen",
+      rowShardedEmbedding: "Satıra bölünmüş embedding",
+      rowShardedEmbeddingHint:
+        "FSDP2 tam ince ayar: her GPU eğitilebilir giriş embedding'inin yalnızca kendi satırlarına bakar, böylece tablonun tamamı hiç toplanmaz. Büyük sözlüklerde yardımcı olur. Embedding CPU'ya aktarıldığında yok sayılır.",
       unavailable: "Burada kullanılamaz",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Sıra {rank} · GPU {index}",
@@ -5311,6 +5316,8 @@ export const tr = {
       prefetchDepth: "Ön getirme derinliği",
       prefetchDepthTooltip:
         "Çalışan katmandan önce kaç boşaltılmış katmanın önceden kopyalanacağı. Otomatik seçeneği 1 ile başlar ve daha derin bir havuzu yalnızca kopyalama beklemesini ölçülebilir şekilde azalttığı sürece korur.",
+      offloadExpertLoraLowerRank: "Uzmanlar için düşük LoRA rankı",
+      offloadExpertLoraLowerRankTooltip: "Otomatik boşaltmalı MoE modelleri: boşaltılan katman sayısı ne olursa olsun uzman katmanlarında bu LoRA rankına yer kalmıyorsa, atlanmak yerine rank 8 veya 4 ile eğitilirler. Aynı güncelleme ölçeği, daha fazla eğitilebilir parametre, daha yavaş adımlar.",
       offloadPanelTitle: "Boşaltılan katmanlar",
       offloadPanelGpu: "GPU'da",
       offloadPanelHost: "Sistem RAM'inde",

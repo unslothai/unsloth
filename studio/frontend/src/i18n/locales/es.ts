@@ -3533,6 +3533,8 @@ export const es = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respuestas" },
         thinkingTools: { title: "Razonamiento y herramientas" },
@@ -4496,6 +4498,9 @@ export const es = {
       overrideHint: "Automático elige el modo más rápido que cabe. Desmarca una GPU para dejarla libre para el chat u otro entrenamiento.",
       modeLabel: "Modo",
       specLabel: "Distribución",
+      rowShardedEmbedding: "Embedding fragmentado por filas",
+      rowShardedEmbeddingHint:
+        "Ajuste completo con FSDP2: cada GPU consulta solo sus propias filas de un embedding de entrada entrenable, así que la tabla completa nunca se reúne. Ayuda con vocabularios grandes. Se ignora cuando el embedding se descarga a la CPU.",
       unavailable: "No disponible aquí",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rango {rank} · GPU {index}",
@@ -5053,6 +5058,8 @@ export const es = {
       offloadVramBudgetGpu: "Presupuesto de VRAM GPU {index} (GiB)",
       prefetchDepth: "Profundidad de precarga",
       prefetchDepthTooltip: "Cuántas capas descargadas se copian antes de la que se ejecuta. Auto empieza en 1 y solo mantiene más si reduce de forma medible la espera de copias.",
+      offloadExpertLoraLowerRank: "Rango LoRA menor para expertos",
+      offloadExpertLoraLowerRankTooltip: "Modelos MoE con descarga automática: si ningún número de capas descargadas deja espacio para este rango LoRA en las capas de expertos, se entrenan con rango 8 o 4 en lugar de omitirlas. Misma escala de actualización, más parámetros entrenables, pasos más lentos.",
       offloadPanelTitle: "Capas descargadas",
       offloadPanelGpu: "En la GPU",
       offloadPanelHost: "En la RAM del sistema",

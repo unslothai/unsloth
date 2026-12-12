@@ -262,6 +262,9 @@ export function parallelRequestFields(
   const known = new Set(capabilities.gpus.map((g) => g.index));
   const fields: ParallelRequestFields = { parallel_mode: override.mode };
   if (override.mode === "custom") fields.parallel_spec = override.spec.trim();
+  if (override.mode === "fsdp2" && override.rowShardedEmbedding) {
+    fields.fsdp2_row_sharded_embedding = true;
+  }
   if (override.gpuIds !== null) {
     // A GPU that disappeared since the choice was saved is dropped, not sent.
     fields.gpu_ids = override.gpuIds.filter((id) => known.has(id));
