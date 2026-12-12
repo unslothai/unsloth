@@ -58,7 +58,9 @@ def _cli(env_path: Path) -> list[Path]:
     return [current / "python" / "python.exe", current / "strata.py"]
 
 
-# Pins and canonical names from Strata 0.2.28's qwen4_family.gguf_files.
+# Pins and canonical names from Strata 0.2.29's qwen4_family.GGUF_QUANTS.
+_QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+_GSQ_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
 _QWEN4_SHARDS = {
     "UD-Q4_K_XL": (
         24_719_106_144,
@@ -72,7 +74,35 @@ _QWEN4_SHARDS = {
         17_214_963_808,
         "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
     ),
+    # ISTA-DASLab's builds, at the files' 2026-12-07 revision (Qwen's new draft layer).
+    "GSQ-RCO-IQ2_S": (
+        13_386_391_840,
+        "d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11",
+    ),
+    "GSQ-RCO-IQ3_XXS": (
+        15_537_914_144,
+        "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
+    ),
+    "GSQ-RCO-IQ3_S": (
+        16_613_949_728,
+        "4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6",
+    ),
 }
+_GSQ_BUILDS = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")
+# ISTA ships each build as file 1 of 2: Strata reads Unsloth's Q8_0 table as file 2, under
+# the name of its UD-Q6_K_XL shard. ISTA's ngram/ Q8_0 file holds the same bytes.
+_GSQ_TABLE = (
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+    21_760_487_616,
+    "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
+)
+_GSQ_TABLE_SOURCES = (
+    (_GSQ_REPO, "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"),
+    *(
+        (_QWEN4_REPO, f"{quant}/Qwen4-35B-A3B-{quant}-00002-of-00002.gguf")
+        for quant in ("UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q6_K", "Q8_0")
+    ),
+)
 _TABLE = (
     "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
     11_520_258_240,
@@ -89,10 +119,13 @@ STRATA_CACHE_DIR = ".unsloth-strata"
 
 def qwen4_catalog_build(model, gguf_file):
     """Only the official Hub selection may be resolved through Strata's signed catalog."""
-    if model != "unsloth/Qwen4-35B-A3B-GGUF":
-        return None
     for build in _QWEN4_SHARDS:
-        if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
+        name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+        if build in _GSQ_BUILDS:
+            # ISTA keeps its builds at the repo root.
+            if model == _GSQ_REPO and gguf_file == name:
+                return build
+        elif model == _QWEN4_REPO and gguf_file == f"{build}/{name}":
             return build
     return None
 
@@ -162,7 +195,7 @@ def _has_legacy_model(
             # shared: another build's files count too, the table and reader serve every build.
             builds = list(_QWEN4_SHARDS) if shared else [build]
             names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in builds]
-            names += [_TABLE[0], _READER[0]] if shared else []
+            names += [_TABLE[0], _GSQ_TABLE[0], _READER[0]] if shared else []
             folder = models / _FAMILY
             suffixes = ("", ".part") if partial else ("",)
             if any((folder / (n + s)).is_file() for n in names for s in suffixes):
@@ -210,6 +243,8 @@ def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path)
 
     folder = data / "models" / _FAMILY
     model = launch.served_name
+    if build in _GSQ_BUILDS:
+        return _reuse_gsq_files(launch, gguf_file, build, folder)
     reused = False
     for snapshot in iter_hf_cache_snapshots(model, root = launch.hub_cache):
         first = snapshot / gguf_file
@@ -235,6 +270,27 @@ def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path)
             return True
         reused = reused or have_first or have_table
     return reused
+
+
+def _reuse_gsq_files(launch: Launch, gguf_file: str, build: str, folder: Path) -> bool:
+    """Links a cached GSQ-RCO file 1 and a cached copy of the Q8_0 table Strata pairs it with.
+    The table is never in ISTA's quant files, so it may come from either repo."""
+    from hub.utils.gguf import iter_hf_cache_snapshots
+
+    for snapshot in iter_hf_cache_snapshots(launch.served_name, root = launch.hub_cache):
+        _link_catalog_file(
+            snapshot / gguf_file, folder / gguf_file, *_QWEN4_SHARDS[build], launch.cancelled
+        )
+    table = folder / _GSQ_TABLE[0]
+    for repo, path in _GSQ_TABLE_SOURCES:
+        for snapshot in iter_hf_cache_snapshots(repo, root = launch.hub_cache):
+            if table.is_file():
+                break
+            _link_catalog_file(
+                snapshot.joinpath(*path.split("/")), table, *_GSQ_TABLE[1:], launch.cancelled
+            )
+    return (folder / gguf_file).is_file() or table.is_file()
+
 
 
 def _count_message(message: dict) -> dict:
