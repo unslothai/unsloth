@@ -1506,8 +1506,6 @@ class UnslothMuon(torch.optim.Optimizer):
                 members = list(members)
             param_group["params"] = members
             if param_group.get("use_muon", False):
-                # Checked before the group is added (the constructor's groups come through here too): a later
-                # explicit group of another rank would otherwise fail mid step, after earlier groups updated.
                 _check_muon_shapes(members)
             if routes is not None:
                 for key, value in routes[bool(param_group["use_muon"])].items():
