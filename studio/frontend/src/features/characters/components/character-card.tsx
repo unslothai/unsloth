@@ -74,31 +74,26 @@ export function CharacterCard({
           )}
         />
         <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
-        <span
-          className={cn(
-            "pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-3.5 pb-3 text-white transition-[padding-left] duration-150",
-            // Room for the select checkbox in the bottom-left corner.
-            selecting ? "pl-11" : "group-hover/char:pl-11 pointer-coarse:pl-3.5",
-          )}
-        >
-          {chats ? <span className="text-ui-12 text-white/75">{chats}</span> : null}
-          <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
-            {character.name}
-          </span>
-        </span>
       </button>
 
-      <Checkbox
-        checked={selected}
-        onCheckedChange={onToggleSelect}
-        aria-label={t("characters.selectCharacter", { name: character.name })}
-        className={cn(
-          "absolute bottom-3 left-3 size-5 rounded-full border-2 border-white/90 bg-black/35 text-white shadow-sm backdrop-blur-[2px] transition-opacity data-checked:border-white data-checked:bg-white data-checked:text-neutral-900 dark:bg-black/35 dark:data-checked:bg-white [&_svg]:size-3.5",
-          selecting || selected
-            ? "opacity-100"
-            : "opacity-0 focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden",
-        )}
-      />
+      {/* Outside the open button so the checkbox can sit in this column; above the name, so the name never moves. */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-start gap-0.5 px-3.5 pb-3 text-white">
+        <Checkbox
+          checked={selected}
+          onCheckedChange={onToggleSelect}
+          aria-label={t("characters.selectCharacter", { name: character.name })}
+          className={cn(
+            "pointer-events-auto mb-1.5 size-5 rounded-full border-2 border-white/90 bg-black/35 text-white shadow-sm backdrop-blur-[2px] transition-opacity data-checked:border-white data-checked:bg-white data-checked:text-neutral-900 dark:bg-black/35 dark:data-checked:bg-white [&_svg]:size-3.5",
+            selecting || selected
+              ? "opacity-100"
+              : "opacity-0 focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden",
+          )}
+        />
+        {chats ? <span className="text-ui-12 text-white/75">{chats}</span> : null}
+        <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
+          {character.name}
+        </span>
+      </div>
       {selecting ? null : (
         <>
           <button

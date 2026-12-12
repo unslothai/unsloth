@@ -124,7 +124,7 @@ export function CharactersLibrary() {
         <div className="mt-6 flex items-center gap-2">
           <div
             ref={tagStrip}
-            className="-mx-1 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-8rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+            className="-ml-1 mr-3 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto py-0.5 pl-1 pr-20 [mask-image:linear-gradient(to_right,black_calc(100%-12rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
           >
             <FilterChip
               active={!favoritesOnly && !tag}
@@ -160,10 +160,10 @@ export function CharactersLibrary() {
                 <DropdownMenuTrigger asChild={true}>
                   <button
                     type="button"
-                    className="flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-13 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+                    aria-label={`${t("characters.sort.label")}: ${t(`characters.sort.${sort}`)}`}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
                   >
                     <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
-                    {t(`characters.sort.${sort}`)}
                   </button>
                 </DropdownMenuTrigger>
               </ToolbarTip>
