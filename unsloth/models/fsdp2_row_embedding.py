@@ -96,8 +96,7 @@ class _RowShardedLookup(torch.autograd.Function):
         import torch.distributed as dist
 
         n = ids.numel()
-        # Length plus id bounds ride the one existing gather + host read: an id outside the vocabulary
-        # would match no shard and come back as a silent zero row, where nn.Embedding raises.
+        # An out-of-vocab id matches no shard and would silently come back as a zero row; nn.Embedding raises.
         meta = torch.tensor([n, 0, 0], device = ids.device, dtype = torch.int64)
         if n:
             meta[1:].copy_(torch.stack(torch.aminmax(ids.reshape(-1))))

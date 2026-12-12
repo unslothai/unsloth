@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 row-sharded input embedding (gloo world of 2) with an out-of-vocabulary id on one rank.
-
-No shard owns such an id, so without a check it comes back as a silent zero row. Like nn.Embedding the
-lookup must raise, on every rank together (the other rank's ids are valid, it must not hang or succeed),
-and valid int32 / int64 ids must still match an unsharded nn.Embedding."""
+"""FSDP2 row-sharded embedding (gloo, world 2): out-of-vocabulary ids must raise on every rank."""
 
 import multiprocessing
 import os
@@ -13,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import datetime  # noqa: E402
 import importlib.util  # noqa: E402
@@ -28,7 +24,6 @@ HIDDEN = 8
 WORLD = 2
 VOCAB = 7
 CASES = {
-    # name: (dtype, ids of rank 0, ids of rank 1, raises)
     "too_large_rank1": (torch.long, [0, 3, 5], [2, 7], True),
     "negative_rank1": (torch.long, [0, 3, 5], [-1, 6], True),
     "too_large_rank0_rank1_empty": (torch.long, [9], [], True),
