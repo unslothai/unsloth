@@ -152,8 +152,7 @@ if triton is not None:
                 mask = m_mask[:, None] & n_mask[None, :],
             )
         else:
-            # Split K with LoRA launches one extra program per split, past the last N tile: X @ A^T is the
-            # same for every N tile, so that program alone computes it and the N tiles run the base only.
+            # The extra program past the last N tile computes X @ A^T once for all N tiles; they run base only.
             lora_program = False
             if HAS_LORA:
                 lora_program = pid_n * BLOCK_N >= N
@@ -371,7 +370,6 @@ class NoTileFits(RuntimeError):
 
 def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
             has_lora, sk, block_m, bn, block_r, warps, stages):  # fmt: skip
-    # Split K with LoRA: one more program per split computes the shared X @ A^T partial.
     _int8_decode_kernel[(triton.cdiv(N, bn) + (1 if has_lora and sk > 1 else 0), sk)](
         X,
         h,

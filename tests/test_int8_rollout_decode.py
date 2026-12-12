@@ -82,7 +82,6 @@ def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split,
 @pytest.mark.parametrize("rank", [8, 16, 64])
 @pytest.mark.parametrize("split", [2, 4])
 def test_split_k_lora_partial_written_by_its_own_program(monkeypatch, N, rank, split):
-    # The split-K X @ A^T partial comes from one extra program per split; a NaN workspace shows a missing one.
     int8_lora = _int8_lora()
     from unsloth.kernels import int8_decode
 
