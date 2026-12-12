@@ -776,8 +776,22 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         const next = previous.then(async () => {
           const tab = get().tabs.find((candidate) => candidate.id === existing.id);
           const shown = tab && currentEntry(tab);
-          if (!tab || shown?.kind !== "file" || (await sameBytes(files.get(shown.fileId), blob))) {
+          if (!tab || shown?.kind !== "file") {
             files.delete(fileId);
+            return;
+          }
+          if (await sameBytes(files.get(shown.fileId), blob)) {
+            files.delete(fileId);
+            // Same bytes from the Files popover still bring the diff a chat card did not have.
+            if (entry.diff && shown.diff !== entry.diff) {
+              const withDiff = { ...shown, diff: entry.diff };
+              set({
+                tabs: patchTab(get().tabs, tab.id, (current) => ({
+                  ...current,
+                  history: current.history.map((item) => (item === shown ? withDiff : item)),
+                })),
+              });
+            }
             return;
           }
           const tabs = patchTab(get().tabs, tab.id, (current) => ({

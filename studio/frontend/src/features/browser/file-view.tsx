@@ -111,14 +111,9 @@ function TextFile({
     if (kind === "markdown") return "markdown";
     return attachmentTextLanguage(name, null);
   }, [text, name, kind]);
-  if (diff && view.mode === "changes") {
-    return (
-      <div className={cn("size-full overflow-auto", view.wrap && WRAP_CLASS)} style={{ zoom: scale }}>
-        <CodeSourceView code={diff} language="diff" className="px-5 py-4" />
-      </div>
-    );
-  }
   if (text === null) return <Spinner className="m-auto size-6" />;
+  const changes = Boolean(diff) && view.mode === "changes";
+  const diffView = changes ? <DiffView diff={diff ?? ""} scale={scale} wrap={view.wrap} /> : null;
   const preview = truncateAttachmentPreviewText(text);
   const source = (kind === "html" || kind === "react" || kind === "markdown") && view.mode === "source";
   const sourceView = language ? (
@@ -140,7 +135,7 @@ function TextFile({
     return (
       <>
         {previewed ? (
-          <div className={cn("size-full overflow-auto", source && "hidden")} style={{ zoom: scale }}>
+          <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ReactPreview
               onFrameReady={onFrameReady}
               source={text}
@@ -155,6 +150,7 @@ function TextFile({
           </div>
         ) : null}
         {source ? sourceView : null}
+        {diffView}
       </>
     );
   }
@@ -164,7 +160,7 @@ function TextFile({
       <>
         {/* Kept mounted behind the source, so the console keeps its output. */}
         {previewed ? (
-          <div className={cn("size-full overflow-auto", source && "hidden")} style={{ zoom: scale }}>
+          <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ArtifactHtmlFrame
               code={text}
               onFrameReady={onFrameReady}
@@ -179,9 +175,11 @@ function TextFile({
           </div>
         ) : null}
         {source ? sourceView : null}
+        {diffView}
       </>
     );
   }
+  if (diffView) return diffView;
   if (kind === "markdown" && !source) {
     return (
       <div className="size-full overflow-auto px-6" style={{ zoom: scale }}>
@@ -194,6 +192,14 @@ function TextFile({
     );
   }
   return sourceView;
+}
+
+function DiffView({ diff, scale, wrap }: { diff: string; scale: number; wrap: boolean }) {
+  return (
+    <div className={cn("size-full overflow-auto", wrap && WRAP_CLASS)} style={{ zoom: scale }}>
+      <CodeSourceView code={diff} language="diff" className="px-5 py-4" />
+    </div>
+  );
 }
 
 export function FileView({
@@ -224,11 +230,16 @@ export function FileView({
   const src = useObjectUrl(blob, media !== null, svg);
   const [failed, setFailed] = useState(false);
   const pageTarget = useBrowserStore((state) => (tabId ? state.fileViews[tabId]?.pageTarget : undefined));
+  const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
   const dropPageTarget = useCallback(
     () => tabId && useBrowserStore.getState().setFileView(tabId, { pageTarget: null }),
     [tabId],
   );
 
+  // A sheet or an image would otherwise take the tab: Changes shows the diff in its place.
+  if (diff && view.mode === "changes" && (docKind || media)) {
+    return <DiffView diff={diff} scale={scale} wrap={view.wrap} />;
+  }
   if (docKind) {
     if (blob.size > MAX_DOCUMENT_PREVIEW_BYTES) return <Unavailable message={t("library.preview.cannotPreview")} />;
     return (

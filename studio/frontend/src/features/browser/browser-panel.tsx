@@ -1694,9 +1694,9 @@ const FILE_VIEW_ICONS: Record<FileViewMode, IconSvgElement> = {
   changes: GitCompareIcon,
 };
 
-/** Preview and Source where a file has both; Changes when the chat edited it. */
-function fileViewModes(hasSource: boolean, diff: string | undefined): FileViewMode[] {
-  const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? ["source"] : [];
+/** Preview and Source where a file has both; Changes when the chat edited it. A sheet or image shows as a preview. */
+function fileViewModes(hasSource: boolean, diff: string | undefined, rendered = false): FileViewMode[] {
+  const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? [rendered ? "preview" : "source"] : [];
   return diff ? [...base, "changes"] : base;
 }
 
@@ -2127,7 +2127,7 @@ function FloatingFileToolbar({
         className="min-w-0 flex-1 pointer-events-none!"
       />
       <FileViewTabs
-        modes={fileViewModes(hasSource, entry.diff)}
+        modes={fileViewModes(hasSource, entry.diff, kind === null)}
         current={view.mode}
         onSelect={(mode) => setView({ mode })}
         className={cn(PILL_SURFACE, "flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
