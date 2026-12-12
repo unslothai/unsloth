@@ -6629,6 +6629,9 @@ def _async_grpo_gguf_merged_sync(
         # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
         # TRL's walk skips the persistent buffers vLLM loads as weights.
         if sharded:
+            # TRL's walk, but each shard cast to the manifest dtype first and gathered only to the sender.
+            from ._async_sharded_sync import install_sharded_stream
+            install_sharded_stream(trainer)
             return
         # Merging into packed 4 / 8-bit weights needs TRL's own path, renamed or split experts included:
         # PEFT's bitsandbytes merge swaps in a new live weight and the stream would carry packed bytes.
