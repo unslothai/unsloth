@@ -972,14 +972,14 @@ def _lora_delta(
 def _add_lora_delta(weight, layer, adapters, device, rows):
     """`weight += delta` for `rows`, as `_lora_delta` computes it, in float64 blocks of at most an eighth of this tile.
     LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a short tile);
-    each factor moves once per tile and is cast once per tile (B) or column block (A). The float64
-    buffers then stay under the float32 path's whole-tile delta and its scaled copy."""
+    each factor moves once per tile in its stored dtype and is cast per block. The float64 buffers then stay under
+    the float32 path's whole-tile delta and its scaled copy, whatever the shape, rank or number of adapters."""
     n, cols = weight.shape
     dtype = torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
     factors = []
     for adapter in adapters:
-        # Moved in their stored dtype (as the float32 path does), then cast on the device.
-        B = layer.lora_B[adapter].weight.detach()[rows].to(device = device).to(dtype)
+        # Moved in their stored dtype, as the float32 path does; cast on the device per block.
+        B = layer.lora_B[adapter].weight.detach()[rows].to(device = device)
         A = layer.lora_A[adapter].weight.detach().to(device = device)
         factors.append((B, A, float(layer.scaling[adapter])))
     if not factors:
@@ -994,7 +994,7 @@ def _add_lora_delta(weight, layer, adapters, device, rows):
             stop = min(start + row_block, n)
             delta = None
             for (B, _, scaling), A in zip(factors, As):
-                term = (B[start:stop] @ A).mul_(scaling)
+                term = (B[start:stop].to(dtype) @ A).mul_(scaling)
                 delta = term if delta is None else delta.add_(term)
                 del term
             weight[start:stop, col_part] += delta.to(torch.float32)
