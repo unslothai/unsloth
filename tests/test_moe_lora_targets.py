@@ -834,7 +834,9 @@ def test_mlp_regex_still_discovers_sibling_experts(target_modules):
 
 def test_shared_expert_regex_does_not_discover_sibling_experts():
     from unsloth.models._utils import get_moe_target_parameters
-    assert get_moe_target_parameters(
-        _SiblingExpertMoeModel(), r".*mlp\.shared_expert\.(gate_proj|up_proj|down_proj)"
-    ) is None
-
+    assert (
+        get_moe_target_parameters(
+            _SiblingExpertMoeModel(), r".*mlp\.shared_expert\.(gate_proj|up_proj|down_proj)"
+        )
+        is None
+    )
