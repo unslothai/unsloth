@@ -15,7 +15,12 @@ import torch
 _MIN_ROWS = 64  # below this, compiled calls cost about what the eager ops do
 _LOCK = threading.Lock()
 STATE = [0.0, None]
-PLAN = {"compile": False, "last": 0.0, "step": None}
+PLAN = {
+    "compile": False,
+    "last": 0.0,
+    "step": None,
+    "start": 0,
+}  # start: global_step at train begin (resume)
 # Saved seconds per eager forward-norm second (only the forward is timed); 1.5 is below the measured ~1.9x.
 _SAVED_PER_FORWARD_SECOND = 1.5
 ENGAGED = [0]
@@ -71,16 +76,15 @@ def _step_end(
     if STATE[1] is not None or PLAN["compile"] or _mode() != "auto":
         return
     spent, PLAN["last"] = STATE[0] - PLAN["last"], STATE[0]
-    if global_step < 2:  # step 1 pays for warm-up: never measured
+    seen = global_step - PLAN["start"]  # steps of this train() call, as the zoo gate counts them
+    if seen < 2:  # step 1 pays for warm-up: never measured
         return
     PLAN["step"] = spent if PLAN["step"] is None else min(PLAN["step"], spent)
     # The layer compile traces the module forward, so it leaves only norms outside the layers (the final norm):
     # never pay a second compile next to it. Its gate (unsloth_zoo's CPU SFTTrainer) decides at the end of step
     # _layer_decide_step(), after this callback; still pending later means no gate runs (a plain Trainer).
     layer_compile = _block_compile(model)
-    if layer_compile == "compiled" or (
-        layer_compile == "pending" and global_step <= _layer_decide_step()
-    ):
+    if layer_compile == "compiled" or (layer_compile == "pending" and seen <= _layer_decide_step()):
         return
     left = (max_steps or 0) - global_step
     if PLAN["step"] > 0 and left * PLAN["step"] * _SAVED_PER_FORWARD_SECOND > _compile_seconds():
@@ -92,6 +96,7 @@ def _callback_class():
     class UnslothCPUFusedRMSNormCallback(TrainerCallback):
         def on_train_begin(self, args, state, control, **kwargs):
             PLAN["last"], PLAN["step"] = STATE[0], None
+            PLAN["start"] = getattr(state, "global_step", 0) or 0
 
         def on_step_end(self, args, state, control, **kwargs):
             _step_end(state.global_step, state.max_steps, kwargs.get("model"))

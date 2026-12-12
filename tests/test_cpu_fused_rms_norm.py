@@ -203,7 +203,9 @@ def test_every_trainer_gets_the_callback(fused):
     monkeypatch_env = os.environ.pop("UNSLOTH_CPU_FUSED_RMS_NORM")
     try:
         fused.STATE[:] = [0.0, None]
+        state.global_step = 0
         callback.on_train_begin(None, state, None)
+        state.global_step = 2
         fused.STATE[0] = 0.2
         callback.on_step_end(None, state, None)
         assert fused.PLAN["compile"]
@@ -381,3 +383,21 @@ def test_no_plan_next_to_the_layer_compile(monkeypatch):
     # Pending: wait for the gate's decision at step 2; still pending after it means no gate (a plain Trainer).
     assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == 3
     assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = False) == 2
+    # A resumed run: the gate counts this train() call's steps, so the wait does too.
+    m.PLAN["start"] = 500
+    try:
+        vars(model.base_model).update(
+            _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True
+        )
+        m.STATE[:] = [0.0, None]
+        m.PLAN.update(compile = False, last = 0.0, step = None)
+        planned = None
+        for step in range(501, 506):
+            m.STATE[0] += 1.0
+            m._step_end(step, 100_000, model)
+            if m.PLAN["compile"]:
+                planned = step
+                break
+        assert planned == 503
+    finally:
+        m.PLAN["start"] = 0
