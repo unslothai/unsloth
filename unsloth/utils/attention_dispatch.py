@@ -1461,6 +1461,21 @@ SDPA = "sdpa"
 
 
 XFORMERS_BLOCK_DIAG_CLS = xformers.attn_bias.BlockDiagonalCausalMask if HAS_XFORMERS else None
+_XFORMERS_SQUARE_LOCAL_CACHE = {}
+
+
+def _xformers_square_local_bias(bsz, q_len, window, device):
+    key = (bsz, q_len, window, device, torch.is_inference_mode_enabled())
+    bias = _XFORMERS_SQUARE_LOCAL_CACHE.get(key)
+    if bias is None:
+        if len(_XFORMERS_SQUARE_LOCAL_CACHE) >= 16:
+            _XFORMERS_SQUARE_LOCAL_CACHE.clear()
+        bias = XFORMERS_BLOCK_DIAG_CLS.from_seqlens([q_len] * bsz).make_local_attention(
+            window_size = window
+        )
+        bias = move_xformers_attention_bias(bias, device)
+        _XFORMERS_SQUARE_LOCAL_CACHE[key] = bias
+    return bias
 
 
 # flash-attn 2 varlen backward: int32 dq_accum at 2**31 elements poisons CUDA; forward safe.
@@ -2670,6 +2685,22 @@ def _run_attention(
     ):
         backend = SDPA
         xformers_rerouted = True
+    # Windowed suffix: no xformers backward takes the bottom-right local bias before sm80; grad calls use SDPA.
+    if (
+        backend == XFORMERS
+        and context.seq_info is None
+        and context.attention_mask is None
+        and context.causal_mask is None
+        and context.is_causal
+        and context.sliding_window is not None
+        and 0 < context.sliding_window < context.kv_seq_len
+        and context.q_len < context.kv_seq_len
+        and (
+            context.requires_grad
+            or (torch.is_grad_enabled() and (Q.requires_grad or K.requires_grad or V.requires_grad))
+        )
+    ):
+        backend = SDPA
     flash_dense_kwargs = config.flash_dense_kwargs or {}
     flash_varlen_kwargs = config.flash_varlen_kwargs or {}
     sdpa_kwargs = config.sdpa_kwargs or {}
@@ -2788,19 +2819,31 @@ def _run_attention(
             and context.is_causal
             and xformers is not None
             and context.seq_info is None
-            and 1 < q_len < kv_seq_len == K.shape[-2]
+            and (q_len > 1 or sliding_window is not None)
+            and 0 < q_len < kv_seq_len == K.shape[-2]
             and hasattr(xformers.attn_bias, "LowerTriangularFromBottomRightMask")
         ):
             # Queries are the last q_len keys: bottom-right aligned, unlike SDPA's top-left is_causal.
             base_mask = xformers.attn_bias.LowerTriangularFromBottomRightMask()
-        attn_bias = build_xformers_block_causal_mask(
-            context.seq_info,
-            sliding_window = sliding_window,
-            base_mask = base_mask,
-            total_tokens = K.shape[-2],
-            **direction,
-        )
-        attn_bias = move_xformers_attention_bias(attn_bias, Q.device)
+        if (
+            sliding_window is not None
+            and context.seq_info is None
+            and q_len == kv_seq_len > sliding_window
+            and type(base_mask).__name__ == "LowerTriangularMask"
+            and XFORMERS_BLOCK_DIAG_CLS is not None
+        ):
+            # LowerTriangularMask has no make_local_attention, so the window would be dropped.
+            # Per-row block-diagonal local mask instead: CUTLASS backward takes it, not the bottom-right one.
+            attn_bias = _xformers_square_local_bias(bsz, q_len, sliding_window, Q.device)
+        else:
+            attn_bias = build_xformers_block_causal_mask(
+                context.seq_info,
+                sliding_window = sliding_window,
+                base_mask = base_mask,
+                total_tokens = K.shape[-2],
+                **direction,
+            )
+            attn_bias = move_xformers_attention_bias(attn_bias, Q.device)
 
         Q_t = Q.transpose(1, 2)
         K_t = K.transpose(1, 2)
@@ -2826,6 +2869,10 @@ def _run_attention(
             attn_bias, XFORMERS_BLOCK_DIAG_CLS
         )
 
+        if config.n_groups == 1 and has_block and bsz != 1:
+            Q_mod = Q_mod.reshape(1, bsz * q_len, n_heads, head_dim)
+            K_mod = K_mod.reshape(1, bsz * kv_seq_len, n_heads, head_dim)
+            V_mod = V_mod.reshape(1, bsz * kv_seq_len, n_heads, head_dim)
         if config.n_groups != 1 and has_block:
             if not requires_grad:
                 Q_mod = Q_mod.view(1, bsz * q_len, config.n_kv_heads, config.n_groups, head_dim)
