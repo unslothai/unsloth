@@ -4695,8 +4695,7 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 top_max, top_target = at_max, d_target == 0
                 if want.get("top1_dtype") is not None:
                     # argmax on logits rounded to the head's half dtype, as the model's own logits are.
-                    # Rounding is monotone, so the rounded global max is the max of the rounded logits:
-                    # no second all-reduce and no float32 copy of the rounded tile. Ties stay exact.
+                    # Rounding is monotone: rounded global max = max of rounded logits, so no second all-reduce.
                     zr = z.to(want["top1_dtype"])
                     mr = global_max.to(want["top1_dtype"])
                     top_max = zr == mr.unsqueeze(-1)

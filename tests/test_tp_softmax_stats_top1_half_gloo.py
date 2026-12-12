@@ -32,7 +32,7 @@ def _tiles():
             z[:, 7], z[:, VOCAB // 2 + 1] = top, top + top.abs() * 1e-3
         elif i == 2:  # past the fp16 range and +inf
             z[:, 10], z[:, VOCAB // 2 + 9], z[::2, 4] = 70000.0, 66000.0, float("inf")
-        elif i == 3:  # all -inf rows
+        elif i == 3:
             z[::3] = float("-inf")
         elif i == 4:  # exact tie, lowest id wins
             z[:, 3] = z[:, VOCAB // 2 + 5] = top
@@ -94,5 +94,4 @@ def test_half_top1_matches_dense_argmax_with_one_max_all_reduce():
         p.join(60)
     for rank, bad, max_calls in results:
         assert bad == [], (rank, bad)
-        # the half-dtype argmax reuses the softmax max all-reduce: one MAX collective per tile
         assert max_calls == [1], (rank, max_calls)
