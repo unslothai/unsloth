@@ -44,8 +44,8 @@ def _row_part(
 # M_GROUPS stays specialized: == 1 (every M <= 4) folds the row split (unspecialized 0.5-0.9% slower
 # on T4). N_ROWS only masks the last group's rows: a runtime value, so a traced dynamic batch keeps
 # M_ROWS rows per program (one compiled kernel for every M).
-@triton.jit(do_not_specialize = ["N_ROWS"])
-def _gemv_nf4_kernel(
+@triton.jit
+def _gemv_nf4_body(
     X,
     W,
     ABSMAX,
@@ -54,6 +54,7 @@ def _gemv_nf4_kernel(
     OFFSET,
     LUT,
     OUT,
+    BIAS,  # (N,) in OUT's dtype, added in fp32 before the cast; read only with HAS_BIAS
     N,
     K,
     M_GROUPS,  # specialized on == 1 (see above)
@@ -68,6 +69,7 @@ def _gemv_nf4_kernel(
     EVEN_K: tl.constexpr,  # K % BLOCK_K == 0, per weight
     LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+    HAS_BIAS: tl.constexpr,  # BIAS is added to the fp32 sums
 ):
     # FSDP-QLoRA packs the 4bit weight into float storage; it is bytes either way.
     W = W.to(tl.pointer_type(tl.uint8))
@@ -156,6 +158,24 @@ def _gemv_nf4_kernel(
             acc6 += tl.sum(part6 * a, axis = 1)
         if M_ROWS >= 8:
             acc7 += tl.sum(part7 * a, axis = 1)
+    if HAS_BIAS:
+        # One rounding: an fp16 sum that only fits once the bias is added stays finite.
+        bias = tl.load(BIAS + rows, mask = rmask, other = 0.0).to(tl.float32)
+        acc += bias
+        if M_ROWS >= 2:
+            acc1 += bias
+        if M_ROWS >= 3:
+            acc2 += bias
+        if M_ROWS >= 4:
+            acc3 += bias
+        if M_ROWS >= 5:
+            acc4 += bias
+        if M_ROWS >= 6:
+            acc5 += bias
+        if M_ROWS >= 7:
+            acc6 += bias
+        if M_ROWS >= 8:
+            acc7 += bias
     tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask = rmask)
     if M_ROWS >= 2:
         tl.store(
@@ -187,8 +207,8 @@ def _gemv_nf4_kernel(
         )
 
 
-@triton.jit(do_not_specialize = ["N_ROWS"])
-def _gemv_nf4_words_kernel(
+@triton.jit
+def _gemv_nf4_words_body(
     X,
     W,
     ABSMAX,
@@ -197,6 +217,7 @@ def _gemv_nf4_words_kernel(
     OFFSET,
     LUT,
     OUT,
+    BIAS,  # (N,) in OUT's dtype, added in fp32 before the cast; read only with HAS_BIAS
     N,
     K,
     M_GROUPS,  # specialized on == 1 (see above)
@@ -209,6 +230,7 @@ def _gemv_nf4_words_kernel(
     BLOCK_N: tl.constexpr,  # output rows per program, 1 here
     BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
     M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+    HAS_BIAS: tl.constexpr,  # BIAS is added to the fp32 sums
 ):
     # _gemv_nf4_kernel reading int32 words of 8 nibbles; faster before Triton 3.7, slower on 3.7.
     W = W.to(tl.pointer_type(tl.int32))
@@ -295,6 +317,24 @@ def _gemv_nf4_words_kernel(
             acc6 += tl.sum(part6 * a, axis = 1)
         if M_ROWS >= 8:
             acc7 += tl.sum(part7 * a, axis = 1)
+    if HAS_BIAS:
+        # One rounding: an fp16 sum that only fits once the bias is added stays finite.
+        bias = tl.load(BIAS + rows, mask = rmask, other = 0.0).to(tl.float32)
+        acc += bias
+        if M_ROWS >= 2:
+            acc1 += bias
+        if M_ROWS >= 3:
+            acc2 += bias
+        if M_ROWS >= 4:
+            acc3 += bias
+        if M_ROWS >= 5:
+            acc4 += bias
+        if M_ROWS >= 6:
+            acc5 += bias
+        if M_ROWS >= 7:
+            acc6 += bias
+        if M_ROWS >= 8:
+            acc7 += bias
     tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask = rmask)
     if M_ROWS >= 2:
         tl.store(
@@ -324,6 +364,214 @@ def _gemv_nf4_words_kernel(
         tl.store(
             OUT + 7 * OUT_STRIDE + rows, acc7.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 7)
         )
+
+
+# The launched kernels: without a bias the signature (and launch cost) is the pre-bias one; with a bias the
+# body adds it to the fp32 sums before the cast. Both inline the same body.
+@triton.jit(do_not_specialize = ["N_ROWS"])
+def _gemv_nf4_kernel(
+    X,
+    W,
+    ABSMAX,
+    CODE2,
+    ABSMAX2,
+    OFFSET,
+    LUT,
+    OUT,
+    N,
+    K,
+    M_GROUPS,  # specialized on == 1 (see above)
+    OUT_STRIDE,
+    N_ROWS,
+    BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
+    BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
+    NESTED: tl.constexpr,  # double quantized state
+    USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
+    BLOCK_N: tl.constexpr,  # output rows per program, from N
+    BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
+    EVEN_K: tl.constexpr,  # K % BLOCK_K == 0, per weight
+    LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
+    M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+):
+    _gemv_nf4_body(
+        X,
+        W,
+        ABSMAX,
+        CODE2,
+        ABSMAX2,
+        OFFSET,
+        LUT,
+        OUT,
+        OUT,
+        N,
+        K,
+        M_GROUPS,
+        OUT_STRIDE,
+        N_ROWS,
+        BLOCKSIZE,
+        BLOCKSIZE2,
+        NESTED,
+        USE_MUL_RN,
+        BLOCK_N,
+        BLOCK_K,
+        EVEN_K,
+        LUT_MODE,
+        M_ROWS,
+        False,
+    )
+
+
+@triton.jit(do_not_specialize = ["N_ROWS"])
+def _gemv_nf4_bias_kernel(
+    X,
+    W,
+    ABSMAX,
+    CODE2,
+    ABSMAX2,
+    OFFSET,
+    LUT,
+    OUT,
+    BIAS,  # (N,) in OUT's dtype
+    N,
+    K,
+    M_GROUPS,  # specialized on == 1 (see above)
+    OUT_STRIDE,
+    N_ROWS,
+    BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
+    BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
+    NESTED: tl.constexpr,  # double quantized state
+    USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
+    BLOCK_N: tl.constexpr,  # output rows per program, from N
+    BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
+    EVEN_K: tl.constexpr,  # K % BLOCK_K == 0, per weight
+    LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
+    M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+):
+    _gemv_nf4_body(
+        X,
+        W,
+        ABSMAX,
+        CODE2,
+        ABSMAX2,
+        OFFSET,
+        LUT,
+        OUT,
+        BIAS,
+        N,
+        K,
+        M_GROUPS,
+        OUT_STRIDE,
+        N_ROWS,
+        BLOCKSIZE,
+        BLOCKSIZE2,
+        NESTED,
+        USE_MUL_RN,
+        BLOCK_N,
+        BLOCK_K,
+        EVEN_K,
+        LUT_MODE,
+        M_ROWS,
+        True,
+    )
+
+
+@triton.jit(do_not_specialize = ["N_ROWS"])
+def _gemv_nf4_words_kernel(
+    X,
+    W,
+    ABSMAX,
+    CODE2,
+    ABSMAX2,
+    OFFSET,
+    LUT,
+    OUT,
+    N,
+    K,
+    M_GROUPS,  # specialized on == 1 (see above)
+    OUT_STRIDE,
+    N_ROWS,
+    BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
+    BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
+    NESTED: tl.constexpr,  # double quantized state
+    USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
+    BLOCK_N: tl.constexpr,  # output rows per program, 1 here
+    BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
+    M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+):
+    _gemv_nf4_words_body(
+        X,
+        W,
+        ABSMAX,
+        CODE2,
+        ABSMAX2,
+        OFFSET,
+        LUT,
+        OUT,
+        OUT,
+        N,
+        K,
+        M_GROUPS,
+        OUT_STRIDE,
+        N_ROWS,
+        BLOCKSIZE,
+        BLOCKSIZE2,
+        NESTED,
+        USE_MUL_RN,
+        BLOCK_N,
+        BLOCK_K,
+        M_ROWS,
+        False,
+    )
+
+
+@triton.jit(do_not_specialize = ["N_ROWS"])
+def _gemv_nf4_words_bias_kernel(
+    X,
+    W,
+    ABSMAX,
+    CODE2,
+    ABSMAX2,
+    OFFSET,
+    LUT,
+    OUT,
+    BIAS,  # (N,) in OUT's dtype
+    N,
+    K,
+    M_GROUPS,  # specialized on == 1 (see above)
+    OUT_STRIDE,
+    N_ROWS,
+    BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
+    BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
+    NESTED: tl.constexpr,  # double quantized state
+    USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
+    BLOCK_N: tl.constexpr,  # output rows per program, 1 here
+    BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
+    M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
+):
+    _gemv_nf4_words_body(
+        X,
+        W,
+        ABSMAX,
+        CODE2,
+        ABSMAX2,
+        OFFSET,
+        LUT,
+        OUT,
+        BIAS,
+        N,
+        K,
+        M_GROUPS,
+        OUT_STRIDE,
+        N_ROWS,
+        BLOCKSIZE,
+        BLOCKSIZE2,
+        NESTED,
+        USE_MUL_RN,
+        BLOCK_N,
+        BLOCK_K,
+        M_ROWS,
+        True,
+    )
 
 
 _TRITON_VERSION = tuple(int(x) for x in triton.__version__.split(".")[:2])
@@ -438,6 +686,7 @@ def _launch(
     blocksize2,
     plan = False,
     max_rows = None,
+    bias = None,
 ):
     nested = code2 is not None
     # Under dynamic=True the weight sizes arrive as SymInts; specialize them (an unhashable SymInt
@@ -448,7 +697,7 @@ def _launch(
     use_words, grid, block_n, block_k, num_warps = _gemv_config(
         N, K, blocksize, _capability(X.device.index), _word_aligned(W), _FORCE_KERNEL
     )
-    kernel = kernels[1] if use_words else kernels[0]
+    kernel = kernels[(2 if bias is not None else 0) + use_words]
     if isinstance(M, torch.SymInt):
         # A dynamic batch under torch.compile: a row-count constexpr would pin the graph to one M
         # (mark_dynamic raised, dynamic=True compiled a graph per M). One row per program keeps M runtime;
@@ -470,6 +719,7 @@ def _launch(
         offset if nested else absmax,
         code,
         out,
+        *(() if bias is None else (bias,)),
         N,
         K,
         m_groups,
@@ -490,31 +740,51 @@ def _launch(
         # Even K skips K masks; register gather replaces LUT loads: 16-23% faster (A100/L4/T4, Triton 3.7).
         constexprs["EVEN_K"] = K % block_k == 0
         constexprs["LUT_MODE"] = _lut_mode(block_k)
-    if kernel is _gemv_nf4_kernel or kernel is _gemv_nf4_words_kernel:
+    if kernel in _KERNELS:
         entry = launch(
             kernel,
             grid,
             args,
-            8,
+            8 if bias is None else 9,
             constexprs,
             X.device.index,
             num_warps = num_warps,
             enable_fp_fusion = True,
         )
         if plan:
-            return _rerun(entry, grid, args, X.device.index)
+            return _rerun(entry, grid, args, X.device.index, bias is not None)
     else:
         kernel[grid](*args, **constexprs, num_warps = num_warps, enable_fp_fusion = True)
     return out
 
 
-def _rerun(entry, grid, args, device_index):
+def _rerun(
+    entry,
+    grid,
+    args,
+    device_index,
+    has_bias = False,
+):
     if entry is None:
         return None
-    weights, sizes = args[1:7], args[8:]
+    weights = args[1:7]
+    if has_bias:
+        sizes = args[9:]
 
-    def rerun(X, out):
-        # X and out must match the first launch's in dtype and 16 byte alignment.
+        def rerun_bias(X, out, bias):
+            # As rerun; bias must match the first launch's bias in dtype and 16 byte alignment.
+            return relaunch(entry, grid, device_index, (X, *weights, out, bias, *sizes))
+
+        return rerun_bias
+    sizes = args[8:]
+
+    def rerun(
+        X,
+        out,
+        bias = None,
+    ):
+        # X and out must match the first launch's in dtype and 16 byte alignment; a plan without a bias
+        # is only reused for calls without one.
         return relaunch(entry, grid, device_index, (X, *weights, out, *sizes))
 
     return rerun
@@ -539,6 +809,8 @@ def _gemv_nf4_op(
         (
             torch.library.wrap_triton(_gemv_nf4_kernel),
             torch.library.wrap_triton(_gemv_nf4_words_kernel),
+            torch.library.wrap_triton(_gemv_nf4_bias_kernel),
+            torch.library.wrap_triton(_gemv_nf4_words_bias_kernel),
         ),
         X,
         W,
@@ -555,7 +827,12 @@ def _gemv_nf4_op(
     )
 
 
-_KERNELS = (_gemv_nf4_kernel, _gemv_nf4_words_kernel)
+_KERNELS = (
+    _gemv_nf4_kernel,
+    _gemv_nf4_words_kernel,
+    _gemv_nf4_bias_kernel,
+    _gemv_nf4_words_bias_kernel,
+)
 tag_compile_cache(__file__)
 _is_compiling = torch.compiler.is_compiling
 _current_device = torch.cuda.current_device
@@ -667,12 +944,15 @@ def _gemv_nf4_rows_op(
     out_features: int,
     in_features: int,
     max_rows: Optional[int] = None,
+    bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     out = torch.empty((X.shape[0], 1, out_features), dtype = X.dtype, device = X.device)
     return _launch(
         (
             torch.library.wrap_triton(_gemv_nf4_kernel),
             torch.library.wrap_triton(_gemv_nf4_words_kernel),
+            torch.library.wrap_triton(_gemv_nf4_bias_kernel),
+            torch.library.wrap_triton(_gemv_nf4_words_bias_kernel),
         ),
         X,
         W,
@@ -687,6 +967,7 @@ def _gemv_nf4_rows_op(
         blocksize,
         blocksize2,
         max_rows = max_rows,
+        bias = bias,
     )
 
 
@@ -703,14 +984,28 @@ def gemv_nf4_rows(
     shape,
     out,
     max_rows = None,
+    bias = None,
 ):
     """X (M, 1, K) contiguous -> out (M, 1, N), maybe strided. Each row sums as gemv_nf4 does, but fp fusion
-    can contract a multi-row binary differently, so a few outputs can differ from gemv_nf4 by fp32 rounding."""
+    can contract a multi-row binary differently, so a few outputs can differ from gemv_nf4 by fp32 rounding.
+    bias (N,) contiguous in X's dtype, no autograd: added to the fp32 sums before the cast."""
     N, K = int(shape[0]), int(shape[1])
     blocksize, blocksize2 = int(blocksize), int(blocksize2) if code2 is not None else 0
     if _is_compiling():
         result = _gemv_nf4_rows_op(
-            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, N, K, max_rows
+            X,
+            W_u8,
+            absmax,
+            code2,
+            absmax2,
+            offset,
+            code,
+            blocksize,
+            blocksize2,
+            N,
+            K,
+            max_rows,
+            bias,
         )
         out.copy_(result)
         return out
@@ -730,9 +1025,9 @@ def gemv_nf4_rows(
         blocksize2,
     )
     if X.device.index == _current_device():
-        return _launch(*args, max_rows = max_rows)
+        return _launch(*args, max_rows = max_rows, bias = bias)
     with torch.cuda.device(X.device):
-        return _launch(*args, max_rows = max_rows)
+        return _launch(*args, max_rows = max_rows, bias = bias)
 
 
 def gemv_nf4_rows_planned(
@@ -748,6 +1043,7 @@ def gemv_nf4_rows_planned(
     shape,
     out,
     max_rows = None,
+    bias = None,
 ):
     """gemv_nf4_planned for gemv_nf4_rows."""
     return _launch(
@@ -766,4 +1062,5 @@ def gemv_nf4_rows_planned(
         int(blocksize2) if code2 is not None else 0,
         plan = True,
         max_rows = max_rows,
+        bias = bias,
     )
