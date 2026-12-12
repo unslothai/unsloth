@@ -1115,6 +1115,7 @@ export const zhCN = {
       settings: "设置",
       api: "API",
       apiMonitor: "API 监控",
+      benchmarks: "基准测试",
       lightMode: "浅色模式",
       darkMode: "深色模式",
       guidedTour: "引导教程",

@@ -1122,6 +1122,7 @@ export const ru = {
       settings: "Настройки",
       api: "API",
       apiMonitor: "Монитор API",
+      benchmarks: "Бенчмарки",
       lightMode: "Светлая тема",
       darkMode: "Тёмная тема",
       guidedTour: "Обзор интерфейса",
