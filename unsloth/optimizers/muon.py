@@ -1811,6 +1811,20 @@ class UnslothMuon(torch.optim.Optimizer):
                 dtype = _ns_dtype(update.device, self.ns_dtype)
                 if update.ndim == 2:
                     update = _zeropower_2d(update, coefficients, ns_steps, eps, dtype, fp16_acc)
+                elif type(update) is torch.Tensor and update.size(0) > 0 and not _compiling():
+                    # Write each expert's result into the stack as it finishes: a list of them plus the stacked
+                    # copy held two whole expert updates at once.
+                    stack = None
+                    for i in range(update.size(0)):
+                        piece = _zeropower_2d(
+                            update[i], coefficients, ns_steps, eps, dtype, fp16_acc
+                        )
+                        if stack is None:
+                            stack = piece.new_empty(update.shape)
+                        stack[i].copy_(piece)
+                        del piece
+                    update = stack
+                    del stack
                 else:
                     update = torch.stack(
                         [
