@@ -1097,6 +1097,14 @@ _TRANSIENT_ERRORS = (MemoryError,) + (
 )
 
 
+def _is_out_of_memory(error):
+    # The CPU allocator raises a plain RuntimeError ("DefaultCPUAllocator: can't allocate memory").
+    if isinstance(error, _TRANSIENT_ERRORS):
+        return True
+    message = str(error)
+    return "can't allocate memory" in message or "not enough memory" in message
+
+
 def _call(
     fn,
     ggml_type,
@@ -1182,10 +1190,10 @@ def _call(
                     tail = torch.empty((small, block), dtype = out.dtype, device = out.device)
                     _store(compiled, ggml_type, piece, tail)
                     out[start:n] = tail[: n - start]
-    except _TRANSIENT_ERRORS:
-        # Out of memory: this call runs eager, the next one tries the compiled decoder again.
-        return _eager(fn, blocks, dtype, out)
-    except Exception:
+    except Exception as error:
+        if _is_out_of_memory(error):
+            # Out of memory: this call runs eager, the next one tries the compiled decoder again.
+            return _eager(fn, blocks, dtype, out)
         # No working C++ toolchain, or a decoder Inductor cannot build: this (dtype, mode) key stays eager; the
         # type's other compiled keys (bf16 training next to fp32 inference) keep their graphs.
         decoders[key] = False

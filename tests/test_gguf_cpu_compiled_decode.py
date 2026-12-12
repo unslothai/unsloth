@@ -206,14 +206,22 @@ def test_failing_key_keeps_healthy_compiled_keys(fresh):
     assert decoders["_float32_inference"] is False
 
 
-def test_out_of_memory_stays_retryable(fresh):
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError(),
+        # What the CPU allocator actually raises.
+        RuntimeError("DefaultCPUAllocator: can't allocate memory: you tried to allocate 1 bytes."),
+    ],
+)
+def test_out_of_memory_stays_retryable(fresh, error):
     state = {"fail": True}
 
     def fake_compile(fn, **kwargs):
         def run(*args):
             if state["fail"]:
                 state["fail"] = False
-                raise MemoryError
+                raise error
             run.calls += 1
             return fn(*args)
 
