@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { translate } from "@/i18n";
+
 /** A denied folder looks like an empty one, so the row must say which and where to fix it. */
 
 export type ScanFolderStatus =
@@ -25,11 +27,11 @@ function hostPlatform(userAgent: string): "mac" | "windows" | "other" {
 function permissionHint(userAgent: string): string {
   switch (hostPlatform(userAgent)) {
     case "mac":
-      return "Grant access in System Settings > Privacy & Security > Files and Folders, then refresh the list.";
+      return translate("composerModelPicker.folderStatus.permissionMac");
     case "windows":
-      return "Check the folder's security permissions, or allow Unsloth in Controlled Folder Access, then refresh the list.";
+      return translate("composerModelPicker.folderStatus.permissionWindows");
     default:
-      return "Check the folder's permissions, then refresh the list.";
+      return translate("composerModelPicker.folderStatus.permission");
   }
 }
 
@@ -40,28 +42,28 @@ export function scanFolderStatusCopy(
   switch (status) {
     case "permission_denied":
       return {
-        title: "Unsloth is not allowed to read this folder",
+        title: translate("composerModelPicker.folderStatus.denied"),
         hint: permissionHint(userAgent),
       };
     case "partial":
       return {
-        title: "Some models in this folder could not be read",
+        title: translate("composerModelPicker.folderStatus.partial"),
         hint: permissionHint(userAgent),
       };
     case "missing":
       return {
-        title: "This folder is no longer there",
-        hint: "It was moved, renamed, or is on a drive that is not connected.",
+        title: translate("composerModelPicker.folderStatus.missing"),
+        hint: translate("composerModelPicker.folderStatus.missingHint"),
       };
     case "unreadable":
       return {
-        title: "This folder could not be read",
-        hint: "The drive may be disconnected or failing. Check it, then refresh the list.",
+        title: translate("composerModelPicker.folderStatus.unreadable"),
+        hint: translate("composerModelPicker.folderStatus.unreadableHint"),
       };
     case "slow":
       return {
-        title: "This folder is taking too long to scan",
-        hint: "It may be on a slow or disconnected network drive. Its models are skipped until a scan finishes in time.",
+        title: translate("composerModelPicker.folderStatus.slow"),
+        hint: translate("composerModelPicker.folderStatus.slowHint"),
       };
     default:
       return null;

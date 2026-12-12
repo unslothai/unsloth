@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -78,6 +79,7 @@ test("editors that run code outside the sandbox say so before consent", () => {
   assert.match(SETUP, /t\("settings\.sandbox\.editorMcpWarning", \{ name: copy\.name \}\)/);
   // Run automatically must not promise the sandbox covers MCP tools (#19769).
   assert.doesNotMatch(PERMISSION, /keep code in the sandbox/);
-  assert.match(PERMISSION, /Never ask\. MCP runs outside the sandbox/);
+  assert.match(PERMISSION, /descriptionKey: "permissionMenu\.descriptions\.off"/);
+  assert.match(enText("permissionMenu.descriptions.off"), /Never ask\. MCP runs outside the sandbox/);
   assert.match(SETUP, /aria-describedby=\{copy\.sandboxWarning \? `\$\{editorId\}-mcp-sandbox-warning` : undefined\}/);
 });

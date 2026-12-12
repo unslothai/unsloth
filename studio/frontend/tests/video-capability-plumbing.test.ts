@@ -60,6 +60,6 @@ test("the video drain names video when a clip cannot be read", async () => {
     "utf8",
   );
   const drain = source.slice(source.indexOf("claimVideoAttachments"));
-  const title = drain.match(/toast\.error\("Could not attach dropped (\w+)"/)?.[1];
-  assert.equal(title, "video");
+  const title = drain.match(/toast\.error\(translate\("chatComposer\.toast\.dropped(\w+)Failed"\)/)?.[1];
+  assert.equal(title, "Video");
 });

@@ -12,7 +12,7 @@ import { readSrcAsync } from "./helpers/kit.ts";
 const src = await readSrcAsync("components/assistant-ui/thread.tsx");
 
 function saveHandler(): string {
-  const marker = src.indexOf("Save to project sources");
+  const marker = src.indexOf('{t("messageActions.saveToProjectSources")}');
   assert.ok(marker > 0, "the reply action is gone or was renamed");
   const start = src.lastIndexOf("<ActionBarMorePrimitive.Item", marker);
   assert.ok(start > 0 && start < marker, "could not find the item's opening tag");
@@ -40,7 +40,7 @@ test("the reply is saved to its own thread's project, not the selected one", () 
 test("a thread with no project is refused rather than sent somewhere", () => {
   assert.match(
     saveHandler(),
-    /if \(!thread\?\.projectId\) \{\n\s*toast\.info\("This chat isn't in a project\."\);\n\s*return;\n\s*\}/,
+    /if \(!thread\?\.projectId\) \{\n\s*toast\.info\(translate\("messageActions\.toast\.notInProject"\)\);\n\s*return;\n\s*\}/,
     "a chat that is not in a project falls through to a save with no destination",
   );
 });
@@ -63,7 +63,7 @@ test("the thread id is resolved before the menu can close", () => {
 });
 
 test("the item is only rendered while a project is selected", () => {
-  const marker = src.indexOf("Save to project sources");
+  const marker = src.indexOf('{t("messageActions.saveToProjectSources")}');
   const open = src.lastIndexOf("<ActionBarMorePrimitive.Item", marker);
   const before = src.slice(Math.max(0, open - 200), open);
   assert.match(

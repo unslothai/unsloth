@@ -14,6 +14,7 @@ import {
   readPlusMenuHintFrom,
 } from "../src/features/chat/plus-menu-hint-state.ts";
 import { ACCOUNT_KEYED_PREFIXES } from "../src/lib/account-transition.ts";
+import { enText } from "./helpers/en-text.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
 
 const ready: PlusMenuHintGate = {
@@ -94,7 +95,9 @@ test("the hint lists only what the + menu holds, not the composer's own pills", 
     source.indexOf("const FEATURES"),
     source.indexOf("] as const;"),
   );
-  const labels = [...list.matchAll(/label: "([^"]+)"/g)].map((m) => m[1]);
+  const labels = [...list.matchAll(/labelKey: "([^"]+)"/g)].map((m) =>
+    enText(m[1]),
+  );
   assert.deepEqual(labels, [
     "Add files",
     "Chat with files",

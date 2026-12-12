@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -11,12 +12,12 @@ const settings = readSrc("features/chat/chat-settings-sheet.tsx");
 
 test("the Hybrid Mamba partial-offload stand-down has its own notice", () => {
   const branch = settings.match(
-    /case "mtp_partial_offload":[\s\S]*?return "([^"]+)";/,
+    /case "mtp_partial_offload":[\s\S]*?return translate\("([^"]+)"\);/,
   );
   assert.ok(branch, "specFallbackMessage has no mtp_partial_offload case");
 
   // The default case blames the llama.cpp build; Auto hits this on builds that support MTP.
-  const copy = branch[1];
+  const copy = enText(branch[1]);
   assert.doesNotMatch(copy, /llama\.cpp|update/i);
   assert.match(copy, /Settings/);
 

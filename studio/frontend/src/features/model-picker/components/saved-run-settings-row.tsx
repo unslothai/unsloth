@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -95,6 +96,7 @@ export function RunSettingsPicker({
   onNamingSubmit,
   onDelete,
 }: RunSettingsPickerProps) {
+  const t = useT();
   const [menuOpen, setMenuOpen] = useState(false);
   const isNaming = naming !== null;
   useEffect(() => {
@@ -145,8 +147,8 @@ export function RunSettingsPicker({
           autoComplete="off"
           aria-label={
             naming.mode === "new"
-              ? "Name for the new settings"
-              : `New name for ${naming.target}`
+              ? t("modelConfigPage.savedSettings.newName")
+              : t("modelConfigPage.savedSettings.renameTo", { name: naming.target })
           }
           // The dropdown's type and edge, so renaming keeps the size; md: too, as the Input's md:text-sm wins.
           className={cn(
@@ -162,7 +164,7 @@ export function RunSettingsPicker({
             disabled={normalizeSavedRunSettingsName(naming.name) === ""}
             onClick={onNamingSubmit}
           >
-            Save
+            {t("common.save")}
           </Button>
           <Button
             type="button"
@@ -171,7 +173,7 @@ export function RunSettingsPicker({
             className="text-muted-foreground"
             onClick={() => onNamingChange(null)}
           >
-            Cancel
+            {t("common.cancel")}
           </Button>
         </div>
       </div>
@@ -192,11 +194,12 @@ export function RunSettingsPicker({
         <DropdownMenuTrigger asChild={true} disabled={disabled}>
           <button
             type="button"
-            aria-label="Run settings for this model"
+            aria-label={t("modelConfigPage.savedSettings.pickerLabel")}
+            data-run-settings-picker=""
             className="flex h-9 w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--foreground)_calc(15%*var(--contrast-edge-gain,1)),transparent)] bg-background px-3.5 text-left text-ui-13 font-medium text-foreground outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
           >
             <span className="min-w-0 truncate">
-              {selected ?? customName ?? "Default settings"}
+              {selected ?? customName ?? t("modelConfigPage.savedSettings.defaultSettings")}
             </span>
             <HugeiconsIcon
               icon={ChevronDownStandardIcon}
@@ -210,18 +213,20 @@ export function RunSettingsPicker({
           sideOffset={4}
           className="menu-soft-surface max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-max min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[min(36rem,calc(100vw-2rem))] rounded-lg border-0 p-1 ring-0"
         >
-          <DropdownMenuLabel className={SECTION}>Default</DropdownMenuLabel>
+          <DropdownMenuLabel className={SECTION}>
+            {t("modelConfigPage.savedSettings.defaultSection")}
+          </DropdownMenuLabel>
           <DropdownMenuItem className={ITEM} onSelect={() => onPick(null)}>
             <Check on={selected === null && customName === null} />
             <span className="min-w-0 truncate">
-              Default settings for {modelName}
+              {t("modelConfigPage.savedSettings.defaultFor", { model: modelName })}
             </span>
           </DropdownMenuItem>
           {sets.length > 0 && (
             <>
               <DropdownMenuSeparator className={SEPARATOR} />
               <DropdownMenuLabel className={SECTION}>
-                Custom settings
+                {t("modelConfigPage.savedSettings.customSection")}
               </DropdownMenuLabel>
             </>
           )}
@@ -251,12 +256,12 @@ export function RunSettingsPicker({
                   entry.name !== pinned && "invisible",
                 )}
               >
-                Always
+                {t("modelConfigPage.savedSettings.always")}
               </span>
               <button
                 type="button"
-                aria-label={`Rename ${entry.name}`}
-                title="Rename (F2)"
+                aria-label={t("modelConfigPage.savedSettings.renameItem", { name: entry.name })}
+                title={t("modelConfigPage.savedSettings.renameShortcut")}
                 tabIndex={-1}
                 className={ROW_ICON}
                 onPointerDown={keepRow}
@@ -274,8 +279,8 @@ export function RunSettingsPicker({
               </button>
               <button
                 type="button"
-                aria-label={`Delete ${entry.name}`}
-                title="Delete (Del)"
+                aria-label={t("modelConfigPage.savedSettings.deleteItem", { name: entry.name })}
+                title={t("modelConfigPage.savedSettings.deleteShortcut")}
                 tabIndex={-1}
                 className={cn(ROW_ICON, "-ml-1")}
                 onPointerDown={keepRow}
@@ -298,8 +303,9 @@ export function RunSettingsPicker({
       {onEditName && (
         <button
           type="button"
-          aria-label="Rename this setting"
-          title="Rename"
+          aria-label={t("modelConfigPage.savedSettings.renameThis")}
+          data-run-settings-rename=""
+          title={t("common.rename")}
           disabled={disabled}
           onClick={onEditName}
           className={cn(ROW_ICON, "size-9 rounded-full disabled:opacity-50")}

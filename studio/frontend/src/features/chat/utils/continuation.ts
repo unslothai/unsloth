@@ -13,6 +13,7 @@ import {
   markLiteralThinkTags,
   unmarkLiteralThinkTags,
 } from "./parse-assistant-content.ts";
+import type { TranslationKey } from "@/i18n";
 import type { ProviderCompactionContentPart } from "../types/api";
 import { type PriorPassTiming, readPriorPassTiming } from "./continued-timing.ts";
 import { providerCompactionPart } from "./provider-compaction.ts";
@@ -142,15 +143,29 @@ export function incompleteLabel(reason: IncompleteReason): string {
   return INCOMPLETE_LABELS[reason];
 }
 
-const INCOMPLETE_REMEDIES: Partial<Record<IncompleteReason, string>> = {
-  context_window: "Start a new chat, or shorten this one, to keep going",
-  empty: "Try again, or pick a different model",
-  quote_cut:
-    "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again",
+const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
+  length: "chatExtras.continuation.notice.length",
+  cancelled: "chatExtras.continuation.notice.cancelled",
+  interrupted: "chatExtras.continuation.notice.interrupted",
+  context_window: "chatExtras.continuation.notice.contextWindow",
+  empty: "chatExtras.continuation.notice.empty",
+  quote_cut: "chatExtras.continuation.notice.quoteCut",
 };
 
-export function incompleteRemedy(reason: IncompleteReason): string | null {
-  return INCOMPLETE_REMEDIES[reason] ?? null;
+export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {
+  return INCOMPLETE_NOTICE_KEYS[reason];
+}
+
+const INCOMPLETE_REMEDY_KEYS: Partial<Record<IncompleteReason, TranslationKey>> = {
+  context_window: "chatExtras.continuation.remedy.contextWindow",
+  empty: "chatExtras.continuation.remedy.empty",
+  quote_cut: "chatExtras.continuation.remedy.quoteCut",
+};
+
+export function incompleteRemedyKey(
+  reason: IncompleteReason,
+): TranslationKey | null {
+  return INCOMPLETE_REMEDY_KEYS[reason] ?? null;
 }
 
 /** Providers ignoring assistant prefill can restate the last words; trim that leading overlap. */

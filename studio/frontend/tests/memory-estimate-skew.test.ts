@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 register("./helpers/memory-estimate-resolver.mjs", import.meta.url);
 
@@ -238,7 +239,7 @@ test("a missing kv_estimable degrades to the floor path, not a confident total",
     freeGpuCapacityGb: 23,
     usableSystemRamGb: 60,
     singleMemoryPool: false,
-  });
+  }, enText);
   assert.equal(result.bounded, true);
   assert.equal(result.prefix, "≥ ");
   assert.equal(result.advisory?.tone, "warn");

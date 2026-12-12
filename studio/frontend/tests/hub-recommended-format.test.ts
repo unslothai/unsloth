@@ -380,7 +380,7 @@ test("the picker's MLX filter lists MLX where it cannot run, and picking one dow
   );
   assert.match(
     picker,
-    /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{ title: `Downloading \$\{row\.label\}`, description: note \}/,
+    /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{\s*title: t\("composerModelPicker\.toasts\.downloading", \{ model: row\.label \}\),\s*description: note,\s*\}/,
   );
   assert.doesNotMatch(picker, /This model needs a Mac/);
   assert.match(

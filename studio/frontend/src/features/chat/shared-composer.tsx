@@ -242,7 +242,7 @@ import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useComposerMaxRows } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useT } from "@/i18n";
+import { translate, useT } from "@/i18n";
 import {
   splitPlusMenuItems,
   type PlusMenuItemId,
@@ -300,6 +300,12 @@ export type CompareMessagePart =
   | { type: "image"; image: string }
   | { type: "audio"; audio: string; name: string };
 
+const COMPARE_PANE_FAILURE_KEYS = {
+  noReply: "chatCompare.paneNoReply",
+  stopped: "chatCompare.paneStopped",
+  failed: "chatCompare.paneFailed",
+} as const;
+
 export interface CompareHandle {
   append: (content: CompareMessagePart[]) => void;
   appendMessage: (
@@ -310,17 +316,17 @@ export interface CompareHandle {
   cancel: () => void;
   isRunning: () => boolean;
   threadIds: () => string[];
-  waitForRunEnd: () => Promise<string | null>;
+  waitForRunEnd: () => Promise<keyof typeof COMPARE_PANE_FAILURE_KEYS | null>;
 }
 
 // Inlined to avoid a new icon dep. Kept in sync with the main composer.
 // Built on call, like chatExportOptions, so an import cycle cannot leave an exporter undefined.
-function composerExportFormats() {
+function composerExportFormats(t: ReturnType<typeof useT>) {
   return [
-    { label: "Training JSONL", fn: exportConversationRawJsonl },
-    { label: "Message JSONL", fn: exportConversationMessagesJsonl },
+    { label: t("chatComposer.exportFormats.trainingJsonl"), fn: exportConversationRawJsonl },
+    { label: t("chatComposer.exportFormats.messageJsonl"), fn: exportConversationMessagesJsonl },
     { label: "CSV", fn: exportConversationCsv },
-    { label: "ShareGPT JSONL", fn: exportConversationShareGPT },
+    { label: t("chatComposer.exportFormats.shareGptJsonl"), fn: exportConversationShareGPT },
     { label: CONVERSATION_MARKDOWN_LABEL, fn: exportConversationMarkdown },
     { label: CONVERSATION_HTML_LABEL, fn: exportConversationHtml },
     { label: CONVERSATION_PDF_LABEL, fn: exportConversationPdf },
@@ -508,7 +514,7 @@ export function RegisterCompareHandle({
       isRunning: () => aui.thread().getState().isRunning,
       threadIds: getThreadIds,
       waitForRunEnd: () =>
-        new Promise<string | null>((resolve, reject) => {
+        new Promise<keyof typeof COMPARE_PANE_FAILURE_KEYS | null>((resolve, reject) => {
           const runtime =
             aui.threads().__internal_getAssistantRuntime?.();
           const threadIds = getThreadIds();
@@ -533,13 +539,13 @@ export function RegisterCompareHandle({
             if (wasRunning && !isRunning) {
               unsubscribe();
               const last = messages.at(-1);
-              if (last?.role !== "assistant") return resolve("gave no reply");
+              if (last?.role !== "assistant") return resolve("noReply");
               // A stalled or remotely cancelled run ends without a matching live status.
               const stamped = readIncompleteInfo(last.metadata)?.reason;
               const live =
                 last.status.type === "incomplete" ? last.status.reason : null;
               if (live === "cancelled" || stamped === "cancelled") {
-                resolve("was stopped");
+                resolve("stopped");
               } else if (live === "error" || stamped === "interrupted") {
                 resolve("failed");
               } else {
@@ -566,6 +572,7 @@ function PendingImageThumb({
   file: File;
   onRemove: () => void;
 }): ReactElement {
+  const t = useT();
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     const url = URL.createObjectURL(file);
@@ -585,7 +592,7 @@ function PendingImageThumb({
         type="button"
         onClick={onRemove}
         className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-white text-muted-foreground shadow-sm hover:bg-destructive hover:text-destructive-foreground"
-        aria-label="Remove attachment"
+        aria-label={t("chatComposer.removeAttachment")}
       >
         <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
       </button>
@@ -1137,13 +1144,13 @@ export function SharedComposer({
     const nextIndex = queueIndexRef.current + 1;
     if (nextIndex >= queueRef.current.length) {
       resetPromptQueue();
-      toast.success("Prompt queue complete");
+      toast.success(translate("chatComposer.toast.queueComplete"));
       return;
     }
     queueIndexRef.current = nextIndex;
     setQueueProgress({ current: nextIndex + 1, total: queueRef.current.length });
     const next = queueRef.current[nextIndex];
-    toast(`Prompt ${nextIndex + 1} / ${queueRef.current.length}`, {
+    toast(translate("chatComposer.toast.queueProgress", { current: nextIndex + 1, total: queueRef.current.length }), {
       description: next.length > 80 ? next.slice(0, 80) + "…" : next,
     });
     setCurrentText(next);
@@ -1157,8 +1164,8 @@ export function SharedComposer({
     if (!isQueueRunningRef.current || !wasComparing || comparing) return;
     if (!compareStepSucceededRef.current) {
       resetPromptQueue();
-      toast.error("Prompt queue stopped", {
-        description: "A compare step failed; remaining prompts were not sent.",
+      toast.error(translate("chatComposer.toast.queueStopped"), {
+        description: translate("chatComposer.toast.queueStoppedDescription"),
       });
       return;
     }
@@ -1281,7 +1288,7 @@ export function SharedComposer({
           try {
             clip.base64 = await fileToBase64(file);
           } catch {
-            toast.error("Could not read that audio file.");
+            toast.error(translate("chatComposer.toast.audioReadFailed"));
             continue;
           } finally {
             readingAudioRef.current.delete(clip.id);
@@ -1332,13 +1339,13 @@ export function SharedComposer({
         toast.error(conversionError);
       }
       if (videoUnsupported) {
-        toast.error("Video can't be attached in compare mode", {
-          description: "Open a single chat with a video-capable model instead.",
+        toast.error(translate("chatCompare.videoUnsupported"), {
+          description: translate("chatCompare.videoUnsupportedDescription"),
         });
       }
       if (otherUnsupported) {
-        toast.error("Only images and audio can be attached in compare mode", {
-          description: "Open a single chat to attach documents and other files.",
+        toast.error(translate("chatCompare.filesUnsupported"), {
+          description: translate("chatCompare.filesUnsupportedDescription"),
         });
       }
       setPendingImages((prev) => [...prev, ...next]);
@@ -1384,8 +1391,8 @@ export function SharedComposer({
             await addFilesUntracked(files);
           }),
         () =>
-          toast.error("Could not paste files.", {
-            description: "Compare supports images and audio within the attachment size limits.",
+          toast.error(translate("chatComposer.toast.pasteFilesFailed"), {
+            description: translate("chatCompare.pasteUnsupportedDescription"),
           }),
       );
       if (event.defaultPrevented || !richTextPaste || plainPaste) return;
@@ -1454,7 +1461,7 @@ export function SharedComposer({
     }
     if (sendUnavailableReason) {
       resetPromptQueue();
-      toast.error("Compare unavailable", {
+      toast.error(translate("chatCompare.unavailable"), {
         description: sendUnavailableReason,
       });
       return;
@@ -1471,9 +1478,9 @@ export function SharedComposer({
 
     // Both panes need a model: a half-selected send races to an empty bubble.
     if (hasCompareHandles && !isGeneralizedCompare) {
-      toast.error("Pick a model in each pane to compare", {
+      toast.error(translate("chatCompare.pickModels"), {
         description:
-          "Use the model dropdown above each pane, then send your prompt.",
+          translate("chatCompare.pickModelsDescription"),
       });
       resetPromptQueue();
       return;
@@ -1518,8 +1525,8 @@ export function SharedComposer({
         .getState()
         .beginModelLoading("preparing");
       if (compareLifecycleLease === null) {
-        toast.info("A model is loading", {
-          description: "Wait for it to finish or cancel it first.",
+        toast.info(translate("chatComposer.toast.modelLoading"), {
+          description: translate("chatComposer.toast.modelLoadingDescription"),
         });
         resetPromptQueue();
         return;
@@ -1540,7 +1547,7 @@ export function SharedComposer({
         .getState()
         .beginModelLoading("preparing");
       if (compareLifecycleLease === null) {
-        throw new Error("Another model load started during comparison");
+        throw new Error(translate("chatCompare.anotherLoadStarted"));
       }
     };
     const submittedDraftIsCurrent = () =>
@@ -1550,8 +1557,8 @@ export function SharedComposer({
     const keepChangedDraft = () => {
       releaseCompareModelLifecycle();
       resetPromptQueue();
-      toast.info("Message changed while preparing", {
-        description: "Your updated draft was kept. Send it again when ready.",
+      toast.info(translate("chatCompare.messageChanged"), {
+        description: translate("chatCompare.messageChangedDescription"),
       });
     };
     const clearSubmittedDraft = () => {
@@ -1574,14 +1581,14 @@ export function SharedComposer({
     if (isGeneralizedCompare) {
       try {
         compareStopDecision = await confirmStopRunningChatsIfNeeded(
-          "Loading models for comparison",
+          translate("chatCompare.loadingModels"),
           "reload",
         );
       } catch (error) {
         releaseCompareModelLifecycle();
         resetPromptQueue();
-        toast.error("Compare failed", {
-          description: error instanceof Error ? error.message : "Unknown error",
+        toast.error(translate("chatCompare.failed"), {
+          description: error instanceof Error ? error.message : translate("chatCompare.unknownError"),
         });
         return;
       }
@@ -1613,8 +1620,8 @@ export function SharedComposer({
       } catch (error) {
         releaseCompareModelLifecycle();
         resetPromptQueue();
-        toast.error("Compare failed", {
-          description: error instanceof Error ? error.message : "Unknown error",
+        toast.error(translate("chatCompare.failed"), {
+          description: error instanceof Error ? error.message : translate("chatCompare.unknownError"),
         });
         return;
       }
@@ -1690,7 +1697,7 @@ export function SharedComposer({
             currentStore.hfToken,
           );
           if (!preparedToken.proceed) {
-            throw new Error("Model load cancelled.");
+            throw new Error(translate("chatCompare.loadCancelled"));
           }
           const staged = await fetchGgufStagedMetadata({
             model_path: sel.id,
@@ -1911,7 +1918,11 @@ export function SharedComposer({
           throwIfCompareCancelled(compareSignal);
           if (!engine) {
             throw new Error(
-              `${compareModelDisplayName(sel.id)} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineDisplayName(engineOffer.engines[0] ?? "vllm")} in its run settings to load it.`,
+              translate("chatCompare.needsEngine", {
+                model: compareModelDisplayName(sel.id),
+                quantization: engineOffer.quantization,
+                engine: engineDisplayName(engineOffer.engines[0] ?? "vllm"),
+              }),
             );
           }
           paneEngineFields = {
@@ -1959,7 +1970,7 @@ export function SharedComposer({
           }
           if (!upgraded) {
             throw new Error(
-              `${compareModelDisplayName(sel.id)} needs a newer transformers release to load.`,
+              translate("chatCompare.needsTransformers", { model: compareModelDisplayName(sel.id) }),
             );
           }
         }
@@ -1978,7 +1989,7 @@ export function SharedComposer({
           });
           if (!approved) {
             throw new Error(
-              `${compareModelDisplayName(sel.id)} needs custom code approval to load.`,
+              translate("chatCompare.needsCodeApproval", { model: compareModelDisplayName(sel.id) }),
             );
           }
         }
@@ -2225,14 +2236,14 @@ export function SharedComposer({
 
       const name1 = model1?.id ? compareModelDisplayName(model1.id) : "";
       const name2 = model2?.id ? compareModelDisplayName(model2.id) : "";
-      const toastId = toast("Comparing models…", { duration: Infinity });
+      const toastId = toast(translate("chatCompare.comparing"), { duration: Infinity });
 
       setComparing(true);
       onComparingChange?.(true);
       try {
         const failedPanes: string[] = [];
         if (handle1 && model1?.id) {
-          toast("Loading Model 1…", {
+          toast(translate("chatCompare.loadingModel", { index: 1 }), {
             id: toastId,
             description: name1,
             duration: Infinity,
@@ -2240,7 +2251,7 @@ export function SharedComposer({
           const status1 = await ensureModelLoaded(model1, "model1");
           throwIfCompareCancelled(compareSignal);
           releaseCompareModelLifecycle();
-          toast("Generating with Model 1…", {
+          toast(translate("chatCompare.generatingWithModel", { index: 1 }), {
             id: toastId,
             description: `${name1} (${status1})`,
             duration: Infinity,
@@ -2249,7 +2260,11 @@ export function SharedComposer({
           handle1.startRun();
           const failure1 = await done;
           throwIfCompareCancelled(compareSignal);
-          if (failure1) failedPanes.push(`Model 1 (${name1}) ${failure1}.`);
+          if (failure1) {
+            failedPanes.push(
+              translate(COMPARE_PANE_FAILURE_KEYS[failure1], { index: 1, name: name1 }),
+            );
+          }
         }
 
         if (handle2 && model2?.id) {
@@ -2258,15 +2273,15 @@ export function SharedComposer({
           if (needsLoad) {
             const currentStopDecision =
               await confirmStopRunningChatsIfNeeded(
-                "Loading the second model for comparison",
+                translate("chatCompare.loadingSecondModel"),
                 "reload",
               );
             if (!currentStopDecision.proceed) {
-              throw new Error("Second comparison model load cancelled.");
+              throw new Error(translate("chatCompare.secondLoadCancelled"));
             }
             throwIfCompareCancelled(compareSignal);
             compareStopDecision = currentStopDecision;
-            toast("Loading Model 2…", {
+            toast(translate("chatCompare.loadingModel", { index: 2 }), {
               id: toastId,
               description: name2,
               duration: Infinity,
@@ -2275,7 +2290,7 @@ export function SharedComposer({
           const status2 = await ensureModelLoaded(model2, "model2");
           throwIfCompareCancelled(compareSignal);
           releaseCompareModelLifecycle();
-          toast("Generating with Model 2…", {
+          toast(translate("chatCompare.generatingWithModel", { index: 2 }), {
             id: toastId,
             description: `${name2} (${status2})`,
             duration: Infinity,
@@ -2284,18 +2299,22 @@ export function SharedComposer({
           handle2.startRun();
           const failure2 = await done;
           throwIfCompareCancelled(compareSignal);
-          if (failure2) failedPanes.push(`Model 2 (${name2}) ${failure2}.`);
+          if (failure2) {
+            failedPanes.push(
+              translate(COMPARE_PANE_FAILURE_KEYS[failure2], { index: 2, name: name2 }),
+            );
+          }
         }
 
         compareStepSucceededRef.current = failedPanes.length === 0;
         if (failedPanes.length > 0) {
-          toast.error("Compare incomplete", {
+          toast.error(translate("chatCompare.incomplete"), {
             id: toastId,
             description: failedPanes.join(" "),
             duration: 4000,
           });
         } else {
-          toast.success("Compare complete", { id: toastId, duration: 2000 });
+          toast.success(translate("chatCompare.complete"), { id: toastId, duration: 2000 });
         }
       } catch (err) {
         compareStepSucceededRef.current = false;
@@ -2317,18 +2336,18 @@ export function SharedComposer({
           useChatRuntimeStore.getState().clearCheckpoint();
         }
         if (cancelled && !cleanupError) {
-          toast.info("Compare stopped", { id: toastId, duration: 2000 });
+          toast.info(translate("chatCompare.stopped"), { id: toastId, duration: 2000 });
           return;
         }
         const failure = cancelled ? cleanupError : err;
         toast.error(
           cancelled
-            ? "Compare stopped, but the model load could not be cancelled"
-            : "Compare failed",
+            ? translate("chatCompare.stoppedLoadNotCancelled")
+            : translate("chatCompare.failed"),
           {
             id: toastId,
             description:
-              failure instanceof Error ? failure.message : "Unknown error",
+              failure instanceof Error ? failure.message : translate("chatCompare.unknownError"),
             action: failure instanceof LoadModelError
               ? managedEngineFailureLogsAction(failure.detail)
               : undefined,
@@ -2352,8 +2371,8 @@ export function SharedComposer({
           ))
       ) {
         resetPromptQueue();
-        toast.error("Compare unavailable", {
-          description: "The loaded model changed while preparing the message.",
+        toast.error(translate("chatCompare.unavailable"), {
+          description: translate("chatCompare.modelChanged"),
         });
         return;
       }
@@ -2370,8 +2389,8 @@ export function SharedComposer({
               releasePreStreamRunReservation(reservation);
             }
             resetPromptQueue();
-            toast.error("Compare unavailable", {
-              description: "A comparison run is already starting.",
+            toast.error(translate("chatCompare.unavailable"), {
+              description: translate("chatCompare.alreadyStarting"),
             });
             return;
           }
@@ -2537,23 +2556,23 @@ export function SharedComposer({
       const liveRunning =
         busy || Object.values(handlesRef.current).some((h) => h.isRunning());
       if (liveRunning || isQueueRunningRef.current) {
-        toast.error("Wait for the current response to finish");
+        toast.error(translate("chatComposer.toast.waitForResponse"));
         return;
       }
       // A compare send holds the loading lease before `comparing` is set.
       if (useChatRuntimeStore.getState().modelLoading) {
-        toast.info("A model is loading", {
-          description: "Wait for it to finish or cancel it first.",
+        toast.info(translate("chatComposer.toast.modelLoading"), {
+          description: translate("chatComposer.toast.modelLoadingDescription"),
         });
         return;
       }
       if (isDictating) {
-        toast.error("Finish dictating before running a list");
+        toast.error(translate("chatComposer.toast.finishDictatingBeforeList"));
         return;
       }
       // send() cancels an in-flight transcription, which would discard it.
       if (audioUpload.busy) {
-        toast.error("Wait for the transcription to finish before running a list");
+        toast.error(translate("chatComposer.toast.waitForTranscriptionBeforeList"));
         return;
       }
       if (
@@ -2561,8 +2580,8 @@ export function SharedComposer({
         pendingAudioRef.current.length > 0 ||
         attachingRef.current > 0
       ) {
-        toast.error("Remove the staged attachment before running a list", {
-          description: "Only the first prompt in the list would carry it.",
+        toast.error(translate("chatComposer.toast.removeAttachmentBeforeList"), {
+          description: translate("chatComposer.toast.removeAttachmentBeforeListDescription"),
         });
         return;
       }
@@ -2572,9 +2591,9 @@ export function SharedComposer({
       const isGeneralizedCompare =
         hasCompareHandles && Boolean(model1?.id && model2?.id);
       if (hasCompareHandles && !isGeneralizedCompare) {
-        toast.error("Pick a model in each pane to compare", {
+        toast.error(translate("chatCompare.pickModels"), {
           description:
-            "Use the model dropdown above each pane, then send your prompt.",
+            translate("chatCompare.pickModelsDescription"),
         });
         return;
       }
@@ -2584,7 +2603,7 @@ export function SharedComposer({
       isQueueRunningRef.current = true;
       setIsQueueRunning(true);
       setQueueProgress({ current: 1, total: filtered.length });
-      toast(`Prompt 1 / ${filtered.length}`, {
+      toast(translate("chatComposer.toast.queueProgress", { current: 1, total: filtered.length }), {
         description:
           filtered[0].length > 80 ? `${filtered[0].slice(0, 80)}…` : filtered[0],
       });
@@ -2622,7 +2641,7 @@ export function SharedComposer({
         }}
       >
         <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
-        Chat with files
+        {t("chatComposer.chatWithFiles")}
         {ragEnabled && !ragDisabled ? (
           <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -2635,7 +2654,7 @@ export function SharedComposer({
         onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
       >
         <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-        MCP
+        {t("settings.chat.menu.mcp")}
         {mcpEnabledForChat ? (
           <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -2647,7 +2666,7 @@ export function SharedComposer({
         onSelect={() => setSkillsOn(!skillsOn)}
       >
         <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} />
-        Skills
+        {t("settings.chat.menu.skills")}
         {skillsOn ? (
           <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
         ) : null}
@@ -2659,7 +2678,7 @@ export function SharedComposer({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <HugeiconsIcon icon={BookmarkIcon} strokeWidth={2} />
-          Saved prompts
+          {t("settings.chat.menu.savedPrompts")}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
           collisionPadding={16}
@@ -2686,7 +2705,7 @@ export function SharedComposer({
             <DropdownMenuSeparator />
           ) : null}
           <DropdownMenuItem onSelect={() => setPromptStorageOpen(true)}>
-            All saved prompts…
+            {t("chatComposer.allSavedPrompts")}
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
@@ -2697,7 +2716,7 @@ export function SharedComposer({
         onSelect={handleExitCompare}
       >
         <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={2} />
-        Compare chat
+        {t("settings.chat.menu.compareChat")}
         <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" />
       </DropdownMenuItem>
     ),
@@ -2705,20 +2724,20 @@ export function SharedComposer({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger disabled={exportThreadIds.length === 0}>
           <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
-          Export chat
+          {t("settings.chat.menu.exportChat")}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent
           collisionPadding={16}
           className="unsloth-plus-menu w-[calc(208px*var(--ui-space-scale,1))]"
         >
           <ExportFormatItems
-            options={composerExportFormats().map(({ label }) => ({ key: label, label }))}
+            options={composerExportFormats(t).map(({ label }) => ({ key: label, label }))}
             subContentClassName="unsloth-plus-menu w-[calc(176px*var(--ui-space-scale,1))]"
             onSelect={(label) => {
-              const fn = composerExportFormats().find((f) => f.label === label)?.fn;
+              const fn = composerExportFormats(t).find((f) => f.label === label)?.fn;
               if (!fn) return;
               if (!exportThreadIds.length) {
-                toast.error("No conversation to export yet.");
+                toast.error(translate("chatComposer.toast.nothingToExport"));
                 return;
               }
               (async () => {
@@ -2726,7 +2745,7 @@ export function SharedComposer({
                   await fn(id);
                 }
               })().catch((error) => {
-                if (!isDownloadCancelled(error)) toast.error("Export failed.");
+                if (!isDownloadCancelled(error)) toast.error(translate("projectsPage.exportFailed"));
               });
             }}
           />
@@ -2737,14 +2756,14 @@ export function SharedComposer({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
-          Projects
+          {t("chatComposer.projects")}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(232px*var(--ui-space-scale,1))]">
           <DropdownMenuItem onSelect={() => setNewProjectOpen(true)}>
             <HugeiconsIcon icon={FolderAddIcon} strokeWidth={2} />
-            New project
+            {t("projectsPage.newProject")}
           </DropdownMenuItem>
-          <DropdownMenuLabel>Recents</DropdownMenuLabel>
+          <DropdownMenuLabel>{t("projectsPage.recents")}</DropdownMenuLabel>
           {recentProjects.length > 0 ? (
             recentProjects.map((project) => (
               <DropdownMenuItem
@@ -2757,7 +2776,7 @@ export function SharedComposer({
             ))
           ) : (
             <DropdownMenuItem disabled={true}>
-              No recent projects
+              {t("chatComposer.noRecentProjects")}
             </DropdownMenuItem>
           )}
         </DropdownMenuSubContent>
@@ -2815,7 +2834,7 @@ export function SharedComposer({
             strokeWidth={2}
             className="size-6 text-primary"
           />
-          <span className="text-sm font-medium text-primary">Drop files here</span>
+          <span className="text-sm font-medium text-primary">{t("chatComposer.dropFiles")}</span>
         </div>
         {/* Always mounted and hidden while empty, the way the assistant-ui composer's own
             attachment strip is, so "no attachments" and "this markup moved" are different
@@ -2850,7 +2869,7 @@ export function SharedComposer({
                   );
                 }}
                 className="flex size-4 items-center justify-center rounded-full hover:bg-destructive hover:text-destructive-foreground"
-                aria-label="Remove audio"
+                aria-label={t("chatComposer.removeAudio")}
               >
                 <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
               </button>
@@ -2902,9 +2921,9 @@ export function SharedComposer({
               <DropdownMenuTrigger asChild={true}>
                 <button
                   type="button"
-                  aria-label="Tools and attachments"
+                  aria-label={t("chatComposer.toolsAndAttachments")}
                   data-tooltip-side="top"
-                  title={plusOpen ? undefined : "Add files and more"}
+                  title={plusOpen ? undefined : t("chatComposer.addFilesAndMore")}
                   className="unsloth-composer-plus"
                 >
                   <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
@@ -2920,14 +2939,14 @@ export function SharedComposer({
               >
                 <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
                   <HugeiconsIcon icon={Attachment01Icon} strokeWidth={2} />
-                  Add photos &amp; files
+                  {t("settings.chat.menu.addFiles")}
                 </DropdownMenuItem>
                 {activeModel?.hasAudioInput && (
                   <DropdownMenuItem
                     onSelect={() => audioInputRef.current?.click()}
                   >
                     <HugeiconsIcon icon={AiSpeechIcon} strokeWidth={2} />
-                    Upload audio
+                    {t("chatComposer.uploadAudio")}
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem
@@ -2949,7 +2968,7 @@ export function SharedComposer({
                   }}
                 >
                   <InternetGlyph />
-                  Web search
+                  {t("settings.chat.menu.webSearch")}
                   {toolsEnabled && !searchDisabled ? (
                     <HugeiconsIcon
                       icon={MenuTickIcon}
@@ -2973,7 +2992,7 @@ export function SharedComposer({
                     strokeWidth={2}
                     className="scale-[1.12]"
                   />
-                  Tools
+                  {t("settings.chat.menu.tools")}
                   {codeToolsEnabled && !codeDisabled ? (
                     <HugeiconsIcon
                       icon={MenuTickIcon}
@@ -2993,7 +3012,7 @@ export function SharedComposer({
                     onSelect={() => setImageToolsEnabled(!imageToolsEnabled)}
                   >
                     <HugeiconsIcon icon={ImageIcon} strokeWidth={2} />
-                    Images
+                    {t("chatComposer.images")}
                     {imageToolsEnabled && !imageDisabled ? (
                       <HugeiconsIcon
                         icon={MenuTickIcon}
@@ -3011,7 +3030,7 @@ export function SharedComposer({
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>
                     <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />
-                    More
+                    {t("settings.chat.menu.more")}
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(248px*var(--ui-space-scale,1))]">
                     {overflowPlusItems.map((id) => (
@@ -3037,12 +3056,12 @@ export function SharedComposer({
               className="composer-pill-btn"
               data-active="true"
               data-keep-label="true"
-              aria-label="Exit compare chat"
+              aria-label={t("chatComposer.exitCompare")}
             >
               <PillGlyph>
                 <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={2} className="size-[calc(14px*var(--ui-space-scale,1))]" />
               </PillGlyph>
-              <span>Compare</span>
+              <span>{t("chatComposer.comparePill")}</span>
             </button>
             {/* Permission-level pill sits immediately after Compare and ahead of every other tool pill so the
                 Full access danger state reads first. */}
@@ -3065,13 +3084,13 @@ export function SharedComposer({
               data-pill-label="Search"
               data-active={toolsEnabled && !searchDisabled ? "true" : "false"}
               aria-label={
-                toolsEnabled ? "Disable web search" : "Enable web search"
+                toolsEnabled ? t("chatComposer.disableWebSearch") : t("chatComposer.enableWebSearch")
               }
             >
               <PillGlyph>
                 <InternetGlyph className="size-[calc(15px*var(--ui-space-scale,1))]" />
               </PillGlyph>
-              <span>Search</span>
+              <span>{t("chatComposer.searchPill")}</span>
             </button>
             <button
               type="button"
@@ -3082,8 +3101,8 @@ export function SharedComposer({
               data-active={codeToolsEnabled && !codeDisabled ? "true" : "false"}
               aria-label={
                 codeToolsEnabled
-                  ? "Disable tools"
-                  : "Enable tools"
+                  ? t("chatComposer.disableTools")
+                  : t("chatComposer.enableTools")
               }
             >
               <PillGlyph>
@@ -3093,7 +3112,7 @@ export function SharedComposer({
                   strokeWidth={2}
                 />
               </PillGlyph>
-              <span>Tools</span>
+              <span>{t("settings.chat.menu.tools")}</span>
             </button>
             <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
@@ -3109,8 +3128,8 @@ export function SharedComposer({
                 }
                 aria-label={
                   imageToolsEnabled
-                    ? "Disable image generation"
-                    : "Enable image generation"
+                    ? t("chatComposer.disableImages")
+                    : t("chatComposer.enableImages")
                 }
               >
                 <PillGlyph>
@@ -3120,7 +3139,7 @@ export function SharedComposer({
                     strokeWidth={2}
                   />
                 </PillGlyph>
-                <span>Images</span>
+                <span>{t("chatComposer.images")}</span>
               </button>
             )}
             {showRagPill && <KnowledgeBaseComposerButton side="top" hasFilesPanel={false} />}
@@ -3135,13 +3154,13 @@ export function SharedComposer({
                   webFetchToolsEnabled && !webFetchDisabled ? "true" : "false"
                 }
                 aria-label={
-                  webFetchToolsEnabled ? "Disable URL fetch" : "Enable URL fetch"
+                  webFetchToolsEnabled ? t("chatComposer.disableUrlFetch") : t("chatComposer.enableUrlFetch")
                 }
               >
                 <PillGlyph>
                   <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
                 </PillGlyph>
-                <span>Fetch</span>
+                <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
             {mcpEnabledForChat ? <McpComposerButton side="top" /> : null}
@@ -3219,7 +3238,7 @@ export function SharedComposer({
 
                   skillMentions.close();
                 }}
-                placeholder="Send to both models..."
+                placeholder={t("chatComposer.comparePlaceholder")}
                 // dir="auto" detects RTL from the first strong character; no effect on LTR scripts. Kept next to
                 // the placeholder: the IME smoke reads this pair out of the source.
                 dir="auto"
@@ -3233,7 +3252,7 @@ export function SharedComposer({
               <TooltipIconButton
                 type="button"
                 tooltip={
-                  isWritingExpanded ? "Collapse composer" : "Expand composer"
+                  isWritingExpanded ? t("chatComposer.collapse") : t("chatComposer.expand")
                 }
                 aria-expanded={isWritingExpanded}
                 aria-controls={inputId}
@@ -3282,13 +3301,13 @@ export function SharedComposer({
                     </Button>
                   ) : (
                     <TooltipIconButton
-                      tooltip="Dictate"
+                      tooltip={t("chatComposer.dictate")}
                       type="button"
                       variant="ghost"
                       className="size-9 rounded-full text-foreground"
                       disabled={!chatActive}
                       onClick={startDictation}
-                      aria-label="Dictate"
+                      aria-label={t("chatComposer.dictate")}
                     >
                       <MicIcon className="unsloth-dictate-icon size-6" />
                     </TooltipIconButton>
@@ -3297,8 +3316,8 @@ export function SharedComposer({
                   <TooltipIconButton
                     tooltip={
                       isDictationFinalizing
-                        ? "Cancel transcription"
-                        : "Stop dictation"
+                        ? t("chatComposer.cancelTranscription")
+                        : t("chatComposer.stopDictation")
                     }
                     type="button"
                     variant="ghost"
@@ -3306,8 +3325,8 @@ export function SharedComposer({
                     onClick={stopDictation}
                     aria-label={
                       isDictationFinalizing
-                        ? "Cancel transcription"
-                        : "Stop dictation"
+                        ? t("chatComposer.cancelTranscription")
+                        : t("chatComposer.stopDictation")
                     }
                   >
                     <HugeiconsIcon icon={StopIcon} className="composer-glyph-snap size-3.5 animate-pulse fill-current" />
@@ -3324,12 +3343,12 @@ export function SharedComposer({
                     resetPromptQueue();
                     stop();
                   }}
-                  aria-label="Stop prompt queue"
+                  aria-label={t("chatComposer.stopPromptQueue")}
                   className="btn-fill flex items-center gap-1.5 rounded-full border border-transparent px-2.5 py-1 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground "
                 >
                   <HugeiconsIcon icon={StopIcon} className="size-2.5 shrink-0 fill-current" />
                   <span className="tabular-nums">
-                    Stop queue {queueProgress.current}/{queueProgress.total}
+                    {t("chatComposer.stopQueue", { current: queueProgress.current, total: queueProgress.total })}
                   </span>
                 </button>
               </div>
@@ -3339,7 +3358,7 @@ export function SharedComposer({
                 variant="primary"
                 size="icon"
                 className="aui-composer-cancel ml-1.5 size-9 rounded-full"
-                aria-label="Stop generating"
+                aria-label={t("chatComposer.stopGenerating")}
                 onClick={stop}
               >
                 <HugeiconsIcon icon={StopIcon} className="composer-glyph-snap size-3.5 fill-current" />

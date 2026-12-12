@@ -135,7 +135,7 @@ export function EngineInstall({
     } catch (err) {
       useAfterInstall.current = false;
       setAutoConfirm(true);
-      setError(err instanceof Error ? err.message : "Engine operation failed");
+      setError(err instanceof Error ? err.message : t("modelConfigPage.helpers.engineOperationFailed"));
     } finally {
       setBusy(false);
     }

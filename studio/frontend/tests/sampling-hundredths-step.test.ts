@@ -5,21 +5,29 @@ import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const SHEET = "features/chat/chat-settings-sheet.tsx";
 const INPUT = "features/model-picker/components/numeric-value-input.tsx";
 
-function sliderBlock(label: string): string {
+const SLIDERS = {
+  "Top P": "runSettings.sampling.topP",
+  "Repetition Penalty": "runSettings.sampling.repetitionPenalty",
+  "Presence Penalty": "runSettings.sampling.presencePenalty",
+};
+
+function sliderBlock(key: string): string {
   const source = readSrc(SHEET);
-  const at = source.indexOf(`label="${label}"`);
-  assert.ok(at > 0, `${label} slider not found`);
+  const at = source.indexOf(`label={t("${key}")}`);
+  assert.ok(at > 0, `${key} slider not found`);
   return source.slice(at, source.indexOf("/>", at));
 }
 
-for (const label of ["Top P", "Repetition Penalty", "Presence Penalty"]) {
+for (const [label, key] of Object.entries(SLIDERS)) {
   test(`${label} slider steps by 0.01`, () => {
-    assert.match(sliderBlock(label), /step=\{0\.01\}/);
+    assert.equal(enText(key), label);
+    assert.match(sliderBlock(key), /step=\{0\.01\}/);
   });
 }
 

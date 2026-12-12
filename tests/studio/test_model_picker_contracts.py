@@ -10,6 +10,7 @@ import itertools
 import re
 from pathlib import Path
 from tests.studio._js_source import assert_guard_holds, blank_literals_and_comments
+from tests.studio._en_catalog import en_string
 from tests.studio._playwright_robust import RUN_SETTINGS_CONTEXT_LABEL
 
 WORKDIR = Path(__file__).resolve().parents[2]
@@ -1200,7 +1201,12 @@ def test_every_load_path_asks_the_backend_before_it_asks_for_a_window():
 def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     """MLX sizes its own window: Context, not Max Seq Length, which would show an unsent pin."""
     page = _read("features/model-picker/components/model-config-page.tsx")
-    assert 'const label = isMlx ? "Context" : "Max Seq Length";' in page
+    assert (
+        'const label = isMlx ? t("modelConfigPage.context.label") : '
+        't("modelConfigPage.context.maxSeqLength");' in page
+    )
+    assert en_string("modelConfigPage.context.label") == "Context"
+    assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
     # A number, not a word: the placeholder is only for a window nobody has read.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
     assert 'unknownLabel = "—",' in page
@@ -2106,9 +2112,11 @@ def test_parallel_slots_setting_wired_end_to_end():
     assert "N_PARALLEL_MAX, Math.round(partial.nParallel)" in config
     assert "config.nParallel == null &&" in config
     page = _read("features/model-picker/components/model-config-page.tsx")
-    assert "Parallel Slots" in page
+    assert 't("modelConfigPage.parallel.label")' in page
+    assert en_string("modelConfigPage.parallel.label") == "Parallel Slots"
     assert "config.nParallel != null ||" in page
-    assert 'aria-label="Parallel decode slots"' in page
+    assert 'aria-label={t("modelConfigPage.parallel.aria")}' in page
+    assert en_string("modelConfigPage.parallel.aria") == "Parallel decode slots"
     api_types = _read("features/chat/types/api.ts")
     assert "n_parallel?: number | null;" in api_types
     runtime = _read("features/chat/hooks/use-chat-model-runtime.ts")
@@ -2347,10 +2355,15 @@ def test_batch_sizes_setting_wired_end_to_end():
     assert "config.nBatch == null &&" in config
     assert "config.nUbatch == null &&" in config
     page = _read("features/model-picker/components/model-config-page.tsx")
-    assert "Batch Size" in page and "Micro-batch Size" in page
+    assert 't("modelConfigPage.batch.batchSize")' in page
+    assert 't("modelConfigPage.batch.microBatchSize")' in page
+    assert en_string("modelConfigPage.batch.batchSize") == "Batch Size"
+    assert en_string("modelConfigPage.batch.microBatchSize") == "Micro-batch Size"
     assert "config.nBatch != null ||" in page
-    assert 'aria-label="Prompt batch size"' in page
-    assert 'aria-label="Prompt micro-batch size"' in page
+    assert 'aria-label={t("modelConfigPage.batch.batchSizeAria")}' in page
+    assert 'aria-label={t("modelConfigPage.batch.microBatchSizeAria")}' in page
+    assert en_string("modelConfigPage.batch.batchSizeAria") == "Prompt batch size"
+    assert en_string("modelConfigPage.batch.microBatchSizeAria") == "Prompt micro-batch size"
     api_types = _read("features/chat/types/api.ts")
     assert "n_batch?: number | null;" in api_types
     assert "n_ubatch?: number | null;" in api_types
@@ -3183,25 +3196,29 @@ def test_a_sole_quant_row_keeps_its_gear_and_reaches_the_expander_from_its_menu(
 
 def test_run_settings_page_keeps_its_identifying_controls():
     page = _read("features/model-picker/components/model-config-page.tsx")
-    assert 'aria-label="Back to model list"' in page
+    assert 'aria-label={t("modelConfigPage.header.backToList")}' in page
+    assert en_string("modelConfigPage.header.backToList") == "Back to model list"
     # The Playwright drivers find the context field by this name (_playwright_robust.py).
-    assert f'ariaLabel="{RUN_SETTINGS_CONTEXT_LABEL}"' in page
-    assert f'aria-label="{RUN_SETTINGS_CONTEXT_LABEL}"' in page
+    assert 'ariaLabel={t("modelConfigPage.context.label")}' in page
+    assert 'aria-label={t("modelConfigPage.context.label")}' in page
+    assert en_string("modelConfigPage.context.label") == RUN_SETTINGS_CONTEXT_LABEL
     # Reset (the button, not the word) picks the pinned set, else DEFAULT_PER_MODEL_CONFIG.
     reset = any(
         "onClick={() => pickSet(pinnedSet)}" in el.group(0)
-        and re.search(r">\s*Reset all\s*<", el.group(0))
+        and re.search(r'>\s*\{t\("modelConfigPage\.actions\.resetAll"\)\}\s*<', el.group(0))
         for el in re.finditer(r"<Button\b.*?</Button>", page, re.S)
     )
     assert reset, "the Reset all button's JSX is gone or no longer named Reset all"
+    assert en_string("modelConfigPage.actions.resetAll") == "Reset all"
     assert "const next = entry?.config ?? DEFAULT_PER_MODEL_CONFIG;" in page
 
 
 def test_the_primary_action_keeps_its_labels():
     """The driver sweeps these names to find the one button the panel shows."""
     page = _read("features/model-picker/components/model-config-page.tsx")
-    for label in ('"Reload model"', '"Load model"'):
-        assert label in page, label
+    for key, label in (("reloadModel", "Reload model"), ("loadModel", "Load model")):
+        assert f't("modelConfigPage.actions.{key}")' in page, label
+        assert en_string(f"modelConfigPage.actions.{key}") == label
     # Labels are computed, so match whole Button elements; other props contain braces.
     primary = any(
         "onClick={handleRun}" in el.group(0) and "{primaryActionLabel}" in el.group(0)
@@ -3217,7 +3234,10 @@ def test_the_micro_batch_advisory_compares_against_the_emitted_batch():
     assert "const batchFloor = Math.max(2, config.nParallel ?? 2);" in page
     assert "Math.max(config.nBatch, batchFloor)" in page
     assert "config.nUbatch > effectiveBatch" in page
-    assert 'llama.cpp will run at{" "} {effectiveBatch}.' in page
+    assert 't("modelConfigPage.batch.microBatchExceeds", { effective: effectiveBatch,' in page
+    assert "llama.cpp will run at {effective}." in en_string(
+        "modelConfigPage.batch.microBatchExceeds"
+    )
     assert page.index("const batchFloor =") < page.index("const effectiveBatch =")
 
 

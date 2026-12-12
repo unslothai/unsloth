@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -50,7 +51,10 @@ export function ProjectSwitcher({
   }, [projects, currentProject]);
   const showLoadingRow = isLoading && projects.length === 0;
   const showEmptyRow = !isLoading && projects.length === 0;
-  const label = currentProject?.name ?? (isLoading ? "Project" : "Projects");
+  const t = useT();
+  const label =
+    currentProject?.name ??
+    (isLoading ? t("chatExtras.projectSwitcher.project") : t("chatExtras.projectSwitcher.projects"));
 
   // Controlled so the body-portaled dropdown can't linger over another tab off-route.
   const active = useChatActive();
@@ -65,10 +69,10 @@ export function ProjectSwitcher({
           type="button"
           aria-label={
             currentProject
-              ? `Project: ${currentProject.name}. Switch project`
+              ? t("chatExtras.projectSwitcher.current", { name: currentProject.name })
               : isLoading
-                ? "Loading project"
-                : "Pick a project"
+                ? t("chatExtras.projectSwitcher.loading")
+                : t("chatExtras.projectSwitcher.pick")
           }
           className="-mx-1 flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 rounded-[10px] pl-3 pr-2.5 transition-colors hover:bg-nav-surface-hover data-[state=open]:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
@@ -102,12 +106,12 @@ export function ProjectSwitcher({
         <div className="max-h-72 overflow-y-auto">
         {showLoadingRow ? (
           <DropdownMenuItem disabled={true} className="text-muted-foreground">
-            Loading…
+            {t("chatExtras.projectSwitcher.loadingRow")}
           </DropdownMenuItem>
         ) : null}
         {showEmptyRow ? (
           <DropdownMenuItem disabled={true} className="text-muted-foreground">
-            {loadFailed ? "Couldn't load projects" : "No projects yet"}
+            {loadFailed ? t("chatExtras.projectSwitcher.loadFailed") : t("chatExtras.projectSwitcher.empty")}
           </DropdownMenuItem>
         ) : null}
         {recentProjects.map((project) => {
@@ -138,7 +142,7 @@ export function ProjectSwitcher({
         })}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onViewAllProjects}>
-          View all projects
+          {t("chatExtras.projectSwitcher.viewAll")}
         </DropdownMenuItem>
         </div>
       </DropdownMenuContent>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { TranslationKey } from "@/i18n";
 import { formatExtraArgs } from "../model-config/llama-extra-args";
 import {
   type PerModelConfig,
@@ -183,13 +184,17 @@ export function isSharedConfigKey(key: string): key is SharedConfigKey {
 export function formatSharedConfigValue(
   key: SharedConfigKey,
   config: Partial<PerModelConfig>,
+  t: (key: TranslationKey) => string,
 ): string {
   if (key === "llamaExtraArgs") {
-    return formatExtraArgs(config.llamaExtraArgs) || "No extra arguments";
+    return (
+      formatExtraArgs(config.llamaExtraArgs) ||
+      t("modelConfigPage.sharedConfig.noExtraArgs")
+    );
   }
   const value = config[key];
   return value == null
-    ? "Default"
+    ? t("modelConfigPage.sharedConfig.defaultValue")
     : typeof value === "string" && value !== ""
       ? value
       : JSON.stringify(value);
