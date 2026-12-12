@@ -107,7 +107,6 @@ def test_packed_checkpoint_reshards_to_three_ranks_and_column_shards(tmp_path):
     base._run(
         str(tmp_path), 2, "save", {"CASE_NAME": "dense", "UNSLOTH_ADAMW_4BIT_DCP_PACKED": "0"}
     )
-    # 65 rows saved 33/32, loaded 22/22/21: rank 1 straddles both saved shards.
     three = _run(str(tmp_path), 3, "load")
     for rank, r in three.items():
         assert r["kinds"].count("4") >= 3, (rank, r)

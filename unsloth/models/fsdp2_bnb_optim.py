@@ -741,7 +741,6 @@ def _shift_placement(placement, by):
 
 
 def _shard_numels(shape, world):
-    """Elements per rank of torch's Shard(0) split: chunks of ceil(rows / world) rows."""
     rows = shape[0] if len(shape) else 1
     per_row = 1
     for d in shape[1:]:
@@ -801,7 +800,7 @@ def _packed_gather_votes(optimizer, slots, state):
     for index in state:
         p = slots[index][0]
         if _local(p, DTensor) is None or p.device_mesh.ndim != 1 or len(p.placements) != 1:
-            continue  # decided by the global layout: every rank skips it alike
+            continue
         flag = _packed_gather_local_ok(optimizer, p, state[index])
         for mesh, entries in by_mesh:
             if mesh is p.device_mesh or mesh == p.device_mesh:

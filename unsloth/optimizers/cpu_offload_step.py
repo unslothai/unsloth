@@ -381,7 +381,6 @@ def _q8_blockwise_dense(entry, shape = None):
 
 
 def _load_q8_blockwise(s, entry, shape):
-    """Loads 8-bit moments into s tile by tile (no float32 copy); returns False, writing nothing, if unsupported."""
     from ..models.fsdp2_bnb_optim import _BLOCKSIZE
     from .cpu_adamw_lowmem import _TILE, BLOCK, q8_quantize
 

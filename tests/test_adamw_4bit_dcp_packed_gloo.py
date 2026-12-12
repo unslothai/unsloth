@@ -131,7 +131,6 @@ def _save_case(rank, world, tmp):
 
 
 def _reshard_case(rank, world, tmp):
-    """Resumes packed and dense checkpoints saved at another world size; returns how the two runs differ."""
     native, A = _load_native(), _load_adamw_4bit()
     out = {}
     for name in ("packed", "dense"):
@@ -244,7 +243,6 @@ def test_adamw_4bit_dcp_saves_packed_and_resumes_exactly(tmp_path):
         assert nocol[rank]["state_diff"] == [] and nocol[rank]["weights_exact"], nocol[rank]
     assert "v_col" not in nocol[0]["keys"], nocol[0]
 
-    # Packed rows decode with their saving shard's column scales: a one-rank load must match the float32 checkpoint.
     one = _run(str(tmp_path), 1, "load")[0]
     assert one["kinds"].count("4") >= 3, one
     assert one["state_diff"] == [] and one["weights_exact"], one

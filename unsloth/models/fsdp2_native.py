@@ -5872,7 +5872,6 @@ def _dcp_export(optimizer):
 
 
 def _per_shard_load_targets(optimizer, state, directory):
-    """Reads per-shard keys (AdamW4bit's column scales) whole if the shard count changed; the optimizer maps the rows."""
     keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
     if not keys:
         return

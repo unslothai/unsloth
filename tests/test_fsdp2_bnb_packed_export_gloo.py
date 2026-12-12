@@ -57,7 +57,7 @@ def _gathered_bytes(fn):
         ):
             name = str(func)
             if "allgather" in name and "c10d." in name and len(args) > 1:
-                total[0] += nbytes(args[1])  # c10d.allgather_(outputs, inputs, ...)
+                total[0] += nbytes(args[1])
             elif "all_gather_into_tensor" in name:
                 total[0] += nbytes(args[0])
             return func(*args, **(kwargs or {}))

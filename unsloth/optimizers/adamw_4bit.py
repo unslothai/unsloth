@@ -1104,7 +1104,6 @@ class AdamW4bit(torch.optim.Optimizer):
     _unsloth_dcp_per_shard_keys = ("v_col",)
 
     def _export_packed(self, p, raw):
-        """Row-sharded 4-bit state for DCP: codes and scales like the weight, column scales one row per shard."""
         DTensor = _dtensor_class()
         local = p._local_tensor
         rows, width = local.shape[0], p.shape[-1]
@@ -1137,7 +1136,6 @@ class AdamW4bit(torch.optim.Optimizer):
         return out
 
     def _import_packed(self, p, st, eps):
-        """Inverse of _export_packed at any layout: exact if one saved shard holds these rows, else decoded per row."""
         local = _local(p)
         width = p.shape[-1]
         rows = local.shape[0] if local.dim() == 2 else 0
@@ -1145,7 +1143,6 @@ class AdamW4bit(torch.optim.Optimizer):
         if _is_dtensor(p):
             from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
             r0, c0 = compute_local_shape_and_global_offset(p.shape, p.device_mesh, p.placements)[1]
-        # Column-sharded (tensor parallel): decode whole rows, then keep this rank's columns.
         cols_here = local.shape[1] if local.dim() == 2 else width
         whole_rows = c0 == 0 and cols_here == width
         flat = {}
@@ -1354,7 +1351,6 @@ _FALSE = ("0", "false", "no")
 
 
 def _packed_shard_dim(p, raw):
-    """Mesh dim along which a weight's 4-bit state is saved packed, else None; ranks must agree on it."""
     if not _is_dtensor(p) or p.dim() != 2 or p.shape[-1] % BLOCK or "m_codes" not in raw:
         return None
     from torch.distributed.tensor import Replicate, Shard
