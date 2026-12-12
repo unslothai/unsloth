@@ -17,7 +17,7 @@
 # gfx906 (Radeon VII / MI50) needs the last base that carries it, and --gfx gfx906
 # leaves out bitsandbytes (no prebuilt gfx906 kernels):
 #   ROCM_VERSION=6.3.4 ./build.sh --rocm --gfx gfx906
-# ROCm 10.1 (opt-in, no bitsandbytes so no load_in_4bit) builds on the 10.1.0-full
+# ROCm 10.1.0 (opt-in, no bitsandbytes so no load_in_4bit) builds on the 10.1.0-full
 # base with torch 2.14 from AMD's whl-next index; --gfx narrows it to one arch:
 #   ROCM_VERSION=10.1.0 ./build.sh --rocm
 set -euo pipefail
@@ -52,7 +52,7 @@ if [[ $ROCM -eq 1 ]]; then
     ROCM_VERSION="${ROCM_VERSION:-7.2.4}"
     ROCM_BASE_SUFFIX=""
     case "$ROCM_VERSION" in
-        10.1.[0-9]*)
+        10.1.0)
             # pytorch.org has no rocm10.x leaf; the Dockerfile pins AMD's whl-next set.
             ROCM_WHL_NEXT="https://stable.repo.amd.com/rocm/whl-next/"
             if [[ -n "${TORCH_INDEX_URL:-}" && "$TORCH_INDEX_URL" != "$ROCM_WHL_NEXT" ]]; then
@@ -62,7 +62,7 @@ if [[ $ROCM -eq 1 ]]; then
             TORCH_INDEX_URL="$ROCM_WHL_NEXT"
             ROCM_BASE_SUFFIX="-full" ;;
         10.*)
-            echo "ROCM_VERSION=${ROCM_VERSION}: no pinned torch set for this ROCm 10 release (known: 10.1.x, e.g. 10.1.0; 10.2's supported torch is 2.15, above Unsloth's <2.15 cap)" >&2
+            echo "ROCM_VERSION=${ROCM_VERSION}: no pinned torch set for this ROCm 10 release (known: 10.1.0; 10.2's supported torch is 2.15, above Unsloth's <2.15 cap)" >&2
             exit 2 ;;
     esac
     if [[ "$ROCM_GFX" == gfx906 && -n "$ROCM_BASE_SUFFIX" ]]; then

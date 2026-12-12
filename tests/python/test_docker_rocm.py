@@ -1245,7 +1245,7 @@ class TestRocm10:
         _, argv = _build_sh(tmp_path, ["--rocm"])
         assert not any(a.startswith("ROCM_BASE_SUFFIX=") for a in argv), argv
 
-    @pytest.mark.parametrize("version", ["10.0.0", "10.2.0", "10.1", "10.3.0"])
+    @pytest.mark.parametrize("version", ["10.0.0", "10.2.0", "10.1", "10.1.1", "10.3.0"])
     def test_build_sh_refuses_a_rocm10_release_with_no_pinned_set(self, tmp_path, version):
         proc, argv = _build_sh(
             tmp_path, ["--rocm"], extra_env = {"ROCM_VERSION": version}, expect_rc = 2
@@ -1316,6 +1316,7 @@ class TestRocm10:
         [
             ("10.2.0", "", "no pinned torch set"),
             ("10.0.0", "", "no pinned torch set"),
+            ("10.1.1", "", "no pinned torch set"),
             ("10.1.0", "gfx906", "no torch device extra"),
             ("10.1.0", "gfx1300", "no torch device extra"),
         ],

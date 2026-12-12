@@ -81,12 +81,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 #   generic:  TORCH_INDEX_URL as given, unpinned torch (the index is the pin)
 #   ROCM_GFX: AMD's per-arch index and the torch 2.11 line, as install.sh's
 #             Strix/RDNA4 reroute does (gfx1200/1201 share the gfx120X-all family)
-#   10.1.x:   whl-next with AMD's supported Radeon set pinned exactly (torchvision
+#   10.1.0:   whl-next with AMD's supported Radeon set pinned exactly (torchvision
 #             and torchaudio do not pin torch) and a device extra per arch
 RUN set -eu; \
     IDX="${TORCH_INDEX_URL}"; SPEC="torch torchvision torchaudio"; FAM=""; \
     case "${ROCM_VERSION}" in \
-    10.1.*) \
+    10.1.0) \
         DEV="${ROCM_GFX:-gfx908 gfx90a gfx942 gfx1030 gfx1100 gfx1101 gfx1102 gfx1150 gfx1151 gfx1152 gfx1200 gfx1201}"; \
         for g in $DEV; do case "$g" in \
             gfx908|gfx90a|gfx942|gfx950|gfx101[0-2]|gfx103[0-6]|gfx110[0-3]|gfx115[0-3]|gfx1200|gfx1201|gfx1250) ;; \
@@ -96,7 +96,7 @@ RUN set -eu; \
         IDX="https://stable.repo.amd.com/rocm/whl-next/"; \
         SPEC="torch[${EXT}]==2.14.0+rocm10.1.0 torchvision[${EXT}]==0.29.0a0+rocm10.1.0 torchaudio==2.11.0.3+rocm10.1.0" ;; \
     10.*) \
-        echo "ROCM_VERSION=${ROCM_VERSION}: no pinned torch set for this ROCm 10 minor (known: 10.1.x; 10.2's supported torch is 2.15, above Unsloth's <2.15 cap)" >&2; exit 1 ;; \
+        echo "ROCM_VERSION=${ROCM_VERSION}: no pinned torch set for this ROCm 10 minor (known: 10.1.0; 10.2's supported torch is 2.15, above Unsloth's <2.15 cap)" >&2; exit 1 ;; \
     *) \
     case "${ROCM_GFX}" in \
         "") ;; \
