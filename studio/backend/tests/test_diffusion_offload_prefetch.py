@@ -285,7 +285,6 @@ def test_issue_restores_unpublished_wrapper(monkeypatch):
 
 
 def _real_streamed_groups(monkeypatch, depth = 1):
-    """diffusers block_level groups driven by the real prefetcher; the CPU stands in for the card."""
     import contextlib
 
     apply_group_offloading = pytest.importorskip("diffusers.hooks").apply_group_offloading
@@ -380,7 +379,7 @@ def test_failed_slot_fill_leaves_no_weight_in_a_free_slot(monkeypatch):
     assert pf.slot_owner.get(pf.slot_of[id(g1)]) is None, "the slot is free"
     weight = g1.parameters[0] if g1.parameters else next(g1.modules[0].parameters())
     want = host[id(weight)].clone()
-    assert pf._issue(g3)  # the free slot takes the next group sharing it
+    assert pf._issue(g3)
     assert torch.equal(
         weight.data, want
     ), "the failed group's weight now reads the next group's values"
