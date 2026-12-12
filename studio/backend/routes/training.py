@@ -2218,6 +2218,7 @@ async def token_preview(
             "max_seq_length": request.max_seq_length,
             "num_samples": request.num_samples,
             "seed": request.seed,
+            "measure_pool": request.measure_pool,
         }
         key = (current_account_id(), model_name, source, _file_identity(gguf_file), hf_token)
         # The tokenizer is loaded only when a worker starts, and which files that load resolves is not

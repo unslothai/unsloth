@@ -1039,6 +1039,8 @@ class TokenPreviewRequest(BaseModel):
     # The dataset's format from an earlier preview, so typed text gets the template and markers it would.
     final_format: Optional[str] = None
     alpaca_serialization: Optional[Literal["legacy", "native"]] = None
+    # Tokenize every pool row for a context length recommendation, not just the shown samples.
+    measure_pool: bool = False
 
     _resolve_the_handles = field_validator("model_name", "dataset_name")(_resolve_inventory_handle)
     _check_the_cache_path = field_validator("model_local_path")(_check_cache_local_path)
