@@ -110,6 +110,23 @@ def _studio_main_rank() -> bool:
     return is_main_rank()
 
 
+def _activation_capture_pipeline_split() -> bool:
+    from core.training.parallel_launch import pipeline_parallel_size
+    return pipeline_parallel_size() > 1
+
+
+def _activation_capture_on_this_rank(config: dict, trainer) -> bool:
+    # Every rank of a multi-process run shares the job id; only rank 0 writes its rows.
+    # Under pipeline parallel rank 0 holds only the first stage's layers, so capture is off.
+    return (
+        bool(config.get("enable_activation_capture", False))
+        and not trainer.is_audio
+        and not trainer.is_audio_vlm
+        and not _activation_capture_pipeline_split()
+        and _studio_main_rank()
+    )
+
+
 def _data_parallel_world_size(config: Optional[dict] = None) -> int:
     """Larger of env world size and CUDA device count, never the sum: distributed runs force n_gpu to 1.
     A Studio multi-process run counts dp replicas only: tp / pp / cp ranks read the same rows, and a layer split
@@ -5916,6 +5933,98 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 f"Could not record the max_steps row bound in {output_dir}: "
                 "resuming this run later will read it as unbounded\n"
             )
+
+        # Wire ActivationCaptureCallback for text/VLM models (audio models skipped, off by default)
+        if config.get("enable_activation_capture", False) and (
+            trainer.is_audio or trainer.is_audio_vlm
+        ):
+            event_queue.put(
+                {
+                    "type": "warning",
+                    "message": "Neuron activation capture is not available for audio models; this run records no Interpretability data.",
+                    "ts": time.time(),
+                }
+            )
+        if (
+            config.get("enable_activation_capture", False)
+            and _activation_capture_pipeline_split()
+            and _studio_main_rank()
+        ):
+            event_queue.put(
+                {
+                    "type": "warning",
+                    "message": "Neuron activation capture is not available for pipeline-parallel runs; this run records no Interpretability data.",
+                    "ts": time.time(),
+                }
+            )
+        if _activation_capture_on_this_rank(config, trainer):
+            try:
+                from unsloth.activation_capture import (
+                    ActivationCaptureConfig,
+                    ActivationCapture,
+                    ActivationCaptureCallback,
+                )
+                from storage.studio_db import (
+                    upsert_activation_metadata,
+                    insert_activation_record,
+                )
+
+                _job_id = config.get("job_id")
+
+                class _StudioActivationCapture(ActivationCapture):
+                    """Writes metadata and records to the Studio DB instead of files."""
+
+                    def __init__(self, model, cfg, job_id):
+                        self._studio_job_id = job_id
+                        super().__init__(model, cfg)
+
+                    def _write_metadata(self, metadata):
+                        if not self._studio_job_id:
+                            return
+                        try:
+                            upsert_activation_metadata(self._studio_job_id, metadata)
+                        except Exception as _e:
+                            logger.warning("DB activation metadata write failed: %s", _e)
+
+                    def _write_record(self, record):
+                        if not self._studio_job_id:
+                            return
+                        try:
+                            insert_activation_record(
+                                self._studio_job_id,
+                                record["step"],
+                                record["loss"],
+                                record["layers"],
+                                record.get("grad_norms"),
+                                record.get("lora_norms"),
+                                record.get("coverage"),
+                            )
+                        except Exception as _e:
+                            logger.warning("DB activation record write failed: %s", _e)
+
+                # Target ~30 replay frames; fall back to every step when total unknown
+                _cfg_max_steps = config.get("max_steps", 0) or 0
+                _act_interval = max(1, _cfg_max_steps // 30) if _cfg_max_steps > 0 else 20
+                _act_config = ActivationCaptureConfig(
+                    # Unused: the Studio subclass writes to the DB, never to output_dir.
+                    output_dir = "",
+                    capture_interval = _act_interval,
+                    # An epoch-sized run has max_steps 0 here; the callback sizes it at train start.
+                    target_captures = 30,
+                )
+                _act_capture = _StudioActivationCapture(trainer.model, _act_config, _job_id)
+                _act_cb = ActivationCaptureCallback(_act_capture)
+                trainer.extra_hf_callbacks = [_act_cb]
+                logger.info("ActivationCaptureCallback registered for %s\n", output_dir)
+            except Exception as _act_err:
+                logger.warning("ActivationCaptureCallback unavailable: %s\n", _act_err)
+                event_queue.put(
+                    {
+                        "type": "warning",
+                        "message": "Neuron activation capture could not start for this model; this run records no Interpretability data.",
+                        "ts": time.time(),
+                    }
+                )
 
         tensorboard_dir = config.get("tensorboard_dir")
         if config.get("enable_tensorboard", False):
