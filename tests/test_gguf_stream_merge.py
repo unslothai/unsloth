@@ -816,7 +816,7 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
 @pytest.mark.parametrize("split", (False, True))
 def test_rotary_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
     model = _packed_lora(tmp_path, split = split)
-    # Multiples of 2**-8 keep float32 sums exact whatever the tile's matmul kernel, so only row placement can differ.
+    # Multiples of 2**-8 keep float32 sums exact under any matmul kernel, so only row placement can differ.
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if "lora_A" in name or "lora_B" in name:

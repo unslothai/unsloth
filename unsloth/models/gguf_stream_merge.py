@@ -1061,7 +1061,6 @@ def _write_rotary_tensor(
     inverse = None
     if order is not None:
         order = order.cpu()
-        # inverse[model row] = its GGUF row.
         inverse = torch.empty_like(order)
         inverse[order] = torch.arange(rows, dtype = order.dtype)
         del order
