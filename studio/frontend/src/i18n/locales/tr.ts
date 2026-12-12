@@ -1035,7 +1035,6 @@ export const tr = {
     allTypes: "Tüm türler",
     editedOnly: "Yalnızca düzenlenen dosyalar",
     edited: "Düzenlendi",
-    changes: "Değişiklikler",
     resultCount: "{count} / {total}",
   },
   welcome: {

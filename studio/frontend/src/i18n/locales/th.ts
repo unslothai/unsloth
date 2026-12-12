@@ -993,7 +993,6 @@ export const th = {
     allTypes: "ทุกประเภท",
     editedOnly: "เฉพาะไฟล์ที่แก้ไข",
     edited: "แก้ไขแล้ว",
-    changes: "การเปลี่ยนแปลง",
     resultCount: "{count} จาก {total}",
   },
   welcome: {

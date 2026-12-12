@@ -945,7 +945,6 @@ export const ptBR = {
     allTypes: "Todos os tipos",
     editedOnly: "Somente arquivos editados",
     edited: "Editado",
-    changes: "Alterações",
     resultCount: "{count} de {total}",
   },
   welcome: {

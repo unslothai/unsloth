@@ -946,7 +946,6 @@ export const fr = {
     allTypes: "Tous les types",
     editedOnly: "Fichiers modifiés uniquement",
     edited: "Modifié",
-    changes: "Modifications",
     resultCount: "{count} sur {total}",
   },
   welcome: {

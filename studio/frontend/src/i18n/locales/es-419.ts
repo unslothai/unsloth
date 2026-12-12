@@ -1048,7 +1048,6 @@ export const es419 = {
     allTypes: "Todos los tipos",
     editedOnly: "Solo archivos editados",
     edited: "Editado",
-    changes: "Cambios",
     resultCount: "{count} de {total}",
   },
   welcome: {

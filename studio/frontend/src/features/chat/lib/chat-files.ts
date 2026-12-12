@@ -49,8 +49,6 @@ export type ChatFile = {
   sandbox?: { sessionId: string; name: string };
   /** Unified diffs from each edit_file receipt, oldest first. */
   edits?: string[];
-  /** When the message that last named it was written, in ms. */
-  createdAt?: number;
 };
 
 /** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
@@ -70,7 +68,6 @@ type MessageLike = {
   id: string;
   role: string;
   content: readonly unknown[];
-  createdAt?: unknown;
 };
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
@@ -220,18 +217,7 @@ type EditReceipt = {
   messageId: string;
   location: ChatOutputLocation;
   diff?: string;
-  createdAt?: number;
 };
-
-function messageTime(value: unknown): number | undefined {
-  const time =
-    value instanceof Date
-      ? value.getTime()
-      : typeof value === "string" || typeof value === "number"
-        ? new Date(value).getTime()
-        : Number.NaN;
-  return Number.isFinite(time) ? time : undefined;
-}
 
 /** The receipt's diff body; its first line is the "Edited name (n replacements)" summary. */
 function receiptDiff(text: unknown): string | undefined {
@@ -427,10 +413,6 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       });
     }
   });
-  const createdAt = messageTime(message.createdAt);
-  if (createdAt !== undefined) {
-    for (const file of found) file.createdAt = createdAt;
-  }
   messageCache.set(message, found);
   return found;
 }
@@ -519,7 +501,6 @@ export function collectChatFiles(
                 {
                   ...folderFile(session, file.editPath, file.messageId, file.location),
                   diff: file.diff,
-                  createdAt: file.createdAt,
                 },
                 prompt,
               );

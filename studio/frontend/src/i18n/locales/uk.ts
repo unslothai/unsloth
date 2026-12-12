@@ -1047,7 +1047,6 @@ export const uk = {
     allTypes: "Усі типи",
     editedOnly: "Лише змінені файли",
     edited: "Змінено",
-    changes: "Зміни",
     resultCount: "{count} з {total}",
   },
   welcome: {

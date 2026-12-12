@@ -1049,7 +1049,6 @@ export const pl = {
     allTypes: "Wszystkie typy",
     editedOnly: "Tylko edytowane pliki",
     edited: "Edytowano",
-    changes: "Zmiany",
     resultCount: "{count} z {total}",
   },
   welcome: {

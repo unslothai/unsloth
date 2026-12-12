@@ -945,7 +945,6 @@ export const ru = {
     allTypes: "Все типы",
     editedOnly: "Только изменённые файлы",
     edited: "Изменён",
-    changes: "Изменения",
     resultCount: "{count} из {total}",
   },
   welcome: {

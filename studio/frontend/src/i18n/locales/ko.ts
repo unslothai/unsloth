@@ -943,7 +943,6 @@ export const ko = {
     allTypes: "모든 유형",
     editedOnly: "편집한 파일만",
     edited: "편집됨",
-    changes: "변경 사항",
     resultCount: "{count} / {total}",
   },
   welcome: {

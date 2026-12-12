@@ -944,7 +944,6 @@ export const ja = {
     allTypes: "すべての種類",
     editedOnly: "編集したファイルのみ",
     edited: "編集済み",
-    changes: "変更点",
     resultCount: "{count} / {total}",
   },
   welcome: {

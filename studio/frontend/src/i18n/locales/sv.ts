@@ -997,7 +997,6 @@ export const sv = {
     allTypes: "Alla typer",
     editedOnly: "Endast redigerade filer",
     edited: "Redigerad",
-    changes: "Ändringar",
     resultCount: "{count} av {total}",
   },
   welcome: {

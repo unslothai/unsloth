@@ -1051,7 +1051,6 @@ export const nl = {
     allTypes: "Alle typen",
     editedOnly: "Alleen bewerkte bestanden",
     edited: "Bewerkt",
-    changes: "Wijzigingen",
     resultCount: "{count} van {total}",
   },
   welcome: {

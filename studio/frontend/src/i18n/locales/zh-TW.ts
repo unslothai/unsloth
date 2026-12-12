@@ -988,7 +988,6 @@ export const zhTW = {
     allTypes: "所有類型",
     editedOnly: "僅已編輯的檔案",
     edited: "已編輯",
-    changes: "變更",
     resultCount: "{count} / {total}",
   },
   welcome: {

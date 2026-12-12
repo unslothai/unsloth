@@ -1041,7 +1041,6 @@ export const id = {
     allTypes: "Semua jenis",
     editedOnly: "Hanya file yang diedit",
     edited: "Diedit",
-    changes: "Perubahan",
     resultCount: "{count} dari {total}",
   },
   welcome: {

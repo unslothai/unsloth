@@ -52,27 +52,6 @@ export function inlineImageExceedsLimit(
   return bytes > maxBytes;
 }
 
-const HTML_NAME = /\.(html?|xhtml)$/i;
-const TEXT_NAME =
-  /\.(txt|log|md|markdown|mdx|json|jsonl|ya?ml|toml|ini|cfg|conf|csv|tsv|xml|py|js|mjs|cjs|ts|tsx|jsx|css|scss|sh|bash|zsh|rs|go|java|kt|c|cc|cpp|h|hpp|cs|rb|php|swift|sql|r|lua|pl|tex)$/i;
-// Read whole into memory and highlighted, so keep it to what a person would scroll through.
-export const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
-
-export type ChatFilePreviewKind = "image" | "html" | "text";
-
-/** How the Files popover can show a file, or null when it can only be saved. */
-export function chatFilePreviewKind(
-  file: ChatFile,
-): ChatFilePreviewKind | null {
-  if (chatFilePreviewSource(file) !== null) return "image";
-  if (file.text != null) return file.kind === "html" ? "html" : "text";
-  if (!file.sandbox || file.kind === "image") return null;
-  if ((file.sizeBytes ?? 0) > MAX_TEXT_PREVIEW_BYTES) return null;
-  const name = file.sandbox.name;
-  if (HTML_NAME.test(name)) return "html";
-  return TEXT_NAME.test(name) ? "text" : null;
-}
-
 export function chatFilePreviewSource(file: ChatFile): string | null {
   if (file.kind !== "image") return null;
   if (file.sandbox) {

@@ -4381,7 +4381,6 @@ export const it = {
     allTypes: "Tutti i tipi",
     editedOnly: "Solo file modificati",
     edited: "Modificato",
-    changes: "Modifiche",
     resultCount: "{count} di {total}",
   },
   welcome: {

@@ -980,7 +980,6 @@ export const he = {
     allTypes: "כל הסוגים",
     editedOnly: "קבצים שנערכו בלבד",
     edited: "נערך",
-    changes: "שינויים",
     resultCount: "{count} מתוך {total}",
   },
   welcome: {

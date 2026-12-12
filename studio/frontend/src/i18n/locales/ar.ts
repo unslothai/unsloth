@@ -944,7 +944,6 @@ export const ar = {
     allTypes: "كل الأنواع",
     editedOnly: "الملفات المعدّلة فقط",
     edited: "معدّل",
-    changes: "التغييرات",
     resultCount: "{count} من {total}",
   },
   welcome: {

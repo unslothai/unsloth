@@ -665,7 +665,6 @@ test("each edit_file receipt adds its diff to the file, oldest first", () => {
   const edit = (id: string, body: string) => ({
     id,
     role: "assistant",
-    createdAt: new Date(Date.UTC(2026, 0, 2)),
     content: [
       { type: "tool-call", toolName: "edit_file", toolCallId: id, args: { path: "./notes.md" }, result: receipt(body) },
     ],
@@ -682,7 +681,6 @@ test("each edit_file receipt adds its diff to the file, oldest first", () => {
   );
   assert.equal(files.length, 1);
   assert.deepEqual(files[0].edits, ["@@ -1 +1 @@\n-a\n+b", "@@ -2 +2 @@\n-c\n+d"]);
-  assert.equal(files[0].createdAt, Date.UTC(2026, 0, 2));
   // A receipt with no diff body marks no edit to show.
   const bare = collectChatFiles(
     [{ ...edit("a4", ""), content: [{ type: "tool-call", toolName: "edit_file", toolCallId: "x", args: { path: "./notes.md" }, result: { text: "Edited notes.md (1 replacement)", sessionId: "s", images: [] } }] }],

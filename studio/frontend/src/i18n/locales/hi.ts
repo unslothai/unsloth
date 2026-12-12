@@ -944,7 +944,6 @@ export const hi = {
     allTypes: "सभी प्रकार",
     editedOnly: "केवल संपादित फ़ाइलें",
     edited: "संपादित",
-    changes: "बदलाव",
     resultCount: "{total} में से {count}",
   },
   welcome: {

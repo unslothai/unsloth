@@ -1041,7 +1041,6 @@ export const vi = {
     allTypes: "Tất cả loại",
     editedOnly: "Chỉ tệp đã chỉnh sửa",
     edited: "Đã chỉnh sửa",
-    changes: "Thay đổi",
     resultCount: "{count} / {total}",
   },
   welcome: {

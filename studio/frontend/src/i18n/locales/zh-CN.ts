@@ -943,7 +943,6 @@ export const zhCN = {
     allTypes: "所有类型",
     editedOnly: "仅已编辑的文件",
     edited: "已编辑",
-    changes: "更改",
     resultCount: "{count} / {total}",
   },
   welcome: {

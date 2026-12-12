@@ -1037,7 +1037,6 @@ export const fa = {
     allTypes: "همه انواع",
     editedOnly: "فقط فایل‌های ویرایش‌شده",
     edited: "ویرایش‌شده",
-    changes: "تغییرات",
     resultCount: "{count} از {total}",
   },
   welcome: {

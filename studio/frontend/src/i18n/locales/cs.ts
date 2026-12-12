@@ -1042,7 +1042,6 @@ export const cs = {
     allTypes: "Všechny typy",
     editedOnly: "Jen upravené soubory",
     edited: "Upraveno",
-    changes: "Změny",
     resultCount: "{count} z {total}",
   },
   welcome: {

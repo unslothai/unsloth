@@ -948,7 +948,6 @@ export const en = {
     allTypes: "All types",
     editedOnly: "Edited files only",
     edited: "Edited",
-    changes: "Changes",
     resultCount: "{count} of {total}",
   },
   // The empty chat's greeting; {name} is the user's nickname or first name.
