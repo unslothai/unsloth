@@ -52,6 +52,11 @@ PRELUDE = textwrap.dedent(
         _ib = type(interp.interpreter_builder)
         _ib.create_maxnumf = lambda self, lhs, rhs: self.binary_op(lhs, rhs, np.fmax)
         _ib.create_minnumf = lambda self, lhs, rhs: self.binary_op(lhs, rhs, np.fmin)
+    # `mask & (cols > 0)` splats a scalar comparison into the block mask; the interpreter builds that block as int64,
+    # which Triton 3.9's interpreter load rejects (the compiled kernel types it int1). See tests/_shared.
+    sys.path.insert(0, root + "/tests/_shared")
+    from triton_interpret_splat import fix_scalar_splat_dtype
+    fix_scalar_splat_dtype()
 
     def tables(params, states, it):
         T = len(params)
