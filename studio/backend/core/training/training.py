@@ -2004,6 +2004,10 @@ class TrainingBackend:
             from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
 
             cache_env = get_hf_cache_paths().child_env({})
+            # Before the worker imports torch: Windows ROCm reads the BLAS choice only from the env.
+            from .rocm_blas_env import worker_blas_env
+
+            cache_env.update(worker_blas_env(config, hf_token))
 
             try:
                 with (
@@ -2704,7 +2708,10 @@ class TrainingBackend:
             cache_env = getattr(self, "_last_hf_cache_env", None)
             if not cache_env:
                 from utils.hf_cache_settings import get_hf_cache_paths
+                from .rocm_blas_env import worker_blas_env
+
                 cache_env = get_hf_cache_paths().child_env({})
+                cache_env.update(worker_blas_env(config))
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 
