@@ -2423,7 +2423,10 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
     if deleted and item_id.startswith("attachment:"):
         # May have held the last reference to an original. Swept outside the lock.
         from core import chat_originals
+        from storage.studio_db import reclaim_free_space
+
         chat_originals.sweep()
+        reclaim_free_space()
     return deleted
 
 
