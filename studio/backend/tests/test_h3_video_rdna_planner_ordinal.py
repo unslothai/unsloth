@@ -85,3 +85,33 @@ def test_source_list_and_verified_forward_ordinal(rdna_only_on_card_1, monkeypat
     fam = SimpleNamespace(name = "minimax-h3", modular_workflow = True)
     V.VideoBackend._denoiser_prequant_source_list(fam, "int8", "base", gpu_ordinal = 1)
     assert calls == [1]
+
+
+@pytest.mark.parametrize("local_files_only", [True, False])
+def test_verified_hands_ordinal_to_the_file_probe(
+    rdna_only_on_card_1, monkeypatch, local_files_only
+):
+    seen: dict = {}
+
+    def probe(name, ret):
+        def fake(*a, **k):
+            seen[name] = k.get("gpu_ordinal")
+            return ret
+
+        return staticmethod(fake)
+
+    monkeypatch.setattr(
+        V.VideoBackend, "_denoiser_prequant_covered", staticmethod(lambda *a, **k: True)
+    )
+    monkeypatch.setattr(V.VideoBackend, "_denoiser_prequant_cached_repo", probe("cached", "x/y"))
+    monkeypatch.setattr(V.VideoBackend, "_denoiser_prequant_hub_files", probe("hub", ("x/y", [])))
+    from core.inference import diffusion_prequant
+
+    monkeypatch.setattr(
+        diffusion_prequant, "restricted_prequant_load_supported", lambda *a, **k: True
+    )
+    fam = SimpleNamespace(name = "minimax-h3", modular_workflow = True)
+    assert V.VideoBackend()._denoiser_prequant_verified(
+        fam, "int8", "base", None, None, local_files_only = local_files_only, gpu_ordinal = 1
+    )
+    assert seen == {"cached" if local_files_only else "hub": 1}

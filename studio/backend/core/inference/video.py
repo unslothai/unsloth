@@ -9917,6 +9917,7 @@ class VideoBackend:
                 online = False,
                 hf_token = hf_token,
                 readable = readable,
+                gpu_ordinal = gpu_ordinal,
             )
         else:
             try:
@@ -9928,6 +9929,7 @@ class VideoBackend:
                     HfApi(token = hf_token),
                     h3_task,
                     readable = readable,
+                    gpu_ordinal = gpu_ordinal,
                 )
             except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the dense shards
                 return False
@@ -10545,6 +10547,7 @@ class VideoBackend:
         api: Any,
         h3_task: Optional[str] = None,
         readable: Optional[Callable[[str], bool]] = None,
+        gpu_ordinal: Optional[int] = None,
     ) -> tuple[Optional[str], list[tuple[str, int]]]:
         """``(repo_id, [(rfilename, size)])`` for every hosted denoiser artifact, or ``(None, [])``, so preflight
         counts the checkpoint that replaces the dropped dense shards. The header probe asks with ``api``'s own
@@ -10560,6 +10563,7 @@ class VideoBackend:
             base,
             h3_task,
             hf_token = token if isinstance(token, str) and token else None,
+            gpu_ordinal = gpu_ordinal,
         )
         if not sources or any(getattr(src, "kind", None) != "repo" for src in sources):
             return None, []
@@ -10617,13 +10621,14 @@ class VideoBackend:
         online: Optional[bool] = None,
         hf_token: Optional[str] = None,
         readable: Optional[Callable[[str], bool]] = None,
+        gpu_ordinal: Optional[int] = None,
     ) -> Optional[str]:
         """The hosted pre-quantized denoiser repo when its checkpoint is ALREADY cached, else None.
 
         Offline twin of ``_denoiser_prequant_hub_files``; online semantics per ``first_cached_as_resolved``.
         ``readable`` replaces the torchao readability filter."""
         sources = VideoBackend._denoiser_prequant_source_list(
-            fam, transformer_quant, base, h3_task, hf_token = hf_token
+            fam, transformer_quant, base, h3_task, hf_token = hf_token, gpu_ordinal = gpu_ordinal
         )
         # A local override is on disk by definition; only a hosted checkpoint has a cache to probe
         if not sources or any(getattr(src, "kind", None) != "repo" for src in sources):
@@ -11240,7 +11245,12 @@ class VideoBackend:
                     total += add(location, files)
             # Denoiser replacement artifact: the base entry drops dense DiT shards only if this resolves.
             dq_repo, dq_files = self._denoiser_prequant_hub_files(
-                fam, transformer_quant, base, api, h3_task
+                fam,
+                transformer_quant,
+                base,
+                api,
+                h3_task,
+                gpu_ordinal = load_kwargs.get("gpu_ordinal"),
             )
             if dq_repo:
                 total += add(dq_repo, dq_files)
