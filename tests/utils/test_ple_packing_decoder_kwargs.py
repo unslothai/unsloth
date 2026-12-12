@@ -65,8 +65,6 @@ def test_ple_packed_call_drops_decoder_kwargs():
 
 
 def test_ple_packed_output_and_varlen_carry_dynamic_marks():
-    # The packed call is compiler-disabled, so a compiled PLE layer graph-breaks there and its resume restarts from
-    # this eager output: unmarked, it compiled the first batch's token length static and recompiled on the second.
     from unsloth.utils.packing import _mark_varlen_dynamic
 
     module = _module([])

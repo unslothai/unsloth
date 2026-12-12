@@ -136,8 +136,6 @@ def test_mark_packed_dynamic_marks_document_dims_only(monkeypatch):
 
 def _counts_layer_class():
     class CountsDecoderLayer(torch.nn.Module):
-        # Qwen4 QSA layers take cumulative valid-token counts as attention_mask: an int row longer than the
-        # sequence by per-document alignment slots, so the sequence-length match never marks it.
         def __init__(self):
             super().__init__()
             self.proj = torch.nn.Linear(8, 8)
@@ -190,11 +188,9 @@ def test_mark_packed_dynamic_marks_integer_counts_mask_only(monkeypatch):
     monkeypatch.setattr(
         torch._dynamo, "maybe_mark_dynamic", lambda t, d: marked.append((tuple(t.shape), d))
     )
-    M._mark_packed_dynamic({"attention_mask": torch.arange(13)}, 7)  # counts: marked
-    M._mark_packed_dynamic(
-        {"attention_mask": torch.ones(1, 7, dtype = torch.long)}, 7
-    )  # padding mask
+    M._mark_packed_dynamic({"attention_mask": torch.arange(13)}, 7)
+    M._mark_packed_dynamic({"attention_mask": torch.ones(1, 7, dtype = torch.long)}, 7)
     M._mark_packed_dynamic({"attention_mask": torch.ones(1, 13, dtype = torch.bool)}, 7)
     M._mark_packed_dynamic({"attention_mask": torch.zeros(1, 1, 7, 13)}, 7)
-    M._mark_packed_dynamic({"attention_mask": torch.arange(13)})  # no sequence length given
+    M._mark_packed_dynamic({"attention_mask": torch.arange(13)})
     assert marked == [((13,), 0)]

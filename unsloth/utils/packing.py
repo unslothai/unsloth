@@ -1846,9 +1846,7 @@ def _seq_idx_from_cu_seqlens(cu_seqlens, total):
 
 
 def _mark_varlen_dynamic(varlen):
-    # Compiled blocks read the stash off the mixer, not as an argument the block marks: unmarked, seq_idx's
-    # token dim (and the document count) compiled static on the first batch and recompiled every reader on
-    # the second (PLE wrappers, decoder layers, their graph-break resumes).
+    # Compiled readers get this stash off the mixer, not as an argument, so it must be marked here.
     cu_seqlens, seq_idx = varlen
     torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
     torch._dynamo.maybe_mark_dynamic(seq_idx, seq_idx.dim() - 1)

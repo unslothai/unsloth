@@ -2277,8 +2277,7 @@ def _mark_packed_dynamic(kwargs, seq_len = None):
         value = kwargs.get(key)
         if isinstance(value, torch.Tensor) and value.dim() == 1:
             torch._dynamo.maybe_mark_dynamic(value, 0)
-    # Integer counts masks (Qwen4 QSA: cumulative valid-token counts) are longer than the row by alignment
-    # slots, so the seq_len match above misses them and every block recompiled on the second batch.
+    # Qwen4 QSA int counts masks run past seq_len by alignment slots, so the match above misses them.
     mask = kwargs.get("attention_mask")
     if (
         seq_len is not None
