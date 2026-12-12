@@ -408,6 +408,27 @@ def _case_scorers(rank, world, tmp, head):
     (-(p64.exp() * p64).sum()).backward()
     out["entropy_grad"] = (z.grad.double(), z64.grad[:, rank * width : (rank + 1) * width])
 
+    # A masked row (zero upstream grad) with nonfinite logits must not reach the logits grad.
+    masked_rows = []
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        for terms in ("logp", "entropy", "both"):
+            tile = torch.cat([z.detach(), torch.full_like(z, bad)]).requires_grad_(True)
+            lp, ent, *_ = tpn._VocabParallelSoftmaxStats.apply(
+                tile,
+                local.repeat(2),
+                owned.repeat(2),
+                vp_head.__dict__["_unsloth_tp_group"],
+                4,
+                dict(want, entropy = terms != "logp"),
+            )
+            loss = {"logp": lp, "entropy": ent, "both": lp + ent}[terms][0]
+            loss.backward()
+            masked_rows.append(
+                bool(torch.isfinite(tile.grad).all())
+                and int(torch.count_nonzero(tile.grad[1])) == 0
+            )
+    out["masked_rows_clean"] = masked_rows
+
     # Tied maxima: argmax takes the lowest id, so only target 0 of [1, 0 | 1, 0] is top-1.
     want = {"entropy": False, "mean_logits": False, "log_sum_sq_probs": False, "is_top1": True}
     z_tie = torch.tensor([[1.0, 0.0, 1.0, 0.0]] * 2)[:, rank * width : (rank + 1) * width]
@@ -758,6 +779,7 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         assert res["rloo_logps"] is not None and res["rloo_gathers"] == 0
         _close(res["rloo_logps"], res["dpo_v1_ref"][0], "rloo logps", rtol = 1e-4)
         _close(*res["entropy_grad"], "confident-row entropy grad", rtol = 1e-4)
+        assert all(res["masked_rows_clean"]), res["masked_rows_clean"]
 
 
 def test_opd_padded_vocab_parallel_head_scores_the_logical_vocab():
