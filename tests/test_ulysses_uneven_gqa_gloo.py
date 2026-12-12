@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses with more kv heads than cp that do not split over it (Phi-4's 40 / 10 at cp 4 or 8, 8 kv heads at
-cp 3): whole kv groups are exchanged unevenly instead of being padded with zero heads. Outputs and gradients
-match one process, and fewer bytes cross the all-to-all than on the padded path. CPU gloo ranks."""
-
 import pytest
 import torch
 import torch.distributed as dist
@@ -44,7 +40,6 @@ def _worker(rank, world, cases):
         before = U.UNEVEN_HEAD_CALLS[0], U.PADDED_HEAD_CALLS[0]
         uneven = _bytes_sent(run)
         assert (U.UNEVEN_HEAD_CALLS[0], U.PADDED_HEAD_CALLS[0]) == (before[0] + 1, before[1])
-        # Every exchanged head is a real one: the padded plan sends (kv_p * g_p) / (kv * g) times as much.
         p = U.ulysses_padded_head_plan(n_heads, n_kv, world)
         total = torch.tensor([padded, uneven], dtype = torch.int64)
         dist.all_reduce(total)
@@ -62,15 +57,15 @@ _CASES = {
     # (heads, kv heads, unpadded length, packed document lengths, kv heads per rank)
     3: [
         (16, 4, 3 * 4 + 2, None, [2, 1, 1]),
-        (32, 8, 3 * 4 + 1, [4, 6, 3], [3, 3, 2]),  # packed documents
+        (32, 8, 3 * 4 + 1, [4, 6, 3], [3, 3, 2]),
     ],
     4: [
-        (40, 10, 4 * 4 + 3, None, [3, 3, 2, 2]),  # Phi-4
-        (40, 10, 6 * 4 + 1, [5, 9, 11], [3, 3, 2, 2]),  # Phi-4, packed
-        (15, 5, 4 * 3, None, [2, 1, 1, 1]),  # heads do not split over cp either
+        (40, 10, 4 * 4 + 3, None, [3, 3, 2, 2]),
+        (40, 10, 6 * 4 + 1, [5, 9, 11], [3, 3, 2, 2]),
+        (15, 5, 4 * 3, None, [2, 1, 1, 1]),
     ],
     8: [
-        (40, 10, 8 * 2 + 3, None, [2, 2, 1, 1, 1, 1, 1, 1]),  # Phi-4 at cp 8
+        (40, 10, 8 * 2 + 3, None, [2, 2, 1, 1, 1, 1, 1, 1]),
     ],
 }
 
@@ -84,10 +79,8 @@ def test_uneven_kv_counts():
     counts = U.ulysses_uneven_kv_counts
     assert counts(40, 10, 8) == [2, 2, 1, 1, 1, 1, 1, 1]
     assert counts(32, 8, 6) == [2, 2, 1, 1, 1, 1]
-    # Even splits, replication, and fewer kv heads than cp keep today's paths.
     for shape in [(32, 8, 4), (8, 1, 8), (14, 2, 4), (12, 3, 4), (8, 8, 1)]:
         assert counts(*shape) is None, shape
-    # The busiest rank never holds more groups than the padded plan gives each rank.
     for n_kv in range(1, 33):
         for cp in range(2, 9):
             c = counts(n_kv * 2, n_kv, cp)

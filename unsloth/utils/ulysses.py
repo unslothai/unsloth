@@ -50,8 +50,6 @@ class _AllToAll(torch.autograd.Function):
 
 
 class _UnevenAllToAll(torch.autograd.Function):
-    """all_to_all_single over dim 0 with per-peer row counts; the adjoint swaps the counts."""
-
     @staticmethod
     def forward(ctx, x, send_counts, recv_counts, group):
         ctx.send_counts, ctx.recv_counts, ctx.group = send_counts, recv_counts, group
@@ -81,12 +79,10 @@ def _uneven_seq_to_head(x, counts, rank, group):
     B, _, S, D = x.shape
     world, mine = len(counts), counts[rank]
     recv = _UnevenAllToAll.apply(x.transpose(0, 1), counts, [mine] * world, group)
-    # [N * mine, B, S, D] (peer major) -> [B, mine, N * S, D]
     return recv.view(world, mine, B, S, D).permute(2, 1, 0, 3, 4).reshape(B, mine, world * S, D)
 
 
 def _uneven_head_to_seq(x, counts, rank, group):
-    """[B, T, counts[rank], D] -> [B, T/N, H, D], the inverse of _uneven_seq_to_head."""
     B, T, mine, D = x.shape
     world = len(counts)
     S = T // world
@@ -96,9 +92,7 @@ def _uneven_head_to_seq(x, counts, rank, group):
 
 
 def ulysses_uneven_kv_counts(n_heads, n_kv_heads, cp_size):
-    """Key/value heads per rank when they outnumber cp but do not split over it (Phi-4's 40 / 10 at cp 4 or 8,
-    8 kv heads at cp 3 or 6): whole groups, one extra on the first kv % cp ranks. The busiest rank holds as many
-    groups as the zero-padded plan gives every rank, so nothing is padded and nothing is slower. None otherwise."""
+    """Kv groups per rank when kv outnumber cp but do not split over it, else None; nothing is padded or slower."""
     if (
         cp_size <= 1
         or n_kv_heads <= cp_size
@@ -193,9 +187,8 @@ def ulysses_padded_head_plan(n_heads, n_kv_heads, cp_size):
 
 # Calls that ran on zero-padded heads (tests read it to prove the padded path engaged).
 PADDED_HEAD_CALLS = [0]
-# Calls that exchanged uneven whole kv groups instead.
 UNEVEN_HEAD_CALLS = [0]
-# Kill switch: UNSLOTH_CP_UNEVEN_HEADS=0 restores zero padding for kv heads that do not split over cp.
+# Kill switch: UNSLOTH_CP_UNEVEN_HEADS=0 restores zero padding.
 UNEVEN_HEADS = os.environ.get("UNSLOTH_CP_UNEVEN_HEADS", "1").strip().lower() not in (
     "0",
     "false",
@@ -270,7 +263,6 @@ def ulysses_attention(run_attention_fn, config, context, Q, K, V, group):
 
 
 def _uneven_ulysses_attention(run_attention_fn, config, context, Q, K, V, group, kv_counts):
-    """Rank r runs kv_counts[r] whole groups (their kv heads and all their query heads) over the whole sequence."""
     UNEVEN_HEAD_CALLS[0] += 1
     size, rank = len(kv_counts), dist.get_rank(group)
     n_groups = context.n_heads // config.n_kv_heads

@@ -16,8 +16,7 @@ U = base.U
 
 
 def _attention_worker(rank, world, cases):
-    # The zero-padded path; kv heads that outnumber cp take the uneven exchange by default
-    # (tests/test_ulysses_uneven_gqa_gloo.py).
+    # Zero-padded path; uneven kv exchange is on by default.
     U.UNEVEN_HEADS = False
     for n_heads, n_kv, raw_len, lengths, pads in cases:
         before = U.PADDED_HEAD_CALLS[0]
@@ -157,7 +156,6 @@ def _fast_worker(rank, world, packed, uneven):
         kwargs = {"packed_seq_lengths": inputs["packed_seq_lengths"]} if packed else {}
         out, _, _ = attn(hidden_states = x_cp, position_ids = inputs["position_ids"], **kwargs)
         (out * weight[:, sl]).sum().backward()
-    # 10 kv heads outnumber cp 3 and 4: whole groups split unevenly, or zero padded with the kill switch.
     engaged = ulysses.PADDED_HEAD_CALLS[0] - before[0], ulysses.UNEVEN_HEAD_CALLS[0] - before[1]
     assert engaged == ((0, 1) if uneven else (1, 0)), engaged
     torch.testing.assert_close(out.detach(), full[:, sl], rtol = 1e-5, atol = 1e-6)
