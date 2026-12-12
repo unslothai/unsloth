@@ -925,9 +925,7 @@ def _stack_class():
                     mod2s.append(m2)
                     if compact and caches is not None and cache_write_slice is not None:
                         compact(caches[c][i])
-                # each reduced output is read once, by its card's residual: drop every reference after that
-                # read, so the next stage on that card can reuse the block (the local alias would keep the
-                # last card's partial alive through the MLP otherwise)
+                # otherwise the loop variable `a` keeps the last card's partial alive through the MLP
                 a = None
                 parts = ar(parts)
                 mlps, gates2 = [], []
@@ -1015,7 +1013,6 @@ def _krea2_stack_class():
                     parts.append(a)
                     gates.append(g1)
                     posts.append(post)
-                # as in the Qwen-Image-2.1 loop: release each reduced output after its residual read
                 a = None
                 parts = ar(parts)
                 mlps, gates2 = [], []

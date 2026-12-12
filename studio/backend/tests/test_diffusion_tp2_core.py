@@ -358,8 +358,6 @@ def test_comm_choice_prefers_nccl_within_the_margin():
 @pytest.mark.parametrize("krea", [False, True])
 @pytest.mark.parametrize("in_place", [False, True])
 def test_tp_reduced_outputs_are_released_before_the_next_stage(monkeypatch, krea, in_place):
-    """A reduced attention output must not live through the MLP stage, nor a reduced MLP output through the
-    next block's attention: each is read once, by its card's residual."""
     import weakref
 
     refs, live = {}, []
@@ -398,7 +396,6 @@ def test_tp_reduced_outputs_are_released_before_the_next_stage(monkeypatch, krea
     with torch.inference_mode():
         out = stack(h, None)
     assert live == [False] * 6
-    # the same arithmetic by hand: two blocks, attention then MLP, both cards add the same reduced sum
     ref = h
     for _ in range(2):
         for stage, gate in ((0, 0.25), (1, 0.5)):
