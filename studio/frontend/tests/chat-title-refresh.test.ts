@@ -271,6 +271,17 @@ test("a thinking model that spends the title budget reasoning is retried with mo
   assert.deepEqual(cut.budgets, [24]);
 });
 
+test("an external title refresh keeps the first nonblank line after thinking", async () => {
+  const checkpoint = buildExternalModelId("fixture", "reasoning-model");
+  const request: TitleRequest = { model: checkpoint, stream: true, max_tokens: 1024, messages: [] };
+  const provider = titleServer([
+    { reasoning: "checking topic", finish: "length", throwAfter: true },
+    { content: "<think>Topic found.</think>\n\nMatrix Inversion Basics\nExtra text", finish: "stop" },
+  ]);
+  assert.equal(await requestTitle(request, provider.send), "Matrix Inversion Basics");
+  assert.deepEqual(provider.budgets, [1024, 4096]);
+});
+
 test("a chat on the NPU is titled without asking the NPU model", () => {
   const npu = "lemonade:qwen3.8-FLM";
   assert.equal(titleCheckpoint("", npu), "");
