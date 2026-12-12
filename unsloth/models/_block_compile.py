@@ -2272,7 +2272,7 @@ _GDN_FP32_FAULTS = [frozenset()]
 
 
 def _rocm_fp32_fault_devices():
-    if not getattr(torch.version, "hip", None):
+    if not is_rocm_torch(torch):
         return frozenset()
     try:
         return frozenset(

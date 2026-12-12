@@ -259,3 +259,18 @@ def test_rocm_fp32_fault_devices(monkeypatch, hip, archs, expected):
             q = types.SimpleNamespace(dtype = dtype, device = torch.device("cuda", index))
             assert B._gdn_fp32_faults(q) == (dtype == torch.float32 and index in expected)
     assert not B._gdn_fp32_faults(torch.ones(1))
+
+
+def test_rocm_fp32_fault_devices_reads_the_rocm_version_tag(monkeypatch):
+    # A ROCm wheel that leaves torch.version.hip unset is still ROCm by its +rocm tag (rocm_build.is_rocm_torch).
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.2")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(gcnArchName = ("gfx942", "gfx1100")[index]),
+    )
+    assert B._rocm_fp32_fault_devices() == frozenset({1})
+    monkeypatch.setattr(torch, "__version__", "2.10.0+cpu")
+    assert B._rocm_fp32_fault_devices() == frozenset()
