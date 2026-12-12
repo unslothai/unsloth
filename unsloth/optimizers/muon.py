@@ -3099,7 +3099,7 @@ def _q8_momentum_sharded(optimizer, state, p):
     """8-bit momentum of a row-sharded DTensor: each rank quantizes its own rows (or experts), in the same 256-value
     blocks as the whole matrix. The codes and absmax are DTensors placed like the weight; absmax is one row per
     matrix (expert stacks) or per weight row (2-D, rows a multiple of 256 wide), so the shards tile it."""
-    from .muon_8bit import BLOCK, q8_blocks, q8_quantize_
+    from .muon_8bit import BLOCK, q8_blocks, q8_pack_momentum_
 
     mesh, dim = _row_sharded(p, p, p)
     local = _local_of(p.grad)
@@ -3116,7 +3116,7 @@ def _q8_momentum_sharded(optimizer, state, p):
         la = torch.zeros((local.shape[0], nb), dtype = torch.float32, device = local.device)
         full = state.pop("momentum_buffer", None)
         if _is_dtensor(full) and full.shape == p.shape and local.numel():
-            q8_quantize_(lc, la, _local_of(full).to(local.device))
+            q8_pack_momentum_(lc, la, _local_of(full))
         codes = _dtensor_from_local(lc, mesh, p.placements, p.shape, p.stride())
         absmax = _dtensor_from_local(la, mesh, p.placements, torch.Size((p.shape[0], nb)), (nb, 1))
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
@@ -3136,7 +3136,7 @@ def _q8_momentum_sharded(optimizer, state, p):
 
 @_compiler_disable
 def _q8_momentum(optimizer, state, p):
-    from .muon_8bit import q8_quantize_, q8_state
+    from .muon_8bit import q8_pack_momentum_, q8_state
 
     if _is_dtensor(p):
         return _q8_momentum_sharded(optimizer, state, p)
@@ -3146,7 +3146,7 @@ def _q8_momentum(optimizer, state, p):
         codes, absmax = q8_state(grad)
         full = state.pop("momentum_buffer", None)
         if torch.is_tensor(full) and full.shape == grad.shape:
-            q8_quantize_(codes, absmax, full.to(grad.device))
+            q8_pack_momentum_(codes, absmax, full)
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
     step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
     if "momentum_8bit_index" not in state:

@@ -142,3 +142,81 @@ def test_copying_new_blocks_into_a_stack_drops_its_lift_bounds(monkeypatch):
     param.copy_(_param(torch.tensor([1.0, 1.0])))
     assert "_unsloth_lift_bounds" not in param.__dict__
     assert param._lift_bounds(True) is not stale
+
+
+def _main_scaled_output(param, x, counts, transpose_b):
+    # The scaling as written before it stopped widening whole activations: the oracle for byte equality.
+    rows = torch.repeat_interleave(param.packed_scales, counts)
+    w = torch.ones((32, 128))
+    w = w.t() if transpose_b else w
+
+    def mm(v):
+        return (v.float() @ w).to(v.dtype)
+
+    if x.dtype != torch.float16:
+        return mm((x.float() * rows[:, None]).to(x.dtype))
+    exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
+    lower = torch.clamp(exponent - 15, min = 0)
+    bound = torch.repeat_interleave(param._lift_bounds(transpose_b), counts)
+    target = torch.clamp(32768.0 / bound, max = 2.0**-6)
+    lift = torch.clamp(exponent - torch.frexp(target).exponent + 1, max = 0)
+    p = torch.where(lower > 0, lower, lift)
+    post = torch.ldexp(torch.ones_like(rows), p)
+    out = mm((x.float() * (rows / post)[:, None]).to(x.dtype))
+    return (out.float() * post[:, None]).to(out.dtype)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("transpose_b", [True, False])
+def test_scaled_rows_match_widened_scaling_bytes(monkeypatch, dtype, transpose_b):
+    _patch(monkeypatch)
+    torch.manual_seed(0)
+    width = 128 if transpose_b else 32
+    counts = torch.tensor([5, 3])
+    x = (torch.randn(8, width) * torch.logspace(-6, 4, 8)[:, None]).to(dtype)
+    x[1, 3], x[6, 0] = 0.0, -0.0
+    param = _param(torch.tensor([3e-3, 7.5]))
+    got = param.packed_grouped_mm(x, counts, transpose_b)
+    want = _main_scaled_output(param, x, counts, transpose_b)
+    assert got.dtype == want.dtype and torch.equal(got.view(torch.int16), want.view(torch.int16))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_scaled_rows_never_widen_the_whole_activation(monkeypatch, dtype):
+    # The grouped forward / dX run under no_grad: a float32 copy of x (or of the output) is pure scratch.
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    x = torch.randn(64, 128, dtype = dtype)
+    widened = []
+
+    class Count(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if (
+                    isinstance(t, torch.Tensor)
+                    and t.dtype == torch.float32
+                    and t.numel() >= 64 * 32
+                ):
+                    widened.append(func)
+            return out
+
+    def grouped_mm(v, packed, ggml_type, shape, counts, transpose_b):
+        # Stand-in kernel that allocates only its output, in v's dtype.
+        return v[:, :32].clone()
+
+    ops = gp.gguf_ops()
+    monkeypatch.setattr(
+        gp, "gguf_ops", lambda: type(ops)(**{**vars(ops), "grouped_mm": grouped_mm})
+    )
+    param = _param(torch.tensor([0.25, 0.5]))
+    param._unsloth_lift_bounds = {True: torch.full((2,), 128.0), False: torch.full((2,), 32.0)}
+    with torch.no_grad(), Count():
+        param.packed_grouped_mm(x, torch.tensor([40, 24]), True)
+    assert not widened, widened
