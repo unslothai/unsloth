@@ -156,6 +156,10 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     owners = {}
 
     def read_local(old, reader, key):
+        # Ignored missing parameters have no checkpoint rows. Initialize them whole
+        # before fully_shard; PP's separate callback still gets to place placeholders.
+        if key is None:
+            return None
         if (id(old) not in linear and id(old) not in experts) or old.ndim < 2:
             return None
         module = reader.quant.module(old) if reader.quant is not None else None

@@ -6589,6 +6589,87 @@ def _checkpoint_index(name, kwargs):
     return {k: paths[v] for k, v in weight_map.items()}
 
 
+class _ConversionGroup:
+    """One transformers 5 WeightConverter invocation producing one or more model parameters."""
+
+    __slots__ = ("converter", "first_param_name", "sources")
+
+    def __init__(self, converter, first_param_name, sources):
+        self.converter = converter
+        self.first_param_name = first_param_name
+        self.sources = sources  # tuple of (source_pattern, checkpoint_key) in dot_natural_key order
+
+
+class _ConversionKey:
+    """Alias entry pointing one model parameter to its output in a _ConversionGroup."""
+
+    __slots__ = ("group", "target_name")
+
+    def __init__(self, group, target_name):
+        self.group = group
+        self.target_name = target_name
+
+
+class _ConversionCache:
+    """Runs each _ConversionGroup once on CPU and caches sibling outputs until popped."""
+
+    def __init__(self, reader, model):
+        self._reader = reader
+        self._model = model
+        self._expected_shapes = {name: tuple(t.shape) for name, t in model.state_dict().items()}
+        self._pending = {}
+
+    def pop(self, key):
+        gid = id(key.group)
+        outputs = self._pending.get(gid)
+        if outputs is None:
+            outputs = self._run(key.group)
+            self._pending[gid] = outputs
+        if key.target_name not in outputs:
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: weight converter did not produce '{key.target_name}'."
+            )
+        tensor = outputs.pop(key.target_name)
+        if not outputs:
+            del self._pending[gid]
+        if not isinstance(tensor, torch.Tensor):
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: weight converter produced {type(tensor).__name__} instead of Tensor for "
+                f"'{key.target_name}'."
+            )
+        expected = self._expected_shapes.get(key.target_name)
+        if expected is not None and tuple(tensor.shape) != expected:
+            raise ValueError(
+                f"Unsloth: converted tensor '{key.target_name}' has shape {tuple(tensor.shape)}, "
+                f"the model expects {expected}."
+            )
+        return tensor
+
+    def _run(self, group):
+        conv = copy.deepcopy(group.converter)
+        conv.collected_tensors.clear()
+        conv.layer_targets.clear()
+        for source_pattern, ckpt_key in group.sources:
+            tensor = self._reader.full(ckpt_key)
+            conv.add_tensor(group.first_param_name, ckpt_key, source_pattern, tensor)
+        result = conv.convert(
+            group.first_param_name,
+            model = self._model,
+            config = getattr(self._model, "config", None),
+            hf_quantizer = None,
+            loading_info = None,
+        )
+        out = {}
+        for name, value in result.items():
+            if isinstance(value, list) and len(value) == 1:
+                value = value[0]
+            out[name] = value
+        return out
+
+    def clear(self):
+        self._pending.clear()
+
+
 class _SliceReader:
     """safetensors reads of whole tensors or of this rank's slices (only the slice's bytes are read)."""
 
@@ -6598,6 +6679,7 @@ class _SliceReader:
         self.quant = (
             None  # bnb_sharded_load.QuantReads of a pre-quantized bitsandbytes 4-bit checkpoint
         )
+        self._conversion_cache = None
 
     def _open(self, key):
         path = self.index[key]
@@ -6613,6 +6695,17 @@ class _SliceReader:
         return self.handles[path]
 
     def shape(self, key):
+        if isinstance(key, _ConversionKey):
+            ckpt_key = key.group.sources[0][1]
+            shape = tuple(self._open(ckpt_key).get_slice(ckpt_key).get_shape())
+            targets = getattr(key.group.converter, "target_patterns", None) or ()
+            num_chunks = len(targets)
+            if not shape or num_chunks < 1 or shape[0] % num_chunks != 0:
+                raise _TensorByTensorUnsupported(
+                    f"Unsloth: checkpoint tensor '{ckpt_key}' {shape} cannot be evenly chunked into "
+                    f"{num_chunks} parts for '{key.target_name}'."
+                )
+            return (shape[0] // num_chunks,) + shape[1:]
         if isinstance(key, tuple):
             parts = [self.shape(source) for source in key[0]]
             tail = parts[0][1:]
@@ -6626,6 +6719,8 @@ class _SliceReader:
         return tuple(self._open(key).get_slice(key).get_shape())
 
     def full(self, key):
+        if isinstance(key, _ConversionKey):
+            return self._conversion_cache.pop(key)
         t = self._open(key).get_tensor(key)
         self.full_bytes += t.numel() * t.element_size()
         return t
@@ -6641,6 +6736,46 @@ class _SliceReader:
         t = torch.cat(pieces, dim = dim) if len(pieces) > 1 else pieces[0]
         self.slice_bytes += t.numel() * t.element_size()
         return t
+
+    def _chunk_dim0_slice(self, key, start, stop, dtype, device):
+        """Direct safetensors slice for single-source Chunk(dim=0) converters (avoids whole-tensor CPU read)."""
+        group = key.group
+        if len(group.sources) != 1:
+            return None
+        conv = group.converter
+        ops = getattr(conv, "operations", None) or ()
+        if len(ops) != 1:
+            return None
+        op = ops[0]
+        if type(op).__name__ != "Chunk" or getattr(op, "dim", None) != 0:
+            return None
+        targets = getattr(conv, "target_patterns", None) or ()
+        if not targets or targets[0] not in group.first_param_name:
+            return None
+        pre, _, suf = group.first_param_name.partition(targets[0])
+        target_names = [pre + tp + suf for tp in targets]
+        if key.target_name not in target_names:
+            return None
+        chunk_idx = target_names.index(key.target_name)
+        num_chunks = len(target_names)
+        ckpt_key = group.sources[0][1]
+        view = self._open(ckpt_key).get_slice(ckpt_key)
+        shape = tuple(view.get_shape())
+        if not shape or shape[0] % num_chunks != 0:
+            return None
+        chunk_size = shape[0] // num_chunks
+        if self._conversion_cache is not None:
+            expected = self._conversion_cache._expected_shapes.get(key.target_name)
+            chunk_shape = (chunk_size,) + shape[1:]
+            if expected is not None and chunk_shape != expected:
+                raise ValueError(
+                    f"Unsloth: converted tensor '{key.target_name}' has shape {chunk_shape}, "
+                    f"the model expects {expected}."
+                )
+        offset = chunk_idx * chunk_size
+        t = view[offset + start : offset + stop]
+        self.slice_bytes += t.numel() * t.element_size()
+        return t.to(device = device, dtype = dtype, copy = True)
 
     def rows(self, key, start, stop):
         """Rows [start, stop) of dim 0 (an FSDP2 chunk); only those bytes are read."""
@@ -6659,6 +6794,12 @@ class _SliceReader:
     ):
         """Rows [start, stop) as `dtype` on `device`, read in ~_READ_SLICE_BYTES slices (no whole-table host copy).
         A tuple key: row i is expert i's checkpoint tensors concatenated on dim 0."""
+        if isinstance(key, _ConversionKey):
+            direct = self._chunk_dim0_slice(key, start, stop, dtype, device)
+            if direct is not None:
+                return direct
+            t = self._conversion_cache.pop(key)
+            return t[start:stop].to(device = device, dtype = dtype, copy = True)
         if isinstance(key, tuple):
             out = torch.empty((stop - start,) + self.shape(key)[1:], dtype = dtype, device = device)
             for row, sources in enumerate(key[start:stop]):
@@ -6702,6 +6843,9 @@ class _SliceReader:
         device,
         sliced = False,
     ):
+        if isinstance(key, _ConversionKey):
+            t = self._conversion_cache.pop(key)
+            return t.to(device = device, dtype = dtype, copy = True)
         shape = self.shape(key)
         if len(shape) == 0:
             return self.full(key).to(device = device, dtype = dtype)
@@ -6739,12 +6883,13 @@ def _checkpoint_aliases(
     stacked_experts: a per-expert stack (see _expert_stack_sources) with experts 0..E-1 maps to a tuple of, per
     expert, its checkpoint keys in source order."""
     legacy = getattr(model, "_checkpoint_conversion_mapping", None) or {}
-    renamings = converters = None
+    renamings = converters = dot_natural_key = None
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
         from transformers.core_model_loading import (
             WeightConverter,
             WeightRenaming,
+            dot_natural_key,
             rename_source_key,
         )
 
@@ -6764,8 +6909,16 @@ def _checkpoint_aliases(
     out = {}
     stacks = {}
     stack_sources = {}
+    converters_by_source = {}
+    conv_groups = {}
     if stacked_experts and converters:
         stack_sources = _expert_stack_sources(converters)
+        for conv in converters:
+            if not _is_chunk_dim0_converter(conv):
+                continue
+            for src in conv.source_patterns:
+                if src not in stack_sources:
+                    converters_by_source.setdefault(src, []).append(conv)
     for key in index:
         new = key
         for pattern, replacement in legacy.items():
@@ -6795,13 +6948,72 @@ def _checkpoint_aliases(
                         stacks[new] = None  # keep the refusal
                     else:
                         parts[part][expert] = key
+            elif converted in converters_by_source:
+                matched_conv = _match_converter(converters_by_source[converted], new, prefix)
+                if matched_conv is None:
+                    raise _TensorByTensorUnsupported(
+                        f"Unsloth: cannot resolve all weight converter targets for '{new}'."
+                    )
+                conv_groups.setdefault(new, (matched_conv, []))[1].append((converted, key))
         elif new != key:
             out.setdefault(new, key)
     for name, parts in stacks.items():
         experts = len(parts[0]) if parts else 0
         if experts and all(sorted(p) == list(range(experts)) for p in parts):
             out[name] = tuple(tuple(p[e] for p in parts) for e in range(experts))
+    for first_param_name, (conv, entries) in conv_groups.items():
+        present_sources = {src for src, _ in entries}
+        if not all(src in present_sources for src in conv.source_patterns):
+            continue  # keep the None refusal when any required source pattern is missing
+        entries.sort(key = lambda pair: dot_natural_key(pair[1]))
+        group = _ConversionGroup(conv, first_param_name, tuple(entries))
+        targets = conv.target_patterns
+        if targets and targets[0] in first_param_name:
+            pre, _, suf = first_param_name.partition(targets[0])
+            target_names = [pre + tp + suf for tp in targets]
+        else:
+            # A partial alias map makes failure depend on which sibling is visited first.
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: cannot resolve all weight converter targets for '{first_param_name}'."
+            )
+        for target_name in target_names:
+            out[target_name] = _ConversionKey(group, target_name)
     return out
+
+
+def _is_chunk_dim0_converter(conv):
+    """True for single-source Chunk(dim=0) converters that can be sliced directly from safetensors."""
+    sources = getattr(conv, "source_patterns", None) or ()
+    targets = getattr(conv, "target_patterns", None) or ()
+    ops = getattr(conv, "operations", None) or ()
+    return (
+        len(sources) == 1
+        and len(targets) >= 1
+        and len(ops) == 1
+        and type(ops[0]).__name__ == "Chunk"
+        and getattr(ops[0], "dim", None) == 0
+    )
+
+
+def _match_converter(candidates, renamed_key, base_prefix):
+    """Select the converter whose scope_prefix and target_patterns[0] match renamed_key."""
+    matched = []
+    for conv in candidates:
+        scope = getattr(conv, "scope_prefix", None)
+        if scope:
+            scope_ok = renamed_key.startswith(f"{scope}.") or (
+                bool(base_prefix) and renamed_key.startswith(f"{base_prefix}.{scope}.")
+            )
+            if not scope_ok:
+                continue
+        targets = getattr(conv, "target_patterns", None) or ()
+        if targets and targets[0] not in renamed_key:
+            continue
+        matched.append((len(scope or ""), len(targets[0]) if targets else 0, conv))
+    if not matched:
+        return None
+    matched.sort(key = lambda item: (item[0], item[1]), reverse = True)
+    return matched[0][2]
 
 
 def _expert_stack_sources(converters):
@@ -6920,16 +7132,39 @@ def _fill_from_checkpoint(
                 return aliases[n]
         return None
 
+    ignore_missing_patterns = (
+        [
+            re.compile(pattern)
+            for mod in model.modules()
+            for pattern in (getattr(mod, "_keys_to_ignore_on_load_missing", None) or ())
+        ]
+        if stacked_experts
+        else []
+    )
+    pretrained_owners = {}
+    for mod in model.modules():
+        if callable(getattr(mod, "_init_weights", None)):
+            for child in mod.modules():
+                pretrained_owners[id(child)] = mod
+
     # Every tensor resolved and checked before the first read (a refusal reads nothing).
     slots = []
     for old, where, names in _parameter_slots(model).values():
         key = find(names)
         if key is None:
+            if any(pat.search(n) for n in names for pat in ignore_missing_patterns):
+                slots.append((old, where, None, None))
+                continue
             raise ValueError(
                 f"Unsloth: {label} sharded loading found no checkpoint tensor for '{names[0]}'; load "
                 f"this model without sharded loading ({fallback})."
             )
         quantized_module = quantized.get(id(old))
+        if isinstance(key, _ConversionKey) and quantized_module is not None:
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: {label} sharded loading cannot read quantized '{names[0]}' through a weight "
+                f"converter; load this model without sharded loading ({fallback})."
+            )
         stored = reader.shape(key)
         if quantized_module is not None:
             shape = (quantized_module.out_features, quantized_module.in_features)
@@ -6965,30 +7200,56 @@ def _fill_from_checkpoint(
             key = f"{module_name}.{bname}" if module_name else bname
             source = find([key]) if bname not in module._non_persistent_buffers_set else None
             buffers.append((module, bname, buf, key, source))
-    for old, where, key, quantized_module in slots:
-        new = read_local(old, reader, key)
-        if new is None and quantized_module is not None:
-            new = reader.quant.whole(key, quantized_module, device)
-            full_numel += old.numel()
-        elif new is None:
-            target = torch.device("cpu") if id(old) in host else device
-            value = reader.full_to(key, old.dtype, target)
-            new = nn.Parameter(value, requires_grad = old.requires_grad)
-            full_numel += old.numel()
-        else:
-            sharded_numel += old.numel()
-        for module, pname in where:
-            module._parameters[pname] = new
-    skeleton = None
-    for module, bname, buf, key, source in buffers:
-        if source is not None:
-            value = reader.full(source)
-        else:
-            skeleton = skeleton if skeleton is not None else _buffer_skeleton(model)
-            value = skeleton.get_buffer(key)
-            if value.is_meta:
-                raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
-        module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
+    reader._conversion_cache = _ConversionCache(reader, model)
+    try:
+        for old, where, key, quantized_module in slots:
+            new = read_local(old, reader, key)
+            if new is None and key is None:
+                target = torch.device("cpu") if id(old) in host else device
+                new = nn.Parameter(
+                    torch.zeros(old.shape, dtype = old.dtype, device = target),
+                    requires_grad = old.requires_grad,
+                )
+                for module, pname in where:
+                    saved_params = {
+                        k: p.data.clone()
+                        for k, p in module._parameters.items()
+                        if k != pname and p is not None and not p.is_meta
+                    }
+                    module._parameters[pname] = new
+                    owner = pretrained_owners.get(id(module), model)
+                    init_fn = getattr(owner, "_init_weights", None)
+                    if callable(init_fn):
+                        with torch.no_grad():
+                            init_fn(module)
+                    for k, orig_data in saved_params.items():
+                        module._parameters[k].data.copy_(orig_data)
+                full_numel += old.numel()
+                continue
+            if new is None and quantized_module is not None:
+                new = reader.quant.whole(key, quantized_module, device)
+                full_numel += old.numel()
+            elif new is None:
+                target = torch.device("cpu") if id(old) in host else device
+                value = reader.full_to(key, old.dtype, target)
+                new = nn.Parameter(value, requires_grad = old.requires_grad)
+                full_numel += old.numel()
+            else:
+                sharded_numel += old.numel()
+            for module, pname in where:
+                module._parameters[pname] = new
+        skeleton = None
+        for module, bname, buf, key, source in buffers:
+            if source is not None:
+                value = reader.full(source)
+            else:
+                skeleton = skeleton if skeleton is not None else _buffer_skeleton(model)
+                value = skeleton.get_buffer(key)
+                if value.is_meta:
+                    raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
+            module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
+    finally:
+        reader._conversion_cache.clear()
     if isinstance(getattr(model, "hf_device_map", None), dict):
         model.hf_device_map = {"": device.index if device.type == "cuda" else device.type}
     return reader, sharded_numel, full_numel
