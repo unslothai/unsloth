@@ -503,7 +503,13 @@ function BackendFileLink({
       .load()
       .then(async (blob) => {
         if (filesOpenInBrowser()) {
-          openFileInBrowser({ blob, name: named(blob), contentType: blob.type, key: `backend:${href}` });
+          openFileInBrowser({
+            blob,
+            name: named(blob),
+            contentType: blob.type,
+            key: `backend:${href}`,
+            refetch: () => loadBackendFile(href),
+          });
           return;
         }
         await downloadFile(blob, named(blob), blob.type || undefined);
@@ -558,7 +564,13 @@ function SandboxFileLink({
         void target
           .load()
           .then((blob) =>
-            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}` }),
+            openFileInBrowser({
+              blob,
+              name: target.name,
+              contentType: blob.type,
+              key: `sandbox:${sessionId}:${file}`,
+              refetch: () => loadSandboxFile(sessionId, file),
+            }),
           )
           .catch(() => toast.error(t("linkMenu.openFailed", { name: target.name })));
         return;

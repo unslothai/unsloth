@@ -253,7 +253,7 @@ function folderFile(
   return sandboxFound(`folder:${sessionId}:${name}`, messageId, sessionId, name, location);
 }
 
-function editedFilePath(receipt: string, args: unknown): string | null {
+export function editedFilePath(receipt: string, args: unknown): string | null {
   const canonical = receipt.startsWith("./");
   const path = canonical
     ? receipt.slice(2)
