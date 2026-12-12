@@ -390,6 +390,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
         "async_checkpoint": bool(values.get("async_checkpoint")),
         "nvtx_ranges": bool(values.get("nvtx_ranges")),
+        "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
