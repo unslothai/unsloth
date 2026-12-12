@@ -545,7 +545,7 @@ def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
     from packaging.version import Version
 
     if Version(torchao.__version__.split("+")[0]) < Version("0.18.0"):
-        stacked = qes._qdq_2d_or_3d(w, qz)  # per expert, eager only
+        stacked = qes._qdq_2d_or_3d(w, qz)  # per expert
         assert stacked.shape == w.shape
         return
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
