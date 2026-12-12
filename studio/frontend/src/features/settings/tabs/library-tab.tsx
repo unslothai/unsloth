@@ -462,6 +462,7 @@ export function LibraryTab() {
         {choice("cardSize", "settings.library.cardSize", "settings.library.cardSizeDescription")}
         {choice("imageLayout", "settings.library.imageLayout", "settings.library.imageLayoutDescription")}
         {toggle("showCardDates", "settings.library.showCardDates", "settings.library.showCardDatesDescription")}
+        {toggle("showGalleryMetadata", "settings.library.showGalleryMetadata", "settings.library.showGalleryMetadataDescription")}
       </SettingsSection>
 
       <SettingsSection title={t("settings.library.downloadsSection")}>

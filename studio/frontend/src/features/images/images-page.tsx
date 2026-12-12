@@ -146,6 +146,7 @@ import type {
 } from "@/features/model-picker/components/model-selector/types";
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
+import { GalleryItemMetadata } from "@/components/gallery-item-metadata";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
@@ -157,6 +158,7 @@ import {
   chatAboutMedia,
   revealInFolder,
   useLibraryFavorites,
+  useLibrarySettingsStore,
   useRevealLabel,
 } from "@/features/library";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
@@ -431,7 +433,6 @@ import {
   withJpegExif,
   withWebpExif,
 } from "./lib/image-metadata";
-import { useLibrarySettingsStore } from "@/features/library/settings-store";
 import {
   ALLOW_OVERSIZED_HINT,
   ALLOW_OVERSIZED_LABEL,
@@ -1805,6 +1806,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
   dragging,
   cueEdge,
   promptBoundary,
+  showMetadata,
   actions,
 }: {
   image: GalleryImage;
@@ -1816,6 +1818,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
   dragging: boolean;
   cueEdge: StripDropCue["edge"] | null;
   promptBoundary: boolean;
+  showMetadata: boolean;
   actions: StripTileActionsBox;
 }) {
   const id = image.id;
@@ -1834,60 +1837,68 @@ const GalleryStripTile = memo(function GalleryStripTile({
         event.preventDefault();
         actions.get().setMenuId(id);
       }}
-      className={cn("group relative size-16 shrink-0", dragging && "opacity-40")}
+      className={cn("group flex w-16 shrink-0 flex-col", dragging && "opacity-40")}
     >
-      {promptBoundary && (
-        <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -left-1 top-2 bottom-2 w-px bg-border" />
-      )}
-      {cueEdge && <StripDropLine edge={cueEdge} />}
-      <button
-        type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative size-full overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {src ? (
-          <img
-            src={src}
-            alt={image.prompt}
-            draggable={false}
-            className="size-full object-cover"
+      <div className="relative size-16 shrink-0">
+        {promptBoundary && (
+          <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -left-1 top-2 bottom-2 w-px bg-border" />
+        )}
+        {cueEdge && <StripDropLine edge={cueEdge} />}
+        <button
+          type="button"
+          onClick={() => actions.get().select(id)}
+          className="relative size-full overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {src ? (
+            <img
+              src={src}
+              alt={image.prompt}
+              draggable={false}
+              className="size-full object-cover"
+            />
+          ) : (
+            <span className="flex size-full items-center justify-center">
+              <Spinner className="size-4 text-muted-foreground" />
+            </span>
+          )}
+          {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
+          {selected && (
+            <span className="pointer-events-none absolute inset-0 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
+          )}
+        </button>
+        {image.pinned && (
+          <GalleryPinBadge
+            noun="image"
+            className="bottom-0.5 left-0.5"
+            onUnpin={() => actions.get().togglePin(id, false)}
           />
-        ) : (
-          <span className="flex size-full items-center justify-center">
-            <Spinner className="size-4 text-muted-foreground" />
-          </span>
         )}
-        {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
-        )}
-      </button>
-      {image.pinned && (
-        <GalleryPinBadge
-          noun="image"
-          className="bottom-0.5 left-0.5"
-          onUnpin={() => actions.get().togglePin(id, false)}
-        />
-      )}
-      <div className="absolute right-0.5 top-0.5">
-        <GalleryItemMenu
-          variant="overlay"
-          noun="image"
-          active={active}
-          open={menuOpen}
-          onOpenChange={(open) => actions.get().setMenuId(open ? id : null)}
-          pinned={Boolean(image.pinned)}
-          archived={Boolean(image.archived)}
-          favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
-          onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
-          onDelete={() => actions.get().remove(id)}
-          onDownload={() => actions.get().download(image)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
-          leadingItems={<EditImageMenuItem onClick={() => actions.get().editImage(image)} />}
-        />
+        <div className="absolute right-0.5 top-0.5">
+          <GalleryItemMenu
+            variant="overlay"
+            noun="image"
+            active={active}
+            open={menuOpen}
+            onOpenChange={(open) => actions.get().setMenuId(open ? id : null)}
+            pinned={Boolean(image.pinned)}
+            archived={Boolean(image.archived)}
+            favorite={favorite}
+            onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
+            onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
+            onToggleArchive={() => actions.get().archive(id)}
+            onDelete={() => actions.get().remove(id)}
+            onDownload={() => actions.get().download(image)}
+            onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
+            leadingItems={<EditImageMenuItem onClick={() => actions.get().editImage(image)} />}
+          />
+        </div>
       </div>
+      <GalleryItemMetadata
+        layout="tile"
+        model={image.model}
+        createdAt={image.created_at}
+        visible={showMetadata}
+      />
     </div>
   );
 });
@@ -1902,6 +1913,7 @@ export function ImagesPage({
   const t = useT();
   const initialReadySent = useRef(false);
   const imageInfoStamp = useLibrarySettingsStore((state) => state.imageInfoStamp);
+  const showGalleryMetadata = useLibrarySettingsStore((state) => state.showGalleryMetadata);
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
   const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
@@ -8211,7 +8223,7 @@ export function ImagesPage({
             <div
               ref={stripRef}
               {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] px-10 max-sm:px-5 py-3"
+              className="hover-scrollbar flex shrink-0 items-start gap-2 overflow-x-auto overflow-y-hidden border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] px-10 max-sm:px-5 py-3"
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
@@ -8245,6 +8257,7 @@ export function ImagesPage({
                   dragging={stripReorder.draggingId === image.id}
                   cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
                   promptBoundary={promptBoundaries.has(image.id)}
+                  showMetadata={showGalleryMetadata}
                   actions={stripTileActions}
                 />
               ))}

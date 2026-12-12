@@ -15,6 +15,7 @@ export interface LibrarySettings {
   cardSize: "small" | "medium" | "large";
   imageLayout: "masonry" | "square";
   showCardDates: boolean;
+  showGalleryMetadata: boolean;
   sort: LibrarySort;
   startTab: "last" | "suggested" | "favorites" | "folders" | "all" | "chats";
   lastTab: LibraryTab;
@@ -32,6 +33,7 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   cardSize: "medium",
   imageLayout: "masonry",
   showCardDates: true,
+  showGalleryMetadata: true,
   sort: "recent",
   startTab: "suggested",
   lastTab: "suggested",
