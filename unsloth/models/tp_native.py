@@ -4970,7 +4970,7 @@ def vocab_parallel_head_for(weight):
 def _gather_vocab_rows(weight, group):
     import torch.distributed._functional_collectives as funcol
 
-    # all_gather_single on newer torch (all_gather_tensor warns there), all_gather_tensor before it.
+    # all_gather_tensor warns on newer torch, so prefer all_gather_single when present.
     gather = getattr(funcol, "all_gather_single", None) or funcol.all_gather_tensor
     out = gather(weight.contiguous(), 0, group)
     wait = getattr(out, "wait", None)
@@ -5003,7 +5003,7 @@ def vocab_parallel_full_weight(
     VOCAB_PARALLEL_CALLS["weight_gather"] += 1
     if not torch.is_grad_enabled():
         return _gather_vocab_rows(W, group)
-    # With grad, keep the transposed gather: its column-major weight suits backward GEMMs (row-major measured slower).
+    # Column-major weight suits backward GEMMs (row-major measured slower).
     return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
 
 
