@@ -390,6 +390,8 @@ import {
 import { ExportFormatItems } from "./components/export-format-items";
 import { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
+import { SplitChatPane, SplitDropZone } from "./split-chat-pane";
+import { useChatSplitStore } from "./stores/chat-split-store";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
 // Not lazy(): a Suspense reveal is held up to 300 ms, which was most of the pane's first open.
@@ -5310,6 +5312,64 @@ export function ChatPage({
       ? hubRepoIdFor(inferenceCheckpoint)
       : null;
 
+  // Split view: a second saved chat beside the main one. The pane with focus owns activeThreadId,
+  // so the header, the run settings and the chat's own permissions follow the chat being typed in.
+  const chatSplit = useChatSplitStore((state) => state.split);
+  const closeChatSplit = useChatSplitStore((state) => state.close);
+  const mainSplitThreadId = baseView?.mode === "single" ? baseView.threadId ?? null : null;
+  const splitShown =
+    chatSplit !== null &&
+    !isMobile &&
+    !baseBackgrounded &&
+    baseView !== null &&
+    chatSplit.threadId !== mainSplitThreadId;
+  const splitThreadRunning = useChatRuntimeStore((state) =>
+    chatSplit ? Boolean(state.runningByThreadId[chatSplit.threadId]) : false,
+  );
+  // The main view moved onto the split's chat (a link, search, Back): one chat, one view. A reply
+  // still streaming in the pane would end with it, so that waits for the reply to finish.
+  useEffect(() => {
+    if (chatSplit && chatSplit.threadId === mainSplitThreadId && !splitThreadRunning) {
+      closeChatSplit();
+    }
+  }, [chatSplit, closeChatSplit, mainSplitThreadId, splitThreadRunning]);
+  // The main chat's id while the split pane has focus, to hand back when the main pane does, and
+  // the split chat that took it (still known after the split closes).
+  const mainActiveThreadIdRef = useRef<string | null>(null);
+  const splitClaimRef = useRef<string | null>(null);
+  const focusSplitPane = useCallback(() => {
+    if (!chatSplit) return;
+    const store = useChatRuntimeStore.getState();
+    if (store.activeThreadId === chatSplit.threadId) return;
+    mainActiveThreadIdRef.current = store.activeThreadId;
+    splitClaimRef.current = chatSplit.threadId;
+    store.setActiveThreadId(chatSplit.threadId);
+  }, [chatSplit]);
+  const focusMainPane = useCallback(() => {
+    const store = useChatRuntimeStore.getState();
+    const claimed = splitClaimRef.current;
+    // Only undoes the split's claim; a switch the main view made since is its own.
+    if (claimed === null || store.activeThreadId !== claimed) return;
+    splitClaimRef.current = null;
+    store.setActiveThreadId(mainActiveThreadIdRef.current ?? mainSplitThreadId);
+  }, [mainSplitThreadId]);
+  // Closing or replacing the split hands the main chat its id back, or the header keeps the gone chat's.
+  const shownSplitThreadId = chatSplit?.threadId ?? null;
+  useEffect(() => {
+    if (splitClaimRef.current !== shownSplitThreadId) focusMainPane();
+  }, [shownSplitThreadId, focusMainPane]);
+  const [splitFocused, setSplitFocused] = useState(false);
+  useEffect(() => {
+    if (!chatSplit) {
+      setSplitFocused(false);
+      return;
+    }
+    const sync = () =>
+      setSplitFocused(useChatRuntimeStore.getState().activeThreadId === chatSplit.threadId);
+    sync();
+    return useChatRuntimeStore.subscribe(sync);
+  }, [chatSplit]);
+
   return (
     <ChatActiveContext.Provider value={active}>
     {/* Before adoption sets handoffOwnsPicker, the pending request is what holds the picker open. */}
@@ -5590,6 +5650,16 @@ export function ChatPage({
             sibling so it hides this rather than unmounting it, since ComparePane builds its own
             providers and nesting throws. */}
         <LibraryAttachmentTargetContext.Provider value={active ? shownChatKey : null}>
+        {/* Always rendered, only restyled: wrapping the base view on demand would remount its runtime. */}
+        <div
+          data-chat-split-root=""
+          data-split-open={splitShown ? "true" : undefined}
+          className={
+            splitShown
+              ? "flex min-h-0 min-w-0 flex-1 basis-0 flex-row overflow-hidden"
+              : "contents"
+          }
+        >
         {baseView ? (
           <div
             className={
@@ -5598,6 +5668,8 @@ export function ChatPage({
                 : "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden"
             }
             inert={baseBackgrounded || undefined}
+            onFocusCapture={splitShown ? focusMainPane : undefined}
+            onPointerDownCapture={splitShown ? focusMainPane : undefined}
           >
             <BrowserOverlaidContext.Provider value={baseBackgrounded}>
             <ChatActiveContext.Provider value={active && !baseBackgrounded}>
@@ -5707,6 +5779,26 @@ export function ChatPage({
             </BrowserOverlaidContext.Provider>
           </div>
         ) : null}
+        {chatSplit ? (
+          // Hidden, not unmounted, behind Compare or on a phone: unmounting cancels its reply.
+          <div
+            key={chatSplit.threadId}
+            className={
+              splitShown
+                ? "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))]"
+                : "hidden"
+            }
+            inert={!splitShown || undefined}
+            onFocusCapture={focusSplitPane}
+            onPointerDownCapture={focusSplitPane}
+          >
+            <ChatActiveContext.Provider value={active && splitShown}>
+              <SplitChatPane split={chatSplit} focused={splitShown && splitFocused} />
+            </ChatActiveContext.Provider>
+          </div>
+        ) : null}
+        </div>
+        {active && view.mode !== "compare" ? <SplitDropZone /> : null}
         {view.mode === "compare" ? (
           <CompareContent
             key={view.pairId}

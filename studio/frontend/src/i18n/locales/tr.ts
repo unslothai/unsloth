@@ -1165,6 +1165,13 @@ export const tr = {
       chatOptions: "Sohbet seçenekleri",
       runOptions: "Çalıştırma seçenekleri",
     },
+    splitView: {
+      open: "Bölünmüş görünümde aç",
+      close: "Bölünmüş görünümü kapat",
+      closeWhileGenerating: "Bu bölmeyi kapatmak için yanıtı durdurun",
+      paneLabel: "Bölünmüş görünümdeki sohbet",
+      dropHere: "Bu sohbetin yanında açmak için bırakın",
+    },
     navigation: {
       newChat: "Yeni sohbet",
       returnToChat: "Sohbete dön",

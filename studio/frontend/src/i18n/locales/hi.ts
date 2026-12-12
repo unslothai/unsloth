@@ -1073,6 +1073,13 @@ export const hi = {
       chatOptions: "चैट विकल्प",
       runOptions: "रन विकल्प",
     },
+    splitView: {
+      open: "स्प्लिट व्यू में खोलें",
+      close: "स्प्लिट व्यू बंद करें",
+      closeWhileGenerating: "इस पैन को बंद करने के लिए जवाब रोकें",
+      paneLabel: "स्प्लिट व्यू चैट",
+      dropHere: "इस चैट के बगल में खोलने के लिए छोड़ें",
+    },
     navigation: {
       newChat: "नई चैट",
       returnToChat: "चैट पर लौटें",

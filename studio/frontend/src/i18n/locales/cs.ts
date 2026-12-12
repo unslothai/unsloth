@@ -1172,6 +1172,13 @@ export const cs = {
       chatOptions: "Možnosti chatu",
       runOptions: "Možnosti spuštění",
     },
+    splitView: {
+      open: "Otevřít v rozděleném zobrazení",
+      close: "Zavřít rozdělené zobrazení",
+      closeWhileGenerating: "Zastavte odpověď, chcete-li tento panel zavřít",
+      paneLabel: "Chat v rozděleném zobrazení",
+      dropHere: "Pusťte pro otevření vedle tohoto chatu",
+    },
     navigation: {
       newChat: "Nový chat",
       returnToChat: "Zpět do chatu",

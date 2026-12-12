@@ -25,6 +25,11 @@ import {
   setSidebarDragSource,
   sidebarDragSource,
 } from "../stores/sidebar-drag-source.ts";
+import {
+  CHAT_SPLIT_DROP_ATTR,
+  openChatInSplit,
+  useChatSplitStore,
+} from "../stores/chat-split-store.ts";
 
 export const SPRING_OPEN_DELAY_MS = 450;
 
@@ -36,6 +41,15 @@ export const DROP_ZONE_ATTR = "data-sidebar-drop";
 
 /** Set on the drag box, never the body: restyling the body caused a visible hitch. */
 export const DRAGGING_CLASS = "pointer-dragging";
+
+/** A saved chat released over the chat page's split drop zone (which takes no pointer events). */
+function splitDropAt(dragged: SidebarDragItem, x: number, y: number): boolean {
+  if (dragged.kind !== "chat" || !dragged.splittable) return false;
+  const zone = document.querySelector(`[${CHAT_SPLIT_DROP_ATTR}]`);
+  if (!zone) return false;
+  const box = zone.getBoundingClientRect();
+  return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+}
 
 function refuseSelection(event: Event) {
   event.preventDefault();
@@ -402,6 +416,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
 
   const clear = useCallback(() => {
     setSidebarDragSource(null);
+    useChatSplitStore.getState().setDragging(false);
     cancelSpring();
     scroller.current = null;
     ghost.current?.element.remove();
@@ -593,6 +608,9 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
             } catch {
               // No capture: window listeners still carry the drag inside the window.
             }
+            if (item.kind === "chat" && item.splittable) {
+              useChatSplitStore.getState().setDragging(true);
+            }
             setSidebarDragSource(item);
             setDrag(item);
             frame = requestAnimationFrame(onFrame);
@@ -608,6 +626,15 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           swallowClick();
           if (escaped) return;
           const dragged = sidebarDragSource();
+          if (dragged && splitDropAt(dragged, released.clientX, released.clientY)) {
+            clear();
+            openChatInSplit({
+              threadId: dragged.id,
+              projectId: dragged.projectId,
+              title: dragged.title ?? null,
+            });
+            return;
+          }
           const aimed = aim(released.clientX, released.clientY);
           const from = ghost.current?.element.getBoundingClientRect().top ?? null;
           clear();

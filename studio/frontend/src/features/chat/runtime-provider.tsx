@@ -4693,6 +4693,7 @@ export function ChatRuntimeProvider({
   syncActiveThreadId = true,
   listThreads = true,
   backgrounded = false,
+  splitPane = false,
   onInitialHistoryReady,
   onCompactionCountChange,
 }: {
@@ -4705,6 +4706,8 @@ export function ChatRuntimeProvider({
   syncActiveThreadId?: boolean;
   listThreads?: boolean;
   backgrounded?: boolean;
+  /** The second chat of a split view: the main view owns the store-wide syncs below. */
+  splitPane?: boolean;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
 }): ReactElement {
@@ -4781,15 +4784,21 @@ export function ChatRuntimeProvider({
             !backgrounded
           }
         />
-        <ThreadScopedSettingsSync
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
-        <ActiveBranchRegistrar
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
-        <ThreadContextUsageRecount
-          enabled={modelType === "base" && !pairId && !backgrounded}
-        />
+        {/* One copy each, kept by the main view: they follow the store's activeThreadId, which a split
+            sets to whichever pane has focus, and a second copy would pair or reset settings twice. */}
+        {splitPane ? null : (
+          <>
+            <ThreadScopedSettingsSync
+              enabled={modelType === "base" && !pairId && !backgrounded}
+            />
+            <ActiveBranchRegistrar
+              enabled={modelType === "base" && !pairId && !backgrounded}
+            />
+            <ThreadContextUsageRecount
+              enabled={modelType === "base" && !pairId && !backgrounded}
+            />
+          </>
+        )}
         {onCompactionCountChange ? (
           <CompactionCountRegistrar onCountChange={onCompactionCountChange} />
         ) : null}

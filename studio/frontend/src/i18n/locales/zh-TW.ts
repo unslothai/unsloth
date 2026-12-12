@@ -1114,6 +1114,13 @@ export const zhTW = {
       chatOptions: "聊天選項",
       runOptions: "執行選項",
     },
+    splitView: {
+      open: "在分割檢視中開啟",
+      close: "關閉分割檢視",
+      closeWhileGenerating: "停止回覆後才能關閉此窗格",
+      paneLabel: "分割檢視聊天",
+      dropHere: "拖放到此處，在此聊天旁開啟",
+    },
     navigation: {
       newChat: "新聊天",
       returnToChat: "返回聊天",

@@ -1182,6 +1182,13 @@ export const nl = {
       chatOptions: "Chatopties",
       runOptions: "Uitvoeropties",
     },
+    splitView: {
+      open: "Openen in gesplitste weergave",
+      close: "Gesplitste weergave sluiten",
+      closeWhileGenerating: "Stop het antwoord om dit paneel te sluiten",
+      paneLabel: "Chat in gesplitste weergave",
+      dropHere: "Zet neer om naast deze chat te openen",
+    },
     navigation: {
       newChat: "Nieuwe chat",
       returnToChat: "Terug naar chat",

@@ -56,6 +56,8 @@ import {
   watchApprovalWaiting,
 } from "@/features/chat/utils/approval-waiting";
 import { keepOpenedChats, touchOpenedChat } from "@/features/chat/utils/opened-chats";
+import { openChatInSplit, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
+import { focusSplitComposer } from "@/features/chat/split-pane-status";
 import { liveThreadBranch } from "@/features/chat/utils/live-thread-head";
 import { isAssistantLocalThreadId } from "@/features/chat/utils/thread-ids";
 import {
@@ -110,6 +112,7 @@ import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
 import {
   ArchiveIcon,
   Cancel01Icon,
+  LayoutTwoColumnIcon,
   BadgeInfoIcon,
   ChefHatIcon,
   CloudIcon,
@@ -2136,7 +2139,19 @@ export function AppSidebar() {
   const setActiveThreadId = useChatRuntimeStore((s) => s.setActiveThreadId);
   const runningByThreadId = useChatRuntimeStore((s) => s.runningByThreadId);
   // Watched here, not by the tool cards: only the open chat mounts those.
-  const approvalWaitingThreadIds = useApprovalWaitingStore((s) => s.threadIds);
+  const waitingInStore = useApprovalWaitingStore((s) => s.threadIds);
+  // The chat beside the main one in a split view: on screen too, though not the route's chat.
+  const splitThreadIdInStore = useChatSplitStore((s) => s.split?.threadId ?? null);
+  const visibleSplitThreadId =
+    isChatRoute && !search.compare ? splitThreadIdInStore : null;
+  // The split chat's card is on screen too, so it waits nowhere else either.
+  const approvalWaitingThreadIds = useMemo(
+    () =>
+      visibleSplitThreadId && waitingInStore.has(visibleSplitThreadId)
+        ? new Set([...waitingInStore].filter((id) => id !== visibleSplitThreadId))
+        : waitingInStore,
+    [waitingInStore, visibleSplitThreadId],
+  );
   useEffect(() => watchApprovalWaiting(useChatRuntimeStore), []);
   // Shared with the thread's own Fork, so neither surface can post a second one.
   const forkInFlight = useForkInFlight((s) => s.forking);
@@ -2248,12 +2263,17 @@ export function AppSidebar() {
   const noteViewed = useChatNavigationStore((s) => s.noteViewed);
   const previousRunningByThreadIdRef = useRef<Record<string, boolean>>({});
   const activeVisibleThreadIds = useMemo(() => {
-    if (!activeThreadId) {
-      return [];
+    const visible: string[] = [];
+    if (activeThreadId) {
+      const activeItem = allChatItems.find((item) => item.id === activeThreadId);
+      visible.push(...(activeItem ? getSidebarItemThreadIds(activeItem) : [activeThreadId]));
     }
-    const activeItem = allChatItems.find((item) => item.id === activeThreadId);
-    return activeItem ? getSidebarItemThreadIds(activeItem) : [activeThreadId];
-  }, [activeThreadId, allChatItems]);
+    // A reply that ends in the split pane was watched, so it is not news.
+    if (visibleSplitThreadId && !visible.includes(visibleSplitThreadId)) {
+      visible.push(visibleSplitThreadId);
+    }
+    return visible;
+  }, [activeThreadId, allChatItems, visibleSplitThreadId]);
   const activeVisibleThreadIdKey = activeVisibleThreadIds.join("\n");
 
   const chatPriorityRank = useCallback(
@@ -4428,6 +4448,11 @@ export function AppSidebar() {
     clearSelection();
     clearChatNotifications(item);
     noteViewed(item.id);
+    // Already beside the main chat: opening it there too would run one chat in two views.
+    if (item.type === "single" && item.id === visibleSplitThreadId && focusSplitComposer()) {
+      closeMobileIfOpen();
+      return;
+    }
     navigateFromRow({
       to: "/chat",
       search:
@@ -5608,6 +5633,17 @@ export function AppSidebar() {
 
   /** Every action a chat row offers. Rendered into the 3-dot dropdown and, unchanged, into
    *  the row's right-click menu, so the two never drift apart. */
+  function openChatItemInSplit(item: SidebarItem) {
+    clearSelection();
+    openChatInSplit({
+      threadId: item.id,
+      projectId: item.projectId ?? null,
+      title: item.title,
+    });
+    // The split sits beside the chat view, so bring that view up when it is not on screen.
+    if (!isChatRoute || search.compare) navigateFromRow({ to: "/chat" });
+  }
+
   function renderChatRowMenuItems(item: SidebarItem, P: RowMenuParts) {
     const threadIds = getSidebarItemThreadIds(item);
     const isPinned = pinnedIdSet.has(item.id);
@@ -5627,8 +5663,24 @@ export function AppSidebar() {
       item.type === "compare"
         ? (item.threadIds ?? []).some((id) => Boolean(runningByThreadId[id]))
         : Boolean(runningByThreadId[item.id]);
+    // The main chat cannot also sit beside itself, and a compare chat already has two panes.
+    const splitDisabled =
+      (isChatRoute && !search.compare && search.thread === item.id) ||
+      item.id === visibleSplitThreadId;
     return (
       <>
+            {item.type === "single" && (
+              <>
+                <P.Item
+                  disabled={splitDisabled}
+                  onSelect={() => openChatItemInSplit(item)}
+                >
+                  <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={1.75} className="size-icon" />
+                  <span>{t("shell.splitView.open")}</span>
+                </P.Item>
+                <P.Separator />
+              </>
+            )}
             <P.Item
               onSelect={() => openRenameChat(item)}
             >
@@ -5861,6 +5913,8 @@ export function AppSidebar() {
                 section: list.section,
                 scope: list.scope,
                 projectId: item.projectId ?? null,
+                splittable: item.type === "single",
+                title: item.title,
               },
               orderedIds: list.orderIds ?? list.ids,
               sort: list.sort,
@@ -5882,7 +5936,8 @@ export function AppSidebar() {
               data-generating={isGenerating ? "true" : undefined}
               // Waiting on the user is not busy.
               aria-busy={(isGenerating && !awaitingApproval) || undefined}
-              isActive={activeThreadId === item.id}
+              isActive={activeThreadId === item.id || visibleSplitThreadId === item.id}
+              data-split={visibleSplitThreadId === item.id ? "true" : undefined}
               data-selected={selectedChatIds.has(item.id) ? "true" : undefined}
               className={buttonClass}
               onClick={(event) => {

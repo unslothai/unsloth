@@ -1123,6 +1123,13 @@ export const sv = {
       chatOptions: "Chattalternativ",
       runOptions: "Körningsalternativ",
     },
+    splitView: {
+      open: "Öppna i delad vy",
+      close: "Stäng delad vy",
+      closeWhileGenerating: "Stoppa svaret för att stänga den här panelen",
+      paneLabel: "Chatt i delad vy",
+      dropHere: "Släpp för att öppna bredvid den här chatten",
+    },
     navigation: {
       newChat: "Ny chatt",
       returnToChat: "Tillbaka till chatten",
