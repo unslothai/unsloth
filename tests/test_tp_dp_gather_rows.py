@@ -76,7 +76,6 @@ def test_empty_and_unsupported_backends_keep_the_list_gather(gloo_group, monkeyp
 
 @pytest.mark.parametrize("path", ["gather_into", "list"])
 def test_a_tensor_that_requires_grad_gathers_detached(gloo_group, monkeypatch, path):
-    # Trainer metrics (the loss, a router aux loss) can still require grad when gather_for_metrics sees them.
     if path == "list":
         monkeypatch.setattr(dist, "get_backend", lambda group = None: "mpi")
     leaf = torch.randn(3, requires_grad = True)
