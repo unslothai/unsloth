@@ -5870,8 +5870,8 @@ class FastBaseModel:
 
         if _get_quant_type(model_config) == "fp8":
             from ._fp8_experts_sm80 import fp8_experts_stay_fp8_below_sm89
-            try:
-                _fp8_weight_map = _load_fp8_weight_map(
+            def _fp8_weight_map():
+                return _load_fp8_weight_map(
                     model_name,
                     kwargs.get("local_files_only", False),
                     token,
@@ -5881,8 +5881,7 @@ class FastBaseModel:
                     variant = kwargs.get("variant"),
                     index_only = True,
                 )
-            except Exception:
-                _fp8_weight_map = None
+
             _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
                 model_config,
                 _fp8_weight_map,

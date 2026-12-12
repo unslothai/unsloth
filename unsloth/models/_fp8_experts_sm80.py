@@ -141,6 +141,9 @@ def fp8_experts_stay_fp8_below_sm89(
         block = quant.get("weight_block_size")
         if not (isinstance(block, (list, tuple)) and len(block) == 2):
             return False
+        # A callable index is read only here, so loads that fail a cheap check above never touch the Hub.
+        if callable(weight_map):
+            weight_map = weight_map()
         return _fp8_weights_are_experts_only(weight_map, quant.get("modules_to_convert") or ())
     except Exception:
         return False

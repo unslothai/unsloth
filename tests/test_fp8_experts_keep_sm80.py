@@ -12,7 +12,10 @@ fp8_quantizer = pytest.importorskip("transformers.quantizers.quantizer_finegrain
 from transformers.utils.quantization_config import FineGrainedFP8Config  # noqa: E402
 
 if "dequantize" not in FineGrainedFP8Config.__init__.__code__.co_varnames:
-    pytest.skip("transformers 4.x refuses FP8 below sm89", allow_module_level = True)
+    pytest.skip(
+        reason = "transformers 4.x refuses FP8 below sm89: no dequantize flip to undo",
+        allow_module_level = True,
+    )
 
 pytest.importorskip("unsloth_zoo.temporary_patches.moe_fp8_grouped")
 keep = importlib.import_module("unsloth.models._fp8_experts_sm80")
@@ -81,6 +84,29 @@ def test_off_by_default(gpu, monkeypatch):
     gpu((8, 0))
     monkeypatch.delenv("UNSLOTH_FP8_EXPERTS_KEEP_SM80")
     assert _decide(_Config()) is False
+
+
+def test_index_read_only_after_cheap_checks(gpu, monkeypatch):
+    calls = []
+
+    def weight_map():
+        calls.append(1)
+        return EXPERTS_ONLY
+
+    gpu((9, 0))
+    assert _decide(_Config(), weight_map) is False
+    gpu((8, 0))
+    monkeypatch.delenv("UNSLOTH_FP8_EXPERTS_KEEP_SM80")
+    assert _decide(_Config(), weight_map) is False
+    assert calls == []
+    monkeypatch.setenv("UNSLOTH_FP8_EXPERTS_KEEP_SM80", "1")
+    assert _decide(_Config(), weight_map) is True
+    assert calls == [1]
+
+    def unreadable():
+        raise OSError("offline")
+
+    assert _decide(_Config(), unreadable) is False
 
 
 def test_refusals(gpu, monkeypatch):
@@ -160,7 +186,9 @@ def test_real_qwen4_fp8_index_is_experts_only(gpu):
     # Index of the Qwen4-35B-A3B-FP8 layout: experts + MTP experts block-FP8, n-gram table per-tensor FP8.
     path = os.environ.get("UNSLOTH_TEST_QWEN4_FP8_INDEX")
     if not path or not os.path.exists(path):
-        pytest.skip("set UNSLOTH_TEST_QWEN4_FP8_INDEX to a Qwen4 FP8 model.safetensors.index.json")
+        pytest.skip(
+            reason = "real-checkpoint index check: set UNSLOTH_TEST_QWEN4_FP8_INDEX to a Qwen4 FP8 model.safetensors.index.json"
+        )
     gpu((8, 0))
     weight_map = json.load(open(path))["weight_map"]
     config = _Config(
