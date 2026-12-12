@@ -1074,8 +1074,6 @@ def test_a_failed_collapse_puts_the_parts_back_and_keeps_the_split(monkeypatch):
 
 
 class _NoStartServer:
-    """A replica process whose start fails like a child that could not load."""
-
     def __init__(self, trail, fail):
         self.trail, self.fail = trail, fail
 
@@ -1100,7 +1098,6 @@ def test_a_replica_that_never_starts_puts_the_split_back(monkeypatch, why):
     trail: list = []
     server = _NoStartServer(trail, cr.ReplicaFailure("RuntimeError: CUDA out of memory"))
     monkeypatch.setattr(cr, "ReplicaProcess", server)
-    # cuda:1 was free enough when priced; by the time the parts left it another job took it.
     monkeypatch.setattr(
         cr, "replica_card_limit_mib", lambda o: 9000 if why == "capacity" else 20000
     )
@@ -1121,7 +1118,6 @@ def test_a_replica_that_never_starts_puts_the_split_back(monkeypatch, why):
         pool._owner._start_replica(pool, lane, False)
     restored = ("restored", 1, ("text_encoder", "vae"))
     assert restored in trail
-    # The child is gone before the parts go back to its card.
     assert trail.index("stop") < trail.index(restored)
     assert pool.describe()["moved_to_primary"] == {}
 
@@ -1187,7 +1183,6 @@ def test_restoring_the_split_moves_the_parts_back_and_places_it_again(monkeypatc
     assert len(placed) == 1 and placed[0]["secondary_ordinal"] == 1
     assert placed[0]["names"] == ["text_encoder", "vae"] and str(placed[0]["primary"]) == "cuda:0"
 
-    # The card is still taken: the parts stay on the primary and the collapsed placement keeps working.
     trail.clear()
     placed.clear()
     pipe.components["vae"].fail = True

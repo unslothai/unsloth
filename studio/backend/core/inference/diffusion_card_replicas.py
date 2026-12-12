@@ -410,8 +410,7 @@ def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
 def restore_split_onto_secondary(
     pipe: Any, primary: Any, ordinal: int, moved: Sequence[str]
 ) -> bool:
-    """Put back what ``collapse_split_onto_primary`` moved off ``cuda:<ordinal>`` once no replica will use that card.
-    A failed move leaves the parts on the primary (the collapsed placement keeps working) and raises."""
+    """Undo ``collapse_split_onto_primary`` once no replica uses the card; a failure returns the parts to the primary and raises."""
     import torch
 
     from . import diffusion_multigpu as mg
@@ -772,7 +771,6 @@ class _PrimaryOwner:
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
         self._track_cancel = track_cancel
-        # restore_card(ordinal, moved): undoes free_card when the replica it made room for never started.
         self._restore_card = restore_card
         # Reserved before a retired server leaves its lane, so teardown waits for its card to be free.
         self._stopping_cond = threading.Condition()
@@ -821,7 +819,6 @@ class _PrimaryOwner:
     def _restore_after_failed_start(
         self, pool: "ImageReplicaPool", lane: Any, server: Any, moved: list[str]
     ) -> None:
-        """The replica never started: give its card's parts back to it, so the primary keeps the split it had."""
         if self._restore_card is None or pool.closed:
             return
         try:

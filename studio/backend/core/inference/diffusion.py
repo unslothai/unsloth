@@ -7725,7 +7725,6 @@ class DiffusionBackend:
         state: Any = None,
         primary: Optional[int] = None,
     ) -> bool:
-        """Undo ``_free_card_for_replica`` after the replica failed to start; nothing once ``state`` is not the current load."""
         from .diffusion_card_replicas import restore_split_onto_secondary
         with self._generate_lock, self._lock:
             current = self._state
