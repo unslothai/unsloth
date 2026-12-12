@@ -47,7 +47,7 @@ _TRAINER_KWARGS = frozenset(
     {"trainer_state", "completion_ids", "log_extra", "log_metric", "environments"}
 )
 # The bundled exact-answer rule's reference_extract.
-_HASH_ANSWER = re.compile(r"####\s*(.+?)\s*$", re.DOTALL | re.MULTILINE)
+_HASH_ANSWER = re.compile(r"####[ \t]*([^\n]+?)\s*\Z")
 
 
 class PythonRewardError(RuntimeError):
@@ -397,6 +397,8 @@ def _unlinked_open_bytes(pid: int, extra = ()) -> int:
             [lsof, "-nP", "+L1", "-a", "-p", ",".join(map(str, _worker_pids(pid, extra))), "-Fs"],
             capture_output = True,
             text = True,
+            encoding = "utf-8",
+            errors = "replace",
             timeout = 10,
             check = False,
         ).stdout
@@ -606,6 +608,7 @@ class RewardWorker:
                     "specs": self.specs,
                     "unsloth_helpers": _unsloth_helpers_path(),
                     "memory_limit_bytes": _reward_as_bytes,
+                    "sandbox": self._prepared.backend,
                 },
             )
             record = self._prepared.execution_record
