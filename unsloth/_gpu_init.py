@@ -1052,3 +1052,34 @@ if os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1":
 
     from .context_parallel import patch_sft_trainer
     patch_sft_trainer()
+
+from . import models as _models, save as _save, chat_templates as _chat_templates
+from . import tokenizer_utils as _tokenizer_utils, trainer as _trainer
+
+__all__ = [
+    name
+    for module in (_models, _save, _chat_templates, _tokenizer_utils, _trainer)
+    for name in module.__all__
+    if not name.startswith("_")
+]
+__all__ += [
+    "RawTextDataLoader",
+    "TextPreprocessor",
+    "load_ebook_dataset",
+    "check_python_modules",
+    "create_locked_down_function",
+    "execute_with_time_limit",
+    "Benchmarker",
+    "is_port_open",
+    "launch_openenv",
+    "is_hip",
+    "get_device_type",
+    "DEVICE_TYPE",
+    "DEVICE_TYPE_TORCH",
+    "DEVICE_COUNT",
+    "ALLOW_PREQUANTIZED_MODELS",
+    "__version__",
+]
+# Set per device type above, so not bound on every backend.
+__all__ += [name for name in ("SUPPORTS_BFLOAT16", "is_bf16_supported") if name in globals()]
+del _models, _save, _chat_templates, _tokenizer_utils, _trainer
