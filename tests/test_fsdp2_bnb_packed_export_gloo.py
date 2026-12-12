@@ -39,7 +39,7 @@ def _gathered_bytes(fn):
     from torch.utils._python_dispatch import TorchDispatchMode
 
     total = [0]
-    received = [0]  # list collectives (the packed path) this rank received into
+    received = [0]
 
     def nbytes(x):
         if torch.is_tensor(x):
@@ -191,7 +191,6 @@ def test_full_export_gathers_8bit_moments_packed():
             w = r[f"writer{writer}"]
             assert w["diff"] == [] and w["writer_has_float32"], (rank, writer, w)
             assert 0 < w["sent_packed"] * 3 < w["sent_dense"], (rank, writer, w)
-            # Only the checkpoint writer receives the packed moments.
             if rank == writer:
                 assert w["packed_received"] > 0, (rank, writer, w)
             else:
