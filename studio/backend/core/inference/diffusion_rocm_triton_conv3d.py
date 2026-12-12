@@ -243,7 +243,7 @@ def _free_bytes(torch: Any, device: Any) -> int:
 
 
 def _hip_oom(exc: BaseException) -> bool:
-    """Transient HIP allocation refusal (plain RuntimeError): no verdict, the shape stays retryable."""
+    """Transient HIP allocation refusal: no verdict, the shape stays retryable."""
     if not isinstance(exc, RuntimeError):
         return False
     msg = str(exc).lower()
