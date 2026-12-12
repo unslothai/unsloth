@@ -536,9 +536,7 @@ def test_a_cache_only_disk_diagnostic_never_asks_the_hub(monkeypatch, how):
         monkeypatch.setattr(hc, "HF_HUB_OFFLINE", True)
         note = tpq.disk_full_detail(text, src, downloading = True)
     assert _CountingApi.calls == []
-    # A real local ENOSPC is still reported from the local free space.
     assert note is not None and "4.0 GB is free" in note and "needs" not in note
-    # Online, the size lookup is unchanged.
     monkeypatch.setattr(hc, "HF_HUB_OFFLINE", False)
     note = tpq.disk_full_detail(text, src, downloading = True, local_files_only = False)
     assert len(_CountingApi.calls) == 1 and "9.3 GB" in note

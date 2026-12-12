@@ -2535,8 +2535,7 @@ def disk_full_detail(
     downloading: bool = False,
     local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
-    """Note when ``failure`` is a full disk; ``downloading``: short free space counts (hf_xet: "receiver dropped").
-    Cache-only (``local_files_only``, the load's cache-only scope, or HF_HUB_OFFLINE) never asks the Hub for the size."""
+    """Note when ``failure`` is a full disk; ``downloading`` also counts short free space (hf_xet: "receiver dropped")."""
     matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
     if not matched and not downloading:
         return None
