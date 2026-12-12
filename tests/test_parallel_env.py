@@ -983,22 +983,34 @@ class Muon(torch.optim.SGD):
     """A Muon outside torch.optim: whether it reads the local shard or the DTensor is unknown."""
 
 
+class Muon_8bit(torch.optim.SGD):
+    """A third-party 8-bit Muon class named like Unsloth's optim name."""
+
+
+class UnslothMuon_8bit(torch.optim.SGD):
+    """A third-party class colliding with Unsloth's internal 8-bit Muon capability name."""
+
+
 def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     from unsloth import parallel_capabilities as caps
 
     muon = Muon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    muon_8bit_ext = Muon_8bit([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    unsloth_8bit_ext = UnslothMuon_8bit([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
     adamw = torch.optim.AdamW([torch.nn.Parameter(torch.randn(4, 4))])
     torch_muon = torch.optim.Muon([torch.nn.Parameter(torch.randn(4, 4))])
     for what in ("fsdp2", "tp"):
-        with pytest.raises(
-            NotImplementedError,
-            match = r"^Unsloth: fsdp2 / tp x optimizer: Muon .*Instead: torch.optim.Muon",
-        ):
-            caps.refuse_shard_unaware_optimizer(muon, what)
+        for ext in (muon, muon_8bit_ext, unsloth_8bit_ext):
+            with pytest.raises(
+                NotImplementedError,
+                match = r"^Unsloth: fsdp2 / tp x optimizer: Muon .*Instead: torch.optim.Muon",
+            ):
+                caps.refuse_shard_unaware_optimizer(ext, what)
         caps.refuse_shard_unaware_optimizer(adamw, what)
         # torch.optim.Muon steps DTensor shards as whole matrices (tests/test_optim_muon_dtensor_gloo.py), as before.
         caps.refuse_shard_unaware_optimizer(torch_muon, what)
     caps.check(_q(dp = 2, optim = "muon"))  # DDP holds whole matrices
+    caps.check(_q(dp = 2, optim = "muon_8bit"))
     from unsloth.models import fsdp2_native
 
     from unsloth.optimizers.muon import UnslothMuon
@@ -1006,13 +1018,16 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     ours = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
     ours_8bit = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1, momentum_8bit = True)
     caps.refuse_shard_unaware_optimizer(ours, "fsdp2")
+    caps.refuse_shard_unaware_optimizer(ours_8bit, "fsdp2")
     caps.refuse_shard_unaware_optimizer("muon", "fsdp2")
+    caps.refuse_shard_unaware_optimizer("muon_8bit", "fsdp2")
     fsdp2_native._refuse_bnb_optimizer_instance(ours)
+    fsdp2_native._refuse_bnb_optimizer_instance(ours_8bit)
     for optimizer, what in (
         (ours, "tp"),
         ("muon", "tp"),
-        (ours_8bit, "fsdp2"),
-        ("muon_8bit", "fsdp2"),
+        (ours_8bit, "tp"),
+        ("muon_8bit", "tp"),
     ):
         with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
             caps.refuse_shard_unaware_optimizer(optimizer, what)
@@ -1020,12 +1035,17 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
         optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
     )
     assert caps._optimizer_name(marked) == "muon_8bit"
+    assert caps._optimizer_name(None, ours_8bit) == "unslothmuon_8bit"
     assert caps._optimizer_name(None, muon) != "muon"
+    assert caps._optimizer_name(None, muon_8bit_ext) != "muon_8bit"
+    assert caps._optimizer_name(None, unsloth_8bit_ext) != "unslothmuon_8bit"
 
     with pytest.raises(NotImplementedError, match = "Muon"):
         fsdp2_native._refuse_bnb_optimizer_instance(
             muon
         )  # every native FSDP2 optimizer hook calls it
+    with pytest.raises(NotImplementedError, match = "Muon"):
+        fsdp2_native._refuse_bnb_optimizer_instance(muon_8bit_ext)
     fsdp2_native._refuse_bnb_optimizer_instance(torch_muon)
 
 
@@ -1033,6 +1053,7 @@ def test_a_shard_unaware_muon_is_refused_before_native_fsdp2_shards(clean_env):
     import transformers
 
     from unsloth.models import _utils
+    from unsloth.optimizers.muon import UnslothMuon
 
     clean_env.setenv("UNSLOTH_FSDP2", "1")
     clean_env.setenv("WORLD_SIZE", "2")
@@ -1055,6 +1076,33 @@ def test_a_shard_unaware_muon_is_refused_before_native_fsdp2_shards(clean_env):
     _utils._parallel_capabilities_pre(
         Plain(), Plain.__init__, (), {"optimizers": (torch_muon, None)}, None
     )
+    ours_8bit = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1, momentum_8bit = True)
+    _utils._parallel_capabilities_pre(
+        Plain(), Plain.__init__, (), {"optimizers": (ours_8bit, None)}, None
+    )
+    for training_args in (
+        types.SimpleNamespace(optim = "muon_8bit", optim_args = None),
+        types.SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"),
+        types.SimpleNamespace(
+            optim = "adamw_torch_fused", optim_args = "unsloth_muon=1,momentum_8bit=true"
+        ),
+    ):
+        _utils._parallel_capabilities_pre(
+            Plain(), Plain.__init__, (), {"args": training_args}, None
+        )
+    clean_env.setenv("UNSLOTH_TP_SIZE", "2")
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
+        _utils._parallel_capabilities_pre(
+            Plain(),
+            Plain.__init__,
+            (),
+            {
+                "args": types.SimpleNamespace(
+                    optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
+                )
+            },
+            None,
+        )
 
 
 def test_adafactor_is_refused_on_native_fsdp2_shards():

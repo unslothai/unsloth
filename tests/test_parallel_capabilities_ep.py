@@ -465,7 +465,7 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
 
 @pytest.mark.parametrize(
     "optim",
-    ["muon", "torch.optim.muon", "unslothmuon", "adafactor"],
+    ["muon", "muon_8bit", "torch.optim.muon", "unslothmuon", "unslothmuon_8bit", "adafactor"],
 )
 @pytest.mark.parametrize(
     "trained",

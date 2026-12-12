@@ -150,8 +150,8 @@ def _cp_router_aux_formed(q) -> bool:
     )
 
 
-# Muons whose FSDP2 row shards are gathered to an owner rank (full momentum only).
-FSDP2_MUONS = ("muon", "unslothmuon")
+# Muons whose FSDP2 row shards are gathered to an owner rank (float32 and 8-bit momentum).
+FSDP2_MUONS = ("muon", "muon_8bit", "unslothmuon", "unslothmuon_8bit")
 
 
 RULES = (
@@ -323,9 +323,9 @@ RULES = (
         and (q.tp > 1 or (q.fsdp2 and q.optim not in FSDP2_MUONS)),
         "Muon orthogonalizes each weight matrix, and every rank holds only a shard of it, so a Muon that "
         "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers each FSDP2 row "
-        "shard to one owner rank; its 8-bit momentum and tensor parallel shards are not gathered",
-        "torch.optim.Muon (it steps DTensor shards as whole matrices), optim = 'muon' under FSDP2, "
-        "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for another Muon",
+        "shard to one owner rank (float32 and 8-bit momentum); tensor parallel shards are not gathered",
+        "torch.optim.Muon (it steps DTensor shards as whole matrices), optim = 'muon' / 'muon_8bit' under "
+        "FSDP2, adamw_torch / adamw_8bit, or DDP (dp without fsdp) for another Muon",
     ),
     Rule(
         "fsdp2 x optimizer",
