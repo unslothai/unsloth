@@ -66,7 +66,7 @@ export function EditorSection({
         <HugeiconsIcon
           icon={ChevronDownStandardIcon}
           strokeWidth={1.75}
-          className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-180")}
+          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !open && "-rotate-90 rtl:rotate-90")}
         />
       </button>
       {open ? <div className="flex flex-col gap-4 px-5 pb-5">{children}</div> : null}

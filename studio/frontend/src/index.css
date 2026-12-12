@@ -7940,7 +7940,7 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
 html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page .elevated-card:has(> [class~="bg-card"]) {
   clip-path: inset(0 1px 1px 0 round var(--radius-2xl));
 }
-/* Stat strips nested inside a glass card: one pane, not a band of stacked fills with a rim per cell. */
+/* Nested stat cells share the card's glass instead of stacking fills. */
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page .elevated-card > :has(> [class~="bg-card"]) {
   background-color: transparent;
   clip-path: inset(0 1px 1px 0);
@@ -7952,7 +7952,6 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="pag
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-/* Edit-mode controls float over the wallpaper. */
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] > [data-slot="sidebar-inset"] .monitor-page [data-monitor-frame-controls] {
   background-color: var(--page-glass-card-fill, color-mix(in srgb, var(--glass-composer-fill) 80%, transparent));
   box-shadow: var(--page-glass-edge, inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent));
