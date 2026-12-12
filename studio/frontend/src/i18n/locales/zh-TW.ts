@@ -5052,6 +5052,8 @@ export const zhTW = {
       prefetchDepth: "預先擷取深度",
       prefetchDepthTooltip:
         "在執行中的層之前預先複製多少個已卸載的層。「自動」從 1 開始，只有在明顯減少等待複製的時間時才維持較深的緩衝池。",
+      offloadExpertLoraLowerRank: "降低專家 LoRA 秩",
+      offloadExpertLoraLowerRankTooltip: "使用自動卸載的 MoE 模型：當任何卸載層數都無法在專家層上為此 LoRA 秩留出空間時，以秩 8 或 4 訓練專家層，而不是跳過它們。更新尺度相同，可訓練參數更多，每步更慢。",
       offloadPanelTitle: "已卸載的層",
       offloadPanelGpu: "在 GPU 上",
       offloadPanelHost: "在系統 RAM 中",

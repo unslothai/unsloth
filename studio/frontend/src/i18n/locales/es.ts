@@ -5056,6 +5056,8 @@ export const es = {
       offloadVramBudgetGpu: "Presupuesto de VRAM GPU {index} (GiB)",
       prefetchDepth: "Profundidad de precarga",
       prefetchDepthTooltip: "Cuántas capas descargadas se copian antes de la que se ejecuta. Auto empieza en 1 y solo mantiene más si reduce de forma medible la espera de copias.",
+      offloadExpertLoraLowerRank: "Rango LoRA menor para expertos",
+      offloadExpertLoraLowerRankTooltip: "Modelos MoE con descarga automática: si ningún número de capas descargadas deja espacio para este rango LoRA en las capas de expertos, se entrenan con rango 8 o 4 en lugar de omitirlas. Misma escala de actualización, más parámetros entrenables, pasos más lentos.",
       offloadPanelTitle: "Capas descargadas",
       offloadPanelGpu: "En la GPU",
       offloadPanelHost: "En la RAM del sistema",

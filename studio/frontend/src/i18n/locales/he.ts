@@ -5062,6 +5062,8 @@ export const he = {
       offloadWholeCard: "הכרטיס כולו",
       prefetchDepth: "עומק טעינה מוקדמת",
       prefetchDepthTooltip: "כמה שכבות מועברות מועתקות מראש לפני השכבה שרצה. אוטומטי מתחיל ב-1 ושומר מאגר עמוק יותר רק כל עוד הוא מקצר בפועל את ההמתנה להעתקות.",
+      offloadExpertLoraLowerRank: "דרגת LoRA נמוכה יותר למומחים",
+      offloadExpertLoraLowerRankTooltip: "מודלי MoE עם העברה אוטומטית: כשאף מספר של שכבות מועברות לא משאיר מקום לדרגת LoRA זו בשכבות המומחים, הן מאומנות בדרגה 8 או 4 במקום לדלג עליהן. אותו קנה מידה לעדכון, יותר פרמטרים לאימון, צעדים איטיים יותר.",
       offloadPanelTitle: "שכבות שהועברו",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "כרטיס לא ידוע",

@@ -5011,6 +5011,8 @@ export const en = {
       offloadVramBudgetGpu: "GPU {index} VRAM budget (GiB)",
       prefetchDepth: "Prefetch depth",
       prefetchDepthTooltip: "How many offloaded layers are copied ahead of the one running. Auto starts at 1 and keeps a deeper pool only while it measurably cuts waiting on copies.",
+      offloadExpertLoraLowerRank: "Lower expert LoRA rank",
+      offloadExpertLoraLowerRankTooltip: "MoE models with Auto offload: when no number of offloaded layers leaves room for this LoRA rank on the expert layers, train them at rank 8 or 4 instead of skipping them. Same update scale, more trainable parameters, slower steps.",
       offloadPanelTitle: "Offloaded layers",
       offloadPanelGpu: "On GPU",
       offloadPanelHost: "In system RAM",

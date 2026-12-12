@@ -5192,6 +5192,8 @@ export const sv = {
       offloadWholeCard: "hela kortet",
       prefetchDepth: "Förhämtningsdjup",
       prefetchDepthTooltip: "Hur många avlastade lager som kopieras i förväg före det som körs. Auto börjar på 1 och behåller en djupare pool bara så länge den mätbart minskar väntan på kopior.",
+      offloadExpertLoraLowerRank: "Lägre LoRA-rang för experter",
+      offloadExpertLoraLowerRankTooltip: "MoE-modeller med automatisk avlastning: när inget antal avlastade lager lämnar plats för denna LoRA-rang på expertlagren tränas de med rang 8 eller 4 i stället för att hoppas över. Samma uppdateringsskala, fler träningsbara parametrar, långsammare steg.",
       offloadPanelTitle: "Avlastade lager",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Okänt kort",

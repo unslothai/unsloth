@@ -381,6 +381,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_layers": values.get("offload_layers"),
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
+        "offload_expert_lora_lower_rank": bool(values.get("offload_expert_lora_lower_rank")),
         "prefetch_depth": values.get("prefetch_depth") or 2,
         "gguf_int8_base": values.get("gguf_int8_base") or "auto",
         "lora_base_precision": values.get("lora_base_precision") or "default",

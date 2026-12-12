@@ -650,6 +650,14 @@ class TrainingStartRequest(BaseModel):
         le = 4096,
         description = "VRAM this run may use, in GiB; offload_layers = 'auto' sizes to it",
     )
+    offload_expert_lora_lower_rank: bool = Field(
+        False,
+        description = "With offload_layers = 'auto' on an MoE model: when no layer count leaves room for the requested "
+        "LoRA rank on the expert stacks, train them at the highest lower rank that fits (8, then 4) with the same "
+        "update scale instead of adapters on the attention / dense linears only "
+        "(UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK). More trainable parameters, slower steps. Off by default; "
+        "needs an Unsloth that applies the planned rank",
+    )
     offload_vram_gb_per_device: Optional[List[Optional[Annotated[float, Field(gt = 0, le = 4096)]]]] = (
         Field(
             None,

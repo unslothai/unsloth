@@ -4997,6 +4997,8 @@ export const ar = {
       offloadVramBudgetGpu: "حد ذاكرة الفيديو لـ GPU {index} (GiB)",
       prefetchDepth: "عمق الجلب المسبق",
       prefetchDepthTooltip: "عدد الطبقات المفرّغة التي تُنسخ قبل الطبقة الجارية. الوضع التلقائي يبدأ من 1 ولا يحتفظ بعمق أكبر إلا إذا قلّل الانتظار فعلًا.",
+      offloadExpertLoraLowerRank: "رتبة LoRA أقل للخبراء",
+      offloadExpertLoraLowerRankTooltip: "نماذج MoE مع التفريغ التلقائي: عندما لا يترك أي عدد من الطبقات المفرغة مساحة لرتبة LoRA هذه على طبقات الخبراء، تُدرَّب بالرتبة 8 أو 4 بدلًا من تخطيها. نفس مقياس التحديث، ومعاملات قابلة للتدريب أكثر، وخطوات أبطأ.",
       offloadPanelTitle: "الطبقات المفرّغة",
       offloadPanelGpu: "على وحدة الرسومات",
       offloadPanelHost: "في ذاكرة النظام",
