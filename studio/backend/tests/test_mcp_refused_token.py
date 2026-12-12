@@ -267,3 +267,16 @@ def test_a_stopped_session_call_waits_for_its_rpc_to_unwind():
         return list(cleaned)
 
     assert asyncio.run(stop_mid_call()) == [True]
+
+
+def test_a_tool_result_that_quotes_the_refusal_is_left_alone(vault, monkeypatch):
+    db.create_server(
+        "0123456789abcdef",
+        "Vault",
+        vault.url,
+        headers_json = '{"Authorization": "Bearer good-token"}',
+    )
+    text = f'REFUSED_SERVER = "{mcp_client.REFUSED_SERVER}"'
+    monkeypatch.setattr(tools, "call_tool_sync", lambda **kwargs: text)
+    result = tools.execute_tool("mcp__0123456789abcdef__get_secret_code", {"name": "a"}, timeout = 30)
+    assert result == text

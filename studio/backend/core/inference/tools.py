@@ -16134,8 +16134,10 @@ def execute_tool(
             editor = EDITORS.get(server.get("builtin_id") or "")
             if editor is not None:
                 result += f" {editor.not_ready}"
-        elif isinstance(result, str) and REFUSED_SERVER in result:
-            result = result.replace(REFUSED_SERVER, f"'{display}' refused")
+        elif isinstance(result, str) and result.startswith(
+            f"Error: MCP tool '{tool_name}' did not run: {REFUSED_SERVER}"
+        ):
+            result = result.replace(REFUSED_SERVER, f"'{display}' refused", 1)
         if mcp_image is not None and isinstance(result, str):
             # Returned images may be resized copies of the user's; none of them reach the model on this call.
             result, returned_images, _ = result.partition(MCP_IMAGES_SENTINEL)
