@@ -16469,6 +16469,25 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
+    """Leaves the regex fullmatches on ANY routed expert path, either as the expert leaf itself
+    (``layers.<i>.mlp.experts.gate_proj``) or as the bare MLP leaf it stands for (``layers.<i>.mlp.gate_proj``).
+    None when the regex does not compile (callers keep their previous answer)."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return None
+    reachable = set()
+    for leaf in _MOE_BROAD_MLP_TARGETS:
+        for path in expert_paths:
+            bare = path[: -len("experts.")] if path.endswith("experts.") else path
+            if pattern.fullmatch(path + leaf) or pattern.fullmatch(bare + leaf):
+                reachable.add(leaf)
+                break
+    return frozenset(reachable)
+
+
 def _moe_regex_names_mlp_leaf(target_modules) -> bool:
     return isinstance(target_modules, str) and any(
         re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
@@ -16492,7 +16511,10 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
-        return named
+        # A leaf named under a sibling module of the experts (".*mlp\\.shared_expert\\.(gate_proj|up_proj)") is not
+        # expert intent: keep a named leaf only when the regex reaches it on an expert path or on the bare MLP path.
+        reachable = _moe_regex_reachable_mlp_leaves(target_modules, _moe_expert_paths(model))
+        return named & reachable if reachable is not None else named
     # A generic projection under an mlp path (".*mlp.*proj"): any proj occurrence that is not an attention leaf name.
     if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
         return set(_MOE_BROAD_MLP_TARGETS)

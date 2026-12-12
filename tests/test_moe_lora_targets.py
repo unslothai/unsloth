@@ -764,11 +764,9 @@ def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     )
     matched = [name for name, _ in model.named_modules() if re.fullmatch(regex, name)]
     assert matched and not any(".mlp." in name for name in matched)
-    # Read as text it still asks for the experts: this is what get_peft_model used to hand to detection.
-    assert get_moe_target_parameters(model, regex) == [
-        "mlp.experts.gate_up_proj",
-        "mlp.experts.down_proj",
-    ]
+    # Its gate/up/down leaves sit under the attention block only, so even read as text it no longer reaches the
+    # experts (it used to, and that is what get_peft_model used to hand to detection).
+    assert get_moe_target_parameters(model, regex) is None
     for flags in (
         dict(finetune_mlp_modules = False, finetune_language_layers = True),
         dict(finetune_mlp_modules = True, finetune_language_layers = False),
@@ -779,3 +777,23 @@ def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     # Both families in scope, or a regex the caller wrote: read as before.
     assert _select_moe_detection_targets(None, regex, auto_regex = True) is regex
     assert _select_moe_detection_targets(None, regex, finetune_mlp_modules = False) is regex
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        # gate/up/down named only under the shared expert (Qwen2-MoE / Qwen3.5-MoE style shared_expert sibling).
+        r".*\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.shared_expert\.(gate_proj|up_proj|down_proj))",
+        r".*mlp\.shared_experts?\.(gate_proj|up_proj|down_proj)",
+    ],
+)
+def test_shared_expert_scoped_regex_does_not_discover_moe_parameters(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(_FakeMoeModel(), target_modules) is None
+
+
+def test_regex_naming_both_shared_and_routed_experts_still_discovers_them():
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(
+        _FakeMoeModel(), r".*mlp\.(shared_expert|experts)\.(gate_proj|up_proj|down_proj)"
+    ) == ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
