@@ -817,8 +817,7 @@ def test_reverse_kl_frozen_half_head_scores_fp32_rows(beta, trainable, expect, m
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("trainable", [False, True])
 def test_shift_only_saves_native_hidden_rows(monkeypatch, dtype, trainable):
-    # _GatheredLogits promotes each tile itself, so the support-shift route must not save an fp32
-    # copy of every hidden row (2x the 16-bit states) for backward.
+    # The route must not save an fp32 copy of every hidden row for backward.
     monkeypatch.setattr(usd, "_gather_chunk", lambda n_rows, K, H: 3)
     B, T, K = 2, 5, 6
     g = torch.Generator().manual_seed(11)
@@ -844,7 +843,6 @@ def test_shift_only_saves_native_hidden_rows(monkeypatch, dtype, trainable):
     assert not any(t.dtype == torch.float32 and t.shape == (B * T, H) for t in saved), [
         (t.dtype, tuple(t.shape)) for t in saved
     ]
-    # Same numbers as promoting every row up front.
     ref, ref_h, ref_grads, _ = run(hidden.float())
     assert torch.equal(out, ref)
     assert torch.equal(grad_h, ref_h.to(dtype))
