@@ -131,6 +131,15 @@ def test_unmeasured_arches_keep_rocblas(arches):
     assert decide(cfg(), B4, torch_module = fake_torch(arches = arches))[0] == {}
 
 
+@pytest.mark.parametrize("attr", ["gcn_arch_name", "arch_name", "gfx_arch_name"])
+def test_arch_read_from_sdk_wheel_spellings(attr):
+    # AMD SDK / Radeon wheels leave gcnArchName empty and carry the arch under another name.
+    props = types.SimpleNamespace(gcnArchName = "", **{attr: "GFX1151:xnack-"})
+    torch_module = fake_torch()
+    torch_module.cuda.get_device_properties = lambda i: props
+    assert decide(cfg(), B4, torch_module = torch_module)[0] == {rbe.ENV: "1"}
+
+
 def test_old_hip_keeps_rocblas():
     assert decide(cfg(), B4, torch_module = fake_torch(hip = "7.12.1"))[0] == {}
     assert decide(cfg(), B4, torch_module = fake_torch(hip = "garbage"))[0] == {}

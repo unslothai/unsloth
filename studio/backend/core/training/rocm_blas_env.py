@@ -65,15 +65,11 @@ def _visible_rocm_arches(torch_module: Any) -> list[str]:
         cuda = torch_module.cuda
         if not cuda.is_available():
             return []
+        # Same spellings as hardware detection: gcnArchName alone is empty on AMD SDK / Radeon wheels.
+        from utils.hardware.hardware import _props_gfx_arch
+
         count = max(int(cuda.device_count()), 1)
-        return sorted(
-            {
-                str(getattr(cuda.get_device_properties(i), "gcnArchName", "") or "")
-                .split(":")[0]
-                .strip()
-                for i in range(count)
-            }
-        )
+        return sorted({_props_gfx_arch(cuda.get_device_properties(i)) for i in range(count)})
     except Exception:
         return []
 
