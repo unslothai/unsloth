@@ -803,6 +803,20 @@ def _cpu_cp_requested(args, kwargs) -> bool:
     return env_cp_size() > 1
 
 
+def _cpu_ulysses_collate(collator, examples):
+    # Module-level, not a closure: the partial over it must pickle for spawn DataLoader workers.
+    from .utils.packing import _mask_padding_free_boundary_labels
+
+    batch = type(collator).torch_call(collator, examples)
+    if "seq_lengths" in examples[0]:
+        lengths = [n for row in examples for n in row["seq_lengths"]]
+    else:
+        lengths = [len(row["input_ids"]) for row in examples]
+    batch["packed_seq_lengths"] = torch.tensor(lengths, dtype = torch.int32)
+    _mask_padding_free_boundary_labels(batch)
+    return batch
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.
@@ -854,6 +868,26 @@ def _install_cpu_context_parallel():
             # context_parallel_size = 1 / None opts out, but stock TRL still rejects the keyword.
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
         init(self, *args, **kwargs)
+        manager = getattr(self, "_context_parallel_manager", None)
+        if manager is not None and manager.backend == "ulysses":
+            collator = getattr(self, "data_collator", None)
+            config = getattr(self, "args", None)
+            bfd = getattr(config, "packing", False) and getattr(
+                config, "packing_strategy", None
+            ) in ("bfd", "bfd_split")
+            if bfd or getattr(collator, "padding_free", False):
+                try:
+                    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+                except ImportError:
+                    DataCollatorForLanguageModeling = None
+                if (
+                    DataCollatorForLanguageModeling is not None
+                    and type(collator) is DataCollatorForLanguageModeling
+                    and "torch_call" not in vars(collator)
+                ):
+                    # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
+                    collator.padding_free = True
+                    collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
         if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
             try:
                 _cpu_run_report().install_memory_report(self, cpu = True)

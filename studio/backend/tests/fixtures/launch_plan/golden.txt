@@ -47,9 +47,11 @@ cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r32|auto  c=262144 np=4 b=- ub=1120 kv=-/
 cuda-linux|inkling2_mini_q4kxl|v06|g3|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v06|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v08|g3|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=auto share=- cram=1052 ckpt=10 load=none mmproj=mmproj-F16.gguf
+cuda-linux|inkling2_mini_q4kxl|v08|g3|r64|x8c64  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=- share=- cram=- ckpt=20 load=none mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v08|g4|r16|auto  c=30720 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=905 ngl=- ncmoe=- moe=- share=- cram=- ckpt=6 load=- mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v08|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=auto share=- cram=1052 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=20 load=none mmproj=mmproj-F16.gguf
+cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|x8c64  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=891 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=20 load=none mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v10|g3|r32|auto  c=43520 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=878 ngl=- ncmoe=- moe=auto share=- cram=2662 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v10|g4|r32|auto  c=43520 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=878 ngl=- ncmoe=- moe=auto share=- cram=2662 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-linux|inkling2_mini_q4kxl|v12|g3|r32|auto  c=56064 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=872 ngl=- ncmoe=- moe=auto share=- cram=4203 ckpt=10 load=none mmproj=mmproj-F16.gguf
@@ -185,7 +187,9 @@ cuda-win|gemma4_26b_a4b_q4kxl|v24|g4|r64|auto  c=139264 np=1 b=- ub=1120 kv=-/- 
 cuda-win|gemma4_26b_a4b_q4kxl|v32|g4|r32|auto  c=262144 np=4 b=- ub=1120 kv=-/- fa=on spec=mtp:2+md fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=2 load=none mmproj=mmproj-F16.gguf
 cuda-win|inkling2_mini_q4kxl|v06|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1403 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
 cuda-win|inkling2_mini_q4kxl|v08|g3|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1403 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
+cuda-win|inkling2_mini_q4kxl|v08|g3|r64|x8c64  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1403 ngl=- ncmoe=- moe=- share=- cram=- ckpt=20 load=none mmproj=mmproj-F16.gguf
 cuda-win|inkling2_mini_q4kxl|v08|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1403 ngl=- ncmoe=- moe=- share=- cram=- ckpt=10 load=- mmproj=mmproj-F16.gguf
+cuda-win|inkling2_mini_q4kxl|v08|g4|r64|x8c64  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1403 ngl=- ncmoe=- moe=- share=- cram=- ckpt=20 load=none mmproj=mmproj-F16.gguf
 cuda-win|inkling2_mini_q4kxl|v10|g4|r32|auto  c=38656 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1393 ngl=- ncmoe=- moe=auto share=- cram=7970 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-win|inkling2_mini_q4kxl|v12|g3|r32|auto  c=51968 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1386 ngl=- ncmoe=- moe=auto share=- cram=3246 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-win|inkling2_mini_q4kxl|v12|g4|r16|auto  c=51968 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=1386 ngl=- ncmoe=- moe=- share=- cram=- ckpt=6 load=- mmproj=mmproj-F16.gguf
