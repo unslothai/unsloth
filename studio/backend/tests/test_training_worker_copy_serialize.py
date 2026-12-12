@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LLM training worker does not inherit Studio's own AMD_SERIALIZE_COPY=3 default. CPU only, no torch."""
-
 from __future__ import annotations
 
 import ast
@@ -30,7 +28,6 @@ def test_studio_default_becomes_explicit_zero():
         PAL_DISABLE_SDMA_ENV: "1",
     }
     assert training_worker_copy_serialize_env(env) == {AMD_SERIALIZE_COPY_ENV: "0"}
-    # The parent's env is not touched; PAL_DISABLE_SDMA is never part of the override.
     assert env == {
         AMD_SERIALIZE_COPY_ENV: "3",
         AMD_SERIALIZE_COPY_MARKER_ENV: "1",
@@ -41,9 +38,9 @@ def test_studio_default_becomes_explicit_zero():
 @pytest.mark.parametrize(
     "env",
     [
-        {},  # Linux, macOS, CUDA, CPU: Studio never set it
-        {AMD_SERIALIZE_COPY_ENV: "3"},  # the user's own 3
-        {AMD_SERIALIZE_COPY_ENV: "1", AMD_SERIALIZE_COPY_MARKER_ENV: "1"},  # changed after startup
+        {},
+        {AMD_SERIALIZE_COPY_ENV: "3"},
+        {AMD_SERIALIZE_COPY_ENV: "1", AMD_SERIALIZE_COPY_MARKER_ENV: "1"},
         {AMD_SERIALIZE_COPY_ENV: "0"},
         {AMD_SERIALIZE_COPY_MARKER_ENV: "1"},
     ],
@@ -61,7 +58,6 @@ def test_never_raises():
 
 
 def test_startup_default_round_trip(monkeypatch):
-    """main.py's default on Windows ROCm is exactly what the worker override recognises."""
     monkeypatch.delenv(AMD_SERIALIZE_COPY_ENV, raising = False)
     monkeypatch.delenv(AMD_SERIALIZE_COPY_MARKER_ENV, raising = False)
     import os
@@ -72,7 +68,6 @@ def test_startup_default_round_trip(monkeypatch):
 
 
 def test_worker_side_reapply_keeps_the_zero():
-    """core.inference re-applies the defaults on import in the worker: the explicit 0 must survive it."""
     env = {AMD_SERIALIZE_COPY_ENV: "0", AMD_SERIALIZE_COPY_MARKER_ENV: "1"}
     apply_windows_rocm_runtime_defaults(env, platform = "win32", torch_version = ROCM)
     assert env[AMD_SERIALIZE_COPY_ENV] == "0"
@@ -94,8 +89,6 @@ def _functions_calling(tree, callee):
 
 
 def test_every_training_worker_spawn_applies_the_override():
-    """Each function that spawns the training worker through child_environment_for_spawn adds the override
-    to the env it passes, before the spawn (first spawn and the Xet respawn)."""
     tree = ast.parse(TRAINING.read_text(encoding = "utf-8"))
     spawners = _functions_calling(tree, "child_environment_for_spawn")
     assert len(spawners) >= 2

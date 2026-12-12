@@ -41,12 +41,7 @@ def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
 
 
 def training_worker_copy_serialize_env(environ: Optional[MutableMapping[str, str]] = None) -> dict:
-    """Env for an LLM training worker: ``AMD_SERIALIZE_COPY=0`` when the inherited 3 is Studio's own default.
-
-    3 waits on every copy, which made a Windows gfx1151 Qwen3-1.7B LoRA step 13% slower with bit-identical
-    weights; ``PAL_DISABLE_SDMA`` (the copy-ordering fix) stays. An explicit 0, not a removal, since
-    ``core.inference`` re-applies the default to an env without it. A user's value is kept. Never raises.
-    """
+    """Explicit ``AMD_SERIALIZE_COPY=0``, not removal (core.inference re-applies it); 3 made a LoRA step 13% slower."""
     env = os.environ if environ is None else environ
     try:
         if (
