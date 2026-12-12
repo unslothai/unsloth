@@ -15,7 +15,7 @@ import torch
 
 generation_utils = pytest.importorskip("transformers.generation.utils")
 if not hasattr(generation_utils, "DeferredStopCheck"):
-    pytest.skip("transformers < 5.17 has no DeferredStopCheck", allow_module_level = True)
+    pytest.skip(reason = "transformers < 5.17 has no DeferredStopCheck", allow_module_level = True)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -37,8 +37,13 @@ def dg(monkeypatch):
 
 
 class _Cache:
-    def __init__(self, croppable):
+    def __init__(
+        self,
+        croppable,
+        layers = (),
+    ):
         self.is_croppable = croppable
+        self.layers = list(layers)
 
 
 def _supported(
@@ -66,6 +71,21 @@ def test_cuda_defers_only_inside_rollout(dg):
         assert not _supported("cpu")
     assert not _supported("cuda")
     assert dg._ROLLOUT_STOP_CHECK["deferred"] == 3
+
+
+@pytest.mark.skipif(
+    not hasattr(generation_utils, "LinearAttentionCacheLayerMixin"),
+    reason = "transformers < 5.26 has no compiled CUDA deferral rules to inherit",
+)
+def test_returned_linear_attention_cache_follows_transformers(dg):
+    class _Linear(generation_utils.LinearAttentionCacheLayerMixin):
+        def __init__(self):
+            pass
+
+    _Linear.__abstractmethods__ = frozenset()
+    with dg.rl_generation():
+        assert not _supported("cuda", _Cache(True, [_Linear()]), returned = True)
+        assert _supported("cuda", _Cache(True, [_Linear()]), returned = False)
 
 
 def test_studio_and_plain_generate_scopes_unchanged(dg):

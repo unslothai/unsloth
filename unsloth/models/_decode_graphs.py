@@ -240,7 +240,7 @@ def rl_generating():
 
 
 # transformers >= 5.17 can read the "every sequence finished?" flag one step late (DeferredStopCheck) so the
-# host never waits on the device between decode steps, but enables it only on MPS (5.27+: also a compiled CUDA
+# host never waits on the device between decode steps, but enables it only on MPS (5.26+: also a compiled CUDA
 # forward). RL rollouts on CUDA are device bound (graph replays), and the per-token read stalls the launch
 # queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.80-9.85 -> 9.66-9.70 s (0.6B: -2.5%). The tokens returned are the
 # same; when every row stops on EOS one extra step runs (pad tokens, one more sampler draw) and is undone.
@@ -275,6 +275,9 @@ def install_rollout_stop_check():
         return False
     if not {"device", "cache", "cache_is_returned", "is_assistant"} <= set(signature.parameters):
         return False
+    # 5.26+ already defers a compiled CUDA forward: answer as that, so its cache rules (no linear attention or
+    # compressed layers in a returned cache) apply unchanged.
+    has_compiled = "is_compiled" in signature.parameters
 
     def is_supported(*args, **kwargs):
         if original(*args, **kwargs):
@@ -286,6 +289,14 @@ def install_rollout_stop_check():
         except TypeError:
             return False
         device = bound.get("device")
+        if has_compiled:
+            if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
+                return False
+            bound["is_compiled"] = True
+            if not original(**bound):
+                return False
+            _ROLLOUT_STOP_CHECK["deferred"] += 1
+            return True
         if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
             return False
         cache = bound.get("cache")
