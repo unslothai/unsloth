@@ -286,6 +286,7 @@ from ._utils import (
     switch_training_mode,
     _is_seq2seq_lm_config,
     _set_generate_param,
+    _copy_generation_config,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -2689,10 +2690,18 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         )
         if decoder_pad_token_id is not None:
             config_pad_token_id = decoder_pad_token_id
-    if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
+    # Their pad is model-specific, so it also beats a pad on the caller's generation_config.
+    force_model_pad = (
+        is_dia or _is_text_seq2seq_config(self.config)
+    ) and config_pad_token_id is not None
+    if force_model_pad:
         default_pad_token_id = config_pad_token_id
+    _copy_generation_config(kwargs)
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", default_pad_token_id),
+        keep_config_value = not force_model_pad,
     )
 
     try:
@@ -2736,7 +2745,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     if _uses_flash_attention_for_generation(self.config):
         # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
-            _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+            _set_generate_param(kwargs, "cache_implementation", "dynamic", override_caller = True)
         try:
             with (
                 _get_inference_mode_context_manager(self),
@@ -2839,7 +2848,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         kwargs,
         "cache_implementation",
         dynamic_implementation if force_dynamic_cache else cache_implementation,
-        force = force_dynamic_cache,
+        override_caller = force_dynamic_cache,
     )
     if cache_implementation is not None:
         _set_generate_param(kwargs, "compile_config", compile_config)

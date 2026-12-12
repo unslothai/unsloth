@@ -21,7 +21,11 @@ from typing import Optional, Tuple, List, Union
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
+from ._utils import (
+    _copy_generation_config,
+    _ignore_block_swap_params_for_ddp,
+    _set_generate_param,
+)
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -3469,6 +3473,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
     # Must patch accelerate for Xformers.
 
+    _copy_generation_config(kwargs)
     # transformers raises if cache_implementation is set beside a user-supplied cache
     # (transformers 5.24 spells it cache=, past_key_values= is its deprecated alias).
     _cache_key = next((k for k in CACHE_KWARG_NAMES if kwargs.get(k, None) is not None), None)
@@ -3487,7 +3492,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
         if hasattr(getattr(self, "generation_config", None), "disable_compile"):
             _set_generate_param(kwargs, "disable_compile", kwargs.get("disable_compile", True))
     else:
-        _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+        _set_generate_param(kwargs, "cache_implementation", "dynamic", override_caller = True)
     # transformers 4.50 renamed num_logits_to_keep to logits_to_keep; re-emit the spelling forward() accepts.
     _provided_num = kwargs.pop("num_logits_to_keep", None)
     _provided_logits = kwargs.pop("logits_to_keep", None)
@@ -3512,7 +3517,10 @@ def unsloth_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", model_eos_token_id),
+        keep_config_value = True,
     )
 
     # Decided once per call so the prefill and every decode step agree.

@@ -64,7 +64,10 @@ def _fast_generate(autocasts):
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
         "_set_generate_param": _load_function(
-            "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+            "_set_generate_param", {}, VISION_PATH.with_name("_utils.py")
+        ),
+        "_copy_generation_config": _load_function(
+            "_copy_generation_config", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
         "_is_text_seq2seq_config": lambda config: False,
     }
