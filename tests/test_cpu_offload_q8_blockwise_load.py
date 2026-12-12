@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AdamW4bit's 8-bit (bitsandbytes layout) embedding moments load into the CPU optimizer step's slots tile by tile,
-to the same moments the whole-weight float32 conversion gives."""
-
 import importlib.util
 import os
 import sys
@@ -84,7 +81,6 @@ def test_q8_blockwise_entry_loads_tile_by_tile(monkeypatch, shape, target):
     e.load_state(_slot(m, shape, dtype), dict(saved))
     assert calls == [], "the whole-weight float32 conversion ran"
 
-    # Reference: the whole-weight float32 conversion, then the generic per-key load.
     ref = _slot(m, shape, dtype)
     state = original(dict(saved), torch.Size(shape))
     for key in m._MOMENTS:

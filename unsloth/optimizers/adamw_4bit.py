@@ -1101,14 +1101,10 @@ class AdamW4bit(torch.optim.Optimizer):
             )
         return out
 
-    # Per shard, not per element: a sharded (DCP) load reads them whole when the world size changed.
     _unsloth_dcp_per_shard_keys = ("v_col",)
 
     def _export_packed(self, p, raw):
-        """A row-sharded weight's 4-bit state for a sharded (DCP) checkpoint as stored: codes and block scales as
-        DTensors sharded like the weight (rows of H / 2 and H / BLOCK), and the column scales as one row per shard
-        ((shards, H), each shard's own: they decode only the rows of the shard that measured them). About 1 byte
-        per element where float32 moments take 8, and a same-layout resume restores the state exactly."""
+        """Row-sharded 4-bit state for DCP: codes and scales like the weight, column scales one row per shard."""
         DTensor = _dtensor_class()
         local = p._local_tensor
         rows, width = local.shape[0], p.shape[-1]
@@ -1141,9 +1137,7 @@ class AdamW4bit(torch.optim.Optimizer):
         return out
 
     def _import_packed(self, p, st, eps):
-        """Inverse of _export_packed for this rank's shard of p, at any layout: this rank's packed state when its
-        rows were saved by one shard (exact), else float32 moments decoded row by row with the column scales of
-        the shard that saved each row."""
+        """Inverse of _export_packed at any layout: exact if one saved shard holds these rows, else decoded per row."""
         local = _local(p)
         width = p.shape[-1]
         rows = local.shape[0] if local.dim() == 2 else 0
@@ -1151,7 +1145,7 @@ class AdamW4bit(torch.optim.Optimizer):
         if _is_dtensor(p):
             from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
             r0, c0 = compute_local_shape_and_global_offset(p.shape, p.device_mesh, p.placements)[1]
-        # Column-sharded here (tensor parallel): rows are decoded whole, then this rank's columns kept.
+        # Column-sharded (tensor parallel): decode whole rows, then keep this rank's columns.
         cols_here = local.shape[1] if local.dim() == 2 else width
         whole_rows = c0 == 0 and cols_here == width
         flat = {}
@@ -1160,7 +1154,6 @@ class AdamW4bit(torch.optim.Optimizer):
             ("m_scale", width // BLOCK), ("v_scale", width // BLOCK),
         ):  # fmt: skip
             value = st[key]
-            # A DTensor holds this rank's rows; a plain tensor (read whole) all rows.
             value = _local(value) if _is_dtensor(value) else value[r0 : r0 + rows]
             if value.numel() != rows * cols:
                 raise ValueError(
@@ -1171,7 +1164,7 @@ class AdamW4bit(torch.optim.Optimizer):
         out = {k: v for k, v in st.items() if k not in flat and k != "v_col"}
         col = st.get("v_col")
         if _is_dtensor(col) and _local(col).shape[0] == 1 and _is_dtensor(st["m_codes"]):
-            # Read into a target made like this one: same shards, so the row is this shard's own.
+            # Target made like this one: same shards, so the row is this shard's own.
             out.update(flat)
             out["v_col"] = _local(col).reshape(-1)
             return out
@@ -1190,9 +1183,7 @@ class AdamW4bit(torch.optim.Optimizer):
             return out
         if whole_rows and len(spans) == 1 and spans[0][1:] == (0, rows):
             k = spans[0][0]
-            if (
-                k * per == r0 and min(p.shape[0], (k + 1) * per) == r0 + rows
-            ):  # exactly one saved shard
+            if k * per == r0 and min(p.shape[0], (k + 1) * per) == r0 + rows:
                 out.update(flat)
                 out["v_col"] = table[k].reshape(-1).to(flat["m_scale"].device).clone()
                 return out
@@ -1363,9 +1354,7 @@ _FALSE = ("0", "false", "no")
 
 
 def _packed_shard_dim(p, raw):
-    """Mesh dim along which a weight's 4-bit state can be saved packed (_export_packed), else None: a 2-D DTensor
-    row-sharded over exactly one mesh dim (replicated over the rest) whose rows hold whole 4-bit blocks. Decided
-    from the weight's global layout, so every rank agrees."""
+    """Mesh dim along which a weight's 4-bit state is saved packed, else None; ranks must agree on it."""
     if not _is_dtensor(p) or p.dim() != 2 or p.shape[-1] % BLOCK or "m_codes" not in raw:
         return None
     from torch.distributed.tensor import Replicate, Shard

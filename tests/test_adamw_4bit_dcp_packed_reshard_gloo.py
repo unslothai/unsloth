@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed AdamW4bit DCP checkpoints loaded at layouts other than the saving one: three ranks (local rows that
-straddle two saved shards) and column-sharded weights (tensor parallel). Each must resume to the same state as the
-float32 checkpoint of the same run."""
-
 import multiprocessing
 import os
 import sys
@@ -25,7 +21,6 @@ from test_fsdp2_native_units import _load_native  # noqa: E402
 
 
 def _column_case(rank, world, tmp):
-    """2-D weights Shard(1) over the mesh, biases replicated: no FSDP, the packed rows are decoded whole."""
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import Replicate, Shard, distribute_tensor
 
@@ -112,7 +107,7 @@ def test_packed_checkpoint_reshards_to_three_ranks_and_column_shards(tmp_path):
     base._run(
         str(tmp_path), 2, "save", {"CASE_NAME": "dense", "UNSLOTH_ADAMW_4BIT_DCP_PACKED": "0"}
     )
-    # 65 rows saved 33 / 32 load 22 / 22 / 21: rank 1's rows come from both saved shards.
+    # 65 rows saved 33/32, loaded 22/22/21: rank 1 straddles both saved shards.
     three = _run(str(tmp_path), 3, "load")
     for rank, r in three.items():
         assert r["kinds"].count("4") >= 3, (rank, r)

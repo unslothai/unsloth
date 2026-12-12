@@ -604,9 +604,6 @@ class _LocalShardMixin:
         return state_dict
 
     def _gather_packed(self, p, slot, raw, writer_rank):
-        """_export_state + _gather_to_cpu for a weight whose 8-bit moments _packed_gather_votes cleared: the shards
-        cross the mesh as stored (codes, absmax, qmap: ~1 byte per element, not 4) and only `writer_rank`
-        decodes them, shard by shard, into the float32 CPU tensor the dense gather would give."""
         dist = torch.distributed
         mesh = p.device_mesh
         group = mesh.get_group(0)
@@ -619,12 +616,8 @@ class _LocalShardMixin:
         sizes = _shard_numels(p.shape, world)
         most = max(sizes)
         blocks = -(-most // _BLOCKSIZE)
-        head = (
-            -(-most // 4) * 4
-        )  # the float32 absmax and qmap that follow the codes stay 4-byte aligned
-        device = torch.device(
-            mesh.device_type
-        )  # the current device, as _gather_to_cpu moves values
+        head = -(-most // 4) * 4  # float32 absmax and qmap after the codes need 4-byte alignment
+        device = torch.device(mesh.device_type)
         n = local.numel()
         for key in _state_keys(self):
             index = key[-1]
@@ -748,7 +741,7 @@ def _shift_placement(placement, by):
 
 
 def _shard_numels(shape, world):
-    """Elements of each rank's Shard(0) chunk of a tensor of `shape` (torch's split: ceil(rows / world) rows)."""
+    """Elements per rank of torch's Shard(0) split: chunks of ceil(rows / world) rows."""
     rows = shape[0] if len(shape) else 1
     per_row = 1
     for d in shape[1:]:
@@ -758,7 +751,6 @@ def _shard_numels(shape, world):
 
 
 def _packed_gather_local_ok(optimizer, p, raw):
-    """This rank's half of the _packed_gather_votes test for one weight."""
     DTensor = _dtensor_class()
     local = _local(p, DTensor)
     if local is None or not isinstance(raw, dict):
@@ -798,10 +790,7 @@ def _packed_gather_local_ok(optimizer, p, raw):
 
 
 def _packed_gather_votes(optimizer, slots, state):
-    """Indices of the weights whose 8-bit moments every rank of their (1-D) mesh can send packed for the full
-    CPU export. One vote per mesh, before any gather: shards of one weight can differ (an empty shard has no
-    state, a small one may keep 32-bit state), and every rank must take the same path. UNSLOTH_BNB_PACKED_EXPORT=0
-    turns it off."""
+    """Indices of weights every rank can send packed; shards can differ (empty or 32-bit), so the ranks vote."""
     if os.environ.get("UNSLOTH_BNB_PACKED_EXPORT", "1") == "0":
         return set()
     dist = torch.distributed

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The full (optimizer.pt) export of the local-shard bitsandbytes AdamW8bit under FSDP2 gathers each weight's
-8-bit moments as stored (codes, absmax, qmap) and decodes them on the writer only: the float32 CPU state equals
-the float32 gather's bitwise, with either rank writing, for even, uneven and empty shards, at about a quarter of
-the bytes sent."""
-
 import multiprocessing
 import os
 import sys
@@ -23,7 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_dcp_resume_gloo import _free_port, _init  # noqa: E402
 from test_fsdp2_native_units import _load_native  # noqa: E402
 
-# (out, in): even rows, 65 rows split 33 / 32, 3 rows split 2 / 1, and a 1-row weight whose second shard is empty.
 _SHAPES = ((64, 256), (65, 259), (3, 512), (1, 1024))
 
 
@@ -32,7 +26,7 @@ class _Net(torch.nn.Module):
         super().__init__()
         torch.manual_seed(0)
         self.w = torch.nn.ParameterList(torch.nn.Parameter(torch.randn(s) * 0.1) for s in _SHAPES)
-        self.bias = torch.nn.Parameter(torch.zeros(16))  # 32-bit state (below min_8bit_size)
+        self.bias = torch.nn.Parameter(torch.zeros(16))
 
     def forward(self, x):
         return (
@@ -42,7 +36,6 @@ class _Net(torch.nn.Module):
 
 
 def _gathered_bytes(fn):
-    """fn() and the bytes of the tensors handed to all-gather collectives meanwhile."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     total = [0]

@@ -5864,8 +5864,6 @@ def _q8_sharded_decode(state, decode):
 
 @contextlib.contextmanager
 def _dcp_export(optimizer):
-    """Tells optimizer.state_dict() it feeds a sharded (DCP) checkpoint, where AdamW4bit keeps its 4-bit state
-    packed (not float32 moments): the save, and the load target that dcp.load fills."""
     optimizer._unsloth_dcp_export = True
     try:
         yield
@@ -5874,8 +5872,7 @@ def _dcp_export(optimizer):
 
 
 def _per_shard_load_targets(optimizer, state, directory):
-    """State saved as one row per shard (optimizer._unsloth_dcp_per_shard_keys, AdamW4bit's column scales) is
-    read whole when the checkpoint has another shard count: the optimizer maps the rows itself."""
+    """Reads per-shard keys (AdamW4bit's column scales) whole if the shard count changed; the optimizer maps the rows."""
     keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
     if not keys:
         return

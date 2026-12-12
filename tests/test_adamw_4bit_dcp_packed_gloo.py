@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AdamW4bit under native FSDP2 sharded (DCP) optimizer checkpoints: 4-bit moments are written as their packed
-codes and scales (not float32 moments), resume exactly at the same layout, and reshard to another world size."""
-
 import multiprocessing
 import os
 import sys
@@ -11,7 +8,7 @@ import sys
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["HIP_VISIBLE_DEVICES"] = ""
 
 import pytest  # noqa: E402
@@ -21,9 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_adamw_4bit_gloo import _load_adamw_4bit  # noqa: E402
 from test_fsdp2_native_dcp_resume_gloo import _free_port, _init  # noqa: E402
 from test_fsdp2_native_units import _load_native  # noqa: E402
-
-# Weights (out, in) of 128 / 384 / 65 rows (65 splits 33 / 32 over two ranks), each row whole 128-element blocks;
-# the bias keeps 32-bit state.
 
 
 class _Net(torch.nn.Module):
@@ -110,7 +104,6 @@ def _save_case(rank, world, tmp):
     saved_state = _local_state(opt)
     sub = os.path.join(tmp, os.environ.get("CASE_NAME", "ckpt"))
     native.native_save_optimizer_sharded(model, opt, sub)
-    # The save leaves the live state as it was.
     res["live_state_unchanged"] = not _state_diff(saved_state, _local_state(opt))
     if rank == 0:
         torch.save(weights, sub + ".weights.pt")
@@ -138,7 +131,7 @@ def _save_case(rank, world, tmp):
 
 
 def _reshard_case(rank, world, tmp):
-    """Loads checkpoints saved at another world size: returns the resumed local state per checkpoint."""
+    """Resumes packed and dense checkpoints saved at another world size; returns how the two runs differ."""
     native, A = _load_native(), _load_adamw_4bit()
     out = {}
     for name in ("packed", "dense"):
@@ -237,12 +230,10 @@ def test_adamw_4bit_dcp_saves_packed_and_resumes_exactly(tmp_path):
         assert packed[rank]["state_diff"] == [], packed[rank]
         assert packed[rank]["weights_exact"], packed[rank]
     assert "m_codes" in packed[0]["keys"] and "v_col" in packed[0]["keys"], packed[0]
-    # Only the 32-bit bias keeps float32 moments.
     assert packed[0]["dense_entries"] == 1, packed[0]
     assert dense[0]["keys"] == ["exp_avg", "exp_avg_sq", "step"], dense[0]
     assert packed[0]["bytes"] * 2 < dense[0]["bytes"], (packed[0]["bytes"], dense[0]["bytes"])
 
-    # Without column scales the packed state is per row only.
     nocol = _run(
         str(tmp_path / "nocol"),
         2,
@@ -253,8 +244,7 @@ def test_adamw_4bit_dcp_saves_packed_and_resumes_exactly(tmp_path):
         assert nocol[rank]["state_diff"] == [] and nocol[rank]["weights_exact"], nocol[rank]
     assert "v_col" not in nocol[0]["keys"], nocol[0]
 
-    # Another world size: the packed checkpoint decodes each row with the column scales of the shard that saved
-    # it, so it resumes to the same state as the float32 checkpoint of the same run.
+    # Packed rows decode with their saving shard's column scales: a one-rank load must match the float32 checkpoint.
     one = _run(str(tmp_path), 1, "load")[0]
     assert one["kinds"].count("4") >= 3, one
     assert one["state_diff"] == [] and one["weights_exact"], one

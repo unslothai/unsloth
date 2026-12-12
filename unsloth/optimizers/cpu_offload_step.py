@@ -381,9 +381,7 @@ def _q8_blockwise_dense(entry, shape = None):
 
 
 def _load_q8_blockwise(s, entry, shape):
-    """Converts bitsandbytes-layout 8-bit moments (codes, absmax per 256, qmap) straight into s's float or CPU 8-bit
-    moments, one step-sized tile at a time: decoding both whole moments first would take 8 bytes per element of host
-    memory (4 GiB for a 131072 x 4096 embedding). False (nothing written) for a layout this does not cover."""
+    """Loads 8-bit moments into s tile by tile (no float32 copy); returns False, writing nothing, if unsupported."""
     from ..models.fsdp2_bnb_optim import _BLOCKSIZE
     from .cpu_adamw_lowmem import _TILE, BLOCK, q8_quantize
 
@@ -906,7 +904,6 @@ class CpuStepEngine:
         if _moment_dtype_of(s.exp_avg) != _slot_dtype(shape, self.moment_dtype):
             s.exp_avg, s.exp_avg_sq = _new_moments(shape, self.moment_dtype)
         if _is_q8_blockwise_entry(state):
-            # AdamW4bit's 8-bit embedding state, saved without the CPU step
             if not isinstance(s.exp_avg, _Q4) and _load_q8_blockwise(s, state, shape):
                 step = state.get("step")
                 if step is not None:
