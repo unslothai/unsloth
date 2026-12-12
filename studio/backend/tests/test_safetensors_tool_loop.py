@@ -5945,3 +5945,196 @@ def test_repeat_whose_result_the_fit_dropped_runs_again_once():
     assert exec_fn.calls == [("web_search", {"query": "cats"})] * 2
     notes = [str(m.get("content")) for m in sent[-1] if "was not executed" in str(m.get("content"))]
     assert notes and all("dropped to save space" in n for n in notes)
+
+
+@pytest.mark.parametrize("called", ["web_search", "mcp__srv__look"])
+def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatch, called):
+    import core.inference.skill_mentions as skills
+    import core.inference.tools as tools_mod
+    from core.inference.safetensors_agentic import _active_tool_names
+
+    offered = []
+    monkeypatch.setattr(
+        skills,
+        "load_mentioned_skills",
+        lambda _c, tools, **_k: offered.append(_active_tool_names(tools)) or iter(()),
+    )
+    monkeypatch.setattr(
+        tools_mod, "_cached_mcp_catalog", lambda: [{"function": {"name": "mcp__srv__look"}}]
+    )
+    turns = iter([['<tool_call>{"name": "%s", "arguments": {}}</tool_call>' % called], ["Done."]])
+    exec_fn = FakeExecuteTool(["RESULT"])
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [
+                {"type": "function", "function": {"name": n}}
+                for n in ("python", "mcp_tool_search", "web_search", "read_skill", "mcp__srv__look")
+            ],
+            execute_tool = exec_fn,
+            client_tool_names = frozenset({"web_search", "read_skill", "mcp__srv__look"}),
+            tool_choice = {"type": "function", "function": {"name": "python"}},
+        )
+    )
+    assert exec_fn.calls == [] and offered == [["python", "mcp_tool_search"]]
+    assert not [e for e in events if e["type"] == "client_tool_calls"]
+
+
+# A forced tool the template drops forces nothing (lookup); one it renders does (web_search).
+@pytest.mark.parametrize("clients", [True, False])
+@pytest.mark.parametrize(
+    "pages, turns_left, forced, raised",
+    [(1, 5, None, True), (2, 5, None, False), (1, 1, None, False)]
+    + [(1, 5, "lookup", True), (1, 5, "web_search", False)],
+)
+def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
+    pages, turns_left, forced, raised, clients
+):
+    from core.inference.context_window import tool_result_budget
+
+    read = (
+        '<tool_call>{{"name":"web_search","arguments":{{"url":"https://h{}.test/p"}}}}</tool_call>'
+    )
+    turns = iter([["".join(read.format(i) for i in range(pages))], ["Done."]])
+    budgets, previewed = [], []
+
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "old turn " * 5_000}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "lookup")],
+            renderable_tools = [{"type": "function", "function": {"name": "web_search"}}],
+            client_tool_names = frozenset({"lookup"} if clients else ()),
+            tool_choice = forced and {"type": "function", "function": {"name": forced}},
+            execute_tool = lambda *_a, **k: budgets.append(k.get("result_budget_tokens")) or "page",
+            context_length = 8_192,
+            max_tokens = 1_024,
+            reset_preview = lambda prompt, tools: previewed.append(prompt[-1]) or 100,
+            max_tool_iterations = turns_left,
+        )
+    )
+    # Only the batch's last read sees no call still to come, as on llama-server.
+    assert (budgets[0] == tool_result_budget(8_192, 1_024, 100)) is raised
+    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1 and forced != "web_search")
+
+
+@pytest.mark.parametrize(
+    "choice, rag, forced",
+    [
+        ("auto", False, [None, None]),
+        ({"type": "function", "function": {"name": "web_search"}}, False, [["web_search"], None]),
+        ({"type": "function", "function": {"name": "dropped"}}, False, [None, None]),
+        ("required", False, [["python", "web_search"], None]),
+        ("required", True, [None, None]),
+    ],
+)
+def test_a_forced_turn_asks_the_decoder_for_a_call_until_one_runs(monkeypatch, choice, rag, forced):
+    rag_hit = {"events": [], "messages": []} if rag else None
+    monkeypatch.setattr("core.inference.tools.build_rag_autoinject", lambda *_a, **_k: rag_hit)
+    seen = []
+    turns = iter([['<tool_call>{"name": "web_search", "arguments": {"query": "x"}}</tool_call>']])
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **kw: seen.append(kw.get("forced_tools"))
+            or next(turns, ["Done."]),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("python", "web_search")],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            tool_choice = choice,
+            disable_parallel_tool_use = True,
+            rag_scope = {"thread_id": "t1"},
+        )
+    )
+    assert seen == [names and {"names": names, "parallel": False} for names in forced]
+
+
+@pytest.mark.parametrize(
+    "name", ["roll_die", "mcp__dice__roll"], ids = ["plain_name", "mcp_style_name"]
+)
+def test_two_identical_client_calls_are_two_calls(name):
+    reply = f'<tool_call>{{"name": "{name}", "arguments": {{}}}}</tool_call>' * 2
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter([reply]),
+            messages = [{"role": "user", "content": "roll two dice"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", name)],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            client_tool_names = {name},
+        )
+    )
+    (calls,) = [
+        e["tool_calls"]
+        for e in events
+        if isinstance(e, dict) and e.get("type") == "client_tool_calls"
+    ]
+    assert [c["function"]["name"] for c in calls] == [name] * 2
+    assert len({c["id"] for c in calls}) == 2
+
+
+_FLIP_XML = (
+    "<tool_call>\n<function=flip>\n<parameter=invert>\nfalse\n</parameter>\n"
+    "<parameter=n>\n3\n</parameter>\n<parameter=x>\n1e3\n</parameter>\n</function>\n</tool_call>"
+)
+
+
+@pytest.mark.parametrize(
+    "reply, expected, heal",
+    [
+        (_FLIP_XML, {"invert": False, "n": 3, "x": "1e3"}, True),
+        (_FLIP_XML, {"invert": "false", "n": "3", "x": "1e3"}, False),
+        # GLM's parser types values already; a schema the coercion cannot read keeps them.
+        (
+            "<tool_call>flip<arg_key>n</arg_key><arg_value>3</arg_value>"
+            "<arg_key>level</arg_key><arg_value>2</arg_value></tool_call>",
+            {"n": 3, "level": 2},
+            True,
+        ),
+        (
+            '<tool_call>{"name": "flip", "arguments": {"x": "\\ud800"}}</tool_call>',
+            {"x": "\ud800"},
+            True,
+        ),
+    ],
+    ids = ["qwen_xml", "qwen_xml_heal_off", "glm", "lone_surrogate"],
+)
+def test_a_client_call_in_xml_comes_back_typed_to_the_callers_schema(reply, expected, heal):
+    props = {
+        "invert": {"type": "boolean"},
+        "n": {"type": "integer"},
+        "x": {"type": "string"},
+        "level": {"enum": [1, 2, 3]},
+    }
+    flip = {"type": "function", "function": {"name": "flip", "parameters": {"properties": props}}}
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter([reply]),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": "web_search"}}, flip],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            client_tool_names = {"flip"},
+            auto_heal_tool_calls = heal,
+        )
+    )
+    (calls,) = [e["tool_calls"] for e in events if e.get("type") == "client_tool_calls"]
+    assert calls[0]["function"]["arguments"] == json.dumps(expected)
+    calls[0]["function"]["arguments"].encode("utf-8")
+
+
+# Eight repeats fill the per-turn cap, so kept repeats would crowd out the search.
+def test_repeats_of_a_client_tool_the_turn_does_not_offer_are_collapsed():
+    lookup = '<tool_call>{"name": "lookup", "arguments": {}}</tool_call>'
+    search = '<tool_call>{"name": "web_search", "arguments": {"query": "q"}}</tool_call>'
+    turns = iter([[lookup * 8 + search], ["Done."]])
+    execute = FakeExecuteTool(["RESULT"])
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "lookup")],
+            execute_tool = execute,
+            client_tool_names = {"lookup"},
+            tool_choice = {"type": "function", "function": {"name": "web_search"}},
+        )
+    )
+    assert [name for name, _ in execute.calls] == ["web_search"]

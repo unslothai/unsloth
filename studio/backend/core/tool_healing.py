@@ -263,12 +263,14 @@ _TOOL_TAG_PREFIXES = (
     "</arg_",
     "<minimax:",
     "</minimax:",
+    "<seed:",
+    "</seed:",
     "<|",
     "<｜",
     "[",
 )
 _TOOL_TAG_HINT_RE = re.compile(
-    r"</?(?:tool|function|param|arg_|minimax:)|<[|｜]|\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\]"
+    r"</?(?:tool|function|param|arg_|minimax:|seed:)|<[|｜]|\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\]"
 )
 
 

@@ -333,6 +333,13 @@ def test_span_guard_skips_the_full_strip_on_plain_prose(monkeypatch):
     assert calls[0] == 0
 
 
+def test_a_seed_envelope_streams_as_it_strips():
+    text, g = "x <seed:tool_call>.</seed:tool_call>", StreamingMarkupStripper(None, seg_final = 0)
+    for k in range(1, len(text) + 1):
+        assert g.strip(text[:k]) == parser.strip_tool_markup(text[:k]), text[:k]
+    assert inference._strip_tool_xml_for_display(text, auto_heal_tool_calls = True) == "x "
+
+
 def test_gemma_scan_finds_what_finditer_finds():
     """Literal-anchored scan used by ``_needs_whole_buffer``; same first promotable match as the regex sweep."""
 

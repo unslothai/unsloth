@@ -82,6 +82,7 @@
     "_strip_minimax_calls": "5ef92cbb9bd73eca2ac1727c829faf3bc6dfadc8e2be86d1fe154e8d22d3a27c",
     "_strip_mistral_closed_calls": "213d4dbe5163566ef4b2d2815554396af36a581cf6ddb9c459fac5a85ff626e4",
     "_strip_mistral_reasoning": "caf99fa309e19a148a3fc5e867835520553dd7adb22c43ba4454be5e079a5e9b",
+    "_strip_seed_calls": "69ddba5fa7f7047c17120b637e985ecee77bbf6c2b41f961b64e8d9615c09469",
     "_top_level_args_values": "146ab3624a7ac6dc1b5b87f9a34da214147e1af2f4fa9778235660be94c2b59c",
     "_top_level_bare_json_name": "fcf37c74d0696411b52461a6a19fd4dc1171f9e0a55368305e09ac7c7f6aa9dc",
     "_top_level_maskable_values": "cede83f33b6093a16ebc18a9f2547a89839845398ece473d7becd4799331e403",

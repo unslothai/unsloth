@@ -21,7 +21,11 @@ from typing import Callable, Generator, Optional
 
 from loggers import get_logger
 
-from core.inference.llama_cpp import _FINAL_ANSWER_TOOL_LIMIT_MESSAGE, _has_answer_artifact
+from core.inference.llama_cpp import (
+    _FINAL_ANSWER_TOOL_LIMIT_MESSAGE,
+    _has_answer_artifact,
+    client_tool_calls_in,
+)
 from core.inference.tool_call_parser import (
     _GEMMA_BARE_TC_PREFIX_RE,
     _balanced_brace_end,
@@ -85,7 +89,11 @@ from core.inference.chat_template_helpers import (
     forced_tool_name,
     forced_turn_tools,
 )
-from core.inference.passthrough_healing import nudge_enabled
+from core.inference.passthrough_healing import (
+    _coerce_promoted_arguments,
+    _tool_schemas_by_name,
+    nudge_enabled,
+)
 from state.tool_approvals import (
     DECISION_EXPIRED,
     TOOL_APPROVAL_EXPIRED_MESSAGE,
@@ -549,8 +557,17 @@ def _call_single_turn(
     conversation: list,
     active_tools: list[dict],
     tool_protocol_active: bool = True,
+    forced_tools: Optional[dict] = None,
 ):
     """Call a single-turn generator with the tool schemas and protocol flag it supports."""
+    if forced_tools:
+        # No fallback: only the orchestrator's turn is handed forced names, and it declares them.
+        return single_turn(
+            conversation,
+            active_tools = active_tools,
+            tool_protocol_active = tool_protocol_active,
+            forced_tools = forced_tools,
+        )
     try:
         return single_turn(
             conversation, active_tools = active_tools, tool_protocol_active = tool_protocol_active
@@ -624,12 +641,24 @@ def run_safetensors_tool_loop(
     tool_choice = None,
     disable_parallel_tool_use: bool = False,
     mcp_match_exchange: Optional[dict] = None,
+    client_tool_names: frozenset = frozenset(),
+    reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
 ) -> Generator[dict, None, None]:
-    """Yields status, content, tool_start and tool_end event dicts; content is cumulative text per turn."""
+    """Yields status, content, tool_start and tool_end events; content is cumulative per turn.
+    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
+    studio_tools = tools
+    if client_tool_names:
+        studio_tools = [
+            tool
+            for tool in tools or []
+            if (tool.get("function") or {}).get("name") not in client_tool_names
+        ]
     if mcp_image is not None:
         from core.inference.mcp_image import note_attached_image
         from core.inference.tools import mcp_image_targets
-        messages = note_attached_image(messages, mcp_image_targets(_active_tool_names(tools)))
+        messages = note_attached_image(
+            messages, mcp_image_targets(_active_tool_names(studio_tools))
+        )
     conversation = restore_replayed_tool_results(messages)
     # The caller attachment is never dropped, but replayed pictures are not exempt from the cap; the
     # route trims replay to limit - 1 before interleaving the attachment.
@@ -655,7 +684,7 @@ def run_safetensors_tool_loop(
     from core.inference.context_window import compaction_receipt_field
     from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
     from core.inference.tool_stream_exec import stream_tool_execution
-    from core.inference.tools import PythonCallAnalyses, StartedUrlRead
+    from core.inference.tools import _PAGE_CONTEXT_SHARE, PythonCallAnalyses, StartedUrlRead
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
@@ -679,7 +708,7 @@ def run_safetensors_tool_loop(
 
     yield from load_mentioned_skills(
         conversation,
-        tools if max_tool_iterations > 0 else [],
+        studio_tools if max_tool_iterations > 0 else [],
         permission_mode = permission_mode,
         bypass_permissions = bypass_permissions,
         confirm_tool_calls = confirm_tool_calls,
@@ -705,7 +734,9 @@ def run_safetensors_tool_loop(
     # Autoinjected KB search counts as an executed tool for the plan-without-action gate.
     rag_autoinjected = bool(_auto)
     # As on llama-server: a forced tool is the only one offered until a call runs or is denied.
-    forced_resolved = rag_autoinjected and forced_tool_name(tool_choice) == "search_knowledge_base"
+    forced_resolved = rag_autoinjected and (
+        tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
+    )
     if (
         mcp_match_exchange
         and mcp_match_exchange.get("messages")
@@ -743,6 +774,7 @@ def run_safetensors_tool_loop(
         deduplicate_tool_calls = deduplicate_tool_calls,
         session_id = session_id,
         thread_id = thread_id,
+        client_tool_names = client_tool_names,
     )
     # RAG: cap knowledge-base searches per assistant turn (controller-agnostic).
     kb_search_count = 0
@@ -750,7 +782,7 @@ def run_safetensors_tool_loop(
     next_call_id = 0
     reprompt_count = 0
     # Multistep browser tasks nudge once per tool turn; other requests never nudge after tools.
-    browser_turns = any(name in STEPWISE for name in _active_tool_names(tools or []))
+    browser_turns = any(name in STEPWISE for name in _active_tool_names(studio_tools))
     post_tool_reprompts = 0
     # Text that triggered the last nudge; if the retry restates it, stop (GGUF parity).
     last_reprompt_text = ""
@@ -798,6 +830,20 @@ def run_safetensors_tool_loop(
                 active_tools = forced_turn_tools(tool_choice, active_tools)
 
         tool_protocol_active = not final_attempt_done and (unrestricted_tools or bool(active_tools))
+        # Grammar-decoded as llama-server does: the forced tool, or any offered one if required.
+        _forced_names = None
+        if (
+            tool_protocol_active
+            and not forced_resolved
+            and not (
+                continue_final_message and trailing_assistant_resume_kind(conversation) is not None
+            )
+        ):
+            _offered_now = set(_active_tool_names(active_tools))
+            if tool_choice == "required":
+                _forced_names = sorted(_offered_now) or None
+            elif forced_tool_name(tool_choice) in _offered_now:
+                _forced_names = [forced_tool_name(tool_choice)]
         tool_xml_signals = TOOL_XML_SIGNALS if tool_protocol_active else ()
         # Gate the markerless bare-JSON form on enabled names so an ordinary JSON answer isn't misread as a call.
         _enabled_tool_names = (
@@ -876,6 +922,9 @@ def run_safetensors_tool_loop(
             tool_controller.messages_to_send(conversation),
             active_tools,
             tool_protocol_active,
+            {"names": _forced_names, "parallel": not disable_parallel_tool_use}
+            if _forced_names
+            else None,
         )
         prev_cumulative = ""
 
@@ -1412,14 +1461,18 @@ def run_safetensors_tool_loop(
             novel_kept = 0
             novel_at_last_keep: dict = {}
             deduped: list = []
+            _client_offered = client_tool_names & set(_active_tool_names(active_tools))
             if not deduplicate_tool_calls:
                 deduped = tool_calls[:_MAX_TOOL_CALLS_PER_TURN]
                 over_cap = tool_calls[_MAX_TOOL_CALLS_PER_TURN:]
             for _tc in tool_calls if deduplicate_tool_calls else ():
                 _fn = _tc.get("function", {}) or {}
                 _key = (_fn.get("name", ""), str(_fn.get("arguments", "")))
+                # The caller runs its own calls: two identical ones are two calls.
+                if tool_controller.resolved_tool_name(_fn.get("name", "")) in _client_offered:
+                    pass
                 # An unseeded generator: two identical calls are two outputs, and each is new work.
-                if _reruns_after_new_work(_fn.get("name")) and repeatable(_fn.get("name")):
+                elif _reruns_after_new_work(_fn.get("name")) and repeatable(_fn.get("name")):
                     if not reads_only(_fn.get("name")):
                         novel_kept += 1
                     novel_at_last_keep[_key] = novel_kept
@@ -1459,6 +1512,45 @@ def run_safetensors_tool_loop(
             # Truncated before the assistant turn is built, so extra calls never run.
             if disable_parallel_tool_use and len(tool_calls) > 1:
                 tool_calls, over_cap = tool_calls[:1], []
+
+        # After dedupe and the parallel cut; batched Unsloth calls do not run.
+        _offered = set(_active_tool_names(active_tools))
+        _client_calls = client_tool_calls_in(
+            tool_calls,
+            frozenset(client_tool_names) & _offered,
+            tool_controller.resolved_tool_name,
+        )
+        if _client_calls:
+            # Typed to the caller's schema as the passthrough does; XML values arrive as strings.
+            _schemas = _tool_schemas_by_name(active_tools)
+            for _call in _client_calls if auto_heal_tool_calls else ():
+                _function = _call["function"]
+                _typed = _coerce_promoted_arguments(
+                    _function["arguments"], _function["name"], _schemas
+                )
+                # Escaped as the parser writes them, so a lone surrogate stays encodable.
+                if _typed is not None:
+                    _function["arguments"] = json.dumps(_typed)
+            if provisional_render_html_started and not provisional_resolved:
+                yield {
+                    "type": "tool_end",
+                    "tool_name": "render_html",
+                    "tool_call_id": provisional_render_html_id,
+                    "result": "",
+                    "provenance": _tool_event_provenance(provisional = True),
+                }
+            logger.info(
+                "Returning %d client tool call(s) to the caller: %s",
+                len(_client_calls),
+                ", ".join(call["function"]["name"] for call in _client_calls),
+            )
+            # No blank status first: the calls end this turn, so it opens no new pass.
+            yield {
+                "type": "client_tool_calls",
+                "tool_calls": _client_calls,
+                "content": content_text or "",
+            }
+            return
 
         assistant_msg = _assistant_turn_msg(
             content_text if replay_text is None else replay_text, split = split_reasoning_content
@@ -1531,6 +1623,9 @@ def run_safetensors_tool_loop(
                 _keys.add(_spec.key)
                 _next += 1
 
+        # A forced turn runs only its tool; a dropped forced tool forces nothing.
+        _forced = {forced_tool_name(tool_choice)} & _offered if _forced_turn else set()
+        _turn_allowed = (_forced or None) if client_tool_names else None
         tool_controller.begin_batch()
         for _call_index, tc in enumerate(tool_calls or []):
             func = tc.get("function", {}) or {}
@@ -1540,7 +1635,9 @@ def run_safetensors_tool_loop(
                 and tool_name == "render_html"
                 and tc.get("id", "") == provisional_render_html_id
             )
-            decision = tool_controller.prepare_call(tc, provisional = provisional_match)
+            decision = tool_controller.prepare_call(
+                tc, provisional = provisional_match, allowed_tool_names = _turn_allowed
+            )
             # Frontend groups a batch's tool cards by round_id; without it replay splits the batch.
             decision.provenance["round_id"] = iteration
             image_share = None
@@ -1549,7 +1646,7 @@ def run_safetensors_tool_loop(
                 image_share = mcp_image_share(decision.tool_name, decision.arguments, mcp_image)
                 if image_share is not None:
                     decision = tool_controller.reprepare_call(
-                        decision, provisional = provisional_match
+                        decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
 
             if not decision.should_execute:
@@ -1739,6 +1836,7 @@ def run_safetensors_tool_loop(
                     _strict = strict_isolation,
                     _analyses = python_analyses,
                     _read = _started_read,
+                    _host = _read_host,
                 ):
                     kwargs = dict(
                         cancel_event = cancel_event,
@@ -1821,6 +1919,27 @@ def run_safetensors_tool_loop(
                             # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
                             + 2 * _dense_tokens(pending_args),
                         ) // (len(pending) + 1)
+                        if (
+                            reset_preview is not None
+                            and _host is not None
+                            and not pending_args
+                            and not batch_mcp_images
+                            and not deferred_noop_msgs
+                            and not _forced
+                            # The last tool turn's next fit has no tools, so it cannot reset.
+                            and _executed_tool_iters + 1 < max_tool_iterations
+                            and kwargs["result_budget_tokens"]
+                            < int(int(context_length) * _PAGE_CONTEXT_SHARE)
+                        ):
+                            probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
+                            if _decision.tool_call_id:
+                                probe["tool_call_id"] = _decision.tool_call_id
+                            after = reset_preview([*conversation, probe], active_tools)
+                            if after is not None:
+                                kwargs["result_budget_tokens"] = max(
+                                    kwargs["result_budget_tokens"],
+                                    tool_result_budget(int(context_length), max_tokens, after),
+                                )
                     if _accepts_output_callback(execute_tool):
                         kwargs["output_callback"] = _output_callback
                     kwargs.update(_search_images_kwargs(execute_tool, _decision.tool_name))
