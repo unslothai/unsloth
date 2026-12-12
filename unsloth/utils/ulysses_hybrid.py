@@ -740,10 +740,13 @@ def _shared_window_mask(owner, total, query, window):
     """Only a weak reference is kept, so no [T, T] tensor outlives its graph."""
     key = (total, query.device, query.dtype, window)
     cached = getattr(owner, "_window_mask", None)
-    mask = cached[1]() if cached is not None and cached[0] == key else None
-    if mask is None:
-        mask = _whole_sequence_mask(total, query.device, query.dtype, window, None)
-        owner._window_mask = (key, weakref.ref(mask))
+    base = cached[1]() if cached is not None and cached[0] == key else None
+    if base is not None:
+        return base[None, None]
+    mask = _whole_sequence_mask(total, query.device, query.dtype, window, None)
+    # Reference the [T, T] root, not the [1, 1, T, T] view: attention may save a further slice of it (transformers
+    # 4.x sdpa), which keeps only the root alive.
+    owner._window_mask = (key, weakref.ref(mask if mask._base is None else mask._base))
     return mask
 
 
