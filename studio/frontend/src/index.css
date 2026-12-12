@@ -5387,12 +5387,14 @@ html.force-reduced-motion .sidebar-section-drop-line {
 /* Unlayered, so the global scrollbar rule above cannot win. Each draws its own overlay thumb instead. */
 .composer-model-list,
 .composer-run-settings,
-.composer-tab-strip {
+.composer-tab-strip,
+.chat-files-list {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
-.composer-tab-strip::-webkit-scrollbar {
+.composer-tab-strip::-webkit-scrollbar,
+.chat-files-list::-webkit-scrollbar {
 	display: none;
 }
 /* The scrollbar at the menu's very edge: the side padding moves inside the scrolling viewport. */

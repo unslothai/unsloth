@@ -6,8 +6,9 @@ import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ChatFile } from "../lib/chat-files";
 
+/** The browser toolbar's icon button: a rounded square with a light ink wash on hover. */
 export const CHAT_FILE_ICON_BUTTON =
-  "grid size-[calc(26px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none max-md:size-8";
+  "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-open:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] data-open:text-foreground max-md:size-8";
 
 /** The sandbox path keeps the extension a renamed duplicate loses (archive.tar-2.gz). */
 export function chatFileExtension(file: ChatFile): string {

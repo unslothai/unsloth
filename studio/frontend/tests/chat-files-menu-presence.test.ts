@@ -94,6 +94,17 @@ test("new inventories only build file groups and rows while the popover content 
         DropdownMenuSeparator: () => null,
         DropdownMenuTrigger: children,
       },
+      "@/components/assistant-ui/composer-model-picker/list-scrollbar": {
+        ListScrollbar: () => null,
+      },
+      "@/hooks/use-scroll-fades": {
+        useScrollFades: () => ({
+          attach: () => {},
+          onScroll: () => {},
+          refresh: () => {},
+          className: "",
+        }),
+      },
       "@/components/assistant-ui/use-sandbox-image": {
         useSandboxImage: () => ({
           ref: { current: null },
@@ -170,10 +181,6 @@ function loadPreview(stubs: Record<string, unknown> = {}) {
         CHAT_FILE_ICON_BUTTON: "",
         ChatFileIcon: () => null,
       },
-      "@/components/assistant-ui/code-toggle-icon": {
-        CodeToggleIcon: () => null,
-      },
-      "@/lib/play-icon": { PlayIcon: () => null },
       "@/components/ui/tooltip": {
         Tooltip: (props: { children: React.ReactNode }) => props.children,
         TooltipTrigger: (props: { children: React.ReactNode }) =>
@@ -231,7 +238,7 @@ test("an HTML file opens as a rendered page with a code toggle", () => {
   page.text = "<p>hi</p>";
   const html = renderPreview(page);
   assert.match(html, /<iframe/);
-  assert.match(html, /aria-pressed="true"/);
+  assert.match(html, /aria-selected="true"/);
   assert.match(html, /library\.preview\.code/);
 });
 

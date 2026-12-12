@@ -21,6 +21,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +37,7 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import { isImeComposing, useShortcut } from "@/features/settings";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import {
   SortRadio,
   fileKind,
@@ -65,6 +67,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -657,7 +660,7 @@ function ChatFileRow({
       <FileActions
         file={file}
         onJump={onJump}
-        className="absolute inset-y-0 end-1.5 opacity-0 [&_button]:hover:bg-background [&_button]:focus-visible:bg-background transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:opacity-100"
+        className="absolute inset-y-0 end-1.5 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:opacity-100"
       />
     </li>
   );
@@ -673,41 +676,6 @@ function listItems(list: HTMLElement | null): HTMLElement[] {
   return Array.from(
     list?.querySelectorAll<HTMLElement>("h3 button, [data-chat-file]") ?? [],
   );
-}
-
-// Fades only the edges that have more list past them.
-const FADE_TOP =
-  "[mask-image:linear-gradient(to_bottom,transparent,black_16px)]";
-const FADE_BOTTOM =
-  "[mask-image:linear-gradient(to_top,transparent,black_16px)]";
-const FADE_BOTH =
-  "[mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%-16px),transparent)]";
-
-function useEdgeFade(list: RefObject<HTMLElement | null>, deps: unknown) {
-  const [edges, setEdges] = useState({ top: false, bottom: false });
-  const measure = () => {
-    const element = list.current;
-    if (!element) return;
-    const top = element.scrollTop > 1;
-    const bottom =
-      element.scrollTop + element.clientHeight < element.scrollHeight - 1;
-    setEdges((current) =>
-      current.top === top && current.bottom === bottom
-        ? current
-        : { top, bottom },
-    );
-  };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the rows change.
-  useLayoutEffect(measure, [deps]);
-  const className =
-    edges.top && edges.bottom
-      ? FADE_BOTH
-      : edges.top
-        ? FADE_TOP
-        : edges.bottom
-          ? FADE_BOTTOM
-          : undefined;
-  return { className, measure };
 }
 
 function ChatFilesContents({
@@ -756,7 +724,17 @@ function ChatFilesContents({
   );
   const narrowed =
     query.trim() !== "" || view.type !== "all" || view.editedOnly;
-  const fade = useEdgeFade(list, groups);
+  const fades = useScrollFades();
+  const flat = groups[0]?.flat === true;
+  const attachList = useCallback(
+    (node: HTMLDivElement | null) => {
+      list.current = node;
+      fades.attach(node);
+    },
+    [fades.attach],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the rows change.
+  useLayoutEffect(() => fades.refresh(), [groups, fades.refresh]);
   const kinds = useMemo(() => {
     const byId = new Map<string, ChatFilePreviewKind | null>();
     for (const group of groups) {
@@ -909,7 +887,7 @@ function ChatFilesContents({
     >
       <div
         className={cn(
-          "flex min-h-0 w-full min-w-0 flex-col p-3 sm:w-80 sm:max-w-full",
+          "relative flex min-h-0 w-full min-w-0 flex-col p-3 sm:w-80 sm:max-w-full",
           preview && "sm:shrink-0",
         )}
       >
@@ -981,15 +959,16 @@ function ChatFilesContents({
           )}
         </label>
         <div
-          ref={list}
-          onScroll={() => {
+          ref={attachList}
+          onScroll={(event) => {
             cancelHover();
-            fade.measure();
+            fades.onScroll(event);
           }}
           onKeyDown={navigateRows}
           className={cn(
-            "mt-2 min-h-0 max-h-80 overflow-y-auto overscroll-contain [@media(hover:hover)]:has-[li:hover]:[--chat-file-selection:transparent]",
-            fade.className,
+            "chat-files-list panel-scroll-fade-action mt-2 min-h-0 max-h-80 overflow-y-auto overscroll-contain [@media(hover:hover)]:has-[li:hover]:[--chat-file-selection:transparent]",
+            // Pinned prompt headings already mark the top edge, so only a flat list fades there.
+            flat ? fades.className : fades.className.replace("is-scrolled", ""),
             preview && "max-sm:max-h-[26dvh]",
           )}
         >
@@ -1066,6 +1045,7 @@ function ChatFilesContents({
             );
           })}
         </div>
+        <ListScrollbar target={list} edge={true} />
       </div>
       {preview && (
         <div
