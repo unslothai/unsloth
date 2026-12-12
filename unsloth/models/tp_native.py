@@ -2889,8 +2889,7 @@ def _trim_expert_pad(full, dim, groups, experts, padded, per):
 
 
 def _padded_expert_slice(t, dim, groups, per, experts, padded, rank, tp):
-    """shard_slice of `t` zero padded from `experts` to `padded` experts per group, without building the padded
-    stack: only this rank's experts are copied and only its tail past the last real expert is zeroed."""
+    """shard_slice of `t` zero padded from `experts` to `padded` per group, without building the padded stack."""
     count = padded // tp
     start = min(rank * count, experts)
     live = min(count, experts - start)
@@ -2938,7 +2937,6 @@ def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp)
     if E_pad == E:
         param = _set_dtensor(owner, name, full, mesh, "shard", parts, dim, rank, tp)
     else:
-        # Uneven split: the global shape counts the zero padding experts, but only this rank's slice is built.
         local = _padded_expert_slice(full.detach(), dim, groups, per, E, E_pad, rank, tp)
         shape = list(full.shape)
         shape[dim] = sum(parts)
