@@ -58,10 +58,22 @@ import {
 import { useIsCompact } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
+import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
-import { Edit03Icon, LinkSquare02Icon, PanelRightIcon } from "@hugeicons/core-free-icons";
+import {
+  ClipboardPasteIcon,
+  Copy01Icon,
+  Download01Icon,
+  Edit03Icon,
+  LinkSquare02Icon,
+  MoreHorizontalIcon,
+  PanelRightIcon,
+  Upload01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type CSSProperties, Fragment, type ReactNode } from "react";
@@ -76,6 +88,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
+import { ImportPresetDialog } from "./components/import-preset-dialog";
 import {
   SystemPromptEditorDialog,
   type SystemPromptEditorDraft,
@@ -108,6 +121,13 @@ import {
   localMaxTokensCeiling,
   toPresetParams,
 } from "./presets/preset-policy";
+import {
+  mergeImportedPresets,
+  parseImportedPresets,
+  presetExportFilename,
+  serializePresetForClipboard,
+  serializePresetsForExport,
+} from "./presets/preset-io";
 import {
   applyPresetLoadConfig,
   capturePresetLoadConfig,
@@ -711,6 +731,7 @@ export function ChatSettingsPanel({
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
+  const [importPresetOpen, setImportPresetOpen] = useState(false);
   const systemPromptInherited = useChatRuntimeStore(
     (s) =>
       systemPromptEditorOpen &&
@@ -1081,6 +1102,118 @@ export function ChatSettingsPanel({
     }
   }
 
+  function buildExportableCurrentPreset(): Preset {
+    const loadConfig = capturePresetLoadConfig();
+    const live = useChatRuntimeStore.getState().params;
+    const saved = seedDraft === null ? live : { ...live, seed: committedSeed };
+    const name = presetNameInput.trim() || activePreset || "Preset";
+    return {
+      name,
+      params: toPresetParams(saved),
+      ...(loadConfig ? { loadConfig } : {}),
+    };
+  }
+
+  async function handleCopyCurrentPreset() {
+    if (!settingsHydrated) return;
+    const current = buildExportableCurrentPreset();
+    const copied = await copyToClipboard(serializePresetForClipboard(current));
+    if (copied) {
+      toast.success(`Copied preset "${current.name}"`);
+    } else {
+      toast.error("Couldn't copy preset to clipboard");
+    }
+  }
+
+  async function handleExportCurrentPreset() {
+    if (!settingsHydrated) return;
+    const current = buildExportableCurrentPreset();
+    try {
+      await downloadFile(
+        serializePresetForClipboard(current),
+        presetExportFilename(current.name),
+        "application/json",
+      );
+      toast.success(`Exported preset "${current.name}"`);
+    } catch (error) {
+      if (isDownloadCancelled(error)) return;
+      toast.error("Failed to export preset", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  }
+
+  async function handleExportAllPresets() {
+    if (!settingsHydrated || customPresets.length === 0) return;
+    try {
+      await downloadFile(
+        serializePresetsForExport(customPresets),
+        presetExportFilename(),
+        "application/json",
+      );
+      toast.success(
+        `Exported ${customPresets.length} custom ${customPresets.length === 1 ? "preset" : "presets"}`,
+      );
+    } catch (error) {
+      if (isDownloadCancelled(error)) return;
+      toast.error("Failed to export presets", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  }
+
+  function importPresetList(imported: Preset[]) {
+    if (!settingsHydrated || imported.length === 0) return;
+    const { merged, added } = mergeImportedPresets(customPresets, imported);
+    if (added.length === 0) return;
+    setCustomPresets(merged);
+    const first = added[0]!;
+    setParams(applyPresetParamsWithinCurrentLimits(first), {
+      minPChoiceEdited: true,
+      fromPreset: true,
+      pinsSampling: true,
+    });
+    if (first.loadConfig) {
+      applyPresetLoadConfig(first.loadConfig);
+    }
+    setActivePreset(first.name);
+    setActivePresetSource("custom");
+    setPresetNameInput(first.name);
+    toast.success(
+      added.length === 1
+        ? `Imported preset "${first.name}"`
+        : `Imported ${added.length} presets (applied "${first.name}")`,
+    );
+    if (first.loadConfig && params.checkpoint) {
+      toast.info("Reload the model to apply load settings from this preset.");
+    }
+  }
+
+  function handleImportPresetFile() {
+    if (!settingsHydrated) return;
+    openFilePicker(".json,application/json", (files) => {
+      const file = files[0];
+      if (!file) return;
+      void file
+        .text()
+        .then((text) => {
+          const parsed = parseImportedPresets(text);
+          if (!parsed.ok) {
+            toast.error("Couldn't import preset file", {
+              description: parsed.error,
+            });
+            return;
+          }
+          importPresetList(parsed.presets);
+        })
+        .catch((error) => {
+          toast.error("Couldn't read preset file", {
+            description: error instanceof Error ? error.message : undefined,
+          });
+        });
+    });
+  }
+
   const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
 
   function openSystemPromptEditor() {
@@ -1424,6 +1557,71 @@ export function ChatSettingsPanel({
               >
                 Delete
               </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild={true}>
+                  <Button
+                    type="button"
+                    disabled={!settingsHydrated}
+                    variant="ghost"
+                    size="icon-sm"
+                    className="ml-auto text-muted-foreground"
+                    title="Copy, import, or export presets"
+                    aria-label="Preset copy, import, and export"
+                  >
+                    <HugeiconsIcon
+                      icon={MoreHorizontalIcon}
+                      className="size-4"
+                      strokeWidth={1.75}
+                    />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="menu-soft-surface ring-0 border-0 rounded-lg p-1"
+                >
+                  <DropdownMenuItem
+                    disabled={!settingsHydrated}
+                    onSelect={() => void handleCopyCurrentPreset()}
+                    className="gap-2 text-ui-13 font-medium"
+                  >
+                    <HugeiconsIcon icon={Copy01Icon} className="size-4" strokeWidth={1.75} />
+                    Copy preset JSON
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!settingsHydrated}
+                    onSelect={() => void handleExportCurrentPreset()}
+                    className="gap-2 text-ui-13 font-medium"
+                  >
+                    <HugeiconsIcon icon={Download01Icon} className="size-4" strokeWidth={1.75} />
+                    Export current preset
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!settingsHydrated || customPresets.length === 0}
+                    onSelect={() => void handleExportAllPresets()}
+                    className="gap-2 text-ui-13 font-medium"
+                  >
+                    <HugeiconsIcon icon={Download01Icon} className="size-4" strokeWidth={1.75} />
+                    Export all custom presets
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator className="mx-2 my-1 h-px bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]" />
+                  <DropdownMenuItem
+                    disabled={!settingsHydrated}
+                    onSelect={() => handleImportPresetFile()}
+                    className="gap-2 text-ui-13 font-medium"
+                  >
+                    <HugeiconsIcon icon={Upload01Icon} className="size-4" strokeWidth={1.75} />
+                    Import from file…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!settingsHydrated}
+                    onSelect={() => setImportPresetOpen(true)}
+                    className="gap-2 text-ui-13 font-medium"
+                  >
+                    <HugeiconsIcon icon={ClipboardPasteIcon} className="size-4" strokeWidth={1.75} />
+                    Paste preset JSON…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </div>
         </CollapsibleSection>
@@ -1822,6 +2020,11 @@ export function ChatSettingsPanel({
         title="Edit System Prompt"
         description="This prompt is part of the current configuration and saves with the preset."
         helperText="Changes take effect when you save. Insert variables with {{ env }}."
+      />
+      <ImportPresetDialog
+        open={open && importPresetOpen}
+        onOpenChange={setImportPresetOpen}
+        onImport={importPresetList}
       />
     </>
   );
