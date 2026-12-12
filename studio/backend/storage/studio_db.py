@@ -3728,6 +3728,15 @@ def clear_chat_history_with_replay_status(
 _RECLAIM_MIN_FREE_BYTES = 8 * 1024 * 1024
 _RECLAIM_CHUNK_PAGES = 4096
 _RECLAIM_BUSY_TIMEOUT_SECONDS = 1.0
+_RECLAIM_ACTIVE_WORK_SQL = """
+    SELECT 1 FROM chat_generation_runs WHERE status IN ('queued', 'running', 'cancelling')
+    UNION ALL SELECT 1 FROM research_runs WHERE status IN (
+        'planning', 'awaiting_approval', 'queued', 'running', 'paused', 'cancelling'
+    )
+    UNION ALL SELECT 1 FROM scheduled_task_runs WHERE status IN ('queued', 'running')
+    UNION ALL SELECT 1 FROM training_runs WHERE status = 'running'
+    LIMIT 1
+"""
 
 
 def reclaim_free_space() -> None:
@@ -3746,14 +3755,11 @@ def reclaim_free_space() -> None:
                     conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
             else:
                 live_bytes = (pages - free) * page_size
-                # A full rewrite holds the writer lock past a streaming reply's busy timeout.
+                # A full rewrite holds the writer lock past a live run's busy timeout.
                 if (
                     free * 4 < pages
                     or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
-                    or conn.execute(
-                        "SELECT 1 FROM chat_generation_runs"
-                        " WHERE status IN ('queued', 'running', 'cancelling') LIMIT 1"
-                    ).fetchone()
+                    or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
                 ):
                     return
                 conn.execute("PRAGMA auto_vacuum=INCREMENTAL")

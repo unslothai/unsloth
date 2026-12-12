@@ -1726,19 +1726,30 @@ def test_an_older_database_is_not_rewritten_when_the_disk_is_nearly_full(tmp_pat
     assert len(studio_db.list_chat_messages("kept")) == 2
 
 
-def test_an_older_database_is_not_rewritten_while_a_reply_is_streaming(tmp_path, monkeypatch):
+_LIVE_WORK = {
+    "chat reply": """INSERT INTO chat_generation_runs (id, owner_subject, thread_id,
+        user_message_id, assistant_message_id, request_hash, request_json, worker_token, status,
+        created_at, updated_at) VALUES ('w', 'u', 'live', 'live-0', 'live-0', 'h', '{}', 't',
+        'running', 1, 1)""",
+    "deep research": """INSERT INTO research_runs (id, owner_subject, thread_id, user_message_id,
+        status, config_json, created_at, updated_at) VALUES ('w', 'u', 'live', 'live-0',
+        'planning', '{}', 1, 1)""",
+    "scheduled task": """INSERT INTO scheduled_task_runs (id, task_id, source, status,
+        created_at) VALUES ('w', 'task', 'cron', 'running', 1)""",
+    "training": """INSERT INTO training_runs (id, model_name, dataset_name, config_json,
+        started_at) VALUES ('w', 'm', 'd', '{}', 'now')""",
+}
+
+
+@pytest.mark.parametrize("work", sorted(_LIVE_WORK))
+def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeypatch, work):
     studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
     _save_big_chat(studio_db, "big", 12)
     _save_big_chat(studio_db, "live", 1)
     studio_db.delete_chat_threads(["big"])
     before = path.stat().st_size
     conn = sqlite3.connect(path)
-    conn.execute(
-        """INSERT INTO chat_generation_runs (id, owner_subject, thread_id, user_message_id,
-           assistant_message_id, request_hash, request_json, worker_token, status, created_at,
-           updated_at) VALUES ('run-1', 'test-user', 'live', 'live-0', 'live-0', 'h', '{}', 't',
-           'running', 1, 1)"""
-    )
+    conn.execute(_LIVE_WORK[work])
     conn.commit()
     conn.close()
 
@@ -1746,8 +1757,9 @@ def test_an_older_database_is_not_rewritten_while_a_reply_is_streaming(tmp_path,
     assert path.stat().st_size == before
     assert _pragma(path, "auto_vacuum") == 0
 
+    table = _LIVE_WORK[work].split()[2]
     conn = sqlite3.connect(path)
-    conn.execute("UPDATE chat_generation_runs SET status = 'completed'")
+    conn.execute(f"UPDATE {table} SET status = 'completed'")
     conn.commit()
     conn.close()
     studio_db.reclaim_free_space()
