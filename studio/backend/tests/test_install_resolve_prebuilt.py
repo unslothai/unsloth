@@ -4348,12 +4348,13 @@ def test_krackan_point_windows_keeps_the_no_hip_cpu_tail(gfx, amd_vulkan_icd):
 
 
 def _kfd_tree(root, *nodes):
-    """A fake amdkfd topology: one (vendor_id, gfx_target_version) per node, node 0 the CPU."""
-    for idx, (vendor, version) in enumerate(((0, 0), *nodes)):
+    """A fake amdkfd topology: one (vendor_id, gfx_target_version[, simd_count]) per node, node 0 the CPU."""
+    for idx, (vendor, version, *simd) in enumerate(((0, 0), *nodes)):
         node = root / "nodes" / str(idx)
         node.mkdir(parents = True)
         (node / "properties").write_text(
-            f"cpu_cores_count 0\nsimd_count 64\ngfx_target_version {version}\nvendor_id {vendor}\n",
+            f"cpu_cores_count 0\nsimd_count {simd[0] if simd else 64}\n"
+            f"gfx_target_version {version}\nvendor_id {vendor}\n",
             encoding = "utf-8",
         )
     return root / "nodes"
@@ -4435,6 +4436,12 @@ def test_kfd_targets_skip_cpu_and_nvidia_nodes(tmp_path, monkeypatch):
     nodes = _kfd_tree(tmp_path, (4318, 0), (4098, 90010), (4098, 110501))
     monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes, raising = False)
     assert ilp._kfd_rocm_gfx_targets() == ["gfx90a", "gfx1151"]
+
+
+def test_kfd_targets_skip_zero_simd_amd_nodes(tmp_path, monkeypatch):
+    nodes = _kfd_tree(tmp_path, (4098, 90010, 0), (4098, 120001))
+    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes, raising = False)
+    assert ilp._kfd_rocm_gfx_targets() == ["gfx1201"]
 
 
 def test_explicit_rocm_stays_unavailable_without_an_amd_render_node(

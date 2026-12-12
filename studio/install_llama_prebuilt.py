@@ -11077,7 +11077,13 @@ def _kfd_rocm_gfx_targets() -> list[str]:
             return []
         version = re.search(r"\bgfx_target_version\s+(\d+)\b", props)
         raw = int(version.group(1)) if version else 0
-        if not re.search(r"\bvendor_id\s+4098\b", props) or raw <= 0:
+        simd = re.search(r"\bsimd_count\s+(\d+)\b", props)
+        # Same filter as amd_kfd_gpu_gfx_targets: a zero-SIMD node is no HIP compute agent.
+        if (
+            not re.search(r"\bvendor_id\s+4098\b", props)
+            or raw <= 0
+            or (simd is not None and int(simd.group(1)) == 0)
+        ):
             continue
         major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
         if minor > 9 or step > 15:
