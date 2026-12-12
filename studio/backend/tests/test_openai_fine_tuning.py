@@ -1143,6 +1143,7 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"optim": "paged_adamw_8bit"},
         {"gpu_ids": [0, 1]},
         {"start_request_id": "retry-1"},
+        {"objective": "dpo"},
         {"target_modules": ["q_proj", "embed_tokens"]},
         {"target_modules": ["q_proj", "lm_head"]},
         {"target_modules": ["model.embed_tokens", "v_proj"]},
