@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm training worker env: hipBLASLt for measured-faster configs, or when explicitly requested."""
+"""Windows ROCm training worker env: hipBLASLt for measured-faster configs, or when explicitly requested.
+
+Windows ROCm torch ignores the runtime BLAS setter, so only TORCH_BLAS_PREFER_HIPBLASLT set before torch loads works.
+"""
 
 from __future__ import annotations
 
