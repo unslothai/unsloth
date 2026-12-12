@@ -62,7 +62,7 @@ import {
   Cancel01Icon,
   Download01Icon,
   FilterMailIcon,
-  FolderFileStorageIcon,
+  FolderLibraryIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -851,7 +851,11 @@ function ChatFilesContents({
           );
         })}
       </div>
-      <ListScrollbar target={list} edge={true} />
+      <ListScrollbar
+        target={list}
+        edge={true}
+        thumbClassName="composer-list-thumb w-[calc(6px*var(--ui-space-scale,1))] group-hover/bar:w-[calc(8px*var(--ui-space-scale,1))]"
+      />
     </div>
   );
 }
@@ -905,7 +909,7 @@ export function ChatFilesMenu() {
               }}
             >
               <HugeiconsIcon
-                icon={FolderFileStorageIcon}
+                icon={FolderLibraryIcon}
                 strokeWidth={1.75}
                 className="size-icon"
               />
