@@ -798,6 +798,13 @@ export const id = {
     seedPlaceholder: "Default engine",
     seedHelp:
       "Mengatur seed acak engine. Chat yang berjalan bersamaan tetap dapat mengubah balasan hasil sampling.",
+    strataMtp: "Lapisan draf (MTP)",
+    strataAuto: "Otomatis",
+    strataOn: "Aktif",
+    strataOff: "Nonaktif",
+    strataMtpHelp: "Menebak beberapa token lebih dulu agar balasan datang lebih cepat. Nonaktif memakai sekitar 1 GB memori GPU lebih sedikit; setelah itu, pilih Aktif sekali untuk mengembalikannya.",
+    strataParallel: "Permintaan paralel",
+    strataParallelHelp: "Berapa banyak permintaan yang dijawab Strata sekaligus. Otomatis menyesuaikannya dengan GPU. Beberapa model menjawab satu per satu.",
     default: "Default",
     installRequired: "perlu diinstal",
     ownerRequired: "Minta pemilik Unsloth untuk menginstal engine ini.",

@@ -33,6 +33,8 @@ export interface PerModelConfig {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
+  engineMtp?: "auto" | "on" | "off";
+  engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
@@ -93,6 +95,8 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   engineKvCacheDtype: "auto",
   engineSeed: null,
   engineGpuMemoryUtilization: null,
+  engineMtp: "auto",
+  engineParallelRequests: null,
   loadIn4bit: true,
   customContextLength: null,
   maxSeqLength: null,
@@ -131,6 +135,12 @@ export function normalizeEngineSeed(value: unknown): number | null {
     Number.isInteger(value) &&
     value >= 0 &&
     value <= 2 ** 31 - 1
+    ? value
+    : null;
+}
+
+export function normalizeEngineParallelRequests(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 64
     ? value
     : null;
 }
@@ -1207,6 +1217,12 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     engineGpuMemoryUtilization: stackOptions
       ? normalizeEngineGpuMemoryUtilization(partial.engineGpuMemoryUtilization)
       : null,
+    engineMtp:
+      engine === "strata" && (partial.engineMtp === "on" || partial.engineMtp === "off")
+        ? partial.engineMtp
+        : "auto",
+    engineParallelRequests:
+      engine === "strata" ? normalizeEngineParallelRequests(partial.engineParallelRequests) : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&
@@ -1520,6 +1536,8 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
     (config.engineKvCacheDtype ?? "auto") === "auto" &&
     config.engineSeed == null &&
     config.engineGpuMemoryUtilization == null &&
+    (config.engineMtp ?? "auto") === "auto" &&
+    config.engineParallelRequests == null &&
     config.loadIn4bit !== false &&
     config.customContextLength == null &&
     config.maxSeqLength == null &&

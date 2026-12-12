@@ -799,6 +799,13 @@ export const vi = {
     seedPlaceholder: "Mặc định của công cụ chạy",
     seedHelp:
       "Đặt seed ngẫu nhiên của công cụ chạy. Các cuộc trò chuyện đồng thời vẫn có thể làm thay đổi câu trả lời được lấy mẫu.",
+    strataMtp: "Lớp nháp (MTP)",
+    strataAuto: "Tự động",
+    strataOn: "Bật",
+    strataOff: "Tắt",
+    strataMtpHelp: "Đoán trước vài token để câu trả lời đến nhanh hơn. Tắt sẽ dùng ít hơn khoảng 1 GB bộ nhớ GPU; sau đó chọn Bật một lần để lấy lại.",
+    strataParallel: "Yêu cầu song song",
+    strataParallelHelp: "Số yêu cầu Strata trả lời cùng lúc. Tự động sẽ chọn theo GPU. Một số mô hình chỉ trả lời từng yêu cầu một.",
     default: "Mặc định",
     installRequired: "cần cài đặt",
     ownerRequired: "Hãy nhờ chủ sở hữu Unsloth cài đặt công cụ chạy này.",

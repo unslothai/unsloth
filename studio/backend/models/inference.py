@@ -121,6 +121,15 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
+    engine_mtp: Literal["auto", "on", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    engine_parallel_requests: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 64,
+        description = "Requests Strata answers at once (strata launch --parallel). Unset lets Strata fit it.",
+    )
     engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
@@ -790,6 +799,15 @@ class ValidateModelRequest(BaseModel):
         le = 0.99,
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
+    )
+    engine_mtp: Literal["auto", "on", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    engine_parallel_requests: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 64,
+        description = "Requests Strata answers at once (strata launch --parallel). Unset lets Strata fit it.",
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
@@ -1823,6 +1841,8 @@ class _InferenceRuntimeFields(BaseModel):
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
+    engine_mtp: Literal["auto", "on", "off"] = "auto"
+    engine_parallel_requests: Optional[int] = None
     engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "

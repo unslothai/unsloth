@@ -449,6 +449,12 @@ class Strata(ServerEngine):
                 "STRATA_API_KEY",
                 "--yes",
                 "--no-tui",
+                *(["--mtp", launch.options["mtp"]] if "mtp" in launch.options else []),
+                *(
+                    ["--parallel", launch.options["parallel_requests"]]
+                    if "parallel_requests" in launch.options
+                    else []
+                ),
             ],
             env = {**env, "STRATA_API_KEY": launch.key, "PYTHONIOENCODING": "utf-8"},
         )

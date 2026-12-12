@@ -797,6 +797,13 @@ export const cs = {
     seedPlaceholder: "Výchozí hodnota modulu",
     seedHelp:
       "Nastaví náhodný seed modulu. Souběžné chaty mohou vzorkované odpovědi přesto ovlivnit.",
+    strataMtp: "Návrhová vrstva (MTP)",
+    strataAuto: "Automaticky",
+    strataOn: "Zapnuto",
+    strataOff: "Vypnuto",
+    strataMtpHelp: "Odhaduje několik tokenů dopředu, takže odpovědi přicházejí rychleji. Vypnuto využívá asi o 1 GB méně paměti GPU; po vypnutí ji jednou zapněte, aby se vrátila.",
+    strataParallel: "Paralelní požadavky",
+    strataParallelHelp: "Kolik požadavků Strata zpracovává najednou. Automaticky je přizpůsobí GPU. Některé modely odpovídají vždy jen na jeden.",
     default: "Výchozí",
     installRequired: "vyžaduje instalaci",
     ownerRequired: "Požádejte vlastníka Unsloth o instalaci tohoto modulu.",

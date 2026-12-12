@@ -387,10 +387,18 @@ def validate_model(
     kv_cache_dtype = "auto",
     seed = None,
     gpu_memory_utilization = None,
+    mtp = "auto",
+    parallel_requests = None,
 ) -> dict:
     """Check plain metadata before releasing the previous resident model."""
     if engine in SERVER_ENGINES:
-        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        options = _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        if engine == "strata":
+            if mtp != "auto":
+                options["mtp"] = mtp
+            if parallel_requests is not None:
+                options["parallel_requests"] = parallel_requests
+        return options
     if config.is_local:
         path = Path(config.path) / "config.json"
     else:
