@@ -78,8 +78,6 @@ def _recognised(trainer):
         "_iter_vllm_named_params",
         "_merge_lora",
         "is_peft_model",
-        "LoraLayer",
-        "ParamWrapper",
         "implicit_replication",
         "DTensor",
     )
