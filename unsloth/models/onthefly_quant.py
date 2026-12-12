@@ -179,12 +179,23 @@ def _truthy_env(name, default = True):
     return raw.strip().lower() not in ("0", "false", "off", "no", "none")
 
 
-def _int8_auto_device_reason():
-    """None when this process's GPU is one load_in_8bit = True runs the rotated int8 base on, else why not."""
+def _auto_target_device(arguments):
+    """device_map's single GPU, resolved as the float8_training recipe check does; else the current device."""
+    index = None
+    try:
+        from .float8_training import _target_cuda_index
+        index = _target_cuda_index(arguments.get("device_map", None))
+    except Exception:
+        index = None
+    return torch.device("cuda") if index is None else torch.device("cuda", index)
+
+
+def _int8_auto_device_reason(device = None):
     if not torch.cuda.is_available() or _is_rocm_torch():
         return "not an NVIDIA GPU"
+    device = torch.device("cuda") if device is None else torch.device(device)
     try:
-        capability = tuple(torch.cuda.get_device_capability())
+        capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
         return "no CUDA device"
     try:
@@ -201,7 +212,7 @@ def _int8_auto_device_reason():
         from ..kernels import int8_lora
     except Exception as exc:
         return f"the int8 kernels do not import ({type(exc).__name__})"
-    return int8_lora.int8_lora_supported(torch.device("cuda"))
+    return int8_lora.int8_lora_supported(device)
 
 
 def _text_hidden_size(config):
@@ -290,31 +301,38 @@ def _explicit_4bit(arguments):
 
 def _int8_auto_reason(arguments, extra):
     """None when load_in_8bit = True should run the rotated int8 base, else why bitsandbytes stays."""
+    common = _auto_8bit_common_reason(arguments, extra)
+    if common is not None:
+        return common
+    device = _auto_target_device(arguments)
     return (
-        _auto_8bit_common_reason(arguments, extra)
-        or _int8_auto_device_reason()
+        _int8_auto_device_reason(device)
         or _int8_auto_config_reason(arguments, extra)
-        or _int8_auto_memory_reason(arguments, extra)
+        or _int8_auto_memory_reason(arguments, extra, device)
     )
 
 
 def _fp8_fallback_reason(arguments, extra):
     """None when load_in_8bit = True can load fp8 (load_in_fp8 = True, row-wise) in place of a missing bitsandbytes."""
+    common = _auto_8bit_common_reason(arguments, extra)
+    if common is not None:
+        return common
+    device = _auto_target_device(arguments)
     return (
-        _auto_8bit_common_reason(arguments, extra)
-        or _fp8_fallback_device_reason()
+        _fp8_fallback_device_reason(device)
         or _int8_auto_config_reason(arguments, extra, check_hidden = False)
-        or _int8_auto_memory_reason(arguments, extra)
+        or _int8_auto_memory_reason(arguments, extra, device)
     )
 
 
-def _fp8_fallback_device_reason():
+def _fp8_fallback_device_reason(device = None):
     """The frozen_fp8_rowwise recipe gate plus what the on-the-fly load_in_fp8 loader itself requires
     (loader_utils._get_fp8_mode_and_check_settings) and a working row-wise fp8 _scaled_mm."""
     if not torch.cuda.is_available() or _is_rocm_torch() or not torch.version.cuda:
         return "not an NVIDIA CUDA GPU"
+    device = torch.device("cuda") if device is None else torch.device(device)
     try:
-        capability = tuple(torch.cuda.get_device_capability())
+        capability = tuple(torch.cuda.get_device_capability(device))
         from ..precision import get_recipe
         from ..precision.hardware import gpu_class
 
@@ -340,7 +358,9 @@ def _fp8_fallback_device_reason():
             return "on-the-fly load_in_fp8 needs torchao 0.15.0+"
         from ..kernels.fp8_lora import rowwise_supported
 
-        if not rowwise_supported(torch.device("cuda", torch.cuda.current_device())):
+        if device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
+        if not rowwise_supported(device):
             return "this torch build has no row-wise fp8 _scaled_mm"
     except Exception as exc:
         return f"fp8 support could not be checked ({type(exc).__name__})"
@@ -457,13 +477,17 @@ def _checkpoint_16bit_bytes(arguments, extra):
     return None
 
 
-def _int8_auto_memory_reason(arguments, extra):
-    """bitsandbytes quantizes while loading; the int8 base needs the 16-bit model on the GPU first."""
+def _int8_auto_memory_reason(
+    arguments,
+    extra,
+    device = None,
+):
+    """bitsandbytes quantizes while loading; the int8 base needs the 16-bit model on the target GPU first."""
     size = _checkpoint_16bit_bytes(arguments, extra)
     if size is None:
         return "the checkpoint size is unknown"
     try:
-        free, _ = torch.cuda.mem_get_info()
+        free, _ = torch.cuda.mem_get_info(device)
     except Exception:
         return "free GPU memory is unknown"
     if size > _AUTO_16BIT_FREE_FRACTION * free:
