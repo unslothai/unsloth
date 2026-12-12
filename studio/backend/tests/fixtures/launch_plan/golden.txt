@@ -105,21 +105,21 @@ cuda-linux|qwen38_27b_q4kxl|v24|g4|r32|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0
 cuda-linux|qwen38_27b_q4kxl|v24|g4|r64|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=21 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen38_27b_q4kxl|v32|g3|r32|auto  c=187136 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=14187 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen38_27b_q4kxl|v32|g4|r32|auto  c=187136 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=14187 ckpt=10 load=none mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=578 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1157 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r16|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=578 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1157 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r32|i22854  c=131968 np=1 b=2 ub=- kv=q4_0/q4_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1461 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r64|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v10|g3|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1498 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1498 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g3|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=2950 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r64|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v10|g3|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=3182 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=3182 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g3|r32|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=3459 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g3|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=5510 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r16|auto  c=137216 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=2950 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=3459 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=5510 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g3|r32|auto  c=131328 np=2 b=- ub=- kv=-/- fa=on spec=dflash:3+md fit=on ft=1518 ngl=- ncmoe=- moe=auto share=- cram=6285 ckpt=13 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r16|auto  c=131328 np=2 b=- ub=- kv=-/- fa=on spec=dflash:3+md fit=on ft=1518 ngl=- ncmoe=- moe=auto share=- cram=0 ckpt=8 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r32|auto  c=131328 np=2 b=- ub=- kv=-/- fa=on spec=dflash:3+md fit=on ft=1518 ngl=- ncmoe=- moe=auto share=- cram=6285 ckpt=13 load=none mmproj=mmproj-F16.gguf
@@ -137,17 +137,17 @@ cuda-linux|qwen4_35b_a3b_q4kxl|v06|g4|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8
 cuda-linux|qwen4_35b_a3b_q4kxl|v08|g3|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1575 ckpt=26 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r16|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=1575 ckpt=26 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r64|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r64|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v10|g3|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2035 ckpt=26 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2035 ckpt=26 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v12|g3|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2760 ckpt=26 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r16|auto  c=137216 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2760 ckpt=26 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v16|g3|r32|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r16|auto  c=166656 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r32|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf
-cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=145920 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v24|g3|r32|auto  c=207872 np=2 b=- ub=1536 kv=-/- fa=on spec=dflash:3+md fit=on ft=1740 ngl=- ncmoe=- moe=auto share=- cram=4501 ckpt=13 load=none mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto  c=207872 np=2 b=- ub=1536 kv=-/- fa=on spec=dflash:3+md fit=on ft=1740 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto  c=207872 np=2 b=- ub=1536 kv=-/- fa=on spec=dflash:3+md fit=on ft=1740 ngl=- ncmoe=- moe=auto share=- cram=4501 ckpt=13 load=none mmproj=mmproj-F16.gguf
@@ -218,17 +218,17 @@ cuda-win|qwen38_27b_q4kxl|v24|g4|r16|auto  c=108032 np=1 b=- ub=- kv=q8_0/q8_0 f
 cuda-win|qwen38_27b_q4kxl|v24|g4|r32|auto  c=108032 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=10 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen38_27b_q4kxl|v24|g4|r64|auto  c=108032 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=21 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen38_27b_q4kxl|v32|g4|r32|auto  c=186368 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=10 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=60672 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=4308 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v08|g3|r32|auto  c=81664 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=5888 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=81664 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=5888 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=4537 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v08|g3|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=6277 ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=6277 ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|i22854  c=131968 np=1 b=2 ub=- kv=q4_0/q4_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=6581 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=105472 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=6826 ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v12|g3|r32|auto  c=129280 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=mtp:1 fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v12|g3|r32|auto  c=85248 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v12|g3|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r16|auto  c=129280 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=129280 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=85248 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=129280 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=85248 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v16|g3|r32|auto  c=190720 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=dflash:3+md fit=on ft=2030 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r16|auto  c=190720 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=dflash:3+md fit=on ft=2030 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32|auto  c=190720 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=dflash:3+md fit=on ft=2030 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf
@@ -246,11 +246,11 @@ cuda-win|qwen4_35b_a3b_q4kxl|v10|g4|r32|auto  c=105472 np=1 b=- ub=1024 kv=q8_0/
 cuda-win|qwen4_35b_a3b_q4kxl|v12|g3|r32|auto  c=129280 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=2602 ckpt=26 load=- mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v12|g4|r16|auto  c=129280 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v12|g4|r32|auto  c=129280 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=2602 ckpt=26 load=- mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=129280 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v16|g3|r32|auto  c=161024 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=3783 ckpt=13 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r16|auto  c=161024 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r32|auto  c=161024 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=3783 ckpt=13 load=none mmproj=mmproj-F16.gguf
-cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=161024 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=1504 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
+cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=122624 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=- ngl=- ncmoe=- moe=auto share=- cram=- ckpt=26 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto  c=205056 np=2 b=- ub=1536 kv=-/- fa=on spec=dflash:3+md fit=on ft=2030 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto  c=205056 np=2 b=- ub=1536 kv=-/- fa=on spec=dflash:3+md fit=on ft=2030 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=13 load=none mmproj=mmproj-F16.gguf
 cuda-win|qwen4_35b_a3b_q4kxl|v24|g4|r64|auto  c=205056 np=2 b=- ub=1536 kv=-/- fa=on spec=dflash:3+md fit=on ft=2030 ngl=- ncmoe=- moe=auto share=- cram=9200 ckpt=26 load=none mmproj=mmproj-F16.gguf
@@ -307,14 +307,14 @@ rocm-linux|qwen38_27b_q4kxl|v24|g4|r16|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0
 rocm-linux|qwen38_27b_q4kxl|v24|g4|r32|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=10 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-linux|qwen38_27b_q4kxl|v24|g4|r64|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=- ckpt=21 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-linux|qwen38_27b_q4kxl|v32|g4|r32|auto  c=187136 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=14187 ckpt=10 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
-rocm-linux|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-rocm-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r32|i22854  c=131968 np=1 b=2 ub=- kv=q4_0/q4_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-rocm-linux|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r16|auto  c=137216 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
-rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=- ckpt=- load=none mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r16|auto  c=166656 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r32|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r32|i22854  c=131968 np=2 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=0 ckpt=13 load=none mmproj=mmproj-F16.gguf
@@ -329,10 +329,10 @@ rocm-linux|qwen4_35b_a3b_q4kxl|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8
 rocm-linux|qwen4_35b_a3b_q4kxl|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2035 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
 rocm-linux|qwen4_35b_a3b_q4kxl|v12|g4|r16|auto  c=137216 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2760 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
-rocm-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=7264 ckpt=- load=none mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=7264 ckpt=- load=none mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r16|auto  c=166656 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r32|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
-rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=6008 ckpt=26 load=none mmproj=mmproj-F16.gguf
+rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=145920 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=6008 ckpt=26 load=none mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 rocm-linux|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
 rocm-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=auto share=- cram=6008 ckpt=26 load=none mmproj=mmproj-F16.gguf
@@ -389,14 +389,14 @@ rocm-win|qwen38_27b_q4kxl|v24|g4|r16|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0 f
 rocm-win|qwen38_27b_q4kxl|v24|g4|r32|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=10 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-win|qwen38_27b_q4kxl|v24|g4|r64|auto  c=114944 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=21 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
 rocm-win|qwen38_27b_q4kxl|v32|g4|r32|auto  c=187136 np=1 b=- ub=- kv=-/- fa=on spec=mtp:2 fit=off ft=- ngl=-1 ncmoe=- moe=- share=- cram=0 ckpt=10 load=none mmproj=mmproj-F16.gguf env=CUDA_VISIBLE_DEVICES=0
-rocm-win|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=67584 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-rocm-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_iq3xxs|v06|g4|r32|auto  c=32768 np=1 b=- ub=- kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|i22854  c=131968 np=1 b=2 ub=- kv=q4_0/q4_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-rocm-win|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_iq3xxs|v10|g4|r32|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_iq3xxs|v12|g4|r16|auto  c=137216 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
-rocm-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|i22854  c=131968 np=1 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
-rocm-win|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_iq3xxs|v12|g4|r64|auto  c=116480 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_iq3xxs|v16|g4|r16|auto  c=166656 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32|i22854  c=131968 np=2 b=4 ub=- kv=q4_0/q4_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf
@@ -411,10 +411,10 @@ rocm-win|qwen4_35b_a3b_q4kxl|v08|g4|r32|auto  c=90624 np=1 b=- ub=- kv=q8_0/q8_0
 rocm-win|qwen4_35b_a3b_q4kxl|v10|g4|r32|auto  c=113920 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2035 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
 rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r16|auto  c=137216 np=1 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=16 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r32|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=2760 ckpt=26 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
-rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=137216 np=1 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=none fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r64|auto  c=32768 np=1 b=- ub=1024 kv=-/- fa=on spec=mtp:1 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=- load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r16|auto  c=166656 np=2 b=- ub=- kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r32|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
-rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=166656 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=992 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
+rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto  c=145920 np=2 b=- ub=1024 kv=q8_0/q8_0 fa=on spec=mtp:2 fit=on ft=512 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=26 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=- share=- cram=- ckpt=8 load=- mmproj=mmproj-F16.gguf
 rocm-win|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=auto share=- cram=8192 ckpt=13 load=- mmproj=mmproj-F16.gguf env=LLAMA_MOE_CACHE_MATERIALIZE=0
 rocm-win|qwen4_35b_a3b_q4kxl|v24|g4|r64|auto  c=178432 np=2 b=- ub=1024 kv=-/- fa=on spec=mtp:2 fit=on ft=1213 ngl=- ncmoe=- moe=auto share=- cram=9614 ckpt=26 load=- mmproj=mmproj-F16.gguf
