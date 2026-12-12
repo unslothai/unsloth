@@ -5829,8 +5829,7 @@ def _q8_local_dequantize(codes, absmax, dtype):
         return torch.zeros(local.shape, dtype = dtype, device = local.device)
     per_row = absmax.shape[0] == shape[0] and absmax.shape[0] != 1
     if len(shape) in (2, 3) and tuple(local.shape[1:]) == shape[1:]:
-        # Whole rows (or experts): this shard's codes line up with a contiguous run of saved scale blocks, so the
-        # block decoder reads them as they are instead of gathering one scale (and an int64 index) per code.
+        # Whole rows / experts cover a contiguous run of scale blocks: block decode, no per-code index gather.
         row_numel = math.prod(shape[1:])
         if per_row:
             scales = absmax.narrow(0, offset[0], local.shape[0])[:, : q8_blocks(row_numel)]

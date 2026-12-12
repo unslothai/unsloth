@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""8-bit Muon momentum restored as dense state from a sharded checkpoint (_q8_local_dequantize): every rank's
-shard decodes to exactly the slice of the whole-tensor decode, for row and expert shards (block decoder on the
-saved scale blocks), legacy flat scales starting on or inside a block, column shards and empty shards."""
+"""_q8_local_dequantize: each rank's shard decodes to exactly its slice of the whole-tensor decode."""
 
 import multiprocessing
 import os
@@ -40,7 +38,6 @@ _CASES = [
 
 
 def _reference(codes, absmax, layout):
-    """Whole-tensor decode: scale per code from its block (per row/matrix, or over the flat tensor)."""
     k = codes.shape[0] if layout == "per_row" else 1
     flat = codes.reshape(k, -1).float()
     idx = torch.arange(flat.shape[1]) // BLOCK
