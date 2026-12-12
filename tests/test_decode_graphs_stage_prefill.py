@@ -66,7 +66,6 @@ def test_warm_prefill_writes_into_resident_buffer(G):
     assert torch.equal(sk, k) and torch.equal(sv, v)
     assert torch.equal(paged[:length, 0].permute(1, 2, 0, 3), k)
     assert torch.equal(paged[:length, 1].permute(1, 2, 0, 3), v)
-    # The scope restores the previous state.
     assert G._stage_prefill_kv(attn, (k, v))[0] is k
 
 

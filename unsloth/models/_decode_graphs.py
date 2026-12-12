@@ -845,7 +845,7 @@ def _no_inference_tensors():
 
 
 def _stage_prefill_kv(attn, kv):
-    """Reuse resident decode storage as each layer finishes. Keep first decode eager as usual."""
+    """Write a layer's prefill KV into its warm decode buffer and return views of it; else return kv."""
     if not getattr(_TLS, "stage_prefill", False):
         return kv
     store = getattr(attn, "_unsloth_graph_buffers", None)
