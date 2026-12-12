@@ -22,7 +22,6 @@ require_core_model_loading()
 def _tp():
     _load_native()
     import importlib
-
     return importlib.import_module("unsloth.models.tp_native")
 
 
@@ -108,9 +107,7 @@ def test_chunk_qkv_weight_and_bias_sharded_and_read_once(monkeypatch):
             read_counts.clear()
             with init_empty_weights():
                 model = _TinyVisionModel(hidden)
-            linear_weights = {
-                id(m.weight) for m in model.modules() if isinstance(m, nn.Linear)
-            }
+            linear_weights = {id(m.weight) for m in model.modules() if isinstance(m, nn.Linear)}
             start = rank * (hidden // world)
             stop = (rank + 1) * (hidden // world)
 
