@@ -20998,26 +20998,51 @@ class LlamaCppBackend:
             avail -= self._other_sized_cache_mib()
         return avail
 
-    def _host_commit_budget_mib(self) -> Optional[int]:
+    def _host_commit_budget_mib(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        detected_gpus: Iterable[tuple],
+        server_caps: Optional[Mapping[str, object]],
+        *,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        is_vulkan_backend: bool = False,
+    ) -> Optional[int]:
         """Windows commit headroom plus page file growth, less other live servers' prompt caches and
-        the VRAM this load plans on discrete GPUs, which WDDM backs with commit (#16015); None off
-        Windows or unread."""
+        what ``cmd`` commits without the copy (private host bytes and, as WDDM backs it, GPU memory:
+        _windows_launch_commit_bytes); None off Windows or unread. An unpriced launch (APU, unified
+        memory, unread GPU probe) charges nothing, as the Windows commit pre-checks do."""
         headroom = _windows_host_commit_headroom_mib()
         if headroom is None:
             return None
         pagefile = _windows_pagefile_state()
         growth = pagefile.growth_mib if pagefile is not None else 0
         budget = int(headroom) + int(growth) - self._other_sized_cache_mib()
-        plan = dict(getattr(self, "_pending_plan_mib", None) or {})
-        if plan:
-            try:
-                # An APU's VRAM is its carve-out or host RAM, priced elsewhere.
-                unified = set(self._rocm_unified_memory_gpu_ids())
-                carve_out = not unified and self._windows_apu_carve_out_free_mib() is not None
-            except Exception:  # noqa: BLE001 -- unknown device class: no GPU charge
-                unified, carve_out = set(plan), False
-            if not carve_out:
-                budget -= sum(int(mib) for idx, mib in plan.items() if idx not in unified)
+        try:
+            rows = list(detected_gpus or ())
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                rows,
+                env,
+                auto_unmapped = self._auto_load_mode_unmapped(
+                    server_caps,
+                    gpu_indices = [row[0] for row in rows] or None,
+                    detected_gpus = rows,
+                    shared_gpu_ids = shared_gpu_ids,
+                    is_vulkan_backend = is_vulkan_backend,
+                    probe_integrated_cuda = False,
+                    extra_args = cmd,
+                    env = env,
+                ),
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+                price_gpu = True,
+            )
+        except Exception:  # noqa: BLE001 -- unpriced: the copy check keeps its own charge only
+            priced = None
+        if priced:
+            budget -= sum(int(v) for v in priced) // (1024 * 1024)
         return budget
 
     def _sized_cache_ram_mib(
@@ -39945,7 +39970,15 @@ class LlamaCppBackend:
                     if _copy_allowed is None:
                         # One reading decides the copy and the prompt cache that makes room for it.
                         _copy_budget = self._host_ram_budget_mib()
-                        _copy_commit = self._host_commit_budget_mib()
+                        _copy_commit = self._host_commit_budget_mib(
+                            cmd,
+                            env,
+                            _detected_gpus,
+                            server_caps,
+                            shared_gpu_ids = _shared_gpu_ids,
+                            integrated_gpu_ids = _vulkan_igpu_ids,
+                            is_vulkan_backend = is_vulkan_backend,
+                        )
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
                             _copy_peak,
                             _moe_host_expert_bytes,

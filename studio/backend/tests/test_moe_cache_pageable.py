@@ -546,21 +546,26 @@ def test_the_22854_retry_chain_runs_the_planned_prompt_cache(
     assert backend._sized_cache_ram_flags == ["--cache-ram", str(full_mib)]
 
 
+_LAUNCH_PRIVATE_MIB, _LAUNCH_GPU_MIB = 3 * 1024, 15 * 1024
+
+
 def _stub_windows_commit(
     monkeypatch,
     commit_mib,
-    apu = False,
+    launch_priced = True,
 ):
+    """Windows commit headroom ``commit_mib``; the launch without the copy commits 3 GiB of private
+    host memory and 15 GiB of GPU memory (None: unpriced). Returns the argv each pricing read."""
+    priced_argv = []
+
+    def launch_commit(self, cmd, *a, **k):
+        priced_argv.append(list(cmd))
+        return (_LAUNCH_PRIVATE_MIB * MIB, _LAUNCH_GPU_MIB * MIB) if launch_priced else None
+
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit_mib)
     monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: None)
-    monkeypatch.setattr(
-        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
-    )
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_windows_apu_carve_out_free_mib",
-        staticmethod(lambda: 4096 if apu else None),
-    )
+    monkeypatch.setattr(LlamaCppBackend, "_windows_launch_commit_bytes", launch_commit)
+    return priced_argv
 
 
 def _copy_commit_need(tmp_path, monkeypatch):
@@ -580,44 +585,48 @@ def _copy_commit_need(tmp_path, monkeypatch):
         return real(self, peak, expert, avail, commit, growth)
 
     monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", spy)
-    backend, _cmd, _size = _planned(tmp_path, "commit_ample")
+    _planned(tmp_path, "commit_ample")
     monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", real)
-    return (*seen[0], sum(backend._pending_plan_mib.values()))
+    return seen[0]
 
 
-@pytest.mark.parametrize("room", ["ample", "half_the_cache", "none", "no_gpu_room", "apu"])
+@pytest.mark.parametrize(
+    "room", ["ample", "half_the_cache", "none", "no_launch_room", "launch_unpriced"]
+)
 def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, room):
     # The copy is private memory: Windows charges it to commit (RAM plus page file), not only RAM,
-    # beside the VRAM WDDM backs with commit on a discrete card.
+    # beside what the rest of the launch commits (private host memory, GPU memory under WDDM).
     _windows_hip(monkeypatch)
-    expert, growth, gpu_mib = _copy_commit_need(tmp_path, monkeypatch)
-    assert gpu_mib > 0
+    expert, growth = _copy_commit_need(tmp_path, monkeypatch)
+    launch_mib = _LAUNCH_PRIVATE_MIB + _LAUNCH_GPU_MIB
     full_mib = (growth - lc._LLAMA_SERVER_HOST_MIB * MIB) // MIB
     margin = max(lc._MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert // 16)
     need_mib = (expert + growth + margin) // MIB + 1
     commit_mib = {
-        "ample": gpu_mib + need_mib,
-        "half_the_cache": gpu_mib + need_mib - full_mib // 2,
-        "none": gpu_mib + (expert + margin) // MIB - 1,
-        # Room for the copy only if the VRAM were free of commit.
-        "no_gpu_room": need_mib,
-        "apu": need_mib,
+        "ample": launch_mib + need_mib,
+        "half_the_cache": launch_mib + need_mib - full_mib // 2,
+        "none": launch_mib + (expert + margin) // MIB - 1,
+        # Room for the copy only if the rest of the launch committed nothing.
+        "no_launch_room": need_mib,
+        "launch_unpriced": need_mib,
     }[room]
-    _stub_windows_commit(monkeypatch, commit_mib, apu = room == "apu")
+    priced_argv = _stub_windows_commit(monkeypatch, commit_mib, room != "launch_unpriced")
     _rocm_cache_env.clear()
     backend, cmd, size = _planned(tmp_path, "commit")
-    if room in ("none", "no_gpu_room"):
+    # The launch is priced as it starts, expert cache included.
+    assert priced_argv and all(placement._has_moe_cache(argv) for argv in priced_argv)
+    if room in ("none", "no_launch_room"):
         assert int(size) == full_mib
         assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
         return
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
     assert placement._has_moe_cache(cmd)
-    if room in ("ample", "apu"):
+    if room in ("ample", "launch_unpriced"):
         assert int(size) == full_mib
     else:
         assert full_mib // 2 - 64 <= int(size) <= full_mib // 2 + 1, (full_mib, size)
         cache_growth = int(size) * MIB + lc._LLAMA_SERVER_HOST_MIB * MIB
-        assert gpu_mib * MIB + expert + cache_growth + margin <= commit_mib * MIB
+        assert launch_mib * MIB + expert + cache_growth + margin <= commit_mib * MIB
 
 
 def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monkeypatch):
