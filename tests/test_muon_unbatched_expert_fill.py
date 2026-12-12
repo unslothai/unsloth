@@ -88,7 +88,7 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
 
 
 @pytest.mark.parametrize("nesterov", [True, False])
-def test_unbatched_column_major_wide_experts_match_separate_matrices(nesterov):
+def test_unbatched_column_major_wide_experts_match_separate_matrices(monkeypatch, nesterov):
     """A .mT expert stack has wide but column-major slices: writing the last product through them rounds
     differently from a separate 2-D step on MKL's AVX2 path, so they take the copy and stay bitwise equal."""
     M = _muon()
@@ -102,10 +102,22 @@ def test_unbatched_column_major_wide_experts_match_separate_matrices(nesterov):
     kw = dict(lr = 0.02, batched = False, nesterov = nesterov)
     a = M.UnslothMuon([stack], **kw)
     b = M.UnslothMuon(mats, **kw)
+    real, direct = M._zeropower_2d, [0]
+
+    def tracked(*args, **kwargs):
+        out = real(*args, **kwargs)
+        direct[0] += out is kwargs.get("out")
+        return out
+
     for g in grads:
         stack.grad = g.clone(**keep)
+        monkeypatch.setattr(M, "_zeropower_2d", tracked)
         a.step()
+        monkeypatch.setattr(M, "_zeropower_2d", real)
         for p, gi in zip(mats, g.unbind(0)):
             p.grad = gi.clone(**keep)
         b.step()
+    # Nesterov reuses the column-major update as the stack, so its slices must take the copy on every BLAS;
+    # without it a fresh contiguous stack is allocated and its slices take the direct write.
+    assert direct[0] == (0 if nesterov else len(grads) * (data.size(0) - 1))
     assert torch.equal(stack.detach(), torch.stack([p.detach() for p in mats]))
