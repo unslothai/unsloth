@@ -11289,6 +11289,8 @@ class LlamaCppBackend:
         self._moe_cache_on_rocm_mmap = False
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
+        # --cache-ram value pair (lowered for the ROCm expert copy, planned) to swap the same way.
+        self._moe_cache_cache_ram_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
         # Memory can replace the load mode; Windows full-offload owns the two cache knobs.
         self._requested_load_mode: Optional[str] = None
@@ -15570,19 +15572,15 @@ class LlamaCppBackend:
         )
 
     def _rocm_expert_copy_fits(
-        self,
-        peak_bytes: int,
-        expert_bytes: int,
-        avail_mib: Optional[int] = None,
+        self, peak_bytes: int, expert_bytes: int, avail_mib: Optional[int]
     ) -> bool:
-        """Whether the RAM budget (``avail_mib``, else ``_host_ram_budget_mib``) holds ``peak_bytes``
-        (the host peak with llama.cpp's copy of the routed experts) plus the margin
-        materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
-        avail = self._host_ram_budget_mib() if avail_mib is None else avail_mib
-        if avail is None or expert_bytes <= 0:
+        """Whether the RAM budget ``avail_mib`` (one ``_host_ram_budget_mib`` reading; None, unread,
+        answers no) holds ``peak_bytes`` (the host peak with llama.cpp's copy of the routed experts)
+        plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
+        if avail_mib is None or expert_bytes <= 0:
             return False
         margin = max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert_bytes // 16)
-        return int(peak_bytes) + margin <= int(avail) * 1024 * 1024
+        return int(peak_bytes) + margin <= int(avail_mib) * 1024 * 1024
 
     @classmethod
     def _lists_only_rocm_gpus(
@@ -21182,7 +21180,7 @@ class LlamaCppBackend:
         expert_bytes: int,
         *,
         locked: bool,
-        avail_mib: Optional[int],
+        avail_mib: int,
     ) -> Optional[int]:
         """The largest --cache-ram below ``cache_mib`` beside which ``avail_mib`` also holds the
         copy of the routed experts; None when even no prompt cache leaves room."""
@@ -29887,7 +29885,29 @@ class LlamaCppBackend:
                     logger.info(
                         "MoE experts: --ubatch-size %s -> %s without the expert cache.", *swap
                     )
+        cache_swap = getattr(self, "_moe_cache_cache_ram_swap", None)
+        if tokens and stripped != list(argv) and cache_swap is not None:
+            # The prompt cache gave way to the expert copy, which leaves with the cache.
+            lowered = ["--cache-ram", cache_swap[0]]
+            i = next((j for j in range(len(stripped)) if stripped[j : j + 2] == lowered), None)
+            if i is not None:
+                stripped = [*stripped[:i], "--cache-ram", cache_swap[1], *stripped[i + 2 :]]
+                if why:
+                    logger.info(
+                        "Prompt cache: --cache-ram %s -> %s MiB without the expert cache.",
+                        *cache_swap,
+                    )
         return stripped
+
+    def _follow_swapped_cache_ram(self, argv: Sequence[str]) -> None:
+        """Point the sized --cache-ram pair at the size this attempt runs, lowered for the ROCm
+        expert copy or given back with the expert cache, so other servers reserve what it grows into."""
+        swap = getattr(self, "_moe_cache_cache_ram_swap", None)
+        for value in swap or ():
+            pair = ["--cache-ram", value]
+            if any(list(argv[j : j + 2]) == pair for j in range(len(argv))):
+                self._sized_cache_ram_flags = pair
+                return
 
     def _moe_cache_auto_eligible(
         self,
@@ -30211,6 +30231,7 @@ class LlamaCppBackend:
         _skip_rocm_mapped_experts_copy(
             cmd, env, bool(getattr(self, "_moe_cache_on_rocm_mmap", False))
         )
+        self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
@@ -39788,6 +39809,7 @@ class LlamaCppBackend:
                 # Pinned loads only: under mmap the cache measured slower than none.
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
+                self._moe_cache_cache_ram_swap = None
                 self._moe_cache_on_rocm_mmap = False
                 if (
                     _moe_cache_candidate
@@ -39901,6 +39923,7 @@ class LlamaCppBackend:
                         _sized_cache = list(self._sized_cache_ram_flags or ())
                         if (
                             not _copy_allowed
+                            and _copy_budget is not None
                             and _rocm_copies_mapped_experts()
                             and _rocm_cache_fit is not None
                             and len(_sized_cache) == 2
@@ -39922,6 +39945,17 @@ class LlamaCppBackend:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
                                 cmd[_at + 1] = str(_cache_mib)
                                 self._sized_cache_ram_flags = cmd[_at : _at + 2]
+                                # A retry without the expert cache gets the planned size back, at most
+                                # the default: a raised size rests on the fit's proof retries give up.
+                                _restored = max(
+                                    _cache_mib,
+                                    min(int(_sized_cache[1]), _LLAMA_CACHE_RAM_DEFAULT_MIB),
+                                )
+                                if _restored != _cache_mib:
+                                    self._moe_cache_cache_ram_swap = (
+                                        str(_cache_mib),
+                                        str(_restored),
+                                    )
                                 _growth = self._llama_server_growth_bytes(
                                     _cache_mib * 1024 * 1024, _rocm_cache_state
                                 )
@@ -41241,6 +41275,7 @@ class LlamaCppBackend:
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
+                        self._follow_swapped_cache_ram(run_cmd)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )

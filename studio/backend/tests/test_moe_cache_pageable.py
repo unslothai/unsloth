@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -27,7 +29,7 @@ from test_spilled_moe_auto_context import (  # noqa: E402
 )
 
 import core.inference.llama_cpp as lc  # noqa: E402
-from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend  # noqa: E402
 
 GIB = 1024**3
 
@@ -203,23 +205,17 @@ def test_argv_locks_pages_reads_the_last_load_mode():
     assert not locks(["-m", "mlock.gguf"])
 
 
-def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin(monkeypatch):
-    backend = LlamaCppBackend()
-    avail = [64 * 1024]
-    monkeypatch.setattr(
-        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail[0])
-    )
-    fits = backend._rocm_expert_copy_fits
+def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin():
+    fits = LlamaCppBackend()._rocm_expert_copy_fits
     # The peak carries the copy. 20 GiB of experts keep a 2 GiB margin: 62 of 64 GiB fits, 63 does not.
-    assert fits(62 * GIB, 20 * GIB)
-    assert not fits(63 * GIB, 20 * GIB)
+    assert fits(62 * GIB, 20 * GIB, 64 * 1024)
+    assert not fits(63 * GIB, 20 * GIB, 64 * 1024)
     # 48 GiB of experts keep 1/16 of them (3 GiB).
-    avail[0] = 100 * 1024
-    assert fits(97 * GIB, 48 * GIB)
-    assert not fits(98 * GIB, 48 * GIB)
-    assert not fits(1 * GIB, 0)
-    avail[0] = None
-    assert not fits(1 * GIB, 1 * GIB)
+    assert fits(97 * GIB, 48 * GIB, 100 * 1024)
+    assert not fits(98 * GIB, 48 * GIB, 100 * 1024)
+    assert not fits(1 * GIB, 0, 100 * 1024)
+    # An unread budget is no room: the caller does not read RAM again.
+    assert not fits(1 * GIB, 1 * GIB, None)
 
 
 @pytest.mark.parametrize(
@@ -359,6 +355,112 @@ def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
     _rocm_cache_env.clear()
     backend, cmd, _lowered = _planned(tmp_path, "drift", avail_mib = lambda: next(reads))
     _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
+
+
+def test_an_unread_ram_budget_keeps_the_planned_prompt_cache(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    # Unreadable at launch, readable afterwards: no second reading may size the cache or allow the copy.
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    real = LlamaCppBackend._host_ram_budget_mib
+    launch_reads = []
+
+    def budget(self):
+        # The launch reads it once the expert cache is placed; the prompt cache was sized before.
+        if self._moe_cache_flags:
+            launch_reads.append(None)
+            if len(launch_reads) == 1:
+                return None
+        return real(self)
+
+    monkeypatch.setattr(LlamaCppBackend, "_host_ram_budget_mib", budget)
+    _rocm_cache_env.clear()
+    _backend, cmd, kept = _planned(tmp_path, "unread", avail_mib = avail_mib)
+    assert int(kept) == full_mib
+    assert placement._has_moe_cache(cmd)
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
+
+
+def test_dropping_the_expert_cache_gives_the_prompt_cache_back(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib)
+    assert int(lowered) < full_mib
+    flags_before = list(backend._sized_cache_ram_flags)
+    retry = backend._drop_moe_cache(cmd, "retry")
+    assert not placement._has_moe_cache(retry)
+    assert _flag(retry, "--cache-ram") == str(full_mib)
+    # Pure: a caller may discard the result.
+    assert backend._sized_cache_ram_flags == flags_before
+    assert _flag(cmd, "--cache-ram") == lowered
+
+
+def _crash_once_on_the_cache(monkeypatch):
+    """placement._launch whose first spawn dies on a MoE cache error; returns every spawned argv."""
+    spawned = []
+    crash = "llama_init_from_model: MoE cache is too small to hold the experts of one token"
+
+    def launch(
+        backend,
+        gguf,
+        model_identifier = "test",
+        **load_kwargs,
+    ):
+        def fake_popen(cmd, **kwargs):
+            if not cmd or str(cmd[0]) != "/fake/llama-server":
+                return placement._REAL_POPEN(cmd, **kwargs)
+            spawned.append(list(cmd))
+            crashed = len(spawned) == 1
+            return type(
+                "Process",
+                (),
+                {
+                    "pid": 100 + len(spawned),
+                    "stdout": iter([crash + "\n"]) if crashed else iter(()),
+                    "returncode": 1 if crashed else None,
+                    "poll": lambda self: 1 if crashed else None,
+                    "terminate": lambda self: None,
+                    "wait": lambda self, timeout = None: 1 if crashed else 0,
+                    "kill": lambda self: None,
+                },
+            )()
+
+        def health(timeout, **_kw):
+            if len(spawned) == 1:
+                backend._stdout_lines = [crash]
+                return False
+            return True
+
+        backend._wait_for_health = health
+        with patch.object(subprocess, "Popen", side_effect = fake_popen):
+            assert backend.load_model(
+                GgufLoadIntent(
+                    gguf_path = str(gguf), model_identifier = model_identifier, **load_kwargs
+                )
+            )
+        return {"cmd": spawned[-1]}
+
+    monkeypatch.setattr(placement, "_launch", launch)
+    return spawned
+
+
+def test_a_retry_without_the_expert_cache_runs_the_planned_prompt_cache(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    spawned = _crash_once_on_the_cache(monkeypatch)
+    backend, _cmd, _final = _planned(tmp_path, "retry", avail_mib = avail_mib)
+    assert len(spawned) == 2, spawned
+    first, retry = spawned
+    assert placement._has_moe_cache(first) and int(_flag(first, "--cache-ram")) < full_mib
+    assert not placement._has_moe_cache(retry)
+    assert _flag(retry, "--cache-ram") == str(full_mib)
+    # What other servers reserve follows the attempt that runs.
+    assert backend._sized_cache_ram_flags == ["--cache-ram", str(full_mib)]
 
 
 def test_another_servers_prompt_cache_is_reserved_from_the_copy(
