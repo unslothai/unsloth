@@ -117,7 +117,6 @@ def test_dense_base_refuses_a_table_too_big_for_ram_before_writing(tmp_path, mon
 
 
 def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monkeypatch):
-    # Each decoder call returns at most _FROZEN_EXPORT_TILE_BYTES of rows (at least one), not up to 2**20 rows.
     import torch.nn as nn
     from safetensors.torch import save_file
 
