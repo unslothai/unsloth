@@ -16,14 +16,16 @@ import { loadSandboxFile } from "./sandbox-file-load.ts";
  */
 export function refreshSandboxFileTabs(sessionId: string, file: string): void {
   // HTML files open under an `html:`-prefixed key, so a preview tab and a source tab can coexist.
-  const openKeys = [
-    `file:sandbox:${sessionId}:${file}`,
-    `file:html:sandbox:${sessionId}:${file}`,
-  ].filter((openKey) => useBrowserStore.getState().tabs.some((tab) => tab.openKey === openKey));
-  if (openKeys.length === 0) return;
+  const keysFor = () =>
+    [
+      `file:sandbox:${sessionId}:${file}`,
+      `file:html:sandbox:${sessionId}:${file}`,
+    ].filter((openKey) => useBrowserStore.getState().tabs.some((tab) => tab.openKey === openKey));
+  if (keysFor().length === 0) return;
   loadSandboxFile(sessionId, file)
     .then((blob) => {
-      for (const openKey of openKeys) useBrowserStore.getState().refreshFile(openKey, blob);
+      // Re-checked at apply time: a tab opened while the fetch was in flight still gets the new bytes.
+      for (const openKey of keysFor()) useBrowserStore.getState().refreshFile(openKey, blob);
     })
     .catch((error) => {
       // Gone or unreadable: keep the tab's last good bytes.

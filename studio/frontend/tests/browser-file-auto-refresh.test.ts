@@ -86,6 +86,26 @@ test("Reload on a chat file tab re-reads the file instead of the snapshot", asyn
   assert.equal(await shownText(tabId), "v2");
 });
 
+test("a rejecting refetch leaves the tab on its last good bytes", async () => {
+  const tabId = openChatFile("sandbox:s12:log.md", "v1", async () => new Blob(["v2"]));
+  useBrowserStore.getState().reload(tabId);
+  await flush();
+  assert.equal(await shownText(tabId), "v2");
+  // The file is gone by the time Reload runs: the tab must not crash or blank out.
+  useBrowserStore.getState().openFile({
+    blob: new Blob(["v2"], { type: "text/plain" }),
+    name: "log.md",
+    contentType: "text/plain",
+    key: "sandbox:s12:log.md",
+    refetch: async () => {
+      throw new Error("HTTP 404");
+    },
+  });
+  useBrowserStore.getState().reload(tabId);
+  await flush();
+  assert.equal(await shownText(tabId), "v2");
+});
+
 test("Reload without a refetcher re-shows the snapshot as before", async () => {
   const tabId = openChatFile("sandbox:s5:log.md", "v1");
   const before = tabFor("file:sandbox:s5:log.md");

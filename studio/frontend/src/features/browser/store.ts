@@ -902,6 +902,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
             const current = get().tabs.find((candidate) => candidate.id === tabId);
             const entry = current && currentEntry(current);
             if (!current || entry?.kind !== "file") return;
+            pageCache.delete(entry);
             const fileId = newId("file");
             files.set(fileId, blob);
             queueFileRefresh(tabId, { ...entry, fileId }, blob);
