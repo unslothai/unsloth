@@ -37895,25 +37895,12 @@ class LlamaCppBackend:
                                     == self._FIT_LOAD_MODE
                                 )
 
-                            # Lock as the launch will: Model Memory adds its keep-resident lock
-                            # and, with no-reserve, strips a pass-through --mlock.
-                            _copy_policy_managed, _copy_policy_extras = apply_model_memory_policy(
-                                _fit_extras,
-                                supports_load_mode = load_mode_support(server_caps),
-                                weights_in_host_memory = True,
-                                env = _fit_env,
-                                settings = _mem_settings,
-                            )
-                            _copy_sizing_locked = _argv_locks_pages(
-                                [*_copy_policy_managed, *_copy_policy_extras]
-                            )
-
-                            def _copy_holds(mib: int) -> bool:
+                            def _copy_holds(mib: int, locked: bool) -> bool:
                                 peak = self._rocm_expert_copy_peak(
                                     _cache_fit,
                                     self._llama_server_growth_bytes(mib * 1024 * 1024, _map_state),
                                     _moe_host_expert_bytes,
-                                    locked = _copy_sizing_locked,
+                                    locked = locked,
                                 )
                                 return peak is not None and self._rocm_expert_copy_fits(
                                     peak, _moe_host_expert_bytes
@@ -37925,10 +37912,21 @@ class LlamaCppBackend:
                             _keep_copy = (
                                 _moe_cache_on_mmap_rocm
                                 and _rocm_expert_copy_override(_fit_env) is None
-                                and _copy_holds(0)
                             )
+                            if _keep_copy:
+                                # Lock as the launch will: Model Memory adds its keep-resident
+                                # lock and, with no-reserve, strips a pass-through --mlock.
+                                _copy_managed, _copy_extras = apply_model_memory_policy(
+                                    _fit_extras,
+                                    supports_load_mode = load_mode_support(server_caps),
+                                    weights_in_host_memory = True,
+                                    env = _fit_env,
+                                    settings = _mem_settings,
+                                )
+                                _copy_locked = _argv_locks_pages([*_copy_managed, *_copy_extras])
+                                _keep_copy = _copy_holds(0, _copy_locked)
                             _fits = (
-                                (lambda m: _map_holds(m) and _copy_holds(m))
+                                (lambda m: _map_holds(m) and _copy_holds(m, _copy_locked))
                                 if _keep_copy
                                 else _map_holds
                             )
