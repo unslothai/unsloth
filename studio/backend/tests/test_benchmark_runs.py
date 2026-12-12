@@ -642,6 +642,28 @@ def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
     } == {(4, k) for k in range(4)}
 
 
+def test_a_concurrent_rep_with_an_unknown_token_count_drops_out_of_the_summary():
+    # Rep 1 is whole (512 tokens over 2 s); rep 2 has a stream with no count and is left out.
+    results = [
+        {
+            **_result("2 parallel slots", rep, 90.0),
+            "streams": 2,
+            "stream": k,
+            "rep": rep,
+            "wallMs": 2000.0,
+            "genTokens": None if (rep == 2 and k == 1) else 256,
+        }
+        for rep in (1, 2)
+        for k in range(2)
+    ] + [
+        {**_result("4 parallel slots", 1, 90.0), "streams": 4, "stream": 0, "genTokens": None},
+    ]
+    db.upsert_run(_run(results = results))
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"2 parallel slots": 256.0}
+    assert run["rowRanges"] == {"2 parallel slots": [256.0, 256.0]}
+
+
 def test_a_concurrent_chat_session_times_each_stream_over_all_its_turns():
     # Two streams of two 256-token turns each: the slowest stream takes 1.0 + 1.5 s, so 1024 / 2.5 s.
     turns = [

@@ -178,10 +178,14 @@ def _result_params(run_id: str, result: dict[str, Any]) -> tuple:
 def _row_rate(rows: list[sqlite3.Row], concurrent: bool) -> float | None:
     if concurrent:
         # A stream's chat-session turns run one after another, so its wall is their sum; the rep
-        # lasts as long as its slowest stream.
+        # lasts as long as its slowest stream. A rep with a stream of unknown token count is left
+        # out, as the page's aggregate does, rather than counted as zero tokens.
+        unknown = {r["rep"] for r in rows if r["gen_tokens"] is None}
         tokens = 0.0
         stream_wall: dict[tuple[int, int], float] = {}
         for r in rows:
+            if r["rep"] in unknown:
+                continue
             tokens += r["gen_tokens"] or 0
             key = (r["rep"], r["stream"] or 0)
             stream_wall[key] = stream_wall.get(key, 0.0) + (r["wall_ms"] or 0)
