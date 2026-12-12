@@ -9040,20 +9040,41 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     return None
 
 
+def _dp_gather_rows(t, size, group):
+    """Concatenate all ranks' rows on dim 0; gather into the result when supported, else list + cat (2x memory)."""
+    import torch.distributed as dist
+
+    t = t.reshape(1) if t.ndim == 0 else t.contiguous()
+    # all_gather_into_tensor warns FutureWarning on torch >= 2.14 (renamed all_gather_single).
+    gather_into = getattr(dist, "all_gather_single", None) or getattr(
+        dist, "all_gather_into_tensor", None
+    )
+    # Substring match: a mixed default group reports "cpu:gloo,cuda:nccl".
+    backend = str(dist.get_backend(group)).lower()
+    if (
+        gather_into is not None
+        and t.numel()
+        and "mpi" not in backend
+        and ("nccl" in backend or "gloo" in backend)
+    ):
+        out = t.new_empty((size * t.shape[0], *t.shape[1:]))
+        gather_into(out, t, group = group)
+        return out
+    parts = [torch.empty_like(t) for _ in range(size)]
+    dist.all_gather(parts, t, group = group)
+    return torch.cat(parts, dim = 0)
+
+
 def _dp_gather(data, dp_mesh):
     """Gathers over dp replicas only (tp ranks hold identical results); dp=1 returns input."""
     if dp_mesh is None or dp_mesh.size() == 1:
         return data
-    import torch.distributed as dist
     from accelerate.utils import recursively_apply
 
     group, size = dp_mesh.get_group(), dp_mesh.size()
 
     def one(t):
-        t = t.clone()[None] if t.ndim == 0 else t.contiguous()
-        out = [torch.empty_like(t) for _ in range(size)]
-        dist.all_gather(out, t, group = group)
-        return torch.cat(out, dim = 0)
+        return _dp_gather_rows(t, size, group)
 
     return recursively_apply(one, data, error_on_other_type = True)
 
