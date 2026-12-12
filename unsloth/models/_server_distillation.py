@@ -425,7 +425,6 @@ def _fused_compute_loss(self, model, inputs, route):
 
     topk_ids = teacher_result["topk_token_ids"].to(completion_tokens.device)
     if self.beta == 1 and not dense and _trl_owns(self, *_TOP1_LOSS):
-        # Pure reverse KL reads only the sampled token, so score just that id (local index 0).
         support = completion_tokens.unsqueeze(-1)
         local_topk = torch.zeros_like(topk_ids[..., :1])
         local_tokens = torch.zeros_like(completion_tokens)

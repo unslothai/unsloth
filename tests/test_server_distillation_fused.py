@@ -767,7 +767,6 @@ def _support_widths(cls, model, inputs, teacher, monkeypatch, **kw):
 @pytest.mark.parametrize("tail", [True, False])
 @pytest.mark.parametrize("overlap", [False, True])
 def test_reverse_kl_scores_only_sampled_token(kernel, tail, overlap, monkeypatch):
-    # beta == 1 reads only the sampled token, so the teacher top-1 column is never scored.
     model = _Model(bias = True)
     inputs = _batch(lengths = [7, 4, 2], prompt_pad = [0, 2, 4])
     teacher = _teacher(inputs, 1, 1.0, overlap)
