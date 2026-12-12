@@ -394,6 +394,24 @@ def _stage_class(adjacent, train, schedule_cls):
 
 
 @functools.lru_cache(maxsize = None)
+def _static_metadata_stage_class(base):
+    """Skip torch's post-metadata cleanup for STATIC stages: it would reshard FSDP2 modules and clear their grads."""
+    if not hasattr(base, "_post_metadata_inference_cleanup"):
+        return base
+    try:
+        from torch.distributed.pipelining._utils import InferenceMode
+    except ImportError:
+        return base
+
+    class _StaticMetadataStage(base):
+        def _post_metadata_inference_cleanup(self):
+            if getattr(self, "_inference_mode", None) is not InferenceMode.STATIC:
+                return super()._post_metadata_inference_cleanup()
+
+    return _StaticMetadataStage
+
+
+@functools.lru_cache(maxsize = None)
 def _adjacent_stage_class(forward_only):
     """A PipelineStage for two adjacent stages on one rank (V schedules, loop schedules at pp 1).
     torch < 2.12 (no PipelineStage._is_same_rank) warms up with a send / recv to the neighbour stages' rank even
@@ -2929,6 +2947,8 @@ class PipelineParallel:
             from torch.distributed.pipelining import ScheduleGPipe
             cls = ScheduleGPipe
         stage_cls = _stage_class(adjacent, train, cls)
+        if self.dp_mesh is not None:
+            stage_cls = _static_metadata_stage_class(stage_cls)
         for index, module in zip(self.local_stages, self.stage_modules):
             if index == 0:
                 example_in = torch.empty((mb, seq), dtype = torch.long, device = "meta")
