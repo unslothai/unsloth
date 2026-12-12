@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 """hipBLASLt for the Windows ROCm training worker, where measured faster.
 
 On gfx1151 Linux, unsloth_zoo switches training GEMMs to hipBLASLt when the model is prepared. Windows ROCm torch
