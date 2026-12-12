@@ -261,6 +261,36 @@ def test_only_non_overlapping_layouts_are_sliced_for_scaling():
     assert not tpn._disjoint_strides(torch.empty(100).as_strided((10, 10), (5, 1)))
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("strided", [False, True])
+def test_direct_scaling_allocates_no_fp32_copy(monkeypatch, dtype, strided):
+    """On devices whose kernels cast mixed operands on the fly (CUDA), 16-bit gradients are multiplied by the
+    one-element fp32 coefficient in place: no fp32 copy of a slice, the same bits as the fp32 formula. Before:
+    every slice was copied to fp32, scaled and copied back. Forced onto CPU here to see the dispatched ops."""
+    monkeypatch.setattr(tpn, "_DIRECT_SCALE_DEVICES", ("cpu",), raising = False)
+    params = _strided_params(dtype) if strided else _params(dtype)
+    before = [p.grad.clone() for p in params]
+    total = torch.tensor(1234.5)
+    with _MaxAlloc() as mode:
+        tpn._scale_grads_(params, total, 1.0, 1e-6)
+    assert mode.numel <= 1, (dtype, strided, mode.numel)
+    coef = torch.clamp(1.0 / (total + 1e-6), max = 1.0)
+    for p, g in zip(params, before):
+        assert torch.equal(p.grad, g.float().mul_(coef).to(dtype)), (dtype, strided)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA scales 16-bit gradients directly")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_cuda_direct_scaling_is_bitwise_the_fp32_formula(dtype):
+    bits = torch.arange(-32768, 32768, dtype = torch.int32).to(torch.int16).view(dtype)
+    grad = bits[torch.isfinite(bits.float())].cuda()
+    for total in (1e8, 1234.5, 1.5, 0.5):
+        g = grad.clone()
+        coef = torch.clamp(1.0 / (torch.tensor(total, device = "cuda") + 1e-6), max = 1.0)
+        tpn._scale_tensors_([g], torch.tensor(total, device = "cuda"), 1.0, 1e-6)
+        assert torch.equal(g.view(torch.int16), grad.float().mul_(coef).to(dtype).view(torch.int16))
+
+
 @pytest.mark.parametrize("kind", ["tp", "pp"])
 def test_sparse_gradient_above_the_chunk(kind):
     """Before: reshape is not implemented for sparse tensors (a COO embedding gradient above the cutoff)."""
