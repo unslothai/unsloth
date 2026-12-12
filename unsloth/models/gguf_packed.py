@@ -6029,6 +6029,35 @@ def _check_host_room(name, out_dtype, nbytes):
         )
 
 
+# The Qwen4 PLE n-gram table, which checkpoints store split in rows as `ngram_embedding.shard_<i>.weight`.
+_NGRAM_TABLE_SUFFIX = ".ple_embedding.ngram_embedding.weight"
+
+
+def _ngram_table_shards(name, value, parts):
+    """(name, tensor) pairs of the n-gram table `name` split into `parts` row chunks under the checkpoint's
+    `shard_<i>` names, as transformers' save_pretrained writes it and llama.cpp's qwen4exp converter reads it
+    (it cannot map a fused `ngram_embedding.weight`). Any other tensor comes back as is."""
+    if not name.endswith(_NGRAM_TABLE_SUFFIX):
+        return [(name, value)]
+    prefix = name[: -len("weight")]
+    # torch.chunk, as transformers' Chunk: it may return fewer than `parts` chunks, so the caller records the count.
+    # A clone each: safetensors refuses tensors that share storage.
+    return [
+        (f"{prefix}shard_{i}.weight", chunk.clone())
+        for i, chunk in enumerate(torch.chunk(value, max(1, int(parts)), dim = 0))
+    ]
+
+
+def _set_ngram_parts(config, parts):
+    """Record the number of n-gram table shards written where the config declares the n-gram table."""
+    holders = [config]
+    if isinstance(config.get("text_config"), dict):
+        holders.append(config["text_config"])
+    declared = [h for h in holders if "split_ngram_parts" in h or h.get("ple_layer_ids")]
+    for holder in declared or holders[:1]:
+        holder["split_ngram_parts"] = parts
+
+
 _CHECKPOINT_FILES = (
     "model.safetensors",
     "model-*.safetensors",
@@ -6075,6 +6104,9 @@ def write_gguf_dense_base(
     release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory; written shards are kept as file names.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
+    # Row chunks for the Qwen4 n-gram table; ngram_written (None without such a table) goes into the config.
+    ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
+    ngram_written = None
 
     def flush():
         nonlocal shard, size
@@ -6092,12 +6124,17 @@ def write_gguf_dense_base(
         if release_dtypes and value.is_floating_point():
             value = value.to(inkling2_release_dtype(name, dtype))
         value = value.contiguous().cpu()
-        nbytes = value.numel() * value.element_size()
-        if size and size + nbytes > max_shard_bytes:
-            flush()
-        shard[name] = value
-        size += nbytes
-        total += nbytes
+        pieces = _ngram_table_shards(name, value, ngram_parts)
+        if len(pieces) > 1 or pieces[0][0] != name:
+            ngram_written = len(pieces)
+        for name, value in pieces:
+            nbytes = value.numel() * value.element_size()
+            if size and size + nbytes > max_shard_bytes:
+                flush()
+            shard[name] = value
+            size += nbytes
+            total += nbytes
+        del pieces, value
     flush()
     count = len(shards)
     renamed = {}
@@ -6113,6 +6150,8 @@ def write_gguf_dense_base(
     config.pop("quantization_config", None)
     config.pop("unsloth_gguf_packed", None)
     config["torch_dtype"] = config["dtype"] = str(dtype).replace("torch.", "")
+    if ngram_written is not None:
+        _set_ngram_parts(config, ngram_written)
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, default = str)
     return directory
