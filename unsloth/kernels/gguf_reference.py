@@ -1098,7 +1098,7 @@ _TRANSIENT_ERRORS = (MemoryError,) + (
 
 
 def _is_out_of_memory(error):
-    # The CPU allocator raises a plain RuntimeError ("DefaultCPUAllocator: can't allocate memory").
+    # The CPU allocator raises a plain RuntimeError, so its message is checked too.
     if isinstance(error, _TRANSIENT_ERRORS):
         return True
     message = str(error)
@@ -1192,10 +1192,8 @@ def _call(
                     out[start:n] = tail[: n - start]
     except Exception as error:
         if _is_out_of_memory(error):
-            # Out of memory: this call runs eager, the next one tries the compiled decoder again.
+            # OOM is transient: this call runs eager; the next one retries the compiled decoder.
             return _eager(fn, blocks, dtype, out)
-        # No working C++ toolchain, or a decoder Inductor cannot build: this (dtype, mode) key stays eager; the
-        # type's other compiled keys (bf16 training next to fp32 inference) keep their graphs.
         decoders[key] = False
         return _eager(fn, blocks, dtype, out)
     return out

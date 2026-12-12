@@ -142,12 +142,10 @@ def test_compile_failure_falls_back_to_eager(fresh):
     packed = _blocks("Q6_K", 4, 256)
     out = ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16, fast_cpu = True)
     assert torch.equal(out, ref.dequantize_gguf(packed, t, (4, 256), torch.bfloat16))
-    # Only the failing (dtype, mode) key is marked; the type itself may still compile its other keys.
     assert ref._CPU_DECODERS[t][1] == {"_bfloat16": False}
 
 
 def test_compile_construction_failure_falls_back_to_eager_once(fresh):
-    # A backend can refuse inside torch.compile(...) itself, before the first call.
     calls = []
 
     def refuse(fn, **kwargs):
@@ -162,13 +160,11 @@ def test_compile_construction_failure_falls_back_to_eager_once(fresh):
     for _ in range(3):
         out = ref.dequantize_gguf(packed, t, (8, 256), torch.float32, fast_cpu = True)
         assert torch.equal(out, eager)
-    # Repeated layers do not retry the same failing compile.
     assert calls == [f"write_gguf_{t}_float32"]
     assert ref._CPU_DECODERS[t][1] == {"_float32": False}
 
 
 def test_failing_key_keeps_healthy_compiled_keys(fresh):
-    # bf16 training warmed a compiled decoder; fp32 under inference mode then fails. The bf16 graph must survive.
     built = {}
 
     def fake_compile(fn, **kwargs):
@@ -210,7 +206,6 @@ def test_failing_key_keeps_healthy_compiled_keys(fresh):
     "error",
     [
         MemoryError(),
-        # What the CPU allocator actually raises.
         RuntimeError("DefaultCPUAllocator: can't allocate memory: you tried to allocate 1 bytes."),
     ],
 )
