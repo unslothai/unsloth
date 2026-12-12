@@ -933,8 +933,7 @@ def _copy_range(src, dst, offset, count):
         src.seek(offset)
     if not remaining:
         return
-    # One reused buffer: assigning each new `read()` result kept the previous chunk alive until the read returned,
-    # two chunks at once on the buffered path (no copy_file_range: macOS, Windows, a refused or partial kernel copy).
+    # Reuse one buffer: a fresh read() per chunk would briefly hold two chunks in memory.
     buffer = memoryview(bytearray(min(remaining, _COPY_CHUNK)))
     while remaining:
         done = src.readinto(buffer[:remaining])

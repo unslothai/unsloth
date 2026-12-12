@@ -1157,7 +1157,6 @@ def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
     source = tmp_path / "source.bin"
     source.write_bytes(data)
     if partial:
-        # The kernel copies one chunk, then refuses (a cross-device copy): the buffered copy picks up from there.
         real = os.copy_file_range
         calls = []
 
