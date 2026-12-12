@@ -49,13 +49,14 @@ test("sorting is the Library's sort menu, after Select", () => {
   );
 });
 
-test("a card's hover checkbox in the bottom-left starts a selection", () => {
+test("a card's hover checkbox in the bottom-right, with Chat in the bottom-left, starts a selection", () => {
   assert.match(
     card,
     /<Checkbox[\s\S]{0,200}onCheckedChange=\{onToggleSelect\}/,
   );
-  // In the name's column above it, so the name stays put when the checkbox fades in.
-  assert.match(card, /pointer-events-auto mb-1\.5 size-5 rounded-full/);
+  // The checkbox takes the bottom-right corner and Chat the bottom-left; the name never moves.
+  assert.match(card, /absolute bottom-4 right-3 size-6 rounded-full/);
+  assert.match(card, /absolute bottom-3 left-3 rounded-full opacity-0/);
   assert.doesNotMatch(card, /group-hover\/char:pl-11/);
   assert.match(
     card,
