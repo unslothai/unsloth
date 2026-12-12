@@ -1217,6 +1217,17 @@ def _parse_html(tmp_path, body):
     return "\n".join(p.text for p in parsers.parse(str(path)))
 
 
+def test_html_keeps_japanese_ruby_base_text(tmp_path):
+    text = _parse_html(
+        tmp_path,
+        "まるで<ruby><rb>白銀</rb><rp>（</rp><rt>しろがね</rt><rp>）</rp></ruby>"
+        "の鏡を<ruby><rb>磨</rb><rp>（</rp><rt>と</rt><rp>）</rp></ruby>ぎすましたような」<br />",
+    )
+    assert "まるで白銀の鏡を磨ぎすましたような」" in text
+    assert "しろがね" not in text
+    assert "と" not in text
+
+
 def test_html_keeps_inline_elements_in_their_line(tmp_path):
     text = _parse_html(
         tmp_path,
@@ -1510,7 +1521,7 @@ def test_html_hidden_until_found_remains_searchable(tmp_path, value):
         "<head hidden><title>Title</title><body>Current",
         "<table><caption hidden>Caption<tr><td>Current</td></tr></table>",
         "<select><optgroup hidden><option>Option<hr><option>Current</select>",
-        "<ruby><rt hidden>Ruby<rp>Current</ruby>",
+        "<ruby><rt hidden>Ruby<rp>Fallback</ruby>Current",
     ],
 )
 def test_html_hidden_without_tracked_end_keeps_following_text(tmp_path, body):

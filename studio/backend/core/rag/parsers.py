@@ -336,8 +336,13 @@ class _Stripper(HTMLParser):
             self._pop_tags(index)
 
     def handle_starttag(self, tag, attrs):
+        in_ruby = tag in ("rb", "rp", "rt", "rtc") and bool(self._tag_positions.get("ruby"))
+        if in_ruby:
+            closes = ("rb", "rp", "rt", "rtc") if tag in ("rb", "rtc") else ("rb", "rp", "rt")
+            while self._open_tags[-1] in closes:
+                self._pop_tags(len(self._open_tags) - 1)
         # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = _html_hidden(tag, attrs) and not any(
+        hidden = (_html_hidden(tag, attrs) or (in_ruby and tag != "rb")) and not any(
             self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
         )
         self._close_implied(tag, self._hidden_at is not None or hidden)
