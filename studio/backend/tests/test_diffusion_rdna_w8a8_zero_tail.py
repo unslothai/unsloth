@@ -86,10 +86,9 @@ def test_zero_tail_matches_main_indexing_in_interpreter(tmp_path):
         and "interpreter" in proc.stderr.lower()
         and "not supported" in proc.stderr.lower()
     ):
-        pytest.skip("Triton interpreter unavailable")
+        pytest.skip(reason = "this Triton build has no interpreter (TRITON_INTERPRET=1)")
     assert "INTERP_DONE" in proc.stdout, proc.stderr[-3000:]
-    if "TILE_OK" not in proc.stdout:
-        pytest.skip(proc.stdout.strip()[-300:])
+    assert "TILE_OK" in proc.stdout, proc.stdout[-3000:]
 
 
 def _capture_launch(monkeypatch, zero_tail):
@@ -167,6 +166,44 @@ def test_preraced_today_holds_with_zero_tail(monkeypatch):
     key = (0, 3072, 3072, 4096, "torch.bfloat16", False)
     skey = race._skey(key, (64, 128, 128, 8, 4, 2))
     assert skey.endswith("|zero_tail") and race._preraced_today(0, skey)
+
+
+@pytest.mark.parametrize(
+    "arch, zero_tail, slot",
+    [
+        ("gfx1151", True, "parity:gfx1151:zero_tail"),
+        ("gfx1151", False, "parity:gfx1151"),
+        # gfx1201's short-K tile is 128x128: its stored verdict is still for the kernel it runs
+        ("gfx1201", True, "parity:gfx1201"),
+    ],
+)
+def test_parity_slot_marks_only_arches_running_the_tile(monkeypatch, arch, zero_tail, slot):
+    torch = pytest.importorskip("torch")
+    from core.inference import rocm_bf16
+
+    store = {}
+
+    class NS:
+        def get(self, card, slot):
+            return store.get((card, slot))
+
+        def put(self, card, slot, value):
+            store[(card, slot)] = value
+
+    monkeypatch.setattr(rdna, "_parity_store", lambda: NS())
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch, index: arch)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(rdna, "_triton_version_ok", lambda: True)
+    monkeypatch.setattr(rdna, "_kernels", lambda: types.SimpleNamespace())
+    monkeypatch.setattr(rdna, "_ops", lambda: types.SimpleNamespace(rotq = None, mm = None))
+    monkeypatch.setattr(rdna, "_probe", lambda key: None)
+    monkeypatch.setattr(rdna, "_ZERO_TAIL", zero_tail)
+    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
+    monkeypatch.delenv(rdna.ROTQ_FAST_ENV, raising = False)
+    monkeypatch.setitem(rdna._STATE, "devices", {})
+    assert rdna.prepare(torch.device("cuda", 0)) is True
+    assert list(store) == [("cuda:0", slot)]
 
 
 def test_this_suite_imports_its_own_tree():

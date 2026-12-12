@@ -949,7 +949,10 @@ def prepare(device: Any = None) -> bool:
             slot = f"parity:{arch}" + (
                 ":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else ""
             )
-            if _ZERO_TAIL:
+            if any(
+                zero_tail(_mm_cfg(m, k, arch))
+                for m, k in ((1, 1), (1024, _SHORT_K), (1024, _SHORT_K + 1))
+            ):
                 slot += ":zero_tail"
             stored = _stored_parity(key, slot)
             if stored is not None:
