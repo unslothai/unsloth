@@ -11041,27 +11041,13 @@ def _installed_torch_is_rocm() -> bool | None:
 
 
 _KFD_DEVICE = "/dev/kfd"
-_DRM_CLASS = "/sys/class/drm"
 _DRI_DIR = "/dev/dri"
 
 
-def _amd_render_node_openable() -> bool:
-    """HIP opens an AMD render node as well as /dev/kfd (a container may map only the latter)."""
-    for vendor_file in glob.glob(os.path.join(_DRM_CLASS, "renderD*", "device", "vendor")):
-        try:
-            with open(vendor_file, encoding = "utf-8") as fh:
-                if fh.read().strip().lower() != "0x1002":
-                    continue
-        except (OSError, UnicodeDecodeError):
-            continue
-        node = os.path.join(_DRI_DIR, Path(vendor_file).parents[1].name)
-        if os.access(node, os.R_OK | os.W_OK):
-            return True
-    return False
-
-
 def _kfd_rocm_gfx_targets() -> list[str]:
-    """gfx arch of each AMD GPU node amdkfd enumerates, in node order; [] when unreadable."""
+    """gfx arch of each AMD GPU node amdkfd enumerates whose render node this process can open,
+    in node order; [] when unreadable. sysfs is not namespaced, so a container sees every GPU,
+    and ROCr drops the ones whose render node it cannot open."""
     try:
         nodes = sorted(
             (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
@@ -11085,6 +11071,11 @@ def _kfd_rocm_gfx_targets() -> list[str]:
             or (simd is not None and int(simd.group(1)) == 0)
         ):
             continue
+        render = re.search(r"\bdrm_render_minor\s+(\d+)\b", props)
+        if render is None or not os.access(
+            os.path.join(_DRI_DIR, f"renderD{render.group(1)}"), os.R_OK | os.W_OK
+        ):
+            continue
         major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
         if minor > 9 or step > 15:
             return []
@@ -11094,15 +11085,10 @@ def _kfd_rocm_gfx_targets() -> list[str]:
 
 def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
     """For an explicit ROCm choice only: the bundle carries its own HIP runtime, so an AMD GPU in
-    the amdkfd topology with an openable /dev/kfd and AMD render node is enough, no rocminfo or
+    the amdkfd topology with an openable /dev/kfd and render node is enough, no rocminfo or
     amd-smi needed. Without this, a host that dropped (or never had) system ROCm cannot pick ROCm
     again once the installed bundle stops remembering its arch. Automatic still needs the tools."""
-    if (
-        host.has_rocm
-        or not host.is_linux
-        or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK)
-        or not _amd_render_node_openable()
-    ):
+    if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
         return host
     targets = _kfd_rocm_gfx_targets()
     if not targets:

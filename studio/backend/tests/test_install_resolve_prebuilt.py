@@ -4347,17 +4347,37 @@ def test_krackan_point_windows_keeps_the_no_hip_cpu_tail(gfx, amd_vulkan_icd):
     assert route.rocm_fallback_host is None
 
 
-def _kfd_tree(root, *nodes):
-    """A fake amdkfd topology: one (vendor_id, gfx_target_version[, simd_count]) per node, node 0 the CPU."""
+def _kfd_tree(
+    root,
+    *nodes,
+    closed = (),
+):
+    """A fake amdkfd topology, one (vendor_id, gfx_target_version[, simd_count]) per node after the
+    CPU node 0, GPU node N on renderD(127 + N). Opens each render node under root/dri unless closed."""
+    (root / "dri").mkdir(parents = True, exist_ok = True)
     for idx, (vendor, version, *simd) in enumerate(((0, 0), *nodes)):
         node = root / "nodes" / str(idx)
         node.mkdir(parents = True)
+        minor = 127 + idx if idx else 0
         (node / "properties").write_text(
             f"cpu_cores_count 0\nsimd_count {simd[0] if simd else 64}\n"
-            f"gfx_target_version {version}\nvendor_id {vendor}\n",
+            f"gfx_target_version {version}\nvendor_id {vendor}\ndrm_render_minor {minor}\n",
             encoding = "utf-8",
         )
+        if idx and idx not in closed:
+            (root / "dri" / f"renderD{minor}").write_text("")
     return root / "nodes"
+
+
+def _use_kfd(
+    monkeypatch,
+    root,
+    *nodes,
+    closed = (),
+):
+    tree = _kfd_tree(root, *nodes, closed = closed)
+    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", tree, raising = False)
+    monkeypatch.setattr(ilp, "_DRI_DIR", str(root / "dri"), raising = False)
 
 
 @pytest.fixture
@@ -4368,19 +4388,10 @@ def toolless_linux_amd(monkeypatch, tmp_path):
     for var in [k for k in os.environ if k.startswith("HSA_OVERRIDE_GFX_VERSION")]:
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(ilp, "_rocm_torch_preferred", lambda: False)
-    monkeypatch.setattr(
-        ilp, "_KFD_TOPOLOGY_NODES", _kfd_tree(tmp_path, (4098, 120001)), raising = False
-    )
+    _use_kfd(monkeypatch, tmp_path, (4098, 120001))
     kfd = tmp_path / "kfd"
     kfd.write_text("")
     monkeypatch.setattr(ilp, "_KFD_DEVICE", str(kfd), raising = False)
-    drm = tmp_path / "drm" / "renderD128" / "device"
-    drm.mkdir(parents = True)
-    (drm / "vendor").write_text("0x1002\n")
-    (tmp_path / "dri").mkdir()
-    (tmp_path / "dri" / "renderD128").write_text("")
-    monkeypatch.setattr(ilp, "_DRM_CLASS", str(tmp_path / "drm"), raising = False)
-    monkeypatch.setattr(ilp, "_DRI_DIR", str(tmp_path / "dri"), raising = False)
     return _host(is_linux = True, is_x86_64 = True, has_amd_gpu_without_rocm = True)
 
 
@@ -4414,18 +4425,14 @@ def test_explicit_rocm_stays_unavailable_when_dev_kfd_cannot_be_opened(
 def test_explicit_rocm_prefers_the_discrete_card_over_a_leading_apu(
     toolless_linux_amd, monkeypatch, tmp_path
 ):
-    nodes = _kfd_tree(
-        tmp_path / "mixed", (4098, 100306), (4098, 120000)
-    )  # gfx1036 iGPU, RX 9060 XT
-    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes)
+    _use_kfd(monkeypatch, tmp_path / "mixed", (4098, 100306), (4098, 120000))  # iGPU, RX 9060 XT
     route = _route(toolless_linux_amd, "rocm")
     assert route.host.rocm_gfx_targets == ["gfx1036", "gfx1200"]
     assert route.host.rocm_gfx_target == "gfx1200"
 
 
 def test_explicit_rocm_drops_the_arch_a_mask_could_move(toolless_linux_amd, monkeypatch, tmp_path):
-    nodes = _kfd_tree(tmp_path / "two", (4098, 110000), (4098, 120001))
-    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes)
+    _use_kfd(monkeypatch, tmp_path / "two", (4098, 110000), (4098, 120001))
     monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1")
     route = _route(toolless_linux_amd, "rocm")
     assert route.host.has_rocm is True
@@ -4433,14 +4440,12 @@ def test_explicit_rocm_drops_the_arch_a_mask_could_move(toolless_linux_amd, monk
 
 
 def test_kfd_targets_skip_cpu_and_nvidia_nodes(tmp_path, monkeypatch):
-    nodes = _kfd_tree(tmp_path, (4318, 0), (4098, 90010), (4098, 110501))
-    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes, raising = False)
+    _use_kfd(monkeypatch, tmp_path, (4318, 0), (4098, 90010), (4098, 110501))
     assert ilp._kfd_rocm_gfx_targets() == ["gfx90a", "gfx1151"]
 
 
 def test_kfd_targets_skip_zero_simd_amd_nodes(tmp_path, monkeypatch):
-    nodes = _kfd_tree(tmp_path, (4098, 90010, 0), (4098, 120001))
-    monkeypatch.setattr(ilp, "_KFD_TOPOLOGY_NODES", nodes, raising = False)
+    _use_kfd(monkeypatch, tmp_path, (4098, 90010, 0), (4098, 120001))
     assert ilp._kfd_rocm_gfx_targets() == ["gfx1201"]
 
 
@@ -4452,6 +4457,11 @@ def test_explicit_rocm_stays_unavailable_without_an_amd_render_node(
     assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
 
 
-def test_an_nvidia_render_node_does_not_count(toolless_linux_amd, tmp_path):
-    (tmp_path / "drm" / "renderD128" / "device" / "vendor").write_text("0x10de\n")
-    assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
+def test_explicit_rocm_skips_a_gpu_whose_render_node_is_not_passed_through(
+    toolless_linux_amd, monkeypatch, tmp_path
+):
+    # Container given the APU's render node only: the dGPU is still in sysfs, but HIP cannot open it.
+    _use_kfd(monkeypatch, tmp_path / "ct", (4098, 100306), (4098, 120000), closed = (2,))
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.rocm_gfx_targets == ["gfx1036"]
+    assert route.host.rocm_gfx_target == "gfx1036"
