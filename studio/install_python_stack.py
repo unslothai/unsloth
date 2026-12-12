@@ -3081,7 +3081,7 @@ def _note_forced_rocm_declined() -> None:
     _FORCED_ROCM_DECLINE_NOTED = True
     _why = _FORCED_ROCM_DECLINE or "no AMD GPU with ROCm PyTorch wheels was found"
     _safe_print(
-        f"   UNSLOTH_FORCE_ROCM_TORCH is set, but ROCm PyTorch can't be used here: {_why}. "
+        f"   UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but ROCm PyTorch can't be used here: {_why}. "
         "Keeping CUDA torch for the NVIDIA GPU."
     )
     # WSL sees the AMD GPU only through librocdxg, which install.sh skips beside NVIDIA.

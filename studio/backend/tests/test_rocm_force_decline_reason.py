@@ -266,7 +266,7 @@ def _update(
     return capsys.readouterr().out
 
 
-_PY_REASON = "UNSLOTH_FORCE_ROCM_TORCH is set, but ROCm PyTorch can't be used here: "
+_PY_REASON = "UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but ROCm PyTorch can't be used here: "
 
 
 @pytest.mark.parametrize(
