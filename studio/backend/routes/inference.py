@@ -50251,6 +50251,7 @@ async def anthropic_messages(
     from utils.inference.inference_config import resolve_effective_sampling
 
     _anthropic_model_id = getattr(llama_backend, "model_identifier", None) or model_name
+    _anthropic_extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id)
     _anthropic_sampling = resolve_effective_sampling(
         _anthropic_model_id,
         {
@@ -50262,7 +50263,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
-        extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id),
+        extra_sampling = _anthropic_extra_sampling,
         **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]
@@ -50271,6 +50272,8 @@ async def anthropic_messages(
     min_p = _anthropic_sampling["min_p"]
     repetition_penalty = _anthropic_sampling["repetition_penalty"]
     presence_penalty = _anthropic_sampling["presence_penalty"]
+    # Anthropic has no frequency_penalty, and the generate paths would send their 0.0 default.
+    frequency_penalty = _anthropic_extra_sampling.get("frequency_penalty", 0.0)
     stop = _normalize_stop_sequences(payload.stop_sequences)
 
     # Unset or unrecognized tool_choice falls back to "auto" after translation to OpenAI format.
@@ -50759,6 +50762,7 @@ async def anthropic_messages(
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
                 max_tokens = payload.max_tokens,
                 stop = stop,
                 seed = payload.seed,
@@ -50836,6 +50840,7 @@ async def anthropic_messages(
             min_p = min_p,
             repetition_penalty = repetition_penalty,
             presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
             max_tokens = payload.max_tokens,
             stop = stop,
             seed = payload.seed,

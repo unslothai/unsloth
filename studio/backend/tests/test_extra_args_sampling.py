@@ -93,3 +93,49 @@ def test_chat_completions_fill(monkeypatch, model, sent, use_extra_args, expecte
         payload, model, use_extra_args = use_extra_args
     )
     assert (payload.temperature, payload.top_k, payload.frequency_penalty) == expected
+
+
+@pytest.mark.parametrize("args, expected", [(ARGS, (0.3, 5, 0.4)), ([], (0.6, 20, 0.0))])
+def test_anthropic_messages_fill(monkeypatch, args, expected):
+    import asyncio
+    from types import SimpleNamespace
+
+    from models.inference import AnthropicMessagesRequest
+
+    captured = {}
+
+    def _generate(**kwargs):
+        captured.update(kwargs)
+        yield "done"
+
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_vision = False,
+        supports_tools = False,
+        supports_tool_passthrough = False,
+        supports_reasoning = False,
+        reasoning_always_on = False,
+        reasoning_default = False,
+        _is_audio = False,
+        model_identifier = MODEL,
+        extra_args = args,
+        context_length = 4096,
+        count_chat_tokens = lambda *a, **k: 2,
+        generate_chat_completion = _generate,
+    )
+
+    class _Request:
+        state = SimpleNamespace()
+        url = SimpleNamespace(path = "/v1/messages")
+        method = "POST"
+
+        async def is_disconnected(self):
+            return False
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: backend)
+    payload = AnthropicMessagesRequest(max_tokens = 16, messages = [{"role": "user", "content": "hi"}])
+    response = asyncio.run(
+        inference_routes.anthropic_messages(payload, request = _Request(), current_subject = "t")
+    )
+    assert response.status_code == 200
+    assert (captured["temperature"], captured["top_k"], captured["frequency_penalty"]) == expected
