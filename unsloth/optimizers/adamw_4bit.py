@@ -1218,9 +1218,7 @@ class AdamW4bit(torch.optim.Optimizer):
                 values = self._load_dense(p, group, _seed_index(index, count, p), *moments)
                 del moments
             else:
-                # torch keeps the saved step tensor as is: own a copy so the in-place increments below leave
-                # the source state dict (and any other optimizer loaded from it) untouched.
-                # .get: a weight without saved state must not gain an empty entry.
+                # Own a copy: in-place step increments must not write through to the source state dict.
                 step = self.state.get(p, {}).get("step")
                 if torch.is_tensor(step):
                     self.state[p]["step"] = step.detach().clone()

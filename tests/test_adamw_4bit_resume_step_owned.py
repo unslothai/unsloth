@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AdamW4bit restored from a packed (4-bit / 8-bit) state dict owns its step counters: stepping it leaves the
-source state dict alone, so two optimizers loaded from one dict apply the same updates (the float32 state path
-already copied its step)."""
+"""A resumed AdamW4bit must own its step counters, not share them with the source state dict."""
 
 import importlib.util
 import os
