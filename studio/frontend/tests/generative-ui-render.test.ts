@@ -68,6 +68,14 @@ test("text components do not load Markdown images", () => {
   assert.doesNotMatch(html, /src="https:/);
 });
 
+test("option cards do not load Markdown images from their items", () => {
+  const html = render(`root = Stack([cards])
+cards = OptionCards("pick", "single", [OptionCard("a", "![x](https://example.invalid/title.png)", "!" + "[y](https://example.invalid/subtitle.png)")])`);
+  assert.match(html, /openui-option-card__title/);
+  assert.doesNotMatch(html, /<img\b/);
+  assert.doesNotMatch(html, /src="https:/);
+});
+
 test("a chart warns about incomplete data and preserves a valid sibling series", () => {
   const html = render(`root = Stack([TextContent("Summary"), LineChart(["1", "2"], [Series("Valid", [5, 6]), Series("Missing", [3])])])`);
   assert.match(html, /Summary/);

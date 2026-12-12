@@ -164,27 +164,49 @@ picked.Slider = {
 
 // Upstream text components support Markdown images independently of the Image
 // component. Stop remote requests after evaluation, including composed strings.
+function withoutImages(
+  props: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const clean = { ...props };
+  for (const key of fields) {
+    const text = clean[key];
+    if (typeof text === "string") clean[key] = text.replaceAll("![", "! [");
+  }
+  return clean;
+}
+
+function guardProps(
+  name: (typeof PICKED_COMPONENTS)[number],
+  guard: (props: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const component = picked[name];
+  const Content = component.component as React.ComponentType<ComponentRenderProps>;
+  picked[name] = {
+    ...component,
+    component: (args: ComponentRenderProps) =>
+      React.createElement(Content, { ...args, props: guard(args.props) }),
+  };
+}
+
 for (const [name, fields] of [
   ["TextContent", ["text"]],
   ["MarkDownRenderer", ["textMarkdown"]],
   ["CardHeader", ["title", "subtitle"]],
   ["Callout", ["title", "description"]],
-  ["OptionCard", ["title", "subtitle"]],
 ] as const) {
-  const component = picked[name];
-  const Content = component.component as React.ComponentType<ComponentRenderProps>;
-  picked[name] = {
-    ...component,
-    component: (args: ComponentRenderProps) => {
-      const props = { ...args.props };
-      for (const key of fields) {
-        const text = props[key];
-        if (typeof text === "string") props[key] = text.replaceAll("![", "! [");
-      }
-      return React.createElement(Content, { ...args, props });
-    },
-  };
+  guardProps(name, (props) => withoutImages(props, fields));
 }
+
+// OptionCards renders its items' Markdown itself; the OptionCard component never mounts.
+guardProps("OptionCards", (props) => ({
+  ...props,
+  items: Array.isArray(props.items)
+    ? props.items.map((item) =>
+        item?.props ? { ...item, props: withoutImages(item.props, ["title", "subtitle"]) } : item,
+      )
+    : props.items,
+}));
 
 const SPACE: Record<string, string> = {
   none: "0",
