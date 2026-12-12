@@ -43,7 +43,11 @@ def _isolate(monkeypatch):
         ),
         (["--top-k", "-1", "--presence-penalty", "-0.5"], {"top_k": -1, "presence_penalty": -0.5}),
         (["--temp", "--top-k", "5"], {"top_k": 5}),
-        (["--temp", "hot", "--top-p", "1.5", "--top-k", "5.5", "--presence-penalty", "-3"], {}),
+        (["--temp", "hot", "--top-k", "5.5", "--min-p", "nan"], {}),
+        (
+            ["--repeat-penalty", "0.5", "--top-k", "200", "--presence-penalty", "-3"],
+            {"repetition_penalty": 0.5, "top_k": 200, "presence_penalty": -3.0},
+        ),
         (None, {}),
     ],
 )

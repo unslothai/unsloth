@@ -261,7 +261,7 @@ _EXTRA_ARGS_SAMPLING_FLAGS = {
 
 
 def sampling_from_extra_args(args) -> Dict[str, Any]:
-    """Sampling flags in a model's Extra Arguments, last one wins; a missing or out-of-range value is skipped."""
+    """Sampling flags in a model's Extra Arguments, last one wins; a missing or non-finite value is skipped."""
     from core.inference.llama_server_args import _last_flag_value
 
     found: Dict[str, Any] = {}
@@ -271,12 +271,9 @@ def sampling_from_extra_args(args) -> Dict[str, Any]:
             value = int(raw) if field == "top_k" else float(raw)
         except (TypeError, ValueError):
             continue
-        if field in ("presence_penalty", "frequency_penalty"):
-            # A request takes OpenAI's [-2, 2], below the shared 0 floor.
-            value = value if math.isfinite(value) and -2.0 <= value <= 2.0 else None
-        else:
-            value = _clean_sampling_value(field, value)
-        if value is not None:
+        # llama-server already launched with this value, so only the request schema's ranges would
+        # drop it (--repeat-penalty 0.5, --top-k 200); skip only what can't be forwarded.
+        if math.isfinite(value):
             found[field] = value
     return found
 
