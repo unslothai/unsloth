@@ -219,7 +219,7 @@ def _slice_map(
 
 
 def _shard_runs(p, layouts = None):
-    """Runs from global shape, or None to keep the id gather. Eligibility is rank-shared: all ranks gather or none."""
+    """Eligibility is rank-shared: all ranks gather or none."""
     if not _is_dtensor(p) or p.device_mesh.ndim != 1 or len(p.placements) != 1:
         return None
     placement = p.placements[0]
@@ -254,7 +254,7 @@ def _shard_runs(p, layouts = None):
     ).reshape(-1)
     dst = (o * (local_shape[dim] * inner) + (torch.cumsum(steps, 0) - steps) * inner).reshape(-1)
     lengths = (steps * inner).repeat(outer)
-    if src.numel() > 1:  # runs adjacent in both tensors are one run, as _as_runs merges them
+    if src.numel() > 1:  # same merge as _as_runs so direct and id-gather maps are identical
         joined = (src[1:] == src[:-1] + lengths[:-1]) & (dst[1:] == dst[:-1] + lengths[:-1])
         if bool(joined.any()):
             starts = torch.cat(
