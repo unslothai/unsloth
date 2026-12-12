@@ -18,7 +18,10 @@ from unsloth.utils import ulysses_deepseek as ud
 
 transformers = pytest.importorskip("transformers")
 if not hasattr(transformers, "DeepseekV32Config"):
-    pytest.skip("transformers without DeepSeek V3.2", allow_module_level = True)
+    pytest.skip(
+        reason = "installed transformers has no DeepSeek V3.2 model to run the forward on",
+        allow_module_level = True,
+    )
 
 
 def _entry(rank, world, init_file, queue):
@@ -94,7 +97,7 @@ def _worker(rank, world):
 
 def test_local_qkv_released_before_attention():
     if "fork" not in mp.get_all_start_methods():
-        pytest.skip("needs fork")
+        pytest.skip(reason = "the gloo ranks are started with the fork start method")
     ctx = mp.get_context("fork")
     queue = ctx.Queue()
     with tempfile.TemporaryDirectory() as tmp:
