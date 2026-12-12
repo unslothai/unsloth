@@ -437,8 +437,7 @@ def quality_ok(state: Any, path: str) -> bool:
 
 
 def _covers_size(found: dict, size: Optional[int]) -> bool:
-    """The verdict was measured at ``size``: its recorded ``sizes`` / ``size`` include it. ``size=None`` or a verdict
-    recording no size keeps the old per-path answer."""
+    """No ``size``, or a verdict recording none, keeps the per-path answer."""
     if size is None:
         return True
     recorded = found.get("sizes")
@@ -459,7 +458,6 @@ def seeded_quality_ok(
     path: str,
     size: Optional[int] = None,
 ) -> bool:
-    """A stored verdict admits seeded rows on this load and path; with ``size``, only at a call size it measured."""
     found = _lookup_state(state, path)
     return (
         passes(found)

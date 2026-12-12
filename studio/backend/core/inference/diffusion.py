@@ -5791,8 +5791,7 @@ def _seeded_verdict_ok(
     verdict: Optional[dict],
     size: Optional[int] = None,
 ) -> bool:
-    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits
-    (measured at ``size``: a verdict from size 2 does not admit size 3 or 4)."""
+    """Seeded rows may render at ``size``: bit-exact replay, or a neighbour-exact win a G2c verdict measured at it."""
     from . import diffusion_batch_race
     from .diffusion_batch_quality import path_of, seeded_quality_ok
 
