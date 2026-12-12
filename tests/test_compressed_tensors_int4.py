@@ -976,7 +976,7 @@ def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
     import unsloth.kernels.int4_packed as ip
 
     if not hasattr(torch, "_convert_weight_to_int4pack"):
-        pytest.skip("needs torch's tinygemm converter")
+        pytest.skip(reason = "torch lacks _convert_weight_to_int4pack (tinygemm layout)")
     monkeypatch.setattr(ip, "_MARLIN_API", False)
     N, K = 2048, 4096
     words, scale, zp = _random_words(N, K, 128, sym)
