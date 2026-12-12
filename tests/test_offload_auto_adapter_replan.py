@@ -799,15 +799,18 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
 def test_measured_promotion_measures_again_after_an_evaluate(monkeypatch):
     ns, state, model, trainer = _armed(monkeypatch, cls = EvalTrainer, calls = [], state = None)
     trainer.state = types.SimpleNamespace(global_step = 0, host_demoted = 0)
+    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     state.free = 1 * GiB
     ns["_promote_host_layers_at_step"](trainer, None)
+    trainer.state.global_step = 1
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
+    assert plan["seen"] == plan["tokens"]
     trainer.state.global_step = 2
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 5 * GiB, 5 * GiB)
     ns["_promote_host_layers_at_step"](trainer, None)
     first = len(state.host_promoted)
     assert first >= 1
-    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     trainer.state.global_step = 3
     trainer.evaluate()
     assert state.host_demoted == 1
