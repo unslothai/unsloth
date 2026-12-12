@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The out of place LoRA merge used for vLLM weight sync keeps one full-size fp32 buffer.
-
-It reuses the fresh fp32 LoRA product for the scale and the base add, so the sync no longer
-holds a scaled copy, a widened base and their sum at once. The result stays bit for bit
-(weight.float() + scaling * (B @ A)).to(weight.dtype), and the base and factors are untouched.
-"""
-
 from types import SimpleNamespace
 
 import pytest
@@ -107,7 +100,6 @@ def test_merged_weight_is_bitwise_the_fp32_sum(dtype, n_adapters, fan_in_fan_out
     ]
     assert all(torch.equal(a, b) for a, b in zip(factors, now))
     if grad:
-        # The in place scale and add keep the gradient of the fresh product.
         (grad_A,) = torch.autograd.grad(merged.float().sum(), [module.lora_A["a0"].weight])
         weight_ref = torch.nn.Parameter(module.lora_A["a0"].weight.detach().clone())
         delta = module.lora_B["a0"].weight.detach().float() @ weight_ref
@@ -126,7 +118,6 @@ def test_single_adapter_merge_allocates_one_full_size_fp32_matrix(dtype):
     with torch.no_grad(), mode:
         merged = _unsloth_vllm_merged_weight(module, weight)
     assert torch.equal(merged, _reference(module, weight))
-    # The product only: no scaled copy, no widened base, no separate sum.
     assert mode.count == 1, mode.count
 
 

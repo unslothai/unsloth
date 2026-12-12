@@ -5102,8 +5102,7 @@ def _unsloth_vllm_merged_weight(module, weight):
                 lora_B = _unsloth_vllm_full_tensor(module.lora_B[adapter].weight)
                 delta = lora_B.float() @ _unsloth_vllm_full_tensor(lora_A.weight).float()
                 scale = module.scaling[adapter]
-                # The product is a new tensor (matmul saves only its inputs for backward): scale it in place
-                # instead of allocating a second full-size fp32 matrix. A tensor scale keeps the out of place op.
+                # matmul saves only its inputs for backward, so the fresh product can be scaled in place.
                 fresh = isinstance(scale, (int, float)) and delta.dtype == torch.float32
                 delta = delta.mul_(scale) if fresh else delta * scale
                 if getattr(module, "fan_in_fan_out", False):
