@@ -336,6 +336,28 @@ def _cap_own_memory(limit_bytes, kernel32 = None):
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 
+_SANDBOX = None
+
+
+def _kill_sandbox_members():
+    # A reward can leave the worker's group and tree (setsid, then fork), and with the host dead
+    # nobody else can find it. Seatbelt lets a sandboxed process signal only its own sandbox, and
+    # kill(-1) skips the caller, so this reaches exactly those processes.
+    if _SANDBOX != "macos-seatbelt" or sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+
+        check = ctypes.CDLL(None).sandbox_check
+        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        check.restype = ctypes.c_int
+        if check(os.getpid(), None, 0) != 1:  # not actually sandboxed: never signal everything
+            return
+        os.kill(-1, signal.SIGKILL)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _orphaned(workdir, log):
     # Same cleanup as the idle loop's, from a thread, for a reward stuck mid-score when the
     # host died: the process exits with whatever the reward started in its group.
@@ -344,6 +366,7 @@ def _orphaned(workdir, log):
     except Exception:  # noqa: BLE001
         pass
     shutil.rmtree(workdir, ignore_errors = True)
+    _kill_sandbox_members()
     if os.name != "nt" and os.getpgrp() == os.getpid():
         try:
             os.killpg(os.getpgrp(), signal.SIGKILL)
@@ -383,7 +406,7 @@ def _watch_host(workdir, log):
 
 
 def main(watch_host = False):
-    global _HOST_PID
+    global _HOST_PID, _SANDBOX
     if os.name != "nt":
         _HOST_PID = os.getppid()
     workdir = os.getcwd()
@@ -404,6 +427,7 @@ def main(watch_host = False):
     with open(setup_path, encoding = "utf-8") as f:
         setup = json.load(f)
     specs = setup["specs"]
+    _SANDBOX = setup.get("sandbox")
     limit = setup.get("memory_limit_bytes")
     try:
         capped = _cap_own_memory(limit)
@@ -440,6 +464,7 @@ def main(watch_host = False):
                     # The host died without cleaning up (OOM kill, SIGTERM): nobody else will.
                     log.close()
                     shutil.rmtree(workdir, ignore_errors = True)
+                    _kill_sandbox_members()
                     return 0
             idle = now - last_request > IDLE_AFTER_SECONDS
             time.sleep(IDLE_POLL_SECONDS if idle else POLL_SECONDS)

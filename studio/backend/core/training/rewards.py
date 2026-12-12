@@ -292,8 +292,9 @@ def validate_rule(rule: dict) -> dict:
                 f"compare_to cannot be '{column}': TRL reserves that name. Map the column as "
                 "the answer role and compare to 'answer' instead."
             )
-        # GRPO prompt rendering drops tools and writes the prefill column before rewards run.
-        if column in ("tools", PREFILL_COLUMN, PROMPT_TURNS_COLUMN, TOOLS_COLUMN):
+        # GRPO prompt rendering drops tools and template kwargs, and the dataset loses every
+        # _studio_ column (Studio writes its own there), before rewards run.
+        if column in ("tools", "chat_template_kwargs") or column.startswith("_studio_"):
             raise RewardError(f"compare_to cannot be '{column}': Studio uses that column itself.")
         out["compare_to"] = column
         out["reference_extract"] = _validate_extract(rule.get("reference_extract"))

@@ -1013,16 +1013,44 @@ def test_a_preview_prompt_has_the_turns_training_gives_the_reward(client):
     assert _preview_as(client, "acct-a", payload) == len(trained) * 10 + 1 == 31
 
 
-def test_start_refuses_python_rewards_before_the_model_loads():
+def test_start_refuses_python_rewards_before_the_model_loads(monkeypatch):
     # The admit step runs before any worker or model load; the refusal used to come ~2 min later.
-    import inspect
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
 
     import routes.training as training_routes
+    import utils.hardware as hardware
+    from core.training import rewards
+    from models.training import TrainingStartRequest
 
-    source = inspect.getsource(training_routes._admit_training_request)
-    check = source.index("python_isolation_refusal, request.grpo_python_reward_isolation")
-    assert check < source.index("training_kwargs = {")
-    assert "raise HTTPException(status_code = 400, detail = refusal)" in source[check:]
+    monkeypatch.setattr(hardware, "ensure_hardware_detected", lambda: None)
+    monkeypatch.setattr(hardware.hardware, "DEVICE", hardware.hardware.DeviceType.CUDA)
+    for name in (
+        "_reject_untrainable_model_request",
+        "_refuse_preference_objective_on_vision_model",
+        "_refuse_rl_on_text_diffusion_model",
+        "_preflight_hf_dataset_request",
+        "_refuse_unauthorized_cached_dataset",
+    ):
+        monkeypatch.setattr(
+            training_routes, name, lambda *a, **k: SimpleNamespace(cached_model_pin = None)
+        )
+    monkeypatch.setattr(rewards, "get_reward", lambda name: {"name": name, "kind": "python"})
+    monkeypatch.setattr(python_rewards, "python_isolation_refusal", lambda mode: f"no ({mode})")
+    request = TrainingStartRequest(
+        model_name = "public/model",
+        hf_dataset = "user/data",
+        training_type = "LoRA/QLoRA",
+        format_type = "auto",
+        objective = "grpo",
+        grpo_rewards = [{"name": "mine", "weight": 1.0}],
+        grpo_python_reward_isolation = "required",
+    )
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(training_routes._admit_training_request(request, "subject", False))
+    assert (refused.value.status_code, refused.value.detail) == (400, "no (required)")
 
 
 def test_isolation_status_route_reports_what_start_would_say(client, monkeypatch):
@@ -1678,6 +1706,26 @@ def test_a_reward_that_leaves_its_session_does_not_outlive_a_batch_timeout():
         worker.close()
 
 
+@_needs_os_sandbox
+def test_a_reward_that_leaves_its_session_dies_with_an_orphaned_worker():
+    # The host dies (no close, no heartbeat): only the worker is left to find the escapee, and a
+    # second worker's sandbox is not touched.
+    escape = _ESCAPE.format(linger = 0, wait = 0)
+    orphan = _os_sandboxed([_spec("escape", escape)])
+    other = _os_sandboxed([_spec("escape", escape)])
+    try:
+        pid = int(orphan.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        kept = int(other.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        orphan._closed.set()
+        stale = time.time() - 62
+        os.utime(os.path.join(orphan._workdir, "alive"), (stale, stale))
+        orphan._proc.wait(timeout = 15)
+        assert _gone_within(pid), "a reward's setsid grandchild outlived its orphaned worker"
+        os.kill(kept, 0)
+    finally:
+        other.close()
+
+
 def test_a_slow_escape_seen_in_the_tree_is_killed_without_an_os_sandbox(worker_factory):
     # No sandbox to ask: the host kills what it saw in the tree before it left.
     pytest.importorskip("psutil")
@@ -1849,3 +1897,9 @@ def test_a_reward_keeping_the_heartbeat_fresh_does_not_outlive_its_host(mode):
         for _ in range(50):
             os.kill(started["pid"], 0)
             time.sleep(0.1)
+
+
+def test_only_a_final_hash_line_is_read_as_the_answer():
+    from core.training.python_rewards import _final_answers
+    answers = ["48/2 = 24 clips.\n#### 72\n", "#### Working\nreal body 5", "#### 7"]
+    assert _final_answers({"answer": answers})["answer"] == ["72", "#### Working\nreal body 5", "7"]

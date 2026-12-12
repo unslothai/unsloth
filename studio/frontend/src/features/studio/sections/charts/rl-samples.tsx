@@ -47,6 +47,45 @@ function formatScore(value: number | null): string {
   return `${value > 0 ? "+" : ""}${Number(value.toFixed(2))}`;
 }
 
+// Roughly where line-clamp-4 starts cutting in the prompt panel.
+const CLAMP_CHARS = 280;
+
+function ClampedText({
+  text,
+  className,
+}: {
+  text: string;
+  className?: string;
+}): ReactElement {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const long = text.split("\n").length > 4 || text.length > CLAMP_CHARS;
+  return (
+    <>
+      <p
+        className={cn(
+          "whitespace-pre-wrap break-words text-foreground",
+          !open && "line-clamp-4",
+          className,
+        )}
+      >
+        {text}
+      </p>
+      {long && (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="-ml-2.5 self-start text-muted-foreground"
+          onClick={() => setOpen(!open)}
+        >
+          {open ? t("rl.samples.showLess") : t("rl.samples.showAll")}
+        </Button>
+      )}
+    </>
+  );
+}
+
 function SampleItem({
   item,
   best,
@@ -251,16 +290,16 @@ export function RlSamplesCard({
         >
           <div className="flex min-w-0 flex-col gap-1">
             <p className={SAMPLE_LABEL_CLASS}>{t("rl.samples.prompt")}</p>
-            <p className="line-clamp-4 whitespace-pre-wrap break-words text-foreground">
-              {group.prompt}
-            </p>
+            <ClampedText key={group.seq} text={group.prompt} />
           </div>
           {group.answer !== null && (
             <div className="flex min-w-0 flex-col gap-1">
               <p className={SAMPLE_LABEL_CLASS}>{t("rl.samples.answer")}</p>
-              <p className="line-clamp-4 whitespace-pre-wrap break-words font-mono text-foreground">
-                {group.answer}
-              </p>
+              <ClampedText
+                key={group.seq}
+                text={group.answer}
+                className="font-mono"
+              />
             </div>
           )}
         </div>
