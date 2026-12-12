@@ -423,3 +423,180 @@ def test_step_refuses_cuda_graph_capture(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     opt.step()
     assert not torch.equal(p.detach(), torch.ones(8))
+
+
+COMPILED = PRELUDE + textwrap.dedent(
+    """
+    for settings in ({"fullgraph": True}, {"fullgraph": True, "dynamic": True}):
+        torch._dynamo.reset()
+        p = torch.nn.Parameter(torch.ones(8))
+        p.grad = torch.ones(8)
+        q = torch.nn.Parameter(torch.ones(8))
+        q.grad = torch.ones(8)
+        opt, ref = O.AdamW4bit([p]), O.AdamW4bit([q])
+        step = torch.compile(opt.step, backend = "eager", **settings)
+        for _ in range(3):
+            step()
+            ref.step()
+        assert float(opt.state[p]["step"]) == 3
+        assert torch.equal(p.detach(), q.detach())
+    print("ADAMW4BIT_COMPILED_OK")
+    """
+)
+
+
+def test_compiled_step_traces_in_one_graph(tmp_path):
+    # The weight overlap sweep does pointer arithmetic Dynamo cannot trace: a traced step must skip it.
+    script = tmp_path / "compiled.py"
+    script.write_text(COMPILED, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_COMPILED_OK" in out.stdout
+
+
+_FAKE_GPU = """
+    import contextlib, warnings
+    from unittest import mock
+
+    class CudaParameter(torch.nn.Parameter):
+        @property
+        def is_cuda(self):
+            return True
+
+    def fake_gpu(run = lambda k, grid, args, **kw: k[grid](*args, **kw)):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(torch.cuda, "device", lambda d: contextlib.nullcontext()))
+        stack.enter_context(mock.patch.object(K, "_run", run))
+        stack.enter_context(mock.patch.object(O, "_triton_dtype_ok", lambda p: True))
+        for kernel in (K._adamw32_sr_multi_kernel, K._adamw4bit_kernel, K._colmax_kernel, K._colcopy_kernel):
+            stack.enter_context(mock.patch.object(kernel, "warmup", lambda *a, **k: None, create = True))
+        return stack
+
+    def make(groups, multi = True, **kw):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            opt = O.AdamW4bit(groups, **kw)
+        opt._use_triton, opt._use_multi = True, multi
+        return opt
+"""
+
+ALIAS_ORDER = PRELUDE + textwrap.dedent(
+    _FAKE_GPU
+    + """
+    # 1. A view restrided in place (set_ keeps its pointer and byte count) is swept again, not served a stale
+    #    "disjoint" result: it overlaps its neighbour now and must step in order.
+    def restride(multi):
+        backing = torch.ones(16)
+        a = CudaParameter(backing[:8])
+        b = CudaParameter(backing[8:])
+        c = CudaParameter(torch.ones(8))
+        opt = make([dict(params = [b], lr = 0.25), dict(params = [a], lr = 0.5), dict(params = [c], lr = 0.125)],
+                   multi, betas = (0.0, 0.0), eps = 0.125, weight_decay = 0.5)
+        for p, g in ((a, -0.25), (b, 0.5), (c, 0.125)):
+            p.grad = torch.full_like(p, g)
+        with fake_gpu():
+            opt.step()
+            launches = opt.kernel_32bit_calls
+            with torch.no_grad():
+                a.set_(backing.untyped_storage(), 0, (8,), (2,))
+            opt.step()
+        return backing.clone(), opt.kernel_32bit_calls - launches
+
+    serial, _ = restride(False)
+    multi, launches = restride(True)
+    assert launches == 0, launches
+    assert torch.equal(serial, multi), (serial - multi).abs().max()
+
+    # 2. A 4-bit-state weight aliasing a float32-state weight steps in parameter order, not after the loop.
+    def mixed(sequential):
+        backing = torch.ones(128)
+        a, b = CudaParameter(backing), CudaParameter(backing)
+        opt = make([dict(params = [a], lr = 0.5), dict(params = [b], lr = 0.25, optim_bits = 32)],
+                   min_4bit_numel = 128, betas = (0.0, 0.0), eps = 0.125, weight_decay = 0.5)
+        a.grad = torch.full_like(a, 0.125)
+        with fake_gpu():
+            if sequential:
+                opt.step()
+                a.grad = None
+            b.grad = torch.full_like(b, -0.5)
+            opt.step()
+        assert opt.kernel_calls == 1
+        return backing.clone()
+
+    ordered, joint = mixed(True), mixed(False)
+    assert torch.equal(ordered, joint), (ordered - joint).abs().max()
+    print("ADAMW4BIT_ALIAS_ORDER_OK")
+    """
+)
+
+
+def test_aliased_weights_step_in_order_interpreted(tmp_path):
+    script = tmp_path / "alias_order.py"
+    script.write_text(ALIAS_ORDER, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_ALIAS_ORDER_OK" in out.stdout
+
+
+EXIT_HOOK = PRELUDE + textwrap.dedent(
+    _FAKE_GPU
+    + """
+    # Triton's launch exit hook runs after the kernel was submitted and can raise: the update is then applied,
+    # and replaying it on the torch path would step the weights twice.
+    def run(fail, bits):
+        gen = torch.Generator().manual_seed(0)
+        shapes = ((8, 256), (4, 128)) if bits == 4 else ((64,), (32,))
+        ps = [CudaParameter((torch.randn(s, generator = gen) * 0.02).to(torch.bfloat16)) for s in shapes]
+        for p in ps:
+            p.grad = (torch.randn(p.shape, generator = gen) * 1e-2).to(torch.bfloat16)
+        opt = make(ps, min_4bit_numel = 128 if bits == 4 else 1 << 20)
+        target = K._adamw4bit_kernel if bits == 4 else K._adamw32_sr_multi_kernel
+
+        def fake_run(k, grid, args, **kw):
+            k[grid](*args, **kw)
+            if fail and k is target:
+                raise RuntimeError("launch exit hook failed")
+
+        error = None
+        with fake_gpu(fake_run):
+            try:
+                opt.step()
+            except K.StepAppliedError as e:
+                error = e
+        return torch.cat([p.detach().float().view(-1) for p in ps]), error, opt
+
+    for bits in (4, 32):
+        clean, error, opt = run(False, bits)
+        assert error is None and (opt.kernel_calls if bits == 4 else opt.kernel_32bit_calls) == 1
+        after, error, opt = run(True, bits)
+        assert error is not None and opt._use_triton, (bits, error)
+        assert torch.equal(clean, after), (bits, (clean - after).abs().max())
+    print("ADAMW4BIT_EXIT_HOOK_OK")
+    """
+)
+
+
+def test_failure_in_the_update_launch_is_not_replayed_interpreted(tmp_path):
+    script = tmp_path / "exit_hook.py"
+    script.write_text(EXIT_HOOK, encoding = "utf-8")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        env = dict(os.environ, TRITON_INTERPRET = "1"),
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-4000:]
+    assert "ADAMW4BIT_EXIT_HOOK_OK" in out.stdout
