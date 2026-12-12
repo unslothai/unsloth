@@ -770,11 +770,7 @@ def install_untiled_decode(
                 if extra is None:
                     extra = (
                         pair_frames_extra_bytes(family, shape, itemsize = itemsize)
-                        if known[0] == "pair"
-                        and (
-                            os.environ.get("UNSLOTH_WAN_RECHECK_PAIR", "1") == "0"
-                            or _can_pair(shape, device)
-                        )
+                        if known[0] == "pair" and _can_pair(shape, device)
                         else None
                     )
                 if _usable(known, shape, itemsize, need, extra, free):

@@ -120,7 +120,6 @@ def test_latched_pair_respects_current_eligibility(tmp_path, monkeypatch):
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     monkeypatch.setenv(U.TILE_LATCH_ENV, "1")
     monkeypatch.setenv(U.STICKY_PLAN_ENV, "1")
-    monkeypatch.setenv("UNSLOTH_WAN_RECHECK_PAIR", "1")
     monkeypatch.setenv(U.PAIR_FRAMES_ENV, "force")
     vae, _ = _gated(monkeypatch, 1000)
     z = torch.randn(1, 4, 5, 4, 6)
