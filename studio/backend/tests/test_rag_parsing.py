@@ -1480,6 +1480,34 @@ def test_html_skips_content_a_browser_never_displays(tmp_path, body, expected):
     assert _parse_html(tmp_path, body) == expected
 
 
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        # outside <math> these are unknown HTML elements, shown inline
+        ("<p>Read <annotation>keep this</annotation> next.</p>", "Read keep this next."),
+        (
+            "<p><semantics><b>Read</b> <annotation-xml>this</annotation-xml></semantics></p>",
+            "Read this",
+        ),
+        # the first child is the one drawn, once per <semantics>
+        (
+            "<p><math><semantics><annotation>One</annotation><annotation>Copy</annotation>"
+            "</semantics></math> <math><semantics><annotation-xml>Two</annotation-xml>"
+            "</semantics></math></p>",
+            "One Two",
+        ),
+        # a closed MathML <semantics> leaves nothing behind at its depth
+        (
+            "<div><math><semantics><mi>x</mi><annotation>x</annotation></semantics></math></div>"
+            "<div><span><semantics><b>A</b><annotation>B</annotation></semantics></span></div>",
+            "x\nAB",
+        ),
+    ],
+)
+def test_html_keeps_visible_annotations(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
 def test_html_keeps_canvas_fallback_text(tmp_path):
     # a browser shows it when scripting is off
     text = _parse_html(tmp_path, "<canvas>Monthly sales chart</canvas><p>After</p>")

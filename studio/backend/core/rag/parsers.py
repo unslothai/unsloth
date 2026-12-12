@@ -129,7 +129,9 @@ _HTML_IMPLIED_BY = {
 # other optional-end elements have no tracked end, so a hidden one would swallow the rest
 _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
 # a browser never displays these; not <canvas>, whose fallback shows when scripting is off
-_HTML_UNRENDERED = frozenset(("annotation", "annotation-xml", "audio", "video"))
+_HTML_UNRENDERED = frozenset(("audio", "video"))
+# MathML <semantics> draws its first child; annotations after it are alternate encodings
+_MATH_ANNOTATIONS = frozenset(("annotation", "annotation-xml"))
 
 
 class _HtmlPre(str):
@@ -183,6 +185,8 @@ class _Stripper(HTMLParser):
         self._hidden_at: int | None = None
         self._open_tags: list[str] = []
         self._tag_positions: dict[str, list[int]] = {}
+        # stack index of each open MathML <semantics> -> whether its first child has started
+        self._semantics_started: dict[int, bool] = {}
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
@@ -312,7 +316,10 @@ class _Stripper(HTMLParser):
 
     def _pop_tags(self, index: int) -> None:
         while len(self._open_tags) > index:
-            self._tag_positions[self._open_tags.pop()].pop()
+            tag = self._open_tags.pop()
+            self._tag_positions[tag].pop()
+            if tag == "semantics":
+                self._semantics_started.pop(len(self._open_tags), None)
         if self._hidden_at is not None and self._hidden_at >= index:
             self._hidden_at = None
 
@@ -338,15 +345,21 @@ class _Stripper(HTMLParser):
             self._pop_tags(index)
 
     def handle_starttag(self, tag, attrs):
+        parent = len(self._open_tags) - 1
+        alternate = tag in _MATH_ANNOTATIONS and self._semantics_started.get(parent, False)
+        if parent in self._semantics_started:
+            self._semantics_started[parent] = True
         # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = (_html_hidden(tag, attrs) or tag in _HTML_UNRENDERED) and not any(
-            self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
-        )
+        hidden = (
+            _html_hidden(tag, attrs) or tag in _HTML_UNRENDERED or alternate
+        ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
         self._close_implied(tag, self._hidden_at is not None or hidden)
         if tag not in _HTML_VOID_TAGS:
             index = len(self._open_tags)
             self._tag_positions.setdefault(tag, []).append(index)
             self._open_tags.append(tag)
+            if tag == "semantics" and self._tag_positions.get("math"):
+                self._semantics_started[index] = False
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
         if self._hidden_at is not None or hidden:
