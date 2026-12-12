@@ -7007,7 +7007,7 @@ def _lora_gguf_converter_input(
         {n for _, _, n in _residual_lora_rows(model, {"default"})} if converted_save else set()
     )
     live = {
-        n: m.scaling["default"]
+        n: m
         for n, m in model.named_modules()
         if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
     }
@@ -7028,10 +7028,13 @@ def _lora_gguf_converter_input(
             continue
         prefix = key[: -len(suffix)]
         name = prefix.removeprefix("base_model.model.")
-        r = ranks.get(get_pattern_key(ranks, name), config["r"])
-        if prefix in live and prefix not in converted:
-            scale = live[prefix]
+        module = live.get(prefix) if prefix not in converted else None
+        # Live rank: an expert stack's rank_pattern key names its parameter, not this prefix. Converted factors are
+        # saved at rank 2r with r / alpha doubled, so they keep the saved config.
+        if module is not None and "default" in getattr(module, "r", {}):
+            r, scale = module.r["default"], module.scaling["default"]
         else:
+            r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.
