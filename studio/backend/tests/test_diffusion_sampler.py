@@ -395,7 +395,7 @@ def test_flow_solver_survives_the_shift_rebuild():
 
 
 def _qwen_default_grid(n):
-    # QwenImage21Pipeline's default: np.linspace(1.0, 1 / n, n), shifted by mu; sigma 1 stays 1.
+    # QwenImage21Pipeline's default grid; sigma 1 survives the mu shift.
     return [1.0 - i * (1.0 - 1.0 / n) / (n - 1) for i in range(n)]
 
 
