@@ -9586,9 +9586,7 @@ def _argv_locks_pages(cmd: Sequence[str]) -> bool:
 
 
 def _rocm_copies_mapped_experts() -> bool:
-    """Whether HIP refuses to register the read-only file mapping, so the device lookup needs
-    llama.cpp's copy of the experts: Windows ("failed to map ... invalid argument" on an RX 6900 XT,
-    an R9700 and a Radeon 8060S). Linux registered it on the 8060S."""
+    """HIP on Windows refuses to register the read-only mapping, so llama.cpp copies the experts."""
     return sys.platform == "win32"
 
 
@@ -15574,9 +15572,8 @@ class LlamaCppBackend:
     def _rocm_expert_copy_fits(
         self, peak_bytes: int, expert_bytes: int, avail_mib: Optional[int]
     ) -> bool:
-        """Whether the RAM budget ``avail_mib`` (one ``_host_ram_budget_mib`` reading; None, unread,
-        answers no) holds ``peak_bytes`` (the host peak with llama.cpp's copy of the routed experts)
-        plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
+        """Whether ``avail_mib`` (None answers no) holds ``peak_bytes``, the host peak with the expert
+        copy, plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
         if avail_mib is None or expert_bytes <= 0:
             return False
         margin = max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert_bytes // 16)
@@ -20987,7 +20984,6 @@ class LlamaCppBackend:
         """Available RAM less the prompt caches other live servers may still grow into."""
         avail = self._available_system_memory_mib()
         if avail is not None:
-            # Another live server's cap is RAM it may still grow into, not yet out of MemAvailable.
             avail -= self._other_sized_cache_mib()
         return avail
 
@@ -21182,8 +21178,7 @@ class LlamaCppBackend:
         locked: bool,
         avail_mib: int,
     ) -> Optional[int]:
-        """The largest --cache-ram below ``cache_mib`` beside which ``avail_mib`` also holds the
-        copy of the routed experts; None when even no prompt cache leaves room."""
+        """Largest --cache-ram below ``cache_mib`` leaving room for the expert copy, else None."""
 
         def fits(mib: int) -> bool:
             peak = self._rocm_copy_peak_bytes(
@@ -29900,8 +29895,7 @@ class LlamaCppBackend:
         return stripped
 
     def _follow_swapped_cache_ram(self, argv: Sequence[str]) -> None:
-        """Point the sized --cache-ram pair at the size this attempt runs, lowered for the ROCm
-        expert copy or given back with the expert cache, so other servers reserve what it grows into."""
+        """Point the sized --cache-ram pair at this attempt's size, so other servers reserve it."""
         swap = getattr(self, "_moe_cache_cache_ram_swap", None)
         for value in swap or ():
             pair = ["--cache-ram", value]
@@ -31621,7 +31615,7 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap_rocm = False
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
                 _rocm_copy_peak: Optional[int] = None
-                # The fit and the prompt-cache state behind the copy peak, so the launch can re-price it.
+                # Fit and prompt-cache state behind the copy peak, re-priced at launch.
                 _rocm_cache_fit: Optional[dict] = None
                 _rocm_cache_state = 0
                 _walk_floor_spill_mib: Optional[float] = None
@@ -39930,8 +39924,7 @@ class LlamaCppBackend:
                             and _sized_cache[1].isdigit()
                             and _sized_cache[0] in cmd
                         ):
-                            # The copy runs the GPU expert lookups (R9700: 65-72 tok/s decode against
-                            # 25-32 without it), so Studio's own prompt cache gives way to it.
+                            # The copy serves the GPU expert lookups, so the prompt cache gives way.
                             _locked = _argv_locks_pages(cmd)
                             _cache_mib = self._rocm_copy_cache_cap(
                                 _rocm_cache_fit,
@@ -39945,7 +39938,7 @@ class LlamaCppBackend:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
                                 cmd[_at + 1] = str(_cache_mib)
                                 self._sized_cache_ram_flags = cmd[_at : _at + 2]
-                                # A retry without the expert cache gets the planned size back, at most
+                                # A retry without the expert cache restores the planned size, at most
                                 # the default: a raised size rests on the fit's proof retries give up.
                                 _restored = max(
                                     _cache_mib,

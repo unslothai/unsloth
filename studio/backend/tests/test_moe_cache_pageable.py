@@ -283,7 +283,6 @@ MIB = 1024**2
 
 
 def _windows_hip(monkeypatch, refuses = True):
-    """Whether HIP refuses the read-only mapping, so the device lookup needs llama.cpp's copy."""
     monkeypatch.setattr(lc, "_rocm_copies_mapped_experts", lambda: refuses)
 
 
@@ -310,9 +309,7 @@ def _copy_kept_within(backend, cmd, env, avail_mib):
 
 @pytest.mark.parametrize("lock", [None, "setting", "extra_args"])
 def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, lock):
-    # v0.1.933 sized the prompt cache first, then skipped the copy because that cache left no room
-    # for it: Qwen4 on a 16 GB card and a 32 GB Windows host lost the GPU expert lookups
-    # (49 -> 18-20 tok/s on an RX 6800 XT).
+    # v0.1.933 skipped the copy when the full prompt cache left no room for it (#22854).
     _windows_hip(monkeypatch)
     kwargs = {}
     if lock == "setting":
@@ -326,8 +323,7 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs)
     _rocm_cache_env.clear()
     backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib, **kwargs)
-    # The launch's own argv decides how the copy is priced: mapped peak plus every expert byte
-    # when it page-locks the weights.
+    # A page-locked launch prices the copy as the mapped peak plus every expert byte.
     assert lc._argv_locks_pages(cmd) is (lock is not None)
     _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
     assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full_mib, lowered)
@@ -347,8 +343,7 @@ def test_linux_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeyp
 def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # RAM falls by 1 MiB on every read. A cache sized against one reading and a copy judged
-    # against a later one left the copy out with the smaller cache.
+    # RAM falls 1 MiB per read: judging the copy on a later reading than the cache dropped the copy.
     _windows_hip(monkeypatch)
     avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     reads = iter(range(avail_mib, 0, -1))
@@ -367,7 +362,6 @@ def test_an_unread_ram_budget_keeps_the_planned_prompt_cache(
     launch_reads = []
 
     def budget(self):
-        # The launch reads it once the expert cache is placed; the prompt cache was sized before.
         if self._moe_cache_flags:
             launch_reads.append(None)
             if len(launch_reads) == 1:
@@ -466,8 +460,7 @@ def test_a_retry_without_the_expert_cache_runs_the_planned_prompt_cache(
 def test_another_servers_prompt_cache_is_reserved_from_the_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # The copy fits beside the full prompt cache in raw available RAM, but another live server's
-    # prompt cache may still grow by 4 GiB into it.
+    # Raw RAM fits the copy beside the full cache, but another server's cache may grow 4 GiB into it.
     _windows_hip(monkeypatch)
     backend, _cmd, full = _planned(tmp_path, "ample")
     avail_mib = (backend._host_peak_estimate_bytes + 2 * GIB) // MIB + 1
