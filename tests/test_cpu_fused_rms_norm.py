@@ -30,8 +30,6 @@ def _norm_classes():
 
 
 def _restore(m):
-    for cls, original in m._PATCHED.items():
-        cls.forward = original
     import transformers.trainer as trainer
     trainer.DEFAULT_CALLBACKS[:] = [
         c for c in trainer.DEFAULT_CALLBACKS if c.__name__ != "UnslothCPUFusedRMSNormCallback"
@@ -47,7 +45,7 @@ def fused(monkeypatch):
 
 
 def _require_kernels(m):
-    if m._compiled() is False:
+    if m._compiled(128) is False:
         pytest.skip(
             "this torch's Inductor drops the bf16 rounding points: the fused path stays off"
         )
@@ -85,19 +83,26 @@ def test_patches_standard_norms_only(fused):
         def forward(self, hidden_states):
             return hidden_states * (1 + self.weight)
 
+    before = qwen3(8)
     model = torch.nn.Sequential(llama(8), qwen3(8), OtherRMSNorm(8))
     assert sorted(fused.patch_model_rms_norms(model)) == ["LlamaRMSNorm", "Qwen3RMSNorm"]
-    assert getattr(llama.forward, "_unsloth_cpu_fused_rms_norm", False)
-    assert not getattr(OtherRMSNorm.forward, "_unsloth_cpu_fused_rms_norm", False)
+    assert getattr(model[0].forward, "_unsloth_cpu_fused_rms_norm", False)
+    assert not getattr(model[2].forward, "_unsloth_cpu_fused_rms_norm", False)
     assert fused.patch_model_rms_norms(model) == []
+    after = qwen3(8)
+    for norm in (before, after):
+        assert not getattr(norm.forward, "_unsloth_cpu_fused_rms_norm", False)
+    assert not getattr(llama.forward, "_unsloth_cpu_fused_rms_norm", False)
+    assert not getattr(qwen3.forward, "_unsloth_cpu_fused_rms_norm", False)
 
 
 def test_kill_switch(monkeypatch):
     monkeypatch.setenv("UNSLOTH_CPU_FUSED_RMS_NORM", "0")
     m = _load()
     llama, _ = _norm_classes()
-    assert m.patch_model_rms_norms(torch.nn.Sequential(llama(8))) == []
-    assert not getattr(llama.forward, "_unsloth_cpu_fused_rms_norm", False)
+    model = torch.nn.Sequential(llama(8))
+    assert m.patch_model_rms_norms(model) == []
+    assert not getattr(model[0].forward, "_unsloth_cpu_fused_rms_norm", False)
 
 
 @pytest.mark.parametrize("autocast", [False, True])
@@ -197,7 +202,9 @@ def test_every_trainer_gets_the_callback(fused):
     monkeypatch_env = os.environ.pop("UNSLOTH_CPU_FUSED_RMS_NORM")
     try:
         fused.STATE[:] = [0.0, None]
+        state.global_step = 0
         callback.on_train_begin(None, state, None)
+        state.global_step = 2
         fused.STATE[0] = 0.2
         callback.on_step_end(None, state, None)
         assert fused.PLAN["compile"]
@@ -283,3 +290,109 @@ def test_compiler_setup_failure_keeps_the_module_forward(fused, monkeypatch):
     y = model(x)
     assert fused.STATE[1] is False and fused.ENGAGED[0] == 0
     torch.testing.assert_close(y, _reference(model[1], _reference(model[0], x)), atol = 0, rtol = 0)
+
+
+@pytest.mark.parametrize("trainable", [False, True])
+def test_double_backward_stays_differentiable(fused, trainable):
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3, dtype = torch.float32, trainable = trainable)
+    fused.patch_model_rms_norms(model)
+    _require_kernels(fused)
+    torch.manual_seed(2)
+    x = torch.randn(2, 64, 128)
+    xa, xb = x.clone().requires_grad_(), x.clone().requires_grad_()
+    before = fused.ENGAGED[0]
+    ya = model(xa)
+    assert fused.ENGAGED[0] == before + 2
+    yb = _reference(model[1], _reference(model[0], xb))
+    weights = [n.weight for n in model] if trainable else []
+    ga = torch.autograd.grad(ya.square().sum(), [xa] + weights, create_graph = True)
+    gb = torch.autograd.grad(yb.square().sum(), [xb] + weights, create_graph = True)
+    assert all(g.requires_grad for g in ga)
+    tol = dict(atol = 1e-4, rtol = 1e-4)
+    for a, b in zip(ga, gb):
+        torch.testing.assert_close(a, b, **tol)
+    ha = torch.autograd.grad(sum(g.square().sum() for g in ga), [xa] + weights)
+    hb = torch.autograd.grad(sum(g.square().sum() for g in gb), [xb] + weights)
+    for a, b in zip(
+        ha, hb
+    ):  # the fused forward's float32 row sums reorder: a few elements move further here
+        torch.testing.assert_close(a, b, atol = 1e-2, rtol = 1e-2)
+
+
+def test_real_calls_reuse_the_probed_graphs(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CPU_FUSED_RMS_NORM", "1")
+    import torch._dynamo
+    from torch._dynamo.utils import counters
+
+    m = _load()
+    _, qwen3 = _norm_classes()
+    model = _model(qwen3, trainable = True)
+    try:
+        torch._dynamo.reset()
+        counters.clear()
+        m.patch_model_rms_norms(model)
+        if m._compiled(128, 1e-6) is False:
+            pytest.skip("this torch's Inductor drops the bf16 rounding points")
+        graphs = counters["stats"]["unique_graphs"]
+        x = torch.randn(2, 64, 128).to(torch.bfloat16).requires_grad_()
+        model[0](x).float().sum().backward()
+        with torch.no_grad():
+            model[0](x)
+        assert m.ENGAGED[0] == 2
+        assert counters["stats"]["unique_graphs"] == graphs
+        model[1](x).float().sum().backward()
+        graphs = counters["stats"]["unique_graphs"]
+        model[1](
+            torch.randn(3, 96, 128).to(torch.bfloat16).requires_grad_()
+        ).float().sum().backward()
+        assert counters["stats"]["unique_graphs"] == graphs
+    finally:
+        torch._dynamo.reset()
+        _restore(m)
+
+
+def test_torch_before_2_13_skips_the_compile(fused, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fused.torch, "__version__", "2.12.1+cpu")
+    monkeypatch.setattr(fused.torch, "compile", lambda *a, **k: calls.append(a))
+    assert fused._compiled() is False and calls == []
+
+
+def test_no_plan_next_to_the_layer_compile(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_FUSED_RMS_NORM", raising = False)
+    m = _load()
+    model = torch.nn.Module()
+    model.base_model = torch.nn.Module()
+
+    def run(steps, **flags):
+        vars(model.base_model).update(flags)
+        m.STATE[:] = [0.0, None]
+        m.PLAN.update(compile = False, last = 0.0, step = None)
+        for step in range(1, steps + 1):
+            m.STATE[0] += 1.0
+            m._step_end(step, 100_000, model)
+            if m.PLAN["compile"]:
+                return step
+        return None
+
+    assert run(5, _unsloth_cpu_compiled = True, _unsloth_cpu_compile_pending = False) is None
+    assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True) == 3
+    assert run(5, _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = False) == 2
+    m.PLAN["start"] = 500
+    try:
+        vars(model.base_model).update(
+            _unsloth_cpu_compiled = False, _unsloth_cpu_compile_pending = True
+        )
+        m.STATE[:] = [0.0, None]
+        m.PLAN.update(compile = False, last = 0.0, step = None)
+        planned = None
+        for step in range(501, 506):
+            m.STATE[0] += 1.0
+            m._step_end(step, 100_000, model)
+            if m.PLAN["compile"]:
+                planned = step
+                break
+        assert planned == 503
+    finally:
+        m.PLAN["start"] = 0
