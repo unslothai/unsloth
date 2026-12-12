@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""torchrun (gloo) worker: TRL's colocated tensor parallel generate, original vs Unsloth's local output slice."""
 
 import ast
 import inspect
@@ -55,7 +54,6 @@ def fake_outputs(
     none_rows = (),
     n = 1,
 ):
-    """Deterministic RequestOutput stand-ins: completion and scores are a function of the prompt."""
     out = []
     for i, row in enumerate(prompts):
         ids = row["prompt_token_ids"] if isinstance(row, dict) else row
@@ -93,7 +91,7 @@ def run_case(generate, make_self, prompts, case):
     SORTS[0] = 0
     if "images" in inspect.signature(generate).parameters:
         result = generate(make_self(case), prompts, None, num_generations = 1)
-    else:  # TRL < 1.0: text prompts
+    else:
         result = generate(
             make_self(case), [" ".join(map(str, p)) for p in prompts], num_generations = 1
         )
@@ -108,7 +106,6 @@ def main():
 
     VLLMGeneration = vg.VLLMGeneration
     src = textwrap.dedent(inspect.getsource(VLLMGeneration.generate))
-    # Unsloth patches the server slice first on the TRL releases that still have the old one.
     if ns["_SERVER_PROCESS_SLICE"].search(src):
         src = ns["_unsloth_rank_count_process_slice"](src)
     arms = {}

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Colocated vLLM with TRL's vllm_tensor_parallel_size > 1: convert only this rank's logprobs, same results."""
 
 from __future__ import annotations
 
@@ -42,7 +41,6 @@ def _load():
     return ns
 
 
-# The two offset layouts TRL has shipped: count-based (current) and rank * orig_size (TRL 0.28 to 1.19).
 LAYOUTS = {
     "counts": "start = sum(len(rank_prompts) for rank_prompts in gathered_prompts[:local_rank_in_group])\n"
     "        tp_slice = slice(start, start + orig_size)",
@@ -194,6 +192,5 @@ def test_real_trl_generate_tensor_parallel_gloo(tmp_path, nproc, counts):
     for i in range(nproc):
         report = json.load(open(tmp_path / f"r{i}.json"))
         assert all(v["same"] for v in report.values()), report
-        # Only this rank's rows are converted.
         assert report["scores"]["head_sorts"] < report["scores"]["base_sorts"], report
         assert report["two_completions"]["head_sorts"] == report["two_completions"]["base_sorts"]
