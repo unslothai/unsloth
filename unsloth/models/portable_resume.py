@@ -924,8 +924,7 @@ def as_named_state(
     packed_out = None,
 ):
     """Collective: `state_dict` keyed by parameter name. A name-keyed one is returned as is; one GPU's int-keyed
-    one is mapped through the 1-GPU parameter order, its entries in torch Adam form (float32 moments). With
-    `packed_out` (a dict) and a torchao low-bit `inner`, the original packed moments land there by name."""
+    one is mapped through the 1-GPU parameter order into torch Adam form (float32 moments)."""
     if _is_named(state_dict) or not (state_dict.get("state") or state_dict.get("param_groups")):
         return state_dict
     named = _named_from_positional(model, inner, state_dict)
@@ -947,8 +946,7 @@ def as_named_state(
     state = {}
     for name, entry in named["state"].items():
         if keep_packed and isinstance(entry, dict):
-            # torchao's whole packed moments, before _normalize_entry makes them float32: requantizing that
-            # copy moves the block scales, so the caller copies each shard's exact codes back from these.
+            # Keep the packed moments before _normalize_entry makes them float32: requantizing moves the block scales.
             whole = {
                 k: v
                 for k, v in entry.items()

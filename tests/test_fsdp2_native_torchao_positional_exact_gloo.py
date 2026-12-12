@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One GPU's optimizer.pt (keyed by position) resumed into native FSDP2 with torchao AdamW8bit / AdamW4bit
-(gloo world of 2): each rank's packed moment shard holds the saved codes and block scales exactly, as a
-name-keyed resume already does. Requantizing the float32 copy moves the block scales."""
+"""Positional optimizer.pt on torchao AdamW8bit/4bit, native FSDP2: exact codes and scales (requantizing moves them)."""
 
 import multiprocessing
 import os
@@ -11,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import warnings  # noqa: E402

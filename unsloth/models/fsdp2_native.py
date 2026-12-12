@@ -5279,9 +5279,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
         state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
-    packed.update(
-        positional_packed
-    )  # positional torchao moments: exact codes, as name-keyed ones get
+    packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
