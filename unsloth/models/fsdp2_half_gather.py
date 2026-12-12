@@ -418,6 +418,15 @@ def _patch_collectives():
                 out.append(next(rest_inputs))
         return out
 
+    default_output_fn = getattr(_fsdp_collectives, "_default_all_gather_output_fn", None)
+
+    def _stock_copy_out_kwargs(kwargs):
+        # torch >= 2.15 passes its default all_gather_output_fn; a custom one keeps FSDP2's own copy-out.
+        return all(
+            k == "all_gather_output_fn" and v is not None and v is default_output_fn
+            for k, v in kwargs.items()
+        )
+
     def foreach_all_gather_copy_out(all_gather_result, fsdp_params, group, *args, **kwargs):
         half = None
         if all_gather_result is not None:
@@ -427,7 +436,7 @@ def _patch_collectives():
         if (
             half is not None
             and not args
-            and not kwargs
+            and _stock_copy_out_kwargs(kwargs)
             and _direct_ok(all_gather_result, fsdp_params)
         ):
             out = _widen_into_params(all_gather_result, fsdp_params, group, half)
