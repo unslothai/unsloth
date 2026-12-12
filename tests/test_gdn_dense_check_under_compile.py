@@ -246,6 +246,8 @@ def test_float32_on_rocm_gfx11_keeps_the_stock_path_after_a_bf16_check(
 )
 def test_rocm_fp32_fault_devices(monkeypatch, hip, archs, expected):
     monkeypatch.setattr(torch.version, "hip", hip)
+    # Pinned so the installed wheel's own +rocm tag (AMD CI) cannot turn the hip=None case into ROCm.
+    monkeypatch.setattr(torch, "__version__", "2.10.0+cpu")
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(archs))
     monkeypatch.setattr(
         torch.cuda,
