@@ -219,11 +219,7 @@ def _slice_map(
 
 
 def _shard_runs(p, layouts = None):
-    """`_slice_map` without the id gather for a 1-D mesh Shard(d) DTensor whose sharded dim (for a fused / packed
-    tp parameter, every part of it) divides by the mesh size: rank r holds the r-th 1/tp of each part for every
-    outer index, so its runs follow from the global shape. Eligibility reads only metadata every rank shares
-    (global shape, placement, layout, mesh size), so either all ranks of the group gather or none does. None for
-    uneven shards, padded experts, multi-dim meshes and EP: those keep the id gather."""
+    """Runs from global shape, or None to keep the id gather. Eligibility is rank-shared: all ranks gather or none."""
     if not _is_dtensor(p) or p.device_mesh.ndim != 1 or len(p.placements) != 1:
         return None
     placement = p.placements[0]

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Portable resume slice maps for evenly sharded tp parameters (plain Shard(d) and fused QKV / gate_up parts)
-come from the global shape: no full float64 id tensor is gathered, and the maps and restored Adam moments
-equal the id-gather path's exactly."""
-
 import multiprocessing
 import os
 
@@ -24,7 +20,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sh
 
 WORLD = 2
 
-# name, global shape, shard dim, fused parts along that dim (None: plain), direct map expected
 CASES = (
     ("qkv", (48, 16), 0, (32, 8, 8), True),
     ("gate_up", (40, 8), 0, (20, 20), True),
@@ -112,7 +107,6 @@ def _case(rank):
     finally:
         pr._full_value = real_full_value
 
-    # The id-gather maps, for every parameter, with the direct route switched off.
     real_direct = getattr(pr, "_shard_runs", None)
     if real_direct is not None:
         pr._shard_runs = lambda *a, **k: None
