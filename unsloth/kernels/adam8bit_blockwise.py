@@ -492,8 +492,14 @@ def _adam8bit_multi_kernel(
     V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
 ):  # fmt: skip
     b = tl.program_id(0)
-    t = tl.load(BLOCK_T + b)
-    j = tl.load(BLOCK_J + b).to(tl.int64)
+    # One weight (embedding state, built every step): program b is its chunk b, no tables to read.
+    # A runtime branch, so T stays unspecialized.
+    if T == 1:
+        t = tl.full((), 0, tl.int32)
+        j = b.to(tl.int64)
+    else:
+        t = tl.load(BLOCK_T + b)
+        j = tl.load(BLOCK_J + b).to(tl.int64)
     n = tl.load(NUMELS + t)
     grp, step, lr, beta1, beta2, eps, wd = _tensor_args(
         t, GROUPS, STEPS, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
@@ -1057,7 +1063,6 @@ class MultiTensorPlan:
             numels = torch.tensor([p.numel() for p in params], dtype = torch.int64, device = "cpu")
             nblocks = -(numels // -block)
             self.blocks = int(nblocks.sum())
-            starts = torch.cumsum(nblocks, 0) - nblocks
             self.numels = numels.to(device)
             self.groups = torch.tensor(groups, dtype = torch.int32, device = "cpu").to(device)
             self.steps = torch.tensor(
@@ -1065,13 +1070,19 @@ class MultiTensorPlan:
             ).to(device)
             self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
             self.stochastic = False
-            ids = torch.arange(self.T, dtype = torch.int64, device = device)
-            nb = nblocks.to(device)
-            self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
-            self.block_j = (
-                torch.arange(self.blocks, dtype = torch.int64, device = device)
-                - torch.repeat_interleave(starts.to(device), nb)
-            ).to(torch.int32)
+            if eight and self.T == 1:
+                # The 8-bit kernel derives (weight, chunk) from the program id for one weight; any int32
+                # tensor fills the unread table arguments.
+                self.block_t = self.block_j = self.groups
+            else:
+                starts = torch.cumsum(nblocks, 0) - nblocks
+                ids = torch.arange(self.T, dtype = torch.int64, device = device)
+                nb = nblocks.to(device)
+                self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
+                self.block_j = (
+                    torch.arange(self.blocks, dtype = torch.int64, device = device)
+                    - torch.repeat_interleave(starts.to(device), nb)
+                ).to(torch.int32)
         self.qmap1 = states[0].get("qmap1") if eight else None
         self.qmap2 = states[0].get("qmap2") if eight else None
 
