@@ -718,7 +718,7 @@ def test_gemma4_expert_lora_reads_the_scale_of_an_offloaded_layer(tmp_path, monk
     )
 
 
-def _converter_input(monkeypatch):
+def _converter_input(monkeypatch, residual_rows = ()):
     import contextlib
     import sys
     import types
@@ -730,7 +730,7 @@ def _converter_input(monkeypatch):
         if isinstance(n, ast.FunctionDef) and n.name == "_lora_gguf_converter_input"
     )
     utils = types.ModuleType("unsloth.models._utils")
-    utils._residual_lora_rows = lambda model, adapters: ()
+    utils._residual_lora_rows = lambda model, adapters: residual_rows
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
     namespace = {
         "__package__": "unsloth",
@@ -832,3 +832,38 @@ def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkey
         )
         assert want.abs().max() > 1e-2
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
+
+
+def test_gguf_converted_residual_lora_keeps_the_saved_rank(tmp_path, monkeypatch):
+    # A residual init (PiSSA, OLoRA, LoftQ, LoRA-GA) saves `[B, -B0] @ [A; A0]` at rank 2r with r and alpha doubled:
+    # its factors already carry the configured scale, so the live rank r must not halve them.
+    torch.manual_seed(0)
+    model = get_peft_model(
+        _model("qwen3_moe"), LoraConfig(r = R, lora_alpha = ALPHA, target_modules = ["q_proj"])
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    rows = [(m, "default", n) for n, m in model.named_modules() if n.endswith("self_attn.q_proj")]
+    assert len(rows) == LAYERS
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    weights = load_file(adapter / "adapter_model.safetensors")
+    for key in [k for k in weights if ".lora_A." in k]:
+        b = key.replace(".lora_A.", ".lora_B.")
+        A0, B0 = torch.randn_like(weights[key]), torch.randn_like(weights[b])
+        weights[key], weights[b] = torch.cat([weights[key], A0], 0), torch.cat([weights[b], -B0], 1)
+    save_file(weights, adapter / "adapter_model.safetensors", metadata = {"format": "pt"})
+    config = json.loads((adapter / "adapter_config.json").read_text(encoding = "utf-8"))
+    config.update(r = 2 * R, lora_alpha = 2 * ALPHA)
+    (adapter / "adapter_config.json").write_text(json.dumps(config), encoding = "utf-8")
+    model._unsloth_residual_save = True
+    (tmp_path / "scratch").mkdir()
+    source = _converter_input(monkeypatch, rows)(
+        model, None, str(adapter), str(tmp_path / "scratch")
+    )
+    out = load_file(os.path.join(source, "adapter_model.safetensors"))
+    assert out.keys() == weights.keys()
+    for key, value in weights.items():
+        torch.testing.assert_close(out[key], value, rtol = 0, atol = 0, msg = key)
