@@ -47,6 +47,8 @@ def _cuda_like(
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: name)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm wheel also says so in its version tag (is_rocm_torch reads both): drop the tag too.
+    monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0])
     M._HALF_GRAM_ROWS_BY_DEVICE.clear()
 
 

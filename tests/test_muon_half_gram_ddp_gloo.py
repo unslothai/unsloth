@@ -76,6 +76,8 @@ def _worker(rank, world, port, out, mode):
         torch.cuda.get_device_name = lambda index = None: "NVIDIA A100-SXM4-40GB"
         torch.cuda.current_device = lambda: 0
         torch.version.hip = None
+        # A ROCm wheel also says so in its version tag (is_rocm_torch reads both): drop the tag too.
+        torch.__version__ = str(torch.__version__).split("+")[0]
         calls = [0]
         failing = {"oom_once": 1, "oom_probe": 2}.get(mode, 0)
 
