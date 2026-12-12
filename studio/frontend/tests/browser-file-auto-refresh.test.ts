@@ -87,7 +87,14 @@ test("Reload on a chat file tab re-reads the file instead of the snapshot", asyn
 });
 
 test("a rejecting refetch leaves the tab on its last good bytes", async () => {
-  const tabId = openChatFile("sandbox:s12:log.md", "v1", async () => new Blob(["v2"]));
+  // The first refetcher returns "v3" on its second call, so if the replacement below
+  // silently failed, Reload would show "v3" and this assertion would fail: the test is
+  // sensitive to the refetcher swap, not just to the reject being caught.
+  let calls = 0;
+  const tabId = openChatFile("sandbox:s12:log.md", "v1", async () => {
+    calls += 1;
+    return new Blob([calls === 1 ? "v2" : "v3"], { type: "text/plain" });
+  });
   useBrowserStore.getState().reload(tabId);
   await flush();
   assert.equal(await shownText(tabId), "v2");
