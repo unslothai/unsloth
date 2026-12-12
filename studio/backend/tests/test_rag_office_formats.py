@@ -545,6 +545,22 @@ def _xlsx_sheet(
     return _zip(path, members)
 
 
+def test_xlsx_preserves_uncached_numeric_formulas(tmp_path):
+    path = _zip(
+        tmp_path / "uncached.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Formulas" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">'
+            '<c r="A1"><f>2+3</f></c><c r="C1" t="n"><f>3+4</f><v/></c></row>'
+            '<row r="2"><c r="A2"><f>10+20</f><v>30</v></c>'
+            '<c r="B2" t="str"><f>IF(TRUE,"","x")</f><v/></c><c r="C2"><v>11</v></c>'
+            "</row></sheetData></worksheet>",
+        },
+    )
+    assert _text(path) == "Sheet: Formulas\n=2+3 |  | =3+4\n30 |  | 11"
+
+
 def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
     path = _xlsx_sheet(
         tmp_path / "unordered.xlsx",
