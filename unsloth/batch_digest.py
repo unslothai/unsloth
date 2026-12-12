@@ -7,6 +7,7 @@ import torch
 
 
 # packed_seq_lengths: the segment boundaries of a packed row when no position_ids carry them.
+# shift_labels / cu_seq_lens_* / cu_seqlens / seq_idx, when supplied, override labels and inferred boundaries.
 _BATCH_DIGEST_KEYS = (
     "input_ids",
     "labels",
