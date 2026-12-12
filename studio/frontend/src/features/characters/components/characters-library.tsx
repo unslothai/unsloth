@@ -69,7 +69,6 @@ export function CharactersLibrary() {
     [list, query, favoritesOnly, tag, sort],
   );
   const selected = useMemo(() => liveSelection(picked, characters), [picked, characters]);
-  // A card's hover checkbox starts a selection without the Select button, as in Library.
   const selecting = selectMode || selected.length > 0;
   const selectedCharacters = selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c));
   const clearSelection = () => {

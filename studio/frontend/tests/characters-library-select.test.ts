@@ -36,7 +36,6 @@ test("the tag strip fades over a long run at its end, with room to scroll the la
 test("sorting is the Library's sort menu, after Select", () => {
   assert.doesNotMatch(library, /<SelectTrigger/);
   assert.match(library, /icon=\{SortIcon\}/);
-  // Icon only: the current sort is in the accessible name, not on screen.
   assert.match(library, /aria-label=\{`\$\{t\("characters\.sort\.label"\)\}: /);
   assert.match(
     library,
@@ -54,7 +53,6 @@ test("a card's hover checkbox in the bottom-right, with Chat in the bottom-left,
     card,
     /<Checkbox[\s\S]{0,200}onCheckedChange=\{onToggleSelect\}/,
   );
-  // The checkbox takes the bottom-right corner and Chat the bottom-left; the name never moves.
   assert.match(card, /absolute bottom-4 right-3 size-6 rounded-full/);
   assert.match(card, /absolute bottom-3 left-3 rounded-full opacity-0/);
   assert.doesNotMatch(card, /group-hover\/char:pl-11/);
@@ -76,7 +74,6 @@ test("the selection bar deletes the picked characters after a confirm", () => {
     /<ConfirmDestructiveDialog[\s\S]{0,400}characters\.deleteManyTitle/,
   );
   assert.match(library, /deleteCharacters\(selectedCharacters, t\)/);
-  // One toast for the batch, and a failure does not stop the rest.
   assert.match(actions, /export async function deleteCharacters\(/);
   assert.match(
     actions,

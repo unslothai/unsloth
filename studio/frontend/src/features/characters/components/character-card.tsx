@@ -82,7 +82,6 @@ export function CharacterCard({
           {character.name}
         </span>
       </div>
-      {/* Bottom-right corner; Chat takes the bottom-left. */}
       <Checkbox
         checked={selected}
         onCheckedChange={onToggleSelect}
