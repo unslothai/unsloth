@@ -2132,7 +2132,15 @@ def _blockwise_weight_dequant_any_shape(weight, weight_scale, block_size, out_dt
 
 class FP8BlockQuantLinear(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, X, weight, weight_scale):
+    def forward(
+        ctx,
+        X,
+        weight,
+        weight_scale,
+        block_size = None,
+    ):
+        # block_size: the caller's tag. torch 2.10 compiles this forward without the Python attributes of its
+        # tensor inputs, so a non-128 block read off weight / weight_scale here fell back to 128x128.
         m, n = weight.shape
 
         if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
@@ -2154,8 +2162,10 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         else:
             # Block quantization path
             p, q = weight_scale.shape
-            block_size = getattr(weight, "block_size", None) or getattr(
-                weight_scale, "block_size", [128, 128]
+            block_size = (
+                block_size
+                or getattr(weight, "block_size", None)
+                or getattr(weight_scale, "block_size", [128, 128])
             )
             assert block_size is not None, "block_size is not set"
             if triton.cdiv(m, block_size[0]) != p or triton.cdiv(n, block_size[1]) != q:
@@ -2210,16 +2220,19 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         )
         grad_X = torch_matmul(grad_output, W_deq)
         del W_deq
-        return grad_X, None, None
+        # One None per non-X input: block_size is optional, so apply() may get 3 or 4 inputs.
+        return (grad_X,) + (None,) * (len(ctx.needs_input_grad) - 1)
 
 
 # Not torch.compiled: after a model's second weight shape, automatic dynamic shapes recompile the
 # user Triton kernel into a version 40-80x slower than eager (the only work here is that kernel).
 def fp8_torch_block_quant_forward(X, weight, weight_scale):
+    # Read the tag out here, where torch.compile still sees it, and hand it to the autograd.Function.
+    block_size = getattr(weight, "block_size", None) or getattr(weight_scale, "block_size", None)
     if not (torch.is_grad_enabled() and X.requires_grad):
         # Nothing to differentiate (decode, no_grad): skip the autograd.Function's per-call host cost.
-        return FP8BlockQuantLinear.forward(_NO_CTX(), X, weight, weight_scale)
-    return FP8BlockQuantLinear.apply(X, weight, weight_scale)
+        return FP8BlockQuantLinear.forward(_NO_CTX(), X, weight, weight_scale, block_size)
+    return FP8BlockQuantLinear.apply(X, weight, weight_scale, block_size)
 
 
 class _NO_CTX:
