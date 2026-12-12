@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses all-to-all: a rank-major input is sent as is and the reverse exchange returns its receive buffer."""
+"""The Ulysses all-to-all sends a rank-major (one row) input as is, and the reverse exchange returns its receive
+buffer: no staging copy there, the same values and gradients. CPU gloo ranks."""
 
 import torch
 import torch.distributed as dist
