@@ -1789,8 +1789,7 @@ def _keep_unsharded_for_block_cudagraphs(model):
         return 0
     per_block = {}
     seen = set()
-    # Each state once (one fully_shard([a, b]) state is reachable from both modules) and every group of it
-    # (per-parameter meshes from shard_placement_fn split one unit into several; the singular accessor raises).
+    # Shared states and multi-group units: walk every state and group (the singular accessor raises).
     groups = [group for state in _fsdp_states(model) for group in _groups_of(state)]
     for group in groups:
         for fsdp_param in getattr(group, "fsdp_params", None) or ():

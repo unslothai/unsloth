@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_BLOCK_CUDAGRAPHS=1, native FSDP2 (gloo, world 2): the gathered-weight keep planner sees every
-parameter group of a unit (per-parameter meshes from shard_placement_fn) and charges a shared state once."""
-
 import multiprocessing
 import os
 
@@ -39,7 +36,6 @@ def _fsdp_common():
 
 
 def _block_params(model):
-    """{block index: [(gather output storage sizes), ...]} over every group of every state."""
     native = sys.modules["unsloth.models.fsdp2_native"]
     index = {id(m): i for i, layer in enumerate(model.model.layers) for m in layer.modules()}
     sizes = {i: [] for i in range(len(model.model.layers))}
@@ -75,7 +71,6 @@ def _per_param_mesh(
     rank,
     budget_blocks = None,
 ):
-    """MLP weights on a second mesh over the same ranks: every decoder unit holds two parameter groups."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import DeviceMesh
     from torch.distributed.tensor import Shard
@@ -121,7 +116,6 @@ def _per_param_mesh(
 
 
 def _shared_state(native, bc):
-    """One fully_shard over both decoder layers (one state, two modules): bytes are charged once."""
     from torch.distributed.fsdp import fully_shard
 
     os.environ["UNSLOTH_BLOCK_CUDAGRAPHS"] = "1"
@@ -161,7 +155,7 @@ def _worker(rank, world, port, out, path):
         bc = _load_block_compile()
         res = {
             "multi": _per_param_mesh(native, bc, rank),
-            # Budget for one block: the whole two-group block counts, so both stay over it.
+            # Two whole blocks (both groups counted) against 1.5 blocks of budget: nothing is kept.
             "multi_budget": _per_param_mesh(native, bc, rank, budget_blocks = 1.5),
             "shared": _shared_state(native, bc),
         }
