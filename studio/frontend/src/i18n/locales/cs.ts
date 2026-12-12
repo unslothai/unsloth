@@ -3746,6 +3746,8 @@ export const cs = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpovědi" },
         thinkingTools: { title: "Přemýšlení a nástroje" },
@@ -4762,6 +4764,9 @@ export const cs = {
       overrideHint: "Automaticky vybere nejrychlejší režim, který se vejde. Zrušte zaškrtnutí GPU, kterou chcete nechat volnou pro chat nebo jiný běh.",
       modeLabel: "Režim",
       specLabel: "Rozvržení",
+      rowShardedEmbedding: "Embedding dělený po řádcích",
+      rowShardedEmbeddingHint:
+        "Plné dolaďování s FSDP2: každá GPU vyhledává jen své řádky trénovatelného vstupního embeddingu, takže se celá tabulka nikdy neshromažďuje. Pomáhá u velkých slovníků. Ignoruje se, když je embedding přesunut na CPU.",
       unavailable: "Zde nedostupné",
       runChip: "{mode} · GPU: {count}",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5326,6 +5331,8 @@ export const cs = {
       prefetchDepth: "Hloubka předběžného načítání",
       prefetchDepthTooltip:
         "Kolik odložených vrstev se kopíruje dopředu před právě běžící vrstvou. Režim Automaticky začíná na 1 a hlubší zásobník udržuje jen tehdy, když měřitelně zkracuje čekání na kopírování.",
+      offloadExpertLoraLowerRank: "Nižší LoRA rank expertů",
+      offloadExpertLoraLowerRankTooltip: "Modely MoE s automatickým odkládáním: když žádný počet odložených vrstev nenechá místo pro tento LoRA rank na expertních vrstvách, trénují se s rankem 8 nebo 4 místo vynechání. Stejné měřítko aktualizace, více trénovatelných parametrů, pomalejší kroky.",
       offloadPanelTitle: "Odložené vrstvy",
       offloadPanelGpu: "V GPU",
       offloadPanelHost: "V systémové RAM",

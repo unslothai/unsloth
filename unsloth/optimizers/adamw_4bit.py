@@ -426,12 +426,17 @@ def _step_32bit_torch(
     _round_to(p, x, idx.view(p.shape), seed)
 
 
+_DTENSOR = []
+
+
 def _dtensor_class():
-    try:
-        from torch.distributed.tensor import DTensor
-    except ImportError:
-        return None
-    return DTensor
+    if not _DTENSOR:
+        try:
+            from torch.distributed.tensor import DTensor
+        except ImportError:
+            DTensor = None
+        _DTENSOR.append(DTensor)
+    return _DTENSOR[0]
 
 
 def _is_dtensor(t):
@@ -485,6 +490,36 @@ def _local(t):
     if DTensor is not None and isinstance(t, DTensor):
         return t._local_tensor
     return t
+
+
+def _overlapping(spans):
+    """Positions of the spans (device, start byte, end byte) that share a byte with another span."""
+    hit, last, end = set(), None, None  # last: the span reaching furthest so far on this device
+    for i in sorted(range(len(spans)), key = spans.__getitem__):
+        dev, start, stop = spans[i]
+        if start == stop:
+            continue
+        if last is not None and spans[last][0] == dev and start < end:
+            hit.update((i, last))
+        if last is None or spans[last][0] != dev or stop > end:
+            last, end = i, stop
+    return frozenset(hit)
+
+
+_PLAIN_TENSORS = (torch.nn.Parameter, torch.Tensor)
+
+
+def _span(t):
+    """(device, first byte, one past the last byte) that t can address."""
+    n = t.numel()
+    if n == 0:
+        return (t.get_device(), 0, 0)
+    if t.is_contiguous():
+        extent = n
+    else:
+        extent = 1 + sum((s - 1) * abs(st) for s, st in zip(t.shape, t.stride()))
+    start = t.data_ptr()
+    return (t.get_device(), start, start + extent * t.element_size())
 
 
 def _chunks(n, cols):
@@ -556,7 +591,9 @@ def _triton_dtype_ok(p):
 
 
 def _launch_failed(error):
-    # Other errors fall back to the torch path; OOM and torch._dynamo errors re-raise.
+    # Other errors fall back to the torch path; OOM, torch._dynamo errors and an already applied step re-raise.
+    if type(error).__name__ == "StepAppliedError":
+        return False
     if isinstance(
         error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
     ):
@@ -596,6 +633,7 @@ class AdamW4bit(torch.optim.Optimizer):
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
         self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
+        self.kernel_32bit_calls = 0
         self.kernel_8bit_calls = 0  # 8-bit state (embedding) kernel launches (engagement count)
         self.native_cpu_calls = 0  # engagement count
         self._numels_8bit = (
@@ -775,13 +813,83 @@ class AdamW4bit(torch.optim.Optimizer):
         bump_versions([it[0] for it in items])
         self.kernel_calls += 1
 
+    def _step_launch_32bit(self, items):
+        from ..kernels.adamw_4bit import MultiTensorPlan32bit
+        from ..kernels.adam8bit_blockwise import bump_versions
+
+        groups = sorted({it[3] for it in items})
+        slot = {gi: k for k, gi in enumerate(groups)}
+        key = tuple(
+            (
+                p.data_ptr(),
+                p.numel(),
+                st["exp_avg"].data_ptr(),
+                st["exp_avg_sq"].data_ptr(),
+                slot[gi],
+            )
+            for p, _, st, gi, _ in items
+        )
+        # Own cache: a float32 plan that keeps missing never evicts the 4-bit plans.
+        plans = self.__dict__.setdefault("_plans_32bit", {})
+        plan = plans.get(key)
+        if plan is None:
+            if len(plans) >= _MAX_PLANS:
+                plans.clear()
+            plan = plans[key] = MultiTensorPlan32bit(
+                [it[0] for it in items], [it[2] for it in items], [slot[it[3]] for it in items]
+            )
+        plan.set_grads([it[1] for it in items])
+        first = self.param_groups[groups[0]]
+        b1, b2 = first["betas"]
+        t = float(items[0][2]["step"])
+        step_sizes, wd_factors = [0.0] * 4, [1.0] * 4
+        for gi in groups:
+            step_sizes[slot[gi]], inv_sqrt_bc2, wd_factors[slot[gi]] = self._scalars(
+                self.param_groups[gi], t
+            )
+        plan.launch(b1, b2, first["eps"], inv_sqrt_bc2, step_sizes, wd_factors,
+                    [self._seed(t, it[4]) for it in items])  # fmt: skip
+        bump_versions([it[0] for it in items])
+        self.kernel_32bit_calls = getattr(self, "kernel_32bit_calls", 0) + 1
+
+    def _multi_32bit_on(self):
+        return self._use_triton and self._use_multi and not self.__dict__.get("_no_multi_32bit")
+
+    def _overlap_positions(self):
+        """Positions (among weights with a gradient, in step order) of weights sharing bytes with another one,
+        repeats included. The float32-state launch runs after the loop, so such a weight stays on the per-weight
+        path to keep its update in step order. Swept again only when a pointer or size changes.
+        None (no float32-state batch this step) when a weight has no addressable storage."""
+        try:
+            local = [
+                p if type(p) in _PLAIN_TENSORS else _local(p)
+                for group in self.param_groups
+                for p in group["params"]
+                if p.grad is not None
+            ]
+            key = tuple((t.data_ptr(), t.nbytes) for t in local)
+            cached = self.__dict__.get("_overlap_cache")
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            hit = _overlapping([_span(t) for t in local])
+        except Exception:
+            return None
+        self.__dict__["_overlap_cache"] = (key, hit)
+        return hit
+
     @torch.no_grad()
     def step(self, closure = None):
+        if torch.cuda.is_initialized() and torch.cuda.is_current_stream_capturing():
+            # The step count, bias corrections and seeds are host values baked into the launches: a replayed
+            # graph would repeat one step's scalars and never advance the state's step.
+            raise RuntimeError(
+                "Unsloth: AdamW4bit cannot be captured in a CUDA graph; call step() eagerly."
+            )
         loss = None
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        batches = {}
+        batches, batches32 = {}, {}
         base = -1
         order = self.__dict__.get("_param_order", {})
         # A shard's seed index moves by a multiple of the weight count: no two weights or shards share one.
@@ -795,10 +903,13 @@ class AdamW4bit(torch.optim.Optimizer):
             ),
         )
         outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
+        overlap = self._overlap_positions() if self._multi_32bit_on() else None
+        pos = -1
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
                 if p.grad is None:
                     continue
+                pos += 1
                 # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
                 origin = getattr(p, "_unsloth_flat_origin", None)
                 base = order.get(id(p if origin is None else origin), base + 1)
@@ -845,8 +956,47 @@ class AdamW4bit(torch.optim.Optimizer):
                     if not self._use_multi:
                         key += (id(p),)
                     batches.setdefault(key, []).append((p, g, st, gi, index))
+                elif (
+                    "exp_avg" in st
+                    and self._use_triton
+                    and self._use_multi
+                    and not self.__dict__.get("_no_multi_32bit")
+                    and overlap is not None
+                    and pos not in overlap
+                    and origin is None
+                    and getattr(p, "_unsloth_flat_offset", 0) == 0
+                    and p.is_cuda
+                    and p.is_contiguous()
+                    and g.dtype == p.dtype
+                    and p.dtype in (torch.float32, torch.float16, torch.bfloat16)
+                    and _triton_dtype_ok(p)
+                ):
+                    key = (
+                        p.device,
+                        p.dtype,
+                        float(st["step"]),
+                        tuple(group["betas"]),
+                        group["eps"],
+                    )
+                    batches32.setdefault(key, []).append((p, g, st, gi, index))
                 else:
                     self._step_one(p, g, st, group, index)
+        for items in batches32.values():
+            groups = sorted({it[3] for it in items})
+            for k in range(0, len(groups), _MAX_GROUPS):
+                chunk = set(groups[k : k + _MAX_GROUPS])
+                chunk_items = [item for item in items if item[3] in chunk]
+                if len(chunk_items) > 1:
+                    try:
+                        self._step_launch_32bit(chunk_items)
+                        continue
+                    except Exception as error:
+                        # Compile errors raise before the launch, so no state was written yet.
+                        if not _launch_failed(error):
+                            raise
+                        self.__dict__["_no_multi_32bit"] = True
+                for p, g, st, gi, index in chunk_items:
+                    self._step_one(p, g, st, self.param_groups[gi], index)
         for items in batches.values():
             groups = sorted({it[3] for it in items})
             for k in range(0, len(groups), _MAX_GROUPS):
@@ -1079,6 +1229,7 @@ class AdamW4bit(torch.optim.Optimizer):
                     out = v.to(device = out.device, dtype = v.dtype)
                 self.state[p][k] = out
         self._plans.clear()
+        self.__dict__.pop("_plans_32bit", None)
         for hook in list(post_hooks.values()):
             hook(self)
 

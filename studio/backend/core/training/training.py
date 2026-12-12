@@ -381,6 +381,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "offload_layers": values.get("offload_layers"),
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
+        "offload_expert_lora_lower_rank": bool(values.get("offload_expert_lora_lower_rank")),
         "prefetch_depth": values.get("prefetch_depth") or 2,
         "gguf_int8_base": values.get("gguf_int8_base") or "auto",
         "lora_base_precision": values.get("lora_base_precision") or "default",
@@ -2003,6 +2004,10 @@ class TrainingBackend:
             from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
 
             cache_env = get_hf_cache_paths().child_env({})
+            # Before the worker imports torch: Windows ROCm reads the BLAS choice only from the env.
+            from .rocm_blas_env import worker_blas_env
+
+            cache_env.update(worker_blas_env(config, hf_token))
 
             try:
                 with (
@@ -2703,7 +2708,10 @@ class TrainingBackend:
             cache_env = getattr(self, "_last_hf_cache_env", None)
             if not cache_env:
                 from utils.hf_cache_settings import get_hf_cache_paths
+                from .rocm_blas_env import worker_blas_env
+
                 cache_env = get_hf_cache_paths().child_env({})
+                cache_env.update(worker_blas_env(config))
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 

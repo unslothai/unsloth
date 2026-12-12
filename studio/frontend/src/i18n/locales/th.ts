@@ -3596,6 +3596,8 @@ export const th = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "คำตอบ" },
         thinkingTools: { title: "การคิดและเครื่องมือ" },
@@ -4567,6 +4569,9 @@ export const th = {
       overrideHint: "อัตโนมัติจะเลือกโหมดที่เร็วที่สุดที่ใส่ได้ ยกเลิกเลือก GPU ที่ต้องการเว้นว่างไว้สำหรับแชตหรือการรันอื่น",
       modeLabel: "โหมด",
       specLabel: "รูปแบบ",
+      rowShardedEmbedding: "เอ็มเบดดิงแบ่งตามแถว",
+      rowShardedEmbeddingHint:
+        "การฟายน์ทูนเต็มรูปแบบด้วย FSDP2: แต่ละ GPU อ่านเฉพาะแถวของตัวเองในเอ็มเบดดิงอินพุตที่ฝึกได้ จึงไม่ต้องรวบรวมตารางทั้งหมด ช่วยกับคลังคำขนาดใหญ่ จะถูกละเว้นเมื่อเอ็มเบดดิงถูกย้ายไปที่ CPU",
       unavailable: "ใช้ที่นี่ไม่ได้",
       runChip: "{mode} · {count} GPU",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5099,6 +5104,8 @@ export const th = {
       prefetchDepth: "ความลึกการดึงล่วงหน้า",
       prefetchDepthTooltip:
         "จำนวนเลเยอร์ที่ย้ายออกซึ่งจะถูกคัดลอกล่วงหน้าก่อนเลเยอร์ที่กำลังทำงาน อัตโนมัติจะเริ่มที่ 1 และคงพูลที่ลึกขึ้นไว้เฉพาะเมื่อช่วยลดเวลารอการคัดลอกได้อย่างวัดผลได้",
+      offloadExpertLoraLowerRank: "ลดแรงก์ LoRA ของ expert",
+      offloadExpertLoraLowerRankTooltip: "โมเดล MoE ที่ใช้ออฟโหลดอัตโนมัติ: เมื่อไม่มีจำนวนเลเยอร์ที่ออฟโหลดใดเหลือที่ว่างพอสำหรับแรงก์ LoRA นี้บนเลเยอร์ expert จะฝึกที่แรงก์ 8 หรือ 4 แทนการข้าม สเกลการอัปเดตเท่าเดิม พารามิเตอร์ที่ฝึกได้มากขึ้น แต่ละสเต็ปช้าลง",
       offloadPanelTitle: "เลเยอร์ที่ย้ายออก",
       offloadPanelGpu: "บน GPU",
       offloadPanelHost: "ใน RAM ของระบบ",

@@ -3770,6 +3770,8 @@ export const nl = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antwoorden" },
         thinkingTools: { title: "Denken en tools" },
@@ -4791,6 +4793,9 @@ export const nl = {
       overrideHint: "Automatisch kiest de snelste modus die past. Vink een GPU uit om hem vrij te houden voor chat of een andere run.",
       modeLabel: "Modus",
       specLabel: "Indeling",
+      rowShardedEmbedding: "Embedding per rij verdeeld",
+      rowShardedEmbeddingHint:
+        "Volledige finetuning met FSDP2: elke GPU leest alleen zijn eigen rijen van een trainbare invoer-embedding, zodat de hele tabel nooit wordt verzameld. Helpt bij grote vocabulaires. Genegeerd als de embedding naar de CPU is verplaatst.",
       unavailable: "Hier niet beschikbaar",
       runChip: "{mode} · {count} GPU's",
       rankGpu: "Rank {rank} · GPU {index}",
@@ -5358,6 +5363,8 @@ export const nl = {
       prefetchDepth: "Prefetch-diepte",
       prefetchDepthTooltip:
         "Hoeveel uitbestede lagen vooruit worden gekopieerd ten opzichte van de laag die wordt uitgevoerd. Automatisch begint bij 1 en houdt alleen een diepere pool aan zolang dat het wachten op kopieën meetbaar verkort.",
+      offloadExpertLoraLowerRank: "Lagere LoRA-rang voor experts",
+      offloadExpertLoraLowerRankTooltip: "MoE-modellen met automatisch offloaden: als geen aantal ge-offloade lagen ruimte laat voor deze LoRA-rang op de expertlagen, worden ze getraind op rang 8 of 4 in plaats van overgeslagen. Dezelfde updateschaal, meer trainbare parameters, tragere stappen.",
       offloadPanelTitle: "Uitbestede lagen",
       offloadPanelGpu: "Op GPU",
       offloadPanelHost: "In systeem-RAM",

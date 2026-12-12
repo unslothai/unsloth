@@ -1810,6 +1810,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               [String(gpuIndex)]: value,
             },
           })),
+        setOffloadExpertLoraLowerRank: (offloadExpertLoraLowerRank) =>
+          setUserEdit({ offloadExpertLoraLowerRank }),
         setPrefetchDepth: (prefetchDepth) => setUserEdit({ prefetchDepth }),
         setRandomSeed: (randomSeed) => setUserEdit({ randomSeed }),
         setEnableWandb: (enableWandb) => setUserEdit({ enableWandb }),

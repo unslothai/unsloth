@@ -3471,6 +3471,8 @@ export const ja = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "応答" },
         thinkingTools: { title: "思考とツール" },
@@ -4402,6 +4404,9 @@ export const ja = {
       overrideHint: "自動では、収まる中で最速のモードを選びます。チャットや別の実行用に空けておく GPU はチェックを外してください。",
       modeLabel: "モード",
       specLabel: "構成",
+      rowShardedEmbedding: "行分割エンベディング",
+      rowShardedEmbeddingHint:
+        "FSDP2 フルファインチューニング: 各 GPU は学習可能な入力エンベディングの自分の行だけを参照するため、テーブル全体を集約しません。大きな語彙に有効です。エンベディングが CPU にオフロードされている場合は無視されます。",
       unavailable: "ここでは利用できません",
       runChip: "{mode} · GPU {count} 台",
       rankGpu: "ランク {rank} · GPU {index}",
@@ -4932,6 +4937,8 @@ export const ja = {
       offloadVramBudgetGpu: "GPU {index} のVRAM予算 (GiB)",
       prefetchDepth: "プリフェッチ深度",
       prefetchDepthTooltip: "実行中の層より先にコピーするオフロード層の数です。自動は1から始め、コピー待ちが実際に減る場合だけ深くします。",
+      offloadExpertLoraLowerRank: "エキスパートの LoRA ランクを下げる",
+      offloadExpertLoraLowerRankTooltip: "自動オフロードの MoE モデル: オフロードするレイヤー数をどう選んでもエキスパート層にこの LoRA ランクの余裕がない場合、スキップせずランク 8 または 4 で学習します。更新スケールは同じで、学習パラメータは増え、ステップは遅くなります。",
       offloadPanelTitle: "オフロード層",
       offloadPanelGpu: "GPU上",
       offloadPanelHost: "システムRAM",

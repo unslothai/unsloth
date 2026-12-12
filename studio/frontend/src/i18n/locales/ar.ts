@@ -3498,6 +3498,8 @@ export const ar = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "الردود" },
         thinkingTools: { title: "التفكير والأدوات" },
@@ -4449,6 +4451,9 @@ export const ar = {
       overrideHint: "يختار الوضع التلقائي أسرع وضع مناسب. ألغِ تحديد وحدة GPU لتبقى متاحة للدردشة أو لتشغيل آخر.",
       modeLabel: "الوضع",
       specLabel: "التخطيط",
+      rowShardedEmbedding: "تضمين مجزأ حسب الصفوف",
+      rowShardedEmbeddingHint:
+        "التدريب الكامل مع FSDP2: كل وحدة GPU تبحث فقط في صفوفها من التضمين الداخلي القابل للتدريب، فلا يُجمع الجدول كاملا أبدا. مفيد للمفردات الكبيرة. يُتجاهل عند نقل التضمين إلى CPU.",
       unavailable: "غير متاح هنا",
       runChip: "{mode} · {count} GPU",
       rankGpu: "الرتبة {rank} · GPU {index}",
@@ -4994,6 +4999,8 @@ export const ar = {
       offloadVramBudgetGpu: "حد ذاكرة الفيديو لـ GPU {index} (GiB)",
       prefetchDepth: "عمق الجلب المسبق",
       prefetchDepthTooltip: "عدد الطبقات المفرّغة التي تُنسخ قبل الطبقة الجارية. الوضع التلقائي يبدأ من 1 ولا يحتفظ بعمق أكبر إلا إذا قلّل الانتظار فعلًا.",
+      offloadExpertLoraLowerRank: "رتبة LoRA أقل للخبراء",
+      offloadExpertLoraLowerRankTooltip: "نماذج MoE مع التفريغ التلقائي: عندما لا يترك أي عدد من الطبقات المفرغة مساحة لرتبة LoRA هذه على طبقات الخبراء، تُدرَّب بالرتبة 8 أو 4 بدلًا من تخطيها. نفس مقياس التحديث، ومعاملات قابلة للتدريب أكثر، وخطوات أبطأ.",
       offloadPanelTitle: "الطبقات المفرّغة",
       offloadPanelGpu: "على وحدة الرسومات",
       offloadPanelHost: "في ذاكرة النظام",

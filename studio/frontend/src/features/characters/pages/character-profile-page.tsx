@@ -123,7 +123,7 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
   ].filter(Boolean);
 
   return (
-    <main className="mx-auto overflow-x-clip w-full max-w-5xl 4xl:max-w-6xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
+    <main className="mx-auto w-full max-w-5xl 4xl:max-w-6xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
       <BackLink />
       <div className="mt-5 grid gap-8 md:grid-cols-[minmax(0,300px)_1fr] lg:gap-12">
         <div className="md:sticky md:top-8 md:self-start">
