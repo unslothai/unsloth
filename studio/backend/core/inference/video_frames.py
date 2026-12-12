@@ -250,8 +250,7 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
                 return original(video, output_type, **kwargs)
             if rows == 1:
                 return clip.unsqueeze(0)
-            # Copy each clip into its batch row as it lands (device_uint8 has synchronized it), so only one
-            # pinned clip is alive beside the batch instead of all of them under torch.stack.
+            # Copy rows as they land (device_uint8 synced): torch.stack kept every pinned clip alive at once.
             if joined is None:
                 joined = torch.empty((rows, *clip.shape), dtype = clip.dtype, device = "cpu")
             if joined.shape[1:] != clip.shape:
