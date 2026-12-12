@@ -4967,6 +4967,18 @@ def vocab_parallel_head_for(weight):
     return matches[0]
 
 
+def _gather_vocab_rows(weight, group):
+    """All-gather the per-rank vocab rows along dim 0: the collective output is already the row-major whole weight,
+    with no transposed local copy and no permuted second copy."""
+    import torch.distributed._functional_collectives as funcol
+
+    # all_gather_single on newer torch (all_gather_tensor warns there), all_gather_tensor before it.
+    gather = getattr(funcol, "all_gather_single", None) or funcol.all_gather_tensor
+    out = gather(weight.contiguous(), 0, group)
+    wait = getattr(out, "wait", None)
+    return wait() if callable(wait) else out
+
+
 def vocab_parallel_full_weight(
     head,
     dtype = None,
@@ -4991,6 +5003,12 @@ def vocab_parallel_full_weight(
             B = _local(head.lora_B[adapter].weight).float()
             W = W + (B @ A) * head.scaling[adapter]
     VOCAB_PARALLEL_CALLS["weight_gather"] += 1
+    if not torch.is_grad_enabled():
+        # Scoring under no_grad / inference_mode (old / reference logprobs): one row gather, the collective's own
+        # layout, so no transposed local copy and no permuted second copy (about half the peak, and faster).
+        return _gather_vocab_rows(W, group)
+    # With grad the transposed gather stays: its column-major whole weight keeps the downstream backward GEMMs on
+    # their layout (a row-major one, or a column-major copy of it, measured slower there).
     return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
 
 
