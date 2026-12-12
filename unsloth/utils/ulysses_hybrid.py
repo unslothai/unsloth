@@ -725,9 +725,7 @@ def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
 
 
 def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
-    """CPU sdpa keeps each layer's [T, T] mask alive until backward; layers of one forward can share one."""
-    # is_compiling first: Dynamo cannot trace is_inference_mode_enabled. Plain tensors only, so a FakeTensor
-    # mask is never cached for a later real forward.
+    # is_compiling first (Dynamo can't trace is_inference_mode_enabled). Plain tensors only: no FakeTensor mask cached.
     return (
         not torch.compiler.is_compiling()
         and implementation == "sdpa"
@@ -747,8 +745,7 @@ def _shared_window_mask(owner, total, query, window):
     if base is not None:
         return base[None, None]
     mask = _whole_sequence_mask(total, query.device, query.dtype, window, None)
-    # Reference the [T, T] root, not the [1, 1, T, T] view: attention may save a further slice of it (transformers
-    # 4.x sdpa), which keeps only the root alive.
+    # Weakref the [T, T] root, not the view: saved slices (transformers 4.x sdpa) keep only the root alive.
     owner._window_mask = (key, weakref.ref(mask if mask._base is None else mask._base))
     return mask
 
