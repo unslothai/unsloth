@@ -1463,8 +1463,14 @@ class LockstepGate:
                         self.gated += 1
 
     def _gate(self, hook: Callable, when: str) -> Callable:
+        # A failing non-final image has no output and no later lockstep
+        # call. Let the pageable streamer's always-call cleanup through.
+        pageable = when == "last" and isinstance(
+            getattr(hook, "__self__", None), ModuleListStreamer
+        )
+
         def gated(*args: Any) -> Any:
-            if getattr(self, when):
+            if getattr(self, when) or (pageable and args[-1] is None):
                 return hook(*args)
             return None
 
@@ -2286,7 +2292,9 @@ class ModuleListStreamer:
             self._host[id(module)] = entries
             self._blocks[id(module)] = module
             self.handles.append(module.register_forward_pre_hook(self._onload))
-            self.handles.append(module.register_forward_hook(self._offload))
+            # A failed pre-hook can already have moved part of this block. Restore
+            # its host bindings on unwind, while the streamer remains installed.
+            self.handles.append(module.register_forward_hook(self._offload, always_call = True))
             self.streamed += 1
 
     def _onload(self, module: Any, args: Any) -> None:
@@ -2953,7 +2961,16 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if module is None:
             return None
         if self._placement() == PLACE_SEQUENTIAL:
-            module.to(self._device())
+            try:
+                module.to(self._device())
+            except BaseException:
+                # Each phase's try/finally starts after _enter returns. Module.to
+                # can fail with a prefix already on the card.
+                try:
+                    self._leave(name)
+                except Exception as exc:  # noqa: BLE001 - best effort, the original error is raised
+                    logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
+                raise
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.enter()
