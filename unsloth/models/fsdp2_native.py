@@ -5231,6 +5231,25 @@ def _q8_full_momentum_for_targets(root, inner, state):
     return {**state, "state": {**state["state"], **changed}}
 
 
+def _agree_on_optimizer_format(model, path, sharded):
+    """Collective: every rank reads `path` the same way. A rank that sees a sharded directory and
+    one that does not (node-local storage) would otherwise enter different collectives and hang."""
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()):
+        return
+    group, usable = _dcp_group(_native_root(model))
+    if not usable:
+        return
+    every, none = _all_ranks_agree([sharded, not sharded], group)
+    if not (every or none):
+        raise RuntimeError(
+            f"Unsloth: some ranks see a complete sharded optimizer checkpoint at {path} and others "
+            "do not (node-local storage?); every rank must read one directory on storage all nodes "
+            "share."
+        )
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5240,6 +5259,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
     if isinstance(state, (str, os.PathLike)):
         # A sharded directory, or the complete copy a save that stopped mid-swap left beside it.
         resolved = _resolve_dcp_dir(state) if not os.path.isfile(state) else None
+        _agree_on_optimizer_format(model, state, resolved is not None)
         if resolved is not None:
             return native_load_optimizer_sharded(model, optimizer, resolved)
     if not isinstance(state, dict):
@@ -5579,6 +5599,34 @@ def _clear_dcp_temp(temp, directory):
         _remove_tree(temp)
 
 
+def _dcp_dir_gaps(path):
+    """What this rank's view of a written DCP directory lacks: `.metadata`, or a file it indexes
+    (missing, or shorter than the bytes indexed in it). Empty when the copy is complete."""
+    from torch.distributed.checkpoint import FileSystemReader
+
+    if not os.path.isfile(os.path.join(path, ".metadata")):
+        return [".metadata"]
+    try:
+        storage = FileSystemReader(path).read_metadata().storage_data or {}
+    except Exception as exc:
+        return [f".metadata ({type(exc).__name__}: {exc})"]
+    ends = {}
+    for info in storage.values():
+        name = getattr(info, "relative_path", None)
+        if name is not None:
+            ends[name] = max(ends.get(name, 0), int(info.offset) + int(info.length))
+    gaps = []
+    for name, end in sorted(ends.items()):
+        try:
+            size = os.path.getsize(os.path.join(path, name))
+        except OSError:
+            gaps.append(f"{name} (absent)")
+            continue
+        if size < end:
+            gaps.append(f"{name} ({size} of {end} bytes)")
+    return gaps
+
+
 def _node_id():
     """Ranks reporting the same id share a filesystem; the lowest rank of each id renames."""
     import socket
@@ -5600,8 +5648,15 @@ def native_save_optimizer_sharded(
     DCP reshards to another world size.
 
     The shards go to a sibling `<directory>.tmp-<step>` first; only once every rank wrote its part
-    does the lowest rank of each node (node-local checkpoint directories are supported) swap it in.
-    A failed save leaves the previous `directory` untouched."""
+    does the lowest rank of each node swap it in. A failed save leaves the previous `directory`
+    untouched.
+
+    Every rank must see the same directory (shared storage). DCP writes `.metadata` on the
+    coordinator only and spreads replicated entries (param groups, step counters) over all ranks'
+    files, and every rank's load reads both, so a node-local directory never holds a resumable copy.
+    With several hosts each node's lowest rank checks it sees the whole copy (`.metadata` and every
+    file it indexes, at full length) before any node swaps; otherwise every rank raises and the
+    previous `directory` is kept."""
     import torch.distributed as dist
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
@@ -5666,6 +5721,26 @@ def native_save_optimizer_sharded(
             f"Unsloth: the sharded optimizer save to {directory} failed on another rank (rank "
             f"{dist.get_rank()} wrote its shards); the previous checkpoint is kept, see that rank's error."
         )
+    if len(leaders) > 1:
+        # Several hosts: a node that does not see the whole copy (node-local storage, a lagging
+        # mount) would publish one no rank can resume, so all nodes agree before any swaps.
+        gaps = _dcp_dir_gaps(temp) if leader else []
+        error = None
+        if gaps:
+            error = RuntimeError(
+                f"Unsloth: the sharded optimizer checkpoint {directory} is incomplete on host "
+                f"{_node_id()} (missing or short: {', '.join(gaps[:4])}). Every rank must save to "
+                "one directory all nodes can read: torch.distributed.checkpoint writes `.metadata` on "
+                "one rank and spreads shared entries over all ranks' files, so node-local storage "
+                "cannot be resumed. The previous checkpoint is kept."
+            )
+        if not _all_ranks_agree(error is None, group):
+            if leader:
+                import shutil
+                shutil.rmtree(temp, ignore_errors = True)
+            _raise_agreed_failure(
+                error, group, f"Unsloth: the sharded optimizer save to {directory} failed"
+            )
     # Every rank wrote its shards: swap the copy in, one node after another (a shared filesystem
     # sees the swap once; the later writers find no temp copy).
     _writers_in_turn(
