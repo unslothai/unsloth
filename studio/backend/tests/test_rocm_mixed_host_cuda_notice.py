@@ -54,6 +54,7 @@ def _host(
     amd: "list[str]",
     rocm_sees_amd: bool = True,
     closed_nodes: "list[str] | None" = None,
+    rocm_tag: str = "rocm7.0",
 ) -> str:
     """Hardware probes pinned; everything that decides lives in the lifted install.sh text."""
     rocm = rocm_sees_amd and bool(amd)
@@ -67,7 +68,7 @@ def _host(
             f"_probe_amd_gfx_arch() {{ {probe}; }}",
             f"_kfd_gfx_targets() {{ {probe}; }}",
             f"_infer_linux_amd_gfx_arch() {{ {'echo ' + amd[0] if amd else 'return 1'}; }}",
-            "_detect_rocm_version_tag() { echo rocm7.0; }",
+            f"_detect_rocm_version_tag() {{ echo {rocm_tag}; }}",
             "_ensure_rocm_probe_env() { :; }",
             # No rocminfo at all when ROCm is not installed: the notice asks `command -v`.
             _fake_rocminfo(amd) if rocm else "",
@@ -215,6 +216,14 @@ def test_a_strix_apu_next_to_an_nvidia_card_is_not_advertised():
     for gfx in ("gfx1150", "gfx1151"):
         out = _notice(_host(nvidia = True, amd = [gfx]), _CUDA)
         assert out.stdout == "" and out.stderr == "", gfx
+
+
+@pytest.mark.parametrize("rocm_tag", ["rocm7.0", "rocm7.13"])
+def test_a_strix_apu_beside_a_discrete_card_is_not_advertised(rocm_tag):
+    """The forced run's automatic index caps at rocm7.2, so it keeps the Strix wheels even on a
+    ROCm 7.13 host (only a rocm7.13+ leaf defers Strix to the discrete card)."""
+    out = _notice(_host(nvidia = True, amd = ["gfx1151", "gfx1201"], rocm_tag = rocm_tag), _CUDA)
+    assert out.stdout == "" and out.stderr == ""
 
 
 def test_closed_device_nodes_get_the_group_repair():
