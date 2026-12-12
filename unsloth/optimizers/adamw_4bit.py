@@ -1058,10 +1058,17 @@ class AdamW4bit(torch.optim.Optimizer):
             return state_dict
         to_cpu = getattr(self, "_unsloth_full_cpu_export", False)
         writer_rank = getattr(self, "_unsloth_full_cpu_export_rank", 0)
+        packed = (
+            not to_cpu
+            and getattr(self, "_unsloth_dcp_export", False)
+            and os.environ.get("UNSLOTH_ADAMW_4BIT_DCP_PACKED", "1") != "0"
+        )
         exported = {}
         for index, raw in state_dict["state"].items():
             p, group = slots[index]
-            if isinstance(p, DTensor):
+            if packed and _packed_shard_dim(p, raw) is not None:
+                raw = self._export_packed(p, raw)
+            elif isinstance(p, DTensor):
                 raw = self._export_shard(p, raw, group)
                 if to_cpu:
                     from ..models.fsdp2_bnb_optim import _gather_to_cpu
@@ -1092,6 +1099,120 @@ class AdamW4bit(torch.optim.Optimizer):
                 shape = p.shape,
                 stride = p.stride(),
             )
+        return out
+
+    # Per shard, not per element: a sharded (DCP) load reads them whole when the world size changed.
+    _unsloth_dcp_per_shard_keys = ("v_col",)
+
+    def _export_packed(self, p, raw):
+        """A row-sharded weight's 4-bit state for a sharded (DCP) checkpoint as stored: codes and block scales as
+        DTensors sharded like the weight (rows of H / 2 and H / BLOCK), and the column scales as one row per shard
+        ((shards, H), each shard's own: they decode only the rows of the shard that measured them). About 1 byte
+        per element where float32 moments take 8, and a same-layout resume restores the state exactly."""
+        DTensor = _dtensor_class()
+        local = p._local_tensor
+        rows, width = local.shape[0], p.shape[-1]
+        mesh = p.device_mesh
+
+        def sharded(
+            t,
+            cols,
+            total_rows = p.shape[0],
+            local_rows = rows,
+        ):
+            return DTensor.from_local(
+                t.reshape(local_rows, cols).to(local.device),
+                mesh,
+                p.placements,
+                run_check = False,
+                shape = torch.Size((total_rows, cols)),
+                stride = (cols, 1),
+            )
+
+        out = {k: v for k, v in raw.items() if not torch.is_tensor(v) or k == "step"}
+        for key, cols in (
+            ("m_codes", width // 2), ("v_codes", width // 2),
+            ("m_scale", width // BLOCK), ("v_scale", width // BLOCK),
+        ):  # fmt: skip
+            out[key] = sharded(raw[key], cols)
+        if "v_col" in raw:
+            shards = mesh.size(_packed_shard_dim(p, raw))
+            out["v_col"] = sharded(raw["v_col"], width, shards, 1)
+        return out
+
+    def _import_packed(self, p, st, eps):
+        """Inverse of _export_packed for this rank's shard of p, at any layout: this rank's packed state when its
+        rows were saved by one shard (exact), else float32 moments decoded row by row with the column scales of
+        the shard that saved each row."""
+        local = _local(p)
+        width = p.shape[-1]
+        rows = local.shape[0] if local.dim() == 2 else 0
+        r0 = c0 = 0
+        if _is_dtensor(p):
+            from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+            r0, c0 = compute_local_shape_and_global_offset(p.shape, p.device_mesh, p.placements)[1]
+        # Column-sharded here (tensor parallel): rows are decoded whole, then this rank's columns kept.
+        cols_here = local.shape[1] if local.dim() == 2 else width
+        whole_rows = c0 == 0 and cols_here == width
+        flat = {}
+        for key, cols in (
+            ("m_codes", width // 2), ("v_codes", width // 2),
+            ("m_scale", width // BLOCK), ("v_scale", width // BLOCK),
+        ):  # fmt: skip
+            value = st[key]
+            # A DTensor holds this rank's rows; a plain tensor (read whole) all rows.
+            value = _local(value) if _is_dtensor(value) else value[r0 : r0 + rows]
+            if value.numel() != rows * cols:
+                raise ValueError(
+                    f"Unsloth: AdamW4bit packed state '{key}' has {value.numel()} elements for {rows} rows of "
+                    f"{width} on this rank."
+                )
+            flat[key] = value.reshape(-1)
+        out = {k: v for k, v in st.items() if k not in flat and k != "v_col"}
+        col = st.get("v_col")
+        if _is_dtensor(col) and _local(col).shape[0] == 1 and _is_dtensor(st["m_codes"]):
+            # Read into a target made like this one: same shards, so the row is this shard's own.
+            out.update(flat)
+            out["v_col"] = _local(col).reshape(-1)
+            return out
+        if col is None:
+            table, spans = None, [(None, 0, rows)]
+        else:
+            table = col.full_tensor() if _is_dtensor(col) else col
+            per = -(-p.shape[0] // table.shape[0])  # torch's Shard(0) row split at save time
+            spans = []
+            for k in range(table.shape[0]):
+                a, b = max(r0, k * per), min(r0 + rows, (k + 1) * per)
+                if a < b:
+                    spans.append((k, a - r0, b - r0))
+        if whole_rows and table is None:
+            out.update(flat)
+            return out
+        if whole_rows and len(spans) == 1 and spans[0][1:] == (0, rows):
+            k = spans[0][0]
+            if (
+                k * per == r0 and min(p.shape[0], (k + 1) * per) == r0 + rows
+            ):  # exactly one saved shard
+                out.update(flat)
+                out["v_col"] = table[k].reshape(-1).to(flat["m_scale"].device).clone()
+                return out
+        m = torch.empty(rows, width, dtype = torch.float32)
+        v = torch.empty(rows, width, dtype = torch.float32)
+        half, nb = width // 2, width // BLOCK
+        for k, a, b in spans:
+            sub = {
+                "m_codes": flat["m_codes"][a * half : b * half].cpu(),
+                "v_codes": flat["v_codes"][a * half : b * half].cpu(),
+                "m_scale": flat["m_scale"][a * nb : b * nb].cpu(),
+                "v_scale": flat["v_scale"][a * nb : b * nb].cpu(),
+            }
+            if k is not None:
+                sub["v_col"] = table[k].reshape(-1).cpu()
+            dm, dv = _dequantize_4bit(sub, (b - a) * width, self._table, eps)
+            m[a:b], v[a:b] = dm.view(b - a, width), dv.view(b - a, width)
+        if not whole_rows:
+            m, v = m[:, c0 : c0 + cols_here].contiguous(), v[:, c0 : c0 + cols_here].contiguous()
+        out["exp_avg"], out["exp_avg_sq"] = m, v
         return out
 
     def _load_dense(self, p, group, index, m, v):
@@ -1156,9 +1277,12 @@ class AdamW4bit(torch.optim.Optimizer):
                 bits[i] = self._bits(_local(p), group, p.numel())
         light = dict(state_dict)
         light["state"] = {}
+        slot_of = dict(zip(ids, self._slots()))
         for key, st in state_dict["state"].items():
             if isinstance(st, dict) and isinstance(st.get(_BNB_WRAPPED), dict):
                 st = {**{k: v for k, v in st.items() if k != _BNB_WRAPPED}, **st[_BNB_WRAPPED]}
+            if key in slot_of and isinstance(st, dict) and _is_packed_dcp_entry(st):
+                st = self._import_packed(slot_of[key][0], st, saved_eps[key])
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
                 dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
@@ -1236,6 +1360,31 @@ class AdamW4bit(torch.optim.Optimizer):
 
 _TRUE = ("1", "true", "yes")
 _FALSE = ("0", "false", "no")
+
+
+def _packed_shard_dim(p, raw):
+    """Mesh dim along which a weight's 4-bit state can be saved packed (_export_packed), else None: a 2-D DTensor
+    row-sharded over exactly one mesh dim (replicated over the rest) whose rows hold whole 4-bit blocks. Decided
+    from the weight's global layout, so every rank agrees."""
+    if not _is_dtensor(p) or p.dim() != 2 or p.shape[-1] % BLOCK or "m_codes" not in raw:
+        return None
+    from torch.distributed.tensor import Replicate, Shard
+
+    dims = []
+    for dim, placement in enumerate(p.placements):
+        if type(placement) is Shard and placement.dim == 0:
+            dims.append(dim)
+        elif not isinstance(placement, Replicate):
+            return None
+    local = p._local_tensor
+    if len(dims) != 1 or raw["m_codes"].numel() * 2 != local.numel():
+        return None
+    return dims[0]
+
+
+def _is_packed_dcp_entry(st):
+    codes = st.get("m_codes")
+    return torch.is_tensor(codes) and codes.dim() == 2
 
 
 def is_adamw_4bit(optim):
