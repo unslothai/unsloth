@@ -599,9 +599,7 @@ class HostSwap:
             self._tmp.move_to_end(key)
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
-            # allocate all four buffers before publishing any: a device scratch out-of-memory after the host
-            # entry went in would leave a host-only key, and the next call at this size would raise KeyError
-            # in move_to_end (and keep the pinned pair referenced) instead of retrying the allocation
+            # publish only after all four allocate: a scratch OOM must not leave a host-only key (KeyError on retry)
             host = [torch.empty(n, dtype = dtype, pin_memory = True) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp

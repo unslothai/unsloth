@@ -731,8 +731,7 @@ def test_tp_outside_a_card_selection_records_nothing():
 
 @pytest.mark.parametrize("failed_card", ["d0", "d1"])
 def test_hostswap_retries_a_size_after_device_scratch_oom(monkeypatch, failed_card):
-    """A device scratch out-of-memory leaves no host-only entry: the size is allocated again on the next call
-    (not a KeyError from move_to_end), and the sizes already cached are untouched."""
+    """A scratch OOM leaves no host-only entry; the next call retries that size, cached sizes untouched."""
     monkeypatch.setattr(torch.cuda, "Stream", _Stream)
     swap = tp2.HostSwap(["d0", "d1"])
     failing = False
