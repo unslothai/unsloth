@@ -5,18 +5,18 @@ import { authFetch } from "@/features/auth";
 
 import { sandboxFilePath } from "./sandbox-files.ts";
 
+/** The response body, or an error for a non-ok status. */
+function asBlob(response: Response): Promise<Blob> {
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+}
+
 /** Fetches a chat-folder file with the session's credentials. */
 export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
-  return authFetch(sandboxFilePath(sessionId, file)).then((response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.blob();
-  });
+  return authFetch(sandboxFilePath(sessionId, file)).then(asBlob);
 }
 
 /** Fetches a backend-served file with the session's credentials. */
 export function loadBackendFile(path: string): Promise<Blob> {
-  return authFetch(path).then((response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.blob();
-  });
+  return authFetch(path).then(asBlob);
 }

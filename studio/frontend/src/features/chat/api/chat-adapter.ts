@@ -5,6 +5,7 @@ import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
+import { editedFilePath } from "../lib/chat-files";
 import { readGenerationProgress } from "../lib/generation-progress";
 import { externalModelLabel } from "../lib/external-model-label";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
@@ -106,7 +107,6 @@ import {
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
 import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
-import { editedFilePath } from "../lib/chat-files";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,
@@ -8387,9 +8387,12 @@ export function createOpenAIStreamAdapter(
                     const part = toolCallParts[idx];
                     if (SANDBOX_FILE_TOOLS.has(part.toolName ?? "")) {
                       const fileSessionId = sandboxSessionId || "_default";
+
                       for (const file of createdFiles) refreshSandboxFileTabs(fileSessionId, file.name);
+
                       const receipt = editedSandboxReceiptPath(part.toolName, rawResult);
-                      const edited = receipt ? editedFilePath(receipt, (part as PositionedToolCallPart).args) : null;
+                      const editedArgs = (part as PositionedToolCallPart).args;
+                      const edited = receipt ? editedFilePath(receipt, editedArgs) : null;
                       if (edited) refreshSandboxFileTabs(fileSessionId, edited);
                     }
                     const nextArgs =

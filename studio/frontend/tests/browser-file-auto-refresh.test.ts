@@ -9,7 +9,12 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
-const { browserFile, currentEntry, hasRefetcher, useBrowserStore } = await import("../src/features/browser/store.ts");
+const {
+  browserFile,
+  currentEntry,
+  hasRefetcher,
+  useBrowserStore,
+} = await import("../src/features/browser/store.ts");
 const { refreshSandboxFileTabs } = await import("../src/components/assistant-ui/sandbox-file-refresh.ts");
 const { readSrc } = await import("./helpers/kit.ts");
 
@@ -33,6 +38,9 @@ function shownText(tabId: string): Promise<string> {
   return browserFile(fileEntry(tabId).fileId)?.text() ?? Promise.resolve("");
 }
 
+// The store is process-global and earlier tabs linger, so each test uses a session id no other
+// test does; a reused key would focus the old tab instead of opening a new one.
+
 function openChatFile(key: string, text: string, refetch?: () => Promise<Blob>): string {
   useBrowserStore.getState().openFile({
     blob: new Blob([text], { type: "text/plain" }),
@@ -55,7 +63,10 @@ test("refreshFile swaps new bytes into the open tab without moving focus", async
   assert.equal(await shownText(first), "v2");
   // The refresh is silent: the other tab stays active and no second tab appeared.
   assert.equal(useBrowserStore.getState().activeTabId, second);
-  assert.equal(useBrowserStore.getState().tabs.filter((tab) => tab.openKey === "file:sandbox:s1:log.md").length, 1);
+  assert.equal(
+    useBrowserStore.getState().tabs.filter((tab) => tab.openKey === "file:sandbox:s1:log.md").length,
+    1,
+  );
 });
 
 test("refreshFile with the same bytes leaves the tab's entry alone", async () => {
@@ -98,6 +109,7 @@ test("a rejecting refetch leaves the tab on its last good bytes", async () => {
   useBrowserStore.getState().reload(tabId);
   await flush();
   assert.equal(await shownText(tabId), "v2");
+
   // The file is gone by the time Reload runs: the tab must not crash or blank out.
   useBrowserStore.getState().openFile({
     blob: new Blob(["v2"], { type: "text/plain" }),
@@ -185,7 +197,10 @@ test("closing one keyed tab keeps a sibling's refetcher", () => {
   useBrowserStore.getState().closeTab(first);
   assert.ok(!hasRefetcher("file:sandbox:s11:one.md"));
   assert.ok(hasRefetcher("file:sandbox:s11:two.md"));
+
+  // Closing the last sibling drops the key too.
   useBrowserStore.getState().closeTab(second);
+  assert.ok(!hasRefetcher("file:sandbox:s11:two.md"));
 });
 
 test("the chat adapter refreshes open tabs for every file a tool result names", () => {

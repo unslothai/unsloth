@@ -15,12 +15,16 @@ import { loadSandboxFile } from "./sandbox-file-load.ts";
  * fails to load leaves the tab on its last good bytes.
  */
 export function refreshSandboxFileTabs(sessionId: string, file: string): void {
+  const isOpen = (openKey: string) =>
+    useBrowserStore.getState().tabs.some((tab) => tab.openKey === openKey);
+
   // HTML files open under an `html:`-prefixed key, so a preview tab and a source tab can coexist.
   const keysFor = () =>
     [
       `file:sandbox:${sessionId}:${file}`,
       `file:html:sandbox:${sessionId}:${file}`,
-    ].filter((openKey) => useBrowserStore.getState().tabs.some((tab) => tab.openKey === openKey));
+    ].filter(isOpen);
+
   if (keysFor().length === 0) return;
   loadSandboxFile(sessionId, file)
     .then((blob) => {

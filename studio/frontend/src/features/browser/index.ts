@@ -90,7 +90,13 @@ export function openHtmlInBrowser({
   refetch?: () => Promise<Blob>;
 }): void {
   const store = useBrowserStore.getState();
-  store.openFile({ blob: new Blob([code], { type: "text/html" }), name, contentType: "text/html", key: `html:${key}`, refetch });
+  store.openFile({
+    blob: new Blob([code], { type: "text/html" }),
+    name,
+    contentType: "text/html",
+    key: `html:${key}`,
+    refetch,
+  });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }
