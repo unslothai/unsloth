@@ -613,8 +613,6 @@ def test_bnb_optimizer_that_cannot_step_shards_is_refused_when_built(tmp_path):
 def test_quantize_into_keeps_permuted_map_and_high_tie():
     _load_native()
     from unsloth.models.fsdp2_bnb_optim import _quantize_into
-
-    # An exact midpoint selects the higher value. Sorted index 255 must survive.
     for low in (-127, 0):
         code = torch.arange(256, dtype = torch.float32).add_(low).roll(29)
         high = float(255 + low)

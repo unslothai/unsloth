@@ -267,7 +267,6 @@ def _dequantize(
     for start in range(0, n, step):
         end = min(start + step, n)
         dst = out[start:end]
-        # Move paged codes as bytes, then expand only the lookup indices.
         codes = flat_codes[start:end].to(device).int()
         torch.index_select(code, 0, codes, out = dst)
         del codes
@@ -317,7 +316,7 @@ def _quantize_into(
         return
     sorted_code, order = torch.sort(code)
     min_code = float(sorted_code[0].item())
-    order = order.to(torch.uint8)  # 256 entries, one byte per original code
+    order = order.to(torch.uint8)
     codes_out = out_codes.view(-1)
     step = (chunk_blocks or _CHUNK_BLOCKS) * _BLOCKSIZE
     for start in range(0, n, step):
@@ -384,7 +383,6 @@ def _quantize_blocks(padded, sorted_code, min_code):
         index, err = _nearest_codes(padded, sorted_code, scale)
         if negative is None:
             return index, scale  # the unsigned map has only one candidate
-        # Keep the winning 0..255 indices in bytes across scale trials.
         index = index.to(torch.uint8)
         valid = (scale >= positive) & (scale * (-min_code) >= negative)
         err = torch.where(valid, err, torch.full_like(err, float("inf")))
