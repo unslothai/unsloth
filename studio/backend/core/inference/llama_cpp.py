@@ -15570,13 +15570,24 @@ class LlamaCppBackend:
         )
 
     def _rocm_expert_copy_fits(
-        self, peak_bytes: int, expert_bytes: int, avail_mib: Optional[int]
+        self,
+        peak_bytes: int,
+        expert_bytes: int,
+        avail_mib: Optional[int],
+        commit_mib: Optional[int] = None,
+        growth_bytes: int = 0,
     ) -> bool:
         """Whether ``avail_mib`` (None answers no) holds ``peak_bytes``, the host peak with the expert
-        copy, plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy))."""
+        copy, plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy)). The copy is
+        private memory, so on Windows ``commit_mib`` (None: unread, no bound) must also hold it with
+        the prompt cache and server growth beside it."""
         if avail_mib is None or expert_bytes <= 0:
             return False
         margin = max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert_bytes // 16)
+        if commit_mib is not None and (
+            int(expert_bytes) + max(0, int(growth_bytes)) + margin > int(commit_mib) * 1024 * 1024
+        ):
+            return False
         return int(peak_bytes) + margin <= int(avail_mib) * 1024 * 1024
 
     @classmethod
@@ -20987,6 +20998,16 @@ class LlamaCppBackend:
             avail -= self._other_sized_cache_mib()
         return avail
 
+    def _host_commit_budget_mib(self) -> Optional[int]:
+        """Windows commit headroom plus page file growth, less other live servers' prompt caches;
+        None off Windows or unread."""
+        headroom = _windows_host_commit_headroom_mib()
+        if headroom is None:
+            return None
+        pagefile = _windows_pagefile_state()
+        growth = pagefile.growth_mib if pagefile is not None else 0
+        return int(headroom) + int(growth) - self._other_sized_cache_mib()
+
     def _sized_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], state_bytes: int
     ) -> Optional[int]:
@@ -21177,17 +21198,16 @@ class LlamaCppBackend:
         *,
         locked: bool,
         avail_mib: int,
+        commit_mib: Optional[int] = None,
     ) -> Optional[int]:
         """Largest --cache-ram below ``cache_mib`` leaving room for the expert copy, else None."""
 
         def fits(mib: int) -> bool:
-            peak = self._rocm_copy_peak_bytes(
-                fit_kwargs,
-                self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes),
-                expert_bytes,
-                locked = locked,
+            growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
+            peak = self._rocm_copy_peak_bytes(fit_kwargs, growth, expert_bytes, locked = locked)
+            return peak is not None and self._rocm_expert_copy_fits(
+                peak, expert_bytes, avail_mib, commit_mib, growth
             )
-            return peak is not None and self._rocm_expert_copy_fits(peak, expert_bytes, avail_mib)
 
         if cache_mib <= 0 or not fits(0):
             return None
@@ -31618,6 +31638,7 @@ class LlamaCppBackend:
                 # Fit and prompt-cache state behind the copy peak, re-priced at launch.
                 _rocm_cache_fit: Optional[dict] = None
                 _rocm_cache_state = 0
+                _rocm_copy_growth = 0
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -38051,6 +38072,7 @@ class LlamaCppBackend:
                                 _rocm_copy_fit(_cache_fit, _moe_host_expert_bytes), _peak_growth
                             )
                             _rocm_cache_fit = _cache_fit
+                            _rocm_copy_growth = _peak_growth
                             _rocm_cache_state = (
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
@@ -39911,8 +39933,13 @@ class LlamaCppBackend:
                     if _copy_allowed is None:
                         # One reading decides the copy and the prompt cache that makes room for it.
                         _copy_budget = self._host_ram_budget_mib()
+                        _copy_commit = self._host_commit_budget_mib()
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak, _moe_host_expert_bytes, _copy_budget
+                            _copy_peak,
+                            _moe_host_expert_bytes,
+                            _copy_budget,
+                            _copy_commit,
+                            _rocm_copy_growth,
                         )
                         _sized_cache = list(self._sized_cache_ram_flags or ())
                         if (
@@ -39933,6 +39960,7 @@ class LlamaCppBackend:
                                 _moe_host_expert_bytes,
                                 locked = _locked,
                                 avail_mib = _copy_budget,
+                                commit_mib = _copy_commit,
                             )
                             if _cache_mib is not None:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])

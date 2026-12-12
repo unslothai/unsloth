@@ -464,6 +464,153 @@ def test_a_retry_without_the_expert_cache_runs_the_planned_prompt_cache(
     assert backend._sized_cache_ram_flags == ["--cache-ram", str(full_mib)]
 
 
+def _crash_spawns(monkeypatch, outcomes):
+    """placement._launch whose n-th spawn ends as ``outcomes[n]`` ((returncode, log line), or None
+    for a healthy start); returns every spawn as (argv, MATERIALIZE value in its env)."""
+    spawned = []
+
+    def outcome():
+        n = len(spawned) - 1
+        return outcomes[n] if n < len(outcomes) else None
+
+    def launch(
+        backend,
+        gguf,
+        model_identifier = "test",
+        **load_kwargs,
+    ):
+        def fake_popen(cmd, **kwargs):
+            if not cmd or str(cmd[0]) != "/fake/llama-server":
+                return placement._REAL_POPEN(cmd, **kwargs)
+            env = kwargs.get("env") or {}
+            spawned.append((list(cmd), env.get(lc._MOE_CACHE_MATERIALIZE_ENV)))
+            end = outcome()
+            rc = None if end is None else end[0]
+            return type(
+                "Process",
+                (),
+                {
+                    "pid": 100 + len(spawned),
+                    "stdout": iter(()) if end is None else iter([end[1] + "\n"]),
+                    "returncode": rc,
+                    "poll": lambda self: rc,
+                    "terminate": lambda self: None,
+                    "wait": lambda self, timeout = None: 0 if rc is None else rc,
+                    "kill": lambda self: None,
+                },
+            )()
+
+        def health(timeout, **_kw):
+            end = outcome()
+            if end is None:
+                return True
+            backend._stdout_lines = [end[1]]
+            return False
+
+        backend._wait_for_health = health
+        with patch.object(subprocess, "Popen", side_effect = fake_popen):
+            assert backend.load_model(
+                GgufLoadIntent(
+                    gguf_path = str(gguf), model_identifier = model_identifier, **load_kwargs
+                )
+            )
+        return {"cmd": spawned[-1][0]}
+
+    monkeypatch.setattr(placement, "_launch", launch)
+    return spawned
+
+
+def test_the_22854_retry_chain_runs_the_planned_prompt_cache(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    # #22854's log: an abort at warm-up (n_ubatch > n_keep_tail), a --flash-attn off retry that
+    # drops the expert cache and aborts too, then a retry without speculative decoding.
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    abort = (-6, "GGML_ASSERT(n_ubatch > n_keep_tail) failed")
+    spawned = _crash_spawns(monkeypatch, [abort, abort])
+    # The fake GGUF has no MTP head: mark the launch as an MTP one once it has run.
+    monkeypatch.setattr(lc, "_extra_args_requests_mtp", lambda *a, **k: bool(spawned))
+    _rocm_cache_env.clear()
+    backend, _cmd, _final = _planned(tmp_path, "chain", avail_mib = avail_mib)
+    assert len(spawned) == 3, [c for c, _ in spawned]
+    (first, first_env), (no_flash, no_flash_env), (no_spec, no_spec_env) = spawned
+    # The first launch kept the copy by lowering the prompt cache.
+    assert placement._has_moe_cache(first) and int(_flag(first, "--cache-ram")) < full_mib
+    assert first_env is None
+    assert _flag(no_flash, "--flash-attn") == "off"
+    for retry, env_value in ((no_flash, no_flash_env), (no_spec, no_spec_env)):
+        assert not placement._has_moe_cache(retry), retry
+        assert _flag(retry, "--cache-ram") == str(full_mib), retry
+        assert env_value is None
+    assert backend._sized_cache_ram_flags == ["--cache-ram", str(full_mib)]
+
+
+def _stub_windows_commit(monkeypatch, commit_mib):
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit_mib)
+    monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: None)
+
+
+def _copy_commit_need(tmp_path, monkeypatch):
+    """(expert bytes, server growth beside the full prompt cache) the ample launch judged the copy on."""
+    seen = []
+    real = LlamaCppBackend._rocm_expert_copy_fits
+
+    def spy(
+        self,
+        peak,
+        expert,
+        avail,
+        commit = None,
+        growth = 0,
+    ):
+        seen.append((expert, growth))
+        return real(self, peak, expert, avail, commit, growth)
+
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", spy)
+    _planned(tmp_path, "commit_ample")
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", real)
+    return seen[0]
+
+
+@pytest.mark.parametrize("room", ["ample", "half_the_cache", "none"])
+def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, room):
+    # The copy is private memory: Windows charges it to commit (RAM plus page file), not only RAM.
+    _windows_hip(monkeypatch)
+    expert, growth = _copy_commit_need(tmp_path, monkeypatch)
+    full_mib = (growth - lc._LLAMA_SERVER_HOST_MIB * MIB) // MIB
+    margin = max(lc._MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert // 16)
+    need_mib = (expert + growth + margin) // MIB + 1
+    commit_mib = {
+        "ample": need_mib,
+        "half_the_cache": need_mib - full_mib // 2,
+        "none": (expert + margin) // MIB - 1,
+    }[room]
+    _stub_windows_commit(monkeypatch, commit_mib)
+    _rocm_cache_env.clear()
+    backend, cmd, size = _planned(tmp_path, "commit")
+    if room == "none":
+        assert int(size) == full_mib
+        assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
+        return
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+    assert placement._has_moe_cache(cmd)
+    if room == "ample":
+        assert int(size) == full_mib
+    else:
+        assert full_mib // 2 - 64 <= int(size) <= full_mib // 2 + 1, (full_mib, size)
+        cache_growth = int(size) * MIB + lc._LLAMA_SERVER_HOST_MIB * MIB
+        assert expert + cache_growth + margin <= commit_mib * MIB
+
+
+def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monkeypatch):
+    _windows_hip(monkeypatch)
+    _stub_windows_commit(monkeypatch, None)
+    _backend, cmd, size = _planned(tmp_path, "unread")
+    assert placement._has_moe_cache(cmd)
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
+
+
 def test_another_servers_prompt_cache_is_reserved_from_the_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
