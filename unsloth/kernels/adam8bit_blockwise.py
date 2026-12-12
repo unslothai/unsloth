@@ -121,7 +121,7 @@ def _fma(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
 
 
 @triton.jit
-def _fma_moment(a, b, c, EXACT: tl.constexpr):
+def _fma_moment(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
     # 8-bit moment updates: an explicit fma off NVIDIA too. LLVM may contract `a * b + c * d` on either product,
     # and bitsandbytes' ROCm kernel fuses (1 - beta) * g for both moments (measured bitwise on gfx1151).
     if EXACT:

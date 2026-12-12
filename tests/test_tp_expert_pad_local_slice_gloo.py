@@ -11,7 +11,6 @@ if multiprocessing.parent_process() is not None or getattr(
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-import socket  # noqa: E402
 from datetime import timedelta  # noqa: E402
 import sys  # noqa: E402
 
@@ -25,9 +24,8 @@ LAYOUTS = ((0, 1, 1), (0, 1, 3), (1, 3, 1), (1, 1, 3))
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
 
 
 def _storage(t):
