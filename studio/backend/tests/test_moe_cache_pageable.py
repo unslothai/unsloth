@@ -186,14 +186,7 @@ def test_the_copy_does_not_charge_the_spilled_experts_twice(tmp_path, _rocm_cach
     # 50 GiB available when the copy is judged: the 31.7 GiB mapped peak plus all 20 GiB of experts
     # and the 2 GiB margin would not fit, but the copy replaces the spilled experts' mapped pages
     # (materialize_mapped releases each source tensor), so the copy is kept.
-    real = LlamaCppBackend._rocm_expert_copy_fits
-
-    def fits_in_50_gib(self, *a):
-        self._available_system_memory_mib = lambda: 50 * 1024
-        return real(self, *a)
-
-    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", fits_in_50_gib)
-    backend, cmd = _spilled_qwen4(tmp_path)
+    backend, cmd = _spilled_qwen4(tmp_path, avail_mib = 50 * 1024)
     assert placement._has_moe_cache(cmd)
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
     assert backend._host_peak_estimate_bytes + 2 * GIB <= 50 * GIB
@@ -293,19 +286,9 @@ def test_a_named_prompt_cache_is_priced_before_keeping_the_rocm_copy(
 MIB = 1024**2
 
 
-def _copy_judged_at(monkeypatch, avail_mib):
-    """The RAM the copy is judged against; the prompt cache is still sized at the fixture's 64 GiB."""
-    real = LlamaCppBackend._rocm_expert_copy_fits
-
-    def fits(self, peak_bytes, expert_bytes):
-        sized = self._available_system_memory_mib
-        self._available_system_memory_mib = lambda: avail_mib
-        try:
-            return real(self, peak_bytes, expert_bytes)
-        finally:
-            self._available_system_memory_mib = sized
-
-    monkeypatch.setattr(LlamaCppBackend, "_rocm_expert_copy_fits", fits)
+def _windows_hip(monkeypatch, refuses = True):
+    """Whether HIP refuses the read-only mapping, so the device lookup needs llama.cpp's copy."""
+    monkeypatch.setattr(lc, "_rocm_copies_mapped_experts", lambda: refuses)
 
 
 def _planned(tmp_path, name, **kwargs):
@@ -315,82 +298,145 @@ def _planned(tmp_path, name, **kwargs):
     return backend, cmd, _flag(cmd, "--cache-ram")
 
 
-def _room_for_half_the_cache(backend, cache_mib):
-    """RAM where the kept copy fits beside half the prompt cache (llama.cpp's 2 GiB margin) but
-    not beside all of it."""
-    return (backend._host_peak_estimate_bytes + 2 * GIB) // MIB - cache_mib // 2
+def _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs):
+    """RAM where the copy fits beside half of the prompt cache planned with ample RAM (llama.cpp's
+    2 GiB margin), but not beside all of it, and that planned size."""
+    backend, _cmd, full = _planned(tmp_path, "ample", **kwargs)
+    full_mib = int(full)
+    return (backend._host_peak_estimate_bytes + 2 * GIB) // MIB - full_mib // 2, full_mib
 
 
-@pytest.mark.parametrize("lock", [None, "argv", "setting"])
+def _copy_kept_within(backend, cmd, env, avail_mib):
+    assert placement._has_moe_cache(cmd), cmd
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in env
+    assert backend._host_peak_estimate_bytes + 2 * GIB <= avail_mib * MIB
+
+
+@pytest.mark.parametrize("lock", [None, "setting", "extra_args"])
 def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, lock):
-    # v0.1.933 sized the prompt cache against the mapped load, then skipped the copy because that
-    # cache left no room for it: Qwen4 on a 16 GB card and a 32 GB host lost the GPU expert
-    # lookups (49 -> 18-20 tok/s on an RX 6800 XT).
-    if lock == "argv":
-        monkeypatch.setattr(lc, "_argv_locks_pages", lambda cmd: True)
-    elif lock == "setting":
+    # v0.1.933 sized the prompt cache first, then skipped the copy because that cache left no room
+    # for it: Qwen4 on a 16 GB card and a 32 GB Windows host lost the GPU expert lookups
+    # (49 -> 18-20 tok/s on an RX 6800 XT).
+    _windows_hip(monkeypatch)
+    kwargs = {}
+    if lock == "setting":
+        # "Keep model in GPU memory".
         import utils.model_memory_settings as memory_settings
         monkeypatch.setattr(
             memory_settings, "capture_model_memory_settings", lambda publish: (True, False)
         )
-    backend, cmd, full = _planned(tmp_path, "ample")
-    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
-    full_mib = int(full)
-    if lock is not None:
-        # A page-locked launch prices the mapped peak plus every routed-expert byte.
-        assert lc._argv_locks_pages(cmd)
-    avail_mib = _room_for_half_the_cache(backend, full_mib)
-    _copy_judged_at(monkeypatch, avail_mib)
+    elif lock == "extra_args":
+        kwargs["extra_args"] = ["--mlock"]
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs)
     _rocm_cache_env.clear()
-    backend, cmd, lowered = _planned(tmp_path, "tight")
-    assert placement._has_moe_cache(cmd)
-    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env
-    assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full, lowered)
-    assert backend._host_peak_estimate_bytes + 2 * GIB <= avail_mib * MIB
+    backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib, **kwargs)
+    # The launch's own argv decides how the copy is priced: mapped peak plus every expert byte
+    # when it page-locks the weights.
+    assert lc._argv_locks_pages(cmd) is (lock is not None)
+    _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
+    assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full_mib, lowered)
+    assert backend._sized_cache_ram_flags == ["--cache-ram", lowered]
+
+
+def test_linux_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeypatch):
+    # HIP on Linux registers the mapping, so llama.cpp never makes the copy there.
+    _windows_hip(monkeypatch, refuses = False)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    _rocm_cache_env.clear()
+    _backend, cmd, kept = _planned(tmp_path, "tight", avail_mib = avail_mib)
+    assert int(kept) == full_mib
+    assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
+
+
+def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    # RAM falls by 1 MiB on every read. A cache sized against one reading and a copy judged
+    # against a later one left the copy out with the smaller cache.
+    _windows_hip(monkeypatch)
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    reads = iter(range(avail_mib, 0, -1))
+    _rocm_cache_env.clear()
+    backend, cmd, _lowered = _planned(tmp_path, "drift", avail_mib = lambda: next(reads))
+    _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
+
+
+def test_another_servers_prompt_cache_is_reserved_from_the_copy(
+    tmp_path, _rocm_cache_env, monkeypatch
+):
+    # The copy fits beside the full prompt cache in raw available RAM, but another live server's
+    # prompt cache may still grow by 4 GiB into it.
+    _windows_hip(monkeypatch)
+    backend, _cmd, full = _planned(tmp_path, "ample")
+    avail_mib = (backend._host_peak_estimate_bytes + 2 * GIB) // MIB + 1
+    reserved_mib = 4096
+    monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: reserved_mib)
+    _rocm_cache_env.clear()
+    backend, cmd, lowered = _planned(tmp_path, "reserved", avail_mib = avail_mib)
+    _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib - reserved_mib)
+    assert int(lowered) < int(full)
+
+
+def test_a_tensor_spill_plan_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeypatch):
+    # The spill replaces the expert cache, so no copy is made and nothing is gained by shrinking.
+    from core.inference.offload_planner import Plan
+
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    spill = Plan(spilled_blocks = (0,), ot_patterns = ("blk.0.ffn_.*",))
+    monkeypatch.setattr(LlamaCppBackend, "_planned_tensor_spill", lambda *a, **k: spill)
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "on")
+    _rocm_cache_env.clear()
+    _backend, cmd, kept = _planned(tmp_path, "spill", avail_mib = avail_mib)
+    assert "-ot" in cmd
+    assert not placement._has_moe_cache(cmd)
+    assert int(kept) == full_mib
 
 
 def test_a_named_prompt_cache_is_not_lowered_for_the_rocm_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    backend, _cmd, full = _planned(tmp_path, "ample")
-    _copy_judged_at(monkeypatch, _room_for_half_the_cache(backend, int(full)))
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     _rocm_cache_env.clear()
-    _backend, cmd, named = _planned(tmp_path, "named", cache_ram = int(full))
-    assert named == full
+    _backend, _cmd, named = _planned(tmp_path, "named", avail_mib = avail_mib, cache_ram = full_mib)
+    assert int(named) == full_mib
     assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
 
 
 def test_the_planned_prompt_cache_stays_when_no_size_makes_room_for_the_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    backend, _cmd, full = _planned(tmp_path, "ample")
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     # 512 MiB short of the copy with no prompt cache at all.
-    avail_mib = (backend._host_peak_estimate_bytes + 2 * GIB) // MIB - int(full) - 512
-    _copy_judged_at(monkeypatch, avail_mib)
+    avail_mib -= full_mib - full_mib // 2 + 512
     _rocm_cache_env.clear()
-    _backend, cmd, kept = _planned(tmp_path, "short")
-    assert kept == full
+    _backend, cmd, kept = _planned(tmp_path, "short", avail_mib = avail_mib)
+    assert int(kept) == full_mib
     assert placement._has_moe_cache(cmd)
     assert _rocm_cache_env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0"
 
 
 @pytest.mark.parametrize(
-    "name, value",
+    "name, value, lowered",
     [
-        (lc._MOE_CACHE_MATERIALIZE_ENV, "0"),
-        (lc._MOE_CACHE_MATERIALIZE_ENV, "1"),
-        ("LLAMA_MOE_CACHE_DEVICE", "0"),
+        (lc._MOE_CACHE_MATERIALIZE_ENV, "0", False),
+        (lc._MOE_CACHE_MATERIALIZE_ENV, "1", False),
+        ("LLAMA_MOE_CACHE_DEVICE", "0", False),
+        # Forcing the device lookup still needs the copy.
+        ("LLAMA_MOE_CACHE_DEVICE", "1", True),
     ],
 )
-def test_a_user_copy_switch_keeps_the_planned_prompt_cache(
-    tmp_path, _rocm_cache_env, monkeypatch, name, value
+def test_a_user_copy_switch_decides_whether_the_prompt_cache_gives_way(
+    tmp_path, _rocm_cache_env, monkeypatch, name, value, lowered
 ):
-    backend, _cmd, full = _planned(tmp_path, "ample")
-    _copy_judged_at(monkeypatch, _room_for_half_the_cache(backend, int(full)))
+    _windows_hip(monkeypatch)
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     monkeypatch.setenv(name, value)
     _rocm_cache_env.clear()
-    _backend, _cmd, kept = _planned(tmp_path, "user")
-    assert kept == full
+    _backend, _cmd, kept = _planned(tmp_path, "user", avail_mib = avail_mib)
+    assert (int(kept) < full_mib) is lowered
     assert _rocm_cache_env.get(name) == value
 
 
