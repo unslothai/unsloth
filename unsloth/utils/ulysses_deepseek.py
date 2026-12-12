@@ -131,9 +131,7 @@ def _recompute_rows(
     needs,
     first_spans = None,
 ):
-    """Backward recomputes chunks; run -> [B, rows, H, D]; row_inputs sliced on dim 2. first_spans(start,
-    end) -> [(lo, hi), ...]: the only dim 2 ranges of full_inputs[0] that chunk reads; run then gets just
-    them, concatenated, so the replay never builds (and sums) a full-length gradient for that input."""
+    """first_spans(start, end) -> [(lo, hi), ...]: the only dim 2 ranges of full_inputs[0] a chunk reads."""
     row_need, full_need = needs[: len(row_inputs)], needs[len(row_inputs) :]
     row_grads = [torch.zeros_like(t) if n else None for t, n in zip(row_inputs, row_need)]
     full_grads = [
@@ -150,7 +148,7 @@ def _recompute_rows(
             spans = None if first_spans is None else first_spans(start, end)
             if spans is not None:
                 merged = []
-                for lo, hi in spans:  # adjacent spans as one view: no cat copy of the whole kv
+                for lo, hi in spans:
                     if merged and merged[-1][1] == lo:
                         merged[-1] = (merged[-1][0], hi)
                     else:
@@ -224,13 +222,11 @@ class _ChunkedSinkAttention(torch.autograd.Function):
             return 0 if window is None else min(end, max(0, start - window + 1))
 
         def spans(start, end):
-            # The causal / sliding-window token keys and the compressed block keys: the only ones scored.
             lo = visible(start, end)
             return [(lo, end), (full_seq, full_seq + extra)] if extra > 0 else [(lo, end)]
 
         def run(start, end, q_rows, kv_rows, sinks_full):
-            # kv_rows = token keys [lo, end) then the compressed tail: positions rebased by lo, so the
-            # chunk sees the same keys and masks as with the full kv.
+            # kv_rows = keys [lo, end) then the compressed tail; positions rebased by lo.
             lo = visible(start, end)
             bias = None if block_bias is None else block_bias[:, :, start:end]
             return _sink_attention_chunk(

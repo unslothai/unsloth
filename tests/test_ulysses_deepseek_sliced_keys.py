@@ -110,8 +110,6 @@ def test_sink_attention_matches_full_width(seq, chunk, window, n_blocks, dtype, 
 
 @pytest.mark.parametrize("window,n_blocks", [(8, 3), (8, 0), (None, 3), (1, 0)])
 def test_sink_backward_replays_only_visible_keys(window, n_blocks, monkeypatch):
-    # The backward replay gets kv rows [lo, end) plus the compressed tail, never the whole kv, so
-    # no chunk builds a full-length kv gradient; gradients still match the full-width reference.
     seq, chunk = 40, 7
     monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", str(chunk))
     g = torch.Generator().manual_seed(5)
