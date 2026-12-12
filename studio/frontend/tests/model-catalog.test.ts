@@ -11,6 +11,7 @@ installLocalStorageFake();
 
 const {
   clearProviderModelCatalog,
+  providerLiveCatalogKey,
   providerModelCatalogFetchedAt,
   resolveModelCatalogEntry,
   setProviderModelCatalog,
@@ -27,6 +28,54 @@ const {
   providerModelSupportsVision,
   setProviderModelCapabilities,
 } = await import("../src/features/chat/external-providers.ts");
+
+test("a Custom connection uses its model's synced effort ladder and otherwise keeps the default", () => {
+  const connection = { id: "custom-a", baseUrl: "https://gateway.example/v1" };
+  const catalogKey = providerLiveCatalogKey("custom", connection);
+  const options = {
+    providerId: connection.id,
+    baseUrl: connection.baseUrl,
+    reasoningConfig: { enabled: true, style: "reasoning_effort" },
+  };
+  setProviderModelCatalog(catalogKey, [
+    {
+      id: "model-b",
+      reasoning: { supported_efforts: ["low", "high", "xhigh"], mandatory: false },
+    },
+    {
+      id: "model-toggle",
+      reasoning: { supported_efforts: ["none", "low"], mandatory: false },
+    },
+    {
+      id: "model-none-only",
+      reasoning: { supported_efforts: ["none"], mandatory: false },
+    },
+    { id: "model-plain", reasoning: null },
+  ]);
+  try {
+    const synced = getExternalReasoningCapabilities("custom", "model-b", options);
+    assert.deepEqual([...synced.reasoningEffortLevels], ["low", "high", "xhigh"]);
+    assert.equal(synced.reasoningStyle, "reasoning_effort");
+    assert.equal(synced.supportsReasoningOff, false);
+    const toggle = getExternalReasoningCapabilities("custom", "model-toggle", options);
+    assert.deepEqual([...toggle.reasoningEffortLevels], ["none", "low"]);
+    assert.equal(toggle.supportsReasoningOff, true);
+    assert.deepEqual(
+      [...getExternalReasoningCapabilities("custom", "model-none-only", options).reasoningEffortLevels],
+      ["none", "low", "medium", "high"],
+    );
+    assert.deepEqual(
+      [...getExternalReasoningCapabilities("custom", "model-plain", options).reasoningEffortLevels],
+      ["none", "low", "medium", "high"],
+    );
+    assert.deepEqual(
+      [...getExternalReasoningCapabilities("custom", "model-missing", options).reasoningEffortLevels],
+      ["none", "low", "medium", "high"],
+    );
+  } finally {
+    clearProviderModelCatalog(catalogKey);
+  }
+});
 
 test("an OpenRouter route exposes the snapshot's effort ladder", () => {
   const caps = getExternalReasoningCapabilities("openrouter", "deepseek/deepseek-v4-pro");
