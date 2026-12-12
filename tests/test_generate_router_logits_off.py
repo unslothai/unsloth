@@ -133,8 +133,16 @@ def test_fast_generate_applies_it_after_for_inference():
         for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name == "unsloth_base_fast_generate"
     )
-    calls = [
-        ast.unparse(s) for s in fn.body if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
-    ]
+    for node in ast.walk(fn):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        calls = [
+            ast.unparse(s)
+            for s in body
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+        ]
+        if "FastBaseModel.for_inference(self)" in calls:
+            break
     i = calls.index("FastBaseModel.for_inference(self)")
     assert calls[i + 1] == "_router_logits_off_for_generate(self, kwargs)"
