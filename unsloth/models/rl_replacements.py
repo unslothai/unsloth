@@ -4415,8 +4415,7 @@ _TP_OUTPUT_BOUNDS = re.compile(
 
 
 def _unsloth_tp_rows_local_ok(all_outputs, gathered_prompts):
-    """Slice early only if the result is unchanged: one completion per request (the slice is over requests and
-    completions alike), and logprobs on every row (TRL returns None for all rows if any row lacks them)."""
+    """Slice early only with one completion per request and logprobs on every row (else TRL nulls all logprobs)."""
     if os.environ.get("UNSLOTH_VLLM_TP_LOCAL_OUTPUTS", "1") == "0":
         return False
     try:

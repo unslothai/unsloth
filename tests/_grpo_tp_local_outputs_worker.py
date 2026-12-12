@@ -124,12 +124,11 @@ def main():
     vg.SamplingParams = SP
     for g, _ in arms.values():
         g["SamplingParams"] = SP
-        # TRL 0.28 to 0.29 read vllm.__version__ inside generate; the module name is unset without vLLM.
+        # TRL 0.28-0.29 reads vllm.__version__ in generate; the vllm global is missing without vLLM.
         g.setdefault("vllm", types.SimpleNamespace(__version__ = "0.11.0"))
         g.setdefault("StructuredOutputsParams", SP)
 
     def make_self(case):
-        # Attributes this TRL release reads that the colocated path does not need default to None.
         class Generation(VLLMGeneration):
             def __getattr__(self, name):
                 if name.startswith("__"):
