@@ -206,3 +206,82 @@ def test_policy_from_environment(monkeypatch, value, policy):
         assert _load()._MIXED_GRAPHS == policy
     finally:
         monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", raising = False)
+
+
+def _first_graph_step(layers, calls):
+    for _ in range(10):
+        out = _step(layers, calls)
+        if "graphs" in out:
+            return out
+    raise AssertionError("graphs never turned on")
+
+
+@pytest.mark.parametrize("forced", [True, False])
+@pytest.mark.parametrize("policy", ["kept", "recompute"])
+def test_keep_plan_applied_before_the_first_forward_routes_right_away(monkeypatch, forced, policy):
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", policy)
+    layers, calls = _harness(monkeypatch, forced = forced)
+    bc._set_block_peers(list(layers))
+    for i in (0, 1, 3):
+        _keep(layers[i])
+    want = ["graphs" if k == policy else "plain" for k in _kinds(layers)]
+    assert _first_graph_step(layers, calls) == want
+    assert _step(layers, calls) == want
+
+
+def test_kept_layers_see_a_recomputed_peer_the_moe_guard_rejects(monkeypatch):
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", "recompute")
+    layers, calls = _harness(monkeypatch, forced = True)
+    bc._set_block_peers(list(layers))
+    for i in (0, 1, 3):
+        _keep(layers[i])
+    moe = layers[2]
+    monkeypatch.setattr(bc, "_graphs_unsafe_moe", lambda layer, note = True: layer is moe)
+    for _ in range(3):
+        assert _step(layers, calls) == ["plain"] * len(layers)
+
+
+def test_every_n_layers_skips_count_as_kept(monkeypatch):
+    modeling_layers = pytest.importorskip("transformers.modeling_layers")
+    spec = importlib.util.spec_from_file_location(
+        "_ugc_kwargs_cg_mixed_keep",
+        os.path.join(os.path.dirname(_DIR), "_gc_kwargs.py"),
+    )
+    gc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gc)
+    from functools import partial
+    from torch.utils.checkpoint import checkpoint
+
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        tag = "graphs" if kwargs.get("options", {}).get("triton.cudagraphs") else "plain"
+
+        def run(layer, *args, **kw):
+            if not bc._IN_TRIAL[0] and torch._C._current_graph_task_id() == -1:
+                calls.append(tag)
+            return fn(layer, *args, **kw)
+
+        return run
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", "recompute")
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+
+    class EveryNDecoderLayer(modeling_layers.GradientCheckpointingLayer):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+            self.gradient_checkpointing = True
+            self._gradient_checkpointing_func = partial(checkpoint, use_reentrant = True)
+
+        def forward(self, hidden_states, **kwargs):
+            return hidden_states + self.proj(hidden_states).tanh()
+
+    bc._wrap(EveryNDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
+    layers = torch.nn.ModuleList([EveryNDecoderLayer() for _ in range(4)]).train()
+    bc._set_block_peers(list(layers))
+    assert gc._apply_every_n_layers(layers, 2) == [1, 3]
+    assert [bc._gc_kind(l) for l in layers] == ["recompute", "kept", "recompute", "kept"]
+    for _ in range(2):
+        assert _step(layers, calls) == ["graphs", "plain", "graphs", "plain"]

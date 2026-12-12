@@ -660,18 +660,24 @@ if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
 def _gc_kind(layer):
     if not layer.training:
         return None
-    if layer.__dict__.get("_unsloth_skip_checkpoint", False):
+    state = layer.__dict__
+    if state.get("_unsloth_skip_checkpoint", False):
         return "kept"
-    return "recompute" if getattr(layer, "gradient_checkpointing", False) else None
+    if getattr(layer, "gradient_checkpointing", False):
+        return "recompute"
+    # gradient_checkpointing_enable(every_n_layers) marks the layers it leaves out (their flag reads False).
+    return "kept" if state.get("_unsloth_every_n_skip", False) else None
 
 
 def _checkpoint_keep_mixed(layer):
-    """True when blocks seen so far, read now, mix kept and recomputed layers (graphs next to kept ones slow or break)."""
+    """True when the model mixes kept and recomputed layers; reads every registered peer, not just the blocks seen."""
     seen = _CUDAGRAPH_STATE["gc_kinds"]
     try:
         seen.add(layer)
-        kinds = set()
-        for m in list(seen):
+        refs = _BLOCK_PEERS.get(layer)
+        layers = [m for m in (ref() for ref in refs) if m is not None] if refs else list(seen)
+        kinds = {_gc_kind(layer)}
+        for m in layers:
             kinds.add(_gc_kind(m))
             if "kept" in kinds and "recompute" in kinds:
                 return True
