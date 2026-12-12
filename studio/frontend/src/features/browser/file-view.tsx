@@ -51,7 +51,7 @@ function Unavailable({ message }: { message: string }) {
   return <p className="m-auto max-w-sm px-6 text-center text-sm text-muted-foreground">{message}</p>;
 }
 
-// Wrapped lines hang past the number column (w-6 + mr-4), as in chat code blocks.
+// Wrapped lines hang past the number column (w-6 + mr-4).
 const WRAP_CLASS =
   "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0! [&_[data-streamdown=code-block]_code>span]:ps-10 [&_[data-streamdown=code-block]_code>span]:-indent-10 [&_[data-streamdown=code-block]_code>span]:before:indent-0";
 
@@ -236,7 +236,6 @@ export function FileView({
     [tabId],
   );
 
-  // A sheet or an image would otherwise take the tab: Changes shows the diff in its place.
   if (diff && view.mode === "changes" && (docKind || media)) {
     return <DiffView diff={diff} scale={scale} wrap={view.wrap} />;
   }

@@ -1694,7 +1694,6 @@ const FILE_VIEW_ICONS: Record<FileViewMode, IconSvgElement> = {
   changes: GitCompareIcon,
 };
 
-/** Preview and Source where a file has both; Changes when the chat edited it. A sheet or image shows as a preview. */
 function fileViewModes(hasSource: boolean, diff: string | undefined, rendered = false): FileViewMode[] {
   const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? [rendered ? "preview" : "source"] : [];
   return diff ? [...base, "changes"] : base;

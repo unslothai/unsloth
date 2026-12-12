@@ -208,7 +208,7 @@ async function saveChatFile(file: ChatFile): Promise<void> {
 
 const PERCENT_ESCAPE = /^%[0-9a-f]{2}$/i;
 
-/** Each %XX is one raw byte, as in a binary data URL; anything else is UTF-8. */
+/** %XX is a raw byte, not UTF-8. */
 function percentBytes(body: string): Uint8Array<ArrayBuffer> {
   const bytes: number[] = [];
   const encoder = new TextEncoder();
@@ -255,7 +255,6 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
   } else {
     return false;
   }
-  // An edited file opens on what changed.
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
     openHtmlInBrowser({
