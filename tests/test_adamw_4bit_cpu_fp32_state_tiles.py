@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_4bit_unsloth", embedding_bits=32 on CPU: the float32-state step works in bounded flat tiles
-and builds the rounding index only for bfloat16 weights, bit identical to the whole-tensor update."""
-
 import pytest
 import torch
 
@@ -14,7 +11,6 @@ ARGS = (0.9, 0.999, 1e-8, 0.99999, 1e-3, 1.0 / 0.0316)
 
 
 def _whole(p, g, m, v, seed, base):
-    """The untiled update: float32 math on the full tensor, stochastic rounding keyed by base + flat index."""
     b1, b2, eps, wd_factor, step_size, inv = ARGS
     gg = g.float()
     m.mul_(b1).add_(gg, alpha = 1.0 - b1)
@@ -31,7 +27,7 @@ def _same(a, b):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 def test_cpu_fp32_state_step_is_tiled_and_bitwise(monkeypatch, dtype):
     torch.manual_seed(0)
-    shape = (3 * TILE // 256 + 7, 256)  # several tiles plus a partial one
+    shape = (3 * TILE // 256 + 7, 256)
     p0 = torch.randn(shape).to(dtype)
     g = (torch.randn(shape) * 0.03).to(dtype)
     m0, v0 = torch.randn(shape) * 0.01, torch.rand(shape) * 1e-4
@@ -59,7 +55,7 @@ def test_cpu_fp32_state_step_is_tiled_and_bitwise(monkeypatch, dtype):
     if dtype == torch.bfloat16:
         assert seen and max(seen) <= TILE
     else:
-        assert not aranges  # no int64 index for weights that are not stochastically rounded
+        assert not aranges
 
 
 def test_cpu_fp32_state_step_noncontiguous_matches_whole():

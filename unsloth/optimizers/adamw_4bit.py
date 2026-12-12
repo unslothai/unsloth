@@ -418,7 +418,6 @@ def _step_32bit_torch(
     seed,
     base = 0,
 ):
-    # CPU embeddings with embedding_bits=32 can dwarf all the packed parameters.
     # Keep the same global BF16 rounding stream across the local tiles.
     tile = 1 << 18
     if (
