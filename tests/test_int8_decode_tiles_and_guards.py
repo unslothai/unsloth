@@ -125,12 +125,69 @@ def test_zero_scale_and_tracing_keep_the_dispatched_path():
     A = torch.full((16, 2560), float("nan"), device = "cuda", dtype = dtype)
     B = torch.randn(1024, 16, device = "cuda", dtype = dtype)
     calls = int8_decode.STATS["calls"]
-    assert int8_decode.decode_linear_for_state(state, X, A, B, 0.0, None) is None
     for mode in (_Function, _Dispatch):
         with mode():
             assert int8_decode.decode_linear_for_state(state, X, None, None, None, None) is None
     assert int8_decode.STATS["calls"] == calls
-    assert int8_decode.decode_linear_for_state(state, X, None, None, None, None) is not None
+    base = int8_decode.decode_linear_for_state(state, X, None, None, None, None)
+    assert base is not None
+    # A zero-scale adapter (NaN operands here) takes the same weight-only path as no adapter.
+    assert torch.equal(int8_decode.decode_linear_for_state(state, X, A, B, 0.0, None), base)
+    assert int8_decode.STATS["calls"] == calls + 2
+
+
+class _CudaOperand:
+    # A CPU tensor that reports a CUDA device, so the host dispatch runs without a GPU.
+    device = torch.device("cuda", 0)
+    is_cuda = True
+
+    def __init__(self, t):
+        self.cpu = t
+
+    def __getattr__(self, name):
+        return getattr(self.cpu, name)
+
+
+def test_zero_scale_adapter_keeps_the_weight_only_base(monkeypatch):
+    from types import SimpleNamespace
+
+    from unsloth.kernels import int8_decode
+
+    if int8_decode.triton is None:
+        pytest.skip(reason = "needs triton")
+    N, K = 1024, 2560
+    cuda0 = torch.device("cuda", 0)
+    wq = SimpleNamespace(device = cuda0, is_cuda = True, shape = (N, K), stride = lambda d: (K, 1)[d])
+    state = SimpleNamespace(wq = wq, ws = None)
+    launched = []
+
+    def launch(
+        x,
+        q,
+        s,
+        a = None,
+        b = None,
+        scale = 1.0,
+        out = None,
+        config = None,
+    ):
+        launched.append((a, b))
+        return torch.zeros(x.shape[0], N, dtype = x.dtype)
+
+    monkeypatch.setattr(int8_decode, "_plain", lambda t: True)
+    monkeypatch.setattr(int8_decode, "_capability_ok", lambda index: True)
+    monkeypatch.setattr(int8_decode, "int8_decode_linear", launch)
+    X = _CudaOperand(torch.randn(4, 1, K, dtype = torch.bfloat16))
+    A = torch.full((16, K), float("nan"), dtype = torch.bfloat16)
+    B = torch.randn(N, 16, dtype = torch.bfloat16)
+    with torch.no_grad():
+        base = int8_decode.decode_linear_for_state(state, X, None, None, None, None)
+        zero = int8_decode.decode_linear_for_state(state, X, A, B, 0.0, None)
+        active = int8_decode.decode_linear_for_state(state, X, A, B, 2.0, None)
+    # None would send the projection to the W8A8 fallback, which also quantizes the activations.
+    assert base is not None and zero is not None and active is not None
+    assert launched[0] == (None, None) and launched[1] == (None, None)
+    assert launched[2][0] is A and launched[2][1] is B
 
 
 @cuda
