@@ -2271,12 +2271,24 @@ _DYNAMIC_BATCH = os.environ.get("UNSLOTH_BLOCK_COMPILE_DYNAMIC_BATCH", "1") != "
 _PACKED_LENGTH_KWARGS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "cu_seqlens")
 
 
-def _mark_packed_dynamic(kwargs):
+def _mark_packed_dynamic(kwargs, seq_len = None):
     # Doc count changes between packed batches; unmarked, blocks recompile on the second batch.
     for key in _PACKED_LENGTH_KWARGS:
         value = kwargs.get(key)
         if isinstance(value, torch.Tensor) and value.dim() == 1:
             torch._dynamo.maybe_mark_dynamic(value, 0)
+    # Integer counts masks (Qwen4 QSA: cumulative valid-token counts) are longer than the row by alignment
+    # slots, so the seq_len match above misses them and every block recompiled on the second batch.
+    mask = kwargs.get("attention_mask")
+    if (
+        seq_len is not None
+        and isinstance(mask, torch.Tensor)
+        and mask.dim() in (1, 2)
+        and not mask.is_floating_point()
+        and mask.dtype != torch.bool
+        and mask.shape[-1] > seq_len
+    ):
+        torch._dynamo.maybe_mark_dynamic(mask, mask.dim() - 1)
 
 
 # fla's opaque op state: None until a GatedDeltaNet layer ran its self-check, then True / False.
@@ -4267,7 +4279,7 @@ def _wrap(
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
                 _mark_batch_dynamic(hidden_states.shape[0], marked)
-            _mark_packed_dynamic(kwargs)
+            _mark_packed_dynamic(kwargs, hidden_states.shape[1])
         # Bit 2 runs every op; bit 4 skips the MLP down projection, since a checkpoint replay never
         # reads this layer's output in backward; a no-grad call trials the graph replay uses.
         skip_down = _skip_down_eligible(self, original)
