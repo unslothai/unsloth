@@ -87,6 +87,7 @@ def _load() -> tuple[Any, Any]:
     sig(lib, "CGEventSetFlags", None, ref, u64)
     sig(lib, "CGEventKeyboardSetUnicodeString", None, ref, ctypes.c_ulong, ctypes.c_void_p)
     sig(lib, "CGEventPost", None, u32, ref)
+    sig(lib, "CGEventSourceSecondsSinceLastEventType", ctypes.c_double, i32, u32)
     sig(lib, "CGWindowListCopyWindowInfo", ref, u32, u32)
     sig(lib, "CGRectMakeWithDictionaryRepresentation", ctypes.c_bool, ref, ctypes.POINTER(_Rect))
     sig(lib, "AXIsProcessTrusted", ctypes.c_bool)
@@ -126,6 +127,10 @@ class MacBackend(Backend):
 
     def __init__(self) -> None:
         self._lib, self._cf = _load()
+
+    def _seconds_since_any_input(self) -> Optional[float]:
+        # kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType.
+        return float(self._lib.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF))
 
     def _preflight(self, name: str) -> Optional[bool]:
         function = getattr(self._lib, name, None)

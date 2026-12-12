@@ -1120,6 +1120,18 @@ def test_a_security_prompt_showing_from_behind_is_left_alone_too(desktop):
     assert not [e for e in desktop.events if e[0] in ("click", "drag", "scroll")]
 
 
+def test_the_corner_ends_a_scheduled_run_s_computer_use_without_stopping_its_key(away):
+    with policy.unattended_computer_use(since = time.time()):
+        look(full_access = True)
+        away.pointer = (0.0, 0.0)
+        ended = run({"action": "click", **at(*BUTTON)}, full_access = True)
+        assert ended == f"Error: {policy.USER_IS_BACK}"
+        assert away.presses == 0
+    away.pointer = (640.0, 400.0)
+    with policy.unattended_computer_use(since = time.time()):
+        assert run({"action": "screenshot"}, full_access = True).startswith("Done:")
+
+
 def test_the_pointer_in_a_corner_stops_computer_use(desktop):
     look()
     run({"action": "click", **at(*OUTSIDE)})
@@ -1837,6 +1849,10 @@ def test_the_tool_is_offered_only_by_name_to_a_seeing_model_in_the_ui(desktop, m
     assert "computer" not in _selected(None)
     assert "computer" not in _selected(["computer"], vision = False)
     assert "computer" not in _selected(["computer"], ui_events = False)
+    # A scheduled run streams no UI events, yet its Full access needs no approval card.
+    with policy.unattended_computer_use(since = time.time()):
+        assert "computer" in _selected(["computer"], ui_events = False)
+        assert "computer" not in _selected(["computer"], ui_events = False, vision = False)
     desktop.chosen["enabled"] = False
     assert "computer" not in _selected(["computer"])
     desktop.chosen["enabled"] = True
@@ -1941,3 +1957,66 @@ def test_the_permission_button_asks_the_backend_once(client, desktop, monkeypatc
     assert answer.status_code == 200 and asked == ["screen"]
     assert answer.json()["permissions"] == {"screen": False, "input": True}
     assert client.post("/api/computer-use/permissions/camera").status_code == 422
+
+
+@pytest.fixture
+def away(desktop, monkeypatch):
+    from core.inference.computer_use.backends import base
+
+    # Not zero: the idle reading and the clock are taken microseconds apart.
+    monkeypatch.setattr(base, "_OWN_INPUT_SLACK_S", 0.005)
+    desktop.user_input(seconds_ago = 600)
+    return desktop
+
+
+def test_user_input_inside_a_scheduled_run_stops_computer_use_for_the_rest_of_it(away):
+    with policy.unattended_computer_use(since = time.time()):
+        assert run({"action": "screenshot"}, full_access = True).startswith("Done:")
+        assert run({"action": "click", **at(*BUTTON)}, full_access = True).startswith("Done:")
+        assert away.presses == 1 and not policy.user_is_back(away)
+        time.sleep(0.02)
+        away.user_input()
+        events = list(away.events)
+        result = run({"action": "click", **at(*BUTTON)}, full_access = True)
+        assert result == f"Error: {policy.USER_IS_BACK}" and away.events == events
+    assert run({"action": "screenshot"}).startswith("Error: computer use needs the user's go-ahead")
+    look()
+    assert run({"action": "click", **at(*BUTTON)}).startswith("Done:")
+
+
+def test_user_input_mid_call_skips_the_pending_action(away, monkeypatch):
+    real_post = computer_use.tool._Run._post
+
+    def post_then_user(self, send, *args):
+        result = real_post(self, send, *args)
+        if len(away.events) == 2:
+            time.sleep(0.02)
+            away.user_input()
+        return result
+
+    monkeypatch.setattr(computer_use.tool._Run, "_post", post_then_user)
+    typed = {"action": "type", "text": "a" * (computer_use.tool._TYPE_CHUNK * 2)}
+    with policy.unattended_computer_use(since = time.time()):
+        look()
+        result = run({"actions": [{"action": "click", **at(*BUTTON)}, typed]}, full_access = True)
+    assert result.startswith("Error: The user is back at the computer, so the rest was not done.")
+    assert "Done before it: Click at" in result and 'part of Type "a' in result
+    assert away.presses == 1 and sum(1 for event in away.events if event[0] == "type") == 1
+
+
+def test_a_desktop_that_cannot_tell_when_it_was_used_is_refused_for_scheduled_tasks(desktop):
+    from core.inference.computer_use.backends.wayland import WaylandBackend
+
+    assert object.__new__(WaylandBackend).seconds_since_user_input() is None
+    assert policy.scheduled_unavailable_reason() == policy.NO_IDLE_TIME
+    desktop.user_input(seconds_ago = 600)
+    assert policy.scheduled_unavailable_reason() is None
+    desktop.chosen["enabled"] = False
+    assert policy.scheduled_unavailable_reason() == policy.SETTING_OFF
+    reasons = [policy.SETTING_OFF, policy.NO_IDLE_TIME, "Some other reason.", None]
+    assert [policy.scheduled_unavailable_code(reason) for reason in reasons] == [
+        "off",
+        "no_idle_time",
+        "other",
+        None,
+    ]

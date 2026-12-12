@@ -19,8 +19,9 @@ import threading
 import unicodedata
 import zipfile
 from collections import OrderedDict
+from contextvars import ContextVar, Token
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional
+from typing import Iterable, Optional
 
 import yaml
 
@@ -1335,6 +1336,27 @@ def _list_skill_files(
         return []
 
 
+_SKILL_SCOPE: ContextVar[Optional[frozenset[str]]] = ContextVar("skill_scope", default = None)
+
+
+def set_skill_scope(names: Optional[Iterable[str]]) -> Token:
+    """Limits this context to these skills; None means every enabled skill."""
+    return _SKILL_SCOPE.set(None if names is None else frozenset(names))
+
+
+def reset_skill_scope(token: Token) -> None:
+    try:
+        _SKILL_SCOPE.reset(token)
+    except ValueError:
+        # A stream body can end in another context than the one that set the scope.
+        _SKILL_SCOPE.set(None)
+
+
+def skill_in_scope(name: str) -> bool:
+    scope = _SKILL_SCOPE.get()
+    return scope is None or name in scope
+
+
 def _read_enabled_skill_text(
     name: str,
     resource: str,
@@ -1345,6 +1367,8 @@ def _read_enabled_skill_text(
         record, skill_dir, identity = _selected_skill(name, home = home)
         if not record["enabled"]:
             raise SkillError(f"Skill '{record['name']}' is disabled.")
+        if not skill_in_scope(record["name"]):
+            raise SkillError(f"Skill '{record['name']}' is not one of this task's skills.")
         path = _normalize_resource_path(resource)
         try:
             if _is_linked_path(skill_dir):
