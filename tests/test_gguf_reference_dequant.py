@@ -173,6 +173,24 @@ def test_bf16_output_matches_cast(name):
 
 
 @pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
+def test_single_block_tensor(name):
+    # Base crashed on Q5_0 (qh at byte 2) and IQ3_XXS (scales at byte 66).
+    t = ref.GGML_TYPE_IDS[name]
+    block = ref.GGML_BLOCK[t][0]
+    rng = np.random.default_rng(11)
+    raw, (rows, cols) = make_blocks(name, 3, 1, rng)
+    many = ref.dequantize_gguf(torch.from_numpy(raw), t, (rows, cols))
+    for r in range(rows):
+        one = ref.dequantize_gguf(torch.from_numpy(raw[r : r + 1].copy()), t, (1, cols))
+        assert torch.equal(one.nan_to_num(), many[r : r + 1].nan_to_num()), (name, r)
+        view = ref.dequantize_gguf(torch.from_numpy(raw)[r : r + 1], t, (1, cols))
+        assert torch.equal(view.nan_to_num(), many[r : r + 1].nan_to_num()), (name, r)
+    if _oracle_supports(name):
+        n_bad, max_diff = bitexact_mismatch(_oracle(name, raw[:1].copy()), many[:1])
+        assert n_bad == 0, f"{name}: {n_bad} mismatches, max abs diff {max_diff}"
+
+
+@pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
 def test_3d_expert_layout(name):
     t = ref.GGML_TYPE_IDS[name]
     block = ref.GGML_BLOCK[t][0]

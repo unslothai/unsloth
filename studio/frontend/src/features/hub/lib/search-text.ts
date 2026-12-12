@@ -8,8 +8,46 @@ import {
   compactSearchText,
 } from "../../../lib/search-match.ts";
 
+const HUB_URL_RE =
+  /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co)\/([^/\s?#]+(?:\/[^/\s?#]+)?)/i;
+const QUANT_TAG_RE =
+  /^([^/\s:]+\/[^/\s:]+):(?:UD-)?(?:I?Q\d+(?:_[A-Z0-9]+)*|TQ\d+_\d+|(?:MX|NV)FP\d+(?:_[A-Z0-9]+)*|BF16|F16|F32)$/i;
+
+export function modelSearchText(value: string): string {
+  const text = value.trim();
+  const id = HUB_URL_RE.exec(text)?.[1] ?? text;
+  return QUANT_TAG_RE.exec(id)?.[1] ?? id;
+}
+
 export const normalizeForSearch = compactSearchText;
 export const tokenizeQuery = compactSearchTerms;
+
+export function modelSearchQuery(
+  query: string,
+  matchesAny: (query: string) => boolean,
+): string {
+  const id = modelSearchText(query);
+  return id === query.trim() || matchesAny(query) ? query : id;
+}
+
+export function modelSearchTerms(
+  query: string,
+  matchesAny: (terms: string[]) => boolean,
+): string[] {
+  return compactSearchTerms(
+    modelSearchQuery(query, (typed) => matchesAny(compactSearchTerms(typed))),
+  );
+}
+
+export function modelSearchTermsFor<T>(
+  query: string,
+  items: readonly T[],
+  haystack: (item: T) => string,
+): string[] {
+  return modelSearchTerms(query, (terms) =>
+    items.some((item) => compactHaystackHasTerms(haystack(item), terms)),
+  );
+}
 
 export interface OwnerSearchQuery {
   owner: string;

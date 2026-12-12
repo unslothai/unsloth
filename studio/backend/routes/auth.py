@@ -67,6 +67,28 @@ def _account_id_of(username: str) -> "str | None":
     return account.account_id if account is not None else None
 
 
+def _issue_tokens(
+    subject: str,
+    *,
+    secret: str,
+    desktop: bool = False,
+    must_change_password: bool = False,
+) -> Token:
+    """Sync: the refresh token and the account lookup write and read auth.db, so async routes run this in a worker thread."""
+    return Token(
+        access_token = create_access_token(subject = subject, desktop = desktop, secret = secret),
+        refresh_token = create_refresh_token(subject = subject, desktop = desktop, secret = secret),
+        token_type = "bearer",
+        must_change_password = must_change_password,
+        account_id = _account_id_of(subject),
+    )
+
+
+async def _issue_tokens_off_loop(subject: str, **kwargs) -> Token:
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_issue_tokens, subject, **kwargs)
+
+
 def _require_a_credential_of_its_own(what: str):
     """Refuse keyless-API-only callers: keys and sign-outs they cause outlive the keyless setting."""
 
@@ -393,6 +415,37 @@ def identity(nonce: str, request: Request) -> dict:
     return {"proof": storage.compute_identity_proof(raw, host, port)}
 
 
+@router.get("/account")
+async def authenticated_account(current_subject: str = Depends(get_current_subject)) -> dict:
+    from utils.account_context import current_account
+    account = current_account()
+    return {
+        "account_id": account.account_id,
+        "username": account.username,
+        "role": account.role,
+        "via_api_key": account.via_api_key,
+    }
+
+
+@router.post("/model-access")
+async def allowed_model_references(
+    models: list[str], current_subject: str = Depends(get_current_subject)
+) -> dict:
+    from starlette.concurrency import run_in_threadpool
+    def visible_models():
+        from hub.services.models.account_access import filter_model_rows, managed_account
+        from utils.paths.path_utils import is_network_or_device_path
+
+        if not managed_account():
+            return models
+        rows = [
+            {"id": reference} for reference in models if not is_network_or_device_path(reference)
+        ]
+        return [row["id"] for row in filter_model_rows(rows)]
+
+    return {"allowed": await run_in_threadpool(visible_models)}
+
+
 # FastAPI offloads sync reads; mutations stay on-loop to preserve atomic sequences.
 @router.get("/status", response_model = AuthStatusResponse)
 def auth_status() -> AuthStatusResponse:
@@ -483,14 +536,8 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
     # Issue against the credential version just verified.
-    access_token = create_access_token(subject = username, secret = jwt_secret)
-    refresh_token = create_refresh_token(subject = username, secret = jwt_secret)
-    return Token(
-        access_token = access_token,
-        refresh_token = refresh_token,
-        token_type = "bearer",
-        must_change_password = must_change_password,
-        account_id = _account_id_of(username),
+    return await _issue_tokens_off_loop(
+        username, secret = jwt_secret, must_change_password = must_change_password
     )
 
 
@@ -660,15 +707,7 @@ async def set_desktop_initial_password(
         request.app.state.bootstrap_password = None
     except AttributeError:
         pass
-    access_token = create_access_token(subject = current_subject, desktop = True, secret = new_secret)
-    refresh_token = create_refresh_token(subject = current_subject, desktop = True, secret = new_secret)
-    return Token(
-        access_token = access_token,
-        refresh_token = refresh_token,
-        token_type = "bearer",
-        must_change_password = False,
-        account_id = _account_id_of(current_subject),
-    )
+    return await _issue_tokens_off_loop(current_subject, secret = new_secret, desktop = True)
 
 
 # PBKDF2 off-loop in its own pool so checks cannot hold the default executor or sign-in pool.
@@ -740,19 +779,7 @@ async def change_password(
             request.app.state.bootstrap_password = None
         except AttributeError:
             pass
-    access_token = create_access_token(
-        subject = current_subject, desktop = is_desktop, secret = new_secret
-    )
-    refresh_token = create_refresh_token(
-        subject = current_subject, desktop = is_desktop, secret = new_secret
-    )
-    return Token(
-        access_token = access_token,
-        refresh_token = refresh_token,
-        token_type = "bearer",
-        must_change_password = False,
-        account_id = _account_id_of(current_subject),
-    )
+    return await _issue_tokens_off_loop(current_subject, secret = new_secret, desktop = is_desktop)
 
 
 def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
@@ -863,9 +890,18 @@ async def update_api_key(
     current_subject: str = Depends(get_current_subject),
     _own_credential: None = Depends(_require_a_credential_of_its_own("Managing API keys")),
 ) -> ApiKeyResponse:
-    """Change a key's access (full or inference only); takes effect on its next request."""
-    row = storage.set_api_key_access(
-        current_subject, key_id, payload.access, account_id = _key_account_scope()
+    """Change a key's name or access without changing its credential."""
+    if payload.name == storage.UNSLOTH_START_API_KEY_NAME:
+        raise HTTPException(
+            status_code = status.HTTP_403_FORBIDDEN,
+            detail = "This key name is reserved for `unsloth start`.",
+        )
+    row = storage.update_api_key(
+        current_subject,
+        key_id,
+        access = payload.access,
+        name = payload.name,
+        account_id = _key_account_scope(),
     )
     if row is None:
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "API key not found")

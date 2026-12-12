@@ -148,8 +148,11 @@ class TestAutoFallsBackOnAHostThatCannotIsolate:
         capability = os_sandbox.capability_snapshot()
         assert capability.available is False
         assert capability.remediation
-        if sys.platform == "linux" and os.path.exists(
-            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+        # Without bwrap the remediation is to install it first; the AppArmor step comes after.
+        if (
+            sys.platform == "linux"
+            and shutil.which("bwrap")
+            and os.path.exists("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
         ):
             blocked = (
                 subprocess.run(
@@ -1206,43 +1209,6 @@ def test_the_shim_never_loads_a_chat_planted_stdlib_module(monkeypatch, tmp_path
     out = tools._bash_exec(command, None, 60, _SESSION, tool_execution_mode = "software")
     assert "42" in out, out
     assert not marker.exists()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
-def test_an_approved_host_access_call_imports_the_chats_editable_installs(monkeypatch, tmp_path):
-    """A path-line editable in the chat folder loads in a host-access call; setuptools finders stay inert there."""
-    workdir = tmp_path / "chat"
-    site_dir = workdir / os_sandbox.SESSION_PACKAGES_RELPATH / os_sandbox._PIP_PREFIX_LIB_DIRS[0]
-    site_dir.mkdir(parents = True)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "chat_path_editable.py").write_text("")
-    (site_dir / "__editable__.chat_path_editable-1.0.pth").write_text(str(tmp_path / "src") + "\n")
-    template = os.path.join(
-        sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
-    )
-    names = ["chat_path_editable"]
-    if os.path.exists(template):
-        (tmp_path / "flat").mkdir()
-        (tmp_path / "flat" / "__init__.py").write_text("")
-        finder = "__editable___chat_flat_editable_1_0_finder"
-        (site_dir / "__editable__.chat_flat_editable-1.0.pth").write_text(
-            f"import {finder}; {finder}.install()\n"
-        )
-        mapping = {"chat_flat_editable": str(tmp_path / "flat")}
-        (site_dir / f"{finder}.py").write_text(f"MAPPING = {mapping!r}\nNAMESPACES = {{}}\n")
-        names.append("chat_flat_editable")
-    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
-    code = "import sys, chat_path_editable; print(chat_path_editable.__file__); print(sys.path)"
-    if len(names) == 2:
-        code += "; import importlib.util as u; print(u.find_spec('chat_flat_editable'))"
-    command = f'ls /srv/pr-approved >/dev/null 2>&1; python -c "{code}"'
-    out = tools._bash_exec(
-        command, None, 60, _SESSION, tool_execution_mode = "auto", host_access_approved = True
-    )
-    assert "user_approved_host_access" in tools._last_tool_execution_record.limitations
-    assert str(tmp_path / "src" / "chat_path_editable.py") in out, out
-    # A finder would sit outside the host finder's package boundary and plant a path-hook entry on sys.path.
-    assert str(tmp_path / "flat") not in out, out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
@@ -2470,16 +2436,11 @@ def test_a_managed_account_without_confinement_still_refuses_required(monkeypatc
     ids = ["python", "terminal"],
 )
 @pytest.mark.parametrize(
-    "approved, mode, jailed",
-    [
-        (True, "auto", False),
-        (False, "auto", True),
-        (True, "required", True),
-    ],
+    "approved, mode",
+    [(True, "auto"), (False, "auto"), (True, "required")],
 )
-def test_an_approved_host_path_call_runs_as_it_does_without_the_jail(
-    monkeypatch, run, approved, mode, jailed
-):
+def test_an_approved_host_path_call_stays_in_the_jail(monkeypatch, run, approved, mode):
+    """A missing named path grants nothing: the call still runs jailed, never on the host."""
     planned: list = []
 
     def prepare(plan):
@@ -2487,14 +2448,11 @@ def test_an_approved_host_path_call_runs_as_it_does_without_the_jail(
         return _echoing_prepare(_Recorder())(plan)
 
     monkeypatch.setattr(os_sandbox, "prepare_tool_launch", prepare)
-    tools._last_tool_execution_record = None
     out = run(host_access_approved = approved, tool_execution_mode = mode)
     assert "ran" in out
-    assert bool(planned) is jailed
-    if not jailed:
-        record = tools._last_tool_execution_record
-        assert record.effective_mode == "software_safeguards"
-        assert "user_approved_host_access" in record.limitations
+    assert [(p.requested_mode, p.approved_read_paths, p.approved_write_paths) for p in planned] == [
+        (mode, (), ())
+    ]
 
 
 def test_an_approval_does_not_lift_the_jail_for_a_call_that_needs_no_host_path(monkeypatch):

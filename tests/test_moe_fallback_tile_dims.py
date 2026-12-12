@@ -14,6 +14,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,6 +51,8 @@ def ac(monkeypatch):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
+    # Tile dims only: the ROCm fallback dW warps have their own test (test_moe_rocm_fallback_dw_warps.py).
+    monkeypatch.setattr(module, "_rocm_fallback_dw_warps", lambda configs, dtype = None: configs)
     yield module
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
@@ -142,6 +145,7 @@ def test_1408_backward_k_shrinks(ac):
 
 def test_heuristic_dw_widens_n_when_k_leaves_64(ac, monkeypatch):
     monkeypatch.setattr(ac, "_wide_dw_device_ok", lambda device = None: True)
+    monkeypatch.setattr(ac, "_device_smem_per_block", lambda *a, **k: None)
     # gpt-oss-20b: GEMM1 N = 5760, K = 2880 -> dW 64 x 128 x 64 at 3 stages; fwd / dX tiles unchanged.
     fwd, dx, dw = ac._get_heuristic_configs(n_dim = 5760, k_dim = 2880)
     assert _tiles((fwd, dx)) == ((64, 128, 64, 8, 3), (64, 64, 64, 8, 4))
@@ -196,6 +200,7 @@ def _device(ac, monkeypatch, capability, smem):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
     # An NVIDIA card: _fit_configs_to_smem leaves ROCm configs alone, also on a real ROCm host.
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda: smem)
 
 
@@ -259,6 +264,8 @@ def test_smem_limit_follows_the_current_device(ac, monkeypatch):
 
     limits = {0: 166912, 1: 101376}
     current = {"index": 0}
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current["index"])
     monkeypatch.setattr(
         torch.cuda,
@@ -284,6 +291,8 @@ def test_wide_dw_tile_only_on_sm80_plus_nvidia(ac, monkeypatch, available, hip, 
     # T4 (sm75): the 128-wide dW tile was 7-9x slower than 64 x 64 (fp16, torch 2.14); ROCm unmeasured.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
     monkeypatch.setattr(torch.version, "hip", hip)
+    if hip is None:
+        drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
     assert ac._wide_dw_device_ok() is ok
 

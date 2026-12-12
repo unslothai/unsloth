@@ -329,6 +329,21 @@ def test_declines():
     assert dps.build_pair_layout(ids, am[:, :-1], min_tok_r = 1.0, min_saved = 0) is None
 
 
+@pytest.mark.parametrize(
+    "trainer_flag, arg_flag, active",
+    [(False, True, True), (True, True, False), (True, False, False), (None, True, False)],
+)
+def test_padding_free_follows_the_trainer(monkeypatch, trainer_flag, arg_flag, active):
+    monkeypatch.setattr(dps, "prefix_share_mode", lambda: "auto")
+    monkeypatch.setattr(dps, "_cp_active", lambda: False)
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = arg_flag))
+    if trainer_flag is not None:
+        trainer.padding_free = trainer_flag
+    with dps.preference_prefix_share(trainer):
+        seen = bool(getattr(trainer, dps._ACTIVE, False))
+    assert seen is active
+
+
 def test_token_ratio():
     # P = 200, C = 300 -> 2(P + C) / (P + 2C) = 1000 / 800.
     rng = random.Random(3)
@@ -849,3 +864,324 @@ def test_matmul_flops_probe_buffers_are_bounded_and_freed(monkeypatch):
     refs = [weakref.ref(t) for t in made]
     made.clear()
     assert all(r() is None for r in refs)  # nothing kept alive after returning
+
+
+def _rm_loss(
+    params,
+    hidden,
+    input_ids,
+    score,
+    margin = None,
+    center = None,
+):
+    """TRL RewardTrainer.compute_loss on transformers' sequence-classifier pooling (last non-pad token)."""
+    logits = hidden @ score
+    idx = torch.arange(input_ids.shape[1])
+    last = (idx * (input_ids != PAD)).argmax(-1)
+    rewards = logits[torch.arange(input_ids.shape[0]), last].squeeze(-1)
+    chosen, rejected = torch.chunk(rewards, chunks = 2)
+    diff = chosen - rejected - (margin if margin is not None else 0.0)
+    loss = -torch.nn.functional.logsigmoid(diff).mean()
+    if center is not None:
+        loss = loss + center * torch.mean((chosen + rejected) ** 2)
+    return loss, rewards
+
+
+@pytest.mark.parametrize(
+    "name,prompts,chosens,rejecteds,extra_pad", _CASES, ids = [c[0] for c in _CASES]
+)
+def test_reward_loss_matches_unshared_fp64(name, prompts, chosens, rejecteds, extra_pad):
+    ids, am, _ = _batch(prompts, chosens, rejecteds, extra_pad)
+    layout = dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0, count_padding = True)
+    assert layout is not None, name
+    params = _params()
+    score = (
+        torch.randn(D, 1, generator = torch.Generator().manual_seed(1), dtype = torch.float64)
+    ).requires_grad_(True)
+    B = len(prompts)
+    margin = torch.linspace(-0.5, 0.5, B, dtype = torch.float64)
+    leaves = [p for name, p in params.items() if name != "out"] + [
+        score
+    ]  # no LM head on a classifier
+    for kw in ({"margin": margin, "center": 0.01},):
+        ref_loss, ref_r = _rm_loss(params, _unshared_hidden(params, ids, am), ids, score, **kw)
+        got_loss, got_r = _rm_loss(params, _shared_hidden(params, layout), ids, score, **kw)
+        g_ref = torch.autograd.grad(ref_loss, leaves)
+        g_got = torch.autograd.grad(got_loss, leaves)
+        assert float((ref_r - got_r).abs().max()) < 1e-10, name
+        assert abs(float(ref_loss - got_loss)) < 1e-10, name
+        assert max(float((a - b).abs().max()) for a, b in zip(g_ref, g_got)) < 1e-10, name
+
+
+def test_count_padding_gate():
+    # Padding dominates this pair, so the gate declines without count_padding.
+    rng = random.Random(6)
+    prompts = [_rand_tokens(rng, 30) for _ in range(2)]
+    ids, am, _ = _batch(
+        prompts,
+        [_rand_tokens(rng, 400), _rand_tokens(rng, 10)],
+        [_rand_tokens(rng, 20), _rand_tokens(rng, 15)],
+    )
+    real = int(am.sum())
+    assert dps.build_pair_layout(ids, am, min_tok_r = 1.3, min_saved = 0) is None
+    layout = dps.build_pair_layout(ids, am, min_tok_r = 1.3, min_saved = 0, count_padding = True)
+    assert layout is not None
+    flat = layout.flat_ids.shape[1]
+    assert flat == real - sum(layout.shared)
+    assert layout.tok_r == ids.numel() / flat
+    assert dps._LAST_SIZED == (ids.numel() - flat, layout.tok_r)
+    dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0)
+    assert dps._LAST_SIZED[0] == sum(layout.shared)
+
+
+def _seq_cls_with_positional_backbone():
+    """Backbone gets input_ids positionally, as transformers' GenericForSequenceClassification does."""
+
+    class Backbone(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(V, D)
+
+        def forward(
+            self,
+            input_ids = None,
+            attention_mask = None,
+            position_ids = None,
+            prefix_seg_info = None,
+            use_cache = None,
+        ):
+            h = self.embed_tokens(input_ids)
+            # Token plus position, so a wrong position or gather shows up.
+            pos = (
+                position_ids if position_ids is not None else torch.arange(input_ids.shape[1])[None]
+            )
+            return (h + pos[..., None].to(h.dtype),)
+
+    class SeqCls(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = Backbone()
+            self.score = torch.nn.Linear(D, 1, bias = False)
+            self.config = _QWEN3_06B
+
+        def get_input_embeddings(self):
+            return self.model.embed_tokens
+
+        def forward(
+            self,
+            input_ids,
+            attention_mask = None,
+            use_cache = None,
+        ):
+            hidden = self.model(input_ids, attention_mask = attention_mask, use_cache = use_cache)[0]
+            idx = torch.arange(input_ids.shape[1])
+            last = (idx * (input_ids != PAD)).argmax(-1)
+            return self.score(hidden)[torch.arange(input_ids.shape[0]), last]
+
+    return SeqCls().eval()
+
+
+def test_positional_input_ids_share(monkeypatch):
+    # Regression guard: the pre-hook used to decline positional input_ids.
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
+    lm = _seq_cls_with_positional_backbone()
+    rng = random.Random(7)
+    ids, am, _ = _batch(
+        [_rand_tokens(rng, 40) for _ in range(3)],
+        [_rand_tokens(rng, rng.randint(1, 30)) for _ in range(3)],
+        [_rand_tokens(rng, rng.randint(1, 30)) for _ in range(3)],
+        extra_pad = 7,
+    )
+    with torch.no_grad():
+        ref = lm(ids, attention_mask = am)
+    setattr(lm.model, dps._STATE, dps._HookState(lm, count_padding = True))
+    pre = lm.model.register_forward_pre_hook(dps._pre_hook, with_kwargs = True)
+    post = lm.model.register_forward_hook(dps._post_hook, with_kwargs = True)
+    seen = []
+    tap = lm.model.embed_tokens.register_forward_hook(lambda m, a, o: seen.append(a[0].shape))
+    engaged = dps.ENGAGED_COUNT
+    try:
+        with torch.no_grad():
+            got = lm(ids, attention_mask = am)
+    finally:
+        pre.remove(), post.remove(), tap.remove()
+        setattr(lm.model, dps._STATE, None)
+    assert dps.ENGAGED_COUNT - engaged == 1
+    assert dps.LAST_VERIFY["max_rel"] == 0.0
+    assert seen[0] == (1, int(am.sum()) - 3 * 40) and seen[1] == ids.shape
+    assert torch.equal(got, ref)
+
+
+def _reward_cls(qualname, body = None):
+    def compute_loss(
+        self,
+        model,
+        inputs,
+        return_outputs = False,
+        num_items_in_batch = None,
+    ):
+        if body is not None:
+            return body(self, model, inputs)
+        return ("loss", model)
+
+    compute_loss.__qualname__ = qualname
+    return type(qualname.split(".")[0], (), {"compute_loss": compute_loss})
+
+
+def test_wrap_reward_trainer_scopes_single_forward_compute_loss(monkeypatch):
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19))
+    Trl = _reward_cls("RewardTrainer.compute_loss")
+    Copy = _reward_cls("_UnslothRewardTrainer.compute_loss")
+    Custom = _reward_cls("MyRewardTrainer.compute_loss")
+
+    class Child(Trl):
+        pass
+
+    class UnslothReward(Copy):
+        pass
+
+    assert dps.wrap_reward_trainer(Custom) == []
+    assert dps.wrap_reward_trainer(Child) == ["compute_loss"]
+    assert dps.wrap_reward_trainer(UnslothReward) == ["compute_loss"]
+    assert getattr(Child.compute_loss, "_unsloth_dpo_prefix_share", False)
+    assert not getattr(Trl.compute_loss, "_unsloth_dpo_prefix_share", False)
+    first = Child.compute_loss
+    dps.wrap_reward_trainer(Child)
+    assert Child.compute_loss is first
+    assert Child().compute_loss("m", {}) == ("loss", "m")
+    monkeypatch.setattr(dps, "_trl_version", lambda: (0, 23))
+    assert dps.wrap_reward_trainer(type("Old", (Trl,), {})) == []
+    monkeypatch.setattr(dps, "_trl_version", lambda: None)
+    assert dps.wrap_reward_trainer(type("Unknown", (Trl,), {})) == []
+
+
+def test_wrap_reward_trainer_ignores_source_text(monkeypatch):
+    import textwrap
+
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19), raising = False)
+    namespace = {}
+    exec(
+        textwrap.dedent(
+            """
+            class RewardTrainer:
+                def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+                    rewards_chosen, rewards_rejected = torch.chunk(model(**inputs).logits.squeeze(-1), 2)
+                    return model
+            """
+        ),
+        {"torch": torch},
+        namespace,
+    )
+    assert dps.wrap_reward_trainer(
+        type("UnslothRewardTrainer", (namespace["RewardTrainer"],), {})
+    ) == ["compute_loss"]
+    reworded = _reward_cls(
+        "RewardTrainer.compute_loss", lambda self, model, inputs: torch.tensor_split(inputs, 2)
+    )
+    assert dps.wrap_reward_trainer(type("UnslothRewardTrainer", (reworded,), {})) == [
+        "compute_loss"
+    ]
+
+
+def test_wrap_reward_trainer_warns_once_on_decline(monkeypatch):
+    import warnings
+
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19))
+    monkeypatch.setattr(dps, "_REWARD_DECLINE_WARNED", set())
+    Custom = _reward_cls("MyRewardTrainer.compute_loss")
+    monkeypatch.delenv("UNSLOTH_REWARD_PREFIX_SHARE", raising = False)
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        assert dps.wrap_reward_trainer(Custom) == []
+    assert caught == []
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        assert dps.wrap_reward_trainer(Custom) == []
+        assert dps.wrap_reward_trainer(type("Again", (Custom,), {})) == []
+    assert len(caught) == 1 and "overridden" in str(caught[0].message)
+
+
+def test_reward_share_engages_on_installed_trl(monkeypatch):
+    trl = pytest.importorskip("trl")
+    from trl import RewardTrainer
+
+    from packaging.version import Version
+
+    if Version(trl.__version__).release[:2] < (0, 24):
+        pytest.skip(f"TRL {trl.__version__} runs two reward forwards")
+    entered = []
+
+    @contextlib.contextmanager
+    def fake_share(
+        trainer,
+        *models,
+        count_padding = False,
+    ):
+        entered.append(count_padding)
+        yield
+
+    monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
+    # Unwrap whichever compute_loss is found: an imported unsloth has already wrapped its copy.
+    owner = next(k for k in RewardTrainer.__mro__ if "compute_loss" in k.__dict__)
+    function = owner.__dict__["compute_loss"]
+    while getattr(function, "_unsloth_dpo_prefix_share", False):
+        function = function.__wrapped__
+    assert function.__qualname__ in (
+        "RewardTrainer.compute_loss",
+        "_UnslothRewardTrainer.compute_loss",
+    )
+    base = type(owner.__name__, (owner,), {"compute_loss": function})
+    cls = type("UnslothRewardTrainer", (base,), {})
+    assert dps.wrap_reward_trainer(cls) == ["compute_loss"]
+    assert cls.__dict__["compute_loss"] is not function
+
+    class Model(torch.nn.Module):
+        def forward(
+            self,
+            input_ids,
+            attention_mask = None,
+            use_cache = None,
+        ):
+            return types.SimpleNamespace(logits = input_ids.float().sum(-1, keepdim = True))
+
+    model = Model().eval()
+    trainer = cls.__new__(cls)
+    trainer.__dict__.update(
+        model = model,
+        args = types.SimpleNamespace(center_rewards_coefficient = None),
+        accelerator = types.SimpleNamespace(gather = lambda x: x, gather_for_metrics = lambda x: x),
+        _metrics = {"eval": __import__("collections").defaultdict(list)},
+        _total_train_tokens = 0,
+        _tp_size = 1,
+    )
+    ids = torch.tensor([[1, 2, 3], [1, 2, 4], [1, 2, 0], [1, 2, 1]])
+    loss = trainer.compute_loss(model, {"input_ids": ids, "attention_mask": torch.ones_like(ids)})
+    assert entered == [True] and torch.isfinite(loss)
+
+
+def test_reward_share_is_opt_in(monkeypatch):
+    entered = []
+
+    @contextlib.contextmanager
+    def fake_share(
+        trainer,
+        *models,
+        count_padding = False,
+    ):
+        entered.append(count_padding)
+        yield
+
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19))
+    Reward = _reward_cls(
+        "RewardTrainer.compute_loss",
+        lambda self, model, inputs: (torch.chunk(inputs, chunks = 2), model)[1],
+    )
+    monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
+    assert dps.wrap_reward_trainer(Reward) == ["compute_loss"]
+    monkeypatch.delenv("UNSLOTH_REWARD_PREFIX_SHARE", raising = False)
+    assert Reward().compute_loss("m", torch.zeros(2)) == "m" and entered == []
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
+    assert Reward().compute_loss("m", torch.zeros(2)) == "m" and entered == [True]

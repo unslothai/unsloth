@@ -58,6 +58,9 @@ class FakeLlama:
     def unload_model(self):
         self.is_loaded = self.is_active = False
 
+    def _record_matching_gpu_request(self, gpu_ids):
+        self._requested_gpu_ids = gpu_ids
+
     def _cleanup(self):
         pass
 
@@ -376,6 +379,66 @@ def test_a_slot_evicted_while_it_loads_is_torn_down(backends, monkeypatch):
     request = LoadRequest(model_path = "org/C-GGUF", alongside = True)
     assert asyncio.run(inf.load_model_gated(request, None, "s")) == "loaded"
     assert model_slots.slots == [] and not spawned[0].llama.is_active
+
+
+def test_idle_only_load_queued_behind_foreign_load_refuses_replacement(backends, monkeypatch):
+    primary, _ = backends
+    primary.unload_model()
+    model_slots.slots.clear()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    loaded = []
+
+    async def load(request, *args, **kwargs):
+        if request.model_path == "org/First":
+            entered.set()
+            await finish.wait()
+        loaded.append(request.model_path)
+        primary.model_identifier = request.model_path
+        primary.is_active = primary.is_loaded = True
+        return "loaded"
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+
+    async def visible_status(subject):
+        return InferenceStatusResponse(loading = [], loaded = [])
+
+    monkeypatch.setattr(inf, "_slot_status", visible_status)
+
+    async def run():
+        first = asyncio.create_task(
+            inf.load_model_gated(LoadRequest(model_path = "org/First"), None, "alice")
+        )
+        await asyncio.wait_for(entered.wait(), timeout = 5)
+        status = await inf.get_status("bob")
+        assert status.load_in_flight and status.loading == [] and status.loaded == []
+        picked = asyncio.create_task(
+            inf.load_model_gated(
+                LoadRequest(model_path = "org/Picked", require_idle = True), None, "bob"
+            )
+        )
+        await asyncio.sleep(0)
+        finish.set()
+        await first
+        with pytest.raises(HTTPException) as excinfo:
+            await picked
+        assert excinfo.value.status_code == 409
+
+    asyncio.run(run())
+    assert loaded == ["org/First"]
+    assert primary.model_identifier == "org/First"
+
+
+def test_idle_only_load_succeeds_on_empty_server(backends, monkeypatch):
+    primary, _ = backends
+    primary.unload_model()
+    model_slots.slots.clear()
+
+    async def load(*args, **kwargs):
+        return "loaded"
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/Picked", require_idle = True)
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
 
 
 def test_only_a_new_slot_skips_the_running_chat_check(backends, monkeypatch):
@@ -1065,6 +1128,76 @@ def test_another_quant_that_does_not_fit_replaces_its_repo_and_nothing_else(
     assert model_slots.slots == [extra, older] and older.llama.is_active
     assert _loaded()[0] == ("org/B-GGUF", "Q4_K_M")
     assert (primary.model_identifier, primary.hf_variant) == ("org/A-GGUF", "Q8_0")
+
+
+def _quant_attempts(
+    monkeypatch,
+    short_fits,
+    rejected_pins = 0,
+):
+    """Load org/A-GGUF Q8_0 beside the loaded Q4_K_M; returns the gpu_ids of each load attempt."""
+    seen = []
+    _gated_load_fakes(monkeypatch, short_fits = short_fits)
+    fake = inf._run_tracked_load_model_impl
+
+    async def load(request, *args, **kwargs):
+        nonlocal rejected_pins
+        seen.append(request.gpu_ids)
+        if request.gpu_ids and rejected_pins:
+            rejected_pins -= 1
+            raise HTTPException(status_code = 400, detail = "explicit GPU IDs unsupported")
+        inf.get_llama_cpp_backend()._requested_gpu_ids = request.gpu_ids
+        return await fake(request, *args, **kwargs)
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/A-GGUF", gguf_variant = "Q8_0", alongside = True)
+    asyncio.run(inf.load_model_gated(request, None, "s"))
+    return seen
+
+
+def test_another_quant_stays_beside_its_repo_only_on_that_quants_gpus(backends, monkeypatch):
+    primary, extra = backends
+    primary._planned_vram_mib = {1: 30000}
+    assert _quant_attempts(monkeypatch, short_fits = []) == [[1]]
+    assert _loaded()[-1] == ("org/A-GGUF", "Q8_0") and model_slots.slots[-1].request.gpu_ids == [1]
+    assert (primary.model_identifier, primary.hf_variant) == ("org/A-GGUF", "Q4_K_M")
+    # The pin is ours, not the user's: the kept quant reports Auto, so an Auto resend matches it.
+    assert model_slots.slots[-1].llama._requested_gpu_ids is None
+
+
+def test_a_rejected_pin_loads_the_quant_beside_its_repo_with_auto_placement(backends, monkeypatch):
+    primary, extra = backends
+    primary._planned_vram_mib = {1: 30000}
+    assert _quant_attempts(monkeypatch, short_fits = [], rejected_pins = 1) == [[1], None]
+    assert _loaded()[-1] == ("org/A-GGUF", "Q8_0")
+    assert (primary.model_identifier, primary.hf_variant) == ("org/A-GGUF", "Q4_K_M")
+
+
+def test_another_quant_short_on_its_repos_gpus_replaces_it_with_auto_placement(
+    backends, monkeypatch
+):
+    primary, extra = backends
+    primary._planned_vram_mib = {1: 30000}
+    # Short on GPU 1 (another GPU may have room): replace the loaded quant, placed by Auto.
+    assert _quant_attempts(monkeypatch, short_fits = [1]) == [[1], None]
+    assert (primary.model_identifier, primary.hf_variant) == ("org/A-GGUF", "Q8_0")
+    assert model_slots.slots == [extra]
+
+
+@pytest.mark.parametrize("case", ["kill_switch", "user_pin", "unpriced", "other_model"])
+def test_a_beside_load_keeps_its_placement_outside_the_quant_switch(backends, monkeypatch, case):
+    primary, extra = backends
+    primary._planned_vram_mib = {} if case == "unpriced" else {1: 30000}
+    if case == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_QUANT_BESIDE_ANY_GPU", "1")
+    request = LoadRequest(model_path = "org/A-GGUF", gguf_variant = "Q8_0", alongside = True)
+    if case == "user_pin":
+        request = request.model_copy(update = {"gpu_ids": [0]})
+    if case == "other_model":
+        request = LoadRequest(model_path = "org/C-GGUF", gguf_variant = "Q8_0", alongside = True)
+    slot = model_slots.ExtraSlot(FakeLlama(), FakeOrchestrator(), "owner")
+    pinned = inf._pin_quant_beside_its_repo(request, slot)
+    assert pinned is None
 
 
 def test_a_fallback_onto_a_served_quant_keeps_one_copy(backends, monkeypatch):

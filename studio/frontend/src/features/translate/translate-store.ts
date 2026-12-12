@@ -3,6 +3,12 @@
 
 import { create } from "zustand";
 import {
+  BROWSER_ACCOUNT_FENCE_KEY,
+  BROWSER_ACCOUNT_KEY,
+  accountTransitionPending,
+  sameBrowserAccount,
+} from "@/lib/account-transition";
+import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
   suggestedTargetLanguage,
@@ -23,8 +29,17 @@ import {
   translatePromptModel,
 } from "./models";
 import {
+  addTranslateHistory,
+  clearTranslateHistory,
+  importTranslateHistory,
+  loadTranslateHistory,
+  loadTranslateModel,
+  removeTranslateHistory,
+  saveTranslateModel,
+} from "./history-api";
+import {
   type TranslateHistoryEntry,
-  addHistoryEntry,
+  addHistoryEntryUncapped,
   parseHistory,
 } from "./translate-history";
 import {
@@ -43,7 +58,7 @@ import {
 } from "./translate-text";
 
 const PREFS_KEY = "unsloth_translate_prefs";
-const HISTORY_KEY = "unsloth_translate_history";
+const LEGACY_HISTORY_KEY = "unsloth_translate_history";
 const RECENT_LANGUAGES = 3;
 export const AUTO_SOURCE = "auto";
 export const TRANSLATE_SOURCE_MAX_CHARS = 50_000;
@@ -69,6 +84,7 @@ export type TranslateError =
   | { code: "other"; message: string };
 
 type Result = {
+  clipped: boolean;
   source: string;
   from: string;
   target: string;
@@ -89,11 +105,17 @@ type TranslateState = {
   error: TranslateError | null;
   result: Result | null;
   attempt: Result | null;
-  /** The browser's storage had no room for the shown translation's history entry. */
   historyUnsaved: boolean;
+  clipped: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
-  setSource: (source: string) => void;
+  setSource: (
+    source: string,
+    opened?: boolean,
+    inputType?: string,
+    overflow?: boolean,
+    whole?: boolean,
+  ) => void;
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
   setTarget: (target: string) => void;
@@ -106,6 +128,8 @@ type TranslateState = {
   stop: () => void;
   clear: () => void;
   restore: (entry: TranslateHistoryEntry) => void;
+  syncHistory: () => Promise<void>;
+  syncModel: () => Promise<void>;
   removeHistory: (id: string) => void;
   clearHistory: () => void;
 };
@@ -171,12 +195,41 @@ function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
     : { ...prefs, from, target };
 }
 
+function usableModelId(
+  value: unknown,
+  customModel: CustomTranslateModel | null,
+): TranslateModelId | null {
+  const id = migrateTranslateModelId(value);
+  return isTranslateModelId(id) &&
+    id !== CHAT_TRANSLATE_MODEL &&
+    (id !== CUSTOM_TRANSLATE_MODEL || customModel)
+    ? id
+    : null;
+}
+
+type SharedModel = Pick<TranslatePrefs, "modelId" | "customModel">;
+const sharedModel = ({ modelId, customModel }: SharedModel): SharedModel => ({
+  modelId,
+  customModel,
+});
+const sameModel = (a: SharedModel, b: SharedModel) =>
+  JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
+let modelPicks = 0;
+let unsentPick = false;
+// What this device publishes and last saw on the account, apart from an opened History entry's model.
+let picked: SharedModel | null = null;
+let knownShared: string | null = null;
+const saveShared = async (prefs: SharedModel) => {
+  const model = picked ?? sharedModel(prefs);
+  await saveTranslateModel(model);
+  knownShared = JSON.stringify(model);
+};
+
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
   const known = (code: unknown): code is string =>
     typeof code === "string" && findTranslateLanguage(code) !== undefined;
   const customModel = parseCustomTranslateModel(saved.customModel);
-  const savedModel = migrateTranslateModelId(saved.modelId);
   return fitLanguages({
     from: known(saved.from) ? saved.from : AUTO_SOURCE,
     target: known(saved.target) ? saved.target : suggestedTarget(),
@@ -187,12 +240,7 @@ function loadPrefs(): TranslatePrefs {
       ? saved.recentTargets.filter(known).slice(0, RECENT_LANGUAGES)
       : [],
     modelId:
-      isTranslateModelId(savedModel) &&
-      // The menu no longer offers "the model picked in Chat".
-      savedModel !== CHAT_TRANSLATE_MODEL &&
-      (savedModel !== CUSTOM_TRANSLATE_MODEL || customModel)
-        ? savedModel
-        : DEFAULT_TRANSLATE_MODEL,
+      usableModelId(saved.modelId, customModel) ?? DEFAULT_TRANSLATE_MODEL,
     customModel,
     mode: TRANSLATE_MODES.includes(saved.mode as TranslateMode)
       ? (saved.mode as TranslateMode)
@@ -215,23 +263,100 @@ function loadPrefs(): TranslatePrefs {
   });
 }
 
-/** Drops the oldest entries until the rest fits; null when not even the newest fits, leaving storage as it was. */
-function saveHistory(
-  history: TranslateHistoryEntry[],
-): TranslateHistoryEntry[] | null {
-  const least = Math.min(1, history.length);
-  for (let keep = history.length; keep >= least; keep -= 1) {
-    const kept = history.slice(0, keep);
-    if (writeJson(HISTORY_KEY, kept)) return kept;
+function readStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function removeStorage(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    return;
+  }
+}
+
+const accountStorage = { getItem: readStorage };
+let historyAccount = readStorage(BROWSER_ACCOUNT_KEY);
+function historyAllowed(): boolean {
+  if (
+    accountTransitionPending() ||
+    readStorage(BROWSER_ACCOUNT_FENCE_KEY) ||
+    !sameBrowserAccount(historyAccount, accountStorage)
+  ) {
+    return false;
+  }
+  historyAccount = readStorage(BROWSER_ACCOUNT_KEY);
+  return true;
+}
+
+let historyQueue: Promise<unknown> = Promise.resolve();
+function queueHistory(task: () => Promise<void>): Promise<void> {
+  const run = async () => {
+    if (!historyAllowed()) return;
+    await task();
+  };
+  const next = historyQueue.then(run, run);
+  historyQueue = next.catch(() => undefined);
+  return next;
+}
+
+function mutateHistory(
+  change: (history: TranslateHistoryEntry[]) => TranslateHistoryEntry[],
+  request: () => Promise<unknown>,
+): void {
+  if (!historyAllowed()) return;
+  const show = (history: TranslateHistoryEntry[]) =>
+    useTranslateStore.setState({ history });
+  const before = useTranslateStore.getState().history;
+  const after = change(before);
+  show(after);
+  void queueHistory(async () => {
+    try {
+      const saved = await request();
+      if (historyAllowed()) show(parseHistory(saved));
+    } catch {
+      if (!historyAllowed()) return;
+      try {
+        const saved = await loadTranslateHistory();
+        if (historyAllowed()) show(parseHistory(saved));
+      } catch {
+        if (historyAllowed() && useTranslateStore.getState().history === after)
+          show(before);
+      }
+    }
+  });
+}
+
+function savedSettings(
+  raw: string | undefined,
+): Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> | null {
+  try {
+    const [modelKey, mode, tone, keepNames] = JSON.parse(raw ?? "");
+    if (
+      typeof modelKey === "string" &&
+      TRANSLATE_MODES.includes(mode) &&
+      TRANSLATE_TONES.includes(tone) &&
+      typeof keepNames === "boolean"
+    )
+      return { modelKey, mode, tone, keepNames };
+  } catch {
+    return null;
   }
   return null;
 }
 
-const storedHistory = () => parseHistory(readJson(HISTORY_KEY));
-
-function resultOf(source: string, prefs: TranslatePrefs): Result {
+function resultOf(
+  source: string,
+  prefs: TranslatePrefs,
+  clipped: boolean,
+): Result {
   return {
     source,
+    clipped,
     from: prefs.from,
     target: prefs.target,
     mode: prefs.mode,
@@ -300,9 +425,67 @@ function sameDraft(a: string, b: string): boolean {
   return common > 0 && common >= Math.min(a.length, b.length) / 2;
 }
 
+function changedRange(before: string, after: string) {
+  let start = 0;
+  while (
+    start < before.length &&
+    start < after.length &&
+    before[start] === after[start]
+  )
+    start++;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  )
+    end++;
+  return { start, end };
+}
+
+// A browser undo may group several input events. Keep only each edit's changed text.
+type DraftEdit = {
+  start: number;
+  removed: string;
+  added: string;
+  before: boolean;
+  after: boolean;
+};
+const undo: DraftEdit[] = [];
+const redo: DraftEdit[] = [];
+function resetEdits() {
+  undo.length = redo.length = 0;
+}
+
+function restoreEdit(
+  before: string,
+  next: string,
+  backwards: boolean,
+): boolean | undefined {
+  const from = backwards ? undo : redo;
+  const to = backwards ? redo : undo;
+  let text = before;
+  for (let i = from.length - 1; i >= 0; i--) {
+    const edit = from[i];
+    const [remove, insert] = backwards
+      ? [edit.added, edit.removed]
+      : [edit.removed, edit.added];
+    text =
+      text.slice(0, edit.start) +
+      insert +
+      text.slice(edit.start + remove.length);
+    if (text === next) {
+      while (from.length > i) to.push(from.pop()!);
+      return backwards ? edit.before : edit.after;
+    }
+  }
+  resetEdits();
+  return undefined;
+}
+
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
-  history: storedHistory(),
+  history: [],
   source: "",
   output: "",
   phase: null,
@@ -310,10 +493,35 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   result: null,
   attempt: null,
   historyUnsaved: false,
+  clipped: false,
   readyModels: [],
 
-  setSource: (source) => {
+  setSource: (source, opened = false, inputType, overflow = false, whole) => {
+    const { source: previous, clipped } = get();
+    // The textarea normalizes line endings on its first edit of an opened file.
+    const before = previous.replace(/\r\n?/g, "\n");
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
+    const { start, end } = changedRange(before, next);
+    const replaces =
+      !inputType?.startsWith("delete") &&
+      (whole ?? before.length - start - end > before.length / 2);
+    let cut =
+      next.trim() !== "" &&
+      (overflow || next !== source || (clipped && !opened && !replaces));
+    if (inputType === undefined || opened) {
+      resetEdits();
+    } else if (inputType === "historyUndo" || inputType === "historyRedo") {
+      cut = restoreEdit(before, next, inputType === "historyUndo") ?? cut;
+    } else {
+      redo.length = 0;
+      undo.push({
+        start,
+        removed: before.slice(start, before.length - end),
+        added: next.slice(start, next.length - end),
+        before: clipped,
+        after: cut,
+      });
+    }
     if (next.trim() === "") {
       get().stop();
       set({
@@ -322,16 +530,29 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         error: null,
         result: null,
         attempt: null,
+        clipped: cut,
       });
       return;
     }
-    set({ source: next });
+    set({ source: next, clipped: cut });
   },
 
   setPrefs: (patch) => {
-    const prefs = fitLanguages({ ...get().prefs, ...patch });
+    const before = get().prefs;
+    const prefs = fitLanguages({ ...before, ...patch });
     set({ prefs });
     writeJson(PREFS_KEY, prefs);
+    if (sameModel(prefs, before)) return;
+    modelPicks += 1;
+    picked = sharedModel(prefs);
+    void queueHistory(async () => {
+      try {
+        await saveShared(get().prefs);
+        unsentPick = false;
+      } catch {
+        unsentPick = true;
+      }
+    });
   },
 
   setFrom: (from) => {
@@ -369,12 +590,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     get().setFrom(prefs.target);
     get().setTarget(from);
     if (current) {
+      resetEdits();
       set({
         source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
         output: "",
         error: null,
         result: null,
         attempt: null,
+        clipped: result.clipped || output.length > TRANSLATE_SOURCE_MAX_CHARS,
       });
     }
   },
@@ -382,6 +605,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   outputToSource: () => {
     const { output, result, attempt, prefs, phase } = get();
     if (!output || phase) return;
+    resetEdits();
     get().setFrom((result ?? attempt)?.target ?? prefs.target);
     set({
       source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
@@ -389,6 +613,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       error: null,
       result: null,
       attempt: null,
+      clipped:
+        ((result ?? attempt)?.clipped ?? false) ||
+        output.length > TRANSLATE_SOURCE_MAX_CHARS,
     });
   },
 
@@ -404,14 +631,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
-    const { source, prefs } = get();
+    const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
     controller?.abort();
     const run = new AbortController();
     controller = run;
     const current = () => controller === run;
-    const request = resultOf(source, prefs);
+    const request = resultOf(source, prefs, clipped);
     set({
       phase: { kind: "preparing" },
       error: null,
@@ -455,44 +682,70 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (!current()) return;
       controller = null;
       const state = get();
-      // Onto the stored list, not this window's: another window may have added entries since.
-      let history = state.history;
-      let historyUnsaved = false;
-      if (state.prefs.saveHistory) {
-        const stored = storedHistory();
-        const previous = stored[0];
-        const replaces =
-          auto &&
-          previous !== undefined &&
-          previous.id === autoEntryId &&
-          previous.target === prefs.target &&
-          sameDraft(previous.source, source);
-        const rest = replaces ? stored.slice(1) : stored;
-        const added = addHistoryEntry(rest, {
-          source,
-          output,
-          target: prefs.target,
-          from: prefs.from === AUTO_SOURCE ? null : prefs.from,
-          model,
-        });
-        if (added[0] !== rest[0]) {
-          const saved = saveHistory(added);
-          if (saved) autoEntryId = auto ? added[0].id : null;
-          history = saved ?? stored;
-          historyUnsaved = saved === null;
-        } else {
-          history = stored;
-        }
-      }
       set({
         phase: null,
         output,
         result: request,
-        history,
-        historyUnsaved,
+        historyUnsaved: false,
         readyModels: state.readyModels.includes(request.modelKey)
           ? state.readyModels
           : [...state.readyModels, request.modelKey],
+      });
+      if (!state.prefs.saveHistory) return;
+      const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
+      const settings = JSON.stringify([
+        request.modelKey,
+        request.mode,
+        request.tone,
+        request.keepNames,
+        request.custom,
+      ]);
+      await queueHistory(async () => {
+        if (!get().prefs.saveHistory) return;
+        const stored = get().history;
+        const previous =
+          auto && autoEntryId
+            ? stored.find((entry) => entry.id === autoEntryId)
+            : undefined;
+        const replaces =
+          previous !== undefined &&
+          previous.target === prefs.target &&
+          previous.from === from &&
+          previous.settings === settings &&
+          sameDraft(previous.source, source);
+        const rest = replaces
+          ? stored.filter((entry) => entry.id !== previous.id)
+          : stored;
+        const added = addHistoryEntryUncapped(rest, {
+          source,
+          output,
+          target: prefs.target,
+          from,
+          model,
+          settings,
+          clipped,
+        });
+        if (added[0] === rest[0]) return;
+        const kept = new Set(added.map((entry) => entry.id));
+        try {
+          const saved = await addTranslateHistory(
+            added[0],
+            stored
+              .filter((entry) => !kept.has(entry.id))
+              .map((entry) => entry.id),
+          );
+          if (!historyAllowed()) return;
+          const history = parseHistory(saved);
+          const stays = history.some((entry) => entry.id === added[0].id);
+          if (stays) autoEntryId = auto ? added[0].id : null;
+          set({
+            history,
+            ...(!stays && get().result === request && { historyUnsaved: true }),
+          });
+        } catch {
+          if (historyAllowed() && get().result === request)
+            set({ historyUnsaved: true });
+        }
       });
     } catch (error) {
       flushOutput();
@@ -529,12 +782,43 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   clear: () => {
+    resetEdits();
     get().stop();
-    set({ source: "", output: "", error: null, result: null, attempt: null });
+    set({
+      source: "",
+      output: "",
+      error: null,
+      result: null,
+      attempt: null,
+      clipped: false,
+    });
   },
 
   restore: (entry) => {
+    resetEdits();
     get().stop();
+    const saved = savedSettings(entry.settings);
+    if (saved) {
+      const { prefs } = get();
+      const modelId =
+        saved.modelKey ===
+        translateModelKey(CUSTOM_TRANSLATE_MODEL, prefs.customModel)
+          ? CUSTOM_TRANSLATE_MODEL
+          : usableModelId(saved.modelKey, null);
+      // Local only, like the languages: opening an entry must not switch the model on other devices.
+      // A model read already in flight must not undo it either.
+      if (modelId && modelId !== prefs.modelId) modelPicks += 1;
+      picked ??= sharedModel(prefs);
+      const next = fitLanguages({
+        ...prefs,
+        mode: saved.mode,
+        tone: saved.tone,
+        keepNames: saved.keepNames,
+        ...(modelId && { modelId }),
+      });
+      set({ prefs: next });
+      writeJson(PREFS_KEY, next);
+    }
     const target = findTranslateLanguage(entry.target) ? entry.target : null;
     const from =
       entry.from && findTranslateLanguage(entry.from)
@@ -542,7 +826,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         : AUTO_SOURCE;
     if (target) get().setTarget(target);
     get().setFrom(from);
-    const attempt = resultOf(entry.source, get().prefs);
+    const clipped =
+      entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1;
+    const attempt = resultOf(entry.source, get().prefs, clipped);
     // Hy-MT2 may refuse the saved languages: the output keeps them and reads as stale, while
     // `attempt` matches the settings so translating as you type does not replace it.
     set({
@@ -552,24 +838,73 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       result: { ...attempt, from, ...(target ? { target } : {}) },
       attempt,
       historyUnsaved: false,
+      clipped,
     });
   },
 
-  removeHistory: (id) => {
-    set({
-      history:
-        saveHistory(storedHistory().filter((entry) => entry.id !== id)) ??
-        storedHistory(),
-    });
+  syncHistory: () =>
+    queueHistory(async () => {
+      const legacy = parseHistory(readJson(LEGACY_HISTORY_KEY));
+      let saved: unknown;
+      if (legacy.length) {
+        try {
+          saved = await importTranslateHistory(legacy);
+          if (!historyAllowed()) return;
+          removeStorage(LEGACY_HISTORY_KEY);
+        } catch {
+          if (!historyAllowed()) return;
+          saved = await loadTranslateHistory();
+          if (!historyAllowed()) return;
+          // Re-importing after a lost reply would undo deletes; one kept id proves it committed.
+          const ids = new Set(parseHistory(saved).map((entry) => entry.id));
+          if (legacy.some((entry) => ids.has(entry.id)))
+            removeStorage(LEGACY_HISTORY_KEY);
+        }
+      } else {
+        saved = await loadTranslateHistory();
+        if (!historyAllowed()) return;
+      }
+      set({ history: parseHistory(saved) });
+    }).catch(() => undefined),
+
+  syncModel: () => {
+    const picks = modelPicks;
+    return queueHistory(async () => {
+      const remote =
+        (await loadTranslateModel()) as Partial<SharedModel> | null;
+      if (!historyAllowed() || picks !== modelPicks) return;
+      const { prefs } = get();
+      if (unsentPick || remote == null) {
+        if (unsentPick || (picked ?? prefs).modelId !== DEFAULT_TRANSLATE_MODEL)
+          await saveShared(prefs);
+        unsentPick = false;
+        return;
+      }
+      const customModel =
+        parseCustomTranslateModel(remote.customModel) ?? prefs.customModel;
+      const modelId = usableModelId(remote.modelId, customModel);
+      if (!modelId) return;
+      const seen = JSON.stringify(sharedModel({ modelId, customModel }));
+      if (seen === knownShared) return;
+      knownShared = seen;
+      picked = sharedModel({ modelId, customModel });
+      const next = fitLanguages({ ...prefs, modelId, customModel });
+      if (sameModel(next, prefs)) return;
+      set({ prefs: next });
+      writeJson(PREFS_KEY, next);
+    }).catch(() => undefined);
   },
+
+  removeHistory: (id) =>
+    mutateHistory(
+      (history) => history.filter((entry) => entry.id !== id),
+      () => removeTranslateHistory(id),
+    ),
 
   clearHistory: () => {
-    set({ history: [] });
-    try {
-      window.localStorage.removeItem(HISTORY_KEY);
-    } catch {
-      // Nothing was stored.
-    }
+    // Unsent entries in this browser go too, or the next sync re-adds them.
+    if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
+    mutateHistory(() => [], clearTranslateHistory);
   },
 }));
 
@@ -592,12 +927,14 @@ export function translationIsStale(
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key === HISTORY_KEY || event.key === null) {
-      useTranslateStore.setState({ history: storedHistory() });
-    }
     // Another window's settings, so its next write does not undo this one's.
     if (event.key === PREFS_KEY || event.key === null) {
-      useTranslateStore.setState({ prefs: loadPrefs() });
+      const prefs = loadPrefs();
+      if (!sameModel(prefs, useTranslateStore.getState().prefs)) {
+        modelPicks += 1;
+        picked = sharedModel(prefs);
+      }
+      useTranslateStore.setState({ prefs });
     }
   });
 }

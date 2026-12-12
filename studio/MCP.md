@@ -35,6 +35,13 @@ Downloads are staged and verified before activation; failures leave the server
 disabled and can be retried with **Enable Blender MCP**. Merely opening the dialog
 or launching Unsloth Studio does not download anything.
 
+On a Studio host using its managed HTTPS tunnel, the operator can set
+`UNSLOTH_STUDIO_HOSTED_BLENDER_MCP=1` to offer scene inspection and mesh
+editing from the built-in **Blender** entry. Start the Blender Lab add-on on the
+same host at `127.0.0.1:9876`. The Studio owner enables it and approves scene
+access in chat. This mode offers typed scene tools while the local-command
+policy continues to govern Python execution and background Blender processes.
+
 ## Connect Unity, Unreal Engine, Godot, Figma or Roblox Studio
 
 These are **disabled by default** and work like Blender: open the chat's MCP menu, pick
@@ -60,6 +67,60 @@ These rows are always listed. When Unsloth Studio cannot find an editor on the b
 Like Blender, these tools run code in the editor on this computer, so they follow the same
 gate as local commands: owner only, and off while Remote access or LAN access is on.
 Advanced settings change the port. Tools are named `mcp__<id>__*` (`unity`, `unreal`, `godot`, `figma`, `roblox`).
+
+## Live 3D editor preview
+
+In a single chat on your local Studio installation, select **Editor preview**,
+choose Blender, Godot, Unity, Unreal Engine, or Roblox Studio, then download
+the adapter. Each zip contains editor-specific installation instructions.
+Start a preview in Studio and paste the pairing code into the adapter.
+
+Drag to orbit, Shift-drag to pan, or scroll to zoom. With focus on the
+viewport, use the arrow keys, Shift with the arrow keys, or **+** and **−**.
+The adapter moves the editor viewport camera. Chat scene edits continue to
+use the editor's MCP server.
+
+Local preview sessions use Studio with Remote Access off. Closing the panel
+ends the session. If you restart the editor, start a new preview and copy its
+new pairing code.
+
+For an editor running on a Studio host, start Studio with
+`UNSLOTH_STUDIO_HOSTED_EDITOR_PREVIEW=1` and its managed HTTPS tunnel. From
+loopback, the signed-in owner can create a hosted session with
+`POST /api/editor-preview/host/sessions/{editor}` and pair the returned code
+in the editor on that host. The same owner can then open **Editor preview**
+through the managed link. The adapter connects over loopback. Closing the
+remote viewport leaves the editor paired so it can be reopened.
+Hosted previews use a WebSocket for frames and camera controls, with HTTP
+polling available when the socket cannot connect. The panel follows the
+Blender, Godot, or Unity scene or the Unreal level bound to the current chat.
+
+For hosted Godot, enable **Godot MCP Native** and the Unsloth Preview adapter
+in the project. Start Godot with `UNSLOTH_GODOT_HOSTED_SCENES=1`. Bind its MCP
+server to `127.0.0.1:9080`, enable bearer-token authentication, and give
+Studio that same 64-character hexadecimal token in
+`UNSLOTH_STUDIO_HOSTED_GODOT_MCP_TOKEN`. The hosted tools inspect and create
+native meshes, then save and open the current chat's scene.
+
+For hosted Unity, open a licensed project with Unity Pipeline installed. Copy
+`integrations/unity/UnslothHostedScene.cs` from the Studio backend into the
+project's `Assets/Editor` folder with the Unsloth Preview adapter. Give
+Studio the absolute Unity CLI and project paths in
+`UNSLOTH_STUDIO_HOSTED_UNITY_CLI` and `UNSLOTH_STUDIO_HOSTED_UNITY_PROJECT`.
+When starting the Editor on the host, give it the local pairing file in
+`UNSLOTH_UNITY_PAIRING_FILE`. The hosted integration uses Unity's MCP server
+for the scene command while the preview streams the active Unity Scene view.
+
+For hosted Unreal, enable **Unreal MCP** and **Python Editor Script Plugin**
+in the editor project. Install `integrations/unreal/unsloth_hosted_scene.py`
+from the Studio backend into the project's `Content/Python` folder and call
+`unsloth_hosted_scene.register_when_ready()` from `init_unreal.py`. Set Unreal
+MCP to listen on `127.0.0.1:8000` with a dedicated private `ServerUrlPath` in
+the form `/mcp-` followed by 48 random hexadecimal characters. Give Studio
+that same path in `UNSLOTH_STUDIO_HOSTED_UNREAL_MCP_ROUTE` and set
+`UNSLOTH_STUDIO_HOSTED_UNREAL_MCP=1`. A signed-in Studio owner can then enable
+Unreal MCP under the chat's MCP menu. The hosted tools inspect, create, and
+move actors and save a separate level for each chat.
 
 ## Large tool catalogs
 

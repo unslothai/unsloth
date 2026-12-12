@@ -4071,3 +4071,295 @@ def test_blank_tex_source_falls_back(html):
 )
 def test_formula_cut_off_at_end_of_page_is_kept(tail, main_content):
     assert html_to_markdown(f"<p>Then {tail}", main_content = main_content) == "Then $x+y$"
+
+
+_YOUTUBE_SHELL = (
+    "<!DOCTYPE html><html><head>"
+    "<title>Rick Astley - Never Gonna Give You Up (Official Video) - YouTube</title>"
+    '<meta name="description" content="The official video for &quot;Never Gonna Give You Up&quot;">'
+    '<meta property="og:description" content="og text">'
+    "</head><body><script>var ytInitialData = {};</script>"
+    '<div id="player"></div></body></html>'
+)
+
+
+def _youtube_transcript(**overrides):
+    from core.youtube_transcript import Transcript
+
+    fields = dict(
+        video_id = "dQw4w9WgXcQ",
+        title = "Rick Astley - Never Gonna Give You Up",
+        author = "Rick Astley",
+        length_seconds = 213,
+        language = "English",
+        language_code = "en",
+        is_generated = False,
+        text = "We're no strangers to love\nYou know the rules and so do I",
+        truncated = False,
+    )
+    fields.update(overrides)
+    return Transcript(**fields)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+    ],
+)
+def test_youtube_link_reads_the_video_transcript(monkeypatch, url):
+    from core.inference.tools import _web_search
+
+    async def fake_transcript(video_id, languages = ()):
+        assert video_id == "dQw4w9WgXcQ"
+        return _youtube_transcript()
+
+    def no_html_fetch(*args, **kwargs):
+        raise AssertionError("the watch page HTML should not be fetched")
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", fake_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", no_html_fetch)
+    out = _web_search("", url = url)
+    assert "Title: Rick Astley - Never Gonna Give You Up" in out
+    assert "Channel: Rick Astley" in out
+    assert "Duration: 3:33" in out
+    assert "URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ" in out
+    assert "We're no strangers to love" in out
+
+
+def test_youtube_link_without_captions_keeps_title_and_description(monkeypatch):
+    from core.inference.tools import EMPTY_PAGE_TEXT, _web_search
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        assert url == "https://youtu.be/dQw4w9WgXcQ"
+        return None, _YOUTUBE_SHELL, "text/html; charset=utf-8"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ")
+    assert out != EMPTY_PAGE_TEXT
+    assert "Title: Rick Astley - Never Gonna Give You Up (Official Video)\n" in out
+    assert 'Description: The official video for "Never Gonna Give You Up"' in out
+
+
+def test_youtube_transcript_respects_the_website_policy(monkeypatch):
+    from core.inference.tools import _web_search
+
+    async def fake_transcript(video_id, languages = ()):
+        raise AssertionError("a blocked host must not be contacted")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return "Failed to fetch URL: HTTP 404 Not Found", "", ""
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", fake_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search(
+        "",
+        url = "https://youtu.be/dQw4w9WgXcQ",
+        website_policy = {"blockedDomains": ["youtube.com"]},
+    )
+    assert out == "Failed to fetch URL: HTTP 404 Not Found"
+
+
+@pytest.mark.parametrize(
+    "url, html",
+    [
+        ("https://app.example.com/dashboard", _YOUTUBE_SHELL),
+        (
+            "https://youtu.be/dQw4w9WgXcQ",
+            _YOUTUBE_SHELL.replace(
+                "Rick Astley - Never Gonna Give You Up (Official Video) - YouTube", " - YouTube"
+            ),
+        ),
+    ],
+)
+def test_empty_page_without_a_video_title_stays_unreadable(monkeypatch, url, html):
+    from core.inference.tools import EMPTY_PAGE_TEXT, _web_search
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return None, html, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    assert _web_search("", url = url) == EMPTY_PAGE_TEXT
+
+
+def test_stop_interrupts_a_youtube_transcript_read(monkeypatch):
+    import asyncio
+    import threading
+
+    from core.inference.tools import _web_search
+
+    async def slow_transcript(video_id, languages = ()):
+        await asyncio.sleep(30)
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        assert cancel_event.is_set()
+        return "Error: cancelled", "", ""
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", slow_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 20, cancel_event = cancel)
+    assert time.monotonic() - started < 3
+    assert out == "Error: cancelled"
+
+
+def test_slow_youtube_transcript_leaves_time_for_the_page_fetch(monkeypatch):
+    import asyncio
+
+    from core.inference.tools import _web_search
+
+    async def slow_transcript(video_id, languages = ()):
+        await asyncio.sleep(30)
+
+    remaining = []
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        remaining.append(deadline - time.monotonic())
+        return None, _YOUTUBE_SHELL, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", slow_transcript)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 4)
+    assert remaining and remaining[0] > 1.5
+    assert "Title: Rick Astley - Never Gonna Give You Up (Official Video)" in out
+
+
+@pytest.fixture
+def stalled_dns(monkeypatch):
+    import socket
+    import threading
+
+    release = threading.Event()
+
+    def stalled(*args, **kwargs):
+        release.wait(30)
+        raise socket.gaierror("stalled")
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    yield
+    release.set()
+
+
+def test_stop_interrupts_a_youtube_read_while_dns_stalls(stalled_dns):
+    import threading
+
+    from core.inference.tools import _web_search
+
+    cancel = threading.Event()
+    threading.Timer(0.5, cancel.set).start()
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 30, cancel_event = cancel)
+    assert time.monotonic() - started < 2.5
+    assert "cancel" in out.lower()
+
+
+def test_youtube_read_deadline_holds_while_dns_stalls(stalled_dns):
+    from core.inference.tools import _web_search
+
+    started = time.monotonic()
+    out = _web_search("", url = "https://youtu.be/dQw4w9WgXcQ", timeout = 4)
+    assert time.monotonic() - started < 6
+    assert "timed out" in out.lower()
+
+
+def test_stalled_youtube_dns_does_not_hold_up_shutdown():
+    import subprocess
+    import textwrap
+
+    script = textwrap.dedent(
+        f"""
+        import socket, sys, threading, time
+        sys.path.insert(0, {_BACKEND_DIR!r})
+
+        def stalled(*args, **kwargs):
+            time.sleep(30)
+            raise socket.gaierror("stalled")
+
+        socket.getaddrinfo = stalled
+        from core.inference.tools import _youtube_transcript_text
+
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert _youtube_transcript_text(url, time.monotonic() + 2, None, None) is None
+        started = time.monotonic()
+        threading._shutdown()
+        print(round(time.monotonic() - started, 1))
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output = True, text = True, timeout = 60
+    )
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip().splitlines()[-1]) < 5
+
+
+def test_reading_past_a_youtube_title_page_does_not_repeat_it(monkeypatch):
+    from core.inference.tools import _fetch_page_text
+    from core.youtube_transcript import TranscriptUnavailable
+
+    async def no_captions(video_id, languages = ()):
+        raise TranscriptUnavailable("This video has no captions.")
+
+    def fake_fetch(
+        url,
+        timeout = 30,
+        deadline = None,
+        cancel_event = None,
+        meta_out = None,
+        **kwargs,
+    ):
+        return None, _YOUTUBE_SHELL, "text/html"
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", no_captions)
+    monkeypatch.setattr("core.inference.tools._fetch_url_raw", fake_fetch)
+    out = _fetch_page_text("https://youtu.be/dQw4w9WgXcQ", start = 16000)
+    assert "Rick Astley" not in out
+    assert "past the end" in out

@@ -95,8 +95,18 @@ def h3_kohya_module(module: str) -> Optional[str]:
     return None
 
 
-# Raw H3 DiT reads fused qkv as [heads, 3, head_dim] (DiffSynth minimax_h3_dit.py); Comfy-Org repack as [3, heads, head_dim].
+# Raw H3 DiT reads fused qkv as [heads, 3, head_dim] (DiffSynth minimax_h3_dit.py); single-file repack as [3, heads, head_dim].
 _H3_HEAD_DIM = 128
+
+
+def checked_lora_alpha(alpha: float, file: str, module: str) -> float:
+    """Refuse a NaN, inf or non-positive alpha: merged into the dense weights, it would corrupt them silently."""
+    if not (math.isfinite(alpha) and alpha > 0):
+        raise ValueError(
+            f"{file}: {module} has LoRA alpha {alpha}; a LoRA alpha must be a positive number "
+            "(the adapter is scaled by alpha / rank)"
+        )
+    return alpha
 
 
 def h3_community_key_map(
@@ -304,6 +314,7 @@ def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
                 if name.startswith(prefix):
                     name = name[len(prefix) :]
                     break
+            name = h3_kohya_module(name) or name
             if _H3_CURVE_REPLACED.search(name):
                 return name
     return None
@@ -644,6 +655,7 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
                     or rank
                 )
+            alpha = checked_lora_alpha(float(alpha), Path(str(path)).name, module)
             scale = alpha / (math.sqrt(rank) if meta.get("use_rslora") else rank)
             split = (
                 _h3_community_targets(module, b, slots.get("per_head_qkv", False))
@@ -755,8 +767,11 @@ def attach_side_branch_(
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
+    from .diffusion_native_quant import NATIVE_INT8, is_native_linear
+
     modules = dict(module.named_modules())
     deltas = {}
+    native_types: set = set()
     for m, terms in read_deltas(files, family = family).items():
         layer = modules.get(m)
         # a small-M int8 layer sits inside a row-padding wrapper (diffusion_quant_pad.PadToMinM): adapt its Linear
@@ -771,8 +786,12 @@ def attach_side_branch_(
             raise ValueError(
                 f"This LoRA adapts a layer the {label} does not have ({m}); it was trained for a different model."
             )
-        if not isinstance(layer, torch.nn.Linear):
+        # native int8 (hosted W8A8 read on RDNA) adapts like the torchao int8 Linear; native fp8 stays refused
+        native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
+        if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
+        if native:
+            native_types.add(type(layer))
         want = (int(layer.out_features), int(layer.in_features))
         for a, b, _scale in terms:
             got = (int(b.shape[0]), int(a.shape[1]))
@@ -800,15 +819,21 @@ def attach_side_branch_(
     # merge requantizes the codes; the side branch never merges, so the base stays any Linear's own forward.
     from peft.tuners.lora.layer import Linear as LoraLinear
 
-    config._register_custom_module({torch.nn.Linear: LoraLinear})
+    # Native W8A8 Linears (RDNA hosted int8) are not nn.Linear subclasses: same plain branch over their own forward.
+    config._register_custom_module(
+        {torch.nn.Linear: LoraLinear, **dict.fromkeys(native_types, LoraLinear)}
+    )
     inject_adapter_in_model(config, module, adapter_name = SIDE_BRANCH_ADAPTER)
     wrapped = dict(module.named_modules())
     with torch.no_grad():
         for m, (a, b) in factors.items():
             layer = wrapped[m]
             base = layer.get_base_layer()
+            weight = getattr(base, "weight", None)
             target = dtype or (
-                base.weight.dtype if base.weight.dtype.is_floating_point else torch.bfloat16
+                weight.dtype
+                if weight is not None and weight.dtype.is_floating_point
+                else getattr(base, "compute_dtype", None) or torch.bfloat16
             )
             la, lb = layer.lora_A[SIDE_BRANCH_ADAPTER], layer.lora_B[SIDE_BRANCH_ADAPTER]
             if float(layer.scaling[SIDE_BRANCH_ADAPTER]) != 1.0:
@@ -850,14 +875,20 @@ def baked_lora_specs(pipe: Any) -> list[dict]:
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
 
 
-# ``lora_fuse`` status of a video load (the images status field, one value here): every video LoRA merges into the
-# dense bf16 denoiser at load, so a load with adapters is always fused.
 LORA_FUSE_BAKED = "baked"
+LORA_FUSE_SIDE_BRANCH = "side_branch"
+
+
+def _has_side_branch(pipe: Any) -> bool:
+    return any(
+        getattr(getattr(pipe, name, None), SIDE_BRANCH_ATTR, 0) for name in _DENOISER_COMPONENTS
+    )
 
 
 def lora_fuse_status(pipe: Any) -> Optional[str]:
-    """``baked`` when the load merged adapters into the denoiser, else None. Never raises."""
     try:
-        return LORA_FUSE_BAKED if baked_lora_names(pipe) else None
+        if not baked_lora_names(pipe):
+            return None
+        return LORA_FUSE_SIDE_BRANCH if _has_side_branch(pipe) else LORA_FUSE_BAKED
     except Exception:  # noqa: BLE001 -- status must never fail
         return None

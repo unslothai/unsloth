@@ -27,7 +27,7 @@ import {
   recommendedValuesForPick,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
-import { clampReasoningEffortToLevels } from "../provider-capabilities";
+import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
   type ReasoningEffort,
@@ -37,6 +37,7 @@ import {
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
+  reasoningEffortSaved,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
@@ -81,10 +82,12 @@ export function reasoningCapsFromLoad(resp: {
   reasoning_style?: ReasoningStyle | null;
   reasoning_effort_levels?: string[] | null;
   reasoning_prefix_groups?: Record<string, number> | null;
+  reasoning_effort_default?: string | null;
 }): {
   reasoningStyle: ReasoningStyle;
   reasoningEffortLevels: readonly ReasoningEffort[];
   reasoningPrefixGroups: Readonly<Record<string, number>> | null;
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsReasoningOff: boolean;
 } {
   const reasoningStyle: ReasoningStyle =
@@ -98,6 +101,7 @@ export function reasoningCapsFromLoad(resp: {
     reasoningStyle,
     reasoningEffortLevels,
     reasoningPrefixGroups: resp.reasoning_prefix_groups ?? null,
+    reasoningEffortDefault: (resp.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
   };
 }
@@ -267,7 +271,13 @@ export function applyActiveModelStatusToStore(
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? clampReasoningEffortToLevels(effortToClamp, reasoningEffortLevels)
+      ? reasoningEffortOnLoad(
+          effortToClamp,
+          reasoningEffortLevels,
+          status.reasoning_effort_default,
+          hydratingExistingModel &&
+            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
+        )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
@@ -480,6 +490,7 @@ export function applyActiveModelStatusToStore(
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
     reasoningEffortLevels,
     reasoningPrefixGroups: status.reasoning_prefix_groups ?? null,
+    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,
     ...(hydratingExistingModel && {
@@ -539,6 +550,7 @@ export function applyActiveModelStatusToStore(
     ...(seedLoadParams &&
       status.cache_type_kv !== undefined && {
         loadedKvCacheDtype: status.cache_type_kv,
+        loadedEffectiveKvCacheDtype: status.effective_cache_type_kv ?? status.cache_type_kv,
         ...((prevState.loadedKvCacheDtype === null ||
           hydratingExistingModel ||
           prevState.kvCacheDtype === prevState.loadedKvCacheDtype) && {
@@ -801,6 +813,7 @@ export function applyActiveModelStatusToStore(
       resolveQwenThinkingParams(
         checkpointId,
         reasoningAlwaysOn || current.reasoningEnabled,
+        status.gguf_variant,
       ),
       current.activePresetSource,
       current.presetEditedKeys,

@@ -25,6 +25,7 @@ from .utils import (
     _base_quant_state,
     get_lora_parameters,
     get_lora_parameters_bias,
+    get_lora_master_parameters_bias,
     _lora_fused_ok,
     matmul_lora,
     torch_amp_custom_fwd,
@@ -33,6 +34,7 @@ from .utils import (
 from . import rms_layernorm as _rms_layernorm
 from . import dequant_cache as _dq
 from .fp8_lora import has_fp8_dgrad
+from ..rocm_build import is_rocm_torch
 
 _is_compiling = torch.compiler.is_compiling
 
@@ -42,6 +44,18 @@ TRACE_LORA_FUNCTIONS = Version(torch.__version__) >= Version("2.11.0")
 
 def _apply(function, *args):
     return function.apply(*args)
+
+
+# torch >= 2.5; None before, where the in-place backward stays as it was.
+_KEEP_GRAPH = getattr(torch._C._autograd, "_get_current_graph_task_keep_graph", None)
+
+
+def _graph_retained():
+    """True in an eager backward under retain_graph / create_graph (a later traversal reads the saved
+    tensors again). Outside the engine torch returns True, so a direct call keeps its inputs."""
+    if _KEEP_GRAPH is None or _is_compiling():
+        return False
+    return bool(_KEEP_GRAPH())
 
 
 if not TRACE_LORA_FUNCTIONS:
@@ -185,6 +199,9 @@ def _autocast_dtype_mismatch(X):
 # Set by patch_peft_model on attention / MLP modules whose LoRA bases are float32: their fused kernels run
 # only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
 _BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
+
+# Set when an earlier sibling branch also reads this QKV input (FalconH1 Mamba); QKV must not write dX into X.
+_QKV_INPUT_SHARED = "_unsloth_fused_lora_qkv_input_shared"
 
 
 def _autocast_master_dtype(module, projs, X):
@@ -410,6 +427,91 @@ def _t(x):
     return None if x is None else x.t()
 
 
+# gfx12 bf16 GEMMs can read past operands when the inner dim is not a multiple of 64 (#22051); see _tokens_addmm_.
+_KTAIL = 64
+_KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
+_KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
+_KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
+
+
+def _ktail_device_indices():
+    """Visible ROCm gfx12 device indices, read once at import: a lazy fill in the traced backward is a graph break."""
+    if _KTAIL_OFF or not is_rocm_torch(torch):
+        return frozenset()
+    try:
+        count = torch.cuda.device_count()
+    except Exception:
+        return frozenset()
+    indices = set()
+    for index in range(count):
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+        except Exception:
+            continue
+        if arch.startswith("gfx12"):
+            indices.add(index)
+    return frozenset(indices)
+
+
+_KTAIL_DEVICES = _ktail_device_indices()
+
+
+def _ktail_pad(x):
+    if _KTAIL_OFF:
+        return False
+    if _KTAIL_FORCE:
+        return True
+    return bool(_KTAIL_DEVICES) and x.is_cuda and x.device.index in _KTAIL_DEVICES
+
+
+_KTAIL_KEEP = {}
+
+
+def _ktail_keep(t, device):
+    # Bool mask over the last _KTAIL tokens: True for the t tail tokens the aligned main GEMM misses.
+    key = (t, device)
+    keep = _KTAIL_KEEP.get(key)
+    if keep is None:
+        with torch.inference_mode(False):
+            if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+                # Captured kernels do not run now: a mask built here is valid only inside the graph.
+                return torch.arange(_KTAIL, device = device) >= (_KTAIL - t)
+            # Blocking host copy: the mask is ready before any other stream can read it from the cache.
+            keep = (torch.arange(_KTAIL) >= (_KTAIL - t)).to(device)
+        _KTAIL_KEEP[key] = keep
+    return keep
+
+
+def _tokens_addmm_(out, a, b, alpha):
+    # Device first: off-ROCm, a traced backward must not guard on the token count.
+    if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
+        return out.addmm_(a, b, alpha = alpha, beta = 0)
+    K = a.shape[1]
+    K0 = K - K % _KTAIL
+    if K0 and not _is_compiling():
+        # Tail GEMM reads the last 64 tokens in place (overlap with the main GEMM masked to 0); view must be 16-byte aligned.
+        tail_a, tail_b = a[:, K - _KTAIL :], b[K - _KTAIL :]
+        copy_a = a.shape[0] <= b.shape[1]
+        if (tail_b if copy_a else tail_a).data_ptr() % 16 == 0:
+            keep = _ktail_keep(K - K0, a.device)
+            if copy_a:
+                tail_a = torch.where(keep, tail_a, 0)
+            else:
+                tail_b = torch.where(keep[:, None], tail_b, 0)
+            out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+            out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+            return out
+    tail_a = a.new_zeros((a.shape[0], _KTAIL))
+    tail_a[:, : K - K0] = a[:, K0:]
+    tail_b = b.new_zeros((_KTAIL, b.shape[1]))
+    tail_b[: K - K0] = b[K0:]
+    # Tail first: beta = 0 initializes out, which the main GEMM (if any) accumulates onto.
+    out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+    if K0:
+        out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+    return out
+
+
 def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor.
     if not (need_A or need_B):
@@ -418,10 +520,10 @@ def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     Xd = X if mask is None else _dropout_replay(X, mask, p)
     if need_A:
         d_A = torch.empty_like(A)
-        d_A.addmm_(Xd.t(), y_dB, alpha = S, beta = 0)
+        _tokens_addmm_(d_A, Xd.t(), y_dB, S)
     if need_B:
         d_B = torch.empty_like(B)
-        d_B.addmm_(A.t() @ Xd.t(), dY, alpha = S, beta = 0)
+        _tokens_addmm_(d_B, A.t() @ Xd.t(), dY, S)
     return d_A, d_B
 
 
@@ -452,7 +554,7 @@ def _shared_lora_backward(
     if any(need_B):
         for i, (AX_, dY, B) in enumerate(zip((A_rows @ X.t()).split_with_sizes(rs, 0), dYs, Bs)):
             if need_B[i]:
-                d_Bs[i] = torch.empty_like(B).addmm_(AX_, dY, alpha = S, beta = 0)
+                d_Bs[i] = _tokens_addmm_(torch.empty_like(B), AX_, dY, S)
         # The last view keeps the whole A @ X.t() buffer alive otherwise.
         del AX_
     if _is_compiling() or torch.is_grad_enabled():
@@ -465,7 +567,7 @@ def _shared_lora_backward(
     d_As = [None] * len(As)
     if any(need_A):
         dA = dB.new_empty((A_rows.shape[0], X.shape[1]))
-        dA.addmm_(dB.t(), X, alpha = S, beta = 0)
+        _tokens_addmm_(dA, dB.t(), X, S)
         d_As = [dA_.t() if need else None for dA_, need in zip(dA.split_with_sizes(rs, 0), need_A)]
         del dA
     if dX_out is None and _is_compiling():
@@ -490,20 +592,38 @@ def _lora_traced_ok(*lora_weights, X = None):
     )
 
 
-def _mlp_fused_ok(gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype):
+def _mlp_fused_ok(
+    gateW,
+    gateW_quant,
+    upW,
+    upW_quant,
+    downW,
+    downW_quant,
+    dtype,
+    allow_fp16 = False,
+):
     # All or none: the forward and backward of one module use one order.
     return (
-        _lora_fused_ok(gateW, gateW_quant, dtype)
-        and _lora_fused_ok(upW, upW_quant, dtype)
-        and _lora_fused_ok(downW, downW_quant, dtype)
+        _lora_fused_ok(gateW, gateW_quant, dtype, allow_fp16)
+        and _lora_fused_ok(upW, upW_quant, dtype, allow_fp16)
+        and _lora_fused_ok(downW, downW_quant, dtype, allow_fp16)
     )
 
 
-def _qkv_fused_ok(QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype):
+def _qkv_fused_ok(
+    QW,
+    QW_quant,
+    KW,
+    KW_quant,
+    VW,
+    VW_quant,
+    dtype,
+    allow_fp16 = False,
+):
     return (
-        _lora_fused_ok(QW, QW_quant, dtype)
-        and _lora_fused_ok(KW, KW_quant, dtype)
-        and _lora_fused_ok(VW, VW_quant, dtype)
+        _lora_fused_ok(QW, QW_quant, dtype, allow_fp16)
+        and _lora_fused_ok(KW, KW_quant, dtype, allow_fp16)
+        and _lora_fused_ok(VW, VW_quant, dtype, allow_fp16)
     )
 
 
@@ -617,6 +737,8 @@ def block_skip_down_eligible(layer, layer_forward):
     mlp = getattr(layer, "mlp", None)
     if not _mlp_output_unobserved(layer, mlp):
         return False
+    if _has_active_dora_adapter(getattr(mlp, "down_proj", None)):
+        return False
     return all(
         _no_lora_dropout_or_bias(getattr(mlp, name, None))
         for name in ("gate_proj", "up_proj", "down_proj")
@@ -652,6 +774,244 @@ def _take_skip_down(mlp):
         return False
     _SKIP_DOWN_TLS.armed = None
     return _replay_module() is armed[0]
+
+
+# DoRA (PEFT's DoraLinearLayer) inside the fused kernels: out = c * (X W^T + s X A^T B^T), c = m / ||W + s B A||_row
+# per output feature. The norm is detached (PEFT's default), so backward is the LoRA backward of dY * c plus
+# dm = sum_tokens(dY * z) / norm. The norm comes from kernels/dora.py (factored, cached per optimizer step).
+# UNSLOTH_FUSED_DORA=0 keeps PEFT's forward for DoRA adapters.
+FUSED_DORA = os.environ.get("UNSLOTH_FUSED_DORA", "1") != "0"
+# The fused route takes the factored norm, so UNSLOTH_DORA_FACTORED_NORM=0 (PEFT's dense norm) keeps PEFT's forward.
+DORA_FACTORED_NORM = os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") != "0"
+DORA_FUSED_STATS = collections.Counter()  # fused: projection calls that ran the fused DoRA route
+
+
+def dora_blocks_fused(proj):
+    """True when proj has a DoRA adapter and the fused DoRA route is off (patch time check)."""
+    return bool(getattr(proj, "lora_magnitude_vector", None)) and not fused_dora_enabled()
+
+
+def fused_dora_enabled():
+    return FUSED_DORA and DORA_FACTORED_NORM
+
+
+def _peft_dora_layer_class():
+    try:
+        from peft.tuners.lora.dora import DoraLinearLayer
+    except Exception:
+        return None
+    return DoraLinearLayer
+
+
+def _dora_norm(
+    proj,
+    adapter,
+    A,
+    B,
+    X,
+    dtype = None,
+):
+    # dtype: PEFT's x.dtype, the block input's dtype before any autocast cast (float32 after a float32 DoRA output).
+    from . import dora as _dora
+
+    base_layer = proj.get_base_layer()
+    scaling = proj.scaling[adapter]
+    dtype = X.dtype if dtype is None else dtype
+    shape = (B.shape[0], A.shape[1])
+    norm = _dora._peek_cached_norm(
+        shape, dtype if dtype in _dora._HALF else None, X.device, A, B, base_layer, scaling, dtype
+    )
+    if norm is not None:
+        return norm
+    # The traced dequant checks the input's width: X belongs to the block (the MLP input for down_proj).
+    weight = _dora._traced_base_weight(base_layer, X.new_empty((1, A.shape[1])))
+    if weight is None:
+        if _is_compiling():
+            return None
+        w_raw = getattr(base_layer, "weight", None)
+        w_quant = _base_quant_state(base_layer, w_raw)
+        if w_raw is not None and w_raw.is_cuda and w_quant is not None and _dq._is_bnb_nf4(w_quant):
+            weight = _dq.dequantize(
+                w_raw,
+                w_quant,
+                use_global_buffer = False,
+                dtype = dtype if dtype in _dora._HALF else None,
+                rows = X.numel() // max(X.shape[-1], 1),
+            )
+        else:
+            from peft.tuners.lora import dora as peft_dora
+            weight = peft_dora.dequantize_module_weight(base_layer)
+    if (
+        not _dora._plain_2d(weight)
+        or weight.dtype not in _dora._HALF
+        or tuple(weight.shape) != shape
+    ):
+        return None
+    if dtype in _dora._HALF:
+        weight = weight.to(dtype)
+    if weight.device != X.device:
+        return None
+    return _dora._dora_weight_norm(weight, A, B, base_layer, scaling, dtype)
+
+
+def _dora_scales(
+    module,
+    projs,
+    X,
+    norm_dtype = None,
+    mlp = False,
+):
+    """Per projection (magnitude, detached norm) for an active DoRA adapter or None for plain LoRA; returns None
+    when only PEFT's forward can run the block (dropout, lora_B or base bias, fan_in_fan_out, a float32 base under
+    autocast, PEFT's eval-time DoRA cache, other variants, weights on another device)."""
+    if not fused_dora_enabled() or (_is_compiling() and not TRACE_LORA_FUNCTIONS):
+        return None
+    if module.__dict__.get(_BF16_AUTOCAST_ONLY, False) or _autocast_dtype_mismatch(X):
+        return None
+    if X.dtype not in (torch.float16, torch.bfloat16):
+        return None
+    layer_class = _peft_dora_layer_class()
+    if layer_class is None:
+        return None
+    scales = []
+    for i, proj in enumerate(projs):
+        if mlp and i == 2 and any(s is not None for s in scales):
+            # PEFT's down projection sees act(gate) * up, so its norm takes that dtype (float32 after float32
+            # DoRA gate / up outputs), not the block input's.
+            norm_dtype = torch.promote_types(*(X.dtype if s is None else s[2] for s in scales))
+        if not _has_active_dora_adapter(proj):
+            # Plain LoRA beside DoRA in the block: only the plain kind (no dropout, bias or variant).
+            if not _is_plain_lora(proj):
+                return None
+            scales.append(None)
+            continue
+        adapter = _active_lora_adapter(proj)
+        if adapter is None or _base_weight_requires_grad(proj):
+            return None
+        layer = proj.lora_magnitude_vector[adapter]
+        if type(layer) is not layer_class or getattr(layer, "fan_in_fan_out", False):
+            return None
+        if (
+            getattr(proj, "fan_in_fan_out", False)
+            or getattr(proj.get_base_layer(), "bias", None) is not None
+        ):
+            return None
+        variant = (proj.__dict__.get("lora_variant") or {}).get(adapter)
+        if variant is not None and type(variant).__name__ != "DoraLinearVariant":
+            return None
+        if not layer.training or not proj.training:
+            try:
+                from peft.tuners.lora import dora as peft_dora
+                if getattr(peft_dora, "ENABLE_DORA_CACHING", False):
+                    return None
+            except Exception:
+                return None
+        if _lora_dropout_p(proj, X, adapter) != 0.0:
+            return None
+        lora_B = proj.lora_B[adapter]
+        if lora_B.bias is not None:
+            return None
+        A, B, magnitude = proj.lora_A[adapter].weight, lora_B.weight, layer.weight
+        if not all(
+            type(t) in (torch.Tensor, torch.nn.Parameter) and t.device == X.device
+            for t in (A, B, magnitude)
+        ):
+            return None
+        norm = _dora_norm(proj, adapter, A, B, X, norm_dtype)
+        if norm is None:
+            return None
+        scales.append((magnitude, norm.detach(), _dora_out_dtype(proj, X, magnitude)))
+    if not _is_compiling():
+        DORA_FUSED_STATS["fused"] += sum(s is not None for s in scales)
+    return tuple(scales)
+
+
+# PEFT's DoRA output is promoted to the magnitude's dtype under autocast (float32 magnitude: float32 outputs, and
+# float32 silu(gate) * up). The fused route returns the same dtype. UNSLOTH_FUSED_DORA_LOWP=1 keeps the outputs and
+# the GLU in the compute dtype instead (as plain fused LoRA), slightly faster and further from PEFT's precision.
+FUSED_DORA_LOWP = os.environ.get("UNSLOTH_FUSED_DORA_LOWP", "0") == "1"
+
+
+def _dora_out_dtype(proj, X, magnitude):
+    # PEFT's bitsandbytes layers keep the promoted DoRA result under autocast and cast it back without autocast;
+    # its other Linear layers always cast back to the base output's dtype.
+    if FUSED_DORA_LOWP:
+        return X.dtype
+    if type(proj).__name__ not in ("Linear4bit", "Linear8bitLt"):
+        return X.dtype
+    device_type = "cuda" if X.is_cuda else X.device.type
+    if not torch.is_autocast_enabled(device_type):
+        return X.dtype
+    return torch.promote_types(X.dtype, magnitude.dtype)
+
+
+def _dora_acc_dtype(magnitude, norm):
+    return torch.promote_types(torch.promote_types(magnitude.dtype, norm.dtype), torch.float32)
+
+
+def _dora_factor(magnitude, norm):
+    # PEFT: magnitude / weight_norm, here in at least float32.
+    acc = _dora_acc_dtype(magnitude, norm)
+    return magnitude.to(acc) / norm.to(acc)
+
+
+def _dora_scale(
+    Z,
+    magnitude,
+    norm,
+    out_dtype = None,
+):
+    from .dora import dora_scale_forward
+    return dora_scale_forward(Z, _dora_factor(magnitude, norm), out_dtype)
+
+
+def _dora_scale_backward(
+    dY,
+    Z,
+    magnitude,
+    norm,
+    out = None,
+):
+    """(dY * c, gradient of the magnitude) for Y = Z * c, c = magnitude / norm; out may alias dY or Z."""
+    from .dora import dora_scale_backward
+
+    n = Z.shape[-1]
+    c = _dora_factor(magnitude, norm)
+    dZ, dm = dora_scale_backward(
+        dY.reshape(-1, n), Z.reshape(-1, n), c, None if out is None else out.view(-1, n)
+    )
+    return dZ, dm.div_(norm.to(dm.dtype)).to(magnitude.dtype)
+
+
+class LoRA_DoRA_Scale(torch.autograd.Function):
+    """Y = Z * (magnitude / norm) per output feature, norm constant (DoRA after a fused LoRA projection)."""
+
+    @staticmethod
+    @torch_amp_custom_fwd
+    def forward(
+        ctx,
+        Z,
+        magnitude,
+        norm,
+        out_dtype = None,
+    ):
+        ctx.save_for_backward(Z, magnitude, norm)
+        return _dora_scale(Z, magnitude, norm, out_dtype)
+
+    @staticmethod
+    @torch_amp_custom_bwd
+    def backward(ctx, dY):
+        Z, magnitude, norm = ctx.saved_tensors
+        # The saved Z is ours: dZ overwrites it unless the graph is kept for another backward.
+        out = None if _graph_retained() or _is_compiling() or not Z.is_contiguous() else Z
+        dZ, dm = _dora_scale_backward(dY, Z, magnitude, norm, out = out)
+        return dZ.view(Z.shape), (dm if _grad_needed(ctx, 1) else None), None, None
+
+
+def _dora_apply(Z, scale):
+    if scale is None:
+        return Z
+    return _apply(LoRA_DoRA_Scale, Z, scale[0], scale[1], scale[2])
 
 
 class LoRA_MLP(torch.autograd.Function):
@@ -721,18 +1081,24 @@ class LoRA_MLP(torch.autograd.Function):
         upBias = None,
         downBias = None,
         replay_skip_down = False,
+        gateM = None,
+        gateN = None,
+        upM = None,
+        upN = None,
+        dora_glu = False,
+        dora_fp16 = False,
     ):
         dtype = X.dtype
 
         plain = dropout_p is None and gateBias is None and upBias is None and downBias is None
         if plain:
             fused = _mlp_fused_ok(
-                gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype
+                gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype, dora_fp16
             ) and _lora_traced_ok(gateA, gateB, upA, upB, downA, downB, X = X)
             gateXA = upXA = None
             # Eager only: traced, the shared intermediate fails the block compile (saved output aliasing).
             if fused and not _is_compiling() and gateA is not None and upA is not None:
-                gateXA, upXA = _shared_XA(X.view(-1, X.shape[-1]), (gateA, upA), dtype)
+                gateXA, upXA = _shared_XA(X.reshape(-1, X.shape[-1]), (gateA, upA), dtype)
             checked = dtype if fused else None
             e = matmul_lora(
                 X,
@@ -749,6 +1115,13 @@ class LoRA_MLP(torch.autograd.Function):
                 X, upW, upW_quant, upA, upB, upS, XA = upXA, fused = fused, fused_checked = checked
             )
             del gateXA, upXA
+            # DoRA: e and g are saved before the per-feature scale; backward rebuilds the scaled ones.
+            e_saved, g_saved = e, g
+            if not dora_glu:
+                if gateM is not None:
+                    e = _dora_scale(e, gateM, gateN)
+                if upM is not None:
+                    g = _dora_scale(g, upM, upN)
             if replay_skip_down or _is_compiling():
                 # Passed by the one compiled block replay that qualified (block_skip_down_eligible).
                 skip_down = replay_skip_down
@@ -765,11 +1138,17 @@ class LoRA_MLP(torch.autograd.Function):
                     else X.new_full(X.shape, _SKIPPED_FILL)
                 )
             else:
-                h = _forward_function(e, g)
+                if dora_glu:
+                    # float32 silu(gate) * up from the unscaled outputs, as PEFT's float32 DoRA outputs give.
+                    from .dora import dora_glu_forward
+                    h = dora_glu_forward(e, g, _dora_factor(gateM, gateN), _dora_factor(upM, upN))
+                else:
+                    h = _forward_function(e, g)
                 i = matmul_lora(
                     h, downW, downW_quant, downA, downB, downS, fused = fused, fused_checked = checked
                 )
             masks = (None, None, None)
+            e, g = e_saved, g_saved
         else:
             fused = False
             # Masks are drawn gate, up, down: the order PEFT's down(act(gate(X)) * up(X)) draws them in.
@@ -797,7 +1176,9 @@ class LoRA_MLP(torch.autograd.Function):
             downS,
             _backward_function,
         )
-        ctx.save_for_backward(gateA, gateB, upA, upB, downA, downB, X, e, g, *masks)
+        ctx.save_for_backward(
+            gateA, gateB, upA, upB, downA, downB, X, e, g, *masks, gateM, gateN, upM, upN
+        )
         # Only an opt-in UNSLOTH_RMSNORM_SAVE_OUTPUT norm marks its output; skip the check otherwise.
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
@@ -805,6 +1186,7 @@ class LoRA_MLP(torch.autograd.Function):
         ctx.fused = fused
         _record_fused(ctx, dtype if fused else None)
         ctx.global_buffer = plain
+        ctx.dora_glu = dora_glu
         return i
 
     @staticmethod
@@ -822,14 +1204,30 @@ class LoRA_MLP(torch.autograd.Function):
             downS,
             _backward_function,
         ) = ctx.custom_saved_tensors
-        gateA, gateB, upA, upB, downA, downB, X, e, g, gate_mask, up_mask, down_mask = (
-            ctx.saved_tensors
-        )
+        (
+            gateA,
+            gateB,
+            upA,
+            upB,
+            downA,
+            downB,
+            X,
+            e,
+            g,
+            gate_mask,
+            up_mask,
+            down_mask,
+            gateM,
+            gateN,
+            upM,
+            upN,
+        ) = ctx.saved_tensors
         gate_p, up_p, down_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         e = e.view(-1, e.shape[-1])
         g = g.view(-1, g.shape[-1])
         dtype = X.dtype
@@ -880,8 +1278,47 @@ class LoRA_MLP(torch.autograd.Function):
             down_mask = down_mask.view(-1, down_mask.shape[-1])
             DW.add_(_dropout_replay((dY @ downB.t()) @ downA.t(), down_mask, down_p, downS))
         del downW
-        DW, e, g = _backward_function(DW, e, g)
-        h, df, de = DW, e, g
+        # The GLU backward overwrites the saved e, g and dX may reuse X: a retained graph reads them again.
+        retained = _graph_retained()
+        dX_into_X = ctx.inplace and not retained and not _is_compiling()
+        # DoRA: the GLU reads the scaled e, g; e_z, g_z (unscaled, saved) feed the magnitude gradients.
+        e_z, g_z = e, g
+        d_gateM = d_upM = None
+        if ctx.dora_glu:
+            from .dora import dora_glu_backward
+
+            h, df, de, d_gateM, d_upM = dora_glu_backward(
+                DW,
+                e,
+                g,
+                _dora_factor(gateM, gateN),
+                _dora_factor(upM, upN),
+                inplace = not retained and not _is_compiling(),
+            )
+            d_gateM = (
+                d_gateM.div_(gateN.to(d_gateM.dtype)).to(gateM.dtype)
+                if _grad_needed(ctx, 24)
+                else None
+            )
+            d_upM = d_upM.div_(upN.to(d_upM.dtype)).to(upM.dtype) if _grad_needed(ctx, 26) else None
+            gateM = upM = None  # done
+        if gateM is not None:
+            e = _dora_scale(e, gateM, gateN)
+        elif retained and not ctx.dora_glu:
+            e = e.clone()
+        if upM is not None:
+            g = _dora_scale(g, upM, upN)
+        elif retained and not ctx.dora_glu:
+            g = g.clone()
+        if not ctx.dora_glu:
+            DW, e, g = _backward_function(DW, e, g)
+            h, df, de = DW, e, g
+        if gateM is not None:
+            de, d_gateM = _dora_scale_backward(de, e_z, gateM, gateN, out = de)
+            d_gateM = d_gateM if _grad_needed(ctx, 24) else None
+        if upM is not None:
+            df, d_upM = _dora_scale_backward(df, g_z, upM, upN, out = df)
+            d_upM = d_upM if _grad_needed(ctx, 26) else None
         if down_mask is not None:
             h = _dropout_replay(h, down_mask, down_p)
 
@@ -894,10 +1331,10 @@ class LoRA_MLP(torch.autograd.Function):
         d_downA = d_downB = None
         if need_downA:
             d_downA = torch.empty_like(downA)
-            d_downA.addmm_(h.t(), dY @ downB.t(), alpha = downS, beta = 0)
+            _tokens_addmm_(d_downA, h.t(), dY @ downB.t(), downS)
         if need_downB:
             d_downB = torch.empty_like(downB)
-            d_downB.addmm_(downA.t() @ h.t(), dY, alpha = downS, beta = 0)
+            _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(
@@ -906,7 +1343,7 @@ class LoRA_MLP(torch.autograd.Function):
                 (gateA, upA),
                 (gateB, upB),
                 gateS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_gateA, need_upA),
                 need_B = (need_gateB, need_upB),
             )
@@ -923,7 +1360,7 @@ class LoRA_MLP(torch.autograd.Function):
             d_gateBias = d_upBias = None
             d_downBias = _lora_bias_grad(dY, downS) if ctx.biases[2] else None
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_gateA),
@@ -946,6 +1383,12 @@ class LoRA_MLP(torch.autograd.Function):
                 d_gateBias,
                 d_upBias,
                 d_downBias,
+                None,
+                d_gateM,
+                None,
+                d_upM,
+                None,
+                None,
                 None,
             )
 
@@ -976,9 +1419,7 @@ class LoRA_MLP(torch.autograd.Function):
             dX = upW_quant.dgrad(df, upW)
         else:
             # Eager only: AOT autograd rejects a backward mutating a forward input that requires grad.
-            dX = _base_dgrad(
-                df, upW, upW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(df, upW, upW_quant, out = X if dX_into_X else None)
             del upW
         _add_lora_dX(dX, up_dB, upA, upS, up_mask, up_p)
 
@@ -990,7 +1431,7 @@ class LoRA_MLP(torch.autograd.Function):
         _add_lora_dX(dX, gate_dB, gateA, gateS, gate_mask, gate_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_gateA),
@@ -1014,10 +1455,101 @@ class LoRA_MLP(torch.autograd.Function):
             d_upBias,
             d_downBias,
             None,
+            d_gateM,
+            None,
+            d_upM,
+            None,
+            None,
+            None,
         )
 
 
 from .swiglu import swiglu_fg_kernel, swiglu_DWf_DW_dfg_kernel
+
+
+def _dora_route(
+    module,
+    projs,
+    X,
+    mlp = False,
+):
+    """Per projection DoRA scales when the block has an active DoRA adapter the fused kernels can run, else None."""
+    if not fused_dora_enabled() or not any(_has_active_dora_adapter(proj) for proj in projs):
+        return None
+    if any(
+        _has_multiple_active_adapters(proj) or _has_activation_fake_quantizer(proj)
+        for proj in projs
+    ):
+        return None
+    norm_dtype = X.dtype
+    if X.dtype is torch.float32:
+        # PEFT's float32 DoRA outputs make the next block's input float32; under a 16-bit autocast its matmuls
+        # run in the autocast dtype, so the fused route casts the input the same way.
+        device_type = "cuda" if X.is_cuda else X.device.type
+        if not torch.is_autocast_enabled(device_type):
+            return None
+        dtype = torch.get_autocast_dtype(device_type)
+        if dtype not in (torch.float16, torch.bfloat16):
+            return None
+        X = X.to(dtype)
+    scales = _dora_scales(module, projs, X, norm_dtype, mlp)
+    return None if scales is None else (scales, X)
+
+
+def _lora_mlp_dora(self, X, scales, forward_kernel, backward_kernel, inplace, _unsloth_skip_down):
+    """None when PEFT must run it: float32 DoRA gate / up outputs need the float32 GLU, which exists for SwiGLU with
+    DoRA on both gate and up."""
+    gate, up, down = scales
+    dora_glu = False
+    if gate is not None or up is not None:
+        if (gate or up)[2] != X.dtype:
+            if gate is None or up is None or forward_kernel is not swiglu_fg_kernel:
+                return None
+            dora_glu = True
+    gateW, gateW_quant, gateA, gateB, gateS = get_lora_parameters(self.gate_proj)
+    upW, upW_quant, upA, upB, upS = get_lora_parameters(self.up_proj)
+    downW, downW_quant, downA, downB, downS = get_lora_parameters(self.down_proj)
+    # A DoRA down projection needs its unscaled output for the magnitude gradient, so a replay keeps it.
+    skip = _take_skip_down(self) and down is None
+    if skip:
+        _SKIP_DOWN_TLS.active = True
+    try:
+        out = _apply(
+            LoRA_MLP,
+            X,
+            gateW,
+            gateW_quant,
+            gateA,
+            gateB,
+            gateS,
+            upW,
+            upW_quant,
+            upA,
+            upB,
+            upS,
+            downW,
+            downW_quant,
+            downA,
+            downB,
+            downS,
+            forward_kernel,
+            backward_kernel,
+            inplace,
+            None,
+            None,
+            None,
+            None,
+            _unsloth_skip_down and down is None,
+            *(gate[:2] if gate is not None else (None, None)),
+            *(up[:2] if up is not None else (None, None)),
+            dora_glu,
+            # PEFT's fp16 DoRA rounds the rank-r term on its own too, so fp16 takes the one-rounding order here.
+            X.dtype is torch.float16,
+        )
+    finally:
+        if skip:
+            _SKIP_DOWN_TLS.active = False
+    return _dora_apply(out, down)
 
 
 def apply_lora_mlp_swiglu(
@@ -1028,6 +1560,19 @@ def apply_lora_mlp_swiglu(
     _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
+    route = _dora_route(self, projs, X, mlp = True)
+    if route is not None:
+        out = _lora_mlp_dora(
+            self,
+            route[1],
+            route[0],
+            swiglu_fg_kernel,
+            swiglu_DWf_DW_dfg_kernel,
+            inplace,
+            _unsloth_skip_down,
+        )
+        if out is not None:
+            return out
     extras = None
     cast = None
     if not any(
@@ -1095,6 +1640,19 @@ def apply_lora_mlp_geglu_exact(
     _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
+    route = _dora_route(self, projs, X, mlp = True)
+    if route is not None:
+        out = _lora_mlp_dora(
+            self,
+            route[1],
+            route[0],
+            geglu_exact_forward_kernel,
+            geglu_exact_backward_kernel,
+            inplace,
+            _unsloth_skip_down,
+        )
+        if out is not None:
+            return out
     extras = None
     cast = None
     if not any(
@@ -1161,6 +1719,19 @@ def apply_lora_mlp_geglu_approx(
     _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
+    route = _dora_route(self, projs, X, mlp = True)
+    if route is not None:
+        out = _lora_mlp_dora(
+            self,
+            route[1],
+            route[0],
+            geglu_approx_forward_kernel,
+            geglu_approx_backward_kernel,
+            True,
+            _unsloth_skip_down,
+        )
+        if out is not None:
+            return out
     extras = None
     cast = None
     if not any(
@@ -1281,6 +1852,7 @@ class LoRA_QKV(torch.autograd.Function):
         QBias = None,
         KBias = None,
         VBias = None,
+        dora_fp16 = False,
     ):
         dtype = X.dtype
 
@@ -1288,10 +1860,10 @@ class LoRA_QKV(torch.autograd.Function):
         orig_shape = X.shape
         X_for_matmul = X
         if X.dim() == 3:
-            X_for_matmul = X.view(-1, X.shape[-1])
+            X_for_matmul = X.reshape(-1, X.shape[-1])  # a sliced X cannot be viewed flat
         if dropout_p is None and QBias is None and KBias is None and VBias is None:
             fused = _qkv_fused_ok(
-                QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype
+                QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16
             ) and _lora_traced_ok(QA, QB, KA, KB, VA, VB, X = X)
             QXA = KXA = VXA = None
             # Eager only, as in LoRA_MLP.
@@ -1365,6 +1937,7 @@ class LoRA_QKV(torch.autograd.Function):
     @torch_amp_custom_bwd
     def backward(ctx, dQ, dK, dV):
         QW, QW_quant, QS, KW, KW_quant, KS, VW, VW_quant, VS = ctx.custom_saved_tensors
+        dX_into_X = ctx.inplace and not _is_compiling() and not _graph_retained()
         (
             X,
             QA,
@@ -1379,11 +1952,12 @@ class LoRA_QKV(torch.autograd.Function):
         ) = ctx.saved_tensors
         Q_p, K_p, V_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dQ = dQ.reshape(-1, dQ.shape[-1])
         dK = dK.reshape(-1, dK.shape[-1])  # view doesn't work on K.T
         dV = dV.reshape(-1, dV.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         dtype = X.dtype
 
         QA, QB, KA, KB, VA, VB = (
@@ -1418,7 +1992,7 @@ class LoRA_QKV(torch.autograd.Function):
                 (QA, KA, VA),
                 (QB, KB, VB),
                 QS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_QA, need_KA, need_VA),
                 need_B = (need_QB, need_KB, need_VB),
             )
@@ -1431,7 +2005,7 @@ class LoRA_QKV(torch.autograd.Function):
                     _base_dgrad_accum(dX, dY_, W_, W_quant_)
                 del W_
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_QA),
@@ -1446,6 +2020,7 @@ class LoRA_QKV(torch.autograd.Function):
                 None,
                 _t(d_VA),
                 _t(d_VB),
+                None,
                 None,
                 None,
                 None,
@@ -1475,9 +2050,7 @@ class LoRA_QKV(torch.autograd.Function):
         if has_fp8_dgrad(QW_quant):
             dX = QW_quant.dgrad(dQ, QW)
         else:
-            dX = _base_dgrad(
-                dQ, QW, QW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(dQ, QW, QW_quant, out = X if dX_into_X else None)
             del QW
         _add_lora_dX(dX, q_dB, QA, QS, Q_mask, Q_p)
 
@@ -1496,7 +2069,7 @@ class LoRA_QKV(torch.autograd.Function):
         _add_lora_dX(dX, v_dB, VA, VS, V_mask, V_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_QA),
@@ -1517,6 +2090,7 @@ class LoRA_QKV(torch.autograd.Function):
             d_QBias,
             d_KBias,
             d_VBias,
+            None,
         )
 
 
@@ -1526,6 +2100,40 @@ def apply_lora_qkv(
     inplace = True,
 ):
     projs = (self.q_proj, self.k_proj, self.v_proj)
+    if self.__dict__.get(_QKV_INPUT_SHARED, False):
+        inplace = False
+    route = _dora_route(self, projs, X)
+    if route is not None:
+        scales, X = route
+        QW, QW_quant, QA, QB, QS = get_lora_parameters(self.q_proj)
+        KW, KW_quant, KA, KB, KS = get_lora_parameters(self.k_proj)
+        VW, VW_quant, VA, VB, VS = get_lora_parameters(self.v_proj)
+        Q, K, V = _apply(
+            LoRA_QKV,
+            X,
+            QW,
+            QW_quant,
+            QA,
+            QB,
+            QS,
+            KW,
+            KW_quant,
+            KA,
+            KB,
+            KS,
+            VW,
+            VW_quant,
+            VA,
+            VB,
+            VS,
+            inplace,
+            None,
+            None,
+            None,
+            None,
+            X.dtype is torch.float16,
+        )
+        return tuple(_dora_apply(Z, scale) for Z, scale in zip((Q, K, V), scales))
     extras = None
     cast = None
     if not any(
@@ -1612,12 +2220,13 @@ class LoRA_W(torch.autograd.Function):
         S,
         dropout_p = None,
         bias = None,
+        dora_fp16 = False,
     ):
         dtype = X.dtype
         fused = fused_w = False
         if dropout_p is None and bias is None:
             fused = _lora_traced_ok(A, B, X = X)
-            fused_w = fused and _lora_fused_ok(W, W_quant, dtype)
+            fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16)
             XW = matmul_lora(
                 X, W, W_quant, A, B, S, fused = fused_w, fused_checked = dtype if fused_w else None
             )
@@ -1644,9 +2253,10 @@ class LoRA_W(torch.autograd.Function):
         W, W_quant, S = ctx.custom_saved_tensors
         A, B, X, mask = ctx.saved_tensors
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])  # Must be reshape
-        X = X.reshape(-1, X.shape[-1])  # Must be reshape
+        X = X.reshape(-1, hd)
         if mask is not None:
             mask = mask.reshape(-1, hd)
         dtype = X.dtype
@@ -1685,10 +2295,18 @@ class LoRA_W(torch.autograd.Function):
             del W
             _add_lora_dX(dX, y_dB, A, S, mask, ctx.dropout_p)
 
-        return dX.view(batch, seq_len, hd), None, None, _t(d_A), _t(d_B), None, None, d_bias
+        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
 
 
 def apply_lora_o(self, X):
+    route = _dora_route(self, (self.o_proj,), X)
+    if route is not None:
+        scales, X = route
+        OW, OW_quant, OA, OB, OS = get_lora_parameters(self.o_proj)
+        return _dora_apply(
+            _apply(LoRA_W, X, OW, OW_quant, OA, OB, OS, None, None, X.dtype is torch.float16),
+            scales[0],
+        )
     extras = None
     cast = None
     if not (

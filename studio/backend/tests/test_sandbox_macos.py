@@ -150,6 +150,8 @@ def test_optional_literals_are_allowed_even_though_they_do_not_exist(profile):
     for path in backend._OPTIONAL_READ_LITERALS:
         assert path in literals, f"{path} lost its unconditional read allowance"
     assert {"/private/etc/gitconfig", "/private/etc/gitattributes"} <= literals
+    # xcode-select reads this link before /usr/bin/swift, clang or git can run.
+    assert "/private/var/select/developer_dir" in literals
     absent = [path for path in backend._OPTIONAL_READ_LITERALS if not os.path.exists(path)]
     assert absent, "no optional literal is absent here, so this test proved nothing"
 

@@ -14,20 +14,25 @@ import {
   providerSavesInFlight,
   useExternalProvidersStore,
 } from "./stores/external-providers-store";
+import { learnServedWindows } from "./served-windows";
 
 export function mergeReloadedModels(
   models: readonly string[],
   previousCatalog: readonly string[],
   catalog: readonly string[],
+  typed: readonly string[] = [],
 ): string[] {
   const known = new Set(previousCatalog);
   const live = new Set(catalog);
   const selected = new Set(models);
+  const manual = new Set(typed);
   const next = new Set([
-    ...models.filter((id) => !known.has(id) && !live.has(id)),
+    ...models.filter((id) => (!known.has(id) || manual.has(id)) && !live.has(id)),
     ...catalog.filter((id) => selected.has(id) || !known.has(id)),
   ]);
-  return next.size > 0 ? [...next] : [...catalog];
+  // Typed ids the server unloaded do not count as a runnable pick.
+  const runnable = [...next].some((id) => live.has(id) || !known.has(id));
+  return runnable ? [...next] : [...new Set([...next, ...catalog])];
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) =>
@@ -57,6 +62,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
         baseUrl: provider.baseUrl || null,
         apiKey: provider.hasApiKey ? "" : getExternalProviderApiKey(provider.id),
       });
+      if (!stopped) learnServedWindows(provider, listed);
       const catalog = [...new Set(listed.map((m) => m.id.trim()).filter(Boolean))];
       const key = `${endpoint(provider)}|${catalog.join("\n")}`;
       // A server still starting can list nothing: keep the last good selection.
@@ -74,7 +80,8 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       const previousCatalog = hasSaved
         ? (saved.available_models ?? [])
         : (latest.availableModels ?? []);
-      const models = mergeReloadedModels(previousModels, previousCatalog, catalog);
+      const manualModels = saved.manual_models ?? latest.manualModels;
+      const models = mergeReloadedModels(previousModels, previousCatalog, catalog, manualModels);
       const edited = () => {
         const row = useExternalProvidersStore.getState().providers.find((p) => p.id === provider.id);
         return row?.models !== latest.models || row?.availableModels !== latest.availableModels;
@@ -94,7 +101,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       ) {
         setProviders(
           providers.map((p) =>
-            p.id === provider.id ? { ...p, models, availableModels: catalog } : p,
+            p.id === provider.id ? { ...p, models, availableModels: catalog, manualModels } : p,
           ),
         );
       }

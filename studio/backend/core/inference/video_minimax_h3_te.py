@@ -17,6 +17,7 @@ from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests na
     build_convrot_hadamard,
     rotate_convrot_activation,
 )
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -1472,31 +1473,45 @@ def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) ->
 
 
 def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
-    """Sorted (start, end, file offset, path) of read-only mappings and private writable with ``Anonymous`` 0 kB."""
+    """Sorted (start, end, file offset, path) of file mappings MADV_DONTNEED cannot lose data on: read-only shared
+    ones, and private ones (read-only or writable) with no copy-on-write page, resident (``Anonymous``) or swapped out
+    (``Swap``: a private file mapping only swaps pages it wrote)."""
     out = []
     cur = None
+
+    def _close() -> None:
+        if cur is not None and cur[5] == 0 and cur[6] == 0:
+            out.append(tuple(cur[:4]))
+
     try:
         with open(smaps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
             for line in fh:
                 head = line.split(None, 5)
                 if head and "-" in head[0] and not head[0].endswith(":"):
+                    _close()
                     cur = None
                     if len(head) >= 6 and head[5].startswith("/"):
-                        lo, hi = head[0].split("-")
-                        cur = [
-                            int(lo, 16),
-                            int(hi, 16),
-                            int(head[2], 16),
-                            head[5].rstrip("\n"),
-                            head[1],
-                        ]
-                        if "w" not in head[1]:
-                            out.append(tuple(cur[:4]))
-                            cur = None
-                elif cur is not None and head and head[0] == "Anonymous:":
-                    if head[1] == "0" and cur[4].endswith("p"):
-                        out.append(tuple(cur[:4]))
-                    cur = None
+                        perms = head[1]
+                        if perms.endswith("s") and "w" not in perms:
+                            lo, hi = head[0].split("-")
+                            out.append(
+                                (int(lo, 16), int(hi, 16), int(head[2], 16), head[5].rstrip("\n"))
+                            )
+                        elif perms.endswith("p"):
+                            lo, hi = head[0].split("-")
+                            # [start, end, offset, path, perms, Anonymous kB, Swap kB]; unread counters stay unknown
+                            cur = [
+                                int(lo, 16),
+                                int(hi, 16),
+                                int(head[2], 16),
+                                head[5].rstrip("\n"),
+                                perms,
+                                None,
+                                None,
+                            ]
+                elif cur is not None and head and head[0] in ("Anonymous:", "Swap:"):
+                    cur[5 if head[0] == "Anonymous:" else 6] = int(head[1])
+            _close()
     except (OSError, ValueError, IndexError):
         return []
     out.sort()
@@ -1680,19 +1695,21 @@ def _mapped_page_release(mappings: list) -> Any:
     page = _mmap.PAGESIZE
     starts = [m[0] for m in mappings]
 
-    def release(host: Any) -> None:
+    def release(host: Any) -> int:
+        """Bytes handed back (0 when the tensor is not wholly on a clean file mapping or madvise refused)."""
         try:
             ptr = int(host.data_ptr())
             end = ptr + int(host.numel()) * int(host.element_size())
             i = bisect.bisect_right(starts, ptr) - 1
             if i < 0 or end > mappings[i][1]:
-                return  # not wholly on a clean file mapping: never zap anonymous or COW pages
+                return 0  # not wholly on a clean file mapping: never zap anonymous or COW pages
             lo = -(-ptr // page) * page
             hi = end // page * page
-            if hi > lo:
-                madvise(lo, hi - lo, _MADV_DONTNEED)
+            if hi > lo and madvise(lo, hi - lo, _MADV_DONTNEED) == 0:
+                return hi - lo
         except Exception:  # noqa: BLE001 -- accounting only
             pass
+        return 0
 
     return release
 
@@ -1939,8 +1956,7 @@ def h3_te_read_capture_enabled() -> bool:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

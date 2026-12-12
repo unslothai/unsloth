@@ -13,7 +13,7 @@ import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -29,6 +29,8 @@ from models.inference import ChatCompletionRequest
 from core.inference.providers import answers_decisions_only
 from hub.services.models import account_access
 from storage import chat_generation_runs_db as db
+from core.characters.cards import MAX_SHORT_CHARS
+from storage import characters_db
 from storage import providers_db
 from utils.api_errors import safe_validation_errors
 from utils.current_date_prompt_settings import (
@@ -92,6 +94,16 @@ _ENVELOPE_MAX_NODES = 20_000
 _ENVELOPE_MAX_JSON_CHARS = 1_000_000
 
 
+class AssistantRoleplay(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    kind: Literal["reply"] = "reply"
+    speakerId: str = Field(min_length = 1, max_length = characters_db.MAX_ID_CHARS)
+    speakerName: str = Field(default = "", max_length = MAX_SHORT_CHARS)
+    plan: Optional[list[Annotated[str, Field(max_length = characters_db.MAX_ID_CHARS)]]] = Field(
+        default = None, max_length = characters_db.MAX_CAST
+    )
+
+
 class CreateChatGenerationRun(BaseModel):
     model_config = ConfigDict(extra = "forbid")
     runId: str = Field(min_length = 1, max_length = 128, pattern = r"^[A-Za-z0-9_-]+$")
@@ -102,6 +114,9 @@ class CreateChatGenerationRun(BaseModel):
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py) rather than letting it finish in the background.
     stopWhenUnattended: bool = False
+    # In a character chat, who speaks in this reply. Stored on the reply when the run is made,
+    # so it survives a stop, a reload or a run that finishes with no tab open.
+    assistantRoleplay: Optional[AssistantRoleplay] = None
 
 
 def _normalized_key(key: object) -> str:
@@ -235,8 +250,9 @@ def _sanitize_request(
         _admit_tool_access,
         _messages_have_embedded_image,
         _messages_have_input_audio,
+        _message_video_urls,
         _reject_unsupported_content_parts,
-        _request_has_video,
+        _request_video_rejection,
         _studio_audio_replay_parts,
     )
 
@@ -263,7 +279,7 @@ def _sanitize_request(
     external = any(raw.get(field) not in (None, "") for field in _EXTERNAL_ROUTING_FIELDS)
     if external:
         _admit_saved_connection(raw, http_request)
-    # This turn's media stays legacy. Earlier images and recordings are detached before persistence.
+    # Earlier turns' media is detached before persistence.
     latest_user = max(
         (index for index, message in enumerate(request.messages) if message.role == "user"),
         default = 0,
@@ -275,12 +291,14 @@ def _sanitize_request(
             and (external or not _studio_audio_replay_parts(request))
         )
         or _messages_have_embedded_image(request.messages[latest_user:])
-        or _request_has_video(request)
+        or _message_video_urls(request.messages[latest_user:])
     ):
         raise HTTPException(
             status_code = 400,
             detail = "Media chat runs use the legacy streaming path",
         )
+    if rejection := _request_video_rejection(request):
+        raise HTTPException(status_code = rejection[0], detail = rejection[1])
     # UNSLOTH_STUDIO_DURABLE_TOOL_TURNS=0 hands the legacy stream the tool policy and checkpoint recall.
     from routes.inference import _checkpoint_recall_may_enable_tools, _effective_enable_tools
 
@@ -440,6 +458,11 @@ async def create_chat_generation_run(
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,
                 request_payload = sanitized,
+                roleplay = (
+                    payload.assistantRoleplay.model_dump(exclude_none = True)
+                    if payload.assistantRoleplay
+                    else None
+                ),
             )
         except db.ChatGenerationConflictError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from exc

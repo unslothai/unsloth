@@ -40,7 +40,8 @@ def _idle(
     ep,
     per_rank = None,
 ):
-    per = per_rank or max(2, -(-experts // ep))
+    # The sharder's floor (#20726): 1 with a zoo that keeps 1-expert stacks 3-D, else 2.
+    per = per_rank or max(epn._tpn().min_local_experts(), -(-experts // ep))
     return [r for r in range(ep) if min(r * per, experts) == min(r * per + per, experts)]
 
 
@@ -75,7 +76,7 @@ def test_warning_exactly_when_a_rank_holds_only_padding(family, world):
 
 
 def test_mixtral_ep8_names_ep4_with_the_same_bytes():
-    note = epn.ep_layout_note(8, 8, 8)
+    note = epn.ep_layout_note(8, 8, 8, per_rank = 2)
     assert "4 of 8 ranks hold only zero padding experts" in note, note
     assert 'UNSLOTH_PARALLEL="ep=4" (2 replicas of 4 ranks, 2 experts each)' in note, note
     assert "the same expert bytes per rank" in note, note
@@ -97,7 +98,62 @@ def test_per_expert_lists_use_their_own_layout():
 
 
 def test_no_divisor_says_so():
-    note = epn.ep_layout_note(2, 2, 2)
+    note = epn.ep_layout_note(2, 2, 2, per_rank = 2)
     assert note is not None and "No expert parallel size divides" in note, note
     assert epn.ep_size_for(2, 2) is None and epn.ep_size_for(3, 2) is None
     assert epn.ep_layout_note(1, 1, 1) is None and epn.ep_layout_note(None, 4, 4) is None
+
+
+def test_planner_needs_an_ep_that_suits_every_block_count():
+    assert epn.ep_size_for(8, 4) == 4
+    assert epn.ep_size_for([8, 6], 4) == 2
+    assert epn.ep_size_for((8, 6, 8), 8) == 2
+    assert epn.ep_size_for([8, 3], 4) is None and epn.ep_size_for([], 4) is None
+    assert epn.ep_size_for([8, "6"], 4) is None
+
+
+def test_note_names_the_padded_layer_when_the_first_block_is_fine():
+    layouts = [
+        ("model.layers.0.mlp", 8, 2),
+        ("model.layers.1.mlp", 6, 2),
+        ("model.layers.2.mlp", 8, 2),
+    ]
+    assert epn.ep_layout_note(8, 4, 4, 2) is None
+    note = epn.ep_layout_note_for_blocks(layouts, 4, 4)
+    assert note is not None, note
+    assert "ep=4 on 6 routed experts keeps 2 per rank" in note, note
+    assert "1 of 4 ranks hold only zero padding experts" in note, note
+    assert "1 of 3 MoE blocks: model.layers.1.mlp" in note, note
+    assert 'UNSLOTH_PARALLEL="ep=2" (2 replicas of 2 ranks' in note, note
+    assert "model.layers.0.mlp" not in note
+    assert epn.ep_layout_note_for_blocks([("a", 8, 2), ("b", 12, 3)], 4, 4) is None
+    single = epn.ep_layout_note_for_blocks([("a", 8, 2), ("b", 8, 2)], 8, 8)
+    assert single == epn.ep_layout_note(8, 8, 8, 2), single
+
+
+def test_block_layouts_read_every_sharded_block_in_order():
+    import torch
+
+    class Shard:
+        def __init__(self, experts, per_rank):
+            self.experts, self.per_rank = experts, per_rank
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([torch.nn.Module() for _ in range(3)])
+    for i, (e, p) in enumerate([(8, 2), (6, 2), (8, 2)]):
+        model.layers[i].__dict__["_unsloth_tp_expert_shard"] = Shard(e, p)
+    blocks = [model.layers[2], model.layers[0], model.layers[1]]
+    got = epn._ep_block_layouts(model, blocks)
+    assert got == [("layers.0", 8, 2), ("layers.1", 6, 2), ("layers.2", 8, 2)], got
+    assert "layers.1" in epn.ep_layout_note_for_blocks(got, 4, 4)
+
+
+def test_no_common_ep_names_every_block_count():
+    note = epn.ep_layout_note_for_blocks([("a", 8, 2), ("b", 3, 2)], 4, 4)
+    assert (
+        note is not None and "both the world size and every MoE block's expert count" in note
+    ), note
+    assert (
+        "No expert parallel size divides both the world size and the expert count"
+        in epn.ep_layout_note(3, 4, 4)
+    )

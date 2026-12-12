@@ -417,8 +417,7 @@ def test_training_sigmas_are_the_samplers_not_the_nominal_grid():
 
 
 def test_native_ai_toolkit_lora_names_merge_like_the_converted_weights():
-    """A LoRA on MiniMax's native modules (fused interleaved qkv, [gate; value] fc1) merged after conversion equals the
-    converter applied to the native weight with the LoRA merged first."""
+    """ai-toolkit's qkv B is in the repack layout (contiguous thirds), so it merges into the reordered weight."""
     torch = _stack()
     from core.inference import diffusion_minimax_h3_image as h3i
 
@@ -441,6 +440,16 @@ def test_native_ai_toolkit_lora_names_merge_like_the_converted_weights():
     want = {}
     for key, w in native.items():
         a, b, s = lora[key[: -len(".weight")]][0]
+        if key.endswith("qkv_proj.weight"):
+            repack = h3i.reorder_interleaved_qkv(w, heads, hd) + s * b @ a
+            prefix = "transformer_blocks.0.attn."
+            want.update(
+                zip(
+                    (prefix + n for n in ("to_q.weight", "to_k.weight", "to_v.weight")),
+                    repack.split(heads * hd),
+                )
+            )
+            continue
         want.update(dict(h3i.convert_native_transformer_tensor(key, w + s * b @ a, heads, hd)))
     state = {}
     for key, w in native.items():

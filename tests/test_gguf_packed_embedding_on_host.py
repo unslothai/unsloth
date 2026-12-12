@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+import contextlib
+
+import pytest
+import torch
+from torch import nn
+
+from unsloth.models import gguf_packed as gp
+from tests.test_gguf_packed_lora import _LAYERS, _VOCAB, _new_gguf_path, _write_llama_gguf
+
+
+def _on_host(active = True):
+    scope = getattr(gp, "gguf_input_embedding_on_host", None)
+    return contextlib.nullcontext() if scope is None else scope(active)
+
+
+def _load(path, monkeypatch, on_host):
+    from transformers import AutoModelForCausalLM
+
+    calls = []
+    decode = gp._dequantize_gguf_rows
+
+    def spy(packed, ggml_type, rows, cols, dtype, *args, **kwargs):
+        out = decode(packed, ggml_type, rows, cols, dtype, *args, **kwargs)
+        calls.append({"rows": rows, "device": kwargs.get("device"), "out": out.device.type})
+        return out
+
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", spy)
+    with gp.gguf_packed_load(), _on_host(on_host):
+        model = AutoModelForCausalLM.from_pretrained(
+            path,
+            gguf_file = "tiny.gguf",
+            dtype = torch.float32,
+            attn_implementation = "eager",
+            quantization_config = gp.gguf_packed_quantization_config(),
+        )
+    return model, calls
+
+
+def test_offloaded_embedding_is_decoded_on_the_host(tmp_path, monkeypatch):
+    _new_gguf_path()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    reference, _ = _load(tmp_path, monkeypatch, on_host = False)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: True, raising = False)
+    model, calls = _load(tmp_path, monkeypatch, on_host = True)
+
+    embed = [c for c in calls if c["rows"] == _VOCAB]
+    from unsloth.models.gguf_packed_head import packed_output_head_enabled
+
+    assert len(embed) == (1 if packed_output_head_enabled() else 2), calls
+    assert embed[0]["device"] == "cpu" and embed[0]["out"] == "cpu", embed
+    if len(embed) == 2:
+        assert embed[1]["device"] is None, "lm_head is decoded where its blocks are"
+    table = model.get_input_embeddings()
+    assert getattr(table, "_unsloth_gguf_embedding_home", None) == torch.device("cpu")
+    assert getattr(model, "_unsloth_gguf_embedding_home", None) == torch.device("cpu")
+    assert model._unsloth_gguf_packed_census.get("embedding_on_host") == "model.embed_tokens"
+    assert torch.equal(table.weight, reference.get_input_embeddings().weight)
+    ids = torch.randint(0, _VOCAB, (2, 9))
+    with torch.no_grad():
+        assert torch.equal(model(input_ids = ids).logits, reference(input_ids = ids).logits)
+
+
+def test_no_host_decode_without_offload(tmp_path, monkeypatch):
+    _new_gguf_path()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: True, raising = False)
+    model, calls = _load(tmp_path, monkeypatch, on_host = False)
+    assert all(c["device"] is None for c in calls)
+    assert not hasattr(model.get_input_embeddings(), "_unsloth_gguf_embedding_home")
+    assert "embedding_on_host" not in model._unsloth_gguf_packed_census
+
+
+def test_tied_or_host_embedding_is_not_decoded_on_the_host(monkeypatch):
+    if not hasattr(gp, "_host_decoded_input_embedding"):
+        pytest.fail("main has no host decode")
+
+    class Config:
+        def __init__(self, tied):
+            self.tie_word_embeddings = tied
+
+        def get_text_config(self):
+            return self
+
+    class Model(nn.Module):
+        def __init__(self, tied):
+            super().__init__()
+            self.config = Config(tied)
+            self.embed = nn.Embedding(4, 2)
+            self.head = nn.Linear(2, 4, bias = False)
+            if tied:
+                self.head.weight = self.embed.weight
+
+        def get_input_embeddings(self):
+            return self.embed
+
+    with gp.gguf_input_embedding_on_host(True):
+        assert gp._host_decoded_input_embedding(Model(False), None) is None
+        monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: True)
+        untied, tied = Model(False), Model(True)
+        assert gp._host_decoded_input_embedding(untied, untied.head) is untied.embed
+        assert gp._host_decoded_input_embedding(tied, tied.head) is None
+        split = Model(False)
+        split.hf_device_map = {"embed": 0, "head": 1}
+        assert gp._host_decoded_input_embedding(split, split.head) is None
+    assert gp._host_decoded_input_embedding(untied, untied.head) is None
+
+
+@pytest.mark.parametrize(
+    "mode, needed, tight, kept",
+    [
+        (True, None, None, True),
+        ("auto", None, True, True),
+        ("auto", None, False, False),
+        ("auto", True, False, True),
+        ("auto", False, True, False),
+        (False, None, None, False),
+    ],
+)
+def test_settle_keeps_or_returns_the_table(monkeypatch, mode, needed, tight, kept):
+    from unsloth.models import vision
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(8, 4)
+            self.head = nn.Linear(4, 8, bias = False)
+
+        def get_input_embeddings(self):
+            return self.embed
+
+        def get_output_embeddings(self):
+            return self.head
+
+    model = Model()
+    home = torch.device("cpu")
+    setattr(model, gp.GGUF_EMBEDDING_HOME, home)
+    seen = []
+    monkeypatch.setattr(vision, "embedding_tight_at_load", lambda *a, **k: seen.append(a) or tight)
+    moved = []
+    monkeypatch.setattr(model.embed, "to", lambda device: moved.append(device), raising = False)
+    hooked = []
+    monkeypatch.setattr(
+        vision, "offload_input_embedding", lambda m, embeddings = None: hooked.append("all")
+    )
+    monkeypatch.setattr(
+        vision, "_offload_embedding_for_room", lambda m, require_frozen: hooked.append("room")
+    )
+    assert vision.settle_gguf_host_embedding(model, mode, 64, needed = needed) is kept
+    assert not hasattr(model.embed, gp.GGUF_EMBEDDING_HOME)
+    assert not hasattr(model, gp.GGUF_EMBEDDING_HOME)
+    assert hooked == ([("room" if mode == "auto" else "all")] if kept else [])
+    assert moved == ([] if kept else [home])
+    if mode == "auto" and needed is None:
+        assert seen and seen[0][1] == 8 * 4 * 4 and seen[0][2] == home
+    assert vision.settle_gguf_host_embedding(model, mode, 64, needed = needed) is False

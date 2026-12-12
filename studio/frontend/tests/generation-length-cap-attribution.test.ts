@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   lengthStopCause,
   maxTokensIsTheLimit,
+  studioAnswerTokens,
   windowEvidenceCount,
 } from "../src/features/chat/api/generation-length.ts";
 
@@ -195,6 +196,7 @@ test("a count that leaves out reasoning does not claim a full window", () => {
     ),
     "unknown",
   );
+  assert.equal(windowEvidenceCount({ predicted_n: 9, source: "studio" }), null);
 });
 
 test("an output budget the server lowered does not claim a full window", () => {
@@ -238,4 +240,13 @@ test("a Gemini length stop is always the output limit", () => {
   assert.equal(externalStopWindow("gemini", "http://localhost:4000/v1"), null);
   assert.equal(externalStopWindow("custom", null), null);
   assert.equal(externalStopWindow(undefined, null), null);
+});
+
+test("Studio timings that rated the answer alone report the answer's token count", () => {
+  const answerOnly = { source: "studio", predicted_n: 227 };
+  assert.equal(studioAnswerTokens(answerOnly, 6307), 227);
+  // The whole reply was rated, or the timings are an engine's own.
+  assert.equal(studioAnswerTokens({ source: "studio", predicted_n: 324 }, 324), null);
+  assert.equal(studioAnswerTokens({ predicted_n: 227 }, 6307), null);
+  assert.equal(studioAnswerTokens(answerOnly, undefined), null);
 });
