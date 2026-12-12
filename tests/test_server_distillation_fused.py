@@ -789,3 +789,26 @@ def test_reverse_kl_scores_only_sampled_token(kernel, tail, overlap, monkeypatch
     )
     overridden, _, _ = _support_widths(custom, model, inputs, teacher, monkeypatch, **kw)
     assert overridden == [2]
+
+
+@pytest.mark.parametrize(
+    "beta, trainable, expect",
+    [(1.0, False, torch.float32), (1.0, True, torch.bfloat16), (0.0, False, torch.bfloat16)],
+)
+def test_reverse_kl_frozen_half_head_scores_fp32_rows(beta, trainable, expect, monkeypatch):
+    import unsloth.models._fused_rl_logprobs as frl
+
+    seen = []
+
+    def spy(rows, weight, ids, **kwargs):
+        seen.append(rows.dtype)
+        return torch.zeros(rows.shape[0], dtype = rows.dtype) + rows.sum() * 0
+
+    monkeypatch.setattr(frl, "_kernel", lambda: spy)
+    head = torch.nn.Linear(H, V, bias = False, dtype = torch.bfloat16)
+    head.weight.requires_grad_(trainable)
+    trainer = SimpleNamespace(beta = beta, temperature = 1.0, loss_add_tail = True)
+    hidden = torch.randn(2, 3, H, dtype = torch.bfloat16, requires_grad = True)
+    ids = torch.randint(0, V, (2, 3, 1))
+    usd._student_support_logps(trainer, (None, head, (None, None, None)), hidden, ids)
+    assert seen == [expect]
