@@ -57,7 +57,16 @@ def fix_scalar_splat_dtype() -> bool:
     if getattr(original, "_unsloth_result_dtype", False):
         return False
 
+    import numpy as np
+    import triton.language as tl
+
     def create_splat(self, ret_ty, arg):
+        if isinstance(ret_ty, interp.TensorHandle):
+            # Triton <= 3.2 signature (arg, shape) carries no result type: relabel bool data as int1.
+            arg, shape = ret_ty, arg
+            if np.asarray(arg.data).dtype == np.bool_ and arg.dtype != tl.int1:
+                arg = interp.TensorHandle(arg.data, tl.int1)
+            return original(self, arg, shape)
         out = original(self, ret_ty, arg)
         want = interp._get_np_dtype(ret_ty.scalar)
         if out.data.dtype != want:
