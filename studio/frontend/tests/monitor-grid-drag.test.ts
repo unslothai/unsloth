@@ -16,11 +16,9 @@ test("monitor cards reorder with pointer events, not HTML5 drag and drop", () =>
   assert.doesNotMatch(grid, /onDragStart=\{\(event\)/);
   assert.doesNotMatch(grid, /dataTransfer/);
   assert.match(grid, /onPointerDown=\{startDrag\}/);
-  // Window listeners: the reorder moves the dragged node, which drops capture.
   assert.match(grid, /window\.addEventListener\("pointermove", move\)/);
   assert.match(grid, /window\.addEventListener\("pointerup", end\)/);
   assert.match(grid, /elementsFromPoint\(pointer\.x, pointer\.y\)/);
-  // A drag cut short by leaving edit mode or unmounting stops its frame loop.
   assert.match(grid, /if \(!editing\) \{\n\s+stopDrag\.current\?\.\(\);/);
   assert.match(
     grid,

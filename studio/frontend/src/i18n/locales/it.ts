@@ -521,6 +521,7 @@ export const it = {
       requestEditsPrompt: "Modifica {name}: ",
       preview: "Anteprima",
       source: "Sorgente",
+      changes: "Modifiche",
       viewMode: "Vista del file",
       runAgain: "Esegui di nuovo",
       console: "Console",
@@ -1555,6 +1556,10 @@ export const it = {
         openMcpServers: {
           label: "Server MCP",
           description: "Configura i server MCP per questa chat",
+        },
+        openChatFiles: {
+          label: "File della chat",
+          description: "Mostra i file di questa chat",
         },
         logOut: {
           label: "Esci",
@@ -3384,6 +3389,8 @@ export const it = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Risposte" },
         thinkingTools: { title: "Ragionamento e strumenti" },
@@ -4379,6 +4386,11 @@ export const it = {
     showInChat: "Mostra nella chat",
     download: "Scarica {name}",
     saveFailed: "Impossibile salvare {name}.",
+    sortAndFilter: "Ordina e filtra",
+    allTypes: "Tutti i tipi",
+    editedOnly: "Solo file modificati",
+    edited: "Modificato",
+    resultCount: "{count} di {total}",
   },
   welcome: {
     goodToSeeYou: "Che piacere vederti",
@@ -5064,6 +5076,8 @@ export const it = {
       offloadVramBudgetGpu: "Budget VRAM GPU {index} (GiB)",
       prefetchDepth: "Profondità di prefetch",
       prefetchDepthTooltip: "Quanti livelli scaricati vengono copiati prima di quello in esecuzione. Auto parte da 1 e tiene una riserva più profonda solo se riduce in modo misurabile l'attesa delle copie.",
+      offloadExpertLoraLowerRank: "Rango LoRA ridotto per gli esperti",
+      offloadExpertLoraLowerRankTooltip: "Modelli MoE con offload automatico: quando nessun numero di livelli scaricati lascia spazio per questo rango LoRA sui livelli degli esperti, vengono addestrati al rango 8 o 4 invece di essere saltati. Stessa scala di aggiornamento, più parametri addestrabili, passi più lenti.",
       offloadPanelTitle: "Livelli scaricati",
       offloadPanelGpu: "Sulla GPU",
       offloadPanelHost: "Nella RAM di sistema",
@@ -5626,6 +5640,11 @@ export const it = {
     deleteBody: "Le chat restano nella cronologia, ma {name} non potrà più rispondere.",
     deleted: "{name} eliminato",
     deleteFailed: "Impossibile eliminare il personaggio",
+    deleteManyTitle: "Eliminare {count} personaggi?",
+    deleteManyBody: "Le chat restano nella cronologia, ma questi personaggi non potranno più rispondere.",
+    deletedMany: "{count} personaggi eliminati",
+    selectCharacter: "Seleziona {name}",
+    clearSelection: "Cancella selezione",
     allCharacters: "Tutti i personaggi",
     notFound: "Questo personaggio non esiste più.",
     profile: {

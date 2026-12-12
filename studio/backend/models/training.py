@@ -650,6 +650,14 @@ class TrainingStartRequest(BaseModel):
         le = 4096,
         description = "VRAM this run may use, in GiB; offload_layers = 'auto' sizes to it",
     )
+    offload_expert_lora_lower_rank: bool = Field(
+        False,
+        description = "With offload_layers = 'auto' on an MoE model: when no layer count leaves room for the requested "
+        "LoRA rank on the expert stacks, train them at the highest lower rank that fits (8, then 4) with the same "
+        "update scale instead of adapters on the attention / dense linears only "
+        "(UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK). More trainable parameters, slower steps. Off by default; "
+        "needs an Unsloth that applies the planned rank",
+    )
     offload_vram_gb_per_device: Optional[List[Optional[Annotated[float, Field(gt = 0, le = 4096)]]]] = (
         Field(
             None,
@@ -726,6 +734,14 @@ class TrainingStartRequest(BaseModel):
             "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
             "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
             "unless a profiler is attached"
+        ),
+    )
+    fp8_experts_keep_sm80: bool = Field(
+        False,
+        description = (
+            "On an A100 / A10 / RTX 30xx (sm80 / sm86), keep the routed experts of a block-FP8 MoE checkpoint in "
+            "FP8 for LoRA instead of dequantizing them to 16-bit (UNSLOTH_FP8_EXPERTS_KEEP_SM80). Saves memory but "
+            "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
         ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")

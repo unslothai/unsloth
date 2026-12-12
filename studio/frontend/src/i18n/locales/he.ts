@@ -534,6 +534,7 @@ export const he = {
       requestEditsPrompt: "ערוך את {name}: ",
       preview: "תצוגה מקדימה",
       source: "מקור",
+      changes: "שינויים",
       viewMode: "תצוגת קובץ",
       runAgain: "הרץ שוב",
       console: "מסוף",
@@ -976,6 +977,11 @@ export const he = {
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",
+    sortAndFilter: "מיון וסינון",
+    allTypes: "כל הסוגים",
+    editedOnly: "קבצים שנערכו בלבד",
+    edited: "נערך",
+    resultCount: "{count} מתוך {total}",
   },
   welcome: {
     goodToSeeYou: "טוב לראות אותך",
@@ -1745,6 +1751,10 @@ export const he = {
         openMcpServers: {
           label: "שרתי MCP",
           description: "הגדר שרתי MCP עבור צ'אט זה",
+        },
+        openChatFiles: {
+          label: "קבצי הצ׳אט",
+          description: "הצגת הקבצים בצ׳אט הזה",
         },
         logOut: {
           label: "התנתק",
@@ -3561,6 +3571,8 @@ export const he = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "תשובות" },
         thinkingTools: { title: "חשיבה וכלים" },
@@ -5070,6 +5082,8 @@ export const he = {
       offloadWholeCard: "הכרטיס כולו",
       prefetchDepth: "עומק טעינה מוקדמת",
       prefetchDepthTooltip: "כמה שכבות מועברות מועתקות מראש לפני השכבה שרצה. אוטומטי מתחיל ב-1 ושומר מאגר עמוק יותר רק כל עוד הוא מקצר בפועל את ההמתנה להעתקות.",
+      offloadExpertLoraLowerRank: "דרגת LoRA נמוכה יותר למומחים",
+      offloadExpertLoraLowerRankTooltip: "מודלי MoE עם העברה אוטומטית: כשאף מספר של שכבות מועברות לא משאיר מקום לדרגת LoRA זו בשכבות המומחים, הן מאומנות בדרגה 8 או 4 במקום לדלג עליהן. אותו קנה מידה לעדכון, יותר פרמטרים לאימון, צעדים איטיים יותר.",
       offloadPanelTitle: "שכבות שהועברו",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "כרטיס לא ידוע",
@@ -5628,6 +5642,11 @@ export const he = {
     deleteBody: "הצ'אטים שלה יישארו בהיסטוריה שלך, אבל {name} לא תוכל עוד להגיב בהם.",
     deleted: "{name} נמחקה",
     deleteFailed: "לא ניתן היה למחוק את הדמות",
+    deleteManyTitle: "למחוק {count} דמויות?",
+    deleteManyBody: "הצ'אטים שלהן יישארו בהיסטוריה שלך, אבל הדמויות האלה לא יוכלו עוד להגיב בהם.",
+    deletedMany: "{count} דמויות נמחקו",
+    selectCharacter: "בחירת {name}",
+    clearSelection: "ניקוי הבחירה",
     allCharacters: "כל הדמויות",
     notFound: "הדמות הזו כבר לא קיימת.",
     profile: {

@@ -736,8 +736,9 @@ def test_measured_promotion_uses_the_room_the_first_step_left(monkeypatch):
 
 
 def test_measured_promotion_counts_cached_blocks_and_longer_batches(monkeypatch):
-    """A reset peak counter still leaves the allocator's cached blocks; a first step shorter than the trainer's longest
-    batch keeps the estimate's growth to it."""
+    """A reset peak counter still leaves the allocator's cached blocks; a measured step shorter than the trainer's
+    longest batch keeps the estimate's growth to it, even after a longer first step (that one peaked before the
+    optimizer state existed, so the measured peak does not cover its length)."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     plan["reserve"] = 0
@@ -755,7 +756,10 @@ def test_measured_promotion_counts_cached_blocks_and_longer_batches(monkeypatch)
 
     ns["estimate_training_reserve_bytes"] = estimate
     state.free = 1 * GiB
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
+    trainer.state.global_step = 1
     ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"] // 4))
+    assert plan["seen"] == plan["tokens"] // 4
     trainer.state.global_step = 2
     state.free = 8 * GiB
     held = 5 * GiB
@@ -795,17 +799,23 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
 def test_measured_promotion_measures_again_after_an_evaluate(monkeypatch):
     ns, state, model, trainer = _armed(monkeypatch, cls = EvalTrainer, calls = [], state = None)
     trainer.state = types.SimpleNamespace(global_step = 0, host_demoted = 0)
+    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     state.free = 1 * GiB
     ns["_promote_host_layers_at_step"](trainer, None)
+    trainer.state.global_step = 1
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
+    assert plan["seen"] == plan["tokens"]
     trainer.state.global_step = 2
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 5 * GiB, 5 * GiB)
     ns["_promote_host_layers_at_step"](trainer, None)
     first = len(state.host_promoted)
     assert first >= 1
-    trainer.state = types.SimpleNamespace(global_step = 3, host_demoted = 0)
+    trainer.state.global_step = 3
     trainer.evaluate()
     assert state.host_demoted == 1
+    # The lengths seen before the evaluate do not describe the step measured after it.
+    assert plan["seen"] == 0 and not plan["done"]
     # The first step after the evaluate copies by the estimate; the one after it measures again.
     ns["_promote_host_layers_at_step"](trainer, None)
     n = len(state.host_promoted)
@@ -845,9 +855,10 @@ def test_measured_promotion_waits_for_a_step_of_this_run_and_reads_batch_encodin
     _measured_card(ns, state, held, held + 1 * GiB, held)
     inputs = collections.UserDict(_step_inputs(plan["tokens"] // 2))
     assert ns["_promote_host_layers_at_step"](trainer, inputs) == 0
-    assert plan["seen"] == plan["tokens"] // 2 and not plan.get("done")
+    assert plan["seen"] == 0 and not plan.get("done")
     trainer.state.global_step = 51
     assert ns["_promote_host_layers_at_step"](trainer, inputs) == 0 and not plan.get("done")
+    assert plan["seen"] == plan["tokens"] // 2
     trainer.state.global_step = 52
     state.free = 8 * GiB
     assert ns["_promote_host_layers_at_step"](trainer, inputs) == 1 and plan["done"]
@@ -863,6 +874,8 @@ def test_measured_promotion_charges_full_growth_for_an_unknown_batch(monkeypatch
     )
     state.free = 1 * GiB
     ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
+    trainer.state.global_step = 1
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"]))
     ns["_promote_host_layers_at_step"](trainer, [[1, 2, 3]])
     assert plan["seen"] == -1
     trainer.state.global_step = 2
@@ -872,3 +885,74 @@ def test_measured_promotion_charges_full_growth_for_an_unknown_batch(monkeypatch
     assert ns["_promote_host_layers_at_step"](trainer, None) == 1
     growth = (plan["tokens"] - 1) * 1024
     assert state.host_promoted == [{"cuda:0": 8 * GiB - 1 * GiB - growth - 1536 * 1024**2}]
+
+
+def test_measured_promotion_prices_growth_per_card(monkeypatch):
+    """The growth to the longest batch is estimated for the card holding the layers (its flash attention workspace),
+    not the current one."""
+    ns, state, model, trainer = _armed(monkeypatch)
+    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
+    plan["reserve"] = 0
+    devices = []
+
+    def estimate(
+        config,
+        seq_len,
+        batch_size = 1,
+        device = None,
+        **kw,
+    ):
+        devices.append(device)
+        return int(seq_len) * (2048 if device == "cuda:0" else 1024)
+
+    ns["estimate_training_reserve_bytes"] = estimate
+    state.free = 1 * GiB
+    ns["_promote_host_layers_at_step"](trainer, None)
+    trainer.state.global_step = 1
+    ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"] // 4))
+    trainer.state.global_step = 2
+    state.free = 8 * GiB
+    held = 5 * GiB
+    _measured_card(ns, state, held, held + 1 * GiB, held)
+    assert ns["_promote_host_layers_at_step"](trainer, None) == 1
+    assert set(devices) == {"cuda:0"}
+    growth = (plan["tokens"] - plan["tokens"] // 4) * 2048
+    assert state.host_promoted == [{"cuda:0": 8 * GiB - 1 * GiB - growth - 1536 * 1024**2}]
+
+
+def test_measured_promotion_retries_in_a_later_train_run(monkeypatch):
+    """A run whose card had no room measures again in the next train() (each builds a new TrainerState)."""
+    ns, state, model, trainer = _armed(monkeypatch)
+    plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
+    state.free = 1 * GiB
+    held = 5 * GiB
+    _measured_card(ns, state, held, held + 1 * GiB, held)
+    for step in (0, 1, 2):
+        trainer.state.global_step = step
+        assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"])) == 0
+    assert plan["done"] and state.host_promoted == []
+    trainer.state = types.SimpleNamespace(global_step = 0)
+    for step in (0, 1):
+        trainer.state.global_step = step
+        assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"])) == 0
+    state.free = 8 * GiB
+    trainer.state.global_step = 2
+    assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(plan["tokens"])) == 1
+
+
+def test_measured_promotion_switch_off_drops_a_pending_plan(monkeypatch):
+    """Arming again with UNSLOTH_OFFLOAD_MEASURED_PROMOTION=0 leaves no earlier plan behind to copy."""
+    ns, state, model, trainer = _armed(monkeypatch)
+    swapper = model._unsloth_block_swap
+    assert "_unsloth_measured_promotion" in swapper.__dict__
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_MEASURED_PROMOTION", "0")
+    assert ns["_arm_measured_host_promotion"](trainer) is None
+    assert "_unsloth_measured_promotion" not in swapper.__dict__
+    state.free = 1 * GiB
+    held = 5 * GiB
+    _measured_card(ns, state, held, held, held)
+    for step in (0, 1, 2):
+        trainer.state.global_step = step
+        state.free = 8 * GiB if step == 2 else 1 * GiB
+        assert ns["_promote_host_layers_at_step"](trainer, None) == 0
+    assert state.host_promoted == []

@@ -524,6 +524,7 @@ export const ru = {
       requestEditsPrompt: "Отредактируй {name}: ",
       preview: "Просмотр",
       source: "Исходный код",
+      changes: "Изменения",
       viewMode: "Вид файла",
       runAgain: "Запустить снова",
       console: "Консоль",
@@ -941,6 +942,11 @@ export const ru = {
     showInChat: "Показать в чате",
     download: "Скачать {name}",
     saveFailed: "Не удалось сохранить {name}.",
+    sortAndFilter: "Сортировка и фильтр",
+    allTypes: "Все типы",
+    editedOnly: "Только изменённые файлы",
+    edited: "Изменён",
+    resultCount: "{count} из {total}",
   },
   welcome: {
     goodToSeeYou: "Рады вас видеть",
@@ -1707,6 +1713,10 @@ export const ru = {
         openMcpServers: {
           label: "Серверы MCP",
           description: "Настроить серверы MCP для этого чата",
+        },
+        openChatFiles: {
+          label: "Файлы чата",
+          description: "Показать файлы этого чата",
         },
         logOut: {
           label: "Выйти",
@@ -3515,6 +3525,8 @@ export const ru = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Ответы" },
         thinkingTools: { title: "Размышления и инструменты" },
@@ -5030,6 +5042,8 @@ export const ru = {
       offloadVramBudgetGpu: "Бюджет видеопамяти GPU {index} (ГиБ)",
       prefetchDepth: "Глубина предзагрузки",
       prefetchDepthTooltip: "Сколько выгруженных слоёв копируется заранее. Авто начинает с 1 и держит больший запас, только если он заметно сокращает ожидание копий.",
+      offloadExpertLoraLowerRank: "Пониженный ранг LoRA для экспертов",
+      offloadExpertLoraLowerRankTooltip: "MoE-модели с автоматической выгрузкой: если ни одно число выгруженных слоёв не оставляет места для этого ранга LoRA на слоях экспертов, они обучаются с рангом 8 или 4 вместо пропуска. Тот же масштаб обновления, больше обучаемых параметров, более медленные шаги.",
       offloadPanelTitle: "Выгруженные слои",
       offloadPanelGpu: "На GPU",
       offloadPanelHost: "В оперативной памяти",
@@ -5584,6 +5598,11 @@ export const ru = {
     deleteBody: "Чаты останутся в истории, но {name} больше не сможет в них отвечать.",
     deleted: "Удалено: {name}",
     deleteFailed: "Не удалось удалить персонажа",
+    deleteManyTitle: "Удалить персонажей ({count})?",
+    deleteManyBody: "Чаты останутся в истории, но эти персонажи больше не смогут в них отвечать.",
+    deletedMany: "Удалено персонажей: {count}",
+    selectCharacter: "Выбрать {name}",
+    clearSelection: "Снять выделение",
     allCharacters: "Все персонажи",
     notFound: "Этого персонажа больше не существует.",
     profile: {

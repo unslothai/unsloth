@@ -51,7 +51,9 @@ function Unavailable({ message }: { message: string }) {
   return <p className="m-auto max-w-sm px-6 text-center text-sm text-muted-foreground">{message}</p>;
 }
 
-const WRAP_CLASS = "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0!";
+// Wrapped lines hang past the number column (w-6 + mr-4), as in chat code blocks.
+const WRAP_CLASS =
+  "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0! [&_[data-streamdown=code-block]_code>span]:ps-10 [&_[data-streamdown=code-block]_code>span]:-indent-10 [&_[data-streamdown=code-block]_code>span]:before:indent-0";
 
 function TextFile({
   blob,
@@ -61,6 +63,7 @@ function TextFile({
   scale,
   tabId,
   reloadNonce,
+  diff,
 }: {
   blob: Blob;
   name: string;
@@ -69,6 +72,7 @@ function TextFile({
   scale: number;
   tabId: string | undefined;
   reloadNonce: number;
+  diff?: string;
 }) {
   const [text, setText] = useState<string | null>(null);
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
@@ -108,6 +112,8 @@ function TextFile({
     return attachmentTextLanguage(name, null);
   }, [text, name, kind]);
   if (text === null) return <Spinner className="m-auto size-6" />;
+  const changes = Boolean(diff) && view.mode === "changes";
+  const diffView = changes ? <DiffView diff={diff ?? ""} scale={scale} wrap={view.wrap} /> : null;
   const preview = truncateAttachmentPreviewText(text);
   const source = (kind === "html" || kind === "react" || kind === "markdown") && view.mode === "source";
   const sourceView = language ? (
@@ -129,7 +135,7 @@ function TextFile({
     return (
       <>
         {previewed ? (
-          <div className={cn("size-full overflow-auto", source && "hidden")} style={{ zoom: scale }}>
+          <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ReactPreview
               onFrameReady={onFrameReady}
               source={text}
@@ -144,6 +150,7 @@ function TextFile({
           </div>
         ) : null}
         {source ? sourceView : null}
+        {diffView}
       </>
     );
   }
@@ -153,7 +160,7 @@ function TextFile({
       <>
         {/* Kept mounted behind the source, so the console keeps its output. */}
         {previewed ? (
-          <div className={cn("size-full overflow-auto", source && "hidden")} style={{ zoom: scale }}>
+          <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ArtifactHtmlFrame
               code={text}
               onFrameReady={onFrameReady}
@@ -168,9 +175,11 @@ function TextFile({
           </div>
         ) : null}
         {source ? sourceView : null}
+        {diffView}
       </>
     );
   }
+  if (diffView) return diffView;
   if (kind === "markdown" && !source) {
     return (
       <div className="size-full overflow-auto px-6" style={{ zoom: scale }}>
@@ -185,6 +194,14 @@ function TextFile({
   return sourceView;
 }
 
+function DiffView({ diff, scale, wrap }: { diff: string; scale: number; wrap: boolean }) {
+  return (
+    <div className={cn("size-full overflow-auto", wrap && WRAP_CLASS)} style={{ zoom: scale }}>
+      <CodeSourceView code={diff} language="diff" className="px-5 py-4" />
+    </div>
+  );
+}
+
 export function FileView({
   blob,
   name,
@@ -194,6 +211,7 @@ export function FileView({
   tabId,
   reloadNonce = 0,
   saved = false,
+  diff,
 }: {
   blob: Blob;
   name: string;
@@ -203,6 +221,7 @@ export function FileView({
   tabId?: string;
   reloadNonce?: number;
   saved?: boolean;
+  diff?: string;
 }) {
   const t = useT();
   const media = plainText || saved ? null : mediaKind(name, contentType);
@@ -211,11 +230,16 @@ export function FileView({
   const src = useObjectUrl(blob, media !== null, svg);
   const [failed, setFailed] = useState(false);
   const pageTarget = useBrowserStore((state) => (tabId ? state.fileViews[tabId]?.pageTarget : undefined));
+  const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
   const dropPageTarget = useCallback(
     () => tabId && useBrowserStore.getState().setFileView(tabId, { pageTarget: null }),
     [tabId],
   );
 
+  // A sheet or an image would otherwise take the tab: Changes shows the diff in its place.
+  if (diff && view.mode === "changes" && (docKind || media)) {
+    return <DiffView diff={diff} scale={scale} wrap={view.wrap} />;
+  }
   if (docKind) {
     if (blob.size > MAX_DOCUMENT_PREVIEW_BYTES) return <Unavailable message={t("library.preview.cannotPreview")} />;
     return (
@@ -268,6 +292,7 @@ export function FileView({
         scale={scale}
         tabId={tabId}
         reloadNonce={reloadNonce}
+        diff={diff}
       />
     );
   }

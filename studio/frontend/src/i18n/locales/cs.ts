@@ -547,6 +547,7 @@ export const cs = {
       requestEditsPrompt: "Upravit {name}: ",
       preview: "Náhled",
       source: "Zdroj",
+      changes: "Změny",
       viewMode: "Zobrazení souboru",
       runAgain: "Spustit znovu",
       console: "Konzole",
@@ -1038,6 +1039,11 @@ export const cs = {
     showInChat: "Zobrazit v chatu",
     download: "Stáhnout {name}",
     saveFailed: "{name} se nepodařilo uložit.",
+    sortAndFilter: "Řazení a filtr",
+    allTypes: "Všechny typy",
+    editedOnly: "Jen upravené soubory",
+    edited: "Upraveno",
+    resultCount: "{count} z {total}",
   },
   welcome: {
     goodToSeeYou: "Je fajn vás vidět",
@@ -1839,6 +1845,10 @@ export const cs = {
         openMcpServers: {
           label: "Servery MCP",
           description: "Nakonfigurovat servery MCP pro tento chat",
+        },
+        openChatFiles: {
+          label: "Soubory chatu",
+          description: "Zobrazit soubory v tomto chatu",
         },
         logOut: {
           label: "Odhlásit se",
@@ -3746,6 +3756,8 @@ export const cs = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpovědi" },
         thinkingTools: { title: "Přemýšlení a nástroje" },
@@ -5337,6 +5349,8 @@ export const cs = {
       prefetchDepth: "Hloubka předběžného načítání",
       prefetchDepthTooltip:
         "Kolik odložených vrstev se kopíruje dopředu před právě běžící vrstvou. Režim Automaticky začíná na 1 a hlubší zásobník udržuje jen tehdy, když měřitelně zkracuje čekání na kopírování.",
+      offloadExpertLoraLowerRank: "Nižší LoRA rank expertů",
+      offloadExpertLoraLowerRankTooltip: "Modely MoE s automatickým odkládáním: když žádný počet odložených vrstev nenechá místo pro tento LoRA rank na expertních vrstvách, trénují se s rankem 8 nebo 4 místo vynechání. Stejné měřítko aktualizace, více trénovatelných parametrů, pomalejší kroky.",
       offloadPanelTitle: "Odložené vrstvy",
       offloadPanelGpu: "V GPU",
       offloadPanelHost: "V systémové RAM",
@@ -5917,6 +5931,11 @@ export const cs = {
     deleteBody: "Chaty zůstanou ve vaší historii, ale {name} v nich už nebude moci odpovídat.",
     deleted: "Smazáno: {name}",
     deleteFailed: "Postavu se nepodařilo smazat",
+    deleteManyTitle: "Smazat postavy ({count})?",
+    deleteManyBody: "Chaty zůstanou ve vaší historii, ale tyto postavy v nich už nebudou moci odpovídat.",
+    deletedMany: "Smazané postavy: {count}",
+    selectCharacter: "Vybrat {name}",
+    clearSelection: "Zrušit výběr",
     allCharacters: "Všechny postavy",
     notFound: "Tato postava už neexistuje.",
     profile: {

@@ -108,6 +108,25 @@ def test_wan_fused_trace_check_reads_false_on_the_render_thread(parked_compile):
     assert parked_compile == {"global": True, "thread": True}
 
 
+def test_ltx25_row_index_path_engages_while_another_thread_compiles(monkeypatch, parked_compile):
+    from core.inference import video_ltx25 as lx
+
+    monkeypatch.delenv("UNSLOTH_LTX25_INDEX_ROWS", raising = False)
+    mask = torch.tensor([[1, 1, 0, 1], [0, 1, 1, 0]])
+    rows = torch.arange(15.0).reshape(5, 3)
+    scattered = []
+    orig = torch.Tensor.masked_scatter_
+    monkeypatch.setattr(
+        torch.Tensor, "masked_scatter_", lambda *a, **k: scattered.append(1) or orig(*a, **k)
+    )
+    got = lx.expand_valid_rows(rows, mask, device = "cpu", dtype = torch.float32)
+    ref = torch.zeros(2, 4, 3)
+    ref[mask.bool()] = rows
+    assert torch.equal(got, ref)
+    assert scattered == []
+    assert parked_compile == {"global": True, "thread": True}
+
+
 def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
     from core.inference.diffusion_compiling import is_compiling
 
