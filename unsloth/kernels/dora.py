@@ -328,7 +328,12 @@ def _cross_term_fp32(weight, lora_A_weight):
         A_2 = torch.cat((hi.to(lowp), (A_f - hi).to(lowp)))
     else:
         A_2 = lora_A_weight.to(lowp)
-    if _MM_OUT_DTYPE and weight.is_cuda and not (lowp == torch.float16 and _fp16_accumulation()):
+    if (
+        _MM_OUT_DTYPE
+        and weight.is_cuda
+        and not (lowp == torch.float16 and _fp16_accumulation())
+        and not (lowp == torch.bfloat16 and not _bf16_mm_out_dtype(weight.device))
+    ):
         WA = torch.mm(A_2, weight.t(), out_dtype = torch.float32)
     else:
         # 16-bit values are exact in float32 (and in TF32); upcast W in bounded row chunks.
@@ -347,9 +352,18 @@ def _fp16_accumulation():
     return bool(getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False))
 
 
+def _bf16_mm_out_dtype(device):
+    # cuBLAS refuses bfloat16 inputs with a float32 output on CUDA devices with compute capability < 8.0
+    # (CUDABlas.cpp, gemm_internal<at::BFloat16, float>; e.g. T4 / V100).
+    if device.type != "cuda":
+        return True
+    return torch.cuda.get_device_capability(device)[0] >= 8
+
+
 _assume_constant = getattr(torch.compiler, "assume_constant_result", None)
 if _assume_constant is not None:
     _fp16_accumulation = _assume_constant(_fp16_accumulation)
+    _bf16_mm_out_dtype = _assume_constant(_bf16_mm_out_dtype)
 
 
 @torch.no_grad()
