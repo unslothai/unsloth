@@ -105,6 +105,7 @@ function harness(name = "ThreadContextUsageRecount") {
     setThreadContextUsage: () => {},
   };
   const world = {
+    generativeUi: "off" as "off" | "on_demand" | "auto",
     mainThreadId: "thread-a",
     thread: { isLoading: false, messages: [reply(state.contextUsage!)] },
     recounts: [] as unknown[],
@@ -160,6 +161,7 @@ function harness(name = "ThreadContextUsageRecount") {
       }, storeSource),
     }, refreshSource),
     useChatRuntimeStore,
+    useChatPreferencesStore: (selector: (snapshot: typeof world) => unknown) => selector(world),
     useGlobalSystemPromptStore: (selector: (snapshot: typeof world.globalPrompt) => unknown) =>
       selector(world.globalPrompt),
     useBrowserAgentStore,
@@ -178,6 +180,7 @@ function harness(name = "ThreadContextUsageRecount") {
       }
     },
     refreshContextUsage: (options: unknown) => {
+      if ((options as { invalidate?: boolean })?.invalidate) state.setContextUsage(null);
       world.recounts.push(options);
       return Promise.resolve();
     },
@@ -194,6 +197,34 @@ function harness(name = "ThreadContextUsageRecount") {
   };
   return { state, world, writes, render, readBranch: () => branchReader?.() };
 }
+
+test("Generative UI prompt changes invalidate exact local usage once per mode", () => {
+  const h = harness();
+  h.render();
+  for (const generativeUi of ["on_demand", "auto", "off", "auto", "on_demand", "off"] as const) {
+    h.state.contextUsage = { ...usage(42), generativeUi: h.world.generativeUi };
+    const before = h.world.recounts.length;
+    h.world.generativeUi = generativeUi;
+    h.render();
+    assert.ok(!h.state.contextUsage || h.state.contextUsage.estimated);
+    assert.equal(h.world.recounts.length, before + 1);
+    h.state.contextUsage = { ...usage(123), generativeUi };
+    h.render();
+    assert.equal(h.world.recounts.length, before + 1);
+  }
+});
+
+test("a fresh local chat reprices its prompt while external usage stays intact", () => {
+  for (const checkpoint of ["local-model", "external::provider::model"]) {
+    const h = harness();
+    h.state.activeThreadId = null;
+    h.state.params.checkpoint = checkpoint;
+    h.render();
+    h.world.generativeUi = "auto";
+    h.render();
+    assert.equal(h.world.recounts.length, checkpoint === "local-model" ? 1 : 0);
+  }
+});
 
 test("pairing a non-reasoning chat preserves its recounted usage", () => {
   const h = harness();

@@ -7246,6 +7246,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "view_image",
         # Reads, waits for or stops only the python/terminal calls this chat already started.
         "background_task",
+        # Declarative only: the frontend renders an allow-listed component library.
+        "render_openui",
         # Gated in the chat tab instead, which knows what each ref on the live page is: submits,
         # purchases, sign-ins and new sites ask there, in every permission mode.
         *BROWSER_TOOL_NAMES,
@@ -14354,6 +14356,43 @@ RENDER_HTML_TOOL = {
     },
 }
 
+# The component guide is generated from the frontend's allow-listed OpenUI
+# library (`npm run gen:openui`), so the prompt and the renderer cannot drift.
+try:
+    from .openui_prompt import OPENUI_TOOL_INSTRUCTIONS as _OPENUI_TOOL_INSTRUCTIONS
+except Exception:  # noqa: BLE001 -- a missing generated file must not break every tool
+    _OPENUI_TOOL_INSTRUCTIONS = ""
+
+_OPENUI_MAX_CHARS = 120_000
+
+RENDER_OPENUI_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "render_openui",
+        "description": (
+            "Render an interactive Generative UI directly in the chat: charts, tables, "
+            "metric cards, progress bars, calculators, dashboards and forms. Reach for it "
+            "whenever the answer is clearer as an interface, even if the user does not name "
+            "a tool; never draw a chart with ASCII art or a fenced code block when this tool "
+            "is available. Pass a complete OpenUI Lang program in ui, without markdown fences. "
+            "Write any normal explanation as Markdown in the assistant message around this call; "
+            "never put OpenUI Lang in assistant text. Call it at most once per response."
+            + (f"\n\n{_OPENUI_TOOL_INSTRUCTIONS}" if _OPENUI_TOOL_INSTRUCTIONS else "")
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ui": {
+                    "type": "string",
+                    "maxLength": _OPENUI_MAX_CHARS,
+                    "description": "A complete OpenUI Lang program.",
+                },
+            },
+            "required": ["ui"],
+        },
+    },
+}
+
 # Duplicated so the registry never imports the RAG stack.
 SEARCH_KNOWLEDGE_BASE_TOOL = {
     "type": "function",
@@ -14480,6 +14519,7 @@ ALL_TOOLS = [
     EDIT_FILE_TOOL,
     VIEW_IMAGE_TOOL,
     RENDER_HTML_TOOL,
+    RENDER_OPENUI_TOOL,
     SEARCH_KNOWLEDGE_BASE_TOOL,
     SEARCH_CONVERSATION_TOOL,
 ]
@@ -15818,6 +15858,276 @@ def _run_code_tool_backgroundable(
     )
 
 
+# Mirrors the allow-list in studio/frontend/src/features/generative-ui/library.ts.
+# The renderer is still the authority; this early pass lets the tool loop ask the
+# model to repair an invented helper before the user sees a failed card.
+_OPENUI_COMPONENTS = frozenset(
+    {
+        "Stack",
+        "Card",
+        "CardHeader",
+        "Tag",
+        "Icon",
+        "TextContent",
+        "MarkDownRenderer",
+        "Callout",
+        "Table",
+        "Col",
+        "BarChart",
+        "LineChart",
+        "Series",
+        "MetricIndicatorInline",
+        "Progress",
+        "Form",
+        "FormControl",
+        "Input",
+        "TextArea",
+        "DatePicker",
+        "Select",
+        "SelectItem",
+        "Slider",
+        "CheckBoxGroup",
+        "CheckBoxItem",
+        "RadioGroup",
+        "RadioItem",
+        "Chips",
+        "ChipItem",
+        "OptionCards",
+        "OptionCard",
+        "Button",
+        "Buttons",
+        "Action",
+    }
+)
+_OPENUI_BUILTINS = frozenset(
+    {
+        "Round",
+        "Abs",
+        "Floor",
+        "Ceil",
+        "Sum",
+        "Avg",
+        "Min",
+        "Max",
+        "Count",
+        "First",
+        "Last",
+        "Sort",
+        "Filter",
+        "ToAssistant",
+        "Pow",
+        "Fixed",
+        "Number",
+        "Divide",
+    }
+)
+_OPENUI_COMMENTS_AND_LITERALS_RE = re.compile(
+    r"""("(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?)|(?://|\#)[^\r\n]*"""
+)
+_OPENUI_SYNTAX_TOKEN_RE = re.compile(r'""|[\w$]+|[()[\]{}=+*/%?:<>!,\-]')
+_OPENUI_AT_RE = re.compile(r"@([A-Za-z_]\w*)")
+# A leading @ marks a built-in expression, checked separately.
+_OPENUI_CALL_RE = re.compile(r"(?<![@$\w])([A-Za-z_]\w*)[ \t]*\(")
+_OPENUI_ASSIGNMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=")
+_OPENUI_ROOT_CHILDREN_RE = re.compile(
+    r"(?m)^[ \t]*root[ \t]*=[ \t]*Stack[ \t]*\(\s*\[([\s,\w]+)\]\s*[,)]"
+)
+# Shape mistakes the renderer reports as type errors: named here so the model fixes them first try.
+_OPENUI_CARD_DIRECTION_RE = re.compile(
+    r'(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Card[ \t]*\([ \t]*\[[^()\r\n]*\][ \t]*,[ \t]*"(?:row|column)"'
+)
+_OPENUI_STACK_STRING_WRAP_RE = re.compile(
+    r'(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Stack[ \t]*\([^\r\n]*,[ \t]*"wrap"[ \t]*[,)]'
+)
+_OPENUI_TAG_STRING_ICON_RE = re.compile(r'\bTag[ \t]*\([ \t]*""[ \t]*,[ \t]*""[ \t]*[,)]')
+# Form takes a flat array of FormControl, not a Stack; models copy the Stack habit.
+_OPENUI_FORM_ARRAY_ARG_RE = re.compile(
+    r"(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Form[ \t]*\([^)\r\n]*,[ \t]*([A-Za-z_]\w*)[ \t]*\)"
+)
+_OPENUI_FORM_ARRAY_BUTTONS_RE = re.compile(r'\bForm[ \t]*\([ \t]*""[ \t]*,[ \t]*\[')
+
+
+def _openui_form_fields_error(code: str) -> "str | None":
+    if _OPENUI_FORM_ARRAY_BUTTONS_RE.search(code):
+        return "Form second argument must be buttons = Buttons([button]), not an array of Button"
+    for match in _OPENUI_FORM_ARRAY_ARG_RE.finditer(code):
+        name = match.group(1)
+        if not re.search(rf"(?m)^[ \t]*{re.escape(name)}[ \t]*=", code):
+            return (
+                f"Form fields references undefined variable {name}; define "
+                f"{name} = [field1, field2] as a flat array of FormControl"
+            )
+        if re.search(rf"(?m)^[ \t]*{re.escape(name)}[ \t]*=[ \t]*Stack[ \t]*\(", code):
+            return (
+                "Form fields must be a flat array such as [field1, field2] of "
+                "FormControl, not a Stack"
+            )
+    return None
+
+
+_OPENUI_STATEMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)$")
+# @Number returns null on invalid input. A comparison tests it without plotting it.
+_OPENUI_NULL_CHECK_RE = re.compile(r"[!=]=\s*\bnull\b|\bnull\b\s*[!=]=")
+_OPENUI_MISSING_VALUE_RE = re.compile(r"\b(?:null|undefined|NaN|Infinity)\b")
+
+
+def _openui_series_data(code: str) -> "list[list[str]]":
+    """Per Series call: its argument text plus the right-hand side of each statement it
+    names. One level of indirection covers the usual `values = [...]` statement."""
+    statements = dict(_OPENUI_STATEMENT_RE.findall(code))
+    out = []
+    for match in re.finditer(r"\bSeries[ \t]*\(", code):
+        depth, end = 0, len(code)
+        for index in range(match.end() - 1, len(code)):
+            depth += {"(": 1, ")": -1}.get(code[index], 0)
+            if depth == 0:
+                end = index
+                break
+        args = code[match.end() : end]
+        out.append(
+            [args] + [statements.get(name, "") for name in re.findall(r"\b[A-Za-z_]\w*", args)]
+        )
+    return out
+
+
+def _openui_chart_gap_error(code: str) -> "str | None":
+    """Series values are numbers only and OpenUI draws an absent value as 0, so a
+    placeholder for a missing observation must not reach the chart."""
+    for texts in _openui_series_data(code):
+        if any(
+            _OPENUI_MISSING_VALUE_RE.search(_OPENUI_NULL_CHECK_RE.sub(" ", text)) for text in texts
+        ):
+            return (
+                "chart Series values must be observed numbers; null, NaN and Infinity are not "
+                "allowed and charts cannot show missing values. Leave unobserved labels out, or "
+                "use a Table of the observed dates. Never fill a gap with an estimate or zero"
+            )
+    return None
+
+
+# Not after a name or bracket: $rate[0] is an index, not data.
+_OPENUI_NUMERIC_ARRAY_RE = re.compile(
+    r"(?<![\w$\])])\[\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)*\s*\]"
+)
+_RETRIEVED_NUMBER_RE = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def openui_unretrieved_chart_values(ui: str, retrieved: str) -> "list[str]":
+    """Literal chart data that matches no number in this turn's retrieved text, at the
+    precision the chart shows. Only plain numeric arrays count as claimed observations;
+    calculator series built from expressions are not checked.
+    ponytail: number matching, not provenance tracking; a unit conversion written as a
+    literal is flagged, so the repair message asks for an expression instead."""
+    code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
+    found = [float(n.replace(",", "")) for n in _RETRIEVED_NUMBER_RE.findall(retrieved)]
+    rounded: dict[int, set[float]] = {}
+    missing: list[str] = []
+    for texts in _openui_series_data(code):
+        for array in (a for text in texts for a in _OPENUI_NUMERIC_ARRAY_RE.findall(text)):
+            for token in re.findall(r"-?\d+(?:\.\d+)?", array):
+                decimals = len(token.partition(".")[2])
+                if decimals not in rounded:
+                    rounded[decimals] = {round(value, decimals) for value in found}
+                if float(token) not in rounded[decimals] and token not in missing:
+                    missing.append(token)
+    return missing
+
+
+def _openui_program_error(ui: str) -> "str | None":
+    """Cheap declarative check, not a second parser: rejects invented helpers early."""
+    if "\x00" in ui:
+        return "remove the invalid null character"
+    if re.search(r"(?m)^\]\]>openui:", ui):
+        return "provide a plain OpenUI program without a stored message or cloud bundle"
+    if _OPENUI_CARD_DIRECTION_RE.search(ui):
+        return 'Card second argument is variant ("card", "sunk", "clear"), not direction ("row" or "column")'
+    if _OPENUI_STACK_STRING_WRAP_RE.search(ui):
+        return (
+            'Stack wrap argument is a boolean (true) in the 6th position, never the string "wrap"'
+        )
+    code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
+    depth = 0
+    # Match the pre-parser resource limits in studio/frontend/src/features/generative-ui/payload.ts.
+    for count, match in enumerate(_OPENUI_SYNTAX_TOKEN_RE.finditer(code), 1):
+        token = match.group()
+        if token in "([{":
+            depth += 1
+        elif token in ")]}":
+            depth = max(0, depth - 1)
+        if depth > 32 or count > 4_000:
+            return "interface is too complex; use fewer expressions and reduce nesting"
+    if "**" in code or "^" in code:
+        return "unsupported exponent operator; use @Pow(base, exponent)"
+    if _OPENUI_TAG_STRING_ICON_RE.search(code):
+        return 'Tag second argument must be Icon("..."), not a string'
+    form_problem = _openui_form_fields_error(code)
+    if form_problem:
+        return form_problem
+    gap_problem = _openui_chart_gap_error(code)
+    if gap_problem:
+        return gap_problem
+    for match in _OPENUI_AT_RE.finditer(code):
+        name = match.group(1)
+        if name not in _OPENUI_BUILTINS:
+            return (
+                f"unknown function @{name}. Use only the @ expressions listed in the tool "
+                "description. Use cond ? a : b for a conditional and + to join strings"
+            )
+    if "=>" in code or re.search(r"\bfunction\b", code):
+        return "functions and helpers are not supported"
+    for match in _OPENUI_CALL_RE.finditer(code):
+        name = match.group(1)
+        if name not in _OPENUI_COMPONENTS:
+            return (
+                f"unknown component {name}(...). Use only the components listed in the tool "
+                "description"
+            )
+    defined = set(_OPENUI_ASSIGNMENT_RE.findall(code))
+    if "root" not in defined:
+        return "missing the root = Stack(...) statement"
+    children = _OPENUI_ROOT_CHILDREN_RE.search(code)
+    if children:
+        for child in re.findall(r"\b[A-Za-z_]\w*", children.group(1)):
+            if child not in defined and child not in {"null", "true", "false"}:
+                return (
+                    f"root references undefined statement {child}; define it or remove that child"
+                )
+    return None
+
+
+def _render_openui_result(arguments: dict) -> str:
+    ui = arguments.get("ui")
+    if not isinstance(ui, str) or not ui.strip():
+        # The frontend accepts the same near-miss keys, so the backend must not
+        # reject a payload the browser would render.
+        for key in ("code", "openui"):
+            candidate = arguments.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                ui = candidate
+                break
+    if not isinstance(ui, str) or not ui.strip():
+        return (
+            "Error: render_openui requires a non-empty ui string. Call render_openui again with ui."
+        )
+    if len(ui) > _OPENUI_MAX_CHARS:
+        return (
+            f"Error: render_openui ui is too large ({len(ui)} > {_OPENUI_MAX_CHARS} "
+            "characters). Call render_openui again with a smaller interface."
+        )
+    problem = _openui_program_error(ui)
+    if problem:
+        return (
+            f"Error: render_openui program rejected: {problem}. "
+            "Call render_openui again with a corrected ui argument."
+        )
+    return (
+        "OpenUI program passed the server's initial checks and was sent to the browser. "
+        "Rendering and calculations are unverified. Do not call render_openui again in "
+        "this response. If the interface answers the request, finish without a recap. "
+        "Add missing context only if needed. Do not restate numbers or controls or claim that they rendered."
+    )
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -15989,6 +16299,8 @@ def execute_tool(
         )
     if name == "render_html":
         return _fit_result_to_room(_render_html_result(arguments), name)
+    if name == "render_openui":
+        return _fit_result_to_room(_render_openui_result(arguments), name)
     if name == MCP_TOOL_SEARCH_NAME:
         return _fit_result_to_room(_mcp_tool_search(arguments), name)
     if name.startswith(MCP_TOOL_PREFIX):

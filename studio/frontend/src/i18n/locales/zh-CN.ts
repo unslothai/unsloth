@@ -3654,6 +3654,14 @@ export const zhCN = {
         visibility: "工具调用",
         visibilityDescription:
           "工具活动如何展开。你仍可自行展开或折叠任意调用。",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "将工具调用归入思考过程",
         foldIntoThinkingDescription:
           "把该轮的工具调用显示在思考区块内，而不是各自独立成行。",

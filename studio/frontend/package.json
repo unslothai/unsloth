@@ -12,10 +12,12 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test \"tests/**/*.test.ts\"",
+    "test:e2e:generative-ui": "playwright test --config playwright.generative-ui.config.ts",
     "bundle:check": "node --experimental-strip-types scripts/check-bundle-budget.ts",
     "typecheck": "node scripts/typecheck.mjs --tests",
     "i18n:check": "node --experimental-strip-types --no-warnings src/i18n/check-parity.ts",
     "catalog:refresh": "node scripts/refresh-model-catalog-snapshot.mjs",
+    "gen:openui": "node --experimental-strip-types scripts/generate-openui-prompt.mts",
     "i18n:check:strict": "node --experimental-strip-types --no-warnings src/i18n/check-parity.ts --strict",
     "catalog:check": "node --experimental-strip-types --no-warnings src/features/model-picker/components/model-selector/model-catalog.check.ts",
     "catalog:check:network": "node --experimental-strip-types --no-warnings src/features/model-picker/components/model-selector/model-catalog.check.ts --network",
@@ -36,6 +38,9 @@
     "@hugeicons/core-free-icons": "^4.4.0",
     "@hugeicons/react": "^1.1.5",
     "@huggingface/hub": "^2.9.0",
+    "@openuidev/react-headless": "0.20.2",
+    "@openuidev/react-lang": "1.2.0",
+    "@openuidev/react-ui": "0.20.2",
     "@radix-ui/react-checkbox": "^1.3.3",
     "@radix-ui/react-select": "^2.2.6",
     "@radix-ui/react-slot": "^1.2.4",
@@ -95,9 +100,16 @@
     "tw-shimmer": "^0.4.6",
     "unified": "11.0.5",
     "unpdf": "^1.6.0",
+    "zod": "4.6.7",
     "zustand": "^5.0.11"
   },
   "overrides": {
+    "@openuidev/react-headless": {
+      "zustand": "5.0.13"
+    },
+    "@openuidev/react-ui": {
+      "zustand": "5.0.13"
+    },
     "@xmldom/xmldom": "0.8.15",
     "@tanstack/react-router": "1.169.2",
     "@tanstack/router-core": "1.169.2",
@@ -115,6 +127,8 @@
     "dompurify": "3.4.18",
     "@babel/core": "7.29.7",
     "@radix-ui/react-primitive": "2.1.4",
+    "@radix-ui/react-label": "2.1.7",
+    "@radix-ui/react-separator": "1.1.7",
     "@radix-ui/react-slot": "$@radix-ui/react-slot",
     "@radix-ui/react-context": "1.1.3",
     "typescript": "$typescript"
@@ -122,6 +136,7 @@
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "1.65.2",
     "@tailwindcss/browser": "4.2.4",
     "@types/canvas-confetti": "^1.9.0",
     "@types/js-yaml": "^4.0.9",

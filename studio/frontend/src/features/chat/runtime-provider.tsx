@@ -156,6 +156,7 @@ import {
   releaseHeldThreadScopedEdits,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { useChatPreferencesStore } from "./stores/chat-preferences-store";
 import {
   ingestResearchUpdate,
   useResearchRunStore,
@@ -3127,6 +3128,7 @@ function useStudioRuntimeAdapters(
             localWindow,
             store.loadedIsGguf ? localWindow : null,
             currentContextUsageReasoningKey(),
+            useChatPreferencesStore.getState().generativeUi,
           ) ??
           estimateBranch(branch);
         if (shownUsage) {
@@ -4082,8 +4084,9 @@ function ThreadContextUsageRecount({
   const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );
+  const generativeUi = useChatPreferencesStore((s) => s.generativeUi);
   const promptSettings = useChatRuntimeStore((state) =>
-    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey),
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey, generativeUi),
   );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);
@@ -4186,6 +4189,7 @@ function ThreadContextUsageRecount({
         loadedContextLength,
         store.loadedIsGguf ? loadedContextLength : null,
         currentContextUsageReasoningKey(),
+        generativeUi,
       );
       if (
         usage != null &&
@@ -4209,12 +4213,11 @@ function ThreadContextUsageRecount({
       return;
     }
     void refreshContextUsage();
-  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, modelLoading, promptSettings, reasoningSettings, savedUsage, threadLoading, threadSettingsPending]);
+  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, generativeUi, modelLoading, promptSettings, reasoningSettings, savedUsage, threadLoading, threadSettingsPending]);
 
   useEffect(() => {
     if (
       !enabled ||
-      !activeThreadId ||
       modelLoading ||
       runActive ||
       !checkpoint ||
@@ -4222,14 +4225,20 @@ function ThreadContextUsageRecount({
     ) {
       return;
     }
-    // Only into a blank or estimated bar: restored usage is exact.
+    // Rehydrating preferences in another window bypasses the preference setter.
     const shown = useChatRuntimeStore.getState().contextUsage;
-    if (shown != null && !shown.estimated) return;
-    void refreshContextUsage({ threadId: activeThreadId });
+    if (shown != null && !shown.estimated) {
+      if (!isExternalModelId(checkpoint) && (shown.generativeUi ?? "off") !== generativeUi) {
+        void refreshContextUsage({ invalidate: true });
+      }
+      return;
+    }
+    if (activeThreadId) void refreshContextUsage({ threadId: activeThreadId });
   }, [
     activeThreadId,
     checkpoint,
     enabled,
+    generativeUi,
     loadedContextLength,
     runActive,
     modelLoading,
@@ -4273,12 +4282,13 @@ function ThreadContextUsageRecount({
         localWindow,
         store.loadedIsGguf ? localWindow : null,
         currentContextUsageReasoningKey(),
+        generativeUi,
       ) ??
       estimateBranch(branch);
     if (!usage) return;
     store.setThreadContextUsage(activeThreadId, usage);
     store.setContextUsage(usage);
-  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, modelLoading, runActive]);
+  }, [activeThreadId, aui, checkpoint, enabled, generativeUi, loadedContextLength, modelLoading, runActive]);
 
   useEffect(() => {
     if (!enabled || !activeThreadId || modelLoading) return;
@@ -4333,6 +4343,7 @@ function ThreadContextUsageRecount({
       localWindow,
       store.loadedIsGguf ? localWindow : null,
       currentContextUsageReasoningKey(),
+      generativeUi,
     );
     const promptChangedAt = promptChangedAtRef.current.get(JSON.stringify([activeThreadId, checkpoint]));
     if (
@@ -4378,6 +4389,7 @@ function ThreadContextUsageRecount({
     branchRevision,
     checkpoint,
     enabled,
+    generativeUi,
     loadedContextLength,
     modelLoading,
     ownRunActive,

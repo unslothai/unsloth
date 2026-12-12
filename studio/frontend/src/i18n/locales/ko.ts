@@ -3691,6 +3691,14 @@ export const ko = {
         visibility: "도구 호출",
         visibilityDescription:
           "도구 활동이 열리는 방식. 각 호출은 직접 펼치거나 접을 수 있습니다.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "도구 호출을 사고 과정으로 묶기",
         foldIntoThinkingDescription:
           "해당 턴의 도구 호출을 별도 행 대신 사고 과정 블록 안에 표시합니다.",

@@ -541,6 +541,7 @@ from core.inference.mcp_images import (
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
+    OPENUI_SKIPPED_RESULT,
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
     _reruns_after_new_work,
@@ -51841,7 +51842,11 @@ class LlamaCppBackend:
                                 "type": "tool_end",
                                 "tool_name": decision.tool_name,
                                 "tool_call_id": decision.tool_call_id,
-                                "result": "",
+                                "result": (
+                                    OPENUI_SKIPPED_RESULT
+                                    if decision.tool_name == "render_openui"
+                                    else ""
+                                ),
                                 "provenance": decision.provenance,
                             }
                         completion = tool_controller.record_noop(decision)

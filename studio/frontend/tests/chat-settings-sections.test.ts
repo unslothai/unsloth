@@ -50,12 +50,19 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
   const settings = section("composerSettings.title");
   assert.match(settings, /<ComposerSettings embedded=\{true\} \/>/);
   assert.deepEqual(labels(settings), ["settings.chat.autoScroll"]);
-  assert.match(settings, /<GenerationStatsUpdatesRow \/>\s*$/, "scrolling and reply stats sit in Composer");
-  assert.deepEqual(labels(section("settings.chat.groups.customization.title")), [
-    "settings.appearance.custom.chatWidth.label",
-    "settings.chat.composerPosition",
-    "settings.chat.modelSelection.pickerMonochromeIcons",
-  ]);
+  assert.match(
+    settings,
+    /<GenerationStatsUpdatesRow \/>\s*$/,
+    "scrolling and reply stats sit in Composer",
+  );
+  assert.deepEqual(
+    labels(section("settings.chat.groups.customization.title")),
+    [
+      "settings.appearance.custom.chatWidth.label",
+      "settings.chat.composerPosition",
+      "settings.chat.modelSelection.pickerMonochromeIcons",
+    ],
+  );
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
@@ -80,7 +87,10 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
     /pickerMonochromeIcons/,
   );
   const display = section("settings.chat.groups.display.title");
-  assert.doesNotMatch(display, /<ContextWindowUsageRow \/>|<ComposerFormatRows \/>/);
+  assert.doesNotMatch(
+    display,
+    /<ContextWindowUsageRow \/>|<ComposerFormatRows \/>/,
+  );
   assert.equal(
     tab.match(/<ContextWindowUsageRow \/>|<ComposerFormatRows \/>/g)?.length,
     2,
@@ -119,6 +129,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.thinking.visibility",
       "settings.chat.tools.visibility",
       "settings.chat.tools.foldIntoThinking",
+      "settings.chat.tools.generativeUi",
       "settings.chat.webSearch.images",
     ],
   );
@@ -133,16 +144,23 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
 });
 
 test("sections run composer, defaults, conversations, replies, thinking and tools, display", () => {
-  const [composer, defaults, conversations, replies, thinkingTools, display, models] =
-    sectionOrder([
-      "composerSettings.title",
-      "settings.general.chatDefaults",
-      "settings.chat.groups.conversations.title",
-      "settings.chat.groups.replies.title",
-      "settings.chat.groups.thinkingTools.title",
-      "settings.chat.groups.display.title",
-      "settings.chat.modelSelection.title",
-    ]);
+  const [
+    composer,
+    defaults,
+    conversations,
+    replies,
+    thinkingTools,
+    display,
+    models,
+  ] = sectionOrder([
+    "composerSettings.title",
+    "settings.general.chatDefaults",
+    "settings.chat.groups.conversations.title",
+    "settings.chat.groups.replies.title",
+    "settings.chat.groups.thinkingTools.title",
+    "settings.chat.groups.display.title",
+    "settings.chat.modelSelection.title",
+  ]);
   assert.ok(
     composer < defaults &&
       defaults < conversations &&
@@ -183,14 +201,14 @@ test("section-level resets use the Appearance reset: an outline small button, gr
     "features/settings/tabs/keyboard-shortcuts-tab.tsx",
   );
   // Appearance's footer: a full-width rule above, the button on the right, after the last section.
-  const RULED_FOOTER =
+  const ruledFooter =
     /className="(?:mt-auto )?flex justify-end border-t border-border\/60 pt-4">\s+<(?:Button|ResetCustomizationButton)\b/;
   assert.match(
     readSrc("features/settings/tabs/appearance-tab.tsx"),
-    RULED_FOOTER,
+    ruledFooter,
   );
-  assert.match(tab, RULED_FOOTER);
-  assert.match(shortcuts, RULED_FOOTER);
+  assert.match(tab, ruledFooter);
+  assert.match(shortcuts, ruledFooter);
   assert.ok(
     tab.lastIndexOf("</SettingsSection>") <
       tab.indexOf('t("settings.chat.menu.reset")'),
@@ -227,5 +245,8 @@ test("section-level resets use the Appearance reset: an outline small button, gr
 test("the draft preview switch reads as the preview it turns on, over the stored plain-text preference", () => {
   const rows = composerBody("ComposerFormatRows");
   assert.match(rows, /checked=\{!prefs\.plainTextComposer\}/);
-  assert.match(rows, /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/);
+  assert.match(
+    rows,
+    /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/,
+  );
 });

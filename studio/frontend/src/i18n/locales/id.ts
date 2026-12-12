@@ -3969,6 +3969,14 @@ export const id = {
         visibility: "Panggilan alat",
         visibilityDescription:
           "Cara aktivitas alat dibuka. Anda tetap dapat meluaskan atau menciutkan panggilan mana pun sendiri.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         foldIntoThinking: "Kelompokkan panggilan alat di bawah Berpikir",
         foldIntoThinkingDescription:
           "Tampilkan panggilan alat suatu giliran di dalam blok Berpikir-nya, alih-alih di baris tersendiri.",
