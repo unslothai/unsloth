@@ -235,8 +235,9 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
             or video.ndim != 5
         ):
             return original(video, output_type, **kwargs)
-        clips = []
-        for batch in range(video.shape[0]):
+        rows = video.shape[0]
+        joined = None
+        for batch in range(rows):
             # "pt" stops right after the denormalize the np / pil paths apply, on the same view they use.
             frames = video[batch].permute(1, 0, 2, 3)
             prepare = _frame_wise_prepare(proc, postprocess, frames, kwargs)
@@ -245,9 +246,19 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
             else:
                 clip = device_uint8(postprocess(frames, "pt", **kwargs))
             if clip is None:
+                del joined
                 return original(video, output_type, **kwargs)
-            clips.append(clip)
-        return clips[0].unsqueeze(0) if len(clips) == 1 else torch.stack(clips)
+            if rows == 1:
+                return clip.unsqueeze(0)
+            # Copy each clip into its batch row as it lands (device_uint8 has synchronized it), so only one
+            # pinned clip is alive beside the batch instead of all of them under torch.stack.
+            if joined is None:
+                joined = torch.empty((rows, *clip.shape), dtype = clip.dtype, device = "cpu")
+            if joined.shape[1:] != clip.shape:
+                raise RuntimeError("Video clips in one batch must have the same shape")
+            joined[batch].copy_(clip)
+            del clip
+        return joined
 
     try:
         proc.postprocess_video = postprocess_video
