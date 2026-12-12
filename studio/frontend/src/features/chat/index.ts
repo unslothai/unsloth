@@ -516,7 +516,7 @@ export {
   pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
-export { insertAtCaret, richPasteMarkdown } from "./utils/rich-paste";
+export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
 export {
   type DocumentAnnotation,
