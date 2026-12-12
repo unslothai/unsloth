@@ -915,6 +915,27 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
     assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
 
 
+def test_chart_puts_single_series_name_before_unmatched_value_rows():
+    root = ET.fromstring(
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        "<c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title>"
+        "<c:plotArea><c:barChart><c:ser><c:tx><c:v>Orders</c:v></c:tx>"
+        '<c:cat><c:strLit><c:pt idx="0"><c:v>North</c:v></c:pt>'
+        '<c:pt idx="1"><c:v>South</c:v></c:pt></c:strLit></c:cat>'
+        '<c:val><c:numLit><c:pt idx="0"><c:v>10</c:v></c:pt>'
+        '<c:pt idx="1"><c:v>20</c:v></c:pt><c:pt idx="2"><c:v>30</c:v></c:pt></c:numLit></c:val>'
+        "</c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"
+    )
+    assert office_formats._chart_lines(root) == [
+        "Sales",
+        "Orders",
+        "North | 10",
+        "South | 20",
+        " | 30",
+    ]
+
+
 @pytest.mark.parametrize(
     "date_system, field, num_format, serials, expected",
     [
