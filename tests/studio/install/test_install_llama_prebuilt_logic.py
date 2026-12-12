@@ -3398,6 +3398,20 @@ def test_a_switch_back_restores_the_replaced_build_without_a_download(tmp_path, 
     assert _cached_backends(install_dir) == ["llama.cpp.cpu"]
 
 
+def test_parking_into_an_empty_slot_logs_no_removal(tmp_path, monkeypatch, capsys):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    capsys.readouterr()
+
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    out = capsys.readouterr()
+    logged = out.out + out.err
+    assert "kept the replaced vulkan build" in logged
+    assert "older parked" not in logged
+
+
 def test_an_update_drops_parked_builds_of_the_older_release(tmp_path, monkeypatch):
     install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
     install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")

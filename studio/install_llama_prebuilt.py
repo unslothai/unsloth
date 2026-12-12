@@ -5284,7 +5284,8 @@ def park_replaced_build(
         slot = backend_cache_slot(install_dir, backend, root)
         try:
             slot.parent.mkdir(exist_ok = True)
-            remove_tree_logged(slot, f"older parked {backend} build")
+            if slot.exists():
+                remove_tree_logged(slot, f"older parked {backend} build")
             move_install_dir_aside(replaced, slot)
             log(f"kept the replaced {backend} build at {slot} for a switch back")
             return
