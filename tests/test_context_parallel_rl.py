@@ -824,8 +824,7 @@ def _gather_worker(rank, world, init_file, queue):
                     1, rank * local, local
                 )
                 torch.testing.assert_close(new_grad, expect)
-        # A contiguous multi-row shard is sent as is and its gradient shard is returned as received:
-        # no staging copies around either collective (main copied to sequence-major and back).
+        # A contiguous multi-row shard is sent as is and its gradient shard is returned as received.
         seen = {}
         rs, ag = cp._reduce_scatter, cp._all_gather_into
 
