@@ -2111,7 +2111,7 @@ function FloatingFileToolbar({
           }
           className={cn(
             PILL,
-            "size-9 rounded-full p-0 text-foreground",
+            "size-8 rounded-full p-0 text-foreground",
             annotating && "text-primary hover:text-primary",
           )}
         >
@@ -2152,9 +2152,8 @@ function FloatingFileToolbar({
         icon={Download01Icon}
         disabled={!download}
         onClick={() => download && void saveBrowserDownload(download)}
-        className="size-9"
       />
-      <DownloadsButton className={cn(PILL, "size-9 rounded-full")} visible={visible} idleHidden={true} />
+      <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
   );
 }

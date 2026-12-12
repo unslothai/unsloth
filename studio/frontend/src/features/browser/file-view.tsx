@@ -51,7 +51,9 @@ function Unavailable({ message }: { message: string }) {
   return <p className="m-auto max-w-sm px-6 text-center text-sm text-muted-foreground">{message}</p>;
 }
 
-const WRAP_CLASS = "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0!";
+// Wrapped lines hang past the number column (w-6 + mr-4), as in chat code blocks.
+const WRAP_CLASS =
+  "[&_pre]:whitespace-pre-wrap! [&_pre]:break-words [&_code]:whitespace-pre-wrap! [&_.min-w-max]:min-w-0! [&_[data-streamdown=code-block]_code>span]:ps-10 [&_[data-streamdown=code-block]_code>span]:-indent-10 [&_[data-streamdown=code-block]_code>span]:before:indent-0";
 
 function TextFile({
   blob,
