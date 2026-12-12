@@ -1591,8 +1591,7 @@ def _guard(
                 a[:] = saved
             if not _is_oom(exc):
                 if not _thread_compiling() and lever_on(CLEAR_FAILED_FRAMES_ENV):
-                    # Keep the exception chain and source lines, release exited frames' scratch
-                    # before stock allocates its own activations. Active frames are skipped.
+                    # free the failed call's exited-frame scratch before stock allocates
                     import traceback
                     traceback.clear_frames(exc.__traceback__)
                 out = stock(*args, **kwargs)
@@ -2908,8 +2907,7 @@ def _ltx_conv_frames(
             x, norm, act, front = front, back = back, in_bias = in_bias, replicate_pad = (0, 0)
         )
     if pending:
-        # Conv2 has already read the halo into a fresh RMS/SiLU buffer on this stream.
-        # Drop the last reference before conv3d requests its output and workspace.
+        # safe: the halo was already read into the fresh norm/act buffer y on this stream
         dest[:, :, pending[0] : start].copy_(pending[1])
         pending.clear()
         _count("ltx2_early_writeback")

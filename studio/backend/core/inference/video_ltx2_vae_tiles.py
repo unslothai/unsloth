@@ -487,7 +487,6 @@ class _DeviceStrips:
             self.open[lo][..., x : x + tile.shape[-1]].addcmul_(tile[..., rows, :].float(), w[rows])
 
     def finish(self, stop: int) -> None:
-        # All contributions are in. Cast each completed strip once in final row order.
         for lo, hi in self.spans:
             if hi <= stop and lo in self.open:
                 self.done.append(self.open.pop(lo).to(self.dtype))

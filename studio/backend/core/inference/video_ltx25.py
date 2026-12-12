@@ -938,8 +938,7 @@ def expand_valid_rows(rows: Any, mask: Any, *, device: Any, dtype: Any) -> Any:
         and not torch.compiler.is_compiling()
         and os.environ.get("UNSLOTH_LTX25_INDEX_ROWS", "").strip() != "0"
     ):
-        # Worker sends the mask on CPU in the same row-major order as compact_valid_rows.
-        # Skip the per-feature masked scatter and keep nonzero off the accelerator.
+        # same row-major order as compact_valid_rows; nonzero stays on the host
         ids = mask.reshape(batch * seq_len).bool().nonzero().flatten()
         if ids.numel() == rows.shape[0]:
             full.flatten(0, 1).index_copy_(0, ids.to(rows.device), rows)
