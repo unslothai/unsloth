@@ -3,6 +3,8 @@
 
 export {
   hasSeparateStreamingEvalSplit,
+  loadYamlTrainingConfig,
+  sftLearningRate,
   useTrainingConfigStore,
 } from "./stores/training-config-store";
 export {
@@ -67,10 +69,49 @@ export type {
   ModelConfigResponse,
 } from "./api/models-api";
 export type {
+  RlMetricPoint,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,
 } from "./types/runtime";
+export {
+  deleteReward,
+  exportReward,
+  importReward,
+  listRewards,
+  previewRewards,
+} from "./api/rewards-api";
+export type { RewardRecord } from "./api/rewards-api";
+export { effectiveSystemPrompt } from "./lib/rl-system-prompt";
+export { previewCell, useRlWorkspaceStore } from "./stores/rl-workspace-store";
+export { rlChartKeys } from "./lib/rl-chart-keys";
+export {
+  RL_IGNORE,
+  RL_REQUIRED_ROLES,
+  RL_ROLES,
+  RL_ROLE_ALIASES,
+  effectiveTrainingObjective,
+  isRlRole,
+  missingRlRoles,
+  rlObjectiveSupported,
+  rlStartMissing,
+  rowWithReference,
+  tryItReferenceColumn,
+  withAddedRewards,
+  withoutDeletedReward,
+  streamingBlockersClearChoice,
+  resolveRlMapping,
+  syncRlMapping,
+} from "./lib/rl-roles";
+export type { RlObjective, RlRole } from "./lib/rl-roles";
+export {
+  formatScore,
+  parseRewardWeight,
+  readRewardHead,
+  ruleTags,
+  summarizeRule,
+} from "./lib/reward-summary";
+export type { RewardSummary, RuleType } from "./lib/reward-summary";
 export type {
   TrainingRunSummary,
   TrainingRunListResponse,
@@ -95,6 +136,7 @@ export {
 } from "./events";
 // lib/yaml-config is imported directly: re-exporting it here would make js-yaml eager.
 export {
+  MAX_GRPO_REWARDS,
   type StartValidationResult,
   validateTrainingConfig,
 } from "./lib/validation";
