@@ -9,6 +9,7 @@ import { parseSearch, stringifySearch } from "./router-search";
 import { Route as rootRoute } from "./routes/__root";
 import { Route as apiMonitorRoute } from "./routes/api";
 import { Route as benchmarksRoute } from "./routes/benchmarks";
+import { Route as monitorRoute } from "./routes/monitor";
 import { Route as dataRecipesRoute } from "./routes/data-recipes";
 import { Route as dataRecipeRoute } from "./routes/data-recipes.$recipeId";
 import { Route as chatRoute } from "./routes/chat";
@@ -52,6 +53,7 @@ const routeTree = rootRoute.addChildren([
   dataRecipesRoute,
   dataRecipeRoute,
   apiMonitorRoute,
+  monitorRoute,
   benchmarksRoute,
 ]);
 

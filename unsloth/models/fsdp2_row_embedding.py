@@ -92,13 +92,23 @@ def _reduce_scatter(t, group, world):
 
 class _RowShardedLookup(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, weight, ids, lo, group, world, out_dtype, padding_idx):
+    def forward(ctx, weight, ids, lo, group, world, out_dtype, padding_idx, vocab):
         import torch.distributed as dist
 
         n = ids.numel()
-        counts = torch.tensor([n], device = ids.device, dtype = torch.int64)
-        counts = _all_gather(counts, group, world)
-        longest = int(counts.max())
+        # An out-of-vocab id matches no shard and would silently come back as a zero row; nn.Embedding raises.
+        meta = torch.tensor([n, 0, 0], device = ids.device, dtype = torch.int64)
+        if n:
+            meta[1:].copy_(torch.stack(torch.aminmax(ids.reshape(-1))))
+        peers = _all_gather(meta, group, world).view(world, 3).tolist()
+        for peer, (count, low, high) in enumerate(peers):
+            if count and (low < 0 or high >= vocab):
+                # Every rank sees the same gathered bounds, so all ranks raise together (no hang).
+                raise IndexError(
+                    f"Unsloth: embedding ids in [{low}, {high}] on shard group rank {peer} are outside "
+                    f"the vocabulary [0, {vocab})."
+                )
+        longest = max(count for count, _, _ in peers)
         padded = ids.new_full((longest,), -1)
         padded[:n] = ids.reshape(-1)
         every = _all_gather(padded, group, world)
@@ -133,12 +143,12 @@ class _RowShardedLookup(torch.autograd.Function):
         out = torch.zeros((ctx.rows, every.shape[-1]), dtype = ctx.weight_dtype, device = every.device)
         if ctx.rows > 0:
             rows = torch.where(keep, index, 0)
-            out.index_add_(
-                0, rows, every.to(ctx.weight_dtype) * keep.unsqueeze(-1).to(ctx.weight_dtype)
-            )
+            # masked_fill, not a 0/1 multiply: 0 * NaN / Inf would leak a dropped gradient into row 0.
+            every.masked_fill_(~keep.unsqueeze(-1), 0)
+            out.index_add_(0, rows, every.to(ctx.weight_dtype))
         out.div_(world)  # FSDP2 averages the reduce-scattered gradient over the shard group
         ROW_SHARDED_CALLS["backward"] += 1
-        return out, None, None, None, None, None, None
+        return out, None, None, None, None, None, None, None
 
 
 def _row_sharded_forward(module, input):
@@ -157,6 +167,7 @@ def _row_sharded_forward(module, input):
         info["world"],
         info["dtype"] or local.dtype,
         module.padding_idx,
+        info["vocab"],
     )
     return out.reshape(*input.shape, local.shape[-1])
 
@@ -177,7 +188,12 @@ def install_row_sharded_embedding(
     )  # FSDP2's dim-0 chunks: ceil, the last ones shorter or empty
     lo = rank * rows_per_rank
     table.__dict__[ROW_SHARDED_MARK] = dict(
-        lo = lo, group = group, world = world, dtype = param_dtype, rows = _local(weight).shape[0]
+        lo = lo,
+        group = group,
+        world = world,
+        dtype = param_dtype,
+        rows = _local(weight).shape[0],
+        vocab = weight.shape[0],
     )
     # Only FSDP2's own forward hooks go (no gather); user hooks (NEFTune, require-grads) still run.
     state = table._get_fsdp_state()

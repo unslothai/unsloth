@@ -2,12 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useSeen } from "@/hooks/use-seen";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { MoreHorizontalIcon, StarIcon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { MoreHorizontalIcon, StarIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRef } from "react";
+import { useCharacterPreferences } from "../preferences-store";
 import type { Character } from "../types";
 import { CharacterActionsMenu } from "./character-actions-menu";
 import { Portrait } from "./portrait";
@@ -37,9 +39,10 @@ export function CharacterCard({
   const holder = useRef<HTMLDivElement>(null);
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
-  const subtitle =
+  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const chats =
     character.chatCount === 0
-      ? t("characters.noChatsYet")
+      ? null
       : character.chatCount === 1
         ? t("characters.chatsOne")
         : t("characters.chatsMany", { count: character.chatCount });
@@ -47,8 +50,7 @@ export function CharacterCard({
     <div
       ref={holder}
       className={cn(
-        "group/char relative isolate overflow-hidden rounded-[22px] bg-muted shadow-[0_1px_0_rgb(0_0_0/0.04)] ring-1 ring-black/[0.04] transition-[transform,box-shadow] duration-200 dark:ring-white/[0.06]",
-        "hover:-translate-y-0.5 hover:shadow-[0_14px_32px_-18px_rgb(0_0_0/0.45)]",
+        "group/char relative isolate overflow-hidden rounded-[22px] bg-muted shadow-[0_1px_0_rgb(0_0_0/0.04)] ring-1 ring-black/[0.04] dark:ring-white/[0.06]",
         // The portrait covers the button, so its keyboard focus shows on the card.
         "has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring",
         selected && "ring-2 ring-primary dark:ring-primary",
@@ -66,28 +68,32 @@ export function CharacterCard({
         <Portrait
           subject={seen ? character : { ...character, hasAvatar: false }}
           variant="card"
-          className="aspect-[2/3] w-full"
+          className={cn(
+            "w-full transition-[filter] duration-150 group-hover/char:brightness-[1.08]",
+            square ? "aspect-square" : "aspect-[2/3]",
+          )}
         />
         <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-3.5 pb-3 text-white">
-          <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
-            {character.name}
-          </span>
-          <span className="text-ui-12 text-white/75">{subtitle}</span>
-        </span>
       </button>
 
-      {selecting ? (
-        <span
-          aria-hidden={true}
-          className={cn(
-            "pointer-events-none absolute left-2.5 top-2.5 flex size-6 items-center justify-center rounded-full border-2 border-white/90 bg-black/35 text-white shadow-sm backdrop-blur-[2px]",
-            selected && "border-primary bg-primary",
-          )}
-        >
-          {selected ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.4} className="size-3.5" /> : null}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-4 pb-4 text-white">
+        {chats ? <span className="text-ui-12 text-white/75">{chats}</span> : null}
+        <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
+          {character.name}
         </span>
-      ) : (
+      </div>
+      <Checkbox
+        checked={selected}
+        onCheckedChange={onToggleSelect}
+        aria-label={t("characters.selectCharacter", { name: character.name })}
+        className={cn(
+          "absolute bottom-4 right-3 size-6 rounded-full border-2 border-white/90 bg-black/45 text-white shadow-md backdrop-blur-[2px] transition-opacity data-checked:border-white data-checked:bg-white data-checked:text-neutral-900 dark:bg-black/45 dark:data-checked:bg-white [&_svg]:size-4",
+          selecting || selected
+            ? "opacity-100"
+            : "opacity-0 focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden",
+        )}
+      />
+      {selecting ? null : (
         <>
           <button
             type="button"
@@ -110,6 +116,7 @@ export function CharacterCard({
           <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/char:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
             <CharacterActionsMenu
               character={character}
+              onChat={onChat}
               onEdit={onEdit}
               trigger={
                 <button
@@ -128,7 +135,7 @@ export function CharacterCard({
             variant="primary"
             onClick={onChat}
             // Not on touch: with no hover it would be an invisible button over the card.
-            className="absolute bottom-3 right-3 rounded-full opacity-0 shadow-md transition-opacity focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden"
+            className="absolute bottom-3 left-3 rounded-full opacity-0 shadow-md transition-opacity focus-visible:opacity-100 group-hover/char:opacity-100 pointer-coarse:hidden"
           >
             {t("characters.chatAction")}
           </Button>

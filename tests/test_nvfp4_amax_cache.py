@@ -371,6 +371,32 @@ def test_not_cached_after_a_nested_step_returns():
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
+@torch.no_grad()
+def test_hooks_first_installed_inside_a_step(monkeypatch):
+    # The first cache read happens inside a wrapper step, before the step hooks exist.
+    for handle in cache._HOOK:
+        handle.remove()
+    cache._HOOK.clear()  # the handles installed below stay with the cache after the test
+    monkeypatch.setattr(cache, "_STEPPING", [0])
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    seen = []
+
+    class Wrapper(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            cache.cached_weight_amax(p, amax)
+            p.data.mul_(2)  # no version bump on p
+            seen.append(cache.cached_weight_amax(p, amax))
+
+    Wrapper([p]).step()
+    assert torch.equal(seen[0], amax(p))
+    assert cache._STEPPING[0] == 0
+    assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph replay needs a GPU")
 @pytest.mark.skipif(
     not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),

@@ -293,6 +293,7 @@ class _Region:
     kv_heads: int = 0
     head_dim: int = 0
     kv_replicated: bool = False  # num_key_value_heads < tp: k / v projections replicated
+    kv_spread: bool = False  # num_key_value_heads not a multiple of tp: replicated, one key / value head per query head
     head_params: list = dataclasses.field(
         default_factory = list
     )  # names of per-head parameters of the region module itself (attention sinks): sharded by heads
@@ -811,10 +812,8 @@ def _region(path, module, kind, compiled, text, tp):
         _check_divisible("num_attention_heads", heads, tp, path)
         if latent:
             _check_latent_mqa(region, path, tp)
-        elif kv_heads < tp:
+        elif kv_heads < tp or kv_heads % tp:
             _replicate_kv_heads(region, path, tp)
-        else:
-            _check_divisible("num_key_value_heads", kv_heads, tp, path)
         for name in head_params:
             numel = module._parameters[name].numel()
             if numel % heads:
@@ -898,23 +897,36 @@ def _check_latent_mqa(region, path, tp):
 def _replicate_kv_heads(region, path, tp):
     """num_key_value_heads < tp: every rank keeps the key / value projections whole and computes the one key /
     value head its query heads read (rank r: head r // (tp / num_key_value_heads)). Their gradients are partial
-    sums over tp (each rank backpropagates its own query heads only), reduced like any replicated factor."""
+    sums over tp (each rank backpropagates its own query heads only), reduced like any replicated factor.
+    num_key_value_heads not a multiple of tp, and tp not a multiple of it ("spread"): a rank's query heads read
+    several key / value heads unevenly, so it computes one key / value head per local query head (rows picked
+    from the replicated projections, num_key_value_groups 1), exactly the heads the one-GPU repeat_kv gives."""
     kv_heads = region.kv_heads
-    if kv_heads < 1 or tp % kv_heads:
+    if kv_heads < 1 or region.heads % kv_heads:
         raise ValueError(
-            f"Unsloth: tensor parallel size {tp} is larger than num_key_value_heads = {kv_heads} ({path}) and not "
-            f"a multiple of it, so the query heads of one rank would read several key / value heads. Use a tp "
-            f"size that divides or is a multiple of {kv_heads}."
+            f"Unsloth: num_attention_heads = {region.heads} is not a multiple of num_key_value_heads = "
+            f"{kv_heads} ({path}); tensor parallelism does not know which key / value head a query head reads."
         )
+    spread = tp % kv_heads != 0
+    if spread:
+        why = f"tensor parallel size {tp} does not divide num_key_value_heads = {kv_heads} ({path})"
+        hint = "Use a tp size that divides it."
+    else:
+        why = f"tensor parallel size {tp} is larger than num_key_value_heads = {kv_heads} ({path})"
+        hint = f"Use tp <= {kv_heads}."
     names = {p.name for p in region.projs}
     fused = names.intersection(_FUSED_QKV)
     if fused:
         raise ValueError(
-            f"Unsloth: tensor parallel size {tp} is larger than num_key_value_heads = {kv_heads} ({path}) and the "
-            f"key / value heads are fused into '{sorted(fused)[0]}'; replicating them needs separate key / value "
-            f"projections. Use tp <= {kv_heads}."
+            f"Unsloth: {why} and the key / value heads are fused into '{sorted(fused)[0]}'; replicating them "
+            f"needs separate key / value projections. {hint}"
         )
     kv = [p for p in region.projs if p.name in _K + _V]
+    if spread and not kv:
+        raise ValueError(
+            f"Unsloth: {why} and the layer has no key / value projections of its own (a KV-shared layer). {hint}"
+        )
+    region.kv_spread = spread
     if not kv and getattr(region.module, "is_kv_shared_layer", False) is True:
         # Gemma 4 / Gemma 3n KV-shared layer: no key / value projections, it reads the keys and values of an
         # earlier layer of its type, whose replicated projections give each rank the head its query heads read.
@@ -926,8 +938,7 @@ def _replicate_kv_heads(region, path, tp):
     ) or any(n in region.module._modules and region.module._modules[n] is None for n in _V)
     if not any(p.name in _K for p in kv) or not (any(p.name in _V for p in kv) or values_from_keys):
         raise ValueError(
-            f"Unsloth: tensor parallel size {tp} is larger than num_key_value_heads = {kv_heads} ({path}), and "
-            f"no separate key and value projections ({_K + _V}) were found to replicate."
+            f"Unsloth: {why}, and no separate key and value projections ({_K + _V}) were found to replicate."
         )
     for proj in kv:
         proj.style = KV_REPLICATED
@@ -1525,7 +1536,7 @@ def _tp_lora_parameters(proj, bias = False):
     b = None
     rows = proj.__dict__.get("_unsloth_tp_kv_rows")
     if rows is not None and not _is_params4bit(W):
-        W = W.narrow(0, *rows)
+        W = _kv_rows(W, rows)
     if (
         bias
         and proj.__dict__.get("_unsloth_tp_style") in (COLWISE, KV_REPLICATED)
@@ -1533,7 +1544,7 @@ def _tp_lora_parameters(proj, bias = False):
     ):
         b = _local(base.bias)
         if rows is not None:
-            b = b.narrow(0, *rows)
+            b = _kv_rows(b, rows)
     lora_A = proj._modules.get("lora_A")
     adapter = None
     if lora_A is not None and not (
@@ -1552,7 +1563,7 @@ def _tp_lora_parameters(proj, bias = False):
             W,
             W_quant,
             _local(lora_A[adapter].weight),
-            B if rows is None else B.narrow(0, *rows),
+            B if rows is None else _kv_rows(B, rows),
             proj.scaling[adapter],
         )
     return out + (b,) if bias else out
@@ -2920,12 +2931,41 @@ def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp)
     return param
 
 
+# Experts set this True if routing_weights are dense [tokens, E] by expert ID, False if [tokens, top_k] in slot order.
+_ROUTING_BY_EXPERT_ATTR = "_unsloth_routing_weights_by_expert"
+
+
+def _routing_weights_by_expert(leaf):
+    """None when widths decide; gpt-oss experts on transformers 4.x and zoo's are dense, taking E from the width."""
+    declared = getattr(leaf, _ROUTING_BY_EXPERT_ATTR, None)
+    if declared is not None:
+        return bool(declared)
+    cls = type(leaf)
+    if not cls.__name__.startswith("GptOssExperts"):
+        return None
+    if cls.__module__.startswith("unsloth_zoo."):
+        return True
+    import transformers
+
+    return True if int(transformers.__version__.split(".")[0]) < 5 else None
+
+
+def _dense_routing(shard, index, weights):
+    if weights.dim() != 2 or weights.shape[-1] != shard.experts:
+        return False
+    declared = getattr(shard, "by_expert", None)
+    if declared is not None:
+        return declared
+    return index.shape[-1] != shard.experts
+
+
 class _ExpertShard:
     """This rank owns global experts [lo, hi) as local 0 .. hi - lo."""
 
     def __init__(self, block, leaf, lo, hi, per_rank, experts, group):
         self.block, self.leaf, self.group = block, leaf, group
         self.lo, self.hi, self.per_rank, self.experts = lo, hi, per_rank, experts
+        self.by_expert = _routing_weights_by_expert(leaf)
         self.swaps = []
         self.full_attrs = []  # (module, attribute, one-GPU value): tp_replica restores these
         self.frozen = {}
@@ -3015,7 +3055,26 @@ def _rows_sum(rows, index, src):
     return _rows_add_(src.new_zeros((rows, *src.shape[1:])), index, src)
 
 
+def _slot_weights(shard, index, weights):
+    """Gather dense [tokens, E] weights into slot order; an id of E masks its slot (clamped, owned by no rank)."""
+    return weights.gather(1, index.clamp(max = shard.experts - 1))
+
+
 def _sharded_experts(shard, prior, hidden, index, weights):
+    dense = weights.dim() == 2
+    if dense:
+        slots = index
+        if index.dim() != 2:
+            rows = weights.shape[0]
+            width = (
+                -1 if rows else (index.shape[-1] if index.dim() > 1 else 1)
+            )  # -1 is ambiguous when rows is 0
+            slots = index.reshape(rows, width)
+        dense = _dense_routing(shard, slots, weights)
+        index = slots
+    if dense:
+        # Checkpoint replay holds [tokens, top_k] until backward, so narrow to slot order before routing.
+        weights = _slot_weights(shard, index, weights)
     routing = _moe_checkpoint_routing()
     if routing is not None:
         # Gradient checkpointing replay must select the first pass's (token, slot) pairs.
@@ -3031,11 +3090,6 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         weights = weights.new_zeros((1, weights.shape[-1] if weights.dim() > 1 else width))
     rows = x.shape[0]
     index = index.reshape(rows, -1)
-    dense = (
-        weights.dim() == 2
-        and weights.shape[-1] == shard.experts
-        and index.shape[-1] != shard.experts
-    )
     lo, hi = shard.lo, shard.hi
     local = (index >= lo) & (index < hi)
     token, slot = local.nonzero(as_tuple = True)
@@ -3047,13 +3101,12 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         weights = _experts_copy(weights, group)
     xc = _rows_gather(x, token)
     ic = index.new_zeros((1, 1)) if empty else (index[token, slot] - lo).unsqueeze(1)
-    if dense:
-        wc = _rows_gather(weights, token)[:, lo:hi]
-        wc = F.pad(wc, (0, shard.per_rank - wc.shape[1]))
-    else:
-        wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
+    wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
     if empty:
         wc = wc * 0
+    if dense:
+        # Dense experts read E from the weights' width: widen to the local experts.
+        wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
     with _expert_locals(shard):
         yc = prior(xc, ic, wc)
     y = _rows_sum(rows, token, yc)
@@ -3078,6 +3131,14 @@ def _tp_experts_forward(shard, prior):
     return forward
 
 
+def moe_experts_per_rank(leaf, tp):
+    """Experts each rank keeps of `leaf`'s stack: what routing divides expert ids by."""
+    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
+    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
+    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
+    return max(2 if quantized else min_local_experts(), -(-leaf.num_experts // tp))
+
+
 def _shard_moe_experts(
     block,
     mesh,
@@ -3088,10 +3149,7 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
-    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
-    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
-    per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
+    per_rank = moe_experts_per_rank(leaf, tp)
     if per_rank == 1:
         _patch_param_wrapper_one_expert_delta()
     E_pad = per_rank * tp
@@ -3477,9 +3535,9 @@ def _tp_projection_compute(self, x):
     rows = self.__dict__.get("_unsloth_tp_kv_rows")  # KV_REPLICATED: this rank's key / value head
     if rows is not None:
         if not _is_params4bit(W):  # a 4-bit weight already holds only these rows
-            W = W.narrow(0, *rows)
+            W = _kv_rows(W, rows)
         if bias is not None:
-            bias = bias.narrow(0, *rows)
+            bias = _kv_rows(bias, rows)
     input_dtype = x.dtype
     if base.__dict__.get("_unsloth_tp_grouped"):
         return _tp_grouped_compute(self, base, x, W, bias)
@@ -3515,7 +3573,7 @@ def _tp_projection_compute(self, x):
         A = _local(lora_A[adapter].weight)
         B = _local(self.lora_B[adapter].weight)
         if rows is not None:
-            B = B.narrow(0, *rows)
+            B = _kv_rows(B, rows)
         scaling = self.scaling[adapter]
         if mode is not None:
             step = mode
@@ -4159,7 +4217,10 @@ def _sync_trainable(model, group, src):
 
 def _set_local_heads(module, region, tp):
     heads = region.heads // tp
-    kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
+    if region.kv_spread:
+        kv_heads = heads  # one key / value head per local query head
+    else:
+        kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
     # What tp_replica puts back while a whole replica is gathered.
     module.__dict__["_unsloth_tp_saved_attrs"] = {
         name: module.__dict__.get(name, _MISSING)
@@ -4606,6 +4667,17 @@ def _all_reduce_sum(tensor, group):
 _VOCAB_STATS = ("entropy", "mean_logits", "log_sum_sq_probs", "is_top1")
 
 
+def _vocab_logp_grad(z, m, log_s, logp, local_target, owned, grad_logp):
+    """First-order d logp / d z in one fresh tile (saved z stays intact for a checkpoint replay)."""
+    grad = z - m.unsqueeze(-1)
+    grad.sub_(log_s.unsqueeze(-1)).exp_().mul_(-grad_logp.unsqueeze(-1))
+    index = local_target.unsqueeze(-1)
+    kept = grad.gather(-1, index).squeeze(-1)
+    grad.scatter_(-1, index, torch.where(owned, grad_logp * -torch.expm1(logp), kept).unsqueeze(-1))
+    # Masked rows (zero upstream grad) may have nonfinite logits: 0 * NaN would reach the head and hidden grads.
+    return grad.masked_fill_((grad_logp == 0).unsqueeze(-1), 0.0)
+
+
 class _VocabParallelSoftmaxStats(torch.autograd.Function):
     """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
 
@@ -4614,8 +4686,8 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         # raw_target: target id - this rank's first id (may fall outside the slice).
         local_target = torch.where(owned, raw_target, 0)
         with torch.no_grad():
-            m = _all_reduce_max(z.amax(-1), group)
-            m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+            global_max = _all_reduce_max(z.amax(-1), group)
+            m = torch.where(torch.isfinite(global_max), global_max, torch.zeros_like(global_max))
             d = z - m.unsqueeze(-1)
             e = torch.exp(d)
             index = local_target.unsqueeze(-1)
@@ -4634,8 +4706,9 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 top_max, top_target = at_max, d_target == 0
                 if want.get("top1_dtype") is not None:
                     # argmax on logits rounded to the head's half dtype, as the model's own logits are.
-                    zr = z.to(want["top1_dtype"]).float()
-                    mr = _all_reduce_max(zr.amax(-1), group)
+                    # Rounding is monotone: rounded global max = max of rounded logits, so no second all-reduce.
+                    zr = z.to(want["top1_dtype"])
+                    mr = global_max.to(want["top1_dtype"])
                     top_max = zr == mr.unsqueeze(-1)
                     top_target = zr.gather(-1, index).squeeze(-1) == mr
                 parts.append((owned & top_target).to(z.dtype))
@@ -4671,6 +4744,15 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         if not ctx.needs_input_grad[0] or (grad_logp is None and grad_entropy is None):
             return None, None, None, None, None, None
         z, m, log_s, entropy, logp, local_target, owned = ctx.saved_tensors
+        if grad_entropy is None and not torch.is_grad_enabled():
+            return (
+                _vocab_logp_grad(z, m, log_s, logp, local_target, owned, grad_logp),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         # (z - m) - log_s: m + log_s would round log_s away on a confident row.
         log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
         p = torch.exp(log_p)
@@ -4691,11 +4773,31 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         # write the owned target column whole, not as 1 + (-p_t), which rounds.
         kept = grad.gather(-1, index).squeeze(-1)
         grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
+        if not torch.is_grad_enabled():
+            idle = (grad_entropy == 0) if grad_logp is None else (grad_logp == 0)
+            if grad_logp is not None and grad_entropy is not None:
+                idle = idle & (grad_entropy == 0)
+            grad.masked_fill_(idle.unsqueeze(-1), 0.0)
         return grad, None, None, None, None, None
 
 
-def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
+def _vocab_stats_tile(
+    head,
+    x,
+    targets,
+    transforms,
+    dtype,
+    group,
+    lo,
+    width,
+    vocab,
+    want,
+    keep = None,
+):
     multiply, divide, softcap, temperature = transforms
+    if keep is not None:
+        # A NaN hidden row would reach the head weight grad through 0 * NaN in grad_out^T @ x.
+        x = x.masked_fill(~keep.unsqueeze(-1), 0)
     z = _vocab_head_local(head, x, dtype).float()
     if multiply:
         z = z * multiply
@@ -4724,13 +4826,17 @@ def vocab_parallel_log_probs_and_entropy(
     dtype = None,
     return_stats = (),
     top1_dtype = None,
+    keep = None,
 ):
-    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits).
+    ``keep``: rows scored as zero hidden states (callers mask their outputs)."""
     group = head.__dict__["_unsloth_tp_group"]
     lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     lead = targets.shape
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
+    if keep is not None:
+        keep = keep.reshape(-1).to(device = x.device, dtype = torch.bool)
     want = {name: name in return_stats for name in _VOCAB_STATS}
     want["entropy"] = bool(return_entropy) or "entropy" in return_stats
     want["top1_dtype"] = top1_dtype
@@ -4767,6 +4873,7 @@ def vocab_parallel_log_probs_and_entropy(
             width,
             vocab,
             want,
+            None if keep is None else keep[start : start + tile_rows],
         )
         if grad_on:
             pieces.append(checkpoint(_vocab_stats_tile, *args, use_reentrant = False))
@@ -4967,6 +5074,7 @@ def vocab_parallel_masked_logprobs(
         dtype = _vocab_scorer_dtype(head, weight),
         return_stats = stats or ("logps",),
         top1_dtype = top1_dtype,
+        keep = keep,
     )
     result = [torch.where(keep, out["logps"], 0.0)]
     for name in stats:
@@ -5548,8 +5656,24 @@ def _kv_replicated_note(tp_plan):
     kv = sorted({r.kv_heads for r in regions})
     return (
         f", key / value heads replicated in {len(regions)} attention regions (num_key_value_heads = "
-        f"{'/'.join(map(str, kv))} < tp {tp_plan.tp_size})"
+        f"{'/'.join(map(str, kv))}, tp {tp_plan.tp_size})"
     )
+
+
+def _spread_kv_rows(region, rank, tp):
+    """Rows of the whole key / value projection holding, in order, the head each local query head reads."""
+    local, group, d = region.heads // tp, region.heads // region.kv_heads, region.head_dim
+    heads = [(rank * local + q) // group for q in range(local)]
+    return torch.tensor([h * d + i for h in heads for i in range(d)], dtype = torch.long)
+
+
+def _kv_rows(t, rows):
+    """t's rows of this rank's key / value heads: a (start, length) narrow, or picked rows (spread)."""
+    if isinstance(rows, tuple):
+        return t.narrow(0, *rows)
+    if rows.device != t.device:
+        rows = rows.to(t.device)
+    return t.index_select(0, rows)
 
 
 def _shard_kv_replicated(region, proj, mesh, rank, tp):
@@ -5569,6 +5693,27 @@ def _shard_kv_replicated(region, proj, mesh, rank, tp):
             f"Unsloth: '{path}' has {out_features} outputs, not num_key_value_heads * head_dim = "
             f"{kv_heads * region.head_dim}; its key / value heads cannot be replicated."
         )
+    if region.kv_spread:
+        if _is_params4bit(weight):
+            raise ValueError(
+                f"Unsloth: '{path}' is a bitsandbytes 4-bit key / value projection whose heads tensor parallel "
+                f"size {tp} cannot split (num_key_value_heads = {kv_heads}); use a tp size that divides "
+                f"{kv_heads} or a 16-bit load."
+            )
+        _set_dtensor(base, "weight", weight, mesh, "replicate")
+        if base.bias is not None:
+            _set_dtensor(base, "bias", base.bias, mesh, "replicate")
+        lora_A = module._modules.get("lora_A")
+        if lora_A is not None:
+            for adapter in lora_A.keys():
+                A, B = lora_A[adapter], module.lora_B[adapter]
+                _set_dtensor(A, "weight", A.weight, mesh, "replicate")
+                _set_dtensor(B, "weight", B.weight, mesh, "replicate")
+        rows = _spread_kv_rows(region, rank, tp)
+        if weight.device.type != "meta":
+            rows = rows.to(weight.device)  # no host-to-device copy per forward
+        module.__dict__["_unsloth_tp_kv_rows"] = rows
+        return
     head = rank // (tp // kv_heads)
     if _is_params4bit(weight):
         # The rows of this rank's head (bitwise a slice of the 1-GPU codes); tp_replica regathers the whole.
@@ -8031,6 +8176,8 @@ _UNSUPPORTED_OPTIMIZERS = (
     "torchao",
     "q_galore",
 )
+# torchao AdamW8bit / AdamW4bit step DTensors once _tp_localize_bnb prepares them.
+_TORCHAO_LOW_BIT_OPTIMIZERS = ("adamw_torch_8bit", "adamw_torch_4bit")
 
 
 def _tp_meshes(model):
@@ -8152,7 +8299,11 @@ def _refuse_tp_trainer_args(
         if getattr(args, flag, False):
             problems.append(flag)
     optim = _optim_name(args)
-    if any(key in optim for key in _UNSUPPORTED_OPTIMIZERS) and not _keeps_bnb(optim, cpu_shards):
+    if (
+        any(key in optim for key in _UNSUPPORTED_OPTIMIZERS)
+        and optim not in _TORCHAO_LOW_BIT_OPTIMIZERS
+        and not _keeps_bnb(optim, cpu_shards)
+    ):
         problems.append(f"optim = '{optim}' (use 'adamw_torch' or 'adamw_8bit')")
     config = getattr(args, "accelerator_config", None)
     if getattr(config, "dispatch_batches", None):
@@ -8375,15 +8526,18 @@ def tp_trainer_setup(
 
 
 def _tp_localize_bnb(optimizer):
-    """A bitsandbytes Adam / AdamW steps the local shards of the tp DTensors (fsdp2_bnb_optim)."""
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _localize_bnb_optimizer
+    from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
 
     inner = _inner_optimizer(optimizer)
+    if prepare_torchao_dtensor_optimizer(inner):
+        return
     if _localize_bnb_optimizer(optimizer) or not _is_bnb_optimizer_class(type(inner)):
         return
     raise RuntimeError(
         f"Unsloth: a tensor parallel model's parameters are DTensors, which this bitsandbytes optimizer "
-        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW step local shards. Use optim = "
+        f"({type(inner).__name__}) cannot step; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards. "
+        "Use optim = "
         "'adamw_8bit' or 'adamw_torch'." + _env_hint()
     )
 

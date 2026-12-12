@@ -474,6 +474,22 @@ def test_a_planned_load_routes_through_the_line(monkeypatch):
     assert b._card_replica_pool is None
 
 
+@pytest.mark.parametrize("status", ["refused", "dead"])
+def test_a_plan_whose_every_replica_failed_lets_requests_coalesce_again(status):
+    cr = _cr()
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+    b = _backend_stub(plan = plan)
+    assert b.card_replicas_serving()
+    pool = b._live_card_replica_pool(lambda **kw: kw)
+    assert pool is not None and b.card_replicas_serving()
+    for lane_status in ("spawning", "ready"):
+        pool.lanes[0].status = lane_status
+        assert b.card_replicas_serving(), lane_status
+    pool.lanes[0].status = status
+    assert not b.card_replicas_serving()
+    b._stop_card_replicas()
+
+
 def test_a_measured_load_stores_its_verdict_once(monkeypatch):
     cr = _cr()
     b = _backend_stub(measure_key = "k1")

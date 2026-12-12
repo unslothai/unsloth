@@ -28,6 +28,8 @@ from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
+from ._utils import eval_generate_state, restore_eval_generate_state
+from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -65,7 +67,12 @@ except ImportError:  # unsloth_zoo predating the helper (unsloth-zoo#1751)
                 _fsdp_unshard(submodule)
 
 
-from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
+from ._utils import (
+    EXPERT_LORA_NOTE_ATTR,
+    EXPERT_LORA_RANK_ATTR,
+    cap_expert_lora_rank,
+    raise_if_expert_lora_shortfall,
+)
 from .loader_utils import (
     _resolved_revision,
     DEFAULT_DEVICE_MAP,
@@ -94,6 +101,7 @@ from .loader_utils import (
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
     auto_plan_expert_lora_note,
+    auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     sync_load_when_quantizing,
@@ -103,6 +111,8 @@ from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
 from .float8_training import (
     enable_fp8_lora,
     fp8_checkpoint_before_peft,
+    fp8_lora_attached,
+    reattach_fp8_lora_on_train,
     restore_fp8_lora_for_inference,
 )
 from ..utils.packing import (
@@ -3410,16 +3420,28 @@ def unsloth_fast_generate(self, *args, **kwargs):
         use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
     # model.eval() before generate() (an eval callback) keeps checkpointing on: restore it and use_cache after, but
     # leave every module in the eval / train mode it had.
+    # Only what for_inference changed and training needs is put back (a full for_training costs a generate loop in
+    # an eval callback about 25 ms a call); the GGUF int8 codes are kept through the generate instead.
+    eval_state = (
+        eval_generate_state(self)
+        if not restore_training_mode and use_gradient_checkpointing
+        else None
+    )
     eval_modes = (
         [(m, m.training) for m in self.modules()]
-        if not restore_training_mode and use_gradient_checkpointing
+        if not restore_training_mode and use_gradient_checkpointing and eval_state is None
         else None
     )
 
     from .gguf_packed import keep_gguf_int8_codes
 
-    with keep_gguf_int8_codes(restore_training_mode):
+    fp8_lora_was_attached = (
+        not restore_training_mode and eval_modes is None and fp8_lora_attached(self)
+    )
+    with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
         FastLlamaModel.for_inference(self)
+    if fp8_lora_was_attached and not fp8_lora_attached(self):
+        reattach_fp8_lora_on_train(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
     _maybe_encoding = kwargs.get("input_ids", None)
@@ -3559,6 +3581,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
         _decode_graphs.keep_only(self, expected)
         self.__dict__[_decode_graphs.HELD] = True
 
+    if eval_state is not None:
+        # Graphs kept above (HELD) stay for the eval loop's next generate; the next training forward frees them.
+        restore_eval_generate_state(self, eval_state, release_decode = False)
     if restore_training_mode or eval_modes is not None:
         FastLlamaModel.for_training(
             self,
@@ -4601,6 +4626,9 @@ class FastLlamaModel:
             )
         _ddp_auto_swap = False
         _expert_lora_note = None
+        _expert_lora_rank = None
+        # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
+        _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
@@ -4634,6 +4662,7 @@ class FastLlamaModel:
             )
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
+            _expert_lora_rank = auto_plan_expert_lora_rank() or 0
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -4829,7 +4858,7 @@ class FastLlamaModel:
                     dtype = dtype,
                 )
                 _prepare_compressed_tensors_model(model)
-                quantize_moe_experts_if_requested(model)
+                quantize_moe_experts_if_requested(model, load_in_fp8 = load_in_fp8)
             elif not fast_inference:
                 # Re-quantized packed checkpoint: use model_config (quant config dropped), not config.json.
                 from .compressed_tensors_bnb import UNSLOTH_COMPRESSED_TENSORS_ATTR
@@ -4934,7 +4963,7 @@ class FastLlamaModel:
                     dtype = dtype,
                 )
                 _prepare_compressed_tensors_model(model)
-                quantize_moe_experts_if_requested(model)
+                quantize_moe_experts_if_requested(model, load_in_fp8 = load_in_fp8)
                 if fsdp2_requested():
                     prepare_fsdp2_qlora(model, dtype)
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
@@ -5067,8 +5096,13 @@ class FastLlamaModel:
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
+        remember_offload_max_memory(
+            model, planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs)
+        )
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if _expert_lora_rank is not None:
+            setattr(model, EXPERT_LORA_RANK_ATTR, _expert_lora_rank)
         attach_offload_layers(
             model,
             _block_swap_saved,
@@ -5078,6 +5112,7 @@ class FastLlamaModel:
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
             prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs),
+            auto = _offload_layers_auto,
             token = token,
             revision = revision,
             cache_dir = kwargs.get("cache_dir"),
@@ -5085,6 +5120,16 @@ class FastLlamaModel:
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
         )
+        if (
+            _offload_layers_auto
+            and _embedding_needed is not None
+            and not _ddp_auto_swap
+            and not _is_distributed()
+            and getattr(model, "_unsloth_block_swap", None) is None
+        ):
+            # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
+            # mark when gradient checkpointing is off).
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
@@ -5195,6 +5240,10 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_non_blocking_batches\n"
             "        _unsloth_non_blocking_batches(self)\n"
+            "    except Exception: pass\n"
+            "    try:\n"
+            "        from unsloth.models._utils import _unsloth_resume_data_guard\n"
+            "        _unsloth_resume_data_guard(self, resume_from_checkpoint)\n"
             "    except Exception: pass",
             1,
         )
@@ -5293,7 +5342,12 @@ class FastLlamaModel:
         if not is_classification and model.generate.__name__ != "unsloth_fast_generate":
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
-            model.generate = types.MethodType(unsloth_fast_generate, model)
+            model.generate = types.MethodType(
+                generate_with_decode_promote(
+                    unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                ),
+                model,
+            )
         from ..tokenizer_utils import zero_pad_embedding_rows
 
         zero_pad_embedding_rows(model, tokenizer)
@@ -5845,6 +5899,19 @@ class FastLlamaModel:
         from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
+        _rank_pattern, _alpha_pattern = cap_expert_lora_rank(
+            model,
+            r,
+            lora_alpha,
+            target_parameters,
+            kwargs.get("rank_pattern"),
+            kwargs.get("alpha_pattern"),
+            use_rslora,
+        )
+        if _rank_pattern:
+            kwargs["rank_pattern"] = _rank_pattern
+        if _alpha_pattern:
+            kwargs["alpha_pattern"] = _alpha_pattern
 
         arguments = dict(
             r = r,
@@ -6375,6 +6442,7 @@ class FastLlamaModel:
                 "Unsloth: I think you're passing a tokenizer, not the model to for_training!"
             )
         _tensor_parallel_for_training(model)
+        demote_for_training(model)
         _decode_graphs.release_for_training(model)
         # Mode last, as model.train() was: a custom train() keeps the final say over the chain below.
         checkpointing, apply_training_mode = switch_training_mode(model, True, defer = True)

@@ -1,27 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { SortRadio, ToolbarTip } from "@/features/library";
+import { useSettingsDialogStore } from "@/features/settings";
+import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { useT } from "@/i18n";
+import { SortIcon } from "@/lib/sort-icon";
 import { cn } from "@/lib/utils";
-import { PlusSignIcon, Search01Icon, StarIcon, Upload01Icon, UserGroupIcon, WinkingIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Search01Icon, Settings01Icon, StarIcon, Upload01Icon, UserGroupIcon, MaskTheater02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CARD_EXTENSIONS, importCards, pickCardFiles, toggleFavorite, useOpenCharacterChat } from "../actions";
+import { CARD_EXTENSIONS, deleteCharacters, importCards, pickCardFiles, toggleFavorite, useOpenCharacterChat } from "../actions";
 import {
   filterCharacters,
   groupTags,
   liveSelection,
   readSort,
+  subscribeSort,
   sortCharacters,
   writeSort,
   type SortKey,
 } from "../library-filters";
+import { useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character } from "../types";
 import { CharacterCard } from "./character-card";
@@ -30,6 +37,7 @@ import { LoadFailed } from "./load-failed";
 import { GroupSelectBar } from "./group-select-bar";
 
 const TAG_CHIPS = 10;
+const SORTS: SortKey[] = ["recent", "name", "newest"];
 
 export function CharactersLibrary() {
   const t = useT();
@@ -42,8 +50,13 @@ export function CharactersLibrary() {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>(readSort);
-  const [selecting, setSelecting] = useState(false);
+  useEffect(() => subscribeSort(setSort), []);
+  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const tagStrip = useDragScroll<HTMLDivElement>();
+  const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     void refresh().catch(() => undefined);
@@ -56,6 +69,12 @@ export function CharactersLibrary() {
     [list, query, favoritesOnly, tag, sort],
   );
   const selected = useMemo(() => liveSelection(picked, characters), [picked, characters]);
+  const selecting = selectMode || selected.length > 0;
+  const selectedCharacters = selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c));
+  const clearSelection = () => {
+    setSelectMode(false);
+    setPicked([]);
+  };
 
   // useNativeFileDrop also catches drops in Unsloth Desktop.
   const drop = useNativeFileDrop({
@@ -72,6 +91,7 @@ export function CharactersLibrary() {
   return (
     <div className="relative min-h-[60vh]" ref={drop.ref} {...drop.dragHandlers}>
       <CharactersPageHeader
+        tab="characters"
         description={t("characters.description")}
         actions={
           <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
@@ -101,7 +121,10 @@ export function CharactersLibrary() {
 
       {list.length > 0 ? (
         <div className="mt-6 flex items-center gap-2">
-          <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [scrollbar-width:none]">
+          <div
+            ref={tagStrip}
+            className="-ml-1 mr-3 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto py-0.5 pl-1 pr-20 [mask-image:linear-gradient(to_right,black_calc(100%-12rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+          >
             <FilterChip
               active={!favoritesOnly && !tag}
               onClick={() => {
@@ -122,34 +145,50 @@ export function CharactersLibrary() {
             ))}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Select
-              value={sort}
-              onValueChange={(value) => {
-                const next = value as SortKey;
-                setSort(next);
-                writeSort(next);
-              }}
-            >
-              <SelectTrigger size="sm" className="h-8 w-auto gap-2 rounded-full" aria-label={t("characters.sort.label")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="recent">{t("characters.sort.recent")}</SelectItem>
-                <SelectItem value="name">{t("characters.sort.name")}</SelectItem>
-                <SelectItem value="newest">{t("characters.sort.newest")}</SelectItem>
-              </SelectContent>
-            </Select>
             <Button
               variant={selecting ? "muted" : "ghost"}
               size="sm"
               className="rounded-full"
-              onClick={() => {
-                setSelecting((value) => !value);
-                setPicked([]);
-              }}
+              onClick={() => (selecting ? clearSelection() : setSelectMode(true))}
             >
               <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
               {selecting ? t("common.cancel") : t("characters.select")}
+            </Button>
+            <DropdownMenu>
+              <ToolbarTip label={t("characters.sort.label")}>
+                <DropdownMenuTrigger asChild={true}>
+                  <button
+                    type="button"
+                    aria-label={`${t("characters.sort.label")}: ${t(`characters.sort.${sort}`)}`}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+                  >
+                    <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
+                  </button>
+                </DropdownMenuTrigger>
+              </ToolbarTip>
+              <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+                {SORTS.map((key) => (
+                  <SortRadio
+                    key={key}
+                    label={t(`characters.sort.${key}`)}
+                    checked={sort === key}
+                    onSelect={() => {
+                      setSort(key);
+                      writeSort(key);
+                    }}
+                  />
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="rounded-full text-muted-foreground hover:text-foreground"
+              aria-label={t("characters.settings")}
+              title={t("characters.settings")}
+              onClick={() => useSettingsDialogStore.getState().openDialog("characters")}
+            >
+              <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.15)]" />
             </Button>
           </div>
         </div>
@@ -158,7 +197,7 @@ export function CharactersLibrary() {
       {loading && list.length === 0 ? (
         <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-4 max-sm:grid-cols-2 max-sm:gap-3">
           {Array.from({ length: 6 }).map((_, index) => (
-            <Skeleton key={index} className="aspect-[2/3] w-full rounded-[22px]" />
+            <Skeleton key={index} className={cn("w-full rounded-[22px]", square ? "aspect-square" : "aspect-[2/3]")} />
           ))}
         </div>
       ) : status === "error" && list.length === 0 ? (
@@ -193,11 +232,39 @@ export function CharactersLibrary() {
 
       {selecting ? (
         <GroupSelectBar
-          selected={selected.map((id) => characters[id]).filter((c): c is Character => Boolean(c))}
+          selected={selectedCharacters}
           starting={starting}
+          deleting={deleting}
           onStart={() => void startChat(selected)}
+          onDelete={() => setConfirmingDelete(true)}
+          onClear={clearSelection}
         />
       ) : null}
+
+      <ConfirmDestructiveDialog
+        open={confirmingDelete}
+        title={
+          selectedCharacters.length === 1
+            ? t("characters.deleteTitle", { name: selectedCharacters[0].name })
+            : t("characters.deleteManyTitle", { count: selectedCharacters.length })
+        }
+        description={
+          selectedCharacters.length === 1
+            ? t("characters.deleteBody", { name: selectedCharacters[0].name })
+            : t("characters.deleteManyBody")
+        }
+        confirmLabel={t("common.delete")}
+        onOpenChange={setConfirmingDelete}
+        onConfirm={() => {
+          setConfirmingDelete(false);
+          setDeleting(true);
+          void deleteCharacters(selectedCharacters, t).then((gone) => {
+            setDeleting(false);
+            setPicked((current) => current.filter((id) => !gone.includes(id)));
+            if (gone.length === selectedCharacters.length) setSelectMode(false);
+          });
+        }}
+      />
 
       {drop.dragging ? (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
@@ -233,7 +300,7 @@ function EmptyLibrary({ onImport, onCreate }: { onImport: () => void; onCreate: 
   return (
     <div className="mt-14 flex flex-col items-center gap-4 rounded-[28px] bg-muted/60 px-6 py-16 text-center dark:bg-card">
       <span className="flex size-16 items-center justify-center rounded-2xl bg-background text-foreground shadow-sm">
-        <HugeiconsIcon icon={WinkingIcon} strokeWidth={1.5} className="size-8" />
+        <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={1.5} className="size-8" />
       </span>
       <div className="flex flex-col gap-1.5">
         <h2 className="text-ui-20 font-semibold text-foreground">{t("characters.emptyTitle")}</h2>

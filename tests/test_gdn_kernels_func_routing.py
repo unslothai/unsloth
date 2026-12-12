@@ -7,6 +7,9 @@ import sys
 import types
 
 import pytest
+from gdn_op_fake_surface import (
+    fake_surface_gaps,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 torch = pytest.importorskip("torch")
 
@@ -69,8 +72,14 @@ def _install(
 ):
     gdn_op = types.ModuleType(f"{_PKG}._gdn_op")
     gdn_op._causal_depthwise_conv = lambda x, w: x
-    gdn_op._fla_ops = lambda make_inputs: True
+    # The real `_gdn_op` surface _prepare_gdn imports: the packed layout is checked first and the
+    # dense check reports done (dense_ok True, nothing pending), as after a dense first batch.
+    gdn_op._fla_ops = lambda make_inputs, packed = False: True
     gdn_op.varlen_ok = lambda: False
+    gdn_op.dense_ok = lambda make_inputs = None: True
+    gdn_op.dense_pending = lambda: False
+    # A fake behind the real surface makes _prepare_gdn's catch-all turn routing off; say which name instead.
+    assert not fake_surface_gaps(gdn_op), fake_surface_gaps(gdn_op)
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = []
     fla = types.ModuleType(f"_ugdn_kfunc_{tag}.fla.ops.gated_delta_rule.chunk")
@@ -317,3 +326,19 @@ def test_packing_namespace_probe_counts_as_routed(monkeypatch, capsys, probe_fir
     _fake_compile(monkeypatch, M, seen)
     gdn(torch.zeros(1, 4, 2, 4), torch.zeros(1, 4, 2))
     assert seen == ["op"], seen
+
+
+def test_the_fake_surface_check_names_a_stale_fake():
+    """Not vacuous: the pre-#22868 fake (no dense_ok, a one-argument _fla_ops) is reported by name."""
+    from gdn_op_fake_surface import routing_imports
+
+    assert {"_fla_ops", "dense_ok", "varlen_ok"} <= routing_imports()
+    stale = types.SimpleNamespace(
+        _causal_depthwise_conv = lambda x, w: x,
+        _fla_ops = lambda make_inputs: True,
+        varlen_ok = lambda: False,
+        dense_pending = lambda: False,
+    )
+    gaps = fake_surface_gaps(stale)
+    assert any(g.startswith("dense_ok: missing") for g in gaps), gaps
+    assert any(g.startswith("_fla_ops") for g in gaps), gaps

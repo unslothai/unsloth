@@ -551,6 +551,48 @@ def xformers_wheel_url(env: dict[str, str] | None) -> str | None:
     )
 
 
+# xFormers 0.0.36+ moved its attention kernels into mslk, published only on the PyTorch index (PyPI's
+# mslk is an empty 0.0.0 placeholder). Each mslk release targets one torch minor, per its
+# compatibility table; an unlisted minor resolves to nothing.
+_MSLK_WHEEL_VERSIONS = {
+    "2.10": "1.0.0",
+    "2.11": "1.1.1",
+    "2.12": "1.2.0",
+    "2.13": "1.3.0",
+    "2.15": "1.4.0",
+}
+# The index skipped a CUDA family in a patch release; the minor's earlier release still serves it.
+_MSLK_FAMILY_WHEEL_VERSIONS = {("2.11", "cu129"): "1.1.0"}
+_MSLK_PLATFORM_LEAVES = {
+    "linux_x86_64": "manylinux_2_28_x86_64",
+    "linux_aarch64": "manylinux_2_28_aarch64",
+}
+
+
+def mslk_wheel_url(env: dict[str, str] | None) -> str | None:
+    """Direct URL of the mslk wheel for ``env``'s torch minor and CUDA family, else None."""
+    if env is None:
+        return None
+    family = xformers_cuda_family(env.get("cuda_version"))
+    release = str(env.get("torch_version") or "").split("+", 1)[0]
+    minor = ".".join(release.split(".")[:2])
+    version = _MSLK_FAMILY_WHEEL_VERSIONS.get((minor, family)) or _MSLK_WHEEL_VERSIONS.get(minor)
+    python_tag = str(env.get("python_tag") or "")
+    platform_tag = str(env.get("platform_tag") or "")
+    if family is None or version is None or not python_tag:
+        return None
+    if platform_tag == "win_amd64":
+        tail = "py3-none-win_amd64"
+    elif platform_tag in _MSLK_PLATFORM_LEAVES:
+        tail = f"{python_tag}-{python_tag}-{_MSLK_PLATFORM_LEAVES[platform_tag]}"
+    else:
+        return None
+    # The index serves the local version only percent-encoded; a literal '+' is refused.
+    return join_wheel_url(
+        pytorch_wheel_index_base_url(), f"{family}/mslk-{version}%2B{family}-{tail}.whl"
+    )
+
+
 def xformers_torch_requirement_unmet() -> tuple[str, str, str] | None:
     """(xformers version, unmet torch specifier, torch version) from metadata, or None if unmet cannot be shown."""
     try:

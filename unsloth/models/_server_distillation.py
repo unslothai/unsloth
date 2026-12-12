@@ -267,6 +267,14 @@ def _student_support_logps(trainer, route, hidden, ids):
             )
     elif not one_pass:
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
+        if (
+            K == 1
+            and getattr(trainer, "beta", None) == 1
+            and not half_head_grad
+            and rows.dtype in (torch.float16, torch.bfloat16)
+        ):
+            # fp32 rows like the two-column route, else a frozen bf16 head's hidden grad rounds twice.
+            rows = rows.float()
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
         # log p_k = log p_r + z_k - z_r, r = in-support argmax so z_k - z_r <= 0.
@@ -424,7 +432,11 @@ def _fused_compute_loss(self, model, inputs, route):
     student = hidden[:, prompt_length - 1 : -1, :][:, :comp_len, :]
 
     topk_ids = teacher_result["topk_token_ids"].to(completion_tokens.device)
-    if self.beta > 0:
+    if self.beta == 1 and not dense and _trl_owns(self, *_TOP1_LOSS):
+        support = completion_tokens.unsqueeze(-1)
+        local_topk = torch.zeros_like(topk_ids[..., :1])
+        local_tokens = torch.zeros_like(completion_tokens)
+    elif self.beta > 0:
         # Sampled token is 0 where it equals top-1, else 1: TRL's column-1 != column-0 test is unchanged.
         top1 = topk_ids[..., 0]
         support = torch.stack([top1, completion_tokens], dim = -1)

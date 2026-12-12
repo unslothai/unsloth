@@ -232,7 +232,7 @@ def test_a_spilled_qwen4_keeps_embedded_mtp_at_the_spilled_depth(tmp_path):
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
     # Routed experts spilled draft deeper than a dense hybrid's stepped KV (this fake target has no MoE layers).
     expected = (
-        lc._SPILLED_MOE_MTP_DRAFT_N_MAX
+        lc._spilled_moe_mtp_draft_n_max(("unsloth/Qwen4-GGUF",))
         if backend.n_moe_layers > 0
         else lc._SPILLED_DENSE_MTP_DRAFT_N_MAX
     )

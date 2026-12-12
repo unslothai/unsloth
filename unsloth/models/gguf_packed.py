@@ -91,13 +91,14 @@ def _reference_linear(
     shape,
     bias = None,
 ):
-    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype)
+    weight = _ref.dequantize_gguf(packed, ggml_type, shape, x.dtype, fast_cpu = True)
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
 def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
     return torch.matmul(
-        grad_output, _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype)
+        grad_output,
+        _ref.dequantize_gguf(packed, ggml_type, shape, grad_output.dtype, fast_cpu = True),
     )
 
 
@@ -3868,12 +3869,12 @@ def _read_scale(header, info):
     return torch.from_numpy(np.array(data, dtype = np.float32))
 
 
-def _apply_weight_scales(quantizer, model):
-    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
-    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+def _weight_scale_targets(quantizer):
+    """({model parameter name: [(weight name, scale info, source pattern)]}, the renaming's converters) of the
+    file's `.scale` tensors."""
     scales = getattr(quantizer, "_unsloth_weight_scales", None)
     if not scales:
-        return 0
+        return {}, []
     import copy
 
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
@@ -3881,11 +3882,20 @@ def _apply_weight_scales(quantizer, model):
     mapping = copy.deepcopy(quantizer.mapping)
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
-    owners = quantizer._unsloth_tensor_owner
     targets = {}
     for weight_name, info in scales.items():
         param_name, pattern = rename_source_key(weight_name, renamings, converters)
         targets.setdefault(param_name, []).append((weight_name, info, pattern))
+    return targets, converters
+
+
+def _apply_weight_scales(quantizer, model):
+    """Fold the file's `.scale` tensors into the weights they scale: a packed GGUF expert stack keeps the per-expert
+    scale beside its blocks (applied in float32 on every decode); a dense parameter is multiplied in float32."""
+    if not getattr(quantizer, "_unsloth_weight_scales", None):
+        return 0
+    owners = quantizer._unsloth_tensor_owner
+    targets, converters = _weight_scale_targets(quantizer)
     applied = 0
     for param_name, sources in targets.items():
         converter = next((c for c in converters if sources[0][2] in c.source_patterns), None)
@@ -5811,6 +5821,18 @@ def _swapped_weights_resident():
         return None
 
 
+def _deferred_swapped_reads():
+    try:
+        from unsloth_zoo.block_swap import deferred_swapped_state_dict
+    except Exception:
+        return contextlib.nullcontext(None)
+    return (
+        deferred_swapped_state_dict()
+        if _swapped_weights_resident() is not None
+        else contextlib.nullcontext(None)
+    )
+
+
 class _ResidentLayers:
     """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
 
@@ -5898,13 +5920,19 @@ def _base_state_items(model, dtype):
         resident.close()
 
 
+_FROZEN_EXPORT_TILE_BYTES = 4 << 20
+
+
 def _base_state_items_of(base, dtype, resident):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
-    for key, tensor in base.state_dict(keep_vars = True).items():
+    # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
+    with _deferred_swapped_reads() as resolve:
+        state = base.state_dict(keep_vars = True)
+    for key, tensor in state.items():
         if "lora_" in key or "lora_magnitude_vector" in key:
             continue
         # modules_to_save / trainable-token wrappers: the base is `original_module`; the trained copies are the
@@ -5915,6 +5943,9 @@ def _base_state_items_of(base, dtype, resident):
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
         offloaded = resident.hold(owner_name)
+        deferred = resolve(tensor) if resolve is not None else None
+        if deferred is not None:
+            tensor = deferred
         if offloaded and owner is not None:
             # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
             live = owner._parameters.get(leaf)
@@ -5931,9 +5962,12 @@ def _base_state_items_of(base, dtype, resident):
             # Unpacked tensors keep the dtype the model holds them in (A_log / dt_bias and other kept-float32
             # parameters stay float32); only a float32 export widens the rest.
             value = tensor.detach()
+            if deferred is not None:
+                # A view of the offload slot, which the next layer's fetch overwrites.
+                value = value.to("cpu", copy = True)
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
-            elif offloaded:
+            elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
         if name in seen:
@@ -5948,7 +5982,8 @@ def _base_state_items_of(base, dtype, resident):
         seen.add(name)
         _check_host_room(name, out_dtype, nbytes)
         value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
-        chunk = 1 << 20
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
         for lo in range(0, module.num_embeddings, chunk):
             ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
             value[lo : lo + ids.numel()] = module.frozen_table_store.gather(

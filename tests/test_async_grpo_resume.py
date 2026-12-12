@@ -271,6 +271,7 @@ class _CountingLoop(async_module.AsyncRolloutLoop):
         self,
         dataset,
         dataset_start_index = 0,
+        consumed_groups = None,
         **_,
     ):
         self.config = types.SimpleNamespace(num_generations = NUM_GENERATIONS)
@@ -282,6 +283,8 @@ class _CountingLoop(async_module.AsyncRolloutLoop):
             self._epoch, self._row_index = divmod(dataset_start_index, len(dataset))
             self._dataset_iter = iter(dataset.select(range(self._row_index, len(dataset))))
         self.start = dataset_start_index
+        # TRL > 1.20 rejects its own recorded consumed groups in `_repeat_iterator`.
+        self._consumed_groups = set(consumed_groups or [])
 
     def run_groups(self, feed, n_groups):
         # `_generate_loop`'s dispatch: a rejected prompt is put as its group id, any other one is generated.
@@ -298,11 +301,20 @@ class _CountingLoop(async_module.AsyncRolloutLoop):
             feed.put(_sample(group_id))
 
 
-def _run_with_worker(Trainer, tmp_path, monkeypatch, resume_from, n_groups, step):
+def _run_with_worker(
+    Trainer,
+    tmp_path,
+    monkeypatch,
+    resume_from,
+    n_groups,
+    step,
+    dataset = None,
+):
     """A resumed train() whose rollout child is `_CountingLoop`, built from the worker's (possibly wrapped) loop class."""
     trainer = object.__new__(Trainer)
     trained_abs = []
-    dataset = datasets.Dataset.from_dict({"prompt": [str(i) for i in range(20)]})
+    if dataset is None:
+        dataset = datasets.Dataset.from_dict({"prompt": [str(i) for i in range(20)]})
 
     def base_inner_loop(self, *args, **kwargs):
         start = self.rollout_worker._loop_kwargs["dataset_start_index"]
@@ -375,6 +387,29 @@ def test_resume_does_not_generate_consumed_groups_again(tmp_path, monkeypatch):
     # A later train() call without a resume gets TRL's loop class back.
     trainer._inner_training_loop()
     assert trainer.rollout_worker._loop_cls is _CountingLoop
+
+
+@pytest.mark.parametrize("case", ["iterable_dataset", "no_trl_rollout_state"])
+def test_saved_cursor_zero_is_ignored_when_trl_does_not_resume(tmp_path, monkeypatch, case):
+    # TRL's restart warning goes through accelerate's logger, which this test never sets up.
+    monkeypatch.setattr(async_module, "logger", __import__("logging").getLogger(__name__))
+    Trainer = _trainer_class(True)
+    _, _, ckpt, _ = _run(Trainer, tmp_path, monkeypatch, [1, 2, 3, 4, 5], step = 1)
+    with open(os.path.join(ckpt, resume.STATE_FILE)) as f:
+        assert f.read() == '{"prompt_index": 0, "consumed_ahead": [1, 2, 3, 4, 5]}'
+    dataset = None
+    if case == "iterable_dataset":
+        dataset = datasets.Dataset.from_dict(
+            {"prompt": [str(i) for i in range(20)]}
+        ).to_iterable_dataset()
+    else:
+        os.remove(os.path.join(ckpt, "rollout_state.json"))
+    trainer, trained, _ = _run_with_worker(
+        Trainer, tmp_path, monkeypatch, ckpt, n_groups = 8, step = 2, dataset = dataset
+    )
+    assert trainer._unsloth_resume_skip == set()
+    assert _CountingLoop.generated == [g for g in range(8) for _ in range(NUM_GENERATIONS)]
+    assert trained == list(range(8))
 
 
 def test_skip_loop_survives_the_spawn_pickle():

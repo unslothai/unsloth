@@ -221,6 +221,8 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "ConvertQ4NXRequest",
         "ExportDiffusionLoRARequest",
         "ExportLoRAAdapterRequest",
+        "ExportRunRequest",
+        "ExportRunStatus",
         "LlmCompressorExportProbeResponse",
         "ExportDecisionInfoResponse",
         "MoeInfoResponse",
