@@ -38256,17 +38256,19 @@ class LlamaCppBackend:
                         )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again,
-                        # except for weak-link CPU experts, which take the full raise (see
-                        # _moe_cache_loses_to_cpu_experts: ub 2048 prefilled 1.6x ub 1024 for 1% decode).
+                        # except for weak-link CPU experts, which take the full raise when it fits (see
+                        # _moe_cache_loses_to_cpu_experts: ub 2048 prefilled 1.6x ub 1024 for 1% decode)
+                        # and otherwise keep the partial raise already priced to fit.
                         if _weak_link_cpu_experts:
-                            (
-                                n_batch,
-                                n_ubatch,
-                                _effective_ubatch,
-                                _compute_buffer_pipeline,
-                                _compute_buffer_tensor,
-                            ) = _full_raise
-                            _partial = (_spill_n_ubatch, None)
+                            if _full_fits:
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _full_raise
+                            _partial = (n_ubatch, None)
                         else:
                             _partial = _partial_raise(cached = False)
                         if _partial is None:
@@ -38281,7 +38283,7 @@ class LlamaCppBackend:
                         if _weak_link_cpu_experts:
                             logger.info(
                                 "MoE experts: the CPU experts keep --ubatch-size %s.",
-                                _spill_n_ubatch,
+                                n_ubatch,
                             )
                         else:
                             logger.info(
