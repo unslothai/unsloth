@@ -765,3 +765,129 @@ def test_qwen4_per_slot_kv_streams_keep_the_f16_floor_on_a_fast_cuda_build(tmp_p
 
     assert _kv(unified) == ("q8_0", "q8_0"), unified
     assert _kv(split) == (None, None), split
+
+
+# Qwen4 on ROCm: q8_0 decoded 15-25% slower than f16 on an R9700, so a resident f16 plan from 64K keeps f16.
+_ROCM_F16_ENV = "UNSLOTH_QWEN4_KV_ROCM_F16"
+_ROCM_32GB = [(0, 30_000, 32_768)]
+
+
+def _qwen4_rocm_plan(
+    tmp_path,
+    monkeypatch,
+    *,
+    backend = "rocm",
+    memory = None,
+    qwen4 = True,
+    vendors = ("amd",),
+    apu_ids = (),
+    classified = True,
+):
+    import utils.llama_cpp_path_settings as path_settings
+
+    _gate(monkeypatch, {**_NEW_CUDA, "backend": "rocm"})
+    monkeypatch.setattr(
+        path_settings, "host_gpu_vendors", lambda **_k: None if vendors is None else set(vendors)
+    )
+    monkeypatch.delenv(_ROCM_F16_ENV, raising = False)
+    libs = frozenset({"hip"} if backend == "rocm" else {"cuda"})
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _binary = None: libs)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: False))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(apu_ids))
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_classification_answered", staticmethod(lambda: classified)
+    )
+    if qwen4:
+        monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, _path: True)
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    llama, gguf = _dense_backend(
+        tmp_path, weights_gib = 8, native_ctx = QWEN4_TARGET, memory = memory or _ROCM_32GB
+    )
+    # The real check: with no indices any visible APU counts, as the host-wide backend probe asks.
+    del llama._amd_apu_wants_unified_memory
+    return placement._launch(llama, gguf, n_ctx = 0)["cmd"]
+
+
+def test_qwen4_on_rocm_keeps_a_resident_f16_plan_past_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path / "rocm", monkeypatch)
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda")
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+    # The same card on CUDA still steps: the 131K floor is the only one there.
+    assert _kv(cuda) == ("q8_0", "q8_0") and _ctx(cuda) > _ctx(cmd), cuda
+
+
+def test_qwen4_on_rocm_switched_off_steps_as_before(tmp_path, monkeypatch):
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda")
+    _qwen4_rocm_plan(tmp_path / "warm", monkeypatch)
+    monkeypatch.setenv(_ROCM_F16_ENV, "off")
+    cmd = _plan(
+        tmp_path / "off", 8, backend_kwargs = dict(native_ctx = QWEN4_TARGET, memory = _ROCM_32GB)
+    )[1]
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert _strip_port(cmd) == _strip_port(cuda), (cmd, cuda)
+
+
+def test_qwen4_on_rocm_still_steps_when_f16_falls_short_of_64k(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [(0, 21_000, 24_576)])
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_a_non_qwen4_model_on_rocm_is_unchanged(tmp_path, monkeypatch):
+    rocm = _qwen4_rocm_plan(tmp_path / "rocm", monkeypatch, qwen4 = False)
+    cuda = _qwen4_rocm_plan(tmp_path / "cuda", monkeypatch, backend = "cuda", qwen4 = False)
+
+    assert _strip_port(rocm) == _strip_port(cuda), (rocm, cuda)
+
+
+def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
+    plans = {None: 70_000, "q8_0": 95_000, "q4_0": 120_000}
+    spills = {None: False, "q8_0": False, "q4_0": False}
+    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+        plans.get, 262144, ("q8_0",), spills_at = spills.get, **kw
+    )
+    assert pick(f16_enough_resident = 65536)[0] is None
+    assert pick()[0] == "q8_0"
+    spills[None] = True
+    assert pick(f16_enough_resident = 65536)[0] == "q8_0"
+    spills[None] = False
+    plans[None] = 60_000
+    assert pick(f16_enough_resident = 65536)[0] == "q8_0"
+
+
+@pytest.mark.parametrize(
+    "vendors", [("amd", "nvidia"), ("nvidia",), None], ids = ["mixed", "nvidia_only", "unknown"]
+)
+def test_the_rocm_f16_floor_needs_an_amd_only_host(tmp_path, monkeypatch, vendors):
+    # A multi-backend build with HIP beside CUDA classifies as ROCm; only the host's cards can tell.
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, vendors = vendors)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_the_rocm_f16_floor_follows_the_planned_card_beside_an_igpu(tmp_path, monkeypatch):
+    # A Ryzen iGPU (total 0, host RAM) beside the card: Auto plans on the card alone.
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, memory = [*_ROCM_32GB, (1, 8_000, 0)], apu_ids = (1,))
+
+    assert _kv(cmd) == (None, None), cmd
+    assert lc._QWEN4_KV_ROCM_F16_ENOUGH_CTX <= _ctx(cmd) < lc._QWEN4_KV_F16_ENOUGH_CTX, cmd
+
+
+def test_the_rocm_f16_floor_skips_a_plan_on_an_apu(tmp_path, monkeypatch):
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, apu_ids = (0,))
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+
+
+def test_the_rocm_f16_floor_needs_the_planned_gpu_classified(tmp_path, monkeypatch):
+    # No ROCm torch, or a device it can't read: an empty APU set is no evidence the card is discrete.
+    cmd = _qwen4_rocm_plan(tmp_path, monkeypatch, classified = False)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
