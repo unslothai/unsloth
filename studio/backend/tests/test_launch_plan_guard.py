@@ -19,6 +19,9 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
+# One xdist worker builds the matrix once (a module fixture per worker would rebuild it on each).
+pytestmark = pytest.mark.xdist_group("launch_plan_guard")
+
 GIB = 1 << 30
 # Drafters that need recurrent rollback snapshots in llama.cpp (common_params_speculative::need_n_rs_seq).
 ROLLBACK_SPEC = {
