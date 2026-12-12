@@ -10084,8 +10084,7 @@ BACKGROUND_PIN_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_PIN_SLABS"
 
 
 def _background_slab_pins() -> bool:
-    """Whether a background pinner without registered memory packs into power-of-two slabs. Native Windows only:
-    Linux pins registered (exact) memory there, and WSL2 never pins streamed weights."""
+    """Native Windows only: Linux pins registered (exact) memory, WSL2 never pins streamed weights."""
     if sys.platform != "win32" or _env_off(BACKGROUND_PIN_SLABS_ENV):
         return False
     from .diffusion_pinned_arena import pin_arena_enabled
@@ -10094,9 +10093,7 @@ def _background_slab_pins() -> bool:
 
 
 def _deferred_pin_mib(module: Any) -> int:
-    """Pinned host MiB a background pin of ``module`` takes: slab packing on native Windows, else per tensor.
-
-    Slabs are priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
+    """Priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
     if not _background_slab_pins():
         return _module_host_mib(module)
     from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes
@@ -10111,7 +10108,6 @@ def _deferred_pin_mib(module: Any) -> int:
                 if id(tensor) in seen:
                     continue
                 seen.add(id(tensor))
-                # a GGUF weight keeps its own (power-of-two) pin in the pinner, outside the slabs
                 if gguf is not None and isinstance(tensor, gguf):
                     loose += _pow2_ceil(tensor.numel() * tensor.element_size())
                 else:
@@ -10343,8 +10339,6 @@ class _GroupPinner:
             arena = None
             if not self.fast and _background_slab_pins():
                 from .diffusion_pinned_arena import PinnedArena, packable_bytes
-
-                # one arena for every group, packed in group order like the up-front apply
                 arena = PinnedArena(
                     expected_bytes = packable_bytes(
                         src
@@ -10382,7 +10376,7 @@ class _GroupPinner:
                         for tensor, src, future in copies.pop(id(group))
                     ]
                 elif arena is not None:
-                    # a tensor subclass (GGUF) keeps its own pin, which preserves the class
+                    # GGUF keeps its own pin, which preserves the class
                     placed = [
                         (
                             tensor,
@@ -11005,7 +10999,7 @@ def _apply_group_offload(
             and "low_cpu_mem_usage" in _params
             and _background_pin_enabled(onload)
         )
-        # an up-front pin packs into slabs (_apply_group_offloading_packed); so does a deferred one on native Windows
+        # up-front pins pack into slabs (_apply_group_offloading_packed); deferred ones too on native Windows
         pin_mib = _deferred_pin_mib if defer else _module_pin_mib
         # Power-of-two pricing read Wan's 12.5 GiB UMT5 as 17 GiB, so it never pinned on 31-51 GiB hosts.
         exact_defer = defer and _video_exact_pins(pipe, onload, logger)
@@ -11972,7 +11966,7 @@ def _apply_streaming_offload(
             and bool(getattr(pipe, _BACKGROUND_PIN_REQUEST_ATTR, False))
             and _background_pin_enabled(onload)
         )
-        # an up-front pin packs into slabs (_apply_group_offloading_packed); so does a deferred one on native Windows
+        # up-front pins pack into slabs (_apply_group_offloading_packed); deferred ones too on native Windows
         pin_mib = _deferred_pin_mib if defer else _module_pin_mib
         exact_defer = defer and _video_exact_pins(pipe, onload, logger)
         if exact_defer:
