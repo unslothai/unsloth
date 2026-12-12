@@ -209,7 +209,6 @@ def test_policy_from_environment(monkeypatch, value, policy):
 
 
 def _first_graph_step(layers, calls):
-    """The first forward that may select graphs (forced: the first; auto: once the probe turns them on)."""
     for _ in range(10):
         out = _step(layers, calls)
         if "graphs" in out:
@@ -220,7 +219,6 @@ def _first_graph_step(layers, calls):
 @pytest.mark.parametrize("forced", [True, False])
 @pytest.mark.parametrize("policy", ["kept", "recompute"])
 def test_keep_plan_applied_before_the_first_forward_routes_right_away(monkeypatch, forced, policy):
-    # The installer registers the model's layers; the keep plan lands before any graph forward.
     monkeypatch.setattr(bc, "_MIXED_GRAPHS", policy)
     layers, calls = _harness(monkeypatch, forced = forced)
     bc._set_block_peers(list(layers))
@@ -260,7 +258,6 @@ def test_every_n_layers_skips_count_as_kept(monkeypatch):
         tag = "graphs" if kwargs.get("options", {}).get("triton.cudagraphs") else "plain"
 
         def run(layer, *args, **kw):
-            # Count each layer's forward once: not the checkpoint probe nor the backward recompute.
             if not bc._IN_TRIAL[0] and torch._C._current_graph_task_id() == -1:
                 calls.append(tag)
             return fn(layer, *args, **kw)

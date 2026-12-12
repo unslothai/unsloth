@@ -656,9 +656,7 @@ def _gc_kind(layer):
 
 
 def _checkpoint_keep_mixed(layer):
-    """True when the layer's model, read now, mixes kept and recomputed layers (graphs next to kept ones slow or break).
-    Reads every compiled peer, so the first forward after a keep plan and peers the graph guards reject still count;
-    layers with no registered peers fall back to the blocks seen so far."""
+    """True when the model mixes kept and recomputed layers; reads every registered peer, not just the blocks seen."""
     seen = _CUDAGRAPH_STATE["gc_kinds"]
     try:
         seen.add(layer)
