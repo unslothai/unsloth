@@ -348,6 +348,54 @@ def test_reveal_accepts_listed_ollama_row_and_rejects_hf_cache(lm_root, tmp_path
     assert caught.value.status_code == 404
 
 
+def test_reveal_accepts_inactive_custom_hf_cache_snapshot_while_delete_rejects_it(
+    tmp_path, monkeypatch
+):
+    import utils.paths.path_utils as path_utils
+
+    snapshot = tmp_path / "custom_hub" / "models--unsloth--demo-GGUF" / "snapshots" / "abc123"
+    snapshot.mkdir(parents = True)
+    (snapshot / "demo-Q4_K_M.gguf").write_bytes(b"GGUF")
+    inactive_row = LocalModelInfo(
+        id = str(snapshot),
+        load_id = str(snapshot),
+        display_name = "demo-GGUF",
+        path = str(snapshot),
+        source = "hf_cache",
+        model_id = "unsloth/demo-GGUF",
+        active_cache = False,
+    )
+
+    async def listing(models_dir: str = "./models"):
+        return LocalModelListResponse(models_dir = "", hf_cache_dir = "", models = [inactive_row])
+
+    monkeypatch.setattr(local_inventory, "list_local_models_response", listing)
+    monkeypatch.setattr(account_access, "require_installation_owner", lambda: None)
+    monkeypatch.setattr(actions, "_load_state_blocks_delete", lambda paths: None)
+
+    seen = []
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", lambda path: seen.append(path))
+
+    assert asyncio.run(actions.reveal_local_model_response(str(snapshot), str(snapshot))) == {
+        "status": "ok"
+    }
+    assert seen == [snapshot]
+
+    # Same snapshot passed with forward slashes / alternate casing on Windows still matches.
+    seen.clear()
+    alt_spelling = str(snapshot).replace("\\", "/")
+    assert asyncio.run(actions.reveal_local_model_response(alt_spelling, alt_spelling)) == {
+        "status": "ok"
+    }
+    assert seen == [snapshot]
+
+    # Delete must still reject inactive hf_cache rows (must go through cache-coordinated delete).
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(actions.delete_local_model_response(str(snapshot), str(snapshot)))
+    assert caught.value.status_code == 404
+    assert snapshot.is_dir()
+
+
 def test_ollama_alias_tags_sharing_a_blob_delete_the_chosen_tag(lm_root, tmp_path, monkeypatch):
     from hub.services.models import ollama
 

@@ -28,10 +28,31 @@ def _identity(raw: str | os.PathLike) -> str:
     return os.path.normcase(os.path.realpath(os.path.expanduser(str(raw))))
 
 
+def _row_allowed(
+    row: LocalModelInfo, sources: frozenset[str], allow_inactive_hf_cache: bool
+) -> bool:
+    if row.source in sources:
+        return True
+    return allow_inactive_hf_cache and row.source == "hf_cache" and row.active_cache is False
+
+
+def _row_id_matches(row: LocalModelInfo, row_id: str | None) -> bool:
+    if row_id is None:
+        return True
+    if row_id in (row.id, row.load_id):
+        return True
+    if row.source == "ollama" or not Path(row_id).expanduser().is_absolute():
+        return False
+    wanted = _identity(row_id)
+    return any(candidate and _identity(candidate) == wanted for candidate in (row.id, row.load_id))
+
+
 async def _listed_row(
     path: str,
     sources: frozenset[str],
     row_id: str | None = None,
+    *,
+    allow_inactive_hf_cache: bool = False,
 ) -> LocalModelInfo:
     if not path or not path.strip():
         raise HTTPException(status_code = 400, detail = "path is required")
@@ -40,11 +61,11 @@ async def _listed_row(
     matches = [
         row
         for row in listing.models
-        if row.source in sources
+        if _row_allowed(row, sources, allow_inactive_hf_cache)
         and row.path
         and _identity(row.path) == wanted
         # Ollama tags aliasing one blob share a path; the row id tells them apart.
-        and (row_id is None or row_id in (row.id, row.load_id))
+        and _row_id_matches(row, row_id)
     ]
     # Only distinct Ollama tags over one blob differ; mixed-format rows of one dir act alike.
     targets = {(row.load_id or row.id) if row.source == "ollama" else None for row in matches}
@@ -172,7 +193,7 @@ async def reveal_local_model_response(path: str, row_id: str | None = None) -> d
     account_access.require_installation_owner()
     from utils.paths.path_utils import reveal_in_file_manager
 
-    row = await _listed_row(path, LOCAL_SOURCES, row_id)
+    row = await _listed_row(path, LOCAL_SOURCES, row_id, allow_inactive_hf_cache = True)
     target = Path(row.path)
     try:
         await asyncio.to_thread(reveal_in_file_manager, target)
