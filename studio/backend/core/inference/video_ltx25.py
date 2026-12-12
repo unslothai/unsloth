@@ -928,10 +928,22 @@ def expand_valid_rows(rows: Any, mask: Any, *, device: Any, dtype: Any) -> Any:
     mixing tokens, so their outputs equal the full-width ones."""
     import torch
 
-    mask = mask.to(device = device)
     batch, seq_len = mask.shape[0], mask.shape[-1]
     rows = rows.to(device = device, dtype = dtype)
     full = torch.zeros((batch, seq_len, rows.shape[-1]), device = rows.device, dtype = rows.dtype)
+    if (
+        mask.device.type == "cpu"
+        and rows.device.type in ("cpu", "cuda")
+        and rows.ndim == 2
+        and not torch.compiler.is_compiling()
+        and os.environ.get("UNSLOTH_LTX25_INDEX_ROWS", "").strip() != "0"
+    ):
+        # same row-major order as compact_valid_rows; nonzero stays on the host
+        ids = mask.reshape(batch * seq_len).bool().nonzero().flatten()
+        if ids.numel() == rows.shape[0]:
+            full.flatten(0, 1).index_copy_(0, ids.to(rows.device), rows)
+            return full
+    mask = mask.to(device = device)
     full.masked_scatter_(mask.view(batch, seq_len, 1).bool(), rows)
     return full
 
