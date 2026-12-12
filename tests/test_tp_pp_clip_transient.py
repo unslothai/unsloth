@@ -12,6 +12,7 @@ import weakref
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
@@ -289,7 +290,7 @@ def test_rocm_keeps_the_fp32_copy(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or bool(getattr(torch.version, "hip", None)),
+    not has_real_cuda() or bool(getattr(torch.version, "hip", None)),
     reason = "NVIDIA CUDA scales 16-bit gradients directly",
 )
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
