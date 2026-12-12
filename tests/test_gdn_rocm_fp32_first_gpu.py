@@ -57,9 +57,9 @@ def toy_fp32_first(monkeypatch):
         head_k_dim = head_v_dim = dim
 
     def run(kernel, x, g, beta, cu_seqlens):
-        q, k, v = x.split(width, dim=-1)
+        q, k, v = x.split(width, dim = -1)
         q, k, v = (t.unflatten(-1, (heads, dim)).contiguous() for t in (q, k, v))
-        y, _ = kernel(q, k, v, g=g, beta=beta, use_qk_l2norm_in_kernel=True, cu_seqlens=cu_seqlens)
+        y, _ = kernel(q, k, v, g = g, beta = beta, use_qk_l2norm_in_kernel = True, cu_seqlens = cu_seqlens)
         return y
 
     class ToyDecoderLayer(torch.nn.Module):
@@ -73,18 +73,18 @@ def toy_fp32_first(monkeypatch):
             x,
             g,
             beta,
-            cu_seqlens=None,
+            cu_seqlens = None,
         ):
             return run(self.scan, x, g, beta, cu_seqlens)
 
     block._wrap(ToyDecoderLayer, {})
     layer = ToyDecoderLayer().train()
-    gen = torch.Generator(device="cuda").manual_seed(6)
+    gen = torch.Generator(device = "cuda").manual_seed(6)
 
     def inputs(batch, length, dtype):
-        x = torch.randn(batch, length, 3 * width, device="cuda", dtype=dtype, generator=gen)
-        g = -0.1 * torch.rand(batch, length, heads, device="cuda", generator=gen)
-        beta = torch.rand(batch, length, heads, device="cuda", dtype=dtype, generator=gen)
+        x = torch.randn(batch, length, 3 * width, device = "cuda", dtype = dtype, generator = gen)
+        g = -0.1 * torch.rand(batch, length, heads, device = "cuda", generator = gen)
+        beta = torch.rand(batch, length, heads, device = "cuda", dtype = dtype, generator = gen)
         return tuple(t.requires_grad_() for t in (x, g, beta))
 
     torch._dynamo.reset()
@@ -97,7 +97,7 @@ def toy_fp32_first(monkeypatch):
 def test_fp32_first_step_time(toy_fp32_first, record_property):
     # Timing only, no routing assertion: runs on every revision for a like-for-like step time.
     block, layer, inputs, stock, gen = toy_fp32_first
-    compiled = torch.compile(layer, backend="inductor", dynamic=True)
+    compiled = torch.compile(layer, backend = "inductor", dynamic = True)
     for _ in range(3):
         compiled(*inputs(2, 1024, torch.float32)).sum().backward()
     medians = []
@@ -121,29 +121,29 @@ def test_fp32_first_load_compiles_fullgraph(toy_fp32_first):
     from unsloth_zoo.temporary_patches import fla_vendor
 
     assert block._GDN_STATS["self_check"] is True and block._GDN_OP[0], block._GDN_STATS
-    compiled = torch.compile(layer, backend="inductor", dynamic=True, fullgraph=True)
+    compiled = torch.compile(layer, backend = "inductor", dynamic = True, fullgraph = True)
     fp32_before = block._GDN_STATS["fp32_torch"]
     for length, packed in ((256, False), (512, False), (256, True), (512, True)):
         batch, cuts = (
-            (1, torch.tensor([0, 21, 96, length], device="cuda", dtype=torch.int32))
+            (1, torch.tensor([0, 21, 96, length], device = "cuda", dtype = torch.int32))
             if packed
             else (2, None)
         )
         args = inputs(batch, length, torch.float32)
         ref_args = tuple(t.detach().clone().requires_grad_() for t in args)
-        y = compiled(*args, cu_seqlens=cuts)
+        y = compiled(*args, cu_seqlens = cuts)
         x, g, beta = ref_args
-        q, k, v = (t.unflatten(-1, (8, 128)).contiguous() for t in x.split(1024, dim=-1))
+        q, k, v = (t.unflatten(-1, (8, 128)).contiguous() for t in x.split(1024, dim = -1))
         ref = fla_vendor._rocm_fp32_chunk_gated_delta_rule(
-            q, k, v, g, beta, use_qk_l2norm_in_kernel=True, cu_seqlens=cuts
+            q, k, v, g, beta, use_qk_l2norm_in_kernel = True, cu_seqlens = cuts
         )[0]
-        dy = torch.randn(y.shape, device=y.device, dtype=y.dtype, generator=gen)
+        dy = torch.randn(y.shape, device = y.device, dtype = y.dtype, generator = gen)
         torch.autograd.backward(y, dy)
         torch.autograd.backward(ref, dy)
         torch.cuda.synchronize()
-        torch.testing.assert_close(y, ref, rtol=1e-5, atol=1e-5)
+        torch.testing.assert_close(y, ref, rtol = 1e-5, atol = 1e-5)
         for a, b in zip(args, ref_args):
-            torch.testing.assert_close(a.grad, b.grad, rtol=1e-5, atol=1e-5)
+            torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
     assert block._GDN_STATS["fp32_torch"] > fp32_before
     # bfloat16 later in the same process still takes the fast op.
     op_before = block._GDN_STATS["op"]
