@@ -907,11 +907,14 @@ def plan_stream_merge(
     }, None
 
 
+_COPY_CHUNK = 64 << 20
+
+
 def _copy_range(src, dst, offset, count):
     src.seek(offset)
     remaining = count
     copy_file_range = getattr(os, "copy_file_range", None)
-    if copy_file_range is not None:
+    if remaining and copy_file_range is not None:
         dst.flush()
         out_position = dst.tell()
         try:
@@ -928,12 +931,16 @@ def _copy_range(src, dst, offset, count):
         # copy_file_range leaves file positions alone; sync them to where it stopped.
         dst.seek(out_position)
         src.seek(offset)
+    if not remaining:
+        return
+    # Reuse one buffer: a fresh read() per chunk would briefly hold two chunks in memory.
+    buffer = memoryview(bytearray(min(remaining, _COPY_CHUNK)))
     while remaining:
-        chunk = src.read(min(remaining, 64 << 20))
-        if not chunk:
+        done = src.readinto(buffer[:remaining])
+        if not done:
             raise StreamMergeFallback("the source GGUF ended early")
-        dst.write(chunk)
-        remaining -= len(chunk)
+        dst.write(buffer[:done])
+        remaining -= done
 
 
 def _lora_delta(

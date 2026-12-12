@@ -1142,3 +1142,44 @@ def test_merged_export_moves_an_earlier_adapter_aside(tmp_path):
     model.save_pretrained(reused)
     assert save._move_aside_lora_adapter(str(reused)) == str(reused / "lora_adapter_before_merge_2")
     assert (moved / "adapter_model.safetensors").read_bytes() == adapter
+
+
+@pytest.mark.parametrize("partial", (False, True))
+def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
+    import os
+    import tracemalloc
+
+    if partial and not hasattr(os, "copy_file_range"):
+        pytest.skip("needs os.copy_file_range (Linux)")
+    chunk = 64 << 10
+    monkeypatch.setattr(sm, "_COPY_CHUNK", chunk, raising = False)
+    data = np.random.default_rng(0).integers(0, 256, 16 * chunk + 123, dtype = np.uint8).tobytes()
+    source = tmp_path / "source.bin"
+    source.write_bytes(data)
+    if partial:
+        real = os.copy_file_range
+        calls = []
+
+        def copy_file_range(*args):
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError(18, "Invalid cross-device link")
+            return real(args[0], args[1], chunk, *args[3:])
+
+        monkeypatch.setattr(sm.os, "copy_file_range", copy_file_range, raising = False)
+    else:
+        monkeypatch.delattr(sm.os, "copy_file_range", raising = False)
+    out = tmp_path / "out.bin"
+    with open(source, "rb") as src, open(out, "wb") as dst:
+        dst.write(b"HEAD")
+        sm._copy_range(src, dst, 0, 0)
+        tracemalloc.start()
+        sm._copy_range(src, dst, 7, len(data) - 7)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        dst.write(b"TAIL")
+    assert out.read_bytes() == b"HEAD" + data[7:] + b"TAIL"
+    assert peak < 1.5 * chunk, peak
+    with open(source, "rb") as src, open(tmp_path / "short.bin", "wb") as dst:
+        with pytest.raises(sm.StreamMergeFallback, match = "ended early"):
+            sm._copy_range(src, dst, 0, len(data) + 1)
