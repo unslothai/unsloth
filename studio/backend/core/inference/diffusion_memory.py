@@ -6222,6 +6222,34 @@ def _resident_device_copy(src: Any, device: Any) -> Any:
     return src.to(device)
 
 
+def _undo_partial_resident_move(
+    module: Any, undo: list, arena: list, is_torchao: Callable[[Any], bool], go: Any, go_compat: Any
+) -> None:
+    for t, prev, host in reversed(undo):
+        try:
+            if is_torchao(t):
+                # a swap hands its source t's contents: never swap with the group's host copy itself
+                if prev is not None:
+                    go_compat.swap(t, prev, go)
+                elif host is not None:
+                    go_compat.restore(t, host, go)
+                else:
+                    go_compat.swap(t, t.detach().to("cpu"), go)
+            else:
+                t.data = (
+                    prev if prev is not None else host if host is not None else t.detach().to("cpu")
+                )
+        except Exception:  # noqa: BLE001
+            pass
+    if arena:
+        try:
+            from .diffusion_stable_arena import release_group_range
+            for member, members_tensors in arena:
+                release_group_range(module, member, members_tensors)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _keep_groups_resident(
     module: Any,
     room_mib: int,
@@ -6326,43 +6354,64 @@ def _keep_groups_resident(
             ):
                 # too large (a later, smaller group may still fit), or another release's group
                 continue
-            for member in closure:
-                cpu = getattr(member, "cpu_param_dict", None) or {}
-                members_tensors = _tensors(member)
-                placed: set = set()
-                if stable and onload.type == "cuda":
-                    # The step graph recorded the resident groups' addresses: a re-pin lands where the last one did.
-                    try:
-                        placed = pin_group_in_range(
-                            module,
-                            member,
-                            members_tensors,
-                            lambda t: not _placed_on(t, onload.type, is_torchao),
-                            lambda t, cpu = cpu: cpu.get(t, t),
-                            onload,
-                            go_compat.swap_fn(go) or go._swap_torchao_tensor,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - the stock move still places the group
-                        placed = set()
-                        # Unmap an empty range so the stock move below does not pay for a second copy.
+            undo: list = []
+            arena: list = []
+            try:
+                for member in closure:
+                    cpu = getattr(member, "cpu_param_dict", None) or {}
+                    members_tensors = _tensors(member)
+                    placed: set = set()
+                    if stable and onload.type == "cuda":
+                        # The step graph recorded the resident groups' addresses: a re-pin lands where the last one did.
                         try:
-                            from .diffusion_stable_arena import release_group_range
-                            release_group_range(module, member, members_tensors)
-                        except Exception:  # noqa: BLE001
-                            pass
-                        if logger is not None:
-                            logger.warning(
-                                "diffusion.memory: stable re-pin range unavailable (%s); the group moves the stock way",
-                                exc,
+                            placed = pin_group_in_range(
+                                module,
+                                member,
+                                members_tensors,
+                                lambda t: not _placed_on(t, onload.type, is_torchao),
+                                lambda t, cpu = cpu: cpu.get(t, t),
+                                onload,
+                                go_compat.swap_fn(go) or go._swap_torchao_tensor,
                             )
-                for t in members_tensors:
-                    if id(t) in placed or _placed_on(t, onload.type, is_torchao):
-                        continue
-                    moved = _resident_device_copy(cpu.get(t, t), onload)
-                    if is_torchao(t):
-                        go_compat.swap(t, moved, go)
-                    else:
-                        t.data = moved
+                            if placed:
+                                arena.append((member, members_tensors))
+                                undo.extend(
+                                    (t, None, cpu.get(t))
+                                    for t in members_tensors
+                                    if id(t) in placed
+                                )
+                        except Exception as exc:  # noqa: BLE001
+                            placed = set()
+                            try:
+                                from .diffusion_stable_arena import release_group_range
+                                release_group_range(module, member, members_tensors)
+                            except Exception:  # noqa: BLE001
+                                pass
+                            if logger is not None:
+                                logger.warning(
+                                    "diffusion.memory: stable re-pin range unavailable (%s); the group moves the stock way",
+                                    exc,
+                                )
+                    for t in members_tensors:
+                        if id(t) in placed or _placed_on(t, onload.type, is_torchao):
+                            continue
+                        moved = _resident_device_copy(cpu.get(t, t), onload)
+                        if is_torchao(t):
+                            go_compat.swap(
+                                t, moved, go
+                            )  # ``moved`` now holds t's previous contents
+                            undo.append((t, moved, None))
+                        else:
+                            undo.append((t, t.data, None))
+                            t.data = moved
+            except Exception as exc:  # noqa: BLE001
+                _undo_partial_resident_move(module, undo, arena, is_torchao, go, go_compat)
+                if logger is not None:
+                    logger.warning(
+                        "diffusion.memory: a resident group did not fit (%s); it was moved back and keeps streaming",
+                        exc,
+                    )
+                break
             for i, member in enumerate(closure):
                 if getattr(member, "_unsloth_resident", False):
                     continue
