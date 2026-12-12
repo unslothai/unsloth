@@ -712,4 +712,8 @@ test("name and size orders flatten the prompt groups; the filter runs first", ()
   const onlyText = arrangeChatFiles(files, "", "name", (f) => f.name.endsWith(".txt"));
   assert.deepEqual(onlyText[0].files.map((f) => f.id), ["2", "1"]);
   assert.deepEqual(arrangeChatFiles(files, "zzz", "size"), []);
+  // Snippets compare in the UTF-8 bytes their downloads have, not UTF-16 units.
+  const snippet = (id: string, text: string): ChatFile => ({ ...file(id, `${id}.txt`), text });
+  const bySize = arrangeChatFiles([snippet("ascii", "abc"), snippet("cjk", "你好")], "", "size");
+  assert.deepEqual(bySize[0].files.map((f) => f.id), ["cjk", "ascii"]);
 });

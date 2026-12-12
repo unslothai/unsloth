@@ -66,6 +66,7 @@ test("new inventories only build file groups and rows while the popover content 
       "../lib/chat-files": {
         arrangeChatFiles: (files: ChatFile[], query: string) =>
           group(files, query, true),
+        chatFileBytes: (f: ChatFile) => f.sizeBytes ?? null,
       },
       "../lib/chat-file-preview-source": {
         chatFilePreviewKind: inspect,

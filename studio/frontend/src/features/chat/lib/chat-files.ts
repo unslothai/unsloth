@@ -557,8 +557,21 @@ export type ChatFileGroup = {
 
 export type ChatFileSort = "newest" | "oldest" | "name" | "size";
 
-function chatFileBytes(file: ChatFile): number {
-  return file.sizeBytes ?? file.text?.length ?? -1;
+/** UTF-8 length without encoding a copy: a lone surrogate half counts as one extra byte. */
+function utf8Bytes(text: string): number {
+  let bytes = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x80) {
+      bytes += code >= 0x800 && (code < 0xd800 || code > 0xdfff) ? 2 : 1;
+    }
+  }
+  return bytes;
+}
+
+/** The size a download would have: the folder's byte count, or an inline snippet's UTF-8 length. */
+export function chatFileBytes(file: ChatFile): number | null {
+  return file.sizeBytes ?? (file.text != null ? utf8Bytes(file.text) : null);
 }
 
 const NAME_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -578,7 +591,8 @@ export function arrangeChatFiles(
   matched.sort((a, b) =>
     sort === "name"
       ? NAME_ORDER.compare(a.name, b.name)
-      : chatFileBytes(b) - chatFileBytes(a) || NAME_ORDER.compare(a.name, b.name),
+      : (chatFileBytes(b) ?? -1) - (chatFileBytes(a) ?? -1) ||
+        NAME_ORDER.compare(a.name, b.name),
   );
   return matched.length ? [{ promptId: null, promptText: "", files: matched, flat: true }] : [];
 }

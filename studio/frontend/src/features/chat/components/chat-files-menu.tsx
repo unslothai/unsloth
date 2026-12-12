@@ -82,6 +82,7 @@ import {
   type ChatFileSort,
   type ChatFolder,
   arrangeChatFiles,
+  chatFileBytes,
   scheduleChatFiles,
   settledMessageCount,
 } from "../lib/chat-files";
@@ -226,27 +227,13 @@ function findFileTarget(
   return findChatOutputTarget(message, location, path);
 }
 
-/** UTF-8 length without encoding a copy: a lone surrogate half counts as one extra byte. */
-function utf8Bytes(text: string): number {
-  let bytes = text.length;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= 0x80) {
-      bytes += code >= 0x800 && (code < 0xd800 || code > 0xdfff) ? 2 : 1;
-    }
-  }
-  return bytes;
-}
-
 /** Size and time in the Library's own formats, so a file reads the same on both. */
 function useFileMeta(): (file: ChatFile) => { size: string; time: string } {
   const t = useT();
   const locale = useLocale();
   return (file) => {
-    const bytes =
-      file.sizeBytes ?? (file.text != null ? utf8Bytes(file.text) : null);
     return {
-      size: formatSize(bytes, locale, t) ?? "",
+      size: formatSize(chatFileBytes(file), locale, t) ?? "",
       time:
         file.createdAt === undefined
           ? ""
