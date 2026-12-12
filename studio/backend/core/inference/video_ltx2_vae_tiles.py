@@ -552,7 +552,7 @@ def _decode_tiles(
                 if (
                     fp32_accum
                     and len(hs) == 1
-                    and not torch.compiler.is_compiling()
+                    and not _thread_compiling()
                     and os.environ.get(DEFER_COLUMNS_ENV, "").strip() != "0"
                     and not torch.is_grad_enabled()
                     and tile.device.type in ("cpu", "cuda")
