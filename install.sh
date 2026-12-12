@@ -4606,6 +4606,7 @@ _amd_prefer_discrete_gfx() {
     printf '%s' "$_apdg_pick"
 }
 
+# $1 = torch: pick the card torch routing would (a Strix APU defers to a discrete card on rocm7.13+).
 _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
@@ -4686,7 +4687,7 @@ _amd_request_has_a_wheel_route() {
     fi
     _arwr_pref="$_arwr_devs"
     [ -n "$_arwr_pref" ] || _arwr_pref="$_arwr_archs"
-    _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
+    _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel" "${1:-}")
     if [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ]; then
         _AMD_REQUEST_DECLINE="gfx906 only has ROCm 6.3 wheels, which need it to be the only AMD arch on the host"
         return 1
@@ -5932,7 +5933,7 @@ _warn_if_cuda_mask_hides_amd() {
 # The route's answer as "<0|1>|<target gfx>|<why not>", in a subshell so its globals stay put.
 _amd_route_answer() {
     (
-        if _amd_request_has_a_wheel_route >/dev/null 2>&1; then _ara_rc=0; else _ara_rc=1; fi
+        if _amd_request_has_a_wheel_route "$@" >/dev/null 2>&1; then _ara_rc=0; else _ara_rc=1; fi
         printf '%s|%s|%s' "$_ara_rc" "${_AMD_REQUEST_TARGET_GFX:-}" "${_AMD_REQUEST_DECLINE:-}"
     )
 }
@@ -5962,6 +5963,16 @@ _notice_mixed_host_amd() {
         { [ -n "$_nma_gfx" ] || _amd_gpu_present_via_pci; } && _nma_card=true
     else
         case "$(_torch_index_url_leaf "${1:-}")" in cu[0-9]*) ;; *) return 0 ;; esac
+        # A forced run routes torch at the host's ROCm tag, where Strix may defer to a discrete card.
+        if _amd_gfx_is_strix_apu "$_nma_gfx"; then
+            _nma_route=$(
+                _torch_index_leaf=$(_detect_rocm_version_tag 2>/dev/null) || _torch_index_leaf=""
+                _amd_route_answer torch
+            )
+            _nma_ok=${_nma_route%%|*}
+            _nma_rest=${_nma_route#*|}
+            _nma_gfx=${_nma_rest%%|*}
+        fi
         # Never advertise a switch that would keep CUDA anyway.
         [ "$_nma_x86" = true ] && [ "$_nma_ok" = 0 ] && [ -n "$_nma_gfx" ] || return 0
         # The flag would train on an iGPU here (a Ryzen iGPU, or Strix next to an RTX eGPU).
