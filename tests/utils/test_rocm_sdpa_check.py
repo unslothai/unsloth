@@ -220,7 +220,6 @@ def fresh_verdicts(monkeypatch, tmp_path):
     monkeypatch.setattr(check, "_VERDICTS", {})
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.delenv(check.ROCM_SDPA_CHECK_ENV, raising = False)
-    # The verdict cache stays in this test's own directory.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_ROCM_SDPA_CHECK_CACHE", raising = False)
 

@@ -13,12 +13,7 @@ A backend that errors, faults, hangs or disagrees is not used by Unsloth's atten
 one whose check ran out of memory (the model is often resident already) is kept, with a warning.
 CDNA (gfx9xx) is AOTriton's release target and is trusted. UNSLOTH_ROCM_SDPA_CHECK=0 skips the check.
 
-A check where both backends passed is remembered on disk (~/.cache/unsloth/rocm_sdpa_check.json, under
-XDG_CACHE_HOME when set), keyed by the GPU, torch / HIP build, kernel driver, the check script and the ROCm
-env that changes which kernels run; any change is a miss. Each child imports torch and launches about a
-hundred small kernels, which took the first training step from ~2 s to ~110 s on a 7900 XTX host. Failed,
-timed out or inconclusive checks are never stored, so they run again in every process.
-UNSLOTH_ROCM_SDPA_CHECK_CACHE=0 turns the cache off.
+Passing checks are cached on disk: run in every process, the first training step took ~110 s, not ~2 s (7900 XTX).
 """
 
 from __future__ import annotations
@@ -43,7 +38,6 @@ ROCM_SDPA_CHECK_ENV = "UNSLOTH_ROCM_SDPA_CHECK"
 ROCM_SDPA_CACHE_ENV = "UNSLOTH_ROCM_SDPA_CHECK_CACHE"
 _CACHE_FORMAT = 1
 _CACHE_MAX_ENTRIES = 32
-# Env that changes which AOTriton kernels a child (and the parent) sees.
 _CACHE_ENV_PREFIXES = ("TORCH_ROCM_AOTRITON_", "HSA_OVERRIDE_GFX_VERSION", "AMD_SERIALIZE_KERNEL")
 _CHECK_TIMEOUT_S = 240
 _VERDICTS = {}
@@ -193,7 +187,6 @@ def _cache_file():
 
 
 def _driver_identity():
-    """The amdgpu kernel module build when exposed (DKMS), else the OS kernel / Windows build."""
     try:
         with open("/sys/module/amdgpu/version", encoding = "utf-8") as f:
             found = f.read().strip()
@@ -208,8 +201,7 @@ _RUNTIME_LIBS = ("libamdhip64", "libhsa-runtime64", "libaotriton")
 
 
 def _runtime_identity():
-    """Path, size and mtime of the loaded HIP / HSA runtime and AOTriton libraries (Linux), so a
-    ROCm runtime upgraded under an unchanged torch build is a miss."""
+    """Loaded HIP / HSA / AOTriton libraries (Linux): a ROCm upgrade under an unchanged torch build is a miss."""
     try:
         with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as f:
             paths = {
@@ -232,7 +224,6 @@ def _runtime_identity():
 
 
 def _cache_key(index, arch):
-    """A digest of everything a verdict depends on, or None when the device cannot be identified."""
     try:
         name = str(torch.cuda.get_device_properties(index).name)
     except Exception:
@@ -273,14 +264,12 @@ def _cache_read(key):
             entry = json.load(f).get(key)
     except Exception:
         return None
-    # Only full passes are ever written; anything else is a miss.
     if isinstance(entry, dict) and entry.get("flash") is True and entry.get("efficient") is True:
         return entry
     return None
 
 
 def _cache_write(key, detail):
-    """Remember a check where both backends passed. Best effort: a write failure is ignored."""
     if key is None or not _cache_enabled():
         return
     path = _cache_file()
@@ -412,9 +401,7 @@ def _child_result(returncode, stdout, stderr):
 
 
 def rocm_sdpa_verdict(device_index = 0) -> dict:
-    """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once.
-    source: "not_rocm" (both usable), "env" (check skipped), "cdna" (trusted), "check" (child result),
-    "cache" (an earlier process's passing check on the same GPU, build and env)."""
+    """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once."""
     index = 0 if device_index is None else int(device_index)
     verdict = _VERDICTS.get(index)
     if verdict is not None:
