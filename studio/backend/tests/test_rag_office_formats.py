@@ -1601,6 +1601,40 @@ def test_eml_reads_every_inline_part(tmp_path):
     assert "x,y" not in text
 
 
+@pytest.mark.parametrize(
+    "extension, explicit_root, content_id",
+    [
+        ("eml", True, "<body@example.com>"),
+        ("eml", True, "<body@example.com> (main body)"),
+        ("eml", True, "(see <resource@example.com>) <body@example.com>"),
+        ("mhtml", False, "<body@example.com>"),
+    ],
+)
+def test_related_mime_reads_only_the_root_body(tmp_path, extension, explicit_root, content_id):
+    body = EmailMessage()
+    body.set_content("<p>Quarterly update</p>", subtype = "html")
+    body["Content-ID"] = content_id
+    resource = EmailMessage()
+    resource.set_content("Embedded resource text")
+    resource["Content-ID"] = "<resource@example.com>"
+
+    message = EmailMessage()
+    message["Subject"] = "Related MIME"
+    message.make_related()
+    message.set_param("type", "text/html")
+    if explicit_root:
+        message.set_param("start", "<body@example.com>")
+        message.attach(resource)
+        message.attach(body)
+    else:
+        message.attach(body)
+        message.attach(resource)
+
+    path = tmp_path / f"related.{extension}"
+    path.write_bytes(message.as_bytes())
+    assert _text(path) == "Subject: Related MIME\n\nQuarterly update"
+
+
 def test_eml_falls_back_to_html_when_plain_is_empty(tmp_path):
     message = EmailMessage()
     message["Subject"] = "HTML only"

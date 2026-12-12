@@ -1095,15 +1095,41 @@ def eml(path: str, html_text) -> list[Section]:
     return [(_email_text(message, html_text), None)]
 
 
+def _content_id(value: str) -> str:
+    value = value.strip()
+    if value.startswith("<") and value.endswith(">"):
+        return value
+    # An address header parses surrounding comments without losing domain literals.
+    header = email.policy.default.header_factory("To", value)
+    if not header.defects and len(header.addresses) == 1:
+        return f"<{header.addresses[0].addr_spec}>"
+    return value
+
+
 def _email_parts(part, html_text) -> list[str]:
-    """Inline body text in order: every part of a mixed message, one choice per alternative."""
+    """Read inline MIME bodies, respecting alternatives and related roots."""
     if part.get_content_disposition() == "attachment":
         return []
     if part.get_content_type() == "message/rfc822" and part.is_multipart():
         return [_email_text(message, html_text) for message in part.get_payload()]
     if part.get_content_maintype() == "multipart":
         children = list(part.iter_parts())
-        if part.get_content_subtype() != "alternative":
+        subtype = part.get_content_subtype()
+        if subtype == "related":
+            if not children:
+                return []
+            # RFC 2387: start names the root part; otherwise use the first part.
+            start = _content_id(part.get_param("start") or "")
+            root = next(
+                (
+                    child
+                    for child in children
+                    if start and _content_id(child.get("Content-ID", "")) == start
+                ),
+                children[0],
+            )
+            return _email_parts(root, html_text)
+        if subtype != "alternative":
             return [text for child in children for text in _email_parts(child, html_text)]
         # Plain text first; some mailers leave it empty beside a full HTML part.
         for child in sorted(children, key = lambda c: c.get_content_type() != "text/plain"):
