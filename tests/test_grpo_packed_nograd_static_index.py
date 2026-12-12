@@ -19,11 +19,11 @@ import test_grpo_packed_raw_logits_nograd as harness  # noqa: E402
 
 
 def _nonzero_static(mask, count):
-    return torch.nonzero_static(mask, size=int(count))
+    return torch.nonzero_static(mask, size = int(count))
 
 
 def _nonzero_dynamic(mask, count):
-    return mask.nonzero(as_tuple=False)
+    return mask.nonzero(as_tuple = False)
 
 
 def _zoo(monkeypatch, nonzero):
@@ -45,7 +45,13 @@ class _Census(TorchDispatchMode):
         self.dynamic_nonzero = 0
         self.static_nonzero = 0
 
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
         kwargs = kwargs or {}
         name = func.overloadpacket.__name__
         if name == "nonzero":
@@ -82,7 +88,7 @@ def _run(monkeypatch, nonzero, kind, batch_size, hidden_states, trusted):
     _zoo(monkeypatch, nonzero)
     rows = _rows(kind)
     monkeypatch.setattr(harness, "_batch", lambda: rows)
-    model = harness._Model(hidden_states=hidden_states)
+    model = harness._Model(hidden_states = hidden_states)
     if trusted:
         model._unsloth_seq_packing_nograd_ok = True
         model._unsloth_seq_packing_nograd_verified_T = 64
@@ -90,7 +96,7 @@ def _run(monkeypatch, nonzero, kind, batch_size, hidden_states, trusted):
     census = _Census()
     with census:
         ns, *_ = harness._run_packed_block(
-            model=model, batch_size=batch_size, total_rows=rows.shape[0]
+            model = model, batch_size = batch_size, total_rows = rows.shape[0]
         )
     return ns, census
 
