@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Block-FP8 MoE checkpoints keep their experts FP8 on sm80 / sm86 instead of a whole-model 16-bit dequantize."""
 
 import importlib
