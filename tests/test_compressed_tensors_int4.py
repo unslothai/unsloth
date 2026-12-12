@@ -1048,6 +1048,31 @@ def test_repack_check_does_not_decode_the_whole_weight_twice(monkeypatch):
 
 @needs_gpu
 @needs_sm80
+def test_tinygemm_repack_swaps_nibbles_in_bytes():
+    import unsloth.kernels.int4_packed as ip
+
+    if not hasattr(torch, "_convert_weight_to_int4pack"):
+        pytest.skip(
+            reason = "torch build lacks _convert_weight_to_int4pack, so there is no tinygemm repack to test"
+        )
+    N, K = 2048, 4096
+    words, _, _ = _random_words(N, K, 128, True)
+    # Old int32-widening swap as the reference.
+    b = words.unsqueeze(-1) >> torch.arange(0, 32, 8, device = "cuda", dtype = torch.int32)
+    pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
+    want = torch._convert_weight_to_int4pack(pairs, 8).reshape(N, K // 8)
+    del b, pairs
+    checkpoint = words.clone()
+    got, peak = _peak_mib(lambda: ip._repack_words("tinygemm", words, N, K))
+    assert torch.equal(got, want) and torch.equal(words, checkpoint)
+    # Output plus two byte buffers; the old int32 widening needed 16x the words.
+    assert peak <= 4 * words.nbytes / 2**20, peak
+    strided = words.t().contiguous().t()
+    assert torch.equal(ip._repack_words("tinygemm", strided, N, K), want)
+
+
+@needs_gpu
+@needs_sm80
 @pytest.mark.parametrize("sym", [True, False])
 def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
     import unsloth.kernels.int4_packed as ip
