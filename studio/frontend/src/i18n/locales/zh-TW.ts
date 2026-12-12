@@ -3151,6 +3151,7 @@ export const zhTW = {
           "本機還有以下 GPU。已安裝的 {backend} 版 PyTorch 無法在這些 GPU 上訓練。",
         vendorDevice: "{vendor} GPU",
         notTrainable: "無法用於訓練",
+        runsGguf: "執行 GGUF 聊天",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "已使用 {value}",

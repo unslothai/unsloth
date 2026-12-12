@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** /api/system's `gpu.other_vendor_devices`: display-only, `index` is not a pin. */
+/** /api/system's `gpu.other_vendor_devices`: a card of the vendor this PyTorch cannot drive
+ * (an NVIDIA + AMD host). Display-only: `index` is the probe's row number, not a pin. */
 export interface OtherVendorGpuDevice {
   vendor?: string;
   backend?: string;
@@ -18,6 +19,8 @@ export interface OtherVendorGpuRow {
   vendorLabel: string;
   qualifiedId: string | null;
   memoryTotalGb: number | null;
+  /** llama.cpp is built for this card's backend, so GGUF chat runs on it. */
+  runsGguf: boolean;
 }
 
 const VENDOR_LABELS: Record<string, string> = { nvidia: "NVIDIA", amd: "AMD" };
@@ -29,6 +32,7 @@ export function backendLabel(backend: string | null | undefined): string {
 
 export function otherVendorGpuRows(
   devices: OtherVendorGpuDevice[] | null | undefined,
+  llamaCppBackend?: string | null,
 ): OtherVendorGpuRow[] {
   return (devices ?? []).map((device, index) => ({
     key: device.qualified_id ?? `${device.vendor ?? "gpu"}-${device.index ?? index}`,
@@ -40,5 +44,6 @@ export function otherVendorGpuRows(
       typeof device.memory_total_gb === "number" && Number.isFinite(device.memory_total_gb)
         ? device.memory_total_gb
         : null,
+    runsGguf: Boolean(llamaCppBackend) && device.backend === llamaCppBackend,
   }));
 }

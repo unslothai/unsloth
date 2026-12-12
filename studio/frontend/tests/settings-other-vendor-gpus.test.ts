@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// Settings > System lists the other vendor's cards on an NVIDIA + AMD host (#12248).
+
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -35,7 +37,18 @@ test("a nameless sysfs AMD row falls back to its vendor and keeps its qualified 
     vendorLabel: "AMD",
     qualifiedId: "rocm:0",
     memoryTotalGb: 31.86,
+    runsGguf: false,
   });
+});
+
+test("the card a ROCm llama.cpp runs on beside CUDA torch says it runs GGUF chat", () => {
+  const devices = [
+    { vendor: "amd", backend: "rocm", index: 0, qualified_id: "rocm:0" },
+  ];
+  assert.equal(otherVendorGpuRows(devices, "rocm")[0].runsGguf, true);
+  assert.equal(otherVendorGpuRows(devices, "cuda")[0].runsGguf, false);
+  assert.equal(otherVendorGpuRows(devices, null)[0].runsGguf, false);
+  assert.equal(en.settings.resources.gpu.runsGguf, "runs GGUF chat");
 });
 
 test("an NVIDIA row beside ROCm torch keeps its name; unknown capacity stays unknown", () => {
@@ -61,6 +74,10 @@ test("the note names the installed torch's backend", () => {
 
 test("the System tab renders other_vendor_devices from the training inventory", async () => {
   const tab = await readSrcAsync("features/settings/tabs/resources-tab.tsx");
-  assert.match(tab, /otherVendorGpuRows\(gpuInventory\?\.other_vendor_devices\)/);
+  assert.match(
+    tab,
+    /otherVendorGpuRows\(\s*gpuInventory\?\.other_vendor_devices,\s*separateInferenceGpu\?\.available \? separateInferenceGpu\.backend : null,?\s*\)/,
+  );
+  assert.match(tab, /settings\.resources\.gpu\.runsGguf/);
   assert.match(tab, /settings\.resources\.gpu\.otherVendorNote/);
 });

@@ -3138,6 +3138,7 @@ export const he = {
           "נמצאים גם במחשב הזה. PyTorch המותקן עבור {backend} לא יכול לאמן עליהם.",
         vendorDevice: "GPU של {vendor}",
         notTrainable: "לא לאימון",
+        runsGguf: "מריץ צ׳אט GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} בשימוש",

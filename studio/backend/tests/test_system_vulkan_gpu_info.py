@@ -589,18 +589,93 @@ def test_rocm_torch_with_a_rocm_llama_cpp_keeps_the_training_inventory(monkeypat
     assert inference_gpu["backend"] == "rocm"
 
 
-def test_cuda_torch_with_a_rocm_llama_cpp_keeps_the_training_inventory(monkeypatch):
-    """amd-smi cannot prove HIP's memory scope (an APU reports only its carve-out)."""
+def _rocm_llama_server_lists(monkeypatch, rows):
+    """A HIP llama-server beside CUDA torch whose ``--list-devices`` prints ``rows`` (None: the probe failed)."""
+    import core.inference.llama_cpp as llama_cpp
+    import utils.hardware.hardware as hw
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(hw, "sys", SimpleNamespace(platform = "linux"))
+    monkeypatch.setattr(llama_cpp, "_hip_inventory_cache", {}, raising = False)
+    monkeypatch.delenv("UNSLOTH_LLAMA_HIP_LIST_DEVICES", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_find_llama_server_binary",
+        staticmethod(lambda: "/opt/llama/llama-server"),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_ggml_backends",
+        staticmethod(lambda b = None: frozenset({"base", "cpu", "hip"})),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: False))
+    calls = []
+
+    def _list(binary, env = None):
+        calls.append(binary)
+        return None if rows is None else list(rows)
+
+    monkeypatch.setattr(LlamaCppBackend, "_run_list_device_rows", staticmethod(_list))
+    return calls
+
+
+_R9700_LISTED = ("ROCm0", "AMD Radeon AI PRO R9700 (32624 MiB, 32176 MiB free)")
+
+
+def test_cuda_torch_with_a_rocm_llama_cpp_reports_the_amd_card(monkeypatch):
+    """RTX 4090 beside an R9700, CUDA torch, ROCm llama.cpp: the GGUF row showed only the 4090."""
     import utils.hardware.amd as amd
     import utils.hardware.nvidia as nvidia
 
     _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
     monkeypatch.setattr(nvidia, "get_physical_gpu_inventory", _refuse)
+    # llama-server's own listing, never amd-smi: amd-smi cannot prove HIP's memory scope.
     monkeypatch.setattr(amd, "get_gpu_vram_report", _refuse)
+    _rocm_llama_server_lists(monkeypatch, [_R9700_LISTED])
+
+    gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
+
+    assert gpu["backend"] == "cuda"
+    assert inference_gpu is not gpu
+    assert inference_gpu["backend"] == "rocm"
+    assert inference_gpu["gguf_gpu_ids_supported"] is False
+    (card,) = inference_gpu["devices"]
+    assert card["name"] == "AMD Radeon AI PRO R9700"
+    assert card["memory_total_gb"] == round(32624 / 1024, 2)
+    assert card["vram_used_gb"] == round((32624 - 32176) / 1024, 2)
+
+
+def test_cuda_torch_with_a_rocm_llama_cpp_on_an_apu_keeps_the_training_inventory(monkeypatch):
+    """An APU's listed total is its carve-out, not the pool HIP allocates from: never counted."""
+    _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
+    _rocm_llama_server_lists(
+        monkeypatch, [("ROCm0", "AMD Radeon 8060S Graphics (512 MiB, 400 MiB free)")]
+    )
 
     gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
 
     assert inference_gpu is gpu
+
+
+def test_a_failed_rocm_listing_keeps_the_training_inventory(monkeypatch):
+    _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
+    _rocm_llama_server_lists(monkeypatch, None)
+
+    gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
+
+    assert inference_gpu is gpu
+
+
+def test_a_hip_mask_keeps_the_training_inventory(monkeypatch):
+    """Under a mask llama-server's ordinals are not physical ids, so the listing is not used."""
+    _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "rocm")
+    calls = _rocm_llama_server_lists(monkeypatch, [_R9700_LISTED])
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+
+    gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
+
+    assert inference_gpu is gpu
+    assert calls == []
 
 
 def test_a_silent_nvidia_smi_falls_back_to_the_training_inventory(monkeypatch):

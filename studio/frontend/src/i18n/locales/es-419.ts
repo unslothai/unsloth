@@ -3336,6 +3336,7 @@ export const es419 = {
           "También en este equipo. El PyTorch para {backend} instalado no puede entrenar en ellas.",
         vendorDevice: "GPU {vendor}",
         notTrainable: "no apta para entrenamiento",
+        runsGguf: "ejecuta el chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} en uso",

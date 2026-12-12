@@ -3092,6 +3092,7 @@ export const ar = {
           "موجودة أيضًا على هذا الجهاز. لا يمكن لـ PyTorch المثبت ({backend}) التدريب عليها.",
         vendorDevice: "GPU من {vendor}",
         notTrainable: "غير مخصص للتدريب",
+        runsGguf: "يشغّل دردشة GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} مستخدم",

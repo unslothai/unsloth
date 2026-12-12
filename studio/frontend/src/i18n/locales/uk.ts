@@ -3316,6 +3316,7 @@ export const uk = {
           "Також на цьому комп'ютері. Встановлений PyTorch для {backend} не може навчати на них.",
         vendorDevice: "GPU {vendor}",
         notTrainable: "не для навчання",
+        runsGguf: "запускає чат GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "Використано: {value}",

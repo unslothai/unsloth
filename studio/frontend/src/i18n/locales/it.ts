@@ -2974,6 +2974,7 @@ export const it = {
           "Presenti anche su questa macchina. Il PyTorch {backend} installato non può addestrare su queste.",
         vendorDevice: "GPU {vendor}",
         notTrainable: "non per l'addestramento",
+        runsGguf: "esegue la chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "In uso: {value}",

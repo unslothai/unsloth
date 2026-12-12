@@ -3309,6 +3309,7 @@ export const cs = {
           "Také v tomto počítači. Nainstalovaný PyTorch pro {backend} na nich nemůže trénovat.",
         vendorDevice: "GPU {vendor}",
         notTrainable: "nelze použít k trénování",
+        runsGguf: "spouští chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "Využito: {value}",

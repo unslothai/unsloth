@@ -3295,6 +3295,7 @@ export const id = {
           "Juga ada di mesin ini. PyTorch {backend} yang terpasang tidak dapat melatih di sini.",
         vendorDevice: "GPU {vendor}",
         notTrainable: "bukan untuk pelatihan",
+        runsGguf: "menjalankan chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} digunakan",

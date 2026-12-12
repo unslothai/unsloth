@@ -3097,6 +3097,7 @@ export const hi = {
           "इस मशीन पर ये भी हैं। इंस्टॉल किया गया {backend} PyTorch इन पर ट्रेनिंग नहीं कर सकता।",
         vendorDevice: "{vendor} GPU",
         notTrainable: "ट्रेनिंग के लिए नहीं",
+        runsGguf: "GGUF चैट चलाता है",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} उपयोग में",

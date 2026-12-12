@@ -711,7 +711,10 @@ export function ResourcesTab() {
   const physicalDevices = gpuMismatch
     ? (gpuInventory?.physical_devices ?? [])
     : [];
-  const otherVendorGpus = otherVendorGpuRows(gpuInventory?.other_vendor_devices);
+  const otherVendorGpus = otherVendorGpuRows(
+    gpuInventory?.other_vendor_devices,
+    separateInferenceGpu?.available ? separateInferenceGpu.backend : null,
+  );
   const rawDriverWarning = gpuInventory?.driver_warning ?? null;
   const driverWarning =
     rawDriverWarning?.driver_version &&
@@ -1064,6 +1067,9 @@ export function ResourcesTab() {
                     device.memoryTotalGb === null
                       ? unknownLabel
                       : formatGiB(device.memoryTotalGb),
+                    device.runsGguf
+                      ? t("settings.resources.gpu.runsGguf")
+                      : null,
                     t("settings.resources.gpu.notTrainable"),
                   ]
                     .filter(Boolean)

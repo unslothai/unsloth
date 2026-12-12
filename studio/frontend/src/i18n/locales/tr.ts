@@ -3288,6 +3288,7 @@ export const tr = {
           "Bu makinede ayrıca bunlar var. Kurulu {backend} PyTorch bunlarda eğitim yapamaz.",
         vendorDevice: "{vendor} GPU",
         notTrainable: "eğitim için değil",
+        runsGguf: "GGUF sohbetini çalıştırır",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} kullanılıyor",

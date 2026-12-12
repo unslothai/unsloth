@@ -3330,6 +3330,7 @@ export const nl = {
           "Ook in deze machine. De geïnstalleerde {backend}-PyTorch kan hierop niet trainen.",
         vendorDevice: "{vendor}-GPU",
         notTrainable: "niet voor training",
+        runsGguf: "draait GGUF-chat",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} gebruikt",
