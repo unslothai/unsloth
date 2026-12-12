@@ -78,6 +78,7 @@ export {
   addScanFolder,
   buildCachedInventoryRow,
   buildLocalInventoryRows,
+  checkCheckpointUpdate,
   dedupeSameSourceHubCacheRows,
   defaultCapabilities,
   deleteCachedDataset,

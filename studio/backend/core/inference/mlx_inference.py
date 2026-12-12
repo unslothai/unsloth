@@ -7635,6 +7635,9 @@ class MLXInferenceBackend:
         if precision_folder:
             from hub.utils.mlx_variants import download_precision_folder
             load_source = download_precision_folder(model_name, precision_folder, hf_token)
+        elif getattr(config, "config_dir", None):
+            # The root checkpoint a precision-folder download left off refs/main, as classified.
+            load_source = str(config.config_dir)
 
         preserve_dtype = (
             preserve_dtype

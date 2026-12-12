@@ -4651,7 +4651,8 @@ class ModelConfig:
     # Repo a refused-Hub cached GGUF came from, for the download interlock.
     gguf_cache_repo: Optional[str] = None
     gguf_variant: Optional[str] = None  # Quantization variant (e.g. "Q4_K_M")
-    # A picked MLX precision folder's config, for route checks only; sizing needs the folder's weights.
+    # A picked MLX precision folder's config, for route checks only (sizing needs the folder's
+    # weights); or the root checkpoint a precision-folder download left off refs/main, which loads.
     config_dir: Optional[str] = None
     base_model: Optional[str] = None  # Base model (for LoRAs)
     # Set for a GGUF only audio.cpp runs; loads via the native-audio worker, never llama-server.
@@ -5180,12 +5181,26 @@ class ModelConfig:
             check_model = identifier
 
         precision_folder = None
+        from utils.hardware.hardware import is_apple_silicon
+
+        # Only an MLX load opens a precision folder; elsewhere the cache scan is pure cost.
+        mlx_id = not is_local and not is_lora and is_apple_silicon()
+        if not gguf_variant and mlx_id:
+            from hub.utils.mlx_variants import bare_load_precision_folder
+            gguf_variant = bare_load_precision_folder(identifier)
         if gguf_variant and not is_local and not is_lora:
             from hub.utils.mlx_variants import precision_folder_config_dir
             folder_config = precision_folder_config_dir(identifier, gguf_variant.strip(), hf_token)
             if folder_config is not None:
                 precision_folder = gguf_variant.strip()
                 check_model = str(folder_config)
+        stranded_root = None
+        if not precision_folder and mlx_id:
+            from hub.utils import mlx_variants
+
+            # Classify the root checkpoint the load opens, not refs/main's folder-only snapshot.
+            if (stranded_root := mlx_variants.stranded_root(identifier)) is not None:
+                check_model = str(stranded_root)
 
         with _offline_while_reading(check_model):
             vision = is_vision_model(check_model, hf_token = hf_token)
@@ -5196,7 +5211,7 @@ class ModelConfig:
 
         return cls(
             gguf_variant = precision_folder,
-            config_dir = check_model if precision_folder else None,
+            config_dir = check_model if precision_folder or stranded_root else None,
             identifier = identifier,
             display_name = display_name,
             path = path,

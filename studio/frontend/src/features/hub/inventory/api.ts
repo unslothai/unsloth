@@ -642,6 +642,30 @@ export async function listGgufVariants(
   return withAbort(promise, signal);
 }
 
+/** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */
+export async function checkCheckpointUpdate(
+  repoId: string,
+  hfToken?: string,
+  loadId?: string | null,
+): Promise<boolean> {
+  const params = new URLSearchParams({ repo_id: repoId });
+  // A row loads a pinned snapshot when its load id is a path, not the repo id.
+  if (loadId && loadId.toLowerCase() !== repoId.toLowerCase()) {
+    params.set("load_path", loadId);
+  }
+  const result = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) =>
+      parseJsonOrThrow<{ update_available?: boolean }>(
+        await authFetch(`/api/hub/checkpoint-update?${params}`, {
+          headers: hubTokenHeader(hfToken),
+          signal,
+        }),
+      ),
+  );
+  return result.update_available === true;
+}
+
 export function invalidateGgufVariantsCache(repoId?: string): void {
   if (!repoId) {
     ggufVariantsCache.clear();

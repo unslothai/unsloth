@@ -39,6 +39,7 @@ import {
   ModelRunActionButton,
 } from "./download-card";
 import { QuantOptionsMenu } from "./gguf-download-card";
+import { MlxUpdateAction, useMlxRootUpdate } from "./mlx-update-action";
 import { useCardDelete } from "./use-card-delete";
 import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
 import {
@@ -66,6 +67,7 @@ export function SafetensorsDownloadCard({
   partialTransport = null,
   partialResumable = false,
   companionPrefetch = false,
+  holdsFolders = false,
   modelFormat,
   isActive,
   isLoadingThisModel,
@@ -76,6 +78,8 @@ export function SafetensorsDownloadCard({
   runPending = false,
   onChange,
   assetRuntime,
+  checkMlxUpdate = false,
+  loadId,
 }: {
   repoId: string;
   isDownloaded: boolean;
@@ -83,6 +87,8 @@ export function SafetensorsDownloadCard({
   partialTransport?: string | null;
   partialResumable?: boolean;
   companionPrefetch?: boolean;
+  /** Precision folders are cached though the root is not: Delete still applies. */
+  holdsFolders?: boolean;
   modelFormat?: ModelInventoryFormat | null;
   isActive: boolean;
   isLoadingThisModel: boolean;
@@ -93,6 +99,9 @@ export function SafetensorsDownloadCard({
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
+  /** A downloaded MLX root checkpoint: offer Update when the Hub has newer weights. */
+  checkMlxUpdate?: boolean;
+  loadId?: string | null;
 }) {
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
@@ -226,7 +235,22 @@ export function SafetensorsDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
-  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch;
+  const mlxRootStale = useMlxRootUpdate(
+    repoId,
+    loadId,
+    checkMlxUpdate && installed && !checkpoint && !isPartial,
+  );
+  const showUpdateAction =
+    mlxRootStale &&
+    !hubPlan &&
+    !downloading &&
+    !repoPeerActive &&
+    !cancelling &&
+    !downloadAction.starting &&
+    !isActive &&
+    !isLoadingThisModel &&
+    !runPending;
+  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch || holdsFolders;
   const canDelete =
     hasCachedFiles &&
     !downloading &&
@@ -316,7 +340,7 @@ export function SafetensorsDownloadCard({
             {/* Same 3-dots menu as GGUF, at repo level (no quant); pinning is
                 omitted here. Managed HF-cache repos only. */}
             {(isDownloaded ||
-              ((isPartial || companionPrefetch) && !downloading)) &&
+              ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
               !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
               <QuantOptionsMenu
                 repoId={repoId}
@@ -331,7 +355,15 @@ export function SafetensorsDownloadCard({
             )}
           </div>
         </div>
-        {showDownloadAction && !showRunAction && <CardDivider />}
+        {(showDownloadAction || showUpdateAction) && !showRunAction && <CardDivider />}
+        {showUpdateAction && (
+          <MlxUpdateAction
+            repoId={repoId}
+            variant={null}
+            expectedBytes={modelTotalBytes ?? 0}
+            cachePath={cachePath}
+          />
+        )}
         {showDownloadAction && (
           <DownloadActionButton
             downloading={downloadAction.downloading}

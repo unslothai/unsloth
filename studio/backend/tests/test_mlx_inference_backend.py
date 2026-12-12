@@ -1257,6 +1257,19 @@ def test_mlx_inference_text_load_forwards_studio_settings(monkeypatch):
     assert backend.models["fake/text"]["base_model"] is None
 
 
+def test_a_bare_load_opens_the_root_a_precision_folder_download_left_behind(monkeypatch, tmp_path):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    _install_fake_mlx(monkeypatch)
+    calls = []
+    _install_fake_fast_mlx(monkeypatch, calls)
+    config = SimpleNamespace(
+        identifier = "fake/text", config_dir = str(tmp_path), is_vision = False, is_lora = False
+    )
+    assert MLXInferenceBackend().load_model(config)
+    assert calls[0][0] == (str(tmp_path),)
+
+
 def test_the_mlx_lm_retry_resolves_saved_dtype_from_its_own_shards(monkeypatch, tmp_path):
     import json
     from core.inference import mlx_inference as mi

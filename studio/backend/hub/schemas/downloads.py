@@ -63,7 +63,7 @@ class DownloadModelRequest(BaseModel):
     update_cache_path: Optional[str] = Field(
         None,
         max_length = 4096,
-        description = "An installed GGUF copy's path or cache reference. Pins updates to its known cache.",
+        description = "An installed copy's path or cache reference (a GGUF variant, or a whole safetensors checkpoint when no variant is given). Pins updates to its known cache.",
     )
 
 

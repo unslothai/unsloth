@@ -424,7 +424,7 @@ test("a quant still resolving never overrides a newer pick", () => {
   );
   assert.match(
     picker,
-    /await rowQuants\(target\);\s+if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s+return;/,
+    /listing \?\? \(await rowQuants\(target\)\);\s+if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s+return;/,
   );
   assert.match(
     picker,
@@ -686,6 +686,10 @@ test("a downloaded MLX repo still resolves its precision folder", () => {
   // On Device rows resolve one too, and a plain snapshot falls back to loading whole.
   assert.match(src, /row\.kind === "cached" && row\.format === "mlx"/);
   assert.match(src, /row\.kind === "cached" && !\(mlx && quant\)/);
+  // A favorite folder still on disk survives a Hub listing that fails.
+  assert.match(src, /if \(!favorite \|\| !onDeviceMlx\(row\)\) \{\s*return null;\s*\}\s*const onDisk = await rowQuants\(\{\s*\.\.\.target,\s*remote: false,\s*everyQuant: false,\s*\}\)\.catch\(\(\) => null\);\s*return onDisk\?\.mlx &&\s*onDisk\.quants\.some\(\(v\) => v\.quant\.toLowerCase\(\) === favorite\)\s*\? onDisk\s*: null;/);
+  assert.match(src, /\)\) \?\? listing;\s*\}\s*listing \?\?= await favoriteListingOnDisk\(row, target\);/);
+  assert.match(src, /\} = listing \?\? \(await rowQuants\(target\)\);/);
 });
 
 test("cached MLX repos offer their precisions, plain snapshots load whole, and favorites show quant offers", () => {
@@ -1302,7 +1306,7 @@ test("Only models that fit judges MLX and safetensors results by the checkpoint 
   );
 });
 
-test("a standalone resident GGUF opens Run settings under its bare path", () => {
+test("a resident with no row of its own: a standalone GGUF keys Run settings by bare path; the Chat MLX model lists and picks as MLX", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
@@ -1310,6 +1314,8 @@ test("a standalone resident GGUF opens Run settings under its bare path", () => 
     picker,
     /isStandaloneGgufPath\(row\.id\)\s*\? \{ \.\.\.residentMeta\(row\), ggufVariant: undefined, isGguf: true \}\s*: residentMeta\(row\);/,
   );
+  assert.match(picker, /loadedIsMlx === true\s*\? servedCheckpoint\(loadedModels, runtimeCheckpoint \?\? "", runtimeVariant\)[\s\S]*format:\s*checkpoint\.toLowerCase\(\) === mlxServedId\s*\? "mlx"\s*: m\.quant\s*\? "gguf"/);
+  assert.match(picker, /isGguf: row\.format !== "mlx" && Boolean\(row\.loadedQuant\)/);
 });
 
 test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", async () => {
@@ -1610,7 +1616,7 @@ test("closing, a tab change or unmount abandons a quant still resolving, but not
   );
   assert.match(
     picker,
-    /if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s*return;\s*\}\s*if \(row\.kind === "cached"\)/,
+    /const onDisk = await favoriteListingOnDisk\(row, target\);\s*if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s*return;\s*\}\s*if \(onDisk\) \{\s*\/\/ .*\s*await pickQuantRow\(row, target, seq, gen, onDisk\);\s*resetView\(\);\s*return;\s*\}\s*if \(row\.kind === "cached"\)/,
   );
   // The NPU download's load still keys on pickSeq alone.
   assert.match(
@@ -2050,17 +2056,17 @@ test("hovering the Effort slider shows the chip's Select effort hint", () => {
   assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
 });
 
-test("Update is offered on cached and Discover GGUF rows only", () => {
+test("Update is offered on cached GGUF and on-device Discover rows only", () => {
   const stale = { update_available: true };
   const yes = [
     { kind: "gguf", format: "gguf" },
     { kind: "hub", format: "gguf" },
+    { kind: "hub", format: "mlx" },
   ] as const;
   for (const row of yes) {
     assert.equal(canUpdateGgufVariant(row, stale), true);
   }
   const no = [
-    { kind: "hub", format: "mlx" },
     { kind: "hub", format: "checkpoint" },
     { kind: "localGguf", format: "gguf" },
     { kind: "local", format: "gguf" },
@@ -2083,6 +2089,41 @@ test("Update is offered on cached and Discover GGUF rows only", () => {
     canUpdateGgufVariant({ kind: "hub", format: "gguf" }, undefined),
     false,
   );
+});
+
+test("a downloaded MLX repo checks its root weights beside its folders", () => {
+  const can = (format: "mlx" | "checkpoint") =>
+    canUpdateGgufVariant(
+      { kind: "cached", format },
+      { update_available: true },
+      false,
+    );
+  assert.deepEqual([can("mlx"), can("checkpoint")], [true, false]);
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /\.catch\(\(\) => null\);\s*return update_available === null\s*\? null/,
+  );
+  for (const pin of [
+    /!onDeviceMlx\(row\) \|\| cached\?\.capabilities\?\.requires_variant[\s\S]{0,200}wholeCheckpointUpdate\(row\.id, cached\?\.load_id[\s\S]{0,120}finish\(\[\.\.\.folders, whole\]\);\s*\}\s*return folders\.some\(\(v\) => v\.downloaded\)\s*\? finish\(folders, true\)/,
+    /headerUpdates\.length > 1\s*\? headerUpdates\.flatMap[\s\S]{0,400}label: variant\.quant\s*\? `Update \$\{variant\.quant\}`\s*: "Update root weights"/,
+    /isCachedMlx\(row\) \|\|\s*\(row\.kind === "hub" && row\.onDevice === true && row\.format === "mlx"\)/,
+    /\(\(row\.kind === "gguf" && row\.gguf\) \|\| onDeviceMlx\(row\)\) &&/,
+    /background: true,\s*cached: row\.cached \?\? cachedModelById/,
+    /recordOfferUpdates =\s*\(row\.kind === "gguf" \|\|\s*onDeviceMlx\(row\) \|\|/,
+    /record\(row\.id, list, updateGeneration, onDeviceMlx\(row\)\)/,
+    /: onDeviceMlx\(row\)\s*\? storedUpdates\(/,
+    /favoriteFolder = onDeviceMlx\(row\)/,
+    /tracksUpdates =\s*row\.kind === "gguf" \|\|\s*onDeviceMlx\(row\) \|\|/,
+    /startUpdate\(\s*row\.id,\s*variant,\s*row\.cached \?\? cachedModelById/,
+  ]) {
+    assert.match(picker, pin);
+  }
+  const inventory = readSrc("features/model-picker/inventory/use-chat-picker-inventory.ts");
+  assert.match(inventory, /capabilities: \{ requires_variant: row\.capabilities\.requiresVariant \}/);
+  assert.match(picker, /favoriteQuant \? \(savedVariant \?\? favoriteFolder \?\? null\)/);
 });
 
 test("an update writes to the copy it updates, not the Download to folder", () => {
@@ -2136,7 +2177,7 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
   );
   assert.match(
     picker,
-    /offer\.mlx \|\| \(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
+    /\(offer\.mlx && !onDeviceMlx\(row\)\) \|\|\s*\(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
   );
   assert.match(picker, /onDisk,\s*updateCandidates,\s*resolving === row\.key/);
   assert.match(

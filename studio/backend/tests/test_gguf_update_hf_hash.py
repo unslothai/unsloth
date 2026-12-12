@@ -39,7 +39,7 @@ def hub(monkeypatch):
     monkeypatch.setattr(hub_settings, "hugging_face_endpoint", lambda: hub.endpoint)
     monkeypatch.setattr(GV, "time", SimpleNamespace(monotonic = lambda: hub.now))
     monkeypatch.setattr(GV, "_HF_UPDATE_COOLDOWNS", {})
-    monkeypatch.setattr(GV, "_HF_UPDATE_REQUIREMENTS", OrderedDict())
+    monkeypatch.setattr(GV, "_HF_UPSTREAM_SIBLINGS", OrderedDict())
     monkeypatch.setattr(GV, "_VARIANT_REQUIREMENT_CACHE", OrderedDict())
     monkeypatch.setattr(GV, "_VARIANT_REQUIREMENT_LAST_KNOWN", OrderedDict())
     return hub

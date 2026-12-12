@@ -17,6 +17,35 @@ interface VariantUpdate {
   update_available?: boolean;
 }
 
+/** The quant an answer records for a downloaded checkpoint with no variants. */
+export const WHOLE_CHECKPOINT = "";
+
+type StoredUpdate = {
+  quant: string;
+  filename: string;
+  size_bytes: number;
+  downloaded: true;
+  update_available: true;
+};
+const NO_STORED_UPDATES: StoredUpdate[] = [];
+
+/** A row with no listed variants, rebuilt from its stored answer; folder names come back lowercased. */
+export function storedUpdates(
+  answer: UpdateAnswer | undefined,
+  sizeBytes = 0,
+): StoredUpdate[] {
+  if (!answer?.quants.size) {
+    return NO_STORED_UPDATES; // stable, so memoized rows without an answer do not re-render
+  }
+  return [...answer.quants].map((quant) => ({
+    quant,
+    filename: "",
+    size_bytes: quant === WHOLE_CHECKPOINT ? sizeBytes : 0,
+    downloaded: true,
+    update_available: true,
+  }));
+}
+
 function repoKey(repoId: string): string {
   return `gguf:${repoId.trim().toLowerCase()}`;
 }
@@ -130,10 +159,12 @@ export function createPickerUpdates(
     return !inFlight.has(key) && !failed.has(key) && !fresh(repoId);
   }
 
+  /** *partial*: the list leaves the root weights unchecked, so their verdict and the answer's age stand. */
   function record(
     repoId: string,
     variants: readonly VariantUpdate[],
     requestedAt: number,
+    partial = false,
   ) {
     if (requestedAt !== generation(repoId)) {
       return;
@@ -144,10 +175,16 @@ export function createPickerUpdates(
         .map((variant) => variant.quant.toLowerCase()),
     );
     const key = repoKey(repoId);
-    failed.delete(key);
+    const prior = snapshot.answers.get(key);
+    if (partial && prior?.quants.has(WHOLE_CHECKPOINT)) {
+      quants.add(WHOLE_CHECKPOINT);
+    }
+    if (!partial) {
+      failed.delete(key);
+    }
     const answers = new Map(snapshot.answers);
     answers.delete(key);
-    answers.set(key, { quants, at: now() });
+    answers.set(key, { quants, at: partial ? (prior?.at ?? 0) : now() });
     publish(answers);
   }
 
@@ -201,12 +238,15 @@ export function createPickerUpdates(
       const key = repoKey(repoId);
       inFlight.add(key);
       const requestedAt = generation(repoId);
-      return (variants?: readonly VariantUpdate[]) => {
+      return (variants?: readonly VariantUpdate[], partial = false) => {
         inFlight.delete(key);
         if (requestedAt !== generation(repoId)) {
           publish(snapshot.answers, true);
         } else if (variants) {
-          record(repoId, variants, requestedAt);
+          record(repoId, variants, requestedAt, partial);
+          if (partial) {
+            failed.add(key); // the root check failed: no retry this session, as for a failed scan
+          }
         } else {
           failed.add(key);
         }
