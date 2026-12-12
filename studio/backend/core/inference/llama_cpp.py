@@ -9855,16 +9855,20 @@ _SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 _MOE_CACHE_WEAK_LINK_MAX_GBPS = 8.0
 _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
+# Looped Inkling-2's cache lost to CPU experts below the 25% floor on that host (decode 2.3x, 8K prefill 0.85x; 23% share).
+_MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP = _MOE_CACHE_MIN_RESIDENT_SHARE
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 
 
 def _moe_cache_loses_to_cpu_experts(
-    resident_share: Optional[float], link_gbps: Optional[float], decode_threads: Optional[int]
+    resident_share: Optional[float],
+    link_gbps: Optional[float],
+    decode_threads: Optional[int],
+    max_share: float = _MOE_CACHE_WEAK_LINK_MAX_SHARE,
 ) -> bool:
-    """Whether a spilled Qwen4's CPU experts beat its expert cache (weak link, little resident, many threads); unpriceable = no."""
     return (
         resident_share is not None
-        and resident_share < _MOE_CACHE_WEAK_LINK_MAX_SHARE
+        and resident_share < max_share
         and link_gbps is not None
         and link_gbps <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
         and decode_threads is not None
@@ -22993,6 +22997,20 @@ class LlamaCppBackend:
             max(1, n_parallel),
         )
         return bounded
+
+    def _moe_cache_weak_link_max_share(
+        self, model_path: Optional[str], *, drafter: bool
+    ) -> Optional[float]:
+        """Weak-link resident-share bound; the Inkling-2 loop is measured only without a drafter."""
+        if self._moe_cache_on_any_spill(model_path):
+            return _MOE_CACHE_WEAK_LINK_MAX_SHARE
+        if (
+            not drafter
+            and getattr(self, "_architecture", None) == "inkling2_loop"
+            and self._moe_cache_all_moe(model_path)
+        ):
+            return _MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP
+        return None
 
     def _moe_cache_on_any_spill(self, model_path: Optional[str]) -> bool:
         """Qwen4 takes the expert cache at any spilled share (see _MOE_CACHE_ANY_SPILL_ARCH)."""
@@ -38000,14 +38018,19 @@ class LlamaCppBackend:
                         elif (
                             _moe_cache_switch == "auto"
                             and _moe_share is not None
-                            and _moe_share < _MOE_CACHE_WEAK_LINK_MAX_SHARE
-                            and self._moe_cache_on_any_spill(model_path)
+                            and (
+                                _weak_link_max := self._moe_cache_weak_link_max_share(
+                                    model_path, drafter = _mtp_will_engage
+                                )
+                            )
+                            is not None
+                            and _moe_share < _weak_link_max
                             and not self._llama_server_runs_on_rocm(binary)
-                            # Probed only for a small share: one nvidia-smi call.
                             and _moe_cache_loses_to_cpu_experts(
                                 _moe_share,
                                 (self._nvidia_host_link() or (None, None))[0],
                                 _spilled_decode_threads(n_threads, extra_args),
+                                max_share = _weak_link_max,
                             )
                         ):
                             _moe_cache_candidate = False

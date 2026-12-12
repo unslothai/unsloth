@@ -72,3 +72,47 @@ def test_host_link_failure_is_unpriceable(monkeypatch):
 
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", boom)
     assert LlamaCppBackend._nvidia_host_link() is None
+
+
+@pytest.mark.parametrize(
+    "share, link_gbps, threads, expected",
+    [
+        (0.232, 7.88, 64, True),
+        (0.25, 7.88, 64, False),
+        (0.232, 15.75, 64, False),
+        (0.232, 7.88, 42, False),
+    ],
+)
+def test_looped_inkling_cache_loses_below_the_all_moe_floor_on_a_weak_link(
+    share, link_gbps, threads, expected
+):
+    got = lc._moe_cache_loses_to_cpu_experts(
+        share, link_gbps, threads, max_share = lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP
+    )
+    assert got is expected
+    assert lc._moe_cache_loses_to_cpu_experts(share, link_gbps, threads) is False
+
+
+def _backend(arch, qwen4, all_moe):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._architecture = arch
+    backend._moe_cache_on_any_spill = lambda _path: qwen4
+    backend._moe_cache_all_moe = lambda _path: all_moe
+    return backend
+
+
+@pytest.mark.parametrize(
+    "arch, qwen4, all_moe, drafter, expected",
+    [
+        ("qwen4exp", True, False, False, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE),
+        ("qwen4exp", True, False, True, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE),
+        ("inkling2_loop", False, True, False, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP),
+        ("inkling2_loop", False, True, True, None),
+        ("inkling2_loop", False, False, False, None),
+        ("gemma4", False, False, False, None),
+        ("gpt_oss", False, True, False, None),
+    ],
+)
+def test_weak_link_share_bound_per_family(arch, qwen4, all_moe, drafter, expected):
+    backend = _backend(arch, qwen4, all_moe)
+    assert backend._moe_cache_weak_link_max_share("m.gguf", drafter = drafter) == expected
