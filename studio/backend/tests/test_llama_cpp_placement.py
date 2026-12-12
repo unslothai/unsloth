@@ -7200,7 +7200,7 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert off(**dict(kw, extra_args = ["--device", "Vulkan0"]), integrated_gpu_ids = {1}) is False
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert src.index("_vulkan_igpu_ids = (") < src.index("_gpu_mem = self._vulkan_auto_gpu_memory(")
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 9
+    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 10
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():
