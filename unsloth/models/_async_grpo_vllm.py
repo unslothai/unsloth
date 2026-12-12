@@ -549,6 +549,12 @@ class _Engine:
         try:
             self.engine.add_lora(_upload_copy(lora))
         except BaseException:
+            # vLLM registers the id before it writes each layer, so a failure part way leaves a half written
+            # adapter under the slot id, and a second add of a registered id only touches it. Evict it first.
+            try:
+                self.engine.remove_lora(self.slot_id)
+            except Exception:
+                pass
             if loaded and previous is not None:
                 # Requests in flight still name the slot: put the previous version back.
                 self.engine.add_lora(_upload_copy(previous))
