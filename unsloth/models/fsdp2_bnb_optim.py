@@ -658,17 +658,24 @@ class _LocalShardMixin:
                 continue
             full = torch.empty(p.numel(), dtype = torch.float32)
             start = 0
+            # Decode each shard a block-aligned slice at a time straight into `full`: the float32 temporary stays
+            # at one slice instead of a whole shard (plus its host staging copy).
+            step = _CHUNK_BLOCKS * _BLOCKSIZE
+            shard = None
             for size, part in zip(sizes, parts):
-                if size:
-                    nb = -(-size // _BLOCKSIZE)
+                qmap = part[head + 4 * blocks :].view(torch.float32)
+                for lo in range(0, size, step):
+                    hi = min(lo + step, size)
                     shard = {
-                        key: part[:size],
-                        f"absmax{index}": part[head : head + 4 * nb].view(torch.float32),
-                        f"qmap{index}": part[head + 4 * blocks :].view(torch.float32),
+                        key: part[lo:hi],
+                        f"absmax{index}": part[
+                            head + 4 * (lo // _BLOCKSIZE) : head + 4 * (-(-hi // _BLOCKSIZE))
+                        ].view(torch.float32),
+                        f"qmap{index}": qmap,
                     }
-                    full[start : start + size] = _dequantize(shard, key, device).cpu()
+                    full[start + lo : start + hi].copy_(_dequantize(shard, key, device))
                 start += size
-            del parts
+            del parts, part, qmap, shard
             out[key] = full.view(p.shape)
         return out
 
