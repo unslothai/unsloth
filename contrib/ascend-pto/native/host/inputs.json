@@ -1,0 +1,133 @@
+{
+  "operators-v1/build/native-align-v1/_pto_native_autograd_v1.so": {
+    "source": "sources/pto_native_autograd_v1.cpp",
+    "sha256": "f3316d055e4f35640aa0b609b5bde91f3d2b11ac0d6ca5cccc14f8fb9e61dedc",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_python",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread",
+      "-ldl"
+    ],
+    "use_python": true
+  },
+  "operators-v1/build/queue-v1/libpto_elementwise_queue_v1.so": {
+    "source": "sources/libpto_elementwise_queue_v1.cpp",
+    "sha256": "88061f5d20ac200267d5f31162b1f28c01839cedcd0c7b1871bd6ab5ada90640",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread"
+    ],
+    "use_python": false
+  },
+  "build/native-combined-v16/_pto_attention_queue_v13.so": {
+    "source": "sources/pto_attention_queue_v13.cpp",
+    "sha256": "be54c119a4e300a766757521edd4a0f656355f731d89f44f49601da68c2cb25c",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_python",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread",
+      "-ldl"
+    ],
+    "use_python": true
+  },
+  "build/native-gqa-prepare-v16/_v13_gqa_prepare.so": {
+    "source": "sources/v13_gqa_prepare.cpp",
+    "sha256": "9fef70499eb130ee5ee7cc8f21dc71f47d0ce4b28057c2f0c299598aef24fe09",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_python",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread",
+      "-ldl"
+    ],
+    "use_python": true
+  },
+  "build/decoder-graph-v1/_pto_graph_driver_v1.so": {
+    "source": "sources/pto_graph_driver_v1.cpp",
+    "sha256": "c611be1f13f7ce9eb8c7094b2db182595cb9cb9a5bea99960ae496dc60d2827c",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_python",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread",
+      "-ldl"
+    ],
+    "use_python": true
+  },
+  "build/live-admission-v1/_pto_live_admission_v1.so": {
+    "source": "sources/pto_live_admission_v1.cpp",
+    "sha256": "64437a6912744b2dfa870f6da356035557c02f9438889fbfcc94bbca10ebb59c",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_python",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread",
+      "-ldl"
+    ],
+    "use_python": true
+  },
+  "build/model-state-v1/_pto_model_state_v1.so": {
+    "source": "sources/pto_model_state_v1.cpp",
+    "sha256": "bc62f42b283c5f1325cf180ac5a9568ff3e237d592323c92a59485101b10eb1c",
+    "flags": [
+      "-std=c++17",
+      "-O2",
+      "-shared",
+      "-fPIC",
+      "-fvisibility=hidden",
+      "-D_GLIBCXX_USE_CXX11_ABI=1",
+      "-ltorch_python",
+      "-ltorch_npu",
+      "-ltorch_cpu",
+      "-lc10",
+      "-pthread",
+      "-ldl"
+    ],
+    "use_python": true
+  }
+}
