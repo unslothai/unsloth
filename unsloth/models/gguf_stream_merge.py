@@ -970,21 +970,36 @@ def _lora_delta(
 
 
 def _add_lora_delta(weight, layer, adapters, device, rows):
-    """`weight += delta` for `rows`, built in blocks of at most an eighth of this tile, each from a column slice of
-    LoRA A small next to the tile. The float64 buffers then stay under the float32 path's whole-tile delta and its
-    scaled copy, whatever the tile's shape or the adapter's rank."""
+    """`weight += delta` for `rows`, as `_lora_delta` computes it, in float64 blocks of at most an eighth of this tile.
+    LoRA A is cut by columns when its float64 copy would be large next to the tile (a high rank beside a short tile);
+    each factor moves once per tile and is cast once per tile (B) or column block (A). The float64
+    buffers then stay under the float32 path's whole-tile delta and its scaled copy."""
     n, cols = weight.shape
-    rank = max((int(layer.lora_A[adapter].weight.shape[0]) for adapter in adapters), default = 1)
-    row_block = max(1, -(-n // 8))
-    col_block = min(cols, max(256, n * cols // (16 * max(rank, 1))))
+    dtype = torch.float64 if torch.device(device).type in _FLOAT64_DELTA_DEVICES else torch.float32
+    factors = []
+    for adapter in adapters:
+        # Moved in their stored dtype (as the float32 path does), then cast on the device.
+        B = layer.lora_B[adapter].weight.detach()[rows].to(device = device).to(dtype)
+        A = layer.lora_A[adapter].weight.detach().to(device = device)
+        factors.append((B, A, float(layer.scaling[adapter])))
+    if not factors:
+        return
+    rank = max(1, sum(int(B.shape[1]) for B, _, _ in factors))
+    col_block = min(cols, max(256, n * cols // (16 * rank)))
+    row_block = max(1, min(n, (n * cols // 8) // col_block))
     for col in range(0, cols, col_block):
         col_part = slice(col, min(col + col_block, cols))
+        As = [A[:, col_part].to(device = device, dtype = dtype) for _, A, _ in factors]
         for start in range(0, n, row_block):
             stop = min(start + row_block, n)
-            row_part = slice(rows.start + start, rows.start + stop)
-            weight[start:stop, col_part] += _lora_delta(
-                layer, adapters, device, row_part, None if col_block == cols else col_part
-            )
+            delta = None
+            for (B, _, scaling), A in zip(factors, As):
+                term = (B[start:stop] @ A).mul_(scaling)
+                delta = term if delta is None else delta.add_(term)
+                del term
+            weight[start:stop, col_part] += delta.to(torch.float32)
+            del delta
+        del As
 
 
 def _float32_math(device):
