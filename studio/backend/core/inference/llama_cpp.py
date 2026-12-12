@@ -8967,29 +8967,47 @@ _UBATCH_FLAGS = ("-ub", "--ubatch-size")
 
 
 def _rs_keep_tail_batch_floor(
-    cmd: Sequence[str], env: Optional[Mapping[str, str]] = None
+    cmd: Sequence[str],
+    env: Optional[Mapping[str, str]] = None,
+    caps: Optional[Mapping[str, object]] = None,
 ) -> Optional[int]:
     """Smallest micro-batch a recurrent-rollback drafter in ``cmd`` survives (n_max + 2), or None."""
     args = [str(a) for a in cmd][1:]
-    if not (_accumulated_spec_types(args, env or {}) & _RS_SEQ_SPEC_TYPES):
+    env = env or {}
+    caps = caps or {}
+    if not (_accumulated_spec_types(args, env) & _RS_SEQ_SPEC_TYPES):
         return None
     n_max = _extra_args_spec_draft_n_max(args)
     if n_max is None:
-        try:
-            n_max = int(str((env or {}).get("LLAMA_ARG_SPEC_DRAFT_N_MAX", "")).strip())
-        except ValueError:
-            n_max = _LLAMA_DEFAULT_DRAFT_N_MAX
+        # Same depth rule as load_model: only the env twin of the flag the build carries.
+        flag = caps.get("spec_draft_n_max_flag")
+        if flag == "--draft-max":
+            names = ("LLAMA_ARG_DRAFT_MAX",)
+        elif flag:
+            names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX",)
+        else:
+            names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
+        for name in names:
+            try:
+                n_max = int(str(env.get(name, "")).strip())
+                break
+            except ValueError:
+                continue
+    if n_max is None:
+        n_max = int(caps.get("spec_draft_n_max_default") or _LLAMA_DEFAULT_DRAFT_N_MAX)
     if n_max <= 0:
         return None
     return n_max + 2
 
 
 def _raise_rs_keep_tail_batch(
-    cmd: Sequence[str], env: Optional[Mapping[str, str]] = None
+    cmd: Sequence[str],
+    env: Optional[Mapping[str, str]] = None,
+    caps: Optional[Mapping[str, object]] = None,
 ) -> tuple[list[str], Optional[tuple[int, int, int]]]:
     """Raise -b / -ub below the floor to it (not -ub 0), hand-typed or not: llama.cpp aborts anyway."""
     out = [str(a) for a in cmd]
-    floor = _rs_keep_tail_batch_floor(out, env)
+    floor = _rs_keep_tail_batch_floor(out, env, caps)
     if floor is None:
         return out, None
     batch, ubatch = _launched_batch_sizes(out, env or {}, None, causal = False)
@@ -29852,7 +29870,16 @@ class LlamaCppBackend:
         """``argv`` with -b / -ub raised to the rollback floor; ``force`` skips the target check."""
         if not force and self._rollback_state_bytes(1) <= 0:
             return list(argv)
-        raised, change = _raise_rs_keep_tail_batch(argv, env)
+        caps: dict = {}
+        if argv:
+            try:
+                caps = dict(self.probe_server_capabilities(str(argv[0])) or {})
+            except Exception:
+                caps = {}
+            if caps.get("found") and not caps.get("spec_draft_n_max_default"):
+                # A build that hides its default may draft deeper than 3; a higher floor is cheap.
+                caps["spec_draft_n_max_default"] = self._UNKNOWN_SPEC_DRAFT_N_MAX
+        raised, change = _raise_rs_keep_tail_batch(argv, env, caps)
         if change is not None:
             old, new, n_max = change
             logger.warning(

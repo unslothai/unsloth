@@ -57,6 +57,40 @@ def test_the_floor_is_draft_depth_plus_two_for_rollback_drafters(args, env, want
     assert lc._rs_keep_tail_batch_floor([BIN, *args], env) == want
 
 
+@pytest.mark.parametrize(
+    "env, caps, want",
+    [
+        ({"LLAMA_ARG_DRAFT_MAX": "32"}, {}, 34),
+        ({"LLAMA_ARG_DRAFT_MAX": "32"}, {"spec_draft_n_max_flag": "--draft-max"}, 34),
+        ({"LLAMA_ARG_DRAFT_MAX": "32"}, {"spec_draft_n_max_flag": "--spec-draft-n-max"}, 5),
+        ({}, {"spec_draft_n_max_flag": "--spec-draft-n-max", "spec_draft_n_max_default": 16}, 18),
+        ({"LLAMA_ARG_SPEC_DRAFT_N_MAX": "4"}, {"spec_draft_n_max_default": 16}, 6),
+    ],
+)
+def test_an_extras_owned_drafter_floors_at_the_depth_the_build_runs(env, caps, want):
+    assert lc._rs_keep_tail_batch_floor([BIN, "--spec-type", "draft-mtp"], env, caps) == want
+
+
+def test_the_launch_floor_reads_the_build_default_depth():
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    caps = {
+        "found": True,
+        "spec_draft_n_max_flag": "--spec-draft-n-max",
+        "spec_draft_n_max_default": 16,
+    }
+    with patch.object(LlamaCppBackend, "probe_server_capabilities", return_value = caps):
+        out = backend._rs_keep_tail_floor_argv(
+            [BIN, "--spec-type", "draft-mtp", "-ub", "8"], {}, force = True
+        )
+    assert _value(out, "-ub") == "18"
+    hidden = {"found": True, "spec_draft_n_max_flag": "--spec-draft-n-max"}
+    with patch.object(LlamaCppBackend, "probe_server_capabilities", return_value = hidden):
+        out = backend._rs_keep_tail_floor_argv(
+            [BIN, "--spec-type", "draft-mtp", "-ub", "8"], {}, force = True
+        )
+    assert _value(out, "-ub") == str(LlamaCppBackend._UNKNOWN_SPEC_DRAFT_N_MAX + 2)
+
+
 def test_the_reporter_launch_is_raised_to_five():
     cmd = [BIN, "--parallel", "2", "--batch-size", "2", "--flash-attn", "on", *MTP3]
     out, change = lc._raise_rs_keep_tail_batch(cmd, {})
