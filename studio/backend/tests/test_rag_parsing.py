@@ -1457,6 +1457,108 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
 @pytest.mark.parametrize(
     "body, expected",
     [
+        (
+            "<p>Let <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>2</mn></mrow>"
+            '<annotation encoding="application/x-tex">x+2</annotation></semantics></math> be.</p>',
+            "Let x+2 be.",
+        ),
+        (
+            '<p>Let <math><semantics><mi>y</mi><annotation-xml encoding="text/html">'
+            "<p>Copy</p></annotation-xml></semantics></math> be.</p><p>After</p>",
+            "Let y be.\nAfter",
+        ),
+        (
+            '<p>Listen.</p><audio src="a.mp3"><track src="a.vtt">'
+            "Your browser does not support audio.</audio><p>Next.</p>",
+            "Listen.\nNext.",
+        ),
+        ('<p>A<video src="v.mp4">No video.</video>B</p>', "AB"),
+        ("<table><tr><td>One<video>No video.</video></td><td>Two</td></tr></table>", "One | Two"),
+        # a <math> inside <mtext> is MathML again
+        (
+            "<p><math><mtext><math><semantics><mi>x</mi><annotation>y</annotation></semantics>"
+            "</math></mtext></math></p>",
+            "x",
+        ),
+    ],
+)
+def test_html_skips_content_a_browser_never_displays(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        # outside <math> these are unknown HTML elements, shown inline
+        ("<p>Read <annotation>keep this</annotation> next.</p>", "Read keep this next."),
+        (
+            "<p><semantics><b>Read</b> <annotation-xml>this</annotation-xml></semantics></p>",
+            "Read this",
+        ),
+        # the first child is the one drawn, once per <semantics>
+        (
+            "<p><math><semantics><annotation>One</annotation><annotation>Copy</annotation>"
+            "</semantics></math> <math><semantics><annotation-xml>Two</annotation-xml>"
+            "</semantics></math></p>",
+            "One Two",
+        ),
+        # a closed MathML <semantics> leaves nothing behind at its depth
+        (
+            "<div><math><semantics><mi>x</mi><annotation>x</annotation></semantics></math></div>"
+            "<div><span><semantics><b>A</b><annotation>B</annotation></semantics></span></div>",
+            "x\nAB",
+        ),
+        # <mtext> holds HTML, so its <semantics> is an unknown HTML element
+        (
+            "<p><math><mtext><semantics><b>Read</b> <annotation>this</annotation></semantics>"
+            "</mtext></math></p>",
+            "Read this",
+        ),
+    ],
+)
+def test_html_keeps_visible_annotations(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "encoding, expected",
+    [
+        ("TEXT/HTML", "Read this x"),
+        ("application/xhtml+xml", "Read this x"),
+        ("application/mathml+xml", "Read x"),
+    ],
+)
+def test_html_annotation_xml_respects_encoding(tmp_path, encoding, expected):
+    body = (
+        f'<math><semantics><annotation-xml encoding="{encoding}">'
+        "<semantics><mi>Read</mi> <annotation>this</annotation></semantics></annotation-xml>"
+        "<annotation>Copy</annotation></semantics> "
+        "<semantics><mi>x</mi><annotation>Copy</annotation></semantics></math>"
+    )
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<plaintext>Before <video>keep this</video> After",
+        "<plaintext>Before <span hidden>keep this</span> After",
+    ],
+)
+def test_html_plaintext_keeps_markup_as_text(tmp_path, body):
+    # a browser shows everything after <plaintext> as text; HTMLParser may report the tags or not
+    assert "keep this" in _parse_html(tmp_path, body)
+
+
+def test_html_keeps_canvas_fallback_text(tmp_path):
+    # a browser shows it when scripting is off
+    text = _parse_html(tmp_path, "<canvas>Monthly sales chart</canvas><p>After</p>")
+    assert text == "Monthly sales chart\nAfter"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
         ("<p>Current</p><div hidden><p>Obsolete</p></div><p>After</p>", "Current\nAfter"),
         ('<p>A<span hidden="">obsolete<b>nested</b></span>B</p>', "AB"),
         ('<p>Current</p><div hidden="false">Obsolete</div>', "Current"),
