@@ -797,3 +797,44 @@ def test_regex_naming_both_shared_and_routed_experts_still_discovers_them():
     assert get_moe_target_parameters(
         _FakeMoeModel(), r".*mlp\.(shared_expert|experts)\.(gate_proj|up_proj|down_proj)"
     ) == ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+
+
+class _SiblingExpertLayer(torch.nn.Module):
+    # Gemma4 layout: routed experts are a sibling of the dense MLP, not nested under it.
+    def __init__(self):
+        super().__init__()
+        self.mlp = torch.nn.Module()
+        for leaf in ("gate_proj", "up_proj", "down_proj"):
+            setattr(self.mlp, leaf, torch.nn.Linear(4, 4, bias = False))
+        self.experts = _ExpertWeights()
+
+
+class _SiblingExpertMoeModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = SimpleNamespace(num_experts = 2, model_type = "gemma4_text")
+        self.model = torch.nn.Module()
+        self.model.layers = torch.nn.ModuleList([_SiblingExpertLayer(), _SiblingExpertLayer()])
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r"(?:\bmodel\.layers\.[\d]{1,}\.(?:mlp)\.(?:gate_proj|up_proj|down_proj))",
+        r".*\.mlp\.(gate_proj|up_proj|down_proj)",
+    ],
+)
+def test_mlp_regex_still_discovers_sibling_experts(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(_SiblingExpertMoeModel(), target_modules) == [
+        "experts.gate_up_proj",
+        "experts.down_proj",
+    ]
+
+
+def test_shared_expert_regex_does_not_discover_sibling_experts():
+    from unsloth.models._utils import get_moe_target_parameters
+    assert get_moe_target_parameters(
+        _SiblingExpertMoeModel(), r".*mlp\.shared_expert\.(gate_proj|up_proj|down_proj)"
+    ) is None
+

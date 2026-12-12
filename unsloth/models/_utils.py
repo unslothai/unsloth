@@ -16472,8 +16472,9 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
 @functools.lru_cache(maxsize = 64)
 def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
     """Leaves the regex fullmatches on ANY routed expert path, either as the expert leaf itself
-    (``layers.<i>.mlp.experts.gate_proj``) or as the bare MLP leaf it stands for (``layers.<i>.mlp.gate_proj``).
-    None when the regex does not compile (callers keep their previous answer)."""
+    (``layers.<i>.mlp.experts.gate_proj``) or as the MLP leaf it stands for: ``layers.<i>.mlp.gate_proj`` when
+    the experts sit under the MLP, and also ``layers.<i>.mlp.gate_proj`` when they are its sibling
+    (Gemma4: ``layers.<i>.experts``). None when the regex does not compile (callers keep their previous answer)."""
     try:
         pattern = re.compile(target_modules)
     except re.error:
@@ -16482,7 +16483,10 @@ def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
     for leaf in _MOE_BROAD_MLP_TARGETS:
         for path in expert_paths:
             bare = path[: -len("experts.")] if path.endswith("experts.") else path
-            if pattern.fullmatch(path + leaf) or pattern.fullmatch(bare + leaf):
+            probes = [path + leaf, bare + leaf]
+            if not bare.endswith("mlp."):
+                probes.append(bare + "mlp." + leaf)
+            if any(pattern.fullmatch(probe) for probe in probes):
                 reachable.add(leaf)
                 break
     return frozenset(reachable)
