@@ -1898,7 +1898,7 @@ def _decision_description(checkpoint, mlx: bool) -> str:
     return checkpoint.description
 
 
-def _clef_availability(checkpoint, reason: Optional[str]) -> dict:
+def clef_availability(checkpoint, reason: Optional[str]) -> dict:
     from core.systemone import laya_runtime
 
     only_mlx = getattr(checkpoint, "backend", None) == laya_runtime.MLX
@@ -1972,7 +1972,7 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
                 description = _decision_description(c, mlx_available),
                 download_bytes = c.download_bytes,
                 label = c.label,
-                **_clef_availability(c, clef_reason),
+                **clef_availability(c, clef_reason),
             )
             for c in catalog.CHECKPOINTS.values()
         ]
@@ -1983,7 +1983,7 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
                 download_bytes = 0,
                 kind = "fine_tune",
                 label = Path(c.source).name,
-                **_clef_availability(c, clef_reason),
+                **clef_availability(c, clef_reason),
             )
             for c in fine_tunes
         ],

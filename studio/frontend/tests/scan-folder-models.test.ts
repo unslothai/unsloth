@@ -60,13 +60,13 @@ test("a folder skipped for taking too long says so", () => {
 });
 
 test("every folder surface shares one store and the hub API", async () => {
-  const [pickers, dialog, chip, chatIndex] = await Promise.all([
-    readSrcAsync("features/model-picker/components/model-selector/pickers.tsx"),
+  const [customFolders, dialog, chip, chatIndex] = await Promise.all([
+    readSrcAsync("features/model-picker/components/model-selector/custom-folders.tsx"),
     readSrcAsync("features/hub/catalog/on-device-folders-dialog.tsx"),
     readSrcAsync("features/hub/catalog/download-location-picker.tsx"),
     readSrcAsync("features/chat/index.ts"),
   ]);
-  for (const source of [pickers, dialog, chip]) {
+  for (const source of [customFolders, dialog, chip]) {
     assert.match(source, /useScanFolders\(/);
     assert.doesNotMatch(source, /\blistScanFolders\(/);
   }
