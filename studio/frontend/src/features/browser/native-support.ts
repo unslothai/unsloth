@@ -4,6 +4,7 @@
 import { isTauri } from "@/lib/api-base";
 import { create } from "zustand";
 import { watchCaptureRules } from "./capture-sites-store";
+import { useBrowserPrefsStore } from "./prefs-store";
 import { currentEntry, setNativeWebHistory, useBrowserStore } from "./store";
 
 /** Native views need the desktop app's checking proxy (not macOS 13 and earlier). */
@@ -69,6 +70,11 @@ if (isTauri) {
     })
     .catch(() => undefined);
   watchCaptureRules((rules) => callNative("browser_capture_rules_set", { rules }));
+  const sendBlockAds = (enabled: boolean) => void callNative("browser_adblock_set", { enabled }).catch(() => undefined);
+  sendBlockAds(useBrowserPrefsStore.getState().blockAds);
+  useBrowserPrefsStore.subscribe((state, previous) => {
+    if (state.blockAds !== previous.blockAds) sendBlockAds(state.blockAds);
+  });
 }
 
 import { onNativeViewsClosed } from "@/lib/native-browser-clear";

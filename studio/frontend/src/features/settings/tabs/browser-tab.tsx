@@ -168,6 +168,7 @@ export function BrowserTab() {
   const askBeforeDownloading = useBrowserPrefsStore((state) => state.askBeforeDownloading);
   const askBeforeProgramDownloads = useBrowserPrefsStore((state) => state.askBeforeProgramDownloads);
   const annotationScreenshots = useBrowserPrefsStore((state) => state.annotationScreenshots);
+  const blockAds = useBrowserPrefsStore((state) => state.blockAds);
   const {
     setOpenLinksInBrowser,
     setOpenFilesInBrowser,
@@ -187,6 +188,7 @@ export function BrowserTab() {
     setAskBeforeDownloading,
     setAskBeforeProgramDownloads,
     setAnnotationScreenshots,
+    setBlockAds,
   } = useBrowserPrefsStore.getState();
   const [clearOpen, setClearOpen] = useState(false);
   const importInput = useRef<HTMLInputElement | null>(null);
@@ -351,6 +353,11 @@ export function BrowserTab() {
             </SelectContent>
           </Select>
         </SettingsRow>
+        {native ? (
+          <SettingsRow label={t("browser.blockAdsSetting")} description={t("browser.blockAdsSettingDescription")}>
+            <Switch aria-label={t("browser.blockAdsSetting")} checked={blockAds} onCheckedChange={setBlockAds} />
+          </SettingsRow>
+        ) : null}
       </SettingsSection>
 
       <SettingsSection title={t("browser.addressBarTitle")}>
