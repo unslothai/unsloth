@@ -1463,8 +1463,7 @@ class LockstepGate:
                         self.gated += 1
 
     def _gate(self, hook: Callable, when: str) -> Callable:
-        # A failing non-final image has no output and no later lockstep
-        # call. Let the pageable streamer's always-call cleanup through.
+        # No later lockstep call follows a failed non-final image; pageable cleanup must still run.
         pageable = when == "last" and isinstance(
             getattr(hook, "__self__", None), ModuleListStreamer
         )
@@ -2292,8 +2291,7 @@ class ModuleListStreamer:
             self._host[id(module)] = entries
             self._blocks[id(module)] = module
             self.handles.append(module.register_forward_pre_hook(self._onload))
-            # A failed pre-hook can already have moved part of this block. Restore
-            # its host bindings on unwind, while the streamer remains installed.
+            # A failed pre-hook can leave part of this block on device; always_call restores host bindings.
             self.handles.append(module.register_forward_hook(self._offload, always_call = True))
             self.streamed += 1
 
@@ -2964,11 +2962,10 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             try:
                 module.to(self._device())
             except BaseException:
-                # Each phase's try/finally starts after _enter returns. Module.to
-                # can fail with a prefix already on the card.
+                # Module.to can fail after a prefix reached the card, before the phase's finally is active.
                 try:
                     self._leave(name)
-                except Exception as exc:  # noqa: BLE001 - best effort, the original error is raised
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
                 raise
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None

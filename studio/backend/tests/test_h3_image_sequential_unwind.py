@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sequential H3-Image placement must unwind a failed entry before the next phase."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -45,7 +43,7 @@ def test_partial_sequential_entry_restores_before_retry(monkeypatch, name):
 
 
 def test_recursive_module_to_prefix_returns_to_host(monkeypatch):
-    # Real recursive Module.to with FP64 standing in for the device copy: the OOM hits the third child.
+    # FP64 stands in for the device copy.
     device = torch.device("cpu", 1)
     real_to = torch.Tensor.to
     moved = []
