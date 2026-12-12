@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Ulysses hybrid mixers: the input exchange packs straight into wire order, and with packing unsloth_zoo's
-# marked (strided seq_idx) conv reads the q | k | v prefix of the receive buffer in place.
-
 import os
 import tempfile
 
@@ -33,7 +30,6 @@ def _conv_reference(
     activation = None,
     seq_idx = None,
 ):
-    # Taps never cross a seq_idx boundary; reads x through its strides like the Triton kernel.
     width, total = weight.shape[-1], x.shape[-1]
     xp = torch.nn.functional.pad(x.float(), (width - 1, 0))
     sp = torch.nn.functional.pad(seq_idx.long(), (width - 1, 0), value = -1)
@@ -123,7 +119,6 @@ def _run(rank, world, marked, dtype):
     torch.manual_seed(1)
     full = torch.randn(1, local * world, 32, dtype = dtype)
     hidden = full[:, rank * local : (rank + 1) * local].clone().requires_grad_()
-    # Documents cross the rank cut and the conv window.
     lengths = torch.tensor([5, 2, local * world - 7], dtype = torch.int32)
     out = uh.ulysses_gated_delta_forward(
         module, hidden, group = dist.group.WORLD, packed_seq_lengths = lengths
@@ -171,9 +166,6 @@ def test_packed_gdn_conv_reads_the_receive_buffer_in_place(dtype):
         )
 
 
-# Mixer input exchange: packed straight into wire order, bit identical to the generic all-to-all.
-
-
 def _exchange_worker(rank, world, dtype):
     from unsloth.utils.ulysses import _AllToAll
     for bsz in (1, 2):
@@ -192,7 +184,6 @@ def _exchange_worker(rank, world, dtype):
                     2
                 )
             if new and bsz == 1:
-                # The received buffer itself, not a reordered copy.
                 assert mixed._base is not None
             mixed.backward(grads)
             results.append([mixed.detach()] + [x.grad for x in leaves])

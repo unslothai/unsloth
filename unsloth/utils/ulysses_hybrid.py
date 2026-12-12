@@ -162,9 +162,7 @@ class _PeerExchange(torch.autograd.Function):
 
 
 def _exchange_mixer_inputs(pieces, group):
-    """pieces [B, T/N, N, w_i] -> [B, T, sum w_i] for the rank's heads. Concatenated straight into wire order
-    [N, B, T/N, sum w], so neither direction needs the generic all-to-all's stack and unbind-cat copies;
-    for batch 1 the received buffer is already [T, sum w]."""
+    """pieces [B, T/N, N, w_i] -> [B, T, sum w_i], packed directly in wire order [N, B, T/N, sum w]."""
     send = torch.cat([p.movedim(2, 0) for p in pieces], dim = -1)
     if send.shape[0] > 1:
         send = _PeerExchange.apply(send, group)
@@ -239,8 +237,7 @@ def ulysses_gated_delta_forward(
             )
     qkv_width = sum(widths[:3])
     if boundaries is not None and getattr(conv, "_unsloth_triton_causal_conv1d", False):
-        # unsloth_zoo's packed (seq_idx) conv reads strided rows: the q | k | v prefix of the receive buffer
-        # goes in as a view, with no [B, T, qkv] concat copy. Other kernels may need dense rows.
+        # Marked conv takes the q|k|v prefix of mixed as a strided view; other kernels may need dense rows.
         mixed_qkv, b, a = torch.split(mixed, [qkv_width, widths[3], widths[4]], dim = -1)
     else:
         q, k, v, b, a = torch.split(mixed, widths, dim = -1)
@@ -816,8 +813,7 @@ def _chunked_masked_attention(
         # dk / dv sum over chunks: in 16-bit the error grows with the chunk count (1.5x dense at 64 chunks).
         key, value = key.float(), value.float()
     outs = []
-    # One split, not a slice per chunk: each slice's backward writes a zero filled full-length dq, and
-    # autograd sums all of them (chunks x the q gradient); the split's backward is a single cat.
+    # One split, not a slice per chunk: each slice's backward writes a full-length dq that autograd sums across chunks.
     for lo, q_rows in zip(range(0, total, rows), query.split(rows, dim = 2)):
         hi = min(total, lo + rows)
         key_lo = 0
