@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A recurrent-rollback drafter (MTP, EAGLE3, DFlash, DFlash2, DSpark) on a recurrent or hybrid
-target keeps the trailing draft n_max + 1 tokens of a sequence in one micro-batch, and llama.cpp
-asserts n_ubatch > n_keep_tail at warm-up (#22854: batch-size 1 raised to 2 for two slots, MTP at
-depth 3). The launch raises -b / -ub to n_max + 2, and a crash on that assert retries at the
-raised micro-batch instead of dropping flash attention, the expert cache or the drafter."""
+"""Rollback drafters need n_ubatch > n_max + 1 at warm-up (llama.cpp n_keep_tail assert; #22854)."""
 
 from __future__ import annotations
 
@@ -28,7 +24,6 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend  # noqa: E4
 BIN = "/fake/llama-server"
 MTP3 = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
 
-# Tail of the #22854 Windows ROCm log (exit 3221226505 = 0xC0000409, the MSVC abort).
 KEEP_TAIL_ABORT = """\
 llama_memory_recurrent:      ROCm0 RS buffer size =   139.62 MiB
 sched_reserve: reserve took 66.56 ms, sched copies = 1
@@ -63,13 +58,11 @@ def test_the_floor_is_draft_depth_plus_two_for_rollback_drafters(args, env, want
 
 
 def test_the_reporter_launch_is_raised_to_five():
-    """#22854: --parallel 2 raised batch-size 1 to 2, MTP drafts 3, no -ub (so ubatch = batch)."""
     cmd = [BIN, "--parallel", "2", "--batch-size", "2", "--flash-attn", "on", *MTP3]
     out, change = lc._raise_rs_keep_tail_batch(cmd, {})
     assert change == (2, 5, 3)
     assert _value(out, "--batch-size") == "5"
     assert lc._launched_batch_sizes(out, {}, None, causal = True) == (5, 5)
-    # Everything else is untouched.
     assert [t for i, t in enumerate(out) if i != out.index("--batch-size") + 1] == [
         t for i, t in enumerate(cmd) if i != cmd.index("--batch-size") + 1
     ]
@@ -78,10 +71,8 @@ def test_the_reporter_launch_is_raised_to_five():
 @pytest.mark.parametrize(
     "tail, want_b, want_ub",
     [
-        # A hand-typed -ub below the floor is raised too: llama.cpp aborts on it either way.
         (["-ub", "2"], "5", "5"),
         (["--ubatch-size=3"], "5", None),
-        # -ub 0 means "use the batch": only the batch moves.
         (["-ub", "0"], "5", "0"),
     ],
 )
@@ -100,7 +91,7 @@ def test_small_hand_typed_sizes_are_raised(tail, want_b, want_ub):
 def test_sizes_that_clear_the_floor_are_kept():
     for cmd in (
         [BIN, "--batch-size", "2", *MTP3, "-b", "8", "-ub", "6"],
-        [BIN, *MTP3],  # llama.cpp defaults: 2048 / 512
+        [BIN, *MTP3],
         [BIN, "--batch-size", "5", *MTP3],
         [BIN, "--batch-size", "2", "--spec-default"],
     ):
@@ -132,7 +123,6 @@ def test_the_assert_pattern_matches_the_reporter_tail_only():
 
 
 def _replay(tmp_path, outcomes, extra_args):
-    """Each spawn takes the next (exit code, output) from ``outcomes``; past the end, healthy."""
     backend, gguf = placement._backend_non_vulkan(tmp_path, memory = [(0, 24_000, 24_576)])
     spawned = []
 

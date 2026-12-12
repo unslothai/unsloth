@@ -8947,8 +8947,7 @@ def _with_parallel_slots(
     return out
 
 
-# llama.cpp common_params_speculative::need_n_rs_seq(): these drafters give a recurrent or hybrid
-# target n_rs_seq = draft n_max rollback snapshots (both MTP spellings, as builds advertise either).
+# Drafters needing rollback snapshots (llama.cpp need_n_rs_seq()); builds advertise both MTP names.
 _RS_SEQ_SPEC_TYPES = frozenset(
     {
         "mtp",
@@ -8960,10 +8959,8 @@ _RS_SEQ_SPEC_TYPES = frozenset(
         "draft-lilicorr",
     }
 )
-# common_params_speculative_draft::n_max when nothing names a depth.
 _LLAMA_DEFAULT_DRAFT_N_MAX = 3
-# split_equal keeps the trailing n_rs_seq + 1 tokens of a sequence in one micro-batch and asserts
-# n_ubatch > n_keep_tail (src/llama-batch.cpp), so a micro-batch of n_max + 1 or less aborts at warm-up.
+# Warm-up assert in llama.cpp src/llama-batch.cpp: n_ubatch > n_keep_tail (n_max + 1 here).
 _RS_KEEP_TAIL_ASSERT_RE = re.compile(r"GGML_ASSERT\(\s*n_ubatch\s*>\s*n_keep_tail\s*\)")
 _BATCH_FLAGS = ("-b", "--batch-size")
 _UBATCH_FLAGS = ("-ub", "--ubatch-size")
@@ -8972,10 +8969,7 @@ _UBATCH_FLAGS = ("-ub", "--ubatch-size")
 def _rs_keep_tail_batch_floor(
     cmd: Sequence[str], env: Optional[Mapping[str, str]] = None
 ) -> Optional[int]:
-    """Smallest micro-batch a recurrent-rollback drafter in ``cmd`` survives (n_max + 2), or None.
-
-    Reads the launched argv (binary first), last-wins like llama.cpp; the depth falls back to
-    LLAMA_ARG_SPEC_DRAFT_N_MAX, then llama.cpp's default."""
+    """Smallest micro-batch a recurrent-rollback drafter in ``cmd`` survives (n_max + 2), or None."""
     args = [str(a) for a in cmd][1:]
     if not (_accumulated_spec_types(args, env or {}) & _RS_SEQ_SPEC_TYPES):
         return None
@@ -8993,11 +8987,7 @@ def _rs_keep_tail_batch_floor(
 def _raise_rs_keep_tail_batch(
     cmd: Sequence[str], env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[str], Optional[tuple[int, int, int]]]:
-    """``cmd`` with every -b / -ub below the recurrent-rollback floor raised to it.
-
-    A hand-typed -b / -ub that already clears the floor is kept; one below it is raised too, since
-    llama.cpp aborts on it either way and a few more micro-batch tokens cost no measurable memory.
-    The draft depth is never lowered. Returns (argv, (old_ubatch, new_ubatch, n_max)) or (argv, None)."""
+    """Raise -b / -ub below the floor to it (not -ub 0), hand-typed or not: llama.cpp aborts anyway."""
     out = [str(a) for a in cmd]
     floor = _rs_keep_tail_batch_floor(out, env)
     if floor is None:
@@ -9017,7 +9007,6 @@ def _raise_rs_keep_tail_batch(
             value = int(inline if eq else out[at])
         except ValueError:
             continue
-        # 0 means "use the batch" for -ub; the batch itself is raised below.
         if value == 0 and flag in _UBATCH_FLAGS:
             continue
         if value < floor:
@@ -29860,9 +29849,7 @@ class LlamaCppBackend:
         *,
         force: bool = False,
     ) -> "list[str]":
-        """``argv`` with -b / -ub raised to draft n_max + 2 when it drafts with a recurrent-rollback
-        drafter (MTP, EAGLE3, DFlash, DFlash2, DSpark) on a recurrent or hybrid target; ``force``
-        skips the model check (the crash tail already showed the assert)."""
+        """``argv`` with -b / -ub raised to the rollback floor; ``force`` skips the target check."""
         if not force and self._rollback_state_bytes(1) <= 0:
             return list(argv)
         raised, change = _raise_rs_keep_tail_batch(argv, env)
@@ -41431,8 +41418,6 @@ class LlamaCppBackend:
                             and _startup_crashed
                             and _RS_KEEP_TAIL_ASSERT_RE.search("\n".join(self._stdout_lines))
                         ):
-                            # A micro-batch too small for the drafter's rollback tail, not a flash
-                            # attention, expert cache or drafter fault: same launch, larger -ub.
                             _floored = self._rs_keep_tail_floor_argv(run_cmd, env, force = True)
                             if _floored != run_cmd:
                                 logger.warning(
