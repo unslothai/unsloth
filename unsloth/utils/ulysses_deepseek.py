@@ -582,17 +582,23 @@ def ulysses_deepseek_v32_forward(
     k_pass = module.kv_a_layernorm(kv_pass).view(batch, 1, local_seq, module.kv_lora_rank)
     k_rot = k_rot.view(batch, 1, local_seq, module.qk_rope_head_dim)
     q_rot, k_rot = modeling.apply_rotary_pos_emb_interleave(q_rot, k_rot, cos, sin)
-    query_states = torch.cat((q_pass, q_rot), dim = -1)
     key_states, value_states = module.expand_kv(k_pass, k_rot)
+    del kv_pass, k_pass, k_rot
 
     topk = _v32_global_topk(
         module.indexer, hidden_states, q_resid, position_embeddings, group, modeling
     )
 
+    # Each local Q/K/V is dropped once exchanged; all-to-all saves nothing for backward.
     # [B, H, S_local, D] -> [B, H/cp, S_full, D]
+    query_states = torch.cat((q_pass, q_rot), dim = -1)
+    del q_states, q_pass, q_rot
     q = _AllToAll.apply(query_states, 1, 2, group)
+    del query_states
     k = _AllToAll.apply(key_states, 1, 2, group)
+    del key_states
     v = _AllToAll.apply(value_states, 1, 2, group)
+    del value_states
 
     attn_output = _sparse_mla_attention(
         q,
