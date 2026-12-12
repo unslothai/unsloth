@@ -19,6 +19,14 @@ if not dist.is_available() or not dist.is_gloo_available():
     pytest.skip(reason = "gloo backend unavailable", allow_module_level = True)
 
 WORLD = 2
+_OVERRIDE_KEYS = (
+    "shift_labels",
+    "mm_token_type_ids",
+    "cu_seq_lens_q",
+    "cu_seq_lens_k",
+    "cu_seqlens",
+    "seq_idx",
+)
 
 
 def _accelerator_less_import():
@@ -88,13 +96,7 @@ def _worker(rank, port, out_dir):
             manager,
         )
         # Supplied next-token targets and packed boundaries take precedence over labels / inferred segments.
-        for key in (
-            "shift_labels",
-            "mm_token_type_ids",
-            "cu_seq_lens_q",
-            "cu_seq_lens_k",
-            "seq_idx",
-        ):
+        for key in _OVERRIDE_KEYS:
             changed = dict(base, **{key: ids + rank})
             res[f"tp_{key}"] = _outcome(tpn._check_same_tp_batch, changed, mesh)
             res[f"cp_{key}"] = _outcome(cp._check_same_batch, changed, manager)
@@ -145,15 +147,5 @@ def test_tp_and_cp_first_batch_digests(tmp_path):
             "hook": [[7, 8], 2, 0],
             "hook_first_bad": "raised",
             "cp_unrelated": "passed",
-            **{
-                f"{side}_{key}": "raised"
-                for side in ("tp", "cp")
-                for key in (
-                    "shift_labels",
-                    "mm_token_type_ids",
-                    "cu_seq_lens_q",
-                    "cu_seq_lens_k",
-                    "seq_idx",
-                )
-            },
+            **{f"{side}_{key}": "raised" for side in ("tp", "cp") for key in _OVERRIDE_KEYS},
         }, (rank, res)
