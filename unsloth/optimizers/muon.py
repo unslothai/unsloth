@@ -1161,6 +1161,8 @@ def _is_muon_shape(p):
 
 
 def _check_muon_shapes(params):
+    # torch accepts (name, tensor) pairs as params.
+    params = [p[1] if isinstance(p, tuple) else p for p in params]
     bad = [tuple(p.shape) for p in params if not _is_muon_shape(p)]
     if bad:
         raise ValueError(
@@ -1511,7 +1513,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 for key, value in routes[bool(param_group["use_muon"])].items():
                     param_group.setdefault(key, value)
             super().add_param_group(param_group)
-            self._track_rounding(members)
+            self._track_rounding(param_group["params"])
             return
         group = dict(param_group)
         members = group.pop("params")

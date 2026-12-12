@@ -57,3 +57,17 @@ def test_valid_added_groups_match_constructor_groups():
         o.step()
     for x, y in zip(a, b):
         assert torch.equal(x, y)
+
+
+def test_named_params_in_explicit_groups():
+    Muon = _muon()
+    W = torch.nn.Parameter(torch.randn(16, 32))
+    V = torch.nn.Parameter(torch.randn(16, 32))
+    opt = Muon([{"params": [("w", W)], "use_muon": True}], lr = 0.02)
+    opt.add_param_group({"params": [("v", V)], "use_muon": True})
+    assert opt.param_groups[-1]["params"][0] is V
+    assert opt.param_groups[-1]["param_names"] == ["v"]
+    with pytest.raises(ValueError, match = "Muon takes 2-D"):
+        opt.add_param_group(
+            {"params": [("b", torch.nn.Parameter(torch.randn(16)))], "use_muon": True}
+        )
