@@ -172,8 +172,10 @@ def _fast_reader_class():
     if _FAST_READER:
         return _FAST_READER[0]
     import numpy as np
-    from gguf import GGUFReader, GGUFValueType
-    from gguf.gguf_reader import ReaderField
+    from gguf import GGUFValueType
+
+    # The class where it is defined: `gguf.GGUFReader` itself may be replaced (a test, a profiler).
+    from gguf.gguf_reader import GGUFReader, ReaderField
 
     class FastGGUFReader(GGUFReader):
         """`GGUFReader` whose large array fields are read whole; scalars, strings, tensors are the stock ones."""
