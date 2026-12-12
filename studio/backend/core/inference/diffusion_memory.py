@@ -6226,15 +6226,20 @@ def _undo_partial_resident_move(
     module: Any, undo: list, arena: list, is_torchao: Callable[[Any], bool], go: Any, go_compat: Any
 ) -> None:
     """Point every tensor a failed resident move already copied back at its host data. Never raises."""
-    for t, before, host in reversed(undo):
+    for t, prev, host in reversed(undo):
         try:
-            back = before if before is not None else host
-            if back is None:
-                back = t.detach().to("cpu")
             if is_torchao(t):
-                go_compat.swap(t, back, go)
+                # a swap hands its source t's contents: never swap with the group's host copy itself
+                if prev is not None:
+                    go_compat.swap(t, prev, go)
+                elif host is not None:
+                    go_compat.restore(t, host, go)
+                else:
+                    go_compat.swap(t, t.detach().to("cpu"), go)
             else:
-                t.data = back
+                t.data = (
+                    prev if prev is not None else host if host is not None else t.detach().to("cpu")
+                )
         except Exception:  # noqa: BLE001 - best effort: the group's next offload moves it back too
             pass
     if arena:
@@ -6350,7 +6355,7 @@ def _keep_groups_resident(
             ):
                 # too large (a later, smaller group may still fit), or another release's group
                 continue
-            # (tensor, data before the move, host copy) per moved tensor: an OOM part way rolls the closure back.
+            # (tensor, previous data, host copy) per moved tensor: an OOM part way rolls the closure back.
             undo: list = []
             arena: list = []
             try:
@@ -6393,12 +6398,14 @@ def _keep_groups_resident(
                     for t in members_tensors:
                         if id(t) in placed or _placed_on(t, onload.type, is_torchao):
                             continue
-                        before = None if is_torchao(t) else t.data
                         moved = _resident_device_copy(cpu.get(t, t), onload)
-                        undo.append((t, before, cpu.get(t)))
                         if is_torchao(t):
-                            go_compat.swap(t, moved, go)
+                            go_compat.swap(
+                                t, moved, go
+                            )  # ``moved`` now holds t's previous contents
+                            undo.append((t, moved, None))
                         else:
+                            undo.append((t, t.data, None))
                             t.data = moved
             except Exception as exc:  # noqa: BLE001 - a failed move must not strand part of a group on the card
                 _undo_partial_resident_move(module, undo, arena, is_torchao, go, go_compat)

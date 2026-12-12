@@ -125,3 +125,45 @@ def test_an_oom_part_way_through_a_group_moves_it_back_and_keeps_it_streaming(mo
         else:
             # the failed group's first tensor went back to its host data: nothing is stranded
             assert p.data.data_ptr() == host[name].data_ptr(), name
+
+
+def test_a_wrapper_rollback_leaves_the_host_copy_alone(monkeypatch):
+    from core.inference import diffusion_go_compat as go_compat
+
+    _rocm(monkeypatch, False)
+    model, host = _offloaded()
+    groups = dm._offload_groups(model)
+    entries = {}
+    for g in groups:
+        g.cpu_param_dict = {t: t.data for t in dm._resident_tensors(g)}
+        entries.update(g.cpu_param_dict)
+    entry_ptrs = {id(t): e.data_ptr() for t, e in entries.items()}
+
+    def swap(
+        param,
+        source,
+        go = None,
+    ):
+        # diffusers' wrapper swap: ``source`` gets ``param``'s old contents
+        param.data, source.data = source.data, param.data
+
+    monkeypatch.setattr(go_compat, "is_wrapper_or_false", lambda go = None: (lambda t: True))
+    monkeypatch.setattr(go_compat, "swap", swap)
+    monkeypatch.setattr(dm, "_placed_on", lambda *args, **kwargs: False)
+    calls = [0]
+
+    def copy(src, device):
+        calls[0] += 1
+        if calls[0] == 4:
+            raise RuntimeError("CUDA out of memory (simulated)")
+        return src.detach().clone()
+
+    monkeypatch.setattr(dm, "_resident_device_copy", copy)
+    dm._keep_groups_resident(model, 1 << 20, "cpu")
+    resident = [g for g in groups if getattr(g, "_unsloth_resident", False)]
+    assert len(resident) == 1
+    moved_ids = {id(t) for t in dm._resident_tensors(resident[0])}
+    for name, p in model.named_parameters():
+        assert entries[p].data_ptr() == entry_ptrs[id(p)], name
+        if id(p) not in moved_ids:
+            assert p.data.data_ptr() == host[name].data_ptr(), name
