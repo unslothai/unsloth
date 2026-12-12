@@ -146,6 +146,31 @@ def _packed_boundaries(kwargs, total, device):
     return built
 
 
+class _PeerExchange(torch.autograd.Function):
+    """all_to_all_single over a leading [peer] axis of equal splits; the same exchange is its own inverse."""
+
+    @staticmethod
+    def forward(ctx, send, group):
+        ctx.group = group
+        received = torch.empty_like(send)
+        dist.all_to_all_single(received, send, group = group)
+        return received
+
+    @staticmethod
+    def backward(ctx, grad):
+        return _PeerExchange.apply(grad.contiguous(), ctx.group), None
+
+
+def _exchange_mixer_inputs(pieces, group):
+    """pieces [B, T/N, N, w_i] -> [B, T, sum w_i] for the rank's heads. Concatenated straight into wire order
+    [N, B, T/N, sum w], so neither direction needs the generic all-to-all's stack and unbind-cat copies;
+    for batch 1 the received buffer is already [T, sum w]."""
+    send = torch.cat([p.movedim(2, 0) for p in pieces], dim = -1)
+    if send.shape[0] > 1:
+        send = _PeerExchange.apply(send, group)
+    return send.transpose(0, 1).flatten(1, 2)
+
+
 def ulysses_gated_delta_forward(
     module,
     hidden_states,
@@ -186,7 +211,7 @@ def ulysses_gated_delta_forward(
     # Heads are contiguous per rank, so v head h keeps k head h // (num_v_heads // num_k_heads).
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, b, a)]
     widths = [p.shape[-1] for p in pieces]
-    mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
+    mixed = _exchange_mixer_inputs(pieces, group)
     del pieces, q, k, v
 
     weight = module.conv1d.weight.squeeze(1)
@@ -419,7 +444,7 @@ def ulysses_kimi_delta_forward(
 
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, f, b)]
     widths = [p.shape[-1] for p in pieces]
-    mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
+    mixed = _exchange_mixer_inputs(pieces, group)
     q, k, v, f, b = torch.split(mixed, widths, dim = -1)
 
     rows = torch.arange(rank * heads * dim, (rank + 1) * heads * dim, device = q.device)

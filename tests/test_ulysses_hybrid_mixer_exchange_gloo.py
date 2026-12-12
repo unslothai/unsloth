@@ -1,5 +1,5 @@
-# Packed Gated DeltaNet under Ulysses: unsloth_zoo's marked (strided seq_idx) conv gets the q | k | v
-# prefix of the receive buffer as a view, other kernels keep the dense copy, and both give the same bits.
+# Ulysses hybrid mixers: the input exchange packs straight into wire order, and with packing unsloth_zoo's
+# marked (strided seq_idx) conv reads the q | k | v prefix of the receive buffer in place.
 
 import os
 import tempfile
@@ -160,6 +160,59 @@ def test_packed_gdn_conv_reads_the_receive_buffer_in_place(dtype):
             _entry,
             args = (2, os.path.join(d, "init"), dtype),
             nprocs = 2,
+            join = True,
+            start_method = "fork",
+        )
+
+
+# Mixer input exchange: packed straight into wire order, bit identical to the generic all-to-all.
+
+
+def _exchange_worker(rank, world, dtype):
+    from unsloth.utils.ulysses import _AllToAll
+    for bsz in (1, 2):
+        torch.manual_seed(10 + rank + bsz)
+        local, widths = 6, (8, 8, 12, 2, 2)
+        sources = [torch.randn(bsz, local, w * world, dtype = dtype) for w in widths]
+        grads = torch.randn(bsz, local * world, sum(widths), dtype = dtype)
+        results = []
+        for new in (True, False):
+            leaves = [s.clone().requires_grad_() for s in sources]
+            pieces = [x.reshape(bsz, local, world, -1) for x in leaves]
+            if new:
+                mixed = uh._exchange_mixer_inputs(pieces, dist.group.WORLD)
+            else:
+                mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, dist.group.WORLD).squeeze(
+                    2
+                )
+            if new and bsz == 1:
+                # The received buffer itself, not a reordered copy.
+                assert mixed._base is not None
+            mixed.backward(grads)
+            results.append([mixed.detach()] + [x.grad for x in leaves])
+        for a, b in zip(*results):
+            assert torch.equal(a, b)
+
+
+def _exchange_entry(rank, world, init_file, dtype):
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method = f"file://{init_file}", rank = rank, world_size = world)
+    try:
+        _exchange_worker(rank, world, dtype)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("world", [2, 3])
+def test_mixer_input_exchange_matches_the_generic_all_to_all(world, dtype):
+    if "fork" not in mp.get_all_start_methods():
+        pytest.skip("needs the fork start method")
+    with tempfile.TemporaryDirectory() as d:
+        mp.start_processes(
+            _exchange_entry,
+            args = (world, os.path.join(d, "init"), dtype),
+            nprocs = world,
             join = True,
             start_method = "fork",
         )
