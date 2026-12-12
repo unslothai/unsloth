@@ -2618,7 +2618,21 @@ _CALL_SLOT: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar(
 async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
     tracker.enqueue(slot)
     _CALL_SLOT.set((tracker, slot))
-    return await call
+    refused = _REFUSALS.get()
+    if refused is None:
+        return await call
+    # A cached SSE session logs a refused POST and never answers the call.
+    refused.clear()
+    task = asyncio.ensure_future(call)
+    try:
+        while not task.done() and not refused:
+            await asyncio.wait({task}, timeout = 0.05)
+        if task.done():
+            return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+    raise McpAccessRefused(refused[0])
 
 
 def _call_session_tool(

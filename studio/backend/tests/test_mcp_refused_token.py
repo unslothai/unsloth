@@ -142,10 +142,11 @@ def test_test_connection_passes_with_the_right_token(vault):
     assert result.ok is True and result.tool_count == 1
 
 
+@pytest.mark.parametrize("path", ["/mcp/", "/sse"])
 @pytest.mark.parametrize("scope", [None, "s=chat:t=thread"])
 @pytest.mark.parametrize("status", [401, 403])
-def test_a_tool_call_says_the_server_refused_the_token(vault, scope, status):
-    args = (vault.url, GOOD, "get_secret_code", {"name": "alice"})
+def test_a_tool_call_says_the_server_refused_the_token(vault, scope, status, path):
+    args = (vault.url.replace("/mcp/", path), GOOD, "get_secret_code", {"name": "alice"})
     assert mcp_client.call_tool_sync(*args, timeout = 30, scope = scope) == "VAULT-ALICE"
     vault.accept("rotated-token", otherwise = status)
     result = mcp_client.call_tool_sync(*args, timeout = 30, scope = scope)
