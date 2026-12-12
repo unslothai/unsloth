@@ -96,7 +96,6 @@ def _indexer_worker(rank, world):
 
 
 def _boundary_worker(rank, world):
-    # Half the values have bit 15 set, so they are negative as int16.
     full_seq = 1 << 16
     assert UD._position_dtype(full_seq) == torch.int16
     assert UD._position_dtype(full_seq + 1) == torch.int32
