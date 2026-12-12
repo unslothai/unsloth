@@ -383,6 +383,65 @@ def test_memory_budget_uses_serving_window_after_routing(db, monkeypatch, hosted
         )
 
 
+@pytest.mark.parametrize(
+    "provider_type, catalogued, expected_window",
+    [
+        ("openrouter", None, 131072),
+        ("openai", 8192, 8192),
+        ("vllm", None, 4096),
+        ("ollama", 131072, 4096),
+        ("lemonade", None, 4096),
+        ("unsloth_studio", 131072, 4096),
+    ],
+)
+def test_connection_memory_is_sized_without_a_request_window(
+    db, monkeypatch, provider_type, catalogued, expected_window
+):
+    from types import SimpleNamespace
+    from routes import inference as inf
+    from routes import providers
+    from auth import authentication
+
+    revision = 0
+    for i in range(10):
+        revision = memory.update(None, "fact_" + str(i), "x" * 190, revision)
+    monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda _: False)
+    monkeypatch.setattr(
+        providers, "cached_catalog_model_context", lambda namespace, model: catalogued
+    )
+
+    class Captured(Exception):
+        pass
+
+    async def proxy(payload, *args):
+        first = payload.messages[0]
+        raise Captured(first.content if first.role == "system" else "")
+
+    monkeypatch.setattr(inf, "_proxy_to_external_provider", proxy)
+    payload = ChatCompletionRequest(
+        model = "vendor/new-model",
+        thread_id = "chat",
+        stream = True,
+        provider_type = provider_type,
+        messages = [{"role": "user", "content": "What do you remember?"}],
+    )
+    request = SimpleNamespace(headers = {}, scope = {}, state = SimpleNamespace())
+    with pytest.raises(Captured) as sent:
+        asyncio.run(
+            inf.produce_openai_chat_completions(payload, request, "t", cancel_on_disconnect = False)
+        )
+    expected = memory.context("chat", expected_window)
+    assert str(sent.value) == expected["text"]
+    from routes.chat_history import get_memory_context
+
+    preview = get_memory_context("chat", None, provider_type, None, "vendor/new-model", "t")
+    assert preview["text"] == expected["text"] and preview["omitted"] == expected["omitted"]
+    if provider_type == "openrouter":
+        assert expected["omitted"] == 0 and str(sent.value).count("personal.fact_") == 10
+    else:
+        assert expected["omitted"] > 0
+
+
 def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db):
     personal = memory.offer("chat")[0]["function"]
     project = memory.offer("project-chat")[0]["function"]

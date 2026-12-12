@@ -15,6 +15,7 @@ import {
   useChatRuntimeStore,
   useContextReportStore,
 } from "@/features/chat";
+import type { ComponentProps } from "react";
 import { ContextMemory } from "./context-memory";
 import { useT } from "@/i18n";
 import { ContextSummary } from "@/components/context-summary";
@@ -60,10 +61,12 @@ export function ContextPanel({
   cloud,
   renderUsage,
   memoryContextLength,
+  memoryConnection,
 }: {
   cloud: boolean;
   renderUsage: RenderContextUsage;
-  memoryContextLength: number;
+  memoryContextLength: number | null;
+  memoryConnection?: ComponentProps<typeof ContextMemory>["connection"];
 }) {
   const t = useT();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -78,6 +81,7 @@ export function ContextPanel({
           key={remoteId}
           threadId={remoteId}
           contextLength={memoryContextLength}
+          connection={memoryConnection}
           onChange={() => {
             useContextReportStore.getState().setBreakdown(null, null);
             setMemoryRevision((revision) => revision + 1);

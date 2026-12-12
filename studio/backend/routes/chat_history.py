@@ -2813,8 +2813,18 @@ def export_history(
 @router.get("/memory-context")
 def get_memory_context(
     thread_id: str,
-    context_length: int = Query(4096, ge = 1, le = 10000000),
+    context_length: Optional[int] = Query(None, ge = 1, le = 10000000),
+    provider_type: Optional[str] = Query(None, max_length = 64),
+    provider_id: Optional[str] = Query(None, max_length = 256),
+    model: Optional[str] = Query(None, max_length = 512),
     current_subject: str = Depends(get_current_subject),
 ):
     from core.chat_memory import context
-    return context(thread_id, context_length)
+
+    # Mirrors apply_to_request on a connection chat so the preview lists the facts sent.
+    window = None
+    if provider_type or provider_id:
+        from routes.inference import connection_memory_window
+        window = connection_memory_window(provider_type, provider_id, model)
+    requested = context_length or window or 4096
+    return context(thread_id, min(requested, window) if window else requested)
