@@ -927,19 +927,26 @@ def _stack_class():
                     mod2s.append(m2)
                     if compact and caches is not None and cache_write_slice is not None:
                         compact(caches[c][i])
+                # otherwise the loop variable `a` keeps the last card's partial alive through the MLP
+                a = None
                 parts = ar(parts)
                 mlps, gates2 = [], []
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates[c].tanh() * parts[c].to(hs[c].dtype)
+                        parts[c] = None
                         m, g2 = self._stage_mlp(self._shards[c][i], hs[c], mod2s[c], ttms[c])
                     mlps.append(m)
                     gates2.append(g2)
+                m = parts = None
                 mlps = ar(mlps)
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         x = hs[c] + gates2[c].tanh() * mlps[c].to(hs[c].dtype)
+                        mlps[c] = None
                         hs[c] = x.clip(-65504, 65504) if x.dtype == torch.float16 else x
+                        x = None
+                mlps = None
             self.calls += 1
             out = hs[0]
             return out if out.device == home else out.to(home)
@@ -1008,18 +1015,23 @@ def _krea2_stack_class():
                     parts.append(a)
                     gates.append(g1)
                     posts.append(post)
+                a = None
                 parts = ar(parts)
                 mlps, gates2 = [], []
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates[c] * parts[c].to(hs[c].dtype)
+                        parts[c] = None
                         m, g2 = _krea2_mlp_half(self._shards[c][i], hs[c], posts[c])
                     mlps.append(m)
                     gates2.append(g2)
+                m = parts = None
                 mlps = ar(mlps)
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates2[c] * mlps[c].to(hs[c].dtype)
+                        mlps[c] = None
+                mlps = None
             if not _thread_compiling():
                 # eager only: a module int mutated under an outer Dynamo trace is a guard that fails every call
                 self.calls += 1
