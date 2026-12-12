@@ -46,8 +46,9 @@ uses_flash_attention = _load_function(
     },
 )
 clear_generation_caches = _load_function("_clear_generation_caches", {})
-set_generate_param = _load_function(
-    "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+set_generate_param = _load_function("_set_generate_param", {}, VISION_PATH.with_name("_utils.py"))
+copy_generation_config = _load_function(
+    "_copy_generation_config", {"copy": copy}, VISION_PATH.with_name("_utils.py")
 )
 
 
@@ -227,6 +228,7 @@ def test_wrapper_dispatch_preserves_normalization_and_selects_expected_path():
         "_uses_flash_attention_for_generation": uses_flash_attention,
         "_clear_generation_caches": clear_generation_caches,
         "_set_generate_param": set_generate_param,
+        "_copy_generation_config": copy_generation_config,
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
@@ -316,6 +318,7 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
         "_uses_flash_attention_for_generation": uses_flash_attention,
         "_clear_generation_caches": clear_generation_caches,
         "_set_generate_param": set_generate_param,
+        "_copy_generation_config": copy_generation_config,
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
@@ -351,6 +354,16 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
     assert captured["generation_config"].cache_implementation == "dynamic"
     assert generation_config.cache_implementation == "static"
     assert "cache_implementation" not in captured
+
+    # Pad and cache land on one per-call copy; the caller's config is untouched.
+    generation_config = SimpleNamespace(cache_implementation = "static", pad_token_id = None)
+    fast_generate(Model(), input_ids = input_ids, generation_config = generation_config)
+    assert captured["generation_config"] is not generation_config
+    assert vars(captured["generation_config"]) == {
+        "cache_implementation": "dynamic",
+        "pad_token_id": 2,
+    }
+    assert vars(generation_config) == {"cache_implementation": "static", "pad_token_id": None}
 
     fast_generate(Model(), input_ids = input_ids, cache_implementation = "static")
     assert captured["cache_implementation"] == "dynamic"
