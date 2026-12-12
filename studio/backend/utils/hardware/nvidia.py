@@ -520,8 +520,49 @@ NVIDIA_SMI_ABSENT = object()
 _inventory_exit = threading.local()
 
 
+_CM_GETIDLIST_FILTER_ENUMERATOR = 0x1
+_CM_GETIDLIST_FILTER_PRESENT = 0x100
+_CR_BUFFER_SMALL = 0x1A
+
+
+def _windows_present_pci_ids() -> Optional[list[str]]:
+    """Instance ids of the PCI devices present right now, or None if Windows would not say. cfgmgr32 rather than WMI (denied to some logons) or the Enum registry key (keeps cards that were removed)."""
+    try:
+        import ctypes
+        cfgmgr = ctypes.WinDLL("cfgmgr32")
+        for _ in range(3):
+            size = ctypes.c_ulong(0)
+            flags = _CM_GETIDLIST_FILTER_ENUMERATOR | _CM_GETIDLIST_FILTER_PRESENT
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), "PCI", flags) != 0:
+                return None
+            buf = ctypes.create_unicode_buffer(size.value)
+            rc = cfgmgr.CM_Get_Device_ID_ListW("PCI", buf, size.value, flags)
+            if rc == _CR_BUFFER_SMALL:
+                continue
+            if rc != 0:
+                return None
+            return [i for i in buf[: size.value].split("\0") if i]
+    except Exception as e:
+        logger.debug("PCI device listing failed: %s", e)
+    return None
+
+
+def _windows_has_no_nvidia_pci_device() -> bool:
+    """True only when Windows listed its PCI devices and none is NVIDIA's (VEN_10DE). Covers TCC and driverless cards that are not display adapters; any doubt answers False so nvidia-smi still runs."""
+    if platform.system() != "Windows":
+        return False
+    ids = _windows_present_pci_ids()
+    if not ids:
+        return False
+    return not any("VEN_10DE" in i.upper() for i in ids)
+
+
 def _query_gpu_inventory(caller: str) -> Any:
     """None when nvidia-smi could not answer at all, not the empty list of a working driver with no cards; never raises, and needs no DeviceType.CUDA precondition."""
+    if _windows_has_no_nvidia_pci_device():
+        # An nvidia-smi.exe left in System32 by an old driver fails or hangs on every poll of an AMD-only host.
+        logger.debug("No NVIDIA PCI device present, skipping nvidia-smi (%s)", caller)
+        return NVIDIA_SMI_ABSENT
     try:
         result = gpu_query.run_nvidia_smi(
             [
