@@ -32,7 +32,12 @@ def test_the_no_torch_runtime_pin_is_at_or_above_the_floor() -> None:
     assert _release(pin) >= CERTIFI_FLOOR
 
 
-ENGINE_LOCKS = sorted((REPO_ROOT / "studio" / "backend" / "requirements" / "engines").glob("*.txt"))
+# A `.build.txt` pins an sdist's build backend (uv --build-constraints), which never reaches the network.
+ENGINE_LOCKS = sorted(
+    p
+    for p in (REPO_ROOT / "studio" / "backend" / "requirements" / "engines").glob("*.txt")
+    if not p.name.endswith(".build.txt")
+)
 
 
 def test_there_are_engine_locks() -> None:
