@@ -421,7 +421,8 @@ def _on_optimizer_step(optimizer, args, kwargs):
     if _MODE is None or _DISABLED or not _SEEN or torch.compiler.is_compiling():
         return
     if not _ACTIVE or (_MODE == "auto" and not _auto_allowed()):
-        if _CACHE:
+        # A positive budget with an empty cache (engine started mid-training) would still admit misses.
+        if _CACHE or any(_BUDGET.values()):
             clear_dequant_cache(release = True)
         return
     if _checkpoint_skip_pending() and STATS["gc_skip_wait"] < _GC_SKIP_WAIT_MAX:
