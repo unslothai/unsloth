@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 # Ulysses hybrid mixers: the input exchange packs straight into wire order, and with packing unsloth_zoo's
 # marked (strided seq_idx) conv reads the q | k | v prefix of the receive buffer in place.
 
