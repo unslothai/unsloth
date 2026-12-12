@@ -214,12 +214,15 @@ def test_caller_policy_of_only_refused_kernels_is_kept(rocm):
 
 
 @pytest.fixture
-def fresh_verdicts(monkeypatch):
+def fresh_verdicts(monkeypatch, tmp_path):
     if check is None:
         pytest.skip("tree has no rocm_sdpa_check")
     monkeypatch.setattr(check, "_VERDICTS", {})
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.delenv(check.ROCM_SDPA_CHECK_ENV, raising = False)
+    # The verdict cache stays in this test's own directory.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.delenv("UNSLOTH_ROCM_SDPA_CHECK_CACHE", raising = False)
 
 
 def _no_children(index):
@@ -265,6 +268,121 @@ def test_verdict_refuses_failed_backends_once(fresh_verdicts, monkeypatch, capsy
     assert (v["flash"], v["efficient"], v["source"]) == (False, True, "check")
     assert "flash attention failed a self-check" in capsys.readouterr().out
     assert check.rocm_sdpa_verdict(0) is v and calls == [0]
+
+
+def _rx7900(monkeypatch, children):
+    monkeypatch.setattr(torch.version, "hip", "7.0.0")
+    monkeypatch.setattr(check, "_arch", lambda index: "gfx1100")
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(name = "Radeon RX 7900 XTX"),
+    )
+    calls = []
+
+    def run(index):
+        calls.append(index)
+        return children()
+
+    monkeypatch.setattr(check, "_run_children", run)
+    return calls
+
+
+def _new_process(monkeypatch):
+    monkeypatch.setattr(check, "_VERDICTS", {})
+
+
+def _passed():
+    return {"flash": (True, "8 cases passed"), "efficient": (True, "8 cases passed")}
+
+
+@needs_check
+def test_passing_check_is_reused_by_the_next_process(fresh_verdicts, monkeypatch, tmp_path):
+    calls = _rx7900(monkeypatch, _passed)
+    v = check.rocm_sdpa_verdict(0)
+    assert (v["flash"], v["efficient"], v["source"]) == (True, True, "check")
+    assert (tmp_path / "unsloth" / "rocm_sdpa_check.json").is_file()
+    _new_process(monkeypatch)
+    v = check.rocm_sdpa_verdict(0)
+    assert (v["flash"], v["efficient"], v["source"]) == (True, True, "cache")
+    assert "8 cases passed" in v["detail"] and calls == [0]
+
+
+@needs_check
+@pytest.mark.parametrize(
+    "children",
+    [
+        lambda: {"flash": (False, "hipErrorInvalidValue"), "efficient": (True, "8 cases passed")},
+        lambda: {"flash": (True, "8 cases passed"), "efficient": (None, "out of memory")},
+        lambda: {
+            "flash": (False, "timed out after 240s"),
+            "efficient": (False, "timed out after 240s"),
+        },
+    ],
+)
+def test_failed_or_inconclusive_check_runs_again(fresh_verdicts, monkeypatch, capsys, children):
+    calls = _rx7900(monkeypatch, children)
+    first = check.rocm_sdpa_verdict(0)
+    _new_process(monkeypatch)
+    second = check.rocm_sdpa_verdict(0)
+    assert calls == [0, 0] and second["source"] == "check"
+    assert (first["flash"], first["efficient"]) == (second["flash"], second["efficient"])
+
+
+@needs_check
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda mp: mp.setattr(torch, "__version__", torch.__version__ + ".other"),
+        lambda mp: mp.setattr(torch.version, "hip", "7.1.0"),
+        lambda mp: mp.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda index: types.SimpleNamespace(name = "Radeon RX 7800 XT"),
+        ),
+        lambda mp: mp.setattr(check, "_arch", lambda index: "gfx1101"),
+        lambda mp: mp.setenv("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "0"),
+        lambda mp: mp.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0"),
+        lambda mp: mp.setattr(check, "_driver_identity", lambda: "amdgpu 6.99"),
+        lambda mp: mp.setattr(check, "_CHILD", check._CHILD + "\n# changed\n"),
+        lambda mp: mp.setenv("UNSLOTH_ROCM_SDPA_CHECK_CACHE", "0"),
+    ],
+)
+def test_cache_misses_when_anything_it_depends_on_changes(fresh_verdicts, monkeypatch, change):
+    monkeypatch.delenv("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", raising = False)
+    monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising = False)
+    calls = _rx7900(monkeypatch, _passed)
+    check.rocm_sdpa_verdict(0)
+    change(monkeypatch)
+    _new_process(monkeypatch)
+    assert check.rocm_sdpa_verdict(0)["source"] == "check" and calls == [0, 0]
+
+
+@needs_check
+@pytest.mark.parametrize("content", ["", "not json", "[]", '{"x": 1}'])
+def test_unreadable_cache_is_a_miss_and_is_rewritten(
+    fresh_verdicts, monkeypatch, tmp_path, content
+):
+    calls = _rx7900(monkeypatch, _passed)
+    path = tmp_path / "unsloth" / "rocm_sdpa_check.json"
+    path.parent.mkdir(parents = True)
+    path.write_text(content)
+    assert check.rocm_sdpa_verdict(0)["source"] == "check"
+    _new_process(monkeypatch)
+    assert check.rocm_sdpa_verdict(0)["source"] == "cache" and calls == [0]
+
+
+@needs_check
+def test_stored_refusal_is_never_trusted(fresh_verdicts, monkeypatch, tmp_path):
+    calls = _rx7900(monkeypatch, _passed)
+    check.rocm_sdpa_verdict(0)
+    path = tmp_path / "unsloth" / "rocm_sdpa_check.json"
+    table = json.loads(path.read_text())
+    for entry in table.values():
+        entry["flash"] = False
+    path.write_text(json.dumps(table))
+    _new_process(monkeypatch)
+    assert check.rocm_sdpa_verdict(0)["source"] == "check" and calls == [0, 0]
 
 
 class _FakeChild:

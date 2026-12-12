@@ -12,12 +12,21 @@ views, expanded K/V, a boolean block mask), forward and backward, against an fp3
 A backend that errors, faults, hangs or disagrees is not used by Unsloth's attention on that GPU;
 one whose check ran out of memory (the model is often resident already) is kept, with a warning.
 CDNA (gfx9xx) is AOTriton's release target and is trusted. UNSLOTH_ROCM_SDPA_CHECK=0 skips the check.
+
+A check where both backends passed is remembered on disk (~/.cache/unsloth/rocm_sdpa_check.json, under
+XDG_CACHE_HOME when set), keyed by the GPU, torch / HIP build, kernel driver, the check script and the ROCm
+env that changes which kernels run; any change is a miss. Each child imports torch and launches about a
+hundred small kernels, which took the first training step from ~2 s to ~110 s on a 7900 XTX host. Failed,
+timed out or inconclusive checks are never stored, so they run again in every process.
+UNSLOTH_ROCM_SDPA_CHECK_CACHE=0 turns the cache off.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -30,6 +39,11 @@ import torch
 __all__ = ["rocm_sdpa_verdict", "ROCM_SDPA_CHECK_ENV"]
 
 ROCM_SDPA_CHECK_ENV = "UNSLOTH_ROCM_SDPA_CHECK"
+ROCM_SDPA_CACHE_ENV = "UNSLOTH_ROCM_SDPA_CHECK_CACHE"
+_CACHE_FORMAT = 1
+_CACHE_MAX_ENTRIES = 32
+# Env that changes which AOTriton kernels a child (and the parent) sees.
+_CACHE_ENV_PREFIXES = ("TORCH_ROCM_AOTRITON_", "HSA_OVERRIDE_GFX_VERSION", "AMD_SERIALIZE_KERNEL")
 _CHECK_TIMEOUT_S = 240
 _VERDICTS = {}
 
@@ -172,6 +186,108 @@ def _arch(index):
     return name.split(":", 1)[0].strip().lower()
 
 
+def _cache_file():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "unsloth", "rocm_sdpa_check.json")
+
+
+def _driver_identity():
+    """The amdgpu kernel module build when exposed (DKMS), else the OS kernel / Windows build."""
+    try:
+        with open("/sys/module/amdgpu/version", encoding = "utf-8") as f:
+            found = f.read().strip()
+        if found:
+            return "amdgpu " + found
+    except OSError:
+        pass
+    return f"{platform.system()} {platform.release()} {platform.version()}"
+
+
+def _cache_key(index, arch):
+    """A digest of everything a verdict depends on, or None when the device cannot be identified."""
+    try:
+        name = str(torch.cuda.get_device_properties(index).name)
+    except Exception:
+        return None
+    if not arch or not name:
+        return None
+    env = sorted((k, v) for k, v in os.environ.items() if k.startswith(_CACHE_ENV_PREFIXES))
+    fields = {
+        "format": _CACHE_FORMAT,
+        "arch": arch,
+        "name": name,
+        "torch": torch.__version__,
+        "hip": str(torch.version.hip),
+        "git": str(getattr(torch.version, "git_version", "")),
+        "driver": _driver_identity(),
+        "child": hashlib.sha256(_CHILD.encode("utf-8")).hexdigest(),
+        "env": env,
+        "python": sys.version.split()[0],
+    }
+    return hashlib.sha256(json.dumps(fields, sort_keys = True).encode("utf-8")).hexdigest()
+
+
+def _cache_enabled():
+    return os.environ.get(ROCM_SDPA_CACHE_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _cache_read(key):
+    if key is None or not _cache_enabled():
+        return None
+    try:
+        with open(_cache_file(), encoding = "utf-8") as f:
+            entry = json.load(f).get(key)
+    except Exception:
+        return None
+    # Only full passes are ever written; anything else is a miss.
+    if isinstance(entry, dict) and entry.get("flash") is True and entry.get("efficient") is True:
+        return entry
+    return None
+
+
+def _cache_write(key, detail):
+    """Remember a check where both backends passed. Best effort: a write failure is ignored."""
+    if key is None or not _cache_enabled():
+        return
+    path = _cache_file()
+    try:
+        try:
+            with open(path, encoding = "utf-8") as f:
+                table = json.load(f)
+            if not isinstance(table, dict):
+                table = {}
+        except Exception:
+            table = {}
+        import time
+
+        table[key] = {"flash": True, "efficient": True, "detail": detail, "time": time.time()}
+        if len(table) > _CACHE_MAX_ENTRIES:
+            newest = sorted(
+                table.items(),
+                key = lambda kv: kv[1].get("time", 0) if isinstance(kv[1], dict) else 0,
+            )[-_CACHE_MAX_ENTRIES:]
+            table = dict(newest)
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        fd, tmp = tempfile.mkstemp(prefix = ".rocm_sdpa_check_", dir = os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding = "utf-8") as f:
+                json.dump(table, f)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        pass
+
+
 def _env_skips_check():
     return os.environ.get(ROCM_SDPA_CHECK_ENV, "1").strip().lower() in ("0", "false", "no", "off")
 
@@ -270,7 +386,8 @@ def _child_result(returncode, stdout, stderr):
 
 def rocm_sdpa_verdict(device_index = 0) -> dict:
     """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once.
-    source: "not_rocm" (both usable), "env" (check skipped), "cdna" (trusted), "check" (child result)."""
+    source: "not_rocm" (both usable), "env" (check skipped), "cdna" (trusted), "check" (child result),
+    "cache" (an earlier process's passing check on the same GPU, build and env)."""
     index = 0 if device_index is None else int(device_index)
     verdict = _VERDICTS.get(index)
     if verdict is not None:
@@ -278,12 +395,19 @@ def rocm_sdpa_verdict(device_index = 0) -> dict:
     verdict = {"flash": True, "efficient": True, "arch": "", "source": "not_rocm", "detail": ""}
     if torch.version.hip is not None and torch.cuda.is_available():
         verdict["arch"] = arch = _arch(index)
+        cached = None
         if _env_skips_check():
             verdict["source"] = "env"
         elif arch.startswith("gfx9"):
             verdict["source"] = "cdna"
         else:
             verdict["source"] = "check"
+            key = _cache_key(index, arch) if _cache_enabled() else None
+            cached = _cache_read(key)
+        if cached is not None:
+            verdict["source"] = "cache"
+            verdict["detail"] = str(cached.get("detail", ""))
+        elif verdict["source"] == "check":
             results = _run_children(index)
             details = []
             unsure = []
@@ -294,6 +418,11 @@ def rocm_sdpa_verdict(device_index = 0) -> dict:
                     unsure.append(backend)
                 details.append(f"{backend}: {detail}")
             verdict["detail"] = " | ".join(details)
+            if all(ok is True for ok, _ in results.values()) and set(results) == {
+                "flash",
+                "efficient",
+            }:
+                _cache_write(key, verdict["detail"])
             refused = [b for b in ("flash", "efficient") if not verdict[b]]
             if refused:
                 print(
