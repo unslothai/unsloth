@@ -72,7 +72,7 @@ _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 # atomic inline boxes separate neighbouring text without breaking the line
 _HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
-_HTML_RAW_TEXT = frozenset("iframe noembed noframes textarea title xmp".split())
+_HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
 _HTML_LIST_FORMATS = {
     "1": "decimal",
@@ -132,6 +132,8 @@ _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc"
 _HTML_UNRENDERED = frozenset(("audio", "video"))
 # MathML <semantics> draws its first child; annotations after it are alternate encodings
 _MATH_ANNOTATIONS = frozenset(("annotation", "annotation-xml"))
+# inside these, a MathML or SVG parent's children parse as HTML again
+_MATH_HTML_POINTS = frozenset("foreignobject mi mn mo ms mtext".split())
 
 
 class _HtmlPre(str):
@@ -314,6 +316,13 @@ class _Stripper(HTMLParser):
         if text.strip():
             self.out.append(_HtmlPre(text) if self._pre else text)
 
+    def _in_mathml(self) -> bool:
+        math = self._tag_positions.get("math")
+        return bool(math) and all(
+            not self._tag_positions.get(point) or self._tag_positions[point][-1] < math[-1]
+            for point in _MATH_HTML_POINTS
+        )
+
     def _pop_tags(self, index: int) -> None:
         while len(self._open_tags) > index:
             tag = self._open_tags.pop()
@@ -358,7 +367,7 @@ class _Stripper(HTMLParser):
             index = len(self._open_tags)
             self._tag_positions.setdefault(tag, []).append(index)
             self._open_tags.append(tag)
-            if tag == "semantics" and self._tag_positions.get("math"):
+            if tag == "semantics" and self._in_mathml():
                 self._semantics_started[index] = False
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
