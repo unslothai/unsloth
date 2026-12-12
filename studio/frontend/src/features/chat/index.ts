@@ -21,7 +21,7 @@ export {
   listMcpServers,
   type McpServerConfig,
 } from "./api/mcp-servers-api";
-export { looksLikeCommandLine } from "./mcp-server-form";
+export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
   loadedChatPage,

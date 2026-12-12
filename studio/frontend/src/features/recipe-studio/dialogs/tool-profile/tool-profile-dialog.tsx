@@ -18,7 +18,11 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
-import { decodeMcpStdioCommand, looksLikeCommandLine } from "@/features/chat";
+import {
+  argumentsAreBlank,
+  decodeMcpStdioCommand,
+  looksLikeCommandLine,
+} from "@/features/chat";
 import { listMcpTools } from "../../api";
 import { ChipInput } from "@/components/chip-input";
 import { CollapsibleSectionTriggerButton } from "../shared/collapsible-section-trigger";
@@ -216,7 +220,7 @@ function McpServerCard({
                   }
                 />
                 {looksLikeCommandLine(provider.command ?? "") &&
-                  (provider.args ?? []).every((arg) => !arg.trim()) && (
+                  argumentsAreBlank(provider.args) && (
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-xs text-muted-foreground">
                         Pasted a full command line?
@@ -518,7 +522,9 @@ export function ToolProfileDialog({
       const decoded = await decodeMcpStdioCommand(command);
       updateProviders(
         providersRef.current.map((provider) =>
-          provider.id === target.id && provider.command === command
+          provider.id === target.id &&
+          provider.command === command &&
+          argumentsAreBlank(provider.args)
             ? {
                 ...provider,
                 command: decoded.command,

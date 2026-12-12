@@ -49,3 +49,9 @@ export function resolveMcpStdioUrl(
 export function looksLikeCommandLine(command: string): boolean {
   return /\S\s+\S/.test(command);
 }
+
+export function argumentsAreBlank(
+  args: readonly string[] | undefined,
+): boolean {
+  return (args ?? []).every((arg) => !/\S/.test(arg));
+}

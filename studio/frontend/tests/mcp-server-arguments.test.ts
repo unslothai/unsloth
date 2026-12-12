@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  argumentsAreBlank,
   createMcpStdioSnapshot,
   looksLikeCommandLine,
   resolveMcpStdioUrl,
@@ -158,6 +159,21 @@ test("a command line is only split by the backend after the offer is clicked", (
   assert.match(
     TOOL_PROFILE_DIALOG,
     /async function splitProviderCommand[\s\S]*await decodeMcpStdioCommand\(command\)/,
+  );
+});
+
+test("a recipe split never overwrites arguments typed while it was pending", () => {
+  assert.equal(argumentsAreBlank(undefined), true);
+  assert.equal(argumentsAreBlank(["", "  "]), true);
+  assert.equal(argumentsAreBlank(["", "--local-timezone=UTC"]), false);
+  const split = sourceBetween(
+    TOOL_PROFILE_DIALOG,
+    "async function splitProviderCommand",
+    "function addProviderArg",
+  );
+  assert.match(
+    split,
+    /await decodeMcpStdioCommand\(command\);[\s\S]*providersRef\.current\.map\(\(provider\) =>\s*provider\.id === target\.id &&\s*provider\.command === command &&\s*argumentsAreBlank\(provider\.args\)\s*\?/,
   );
 });
 
