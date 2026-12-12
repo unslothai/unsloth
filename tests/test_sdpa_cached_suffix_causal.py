@@ -348,14 +348,14 @@ def test_cuda_flash_only_rectangular_suffix(n_groups, training):
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     if not torch.backends.cuda.is_flash_attention_available():
-        pytest.skip("no Flash SDPA in this build")
+        pytest.skip(reason = "torch built without Flash SDPA: nothing to keep eligible")
     Q, K, V = _cuda_qkv(3, 11, n_groups, torch.float16, requires_grad = training)
     with sdpa_kernel(SDPBackend.FLASH_ATTENTION), torch.set_grad_enabled(training):
         try:
             out = _dispatch(Q, K, V, n_groups, 11, None, training = training)
         except RuntimeError as error:
             if "No available kernel" in str(error) and torch.cuda.get_device_capability() < (8, 0):
-                pytest.skip("Flash SDPA needs SM80+")
+                pytest.skip(reason = "Flash SDPA needs SM80+: pre-Ampere has no Flash kernel to keep")
             raise
         ref = _ref_attention(*(t.double().cpu() for t in (Q, K, V)), n_groups, 8, 11)
         torch.testing.assert_close(out.double().cpu(), ref, rtol = 0, atol = 2e-3)
@@ -411,3 +411,13 @@ def test_cuda_graph_capture_owns_its_suffix_mask(window):
             ref = _dispatch(Q, K, V, 1, 9, window)
             torch.testing.assert_close(out, ref, rtol = 0, atol = 2e-3)
     ad._WINDOW_MASK_CACHE.clear()
+
+
+@_needs_cuda
+def test_cuda_suffix_takes_the_bias_and_rocm_keeps_the_dense_mask(monkeypatch):
+    Q, K, V = _cuda_qkv(3, 11, 1, torch.float16)
+    bias = ad._lower_right_causal_bias(Q, K, V, False, 0.0)
+    if torch.version.hip is None and torch.cuda.get_device_capability() >= (8, 0):
+        assert isinstance(bias, ad._CausalBias)
+    monkeypatch.setattr(ad, "_LOWER_RIGHT_BIAS_OK", False)
+    assert ad._lower_right_causal_bias(Q, K, V, False, 0.0) is None

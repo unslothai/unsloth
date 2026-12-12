@@ -1775,13 +1775,15 @@ try:
     from torch.nn.attention.bias import CausalBias as _CausalBias, causal_lower_right
 except Exception:
     _CausalBias = None
+# ROCm keeps the dense mask: CausalBias hands Flash a non-square is_causal call, unverified there.
+_LOWER_RIGHT_BIAS_OK = _CausalBias is not None and torch.version.hip is None
 
 
 def _lower_right_causal_bias(Q, K, V, enable_gqa, dropout_p):
     """Eager CUDA suffix whose queries are K's last rows: a lower right CausalBias keeps Flash and
     mem-efficient SDPA eligible and allocates no (q_len, k_len) mask. None when neither kernel takes
     the call (the bias would materialise the mask anyway) or when traced / captured (unsupported)."""
-    if _CausalBias is None or not Q.is_cuda or torch.compiler.is_compiling():
+    if not _LOWER_RIGHT_BIAS_OK or not Q.is_cuda or torch.compiler.is_compiling():
         return None
     if torch.cuda.is_current_stream_capturing() or _ring_attention_active():
         return None
