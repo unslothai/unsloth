@@ -121,6 +121,16 @@ def _fma(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
 
 
 @triton.jit
+def _fma_moment(a, b, c, EXACT: tl.constexpr):
+    # 8-bit moment updates: an explicit fma off NVIDIA too. LLVM may contract `a * b + c * d` on either product,
+    # and bitsandbytes' ROCm kernel fuses (1 - beta) * g for both moments (measured bitwise on gfx1151).
+    if EXACT:
+        return _fma(a, b, c, EXACT)
+    else:
+        return tl.fma(a, b, c)
+
+
+@triton.jit
 def _div(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
     # __fdividef and fast-math `/`: rcp.approx(b) * a
     if EXACT:
@@ -303,11 +313,11 @@ def _adam8bit_blockwise_kernel(
     s2 = _mul(tl.load(Q2 + c2), a2, EXACT)
     w2g = _mul(_add(one, -beta2, EXACT), g, EXACT)
     if S2_PRODUCT_FMA:
-        s2 = _fma(w2g, g, _mul(s2, beta2, EXACT), EXACT)
+        s2 = _fma_moment(w2g, g, _mul(s2, beta2, EXACT), EXACT)
     else:
         s2 = _fma(s2, beta2, _mul(g, w2g, EXACT), EXACT)
     s1 = _mul(tl.load(Q1 + c1), a1, EXACT)
-    s1 = _fma(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
+    s1 = _fma_moment(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
     s1 = tl.where(finite, s1, 0.0)
     s2 = tl.where(finite, s2, 0.0)
     new1 = tl.max(tl.abs(s1), axis = 1)
@@ -533,11 +543,11 @@ def _adam8bit_multi_kernel(
     s2 = _mul(tl.load(Q2 + c2), a2, EXACT)
     w2g = _mul(_add(one, -beta2, EXACT), g, EXACT)
     if S2_PRODUCT_FMA:
-        s2 = _fma(w2g, g, _mul(s2, beta2, EXACT), EXACT)
+        s2 = _fma_moment(w2g, g, _mul(s2, beta2, EXACT), EXACT)
     else:
         s2 = _fma(s2, beta2, _mul(g, w2g, EXACT), EXACT)
     s1 = _mul(tl.load(Q1 + c1), a1, EXACT)
-    s1 = _fma(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
+    s1 = _fma_moment(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
     s1 = tl.where(finite, s1, 0.0)
     s2 = tl.where(finite, s2, 0.0)
     new1 = tl.max(tl.abs(s1), axis = 1)
@@ -820,8 +830,9 @@ def _relaunch(plan, args):
 
 
 # Where nvcc fused s2 = s2 * beta2 + (1 - beta2) * g * g in the 8-bit kernel, per weight dtype:
-# float32 folds the g * g product into the fma, half / bfloat16 the s2 * beta2 one.
-_S2_PRODUCT_FMA = {torch.float32: True, torch.float16: False, torch.bfloat16: False}
+# float32 folds the g * g product into the fma, half / bfloat16 the s2 * beta2 one. bitsandbytes' ROCm build
+# folds the g * g product for every weight dtype.
+_S2_PRODUCT_FMA = {torch.float32: True, torch.float16: not _EXACT, torch.bfloat16: not _EXACT}
 
 
 def bump_versions(tensors):
