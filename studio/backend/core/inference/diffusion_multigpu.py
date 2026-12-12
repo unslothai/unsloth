@@ -4860,6 +4860,8 @@ class CfgParallelRouter:
             "rows_alone_steps": 0,
             "sequence_splits": 0,
             "sequence_split_skip": None,
+            # a guidance branch with more tokens than the replica was priced for, run on the source
+            "branch_room_skip": None,
             "sequence_split_released": None,
             "replica_at_load": None,
         }
@@ -4897,6 +4899,7 @@ class CfgParallelRouter:
         self._split_scaled: Optional[tuple] = None
         # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
         self.admitted_tokens: Optional[int] = None
+        self._room_refused: Optional[str] = None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -5040,11 +5043,14 @@ class CfgParallelRouter:
                 self._drop_if_stale()
             self._drop_pending()
             self.b0_leaves = dict(_leaves((args, kwargs)))
+            self._room_refused = None
             if self.cfg_seen and self.replica is not None and self.disabled_reason is None:
-                # Copy inputs before queuing the primary; a later copy serialises the branches.
-                self._prefetch(args, kwargs)
-                sig = self._signature(args, kwargs)
-                self._launch_prediction(latent, sig)
+                self._room_refused = self._split_room_refusal(self.module_ref(), latent)
+                if self._room_refused is None:
+                    # Copy inputs before queuing the primary; a later copy serialises the branches.
+                    self._prefetch(args, kwargs)
+                    sig = self._signature(args, kwargs)
+                    self._launch_prediction(latent, sig)
         if (
             self.branch == 0
             and not self.cfg_seen
@@ -5085,6 +5091,9 @@ class CfgParallelRouter:
             elif prefill:
                 self._drop_pending()
                 self.template = None
+            elif self.cfg_seen and self._room_refused is not None:
+                # a branch larger than the copy was priced for runs on the source this step
+                self.stats["branch_room_skip"] = self._room_refused
             elif self.cfg_seen and self._refused_this_capture():
                 # this step's prefetch or prediction was refused: the branch runs on the source, no further wait
                 self._drop_pending()
@@ -5140,6 +5149,10 @@ class CfgParallelRouter:
         if self._split_scaled[0] is not None:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
+        if self.replica is not None:
+            room = self._split_room_refusal(module, latent)
+            if room is not None:
+                return self._skip_split(room)
         try:
             (a0, k0), (a1, k1) = [
                 (_split_batch(args, n, h), _split_batch(kwargs, n, h)) for h in (0, 1)
@@ -5378,10 +5391,12 @@ class CfgParallelRouter:
         return out
 
     def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
-        """Why the replica card cannot take its half of this call, else None. The copy was admitted for the token
-        count of the call that built it (``_build_replica``); a call with more tokens is priced by the same rule
-        against what the card has free now, so a larger render after a smaller one never runs the replica card out of
-        memory mid-split (an out-of-memory error there can surface as a sticky CUDA launch failure)."""
+        """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
+        else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
+        is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
+        sticky CUDA launch failure."""
+        if module is None:
+            return None
         tokens = latent_tokens(module, latent)
         admitted = self.admitted_tokens
         if not tokens or (admitted is not None and int(tokens) <= int(admitted)):
