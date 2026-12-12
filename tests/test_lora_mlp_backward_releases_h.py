@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA_MLP.backward frees the reconstructed activation h before the gate / up gradients allocate.
-
-The GLU backward returns h in DW's buffer. Holding either name kept a tokens x intermediate tensor alive
-through the gate / up LoRA gradients and the input gradient. The test records a weak reference to the
-tensor the GLU backward returns and checks it is dead once the gate / up gradients start, with and
-without the down-projection dropout replay. Gradients must match a plain PyTorch reference.
-"""
+"""LoRA_MLP.backward frees the reconstructed activation h before the gate / up gradients allocate."""
 
 from __future__ import annotations
 
@@ -73,7 +67,6 @@ def test_h_released_before_gate_up_grads(monkeypatch, lora_dropout):
 
     monkeypatch.setattr(fast_lora, "swiglu_fg_kernel", _swiglu_fg_reference)
     monkeypatch.setattr(fast_lora, "swiglu_DWf_DW_dfg_kernel", glu_backward)
-    # Shared-X path and the separate gate / up path.
     monkeypatch.setattr(
         fast_lora, "_shared_lora_backward", checked(fast_lora._shared_lora_backward)
     )
@@ -83,7 +76,6 @@ def test_h_released_before_gate_up_grads(monkeypatch, lora_dropout):
     mlp = model.base_model.model
     x = torch.randn(1, T, H, requires_grad = True)
 
-    # PEFT reference, same dropout masks.
     torch.manual_seed(0)
     model(x).square().sum().backward()
     ref_dx = x.grad.clone()

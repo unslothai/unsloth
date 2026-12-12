@@ -1319,7 +1319,7 @@ class LoRA_MLP(torch.autograd.Function):
         if upM is not None:
             df, d_upM = _dora_scale_backward(df, g_z, upM, upN, out = df)
             d_upM = d_upM if _grad_needed(ctx, 26) else None
-        # h owns DW's storage: drop the alias so the dropout replay below can free the pre-mask h.
+        # h aliases DW's storage; drop DW so the dropout replay can free the pre-mask h.
         del DW
         if down_mask is not None:
             h = _dropout_replay(h, down_mask, down_p)
