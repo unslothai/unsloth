@@ -114,3 +114,37 @@ def test_dense_base_refuses_a_table_too_big_for_ram_before_writing(tmp_path, mon
     with pytest.raises(RuntimeError, match = "free host RAM"):
         gp.write_gguf_dense_base(model, str(out), max_shard_bytes = 1)
     assert not list(out.glob("*.safetensors"))
+
+
+def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monkeypatch):
+    import torch.nn as nn
+    from safetensors.torch import save_file
+
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo.frozen_table_store import FrozenTableStore, UnslothFrozenTableEmbedding
+
+    table = torch.randn(19, 16).to(torch.bfloat16)
+    path = str(tmp_path / "table.safetensors")
+    save_file({"emb.weight": table}, path)
+    module = UnslothFrozenTableEmbedding(19, 16, dtype = torch.bfloat16, table_name = "emb")
+    module.frozen_table_store = FrozenTableStore.from_checkpoint(
+        path, {"weight": ["emb.weight"]}, mode = "disk"
+    )
+    module.export_decoded = "weight"
+    base = nn.Module()
+    base.emb = module
+    sizes = []
+    gather = module.frozen_table_store.gather
+
+    def counted(ids, *args, **kwargs):
+        sizes.append(ids.numel())
+        return gather(ids, *args, **kwargs)
+
+    monkeypatch.setattr(module.frozen_table_store, "gather", counted)
+    for limit, want in ((256, [8, 8, 3]), (1, [1] * 19)):
+        sizes.clear()
+        monkeypatch.setattr(gp, "_FROZEN_EXPORT_TILE_BYTES", limit, raising = False)
+        items = dict(gp._base_state_items(base, torch.bfloat16))
+        assert sizes == want
+        assert torch.equal(items["emb.weight"], table)
+    module.frozen_table_store.close()

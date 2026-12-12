@@ -1092,6 +1092,19 @@ def _eager(fn, blocks, dtype, out):
     return out
 
 
+_TRANSIENT_ERRORS = (MemoryError,) + (
+    (torch.OutOfMemoryError,) if hasattr(torch, "OutOfMemoryError") else ()
+)
+
+
+def _is_out_of_memory(error):
+    # The CPU allocator raises a plain RuntimeError, so its message is checked too.
+    if isinstance(error, _TRANSIENT_ERRORS):
+        return True
+    message = str(error)
+    return "can't allocate memory" in message or "not enough memory" in message
+
+
 def _call(
     fn,
     ggml_type,
@@ -1147,14 +1160,19 @@ def _call(
         out = torch.empty((n, block), dtype = dtype, device = blocks.device)
     key = _compile_key(ggml_type, out)
     compiled = decoders.get(key)
-    if compiled is None:
-        with _CPU_DECODER_LOCK:
-            compiled = decoders.get(key)
-            if compiled is None:
-                compiled = torch.compile(_writer(fn, ggml_type, key), dynamic = False)
-                decoders[key] = compiled
+    if compiled is False:
+        return _eager(fn, blocks, dtype, out)
     full = n - n % big
     try:
+        if compiled is None:
+            with _CPU_DECODER_LOCK:
+                compiled = decoders.get(key)
+                if compiled is None:
+                    # Inside the try: a backend can refuse at construction as well as on the first call.
+                    compiled = torch.compile(_writer(fn, ggml_type, key), dynamic = False)
+                    decoders[key] = compiled
+            if compiled is False:
+                return _eager(fn, blocks, dtype, out)
         # no_grad: one grad mode for every caller (forward, dX); inference mode is part of the key above.
         with torch.no_grad():
             for start in range(0, full, big):
@@ -1172,8 +1190,10 @@ def _call(
                     tail = torch.empty((small, block), dtype = out.dtype, device = out.device)
                     _store(compiled, ggml_type, piece, tail)
                     out[start:n] = tail[: n - start]
-    except Exception:
-        # No working C++ toolchain, or a decoder Inductor cannot build: this type stays eager.
-        state[1] = False
+    except Exception as error:
+        if _is_out_of_memory(error):
+            # OOM is transient: this call runs eager; the next one retries the compiled decoder.
+            return _eager(fn, blocks, dtype, out)
+        decoders[key] = False
         return _eager(fn, blocks, dtype, out)
     return out

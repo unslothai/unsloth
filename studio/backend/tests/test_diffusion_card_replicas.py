@@ -417,6 +417,7 @@ def _backend_stub(
         "_multi_gpu_status",
         "_plan_card_replicas",
         "_free_card_for_replica",
+        "_restore_card_after_replica",
         "_open_card_replica_measure",
         "_track_replica_cancel",
     ):
@@ -472,6 +473,22 @@ def test_a_planned_load_routes_through_the_line(monkeypatch):
     assert status["replicas"]["summary"] == "test plan" and status["replicas"]["servers"] == 1
     b._stop_card_replicas()
     assert b._card_replica_pool is None
+
+
+@pytest.mark.parametrize("status", ["refused", "dead"])
+def test_a_plan_whose_every_replica_failed_lets_requests_coalesce_again(status):
+    cr = _cr()
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+    b = _backend_stub(plan = plan)
+    assert b.card_replicas_serving()
+    pool = b._live_card_replica_pool(lambda **kw: kw)
+    assert pool is not None and b.card_replicas_serving()
+    for lane_status in ("spawning", "ready"):
+        pool.lanes[0].status = lane_status
+        assert b.card_replicas_serving(), lane_status
+    pool.lanes[0].status = status
+    assert not b.card_replicas_serving()
+    b._stop_card_replicas()
 
 
 def test_a_measured_load_stores_its_verdict_once(monkeypatch):
@@ -1054,3 +1071,137 @@ def test_a_failed_collapse_puts_the_parts_back_and_keeps_the_split(monkeypatch):
         cr.collapse_split_onto_primary(pipe, 1)
     assert undone == []
     assert trail == [("te", "cuda:0"), ("vae", "cuda:0"), ("te", "cuda:1"), ("vae", "cuda:1")]
+
+
+class _NoStartServer:
+    def __init__(self, trail, fail):
+        self.trail, self.fail = trail, fail
+
+    def __call__(self, ordinal):
+        self.ordinal = ordinal
+        return self
+
+    def start(self, load_kwargs, closed):
+        self.trail.append("start")
+        raise self.fail
+
+    def stop(self):
+        self.trail.append("stop")
+
+    def is_alive(self):
+        return False
+
+
+@pytest.mark.parametrize("why", ["capacity", "start"])
+def test_a_replica_that_never_starts_puts_the_split_back(monkeypatch, why):
+    cr = _cr()
+    trail: list = []
+    server = _NoStartServer(trail, cr.ReplicaFailure("RuntimeError: CUDA out of memory"))
+    monkeypatch.setattr(cr, "ReplicaProcess", server)
+    monkeypatch.setattr(
+        cr, "replica_card_limit_mib", lambda o: 9000 if why == "capacity" else 20000
+    )
+
+    def free_card(ordinal):
+        trail.append(("collapsed", ordinal))
+        return ["text_encoder", "vae"]
+
+    def restore_card(ordinal, moved):
+        trail.append(("restored", ordinal, tuple(moved)))
+
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan", need_mib = 12000)
+    pool = cr.ImageReplicaPool(
+        lambda **kw: None, object(), plan, KLEIN, 1, free_card = free_card, restore_card = restore_card
+    )
+    lane = pool.lanes[0]
+    with pytest.raises(Exception, match = "12000 MiB" if why == "capacity" else "out of memory"):
+        pool._owner._start_replica(pool, lane, False)
+    restored = ("restored", 1, ("text_encoder", "vae"))
+    assert restored in trail
+    assert trail.index("stop") < trail.index(restored)
+    assert pool.describe()["moved_to_primary"] == {}
+
+
+def test_a_closed_pool_does_not_put_the_split_back(monkeypatch):
+    cr = _cr()
+    trail: list = []
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan", need_mib = 12000)
+    pool = cr.ImageReplicaPool(
+        lambda **kw: None,
+        object(),
+        plan,
+        KLEIN,
+        1,
+        free_card = lambda o: ["vae"],
+        restore_card = lambda o, m: trail.append("restored"),
+    )
+    pool.close()
+    pool._owner._restore_after_failed_start(
+        pool, pool.lanes[0], _NoStartServer(trail, None), ["vae"]
+    )
+    assert trail == []
+
+
+def test_restoring_the_split_moves_the_parts_back_and_places_it_again(monkeypatch):
+    import contextlib
+
+    import torch
+
+    from core.inference import diffusion_fast_load as fl
+    from core.inference import diffusion_multigpu as mg
+
+    cr = _cr()
+    trail: list = []
+
+    class Part(torch.nn.Module):
+        def __init__(
+            self,
+            name,
+            fail = False,
+        ):
+            super().__init__()
+            self.name, self.fail = name, fail
+
+        def to(self, device):
+            trail.append((self.name, str(device)))
+            if self.fail and str(device) == "cuda:1":
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return self
+
+    class Pipe:
+        components = {"transformer": Part("dit"), "text_encoder": Part("te"), "vae": Part("vae")}
+
+    placed: list = []
+    monkeypatch.setattr(mg, "_PLACEMENTS", {})
+    monkeypatch.setattr(mg, "place_split", lambda pipe, **kw: placed.append(kw))
+    monkeypatch.setattr(fl, "fast_upload", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    pipe = Pipe()
+    assert cr.restore_split_onto_secondary(pipe, "cuda:0", 1, ["text_encoder", "vae"]) is True
+    assert trail == [("te", "cuda:1"), ("vae", "cuda:1")]
+    assert len(placed) == 1 and placed[0]["secondary_ordinal"] == 1
+    assert placed[0]["names"] == ["text_encoder", "vae"] and str(placed[0]["primary"]) == "cuda:0"
+
+    trail.clear()
+    placed.clear()
+    pipe.components["vae"].fail = True
+    with pytest.raises(torch.OutOfMemoryError):
+        cr.restore_split_onto_secondary(pipe, "cuda:0", 1, ["text_encoder", "vae"])
+    assert trail == [("te", "cuda:1"), ("vae", "cuda:1"), ("te", "cuda:0"), ("vae", "cuda:0")]
+    assert placed == []
+
+
+def test_a_stale_pool_never_restores_onto_a_later_load(monkeypatch):
+    cr = _cr()
+    calls: list = []
+    monkeypatch.setattr(cr, "restore_split_onto_secondary", lambda *a: calls.append(a) or True)
+    b = _backend_stub(plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan"))
+    b._generate_lock, b._lock = threading.Lock(), threading.Lock()
+    pool = b._live_card_replica_pool(lambda **kw: kw)
+    restore = pool._owner._restore_card
+    assert restore(1, ["vae"]) is True
+    assert calls == [(b._state.pipe, "cuda:0", 1, ["vae"])]
+    b._state = types.SimpleNamespace(pipe = object())
+    assert restore(1, ["vae"]) is False and len(calls) == 1
+    b._stop_card_replicas()

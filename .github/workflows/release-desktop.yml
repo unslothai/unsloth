@@ -1507,16 +1507,95 @@ jobs:
 
   windows-installer:
     name: Package Windows installer
-    needs: [prepare-version, build]
+    # Only prepare-version so this takes its Windows runner while the matrix builds. With
+    # `needs: build` it was queued only after the slowest leg, behind whatever CI had piled
+    # up by then. "Wait for the Windows builds" below restores the gate on the two legs it
+    # packages.
+    needs: [prepare-version]
     runs-on: windows-latest
     environment: release-signing
-    timeout-minutes: 30
+    # The wait for the Windows legs (75 min deadline) plus packaging and the Defender scan.
+    timeout-minutes: 110
+    permissions:
+      contents: read  # checkout
+      actions: read   # the waiter reads this run's job list
     env:
       APP_VERSION: ${{ needs.prepare-version.outputs.app_version }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
+      # Replaces `needs: build` for the two legs packaged here and must be at least as strict.
+      - name: Wait for the Windows builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Build Windows (x64)' 'Build Windows (ARM64)')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 75 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the Windows builds finished" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to package, these build jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to package without confirming they ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "both Windows build legs finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for the Windows builds; ${PENDING} leg(s) still running" >&2
+              exit 1
+            fi
+            echo "${PENDING} of ${#LEGS[@]} Windows build legs still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ needs.prepare-version.outputs.desktop_release_tag }}
@@ -1621,9 +1700,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)')
+          # Package Windows installer starts beside the matrix, so all six records exist from the
+          # start; its own wait plus packaging can run past the last build leg.
+          LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)' 'Package Windows installer')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 75 * 60 ))
+          DEADLINE=$(( $(date +%s) + 110 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 
@@ -1676,14 +1757,7 @@ jobs:
             fi
             if [ "$PENDING" -eq 0 ]; then
               echo "all ${#LEGS[@]} build legs finished and succeeded"
-              if [ "${LEGS[0]}" = 'Package Windows installer' ]; then
-                break
-              fi
-              # The packaging job is created after the build matrix succeeds.
-              LEGS=('Package Windows installer')
-              STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
-              DEADLINE=$(( $(date +%s) + 35 * 60 ))
-              continue
+              break
             fi
             if [ "$(date +%s)" -gt "$DEADLINE" ]; then
               echo "ERROR: timed out waiting for the build matrix; ${PENDING} leg(s) still running" >&2

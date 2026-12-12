@@ -537,6 +537,12 @@ def run_idle_job(job: _IdleJob) -> None:
     """One shape per idle spell; an aborted shape re-runs in a later spell. Verdicts apply from the next load."""
     from . import diffusion_vae_strips as strips
 
+    from .diffusion_cuda_graph import (
+        empty_cache_synced,
+        hold_device_off_capture,
+        run_if_capture_idle,
+    )
+
     _lower_thread_priority()
     torch = _torch()
     abort = lambda: job.cancelled or studio_busy()  # noqa: E731
@@ -546,11 +552,15 @@ def run_idle_job(job: _IdleJob) -> None:
                 return
             skey, cin, cout, side, bias = job.left[0]
             try:
-                with torch.no_grad(), torch.cuda.device(job.device):
-                    strips._LOCAL.strip = strips.strip_elems(job.device)
-                    conv = _synthetic_conv(cin, cout, bias, job.device, job.dtype)
-                    rec = _race_one(job.fam, conv, side, job.device, job.dtype, False, abort)
-                    del conv
+                # safe is False when a capture already records here: the shape re-runs in a later idle spell
+                with hold_device_off_capture(_index(job.device)) as safe:
+                    if not safe:
+                        raise RaceAborted
+                    with torch.no_grad(), torch.cuda.device(job.device):
+                        strips._LOCAL.strip = strips.strip_elems(job.device)
+                        conv = _synthetic_conv(cin, cout, bias, job.device, job.dtype)
+                        rec = _race_one(job.fam, conv, side, job.device, job.dtype, False, abort)
+                        del conv
             except RaceAborted:
                 job.aborts += 1
                 continue
@@ -558,8 +568,9 @@ def run_idle_job(job: _IdleJob) -> None:
                 _STATE["errors"] += 1
                 rec = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
             finally:
+                # process-wide: skipped while any capture records; the next idle spell frees it
                 try:
-                    torch.cuda.empty_cache()
+                    run_if_capture_idle(empty_cache_synced)
                 except Exception:  # noqa: BLE001
                     pass
             job.left.pop(0)

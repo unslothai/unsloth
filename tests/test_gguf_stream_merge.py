@@ -867,6 +867,56 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
         sm.write_stream_merged_gguf(plan, tmp_path / "mismatch.gguf")
 
 
+@pytest.mark.parametrize("split", (False, True))
+def test_rotary_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
+    model = _packed_lora(tmp_path, split = split)
+    # Multiples of 2**-8 keep float32 sums exact under any matmul kernel, so only row placement can differ.
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "lora_A" in name or "lora_B" in name:
+                parameter.copy_((parameter * 256).round() / 256)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    rotary = ("attn_q.weight", "attn_k.weight")
+    targets = [t for t in plan["targets"] if t[0]["name"].endswith(rotary)]
+    assert targets
+    for info, _, layer, _ in targets:
+        rows = int(info["ne"][1])
+        orders = [o for o in sm._llama_row_orders(rows, plan["config"]) if o is not None]
+        packed = gp._resident_packed(layer.get_base_layer())
+        assert any(not torch.equal(packed[o], packed) for o in orders), info["name"]
+    whole = _write(plan, tmp_path / "whole.gguf")
+    sizes, copying = [], []
+    copy_range = sm._copy_range
+
+    def recorded_copy(*args):
+        copying.append(1)
+        try:
+            return copy_range(*args)
+        finally:
+            copying.pop()
+
+    monkeypatch.setattr(sm, "_copy_range", recorded_copy)
+    monkeypatch.setattr(
+        sm, "open", lambda *a, **k: _RecordedFile(open(*a, **k), sizes, copying), raising = False
+    )
+    # 3 rows per tile: not a whole head, so a tile's GGUF rows split into several runs.
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
+    assert _write(plan, tmp_path / "tiled.gguf") == whole
+    for info, *_ in targets:
+        nbytes = sm._tensor_nbytes(info)
+        rows = int(info["ne"][1])
+        assert 3 * (nbytes // rows) < nbytes
+        assert nbytes not in sizes, info["name"]
+
+    monkeypatch.setattr(sm, "open", open, raising = False)
+    info, _, layer, _ = targets[0]
+    with torch.no_grad():
+        gp._resident_packed(layer.get_base_layer())[-1, 0] ^= 1
+    with pytest.raises(sm.StreamMergeFallback, match = "not the source tensor's rows"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "mismatch.gguf")
+
+
 def test_empty_imatrix_takes_the_16bit_route(tmp_path):
     model = _packed_lora(tmp_path)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m", imatrix_file = "")
@@ -1196,3 +1246,44 @@ def test_merged_export_moves_an_earlier_adapter_aside(tmp_path):
     model.save_pretrained(reused)
     assert save._move_aside_lora_adapter(str(reused)) == str(reused / "lora_adapter_before_merge_2")
     assert (moved / "adapter_model.safetensors").read_bytes() == adapter
+
+
+@pytest.mark.parametrize("partial", (False, True))
+def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
+    import os
+    import tracemalloc
+
+    if partial and not hasattr(os, "copy_file_range"):
+        pytest.skip("needs os.copy_file_range (Linux)")
+    chunk = 64 << 10
+    monkeypatch.setattr(sm, "_COPY_CHUNK", chunk, raising = False)
+    data = np.random.default_rng(0).integers(0, 256, 16 * chunk + 123, dtype = np.uint8).tobytes()
+    source = tmp_path / "source.bin"
+    source.write_bytes(data)
+    if partial:
+        real = os.copy_file_range
+        calls = []
+
+        def copy_file_range(*args):
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError(18, "Invalid cross-device link")
+            return real(args[0], args[1], chunk, *args[3:])
+
+        monkeypatch.setattr(sm.os, "copy_file_range", copy_file_range, raising = False)
+    else:
+        monkeypatch.delattr(sm.os, "copy_file_range", raising = False)
+    out = tmp_path / "out.bin"
+    with open(source, "rb") as src, open(out, "wb") as dst:
+        dst.write(b"HEAD")
+        sm._copy_range(src, dst, 0, 0)
+        tracemalloc.start()
+        sm._copy_range(src, dst, 7, len(data) - 7)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        dst.write(b"TAIL")
+    assert out.read_bytes() == b"HEAD" + data[7:] + b"TAIL"
+    assert peak < 1.5 * chunk, peak
+    with open(source, "rb") as src, open(tmp_path / "short.bin", "wb") as dst:
+        with pytest.raises(sm.StreamMergeFallback, match = "ended early"):
+            sm._copy_range(src, dst, 0, len(data) + 1)
