@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc, registerStoreStubResolver } from "./helpers/kit.ts";
 
 registerStoreStubResolver();
@@ -92,7 +93,12 @@ test("a resident loaded at the other precision is reloaded, GGUF never is", () =
 test("the local MLX saved-precision switch opts out of the default 4-bit load", () => {
   const picker = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(picker, /targetIsMlx && !target\.meta\.isLora && looksLikeLocalPath/);
-  assert.match(picker, /localMlxCheckpoint \? "Use saved precision" : "Load in 4-bit"/);
+  assert.match(
+    picker,
+    /localMlxCheckpoint\s*\? t\("modelConfigPage\.precision\.useSaved"\)\s*: t\("modelConfigPage\.precision\.loadIn4bit"\)/,
+  );
+  assert.equal(enText("modelConfigPage.precision.useSaved"), "Use saved precision");
+  assert.equal(enText("modelConfigPage.precision.loadIn4bit"), "Load in 4-bit");
   assert.match(picker, /localMlxCheckpoint \? config\.mlxPreserveDtype === true : config\.loadIn4bit !== false/);
   assert.match(picker, /localMlxCheckpoint \? \{ mlxPreserveDtype: checked \} : \{ loadIn4bit: checked \}/);
   assert.match(picker, /!runtimeConfig\.mlxPreserveDtype && runtimeConfig\.loadIn4bit !== false/);

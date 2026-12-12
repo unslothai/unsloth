@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { TranslationKey } from "@/i18n";
 import {
   DEFAULT_INFERENCE_PARAMS,
   type InferenceParams,
@@ -239,6 +240,8 @@ export interface PresetSaveState {
   isSaveReady: boolean;
   buttonLabel: string;
   title: string;
+  titleKey: TranslationKey;
+  titleName?: string;
 }
 
 export function getPresetSaveState({
@@ -260,6 +263,7 @@ export function getPresetSaveState({
       isSaveReady: false,
       buttonLabel: "Save",
       title: "Enter a preset name",
+      titleKey: "runSettings.preset.enterName",
     };
   }
 
@@ -280,6 +284,11 @@ export function getPresetSaveState({
         activePreset === trimmedName && !hasUnsavedPresetChanges
           ? "No unsaved changes"
           : `Save current settings as "${variantName}"`,
+      titleKey:
+        activePreset === trimmedName && !hasUnsavedPresetChanges
+          ? "runSettings.preset.noUnsavedChanges"
+          : "runSettings.preset.saveAs",
+      titleName: variantName,
     };
   }
 
@@ -296,6 +305,12 @@ export function getPresetSaveState({
           ? "Save current settings to this preset"
           : "No unsaved changes"
         : `Overwrite preset "${trimmedName}"`,
+      titleKey: isActiveMatch
+        ? hasUnsavedPresetChanges
+          ? "runSettings.preset.saveToThis"
+          : "runSettings.preset.noUnsavedChanges"
+        : "runSettings.preset.overwrite",
+      titleName: trimmedName,
     };
   }
 
@@ -305,6 +320,8 @@ export function getPresetSaveState({
     isSaveReady: true,
     buttonLabel: "Save",
     title: `Save current settings as "${trimmedName}"`,
+    titleKey: "runSettings.preset.saveAs",
+    titleName: trimmedName,
   };
 }
 

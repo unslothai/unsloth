@@ -105,7 +105,7 @@ test("dragging a chat menu row stays inside the list and saves the order once, o
 
 test("a pinned Deep research sits right under Tools, not with the other pinned items", () => {
   const src = readSrc("components/assistant-ui/thread.tsx");
-  const tools = src.indexOf("          Tools\n");
+  const tools = src.indexOf('          {t("settings.chat.menu.tools")}\n');
   const research = src.indexOf("{deepResearchWithTools ? plusMenuNodes.deepResearch : null}");
   const separator = src.indexOf("<DropdownMenuSeparator />", tools);
   assert.ok(tools > 0 && research > tools && research < separator, "Deep research is not between Tools and the separator");
@@ -163,7 +163,7 @@ test("Enhance prompt is a Chat menu item under More, after Memory, with an empty
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /enhancePrompt: enhancePromptNode,/);
   assert.doesNotMatch(thread, /id === "savedPrompts" \? enhancePromptNode/);
-  assert.match(thread, /!composerHasText\s*\?\s*"Rewrites your message/);
+  assert.match(thread, /!composerHasText\s*\?\s*t\("chatComposer\.enhanceNeedsText"\)/);
 });
 
 test("Composer settings in the + menu opens Settings at the Chat menu section", () => {

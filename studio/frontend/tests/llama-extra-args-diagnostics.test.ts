@@ -62,7 +62,7 @@ test("an unquoted Windows path warns with what will actually be passed", () => {
   };
   for (const c of [catalog, null]) {
     const found = diagnoseExtraArgs("--model-draft C:\\Users\\me\\mtp.gguf", c);
-    assert.deepEqual(found, [
+    assert.deepEqual(found.map(({ level, message }) => ({ level, message })), [
       {
         level: "warning",
         message:

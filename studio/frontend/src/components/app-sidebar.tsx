@@ -7604,9 +7604,15 @@ export function AppSidebar() {
         if (!open) setProjectCreateMoveTarget(null);
       }}
       title={
-        projectCreateMoveTarget ? "Move to new project" : "Create project"
+        projectCreateMoveTarget
+          ? t("projectDialog.create.moveTitle")
+          : t("projectDialog.create.title")
       }
-      submitLabel={projectCreateMoveTarget ? "Create and move" : "Create project"}
+      submitLabel={
+        projectCreateMoveTarget
+          ? t("projectDialog.create.createAndMove")
+          : t("projectDialog.create.title")
+      }
       onCreated={afterCreateProject}
     />
     <SectionNameDialog

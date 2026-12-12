@@ -8,6 +8,7 @@ import {
   loadWithStubs,
   stubJsxRuntime,
 } from "./helpers/module-stubs.ts";
+import { enText } from "./helpers/en-text.ts";
 
 type OutsideEvent = {
   target: { closest: (selector: string) => unknown };
@@ -58,6 +59,7 @@ test("an interaction on a toast or a corner card does not dismiss the dialog und
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
     "@/components/ui/button": { Button: "Button" },
+    "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
       DropdownGlowContext: { Provider: "Provider" },
       dialogDropdownGlow: () => null,
@@ -110,6 +112,7 @@ test("an interaction on a toast or a corner card does not dismiss the sheet unde
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
     "@/components/ui/button": { Button: "Button" },
+    "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
       DropdownGlowContext: { Provider: "Provider" },
       dialogDropdownGlow: () => null,

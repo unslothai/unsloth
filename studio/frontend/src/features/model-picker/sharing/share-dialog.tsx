@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -79,6 +80,7 @@ export function ShareRunConfigDialog({
   config: PerModelConfig;
   onClose: () => void;
 }) {
+  const t = useT();
   const id = useId();
   const config = useMemo(
     () => ({
@@ -102,14 +104,14 @@ export function ShareRunConfigDialog({
                   "This value cannot be shared.");
           const detail =
             error === null
-              ? formatSharedConfigValue(key, config)
+              ? formatSharedConfigValue(key, config, t)
               : key === "llamaExtraArgs"
                 ? `Excluded: ${error} Edit Extra Arguments in Run settings to share them.`
                 : error;
           return { key, valid: error === null, detail };
         },
       ),
-    [config],
+    [config, t],
   );
   const [includeModel, setIncludeModel] = useState(shareableModel);
   const [includeVariant, setIncludeVariant] = useState(

@@ -9,6 +9,7 @@ import {
   projectFolderState,
   shortenFolderLabel,
 } from "../src/features/chat/utils/project-folder-state.ts";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const MANAGED = "/home/me/Documents/Unsloth Studio/Projects/app-1234/sandbox";
@@ -92,8 +93,10 @@ test("a failed project load is not shown as an empty list", () => {
   const switcher = readSrc("features/chat/components/project-switcher.tsx");
   assert.match(
     switcher,
-    /loadFailed \? "Couldn't load projects" : "No projects yet"/,
+    /loadFailed \? t\("chatExtras\.projectSwitcher\.loadFailed"\) : t\("chatExtras\.projectSwitcher\.empty"\)/,
   );
+  assert.equal(enText("chatExtras.projectSwitcher.loadFailed"), "Couldn't load projects");
+  assert.equal(enText("chatExtras.projectSwitcher.empty"), "No projects yet");
 });
 
 test("the web picks a working folder by path, and only when the backend allows it", () => {

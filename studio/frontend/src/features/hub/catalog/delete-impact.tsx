@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { formatBytes } from "@/features/hub/lib/format";
+import { translate, useT } from "@/i18n";
 import { fetchDeleteImpact, type DeleteImpact } from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
@@ -37,18 +38,25 @@ export function useDeleteImpact(
 }
 
 function joinNames(names: string[]): string {
-  if (names.length <= 2) return names.join(" and ");
-  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  if (names.length < 2) return names.join("");
+  if (names.length === 2) {
+    return translate("composerModelPicker.deleteImpact.namesPair", { first: names[0], second: names[1] });
+  }
+  return translate("composerModelPicker.deleteImpact.namesMore", {
+    first: names[0],
+    second: names[1],
+    count: names.length - 2,
+  });
 }
 
 /** report reclaimed and retained bytes, but render nothing when the preview is unavailable. */
 export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null }) {
+  const t = useT();
   if (!impact) return null;
   if (impact.blocked_by.length > 0) {
     return (
       <span className="mt-2 block text-ui-12p5 text-destructive">
-        These are shared assets that {joinNames(impact.blocked_by)} still needs, so they cannot
-        be removed yet. Delete those models first.
+        {t("composerModelPicker.deleteImpact.blocked", { models: joinNames(impact.blocked_by) })}
       </span>
     );
   }
@@ -58,27 +66,29 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
     <span className="mt-2 block space-y-1 text-ui-12p5">
       {impact.cache_path && (
         <span className="block break-all text-muted-foreground" data-testid="delete-impact-folder">
-          Folder: {impact.cache_path}
+          {t("composerModelPicker.deleteImpact.folder", { path: impact.cache_path })}
         </span>
       )}
       <span className="block text-foreground" data-testid="delete-impact-reclaimed">
-        Frees {formatBytes(impact.reclaimed_bytes)} of disk space.
+        {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(impact.reclaimed_bytes) })}
       </span>
       {retained > 0 ? (
         <span className="block text-muted-foreground" data-testid="delete-impact-retained">
-          {formatBytes(retained)} of shared assets stay on disk:{" "}
-          {joinNames(impact.retained_companions.map((c) => c.repo_id))} is still needed by{" "}
-          {joinNames(
-            Array.from(new Set(impact.retained_companions.flatMap((c) => c.needed_by))),
-          )}
-          .
+          {t("composerModelPicker.deleteImpact.retained", {
+            size: formatBytes(retained),
+            assets: joinNames(impact.retained_companions.map((c) => c.repo_id)),
+            models: joinNames(
+              Array.from(new Set(impact.retained_companions.flatMap((c) => c.needed_by))),
+            ),
+          })}
         </span>
       ) : null}
       {freeable > 0 ? (
         <span className="block text-muted-foreground" data-testid="delete-impact-freeable">
-          This also leaves {formatBytes(freeable)} of shared assets (
-          {joinNames(impact.freeable_companions.map((c) => c.repo_id))}) that nothing else
-          needs. Remove them with Free up space on the On Device tab.
+          {t("composerModelPicker.deleteImpact.freeable", {
+            size: formatBytes(freeable),
+            assets: joinNames(impact.freeable_companions.map((c) => c.repo_id)),
+          })}
         </span>
       ) : null}
     </span>

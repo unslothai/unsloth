@@ -185,7 +185,7 @@ test("the main composer has one Dictate entry and does not gate it on draft text
   const controlsStart = threadSource.indexOf("const ComposerRightControls:");
   const controls = threadSource.slice(controlsStart);
   assert.equal((controls.match(/tooltip=\{micLabel\}/g) ?? []).length, 1);
-  assert.match(controls, /\? t\("settings\.voice\.dictation\.micRecordForModel"\)\s*: "Dictate";/);
+  assert.match(controls, /\? t\("settings\.voice\.dictation\.micRecordForModel"\)\s*: t\("chatComposer\.dictate"\);/);
   assert.doesNotMatch(controls, /Upload01Icon|DialogTrigger/);
 });
 

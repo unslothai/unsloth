@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { TranslationKey } from "../../../../i18n/messages.ts";
 import type { PickerFitStatus } from "./media-picker-fit";
 
 export interface FitVerdict {
-  label: string;
+  labelKey: TranslationKey;
   tone: string;
-  hint: string;
+  hintKey: TranslationKey;
 }
 
 export const AMBER = "!text-yellow-600 dark:!text-yellow-400";
@@ -14,46 +15,46 @@ export const ORANGE = "!text-orange-600 dark:!text-orange-300";
 
 /** Over the VRAM Budget but under the card: `_select_gpus` hands it to --fit every time. */
 export const MIGHT_FIT: FitVerdict = {
-  label: "Over budget",
+  labelKey: "composerModelPicker.fit.overBudget",
   tone: AMBER,
-  hint: "Larger than your VRAM Budget allows, so part of it offloads even on an idle GPU. It is still smaller than the card, so raising the budget can keep it resident.",
+  hintKey: "composerModelPicker.fit.overBudgetHint",
 };
 /** Past the card; llama-server never refuses a GGUF on size, --fit offloads. */
 export const OFFLOADS: FitVerdict = {
-  label: "Does not fit",
+  labelKey: "composerModelPicker.fit.doesNotFit",
   tone: ORANGE,
-  hint: "Model may not fit but still works with offloading. Expect slower inference.",
+  hintKey: "composerModelPicker.fit.offloadsHint",
 };
 /** checkVramFit's 75-100% band, the only source of `tight`: fits on the card with no --fit. */
 export const DEVICE_TIGHT: FitVerdict = {
-  label: "Tight fit",
+  labelKey: "composerModelPicker.fit.tightFit",
   tone: AMBER,
-  hint: "Uses nearly all your VRAM, with little headroom for anything else.",
+  hintKey: "composerModelPicker.fit.tightFitHint",
 };
 /** A torch load has no --fit: the pipeline goes wholly on the device. */
 export const WONT_FIT: FitVerdict = {
-  label: "Does not fit",
+  labelKey: "composerModelPicker.fit.doesNotFit",
   tone: ORANGE,
   // "memory", not "VRAM": this also covers diffusion refusals on a shared pool.
-  hint: "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
+  hintKey: "composerModelPicker.fit.wontFitHint",
 };
 
 /** tight/exceeds come only from torch or QLoRA estimates, which never offload. */
 export const VRAM_VERDICT: Record<PickerFitStatus, FitVerdict | null> = {
   fits: null,
   offload: {
-    label: "RAM offloading",
+    labelKey: "composerModelPicker.fit.ramOffloading",
     tone: AMBER,
-    hint: "Might be slower with RAM offloading.",
+    hintKey: "composerModelPicker.fit.ramOffloadingHint",
   },
   marginal: MIGHT_FIT,
   tight: DEVICE_TIGHT,
   partial: OFFLOADS,
   ram: null,
   streamed: {
-    label: "Fits (lookup tables streamed from disk)",
+    labelKey: "composerModelPicker.fit.streamed",
     tone: AMBER,
-    hint: "Fits with its lookup tables streamed from disk, llama.cpp's default for them. Prefill and decode can be slower and vary with disk speed.",
+    hintKey: "composerModelPicker.fit.streamedHint",
   },
   oom: OFFLOADS,
   exceeds: WONT_FIT,

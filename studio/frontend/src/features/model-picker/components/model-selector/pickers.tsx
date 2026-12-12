@@ -920,6 +920,7 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
+  const fitVerdict = status ? VRAM_VERDICT[status] : null;
   const verdict =
     status === "marginal" && unifiedLoadBudgetGb !== null
       ? {
@@ -927,8 +928,12 @@ function VramBadge({
           tone: AMBER,
           hint: t("picker.unifiedTightFitHint"),
         }
-      : status
-        ? VRAM_VERDICT[status]
+      : fitVerdict
+        ? {
+            label: t(fitVerdict.labelKey),
+            tone: fitVerdict.tone,
+            hint: t(fitVerdict.hintKey),
+          }
         : null;
   if (!verdict) return null;
   return (

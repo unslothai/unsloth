@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
 import {
@@ -330,6 +331,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       },
       preStreamRunReservationRef: { current: null },
       toast: { error: () => calls.push("refused") },
+      translate: enText,
       cancelAudioUpload: () => calls.push("cancel-upload"),
       claimThreadCreation: () => calls.push("claim"),
       projectScope: null,

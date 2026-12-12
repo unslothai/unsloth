@@ -1,31 +1,32 @@
 import { HugeiconsIcon } from "@hugeicons/react";
 import { FileUploadIcon } from "@hugeicons/core-free-icons";
+import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { NativeModelDropState } from "../use-native-drop";
 
-function overlayCopy(state: NativeModelDropState): { title: string; description: string } {
+function overlayCopy(state: NativeModelDropState): { title: TranslationKey; description: TranslationKey; reason?: string } {
   if (state.status === "invalid") {
     return {
-      title: "Can't use these files",
-      description:
-        state.reason ?? "Drop a .gguf model, or documents to chat with.",
+      title: "chatExtras.nativeDrop.invalidTitle",
+      description: "chatExtras.nativeDrop.invalidDescription",
+      reason: state.reason ?? undefined,
     };
   }
   if (state.status === "valid" && state.action === "replace") {
     return {
-      title: "Drop to replace model",
-      description: "Current model will unload first.",
+      title: "chatExtras.nativeDrop.replaceTitle",
+      description: "chatExtras.nativeDrop.replaceDescription",
     };
   }
   if (state.status === "valid" && state.action === "load") {
     return {
-      title: "Drop to load model",
-      description: "Adds it as the active chat model.",
+      title: "chatExtras.nativeDrop.loadTitle",
+      description: "chatExtras.nativeDrop.loadDescription",
     };
   }
   return {
-    title: "Drop to add model chip",
-    description: "Review it before loading.",
+    title: "chatExtras.nativeDrop.chipTitle",
+    description: "chatExtras.nativeDrop.chipDescription",
   };
 }
 
@@ -35,7 +36,10 @@ export function NativeModelDropOverlay({ state }: { state: NativeModelDropState 
   const isAutoLoad =
     state.status === "valid" && state.action !== "chip";
   const isInvalid = state.status === "invalid";
-  const { title, description } = overlayCopy(state);
+  const t = useT();
+  const copy = overlayCopy(state);
+  const title = t(copy.title);
+  const description = copy.reason ?? t(copy.description);
 
   return (
     <div

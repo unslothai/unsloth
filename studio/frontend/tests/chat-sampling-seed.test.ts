@@ -170,7 +170,7 @@ test("the panel offers the seed only where the backend reads it", () => {
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
   assert.match(sheet, /const showSeed = modelReadsSamplingSeed\(/);
   // type="number" reports unparsable input as "", which would silently clear the pin.
-  const field = slice(sheet, "{showSeed ? (", 'aria-label="Seed"');
+  const field = slice(sheet, "{showSeed ? (", 'aria-label={t("runSettings.sampling.seed")}');
   const props = field
     .split("\n")
     .map((line) => line.trim())
@@ -206,7 +206,7 @@ test("an over-long entry clamps rather than becoming another number", () => {
 
 test("typing is not rewritten before the entry is finished", () => {
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
-  const field = slice(sheet, "{showSeed ? (", "placeholder=\"Random\"");
+  const field = slice(sheet, "{showSeed ? (", 'placeholder={t("runSettings.sampling.seedPlaceholder")}');
   assert.match(field, /value=\{\s*seedDraft \?\?/);
   assert.match(field, /onChange=\{\(e\) =>\s*setSeedDraft\(/);
   assert.match(field, /if \(seedDraft === null\) return;/);
