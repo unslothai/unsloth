@@ -289,7 +289,6 @@ def _case(rank, world_size, shim):
                 )
             out["reload_dequant_bitwise"] = reloaded
     out["save_left_shards"] = all(hasattr(l.base._parameters["weight"], "to_local") for l in fresh)
-    # An adapter save that writes no frozen 4-bit weight gathers no scales; one that does, gathers them.
     gathers = []
     gather = q.ShardedAbsmax.gather
     q.ShardedAbsmax.gather = lambda self: gathers.append(1) or gather(self)

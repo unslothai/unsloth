@@ -695,8 +695,7 @@ def fsdp2_gathered(
     scales = contextlib.ExitStack()
     try:
         # Sharded 4-bit absmax: whole in its QuantState while rank 0 writes (not for adapter-only
-        # saves, unless they write a frozen 4-bit weight); on the CPU when the packed weights go
-        # there, held by the writer only. Selection is by name and requires_grad, the same on every rank.
+        # saves unless they write a frozen 4-bit weight). Must match on every rank: the gather is collective.
         scales.enter_context(
             _full_absmax(
                 model,
