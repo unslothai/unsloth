@@ -21008,10 +21008,11 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
         is_vulkan_backend: bool = False,
+        checkpoint_bytes: int = 0,
     ) -> Optional[int]:
-        """Windows commit headroom plus page file growth, less other live servers' prompt caches and
-        what ``cmd`` commits without the copy (private host bytes and, as WDDM backs it, GPU memory:
-        _windows_launch_commit_bytes); None off Windows or unread. An unpriced launch (APU, unified
+        """Windows commit headroom plus page file growth, less other live servers' prompt caches,
+        ``checkpoint_bytes`` and what ``cmd`` commits without the copy (private host bytes and, as
+        WDDM backs it, GPU memory: _windows_launch_commit_bytes); None off Windows or unread. An unpriced launch (APU, unified
         memory, unread GPU probe) charges nothing, as the Windows commit pre-checks do."""
         headroom = _windows_host_commit_headroom_mib()
         if headroom is None:
@@ -21019,6 +21020,8 @@ class LlamaCppBackend:
         pagefile = _windows_pagefile_state()
         growth = pagefile.growth_mib if pagefile is not None else 0
         budget = int(headroom) + int(growth) - self._other_sized_cache_mib()
+        # Context checkpoints are private host memory the launch pricing leaves out.
+        budget -= max(0, int(checkpoint_bytes)) // (1024 * 1024)
         try:
             rows = list(detected_gpus or ())
             priced = self._windows_launch_commit_bytes(
@@ -31676,6 +31679,7 @@ class LlamaCppBackend:
                 _rocm_cache_fit: Optional[dict] = None
                 _rocm_cache_state = 0
                 _rocm_copy_growth = 0
+                _rocm_copy_ckpt = 0
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -38110,6 +38114,7 @@ class LlamaCppBackend:
                             )
                             _rocm_cache_fit = _cache_fit
                             _rocm_copy_growth = _peak_growth
+                            _rocm_copy_ckpt = _ckpt_host_bytes
                             _rocm_cache_state = (
                                 _cache_fit["kv_cache_bytes"]
                                 + _cache_fit["mtp_bytes"]
@@ -39978,6 +39983,7 @@ class LlamaCppBackend:
                             shared_gpu_ids = _shared_gpu_ids,
                             integrated_gpu_ids = _vulkan_igpu_ids,
                             is_vulkan_backend = is_vulkan_backend,
+                            checkpoint_bytes = _rocm_copy_ckpt,
                         )
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
                             _copy_peak,

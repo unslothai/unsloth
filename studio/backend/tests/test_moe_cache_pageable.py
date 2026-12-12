@@ -629,6 +629,19 @@ def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypa
         assert launch_mib * MIB + expert + cache_growth + margin <= commit_mib * MIB
 
 
+def test_the_commit_budget_reserves_the_launch_and_its_checkpoints(monkeypatch):
+    # Checkpoints are private host memory the launch pricing leaves out, so the budget takes them.
+    _stub_windows_commit(monkeypatch, 64 * 1024)
+    monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 1024)
+    monkeypatch.setattr(LlamaCppBackend, "_auto_load_mode_unmapped", lambda self, *a, **k: False)
+    budget = LlamaCppBackend()._host_commit_budget_mib
+    launch = _LAUNCH_PRIVATE_MIB + _LAUNCH_GPU_MIB
+    assert budget(["-m", "x"], {}, [(0, 1)], None) == 64 * 1024 - 1024 - launch
+    assert budget(["-m", "x"], {}, [(0, 1)], None, checkpoint_bytes = 6 * GIB) == (
+        64 * 1024 - 1024 - launch - 6 * 1024
+    )
+
+
 def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monkeypatch):
     _windows_hip(monkeypatch)
     _stub_windows_commit(monkeypatch, None)
