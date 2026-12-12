@@ -1149,6 +1149,8 @@ def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
     import os
     import tracemalloc
 
+    if partial and not hasattr(os, "copy_file_range"):
+        pytest.skip("needs os.copy_file_range (Linux)")
     chunk = 64 << 10
     monkeypatch.setattr(sm, "_COPY_CHUNK", chunk, raising = False)
     data = np.random.default_rng(0).integers(0, 256, 16 * chunk + 123, dtype = np.uint8).tobytes()
