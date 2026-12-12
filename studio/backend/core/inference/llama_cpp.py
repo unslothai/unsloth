@@ -9848,6 +9848,32 @@ _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
 _SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 
 
+# A spilled Qwen4 on a weak link with many decode threads: the --fit split's CPU experts beat the expert cache, whose
+# misses cross the link. Link = max gen x current width (width.max reads x16 on an x8 slot); share = routed experts
+# resident. RTX 5060 8 GB, PCIe 3 x8, 64 threads, Qwen4-35B-A3B UD-Q4_K_XL at share 0.11, Studio's 32K plan: CPU experts
+# (ub 2048) decoded 1.35x d0 / 16K and 1.87x chat, 8K prefill 1.53x, over the cache (74% hits). Kept the cache: 5060
+# UD-IQ3_XXS at 0.18 (d0 / 16K 1.15x over CPU experts), RTX 5060 Ti 8 GB on PCIe 4 x8 at 0.12 (1.4x), and the 42-thread
+# RTX 3070 on PCIe 3 x8 (its CPU experts decoded UD-IQ3_XXS at under half the cache's speed).
+_MOE_CACHE_WEAK_LINK_MAX_GBPS = 8.0
+_MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
+_MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
+_PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
+
+
+def _moe_cache_loses_to_cpu_experts(
+    resident_share: Optional[float], link_gbps: Optional[float], decode_threads: Optional[int]
+) -> bool:
+    """Whether a spilled Qwen4's CPU experts beat its expert cache (weak link, little resident, many threads); unpriceable = no."""
+    return (
+        resident_share is not None
+        and resident_share < _MOE_CACHE_WEAK_LINK_MAX_SHARE
+        and link_gbps is not None
+        and link_gbps <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
+        and decode_threads is not None
+        and decode_threads >= _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS
+    )
+
+
 def _moe_cache_share_admits(
     resident_share: Optional[float],
     *,
@@ -16198,6 +16224,44 @@ class LlamaCppBackend:
             return LlamaCppBackend._torch_is_rocm(torch)
         except Exception:
             return False
+
+    @staticmethod
+    def _nvidia_host_link() -> Optional[tuple[float, int]]:
+        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return None
+        if result.returncode != 0:
+            return None
+        best: Optional[tuple[float, int]] = None
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                lanes = int(parts[1])
+                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
+                    lanes = int(parts[2])
+                gen = int(parts[0])
+                gbps = _PCIE_LANE_GBPS[gen] * lanes
+            except (IndexError, KeyError, ValueError):
+                return None
+            best = (gbps, gen) if best is None else max(best, (gbps, gen))
+        return best
 
     @staticmethod
     def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
@@ -30728,6 +30792,8 @@ class LlamaCppBackend:
             _spill_cache_floor_kv: dict[str, bool] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
+            # The expert cache was dropped for the --fit split's CPU experts on a weak link.
+            _weak_link_cpu_experts = False
             _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
@@ -37929,6 +37995,28 @@ class LlamaCppBackend:
                                 "--moe-cache-mib.",
                                 _why,
                             )
+                        elif (
+                            _moe_cache_switch == "auto"
+                            and _moe_share is not None
+                            and _moe_share < _MOE_CACHE_WEAK_LINK_MAX_SHARE
+                            and self._moe_cache_on_any_spill(model_path)
+                            and not self._llama_server_runs_on_rocm(binary)
+                            # Probed only for a small share: one nvidia-smi call.
+                            and _moe_cache_loses_to_cpu_experts(
+                                _moe_share,
+                                (self._nvidia_host_link() or (None, None))[0],
+                                _spilled_decode_threads(n_threads, extra_args),
+                            )
+                        ):
+                            _moe_cache_candidate = False
+                            _weak_link_cpu_experts = True
+                            logger.info(
+                                "MoE cache: an estimated %.0f%% of the routed experts stay on the GPU "
+                                "behind a PCIe link of %.0f GB/s or less; keeping the --fit split's CPU "
+                                "experts without --moe-cache-mib.",
+                                100 * _moe_share,
+                                _MOE_CACHE_WEAK_LINK_MAX_GBPS,
+                            )
                     if _moe_cache_candidate:
                         # Frees no host RAM: experts and cache must fit pinned, counted once.
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
@@ -38167,8 +38255,20 @@ class LlamaCppBackend:
                             int(_PINNED_HOST_SAFE_FRAC * 100),
                         )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
-                        # The cache the full raise counted on is not added: residency decides again.
-                        _partial = _partial_raise(cached = False)
+                        # The cache the full raise counted on is not added: residency decides again,
+                        # except for weak-link CPU experts, which take the full raise (see
+                        # _moe_cache_loses_to_cpu_experts: ub 2048 prefilled 1.6x ub 1024 for 1% decode).
+                        if _weak_link_cpu_experts:
+                            (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                _compute_buffer_pipeline,
+                                _compute_buffer_tensor,
+                            ) = _full_raise
+                            _partial = (_spill_n_ubatch, None)
+                        else:
+                            _partial = _partial_raise(cached = False)
                         if _partial is None:
                             (
                                 n_batch,
@@ -38178,12 +38278,18 @@ class LlamaCppBackend:
                                 _compute_buffer_tensor,
                             ) = _pre_raise
                             self._moe_spill_batch_restore = None
-                        logger.info(
-                            "MoE experts: no expert cache to serve the evicted experts; "
-                            "--ubatch-size %s instead of %s.",
-                            _partial[0] if _partial else "default",
-                            _spill_n_ubatch,
-                        )
+                        if _weak_link_cpu_experts:
+                            logger.info(
+                                "MoE experts: the CPU experts keep --ubatch-size %s.",
+                                _spill_n_ubatch,
+                            )
+                        else:
+                            logger.info(
+                                "MoE experts: no expert cache to serve the evicted experts; "
+                                "--ubatch-size %s instead of %s.",
+                                _partial[0] if _partial else "default",
+                                _spill_n_ubatch,
+                            )
                         if self._moe_cache_on_any_spill(model_path):
                             _spill_mtp_share = _moe_resident_share_now()
                         _raise_rides_cache = False
