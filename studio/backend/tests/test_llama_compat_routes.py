@@ -1160,6 +1160,41 @@ def test_management_load_resolves_a_listed_id_through_studios_load(_no_local_ggu
     assert calls == [("load", QWEN, None, None)]
 
 
+def test_management_load_refuses_a_speech_to_text_model_before_llama_server(
+    monkeypatch, tmp_path, _no_local_gguf
+):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_audio_cpp_models import _gguf_bytes, _put, _snapshot
+    from core.inference import audio_cpp_files
+    from core.inference import audio_cpp_models as acm
+
+    asr = "someone/AudioCPP-Voxtral-GGUF"
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(audio_cpp_files, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: None)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(acm, "_known_audio_cpp_ids", set())
+    acm.forget()
+    gguf = _put(
+        _snapshot(tmp_path, asr), "voxtral-q8_0.gguf", _gguf_bytes(family = "voxtral_realtime")
+    )
+    monkeypatch.setattr(
+        _no_local_gguf, "resolve_local_gguf", lambda *a, **k: (str(gguf), "Q8_0", asr)
+    )
+    row = {"id": asr, "object": "model", "loaded": False}
+    mod, calls = _management(catalog = CATALOG + [row])
+    try:
+        with _client(mod) as c:
+            r = c.post("/models/load", json = {"model": asr})
+    finally:
+        acm.forget()
+    assert r.status_code == 400
+    assert "speech-to-text" in r.json()["detail"]
+    assert "/v1/audio/transcriptions" in r.json()["detail"]
+    assert calls == []
+
+
 def test_management_load_keeps_a_colon_in_an_exact_row_id(_no_local_gguf):
     """An NPU row such as "lemonade:qwen" is the id itself, not a repo with a quant pin."""
     row = {"id": "lemonade:qwen", "object": "model", "loaded": True}

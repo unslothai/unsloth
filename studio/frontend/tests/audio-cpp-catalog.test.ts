@@ -71,6 +71,7 @@ import {
   STT_MODELS,
   STT_PICKER_MODELS,
   sttModelName,
+  sttPickerModels,
   sttModelSize,
   sttModelVariant,
   sttListedQuantDownloaded,
@@ -519,16 +520,38 @@ test("Transcribe's other ASR folders are listed by id, after the keyed models", 
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(
     voiceTab,
-    /STT_PICKER_MODELS\.filter\(\(model\) =>\s*isSttModelLanguageCompatible\(model, language\)/,
+    /pickerModels\.filter\(\(model\) =>\s*isSttModelLanguageCompatible\(model, language\)/,
   );
   // Searching finds them by name too, not only Hub Whisper repos.
   assert.match(
     voiceTab,
-    /STT_PICKER_MODELS\.filter\(\s*\(model\) =>\s*\(sttModelName\(model\)\.toLowerCase\(\)\.includes\(needle\)/,
+    /pickerModels\.filter\(\s*\(model\) =>\s*\(sttModelName\(model\)\.toLowerCase\(\)\.includes\(needle\)/,
   );
   assert.match(voiceTab, /listGgufVariants\(id, hfApiToken\(hfToken\)\)/);
   assert.match(voiceTab, /downloadedModels\.has\(model\)/);
   assert.match(voiceTab, /\{ value: "da-DK", label: "Dansk" \}/);
+});
+
+test("Settings > Voice lists a downloaded audio.cpp ASR repo the curated list does not name", () => {
+  const nemotron = "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF";
+  const picker = sttPickerModels([
+    nemotron,
+    `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`,
+    "audiocpp-qwen3-asr-0.6b",
+    nemotron.toLowerCase(),
+  ]);
+  assert.deepEqual(picker, [...STT_PICKER_MODELS, nemotron]);
+  assert.deepEqual(sttPickerModels([]), STT_PICKER_MODELS);
+  assert.equal(sttEngineForRepoId(nemotron), "audiocpp");
+  assert.ok(isSttModelId(nemotron));
+  assert.equal(normalizeSttModel(nemotron), nemotron);
+  const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
+  assert.match(
+    voiceTab,
+    /status\.audiocpp\?\.downloaded_models \?\? \[\]\)\.filter\(\s*\(model\) => sttEngineFor\(model\) === "audiocpp"/,
+  );
+  assert.match(voiceTab, /audioCppModels=\{audioCppSttModels\}/);
+  assert.match(voiceTab, /sttPickerModels\(audioCppModels\)/);
 });
 
 test("an Audio-page ASR pick sends its quant; other engines and saved keys send none", () => {
