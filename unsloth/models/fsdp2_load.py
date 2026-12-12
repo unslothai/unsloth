@@ -1113,7 +1113,9 @@ def _full_from_chunks(
     size = math.ceil(rows / world)
     tail = tuple(info["shape"][1:])
     row_bytes = max(1, math.prod(tail) * local.element_size())
-    step = max(1, min(size, _GATHER_SLICE_BYTES // row_bytes)) if size else 1
+    # The whole slice gather (world pieces) fits in about _GATHER_SLICE_BYTES, not each rank's piece: 8 ranks held
+    # 8 x 64 MiB of receive buffers per slice next to the full table. At least one row per rank.
+    step = max(1, min(size, _GATHER_SLICE_BYTES // (row_bytes * world))) if size else 1
     comm = local.device  # the group's device: every slice is gathered there
     target = comm if device is None else torch.device(device)
     if (
@@ -1126,14 +1128,23 @@ def _full_from_chunks(
         _release_cached(comm)
     full = torch.empty((rows,) + tail, dtype = local.dtype, device = target)
     group = mesh.get_group()
+    # NCCL's list all_gather receives into a flat buffer of its own, then copies out: gather straight into one.
+    packed = comm.type == "cuda" and "nccl" in str(dist.get_backend(group))
+    # all_gather_single: the newer name (torch 2.14 deprecates all_gather_into_tensor).
+    gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
     for start in range(0, size, step):
         n = min(step, size - start)
         piece = torch.zeros((n,) + tail, dtype = local.dtype, device = comm)
         have = max(0, min(n, local.shape[0] - start))
         if have:
             piece[:have].copy_(local[start : start + have])
-        pieces = [torch.empty_like(piece) for _ in range(world)]
-        dist.all_gather(pieces, piece, group = group)
+        if packed:
+            pieces = piece.new_empty((world * n,) + tail)
+            gather_into(pieces, piece, group = group)
+            pieces = pieces.split(n)
+        else:
+            pieces = [torch.empty_like(piece) for _ in range(world)]
+            dist.all_gather(pieces, piece, group = group)
         for r, got in enumerate(pieces):
             first = r * size + start
             keep = min(n, rows - first)
