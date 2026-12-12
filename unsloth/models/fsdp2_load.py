@@ -1058,7 +1058,7 @@ _BYTE_GATHER_DTYPES = tuple(
     if hasattr(torch, n)
 )
 
-# Rows per all-gather slice of a replicated chunk: about this many bytes per rank.
+# Rows per all-gather slice of a replicated chunk: about this many bytes received per slice, all ranks together.
 _GATHER_SLICE_BYTES = 64 << 20
 
 
