@@ -4773,7 +4773,6 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
         kept = grad.gather(-1, index).squeeze(-1)
         grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
         if not torch.is_grad_enabled():
-            # A row is masked only when every upstream grad is zero there (see _vocab_logp_grad).
             idle = (grad_entropy == 0) if grad_logp is None else (grad_logp == 0)
             if grad_logp is not None and grad_entropy is not None:
                 idle = idle & (grad_entropy == 0)

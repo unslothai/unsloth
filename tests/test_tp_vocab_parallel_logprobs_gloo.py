@@ -408,7 +408,6 @@ def _case_scorers(rank, world, tmp, head):
     (-(p64.exp() * p64).sum()).backward()
     out["entropy_grad"] = (z.grad.double(), z64.grad[:, rank * width : (rank + 1) * width])
 
-    # A masked row (zero upstream grad) with nonfinite logits must not reach the logits grad.
     masked_rows = []
     for bad in (float("nan"), float("inf"), float("-inf")):
         for terms in ("logp", "entropy", "both"):
