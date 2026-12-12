@@ -813,6 +813,21 @@ class AdamW4bit(torch.optim.Optimizer):
         bump_versions([it[0] for it in items])
         self.kernel_calls += 1
 
+    def _launch_4bit(self, chunk_items):
+        try:
+            self._step_launch(chunk_items)
+        except Exception as error:
+            # Compile errors raise before the launch, so no state was written yet.
+            if not _launch_failed(error):
+                raise
+            if self._use_triton:
+                print(
+                    f"Unsloth: AdamW4bit Triton kernels failed ({type(error).__name__}); using the torch path."
+                )
+            self._use_triton = False
+            for p, g, st, gi, index in chunk_items:
+                self._step_one(p, g, st, self.param_groups[gi], index)
+
     def _step_launch_32bit(self, items):
         from ..kernels.adamw_4bit import MultiTensorPlan32bit
         from ..kernels.adam8bit_blockwise import bump_versions
@@ -852,14 +867,11 @@ class AdamW4bit(torch.optim.Optimizer):
         bump_versions([it[0] for it in items])
         self.kernel_32bit_calls = getattr(self, "kernel_32bit_calls", 0) + 1
 
-    def _multi_32bit_on(self):
-        return self._use_triton and self._use_multi and not self.__dict__.get("_no_multi_32bit")
-
     def _overlap_positions(self):
         """Positions (among weights with a gradient, in step order) of weights sharing bytes with another one,
-        repeats included. The float32-state launch runs after the loop, so such a weight stays on the per-weight
-        path to keep its update in step order. Swept again only when a pointer or size changes.
-        None (no float32-state batch this step) when a weight has no addressable storage."""
+        repeats included, across both state kinds. The batched launches run after the loop, so such a weight steps
+        alone, in step order. Swept again only when a pointer, shape or stride changes (set_ can restride a view
+        in place). None (no float32-state batch this step) when a weight has no addressable storage."""
         try:
             local = [
                 p if type(p) in _PLAIN_TENSORS else _local(p)
@@ -867,7 +879,13 @@ class AdamW4bit(torch.optim.Optimizer):
                 for p in group["params"]
                 if p.grad is not None
             ]
-            key = tuple((t.data_ptr(), t.nbytes) for t in local)
+            # A contiguous tensor's span is its pointer and size; any other's also needs its shape and stride.
+            key = tuple(
+                (t.data_ptr(), t.nbytes)
+                if t.is_contiguous()
+                else (t.data_ptr(), t.shape, t.stride())
+                for t in local
+            )
             cached = self.__dict__.get("_overlap_cache")
             if cached is not None and cached[0] == key:
                 return cached[1]
@@ -903,7 +921,13 @@ class AdamW4bit(torch.optim.Optimizer):
             ),
         )
         outer = []  # DTensor weights: their versions advance too (autograd may have saved the DTensor itself)
-        overlap = self._overlap_positions() if self._multi_32bit_on() else None
+        # Traced (torch.compile) steps skip the pointer sweep, which Dynamo cannot trace: float32-state weights then
+        # step one by one.
+        overlap = (
+            self._overlap_positions()
+            if self._use_triton and not torch.compiler.is_compiling()
+            else None
+        )
         pos = -1
         for gi, group in enumerate(self.param_groups):
             for p in group["params"]:
@@ -953,6 +977,10 @@ class AdamW4bit(torch.optim.Optimizer):
                         tuple(group["betas"]),
                         group["eps"],
                     )
+                    if overlap is not None and pos in overlap:
+                        # Shares bytes with another stepped weight: launch now, in step order.
+                        self._launch_4bit([(p, g, st, gi, index)])
+                        continue
                     if not self._use_multi:
                         key += (id(p),)
                     batches.setdefault(key, []).append((p, g, st, gi, index))
@@ -1001,20 +1029,7 @@ class AdamW4bit(torch.optim.Optimizer):
             groups = sorted({it[3] for it in items})
             for k in range(0, len(groups), _MAX_GROUPS):
                 chunk = set(groups[k : k + _MAX_GROUPS])
-                chunk_items = [item for item in items if item[3] in chunk]
-                try:
-                    self._step_launch(chunk_items)
-                except Exception as error:
-                    # Compile errors raise before the launch, so no state was written yet.
-                    if not _launch_failed(error):
-                        raise
-                    if self._use_triton:
-                        print(
-                            f"Unsloth: AdamW4bit Triton kernels failed ({type(error).__name__}); using the torch path."
-                        )
-                    self._use_triton = False
-                    for p, g, st, gi, index in chunk_items:
-                        self._step_one(p, g, st, self.param_groups[gi], index)
+                self._launch_4bit([item for item in items if item[3] in chunk])
         if outer:
             _bump_versions(outer)
         return loss
