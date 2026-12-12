@@ -334,13 +334,19 @@ precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux o
 Strata uses its native release on Windows x64 and Linux x86_64.
 On Windows and Linux it requires a supported NVIDIA or AMD GPU. For Qwen4-35B-A3B,
 the pinned Strata release includes the Qwen4 optimizations and recognizes the
-UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds. Other quantizations may
-require the default engine. To use Strata, install it under **Settings > System >
+UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds, and ISTA-DASLab's GSQ-RCO
+IQ2_S, IQ3_XXS and IQ3_S builds (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`). Other
+quantizations may require the default engine. To use Strata, install it under **Settings > System >
 Inference engines**, then select it when loading the GGUF.
 
 Strata limits:
-- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
-  a local copy of these files ("not a model size Strata knows"), even an identical one.
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF` or
+  `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`). Strata 0.2.29 rejects a local copy of these
+  files ("not a model size Strata knows"), even an identical one, and other makers' builds
+  such as huihui-ai's GSQ-RCO copies.
+- A build published as file 1 of 2 without its n-gram table gets a table Unsloth finds in
+  the Hugging Face cache or in Strata's folders, linked beside it as file 2, so Strata checks
+  the whole set. With none on the computer, the load says which file to download.
 - The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
   plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from
   the Hugging Face cache. Later loads reuse it; the first load needs the network.
