@@ -114,9 +114,7 @@ def _pin_budget_bytes():
 
 
 class _PinCharges(dict):
-    """(param, key) -> pinned bytes with a running total, so admission never re-sums every charge.
-
-    Layerwise optimizers share one table; every write goes through these methods."""
+    """Pinned bytes per (param, key); `total` is exact only while every write goes through these methods."""
 
     __slots__ = ("total",)
 
