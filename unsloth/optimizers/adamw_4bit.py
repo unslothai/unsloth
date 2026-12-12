@@ -418,12 +418,41 @@ def _step_32bit_torch(
     seed,
     base = 0,
 ):
+    # CPU embeddings with embedding_bits=32 can dwarf all the packed parameters.
+    # Keep the same global BF16 rounding stream across the local tiles.
+    tile = 1 << 18
+    if (
+        p.device.type == "cpu"
+        and p.numel() > tile
+        and not torch.compiler.is_compiling()
+        and all(t.is_contiguous() for t in (p, g, m, v))
+    ):
+        for start in range(0, p.numel(), tile):
+            part = slice(start, start + tile)
+            _step_32bit_torch(
+                p.view(-1)[part],
+                g.view(-1)[part],
+                m.view(-1)[part],
+                v.view(-1)[part],
+                b1,
+                b2,
+                eps,
+                wd_factor,
+                step_size,
+                inv_sqrt_bc2,
+                seed,
+                base + start,
+            )
+        return
     gg = g.float()
     m.mul_(b1).add_(gg, alpha = 1.0 - b1)
     v.mul_(b2).addcmul_(gg, gg, value = 1.0 - b2)
     x = p.float() * wd_factor - step_size * m / (v.sqrt() * inv_sqrt_bc2 + eps)
-    idx = torch.arange(base, base + p.numel(), dtype = torch.int64, device = p.device)
-    _round_to(p, x, idx.view(p.shape), seed)
+    if p.dtype == torch.bfloat16:
+        idx = torch.arange(base, base + p.numel(), dtype = torch.int64, device = p.device)
+        _round_to(p, x, idx.view(p.shape), seed)
+    else:
+        p.copy_(x)
 
 
 _DTENSOR = []
