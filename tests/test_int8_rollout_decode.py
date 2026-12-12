@@ -78,6 +78,35 @@ def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split,
 
 
 @cuda
+@pytest.mark.parametrize("N", [160, 256])
+@pytest.mark.parametrize("rank", [8, 16, 64])
+@pytest.mark.parametrize("split", [2, 4])
+def test_split_k_lora_partial_written_by_its_own_program(monkeypatch, N, rank, split):
+    # The split-K X @ A^T partial comes from one extra program per split; a NaN workspace shows a missing one.
+    int8_lora = _int8_lora()
+    from unsloth.kernels import int8_decode
+
+    empty = torch.empty
+
+    def nan_empty(*args, **kwargs):
+        t = empty(*args, **kwargs)
+        return t.fill_(float("nan")) if t.dtype == torch.float32 else t
+
+    monkeypatch.setattr(int8_decode.torch, "empty", nan_empty)
+    dtype = _dtype()
+    torch.manual_seed(0)
+    K = 1024
+    wq, ws = int8_lora.quantize_weight(torch.randn(N, K, device = "cuda", dtype = dtype) * 0.02)
+    X = torch.randn(8, K, device = "cuda", dtype = dtype)
+    A = torch.randn(rank, K, device = "cuda", dtype = dtype) * 0.02
+    B = torch.randn(N, rank, device = "cuda", dtype = dtype) * 0.02
+    y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = (64, 4, split, 3)).float()
+    ref = _reference(X, wq, ws, A, B, 2.0)
+    assert torch.isfinite(y).all()
+    assert ((y - ref).norm() / ref.norm()).item() < 4e-3
+
+
+@cuda
 def test_decode_linear_for_state_writes_out_and_rejects():
     int8_lora = _int8_lora()
     from unsloth.kernels import int8_decode
