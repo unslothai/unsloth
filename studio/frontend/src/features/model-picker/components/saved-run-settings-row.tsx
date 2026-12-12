@@ -195,6 +195,7 @@ export function RunSettingsPicker({
           <button
             type="button"
             aria-label={t("modelConfigPage.savedSettings.pickerLabel")}
+            data-run-settings-picker=""
             className="flex h-9 w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--foreground)_calc(15%*var(--contrast-edge-gain,1)),transparent)] bg-background px-3.5 text-left text-ui-13 font-medium text-foreground outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
           >
             <span className="min-w-0 truncate">
@@ -303,6 +304,7 @@ export function RunSettingsPicker({
         <button
           type="button"
           aria-label={t("modelConfigPage.savedSettings.renameThis")}
+          data-run-settings-rename=""
           title={t("common.rename")}
           disabled={disabled}
           onClick={onEditName}

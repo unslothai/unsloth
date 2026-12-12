@@ -5472,15 +5472,15 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	row-gap: calc(10px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer] :is(
-		button[aria-label="Run settings for this model"],
-		button[aria-label="Rename this setting"],
+		[data-run-settings-picker],
+		[data-run-settings-rename],
 		[data-run-settings-name],
 		[data-slot="button"]
 	) {
 	height: calc(32px * var(--ui-space-scale, 1));
 	padding-block: 0;
 }
-.composer-run-settings [data-pinned-footer] button[aria-label="Rename this setting"] {
+.composer-run-settings [data-pinned-footer] [data-run-settings-rename] {
 	width: calc(32px * var(--ui-space-scale, 1));
 }
 .composer-run-settings [data-pinned-footer]::before {

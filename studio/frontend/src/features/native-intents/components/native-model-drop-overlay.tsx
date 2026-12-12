@@ -31,12 +31,12 @@ function overlayCopy(state: NativeModelDropState): { title: TranslationKey; desc
 }
 
 export function NativeModelDropOverlay({ state }: { state: NativeModelDropState }) {
+  const t = useT();
   if (state.status === "attach") return null;
   const isIdle = state.status === "idle";
   const isAutoLoad =
     state.status === "valid" && state.action !== "chip";
   const isInvalid = state.status === "invalid";
-  const t = useT();
   const copy = overlayCopy(state);
   const title = t(copy.title);
   const description = copy.reason ?? t(copy.description);
