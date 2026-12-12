@@ -9437,11 +9437,9 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
+# Opt-in only (on = 1): misses the CPU computes are never admitted to the cache, so on a 12 GB RTX 3060
+# (PCIe 3, Qwen4 UD-IQ4_NL) the hit rate fell from 90% to 55% and decode lost 15-30% with or without MTP.
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Gen cap as well as GB/s: PCIe 4 x8 (15.75 GB/s) lost decode at share 1 on every host measured.
-_MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
-_MOE_CACHE_CPU_SHARE_MAX_LINK_GEN = 3
-_PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9728,8 +9726,6 @@ def _moe_cache_cpu_share_tokens(
     cmd: Sequence[str],
     caps: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, str]] = None,
-    link_gbps: Optional[float] = None,
-    link_gen: Optional[int] = None,
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
@@ -9742,18 +9738,9 @@ def _moe_cache_cpu_share_tokens(
     if str(source_env.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE") or "").strip():
         return []
     raw = (source_env.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
-    if raw in _MOE_SWITCH_OFF:
+    if raw in _MOE_SWITCH_OFF or raw in ("", "auto"):
         return []
-    if raw in ("", "auto"):
-        if (
-            link_gbps is None
-            or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS
-            or link_gen is None
-            or link_gen > _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN
-        ):
-            return []
-        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
-    elif raw in _MOE_SWITCH_ON:
+    if raw in _MOE_SWITCH_ON:
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
     try:
         share = float(raw)
@@ -14539,44 +14526,6 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
-
-    @staticmethod
-    def _nvidia_host_link() -> Optional[tuple[float, int]]:
-        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
-        try:
-            from utils.hardware import gpu_query
-            result = gpu_query.run_nvidia_smi(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-        except Exception as e:
-            logger.debug("PCIe link query failed: %s", e)
-            return None
-        if result.returncode != 0:
-            return None
-        best: Optional[tuple[float, int]] = None
-        for line in (result.stdout or "").strip().splitlines():
-            parts = [p.strip() for p in line.split(",")]
-            try:
-                lanes = int(parts[1])
-                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
-                    lanes = int(parts[2])
-                gen = int(parts[0])
-                gbps = _PCIE_LANE_GBPS[gen] * lanes
-            except (IndexError, KeyError, ValueError):
-                return None
-            best = (gbps, gen) if best is None else max(best, (gbps, gen))
-        return best
 
     def _auto_dflash_spill_expected(
         self,
@@ -39728,10 +39677,7 @@ class LlamaCppBackend:
                     # Measured on NVIDIA CUDA only.
                     _cpu_share = []
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
-                        _link_gbps, _link_gen = self._nvidia_host_link() or (None, None)
-                        _cpu_share = _moe_cache_cpu_share_tokens(
-                            cmd, server_caps, link_gbps = _link_gbps, link_gen = _link_gen
-                        )
+                        _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
