@@ -127,6 +127,9 @@ def main():
     vg.SamplingParams = SP
     for g, _ in arms.values():
         g["SamplingParams"] = SP
+        # TRL 0.28 to 0.29 read vllm.__version__ inside generate; the module name is unset without vLLM.
+        g.setdefault("vllm", types.SimpleNamespace(__version__ = "0.11.0"))
+        g.setdefault("StructuredOutputsParams", SP)
 
     def make_self(case):
         # Attributes this TRL release reads that the colocated path does not need default to None.

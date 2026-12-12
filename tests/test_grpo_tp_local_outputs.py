@@ -165,6 +165,14 @@ def test_real_trl_generate_tensor_parallel_gloo(tmp_path, nproc, counts):
         found = False
     if not found:
         pytest.skip("this TRL has no trl.generation.vllm_generation (TRL < 0.28)")
+    if len(set(counts.split(","))) > 1:
+        import inspect
+
+        from trl.generation.vllm_generation import VLLMGeneration
+        if "gathered_prompts[:local_rank_in_group]" not in inspect.getsource(
+            VLLMGeneration.generate
+        ):
+            pytest.skip("this TRL slices by rank * orig_size, so TP ranks always hold equal counts")
     env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TP_COUNTS = counts)
     cmd = [
         sys.executable,
