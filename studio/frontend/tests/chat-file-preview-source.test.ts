@@ -3,7 +3,12 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatFilePreviewSource, inlineImageExceedsLimit } from "../src/features/chat/lib/chat-file-preview-source.ts";
+import {
+  MAX_TEXT_PREVIEW_BYTES,
+  chatFilePreviewKind,
+  chatFilePreviewSource,
+  inlineImageExceedsLimit,
+} from "../src/features/chat/lib/chat-file-preview-source.ts";
 import type { ChatFile } from "../src/features/chat/lib/chat-files.ts";
 
 const image: ChatFile = { id: "img", kind: "image", name: "view.png", messageId: null, prompt: null };
@@ -43,4 +48,26 @@ test("inline previews accept images at the byte limit and reject larger payloads
     assert.equal(inlineImageExceedsLimit(source, bytes), false);
     assert.equal(inlineImageExceedsLimit(source, bytes - 1), true);
   }
+});
+
+test("the Files popover previews images, snippets, pages and readable sandbox files only", () => {
+  const sandbox = (name: string, sizeBytes?: number) =>
+    chatFilePreviewKind({
+      ...image,
+      kind: "file",
+      name,
+      sizeBytes,
+      sandbox: { sessionId: "chat", name },
+    });
+  assert.equal(chatFilePreviewKind({ ...image, sandbox: { sessionId: "chat", name: "a.png" } }), "image");
+  assert.equal(chatFilePreviewKind({ ...image, kind: "code", text: "x = 1" }), "text");
+  assert.equal(chatFilePreviewKind({ ...image, kind: "html", text: "<p></p>" }), "html");
+  assert.equal(sandbox("game.html"), "html");
+  assert.equal(sandbox("nested/train.py"), "text");
+  assert.equal(sandbox("notes.md", MAX_TEXT_PREVIEW_BYTES), "text");
+  assert.equal(sandbox("huge.log", MAX_TEXT_PREVIEW_BYTES + 1), null);
+  assert.equal(sandbox("model.gguf"), null);
+  assert.equal(sandbox("archive.zip"), null);
+  // An image the loader refuses (an SVG) is not read as text either.
+  assert.equal(chatFilePreviewKind({ ...image, kind: "image", dataUrl: "data:image/svg+xml,<svg/>" }), null);
 });
