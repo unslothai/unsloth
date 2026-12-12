@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The Ulysses all-to-all sends a rank-major (one row) input as is, and the reverse exchange returns its receive
-buffer: no staging copy there, the same values and gradients. CPU gloo ranks."""
+"""Ulysses all-to-all: a rank-major input is sent as is and the reverse exchange returns its receive buffer."""
 
 import torch
 import torch.distributed as dist
@@ -31,7 +30,6 @@ def _worker(rank, world):
         back = U._all_to_all(y, 2, 1, None)
         assert back.data_ptr() == seen[-1][1]
         assert torch.equal(back, x)
-        # Values against the full tensor, and gradients through autograd.
         full = torch.randn(1, 2 * world, 3 * world, 4, dtype = torch.float64)
         local = full[:, :, rank * 3 : (rank + 1) * 3].clone().requires_grad_(True)
         out = U.seq_to_head(local, None)
