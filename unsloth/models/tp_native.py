@@ -4753,19 +4753,36 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 None,
                 None,
             )
-        # (z - m) - log_s: m + log_s would round log_s away on a confident row.
-        log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
-        p = torch.exp(log_p)
         index = local_target.unsqueeze(-1)
-        grad = torch.zeros_like(z)
+        if torch.is_grad_enabled():
+            # Double backward: keep ops out of place so autograd can differentiate them.
+            # (z - m) - log_s: m + log_s would round log_s away on a confident row.
+            log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
+            p = torch.exp(log_p)
+            grad = torch.zeros_like(z)
+            if grad_logp is not None:
+                grad = grad - p * grad_logp.unsqueeze(-1)
+            if grad_entropy is not None:
+                plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
+                grad = grad - plogp * grad_entropy.unsqueeze(-1)
+        else:
+            log_p = z - m.unsqueeze(-1)
+            log_p.sub_(log_s.unsqueeze(-1))
+            p = torch.exp(log_p)
+            plogp = log_p.add_(entropy.unsqueeze(-1)).mul_(p)
+            plogp.masked_fill_((p > 0).logical_not_(), 0.0).mul_(grad_entropy.unsqueeze(-1))
+            # 0 - x (not -x) keeps the sign of zero.
+            if grad_logp is None:
+                grad = torch.sub(plogp.new_zeros(()), plogp, out = plogp)
+            else:
+                grad = torch.sub(p.new_zeros(()), p.mul_(grad_logp.unsqueeze(-1)), out = p)
+                grad.sub_(plogp)
+            del log_p, p, plogp
         target_grad = torch.zeros_like(logp)
         if grad_logp is not None:
-            grad = grad - p * grad_logp.unsqueeze(-1)
             # 1 - p_t as -expm1(log p_t): 1 - p_t rounds to 0 for a confident target.
             target_grad = target_grad + grad_logp * -torch.expm1(logp)
         if grad_entropy is not None:
-            plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
-            grad = grad - plogp * grad_entropy.unsqueeze(-1)
             p_t = torch.exp(logp)
             target_grad = target_grad - grad_entropy * torch.where(
                 p_t > 0, p_t * (logp + entropy), 0.0
@@ -4967,6 +4984,16 @@ def vocab_parallel_head_for(weight):
     return matches[0]
 
 
+def _gather_vocab_rows(weight, group):
+    import torch.distributed._functional_collectives as funcol
+
+    # all_gather_tensor warns on newer torch, so prefer all_gather_single when present.
+    gather = getattr(funcol, "all_gather_single", None) or funcol.all_gather_tensor
+    out = gather(weight.contiguous(), 0, group)
+    wait = getattr(out, "wait", None)
+    return wait() if callable(wait) else out
+
+
 def vocab_parallel_full_weight(
     head,
     dtype = None,
@@ -4991,6 +5018,9 @@ def vocab_parallel_full_weight(
             B = _local(head.lora_B[adapter].weight).float()
             W = W + (B @ A) * head.scaling[adapter]
     VOCAB_PARALLEL_CALLS["weight_gather"] += 1
+    if not torch.is_grad_enabled():
+        return _gather_vocab_rows(W, group)
+    # Column-major weight suits backward GEMMs (row-major measured slower).
     return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
 
 
@@ -8765,10 +8795,26 @@ def _tp_ownership(trainer):
     return out
 
 
-def _optimizer_local_state(optimizer):
+def _shared_low_bit_state(optimizer):
+    """Shared state_dict() for both files; None for other optimizers, or hooks/overrides expecting a call per file."""
     from .fsdp2_native import _inner_optimizer
 
-    state_dict = _inner_optimizer(optimizer).state_dict()
+    inner = _inner_optimizer(optimizer)
+    if (
+        getattr(type(inner), "_unsloth_exports_local_shards", False) is not True
+        or getattr(inner, "_optimizer_state_dict_pre_hooks", None)
+        or getattr(inner, "_optimizer_state_dict_post_hooks", None)
+        or "state_dict" in vars(inner)
+    ):
+        return None
+    return inner.state_dict()
+
+
+def _optimizer_local_state(optimizer, state_dict = None):
+    from .fsdp2_native import _inner_optimizer
+
+    if state_dict is None:
+        state_dict = _inner_optimizer(optimizer).state_dict()
     dtensors, state = [], {}
     for index, entry in state_dict["state"].items():
         out = {}
@@ -8877,23 +8923,23 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         for name, p in self.model.named_parameters()
         if p.requires_grad
     }
+    optimizer = getattr(self, "optimizer", None)
+    shared = _shared_low_bit_state(optimizer) if optimizer is not None else None
     payload = {
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
         # Outside "layout" so an older Unsloth still resumes this checkpoint.
         "ownership": _tp_ownership(self),
-        "optimizer": _optimizer_local_state(self.optimizer)
-        if getattr(self, "optimizer", None) is not None
-        else None,
+        "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
 
     portable, why = (
-        portable_optimizer_state(self.model, self.optimizer)
-        if getattr(self, "optimizer", None) is not None
+        portable_optimizer_state(self.model, optimizer, state_dict = shared)
+        if optimizer is not None
         else (None, None)
     )
 

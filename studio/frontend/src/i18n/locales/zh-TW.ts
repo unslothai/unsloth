@@ -984,6 +984,11 @@ export const zhTW = {
     showInChat: "在聊天中顯示",
     download: "下載 {name}",
     saveFailed: "無法儲存 {name}。",
+    sortAndFilter: "排序與篩選",
+    allTypes: "所有類型",
+    editedOnly: "僅已編輯的檔案",
+    edited: "已編輯",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "很高興見到您",
@@ -1750,6 +1755,10 @@ export const zhTW = {
         openMcpServers: {
           label: "MCP 伺服器",
           description: "為此聊天設定 MCP 伺服器",
+        },
+        openChatFiles: {
+          label: "聊天檔案",
+          description: "顯示此聊天中的檔案",
         },
         logOut: {
           label: "登出",

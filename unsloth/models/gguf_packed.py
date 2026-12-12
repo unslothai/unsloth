@@ -6095,10 +6095,11 @@ def write_gguf_dense_base(
             continue
         if release_dtypes and value.is_floating_point():
             value = value.to(inkling2_release_dtype(name, dtype))
-        value = value.contiguous().cpu()
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:
+            # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
             flush()
+        value = value.contiguous().cpu()
         shard[name] = value
         size += nbytes
         total += nbytes

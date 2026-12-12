@@ -1033,6 +1033,11 @@ export const fa = {
     showInChat: "نمایش در گفتگو",
     download: "دانلود {name}",
     saveFailed: "ذخیرهٔ {name} ممکن نشد.",
+    sortAndFilter: "مرتب‌سازی و فیلتر",
+    allTypes: "همه انواع",
+    editedOnly: "فقط فایل‌های ویرایش‌شده",
+    edited: "ویرایش‌شده",
+    resultCount: "{count} از {total}",
   },
   welcome: {
     goodToSeeYou: "از دیدنتان خوشحالیم",
@@ -1826,6 +1831,10 @@ export const fa = {
         openMcpServers: {
           label: "سرورهای MCP",
           description: "پیکربندی سرورهای MCP برای این گفتگو",
+        },
+        openChatFiles: {
+          label: "فایل‌های گفتگو",
+          description: "نمایش فایل‌های این گفتگو",
         },
         logOut: {
           label: "خروج",

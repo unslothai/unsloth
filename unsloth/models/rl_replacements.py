@@ -5092,29 +5092,48 @@ def _unsloth_vllm_merged_weight(module, weight):
     # unmerge_adapter would round twice in place and drift the frozen base every sync.
     weight = _unsloth_vllm_full_tensor(weight)
     merged = None
+    owned = False
     if not getattr(module, "disable_adapters", False) and not getattr(module, "merged", False):
         for adapter in module.active_adapters:
             lora_A = module.lora_A[adapter] if adapter in module.lora_A else None
+            fresh = False
             if isinstance(lora_A, torch.nn.Linear) and adapter in module.lora_B:
                 lora_B = _unsloth_vllm_full_tensor(module.lora_B[adapter].weight)
                 delta = lora_B.float() @ _unsloth_vllm_full_tensor(lora_A.weight).float()
-                delta = delta * module.scaling[adapter]
+                scale = module.scaling[adapter]
+                # In place is safe: matmul saves only its inputs for backward, not the product.
+                fresh = isinstance(scale, (int, float)) and delta.dtype == torch.float32
+                delta = delta.mul_(scale) if fresh else delta * scale
                 if getattr(module, "fan_in_fan_out", False):
                     delta = delta.T
+                    fresh = False
             elif adapter in module.lora_A or adapter in getattr(module, "lora_embedding_A", {}):
                 delta = _unsloth_vllm_full_tensor(module.get_delta_weight(adapter)).float()
             else:
                 continue
             device = weight.device if weight.device.type != "cpu" else delta.device
-            delta = delta.to(device).reshape(weight.shape)
-            merged = delta if merged is None else merged + delta.to(merged.device)
+            moved = delta.to(device).reshape(weight.shape)
+            fresh = fresh and moved.data_ptr() == delta.data_ptr()
+            delta = moved
+            if merged is None:
+                merged, owned = delta, fresh
+            else:
+                merged = merged + delta.to(merged.device)
+                owned = merged.dtype == torch.float32
     if merged is None:
         base = getattr(module, "base_layer", None)
         state = base.__dict__.get("_unsloth_fp8_lora") if base is not None else None
         if state is not None and weight.device != state.device:
             return weight.data.to(state.device)
         return weight.data
-    return (weight.to(merged.device).float() + merged).to(weight.dtype)
+    weight = weight.to(merged.device)
+    if (
+        owned
+        and weight.shape == merged.shape
+        and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
+    ):
+        return merged.add_(weight).to(weight.dtype)
+    return (weight.float() + merged).to(weight.dtype)
 
 
 def _unsloth_vllm_tuner_groups(model):

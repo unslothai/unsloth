@@ -939,6 +939,11 @@ export const ko = {
     showInChat: "채팅에서 보기",
     download: "{name} 다운로드",
     saveFailed: "{name}을(를) 저장할 수 없습니다.",
+    sortAndFilter: "정렬 및 필터",
+    allTypes: "모든 유형",
+    editedOnly: "편집한 파일만",
+    edited: "편집됨",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "반가워요",
@@ -1691,6 +1696,10 @@ export const ko = {
         openMcpServers: {
           label: "MCP 서버",
           description: "이 채팅의 MCP 서버를 설정합니다",
+        },
+        openChatFiles: {
+          label: "채팅 파일",
+          description: "이 채팅의 파일 보기",
         },
         logOut: {
           label: "로그아웃",

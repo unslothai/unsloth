@@ -124,6 +124,60 @@ def test_build_matrix_hands_off_assets_without_release_credentials():
     assert not any("gh release edit" in step.get("run", "") for step in publish["steps"])
 
 
+def test_windows_installer_starts_with_the_matrix_and_gates_on_both_windows_legs():
+    """The packager queues beside the build matrix instead of after its slowest leg, so its
+    wait step is the only thing standing between a failed Windows leg and a signed bundle."""
+    workflow = _workflow()
+    build = workflow["jobs"]["build"]
+    installer = workflow["jobs"]["windows-installer"]
+    publish = workflow["jobs"]["publish-release"]
+
+    assert installer["needs"] == ["prepare-version"]
+    assert installer["permissions"] == {"contents": "read", "actions": "read"}
+
+    wait = next(
+        step for step in installer["steps"] if step.get("name") == "Wait for the Windows builds"
+    )
+    assert wait["shell"] == "bash"
+    wait_run = wait["run"]
+    windows_legs = {
+        f"Build {entry['label']}"
+        for entry in build["strategy"]["matrix"]["include"]
+        if entry["platform"] == "windows-latest"
+    }
+    assert windows_legs == {"Build Windows (x64)", "Build Windows (ARM64)"}
+    for leg in windows_legs:
+        assert f"'{leg}'" in wait_run, leg
+    assert "refusing to package, these build jobs did not succeed" in wait_run
+    assert "refusing to package without confirming they ran" in wait_run
+
+    loop_body = _poll_loop_body(wait_run)
+    assert "actions/runs/${GITHUB_RUN_ID}/jobs" in loop_body, wait_run
+    assert re.search(r'!=\s*"completed"', loop_body), wait_run
+    assert re.search(r'!=\s*"success"', loop_body), wait_run
+    assert re.search(r"^\s*sleep\b", loop_body, re.MULTILINE), wait_run
+    assert re.search(r"^\s*break\b", loop_body, re.MULTILINE), wait_run
+
+    # It must clear before the native installers are downloaded or anything is signed.
+    names = [step.get("name") for step in installer["steps"]]
+    download = next(
+        index
+        for index, step in enumerate(installer["steps"])
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert names.index("Wait for the Windows builds") < download, names
+    assert names.index("Wait for the Windows builds") < names.index(
+        "Package and sign both architectures"
+    )
+
+    # publish-release now sees the packager's job record from the start and gates on it directly.
+    publish_wait = next(
+        step for step in publish["steps"] if step.get("name") == "Wait for the build matrix"
+    )["run"]
+    assert "'Package Windows installer'" in publish_wait
+    assert installer["name"] == "Package Windows installer"
+
+
 def test_post_publish_scan_job_holds_no_release_credentials():
     """virustotal-scan uploads release assets to a third party, so it must hold no release token."""
     scan = _workflow()["jobs"]["virustotal-scan"]

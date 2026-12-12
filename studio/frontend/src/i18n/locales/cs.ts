@@ -1038,6 +1038,11 @@ export const cs = {
     showInChat: "Zobrazit v chatu",
     download: "Stáhnout {name}",
     saveFailed: "{name} se nepodařilo uložit.",
+    sortAndFilter: "Řazení a filtr",
+    allTypes: "Všechny typy",
+    editedOnly: "Jen upravené soubory",
+    edited: "Upraveno",
+    resultCount: "{count} z {total}",
   },
   welcome: {
     goodToSeeYou: "Je fajn vás vidět",
@@ -1839,6 +1844,10 @@ export const cs = {
         openMcpServers: {
           label: "Servery MCP",
           description: "Nakonfigurovat servery MCP pro tento chat",
+        },
+        openChatFiles: {
+          label: "Soubory chatu",
+          description: "Zobrazit soubory v tomto chatu",
         },
         logOut: {
           label: "Odhlásit se",

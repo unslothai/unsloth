@@ -1556,6 +1556,10 @@ export const it = {
           label: "Server MCP",
           description: "Configura i server MCP per questa chat",
         },
+        openChatFiles: {
+          label: "File della chat",
+          description: "Mostra i file di questa chat",
+        },
         logOut: {
           label: "Esci",
           description: "Esci da Unsloth",
@@ -4373,6 +4377,11 @@ export const it = {
     showInChat: "Mostra nella chat",
     download: "Scarica {name}",
     saveFailed: "Impossibile salvare {name}.",
+    sortAndFilter: "Ordina e filtra",
+    allTypes: "Tutti i tipi",
+    editedOnly: "Solo file modificati",
+    edited: "Modificato",
+    resultCount: "{count} di {total}",
   },
   welcome: {
     goodToSeeYou: "Che piacere vederti",

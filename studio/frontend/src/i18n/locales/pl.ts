@@ -1045,6 +1045,11 @@ export const pl = {
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",
+    sortAndFilter: "Sortuj i filtruj",
+    allTypes: "Wszystkie typy",
+    editedOnly: "Tylko edytowane pliki",
+    edited: "Edytowano",
+    resultCount: "{count} z {total}",
   },
   welcome: {
     goodToSeeYou: "Miło Cię widzieć",
@@ -1849,6 +1854,10 @@ export const pl = {
         openMcpServers: {
           label: "Serwery MCP",
           description: "Skonfiguruj serwery MCP dla tego czatu",
+        },
+        openChatFiles: {
+          label: "Pliki czatu",
+          description: "Pokaż pliki w tym czacie",
         },
         logOut: {
           label: "Wyloguj się",

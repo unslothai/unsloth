@@ -993,6 +993,11 @@ export const sv = {
     showInChat: "Visa i chatten",
     download: "Ladda ned {name}",
     saveFailed: "Det gick inte att spara {name}.",
+    sortAndFilter: "Sortera och filtrera",
+    allTypes: "Alla typer",
+    editedOnly: "Endast redigerade filer",
+    edited: "Redigerad",
+    resultCount: "{count} av {total}",
   },
   welcome: {
     goodToSeeYou: "Kul att se dig",
@@ -1782,6 +1787,10 @@ export const sv = {
         openMcpServers: {
           label: "MCP-servrar",
           description: "Konfigurera MCP-servrar för denna chatt",
+        },
+        openChatFiles: {
+          label: "Chattfiler",
+          description: "Visa filerna i den här chatten",
         },
         logOut: {
           label: "Logga ut",
