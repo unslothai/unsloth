@@ -10,6 +10,7 @@ import re
 import sys
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Literal, Optional
 
 import typer
@@ -792,7 +793,12 @@ class ChatBackend:
         return self._backend.share_distributed_object(obj, timeout = timeout)
 
 
-def resolve_model_config(model: str, *, hf_token: Optional[str]):
+def resolve_model_config(
+    model: str,
+    *,
+    hf_token: Optional[str],
+    defer_hub_errors: bool = False,
+):
     ensure_studio_backend_path()
     from utils.models import ModelConfig
 
@@ -810,6 +816,17 @@ def resolve_model_config(model: str, *, hf_token: Optional[str]):
     except ValueError as exc:
         if not variant:
             raise
+        # A warm Unsloth server may hold this quant (and the token); fail only on a local load.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = f"{repo.rsplit('/', 1)[-1]} ({variant})",
+                is_gguf = True,
+                is_lora = False,
+                path = None,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
         typer.echo(f"Error: {exc}", err = True)
         raise typer.Exit(code = 1)
     if not model_config:
