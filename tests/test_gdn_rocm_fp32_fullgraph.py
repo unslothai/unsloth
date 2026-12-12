@@ -173,14 +173,15 @@ def test_fp32_no_grad_keeps_no_graph(scan):
 
 
 def test_fp32_training_output_is_the_scan_buffer(scan):
-    # Only the gradient edge is kept: the op returns the torch path's own output, no copy alive beside it.
+    # The op returns the torch path's own output, with no copy alive beside it.
     assert G._edge_outputs()
     fn_id = G.fp32_fn_id(scan.__wrapped__)
     args = _inputs(2, 8, 0)
     ref_args = [t.detach().clone().requires_grad_() for t in args]
     y = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(*args, fn_id, 1)
-    handle, _ = y.untyped_storage().__dict__["_unsloth_fp32_graph"]
-    assert isinstance(handle, torch.autograd.graph.GradientEdge)
+    handle, edges = y.untyped_storage().__dict__["_unsloth_fp32_graph"]
+    # Edges only: the kept graph holds no tensor, so neither the output nor an unsaved input lives on.
+    assert all(isinstance(e, torch.autograd.graph.GradientEdge) for e in (handle, *edges))
     ref = _reference(ref_args, None)
     dy = torch.randn(y.shape, generator = torch.Generator().manual_seed(1))
     torch.autograd.backward(y, dy)
