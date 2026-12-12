@@ -716,3 +716,119 @@ def test_gemma4_expert_lora_reads_the_scale_of_an_offloaded_layer(tmp_path, monk
     torch.testing.assert_close(
         _llama_cpp_delta(A, B, float(config["lora_alpha"])), want, rtol = 1e-5, atol = 1e-6
     )
+
+
+def _converter_input(monkeypatch):
+    import contextlib
+    import sys
+    import types
+
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    node = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_lora_gguf_converter_input"
+    )
+    utils = types.ModuleType("unsloth.models._utils")
+    utils._residual_lora_rows = lambda model, adapters: ()
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
+    namespace = {
+        "__package__": "unsloth",
+        "os": os,
+        "RESIDUAL_INIT_LORA_WEIGHTS": (),
+        "lora_saved_relative_to_original_base": lambda model: contextlib.nullcontext(False),
+        "save_lora_to_custom_dir": None,
+    }
+    exec(compile(ast.Module([node], []), str(_SAVE), "exec"), namespace)
+    return namespace["_lora_gguf_converter_input"]
+
+
+def _cap_expert_lora_rank(monkeypatch):
+    import sys
+    import types
+
+    utils_py = _SAVE.parent / "models" / "_utils.py"
+    names = {
+        "cap_expert_lora_rank",
+        "_wrapper_chain",
+        "_expert_rank_pattern_key",
+        "_pattern_names",
+        "_names_an_expert_stack",
+        "_expert_stack_targets",
+        "_expert_lora_lower_rank_opted_in",
+        "EXPERT_LORA_RANK_ATTR",
+    }
+    tree = ast.parse(utils_py.read_text(encoding = "utf-8"))
+    nodes = [
+        n
+        for n in tree.body
+        if (isinstance(n, ast.FunctionDef) and n.name in names)
+        or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) in names for t in n.targets))
+    ]
+    loader_utils = types.ModuleType("unsloth.models.loader_utils")
+    loader_utils.is_distributed = lambda: False
+    monkeypatch.setitem(sys.modules, "unsloth.models.loader_utils", loader_utils)
+    namespace = {"__package__": "unsloth.models", "os": os, "re": re, "torch": torch}
+    exec(compile(ast.Module(nodes, []), str(utils_py), "exec"), namespace)
+    return namespace["cap_expert_lora_rank"], namespace["EXPERT_LORA_RANK_ATTR"]
+
+
+@pytest.mark.parametrize(
+    "ranks", ["uniform", "rank_pattern_down_proj", "rank_pattern_gate_up_proj", "lower_rank_cap"]
+)
+def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkeypatch, ranks):
+    # rank_pattern keys of an expert stack name its parameter (`...experts.down_proj`), not the saved module prefix
+    # (`...experts` / `...experts.base_layer`): the export must fold B with the stack's own rank, not the global r.
+    torch.manual_seed(0)
+    base = _model("qwen3_moe")
+    if not any(n.endswith("mlp.experts.gate_up_proj") for n, _ in base.named_parameters()):
+        pytest.skip("qwen3_moe experts are per-expert Linears here (transformers < 5)")
+    targets = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    rank_pattern, alpha_pattern = {}, {}
+    if ranks.startswith("rank_pattern_"):
+        rank_pattern = {f"mlp.experts.{ranks[len('rank_pattern_'):]}": R // 2}
+    elif ranks == "lower_rank_cap":
+        # UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK=1 with offload_layers = 'auto' caps the expert stacks' rank.
+        monkeypatch.setenv("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", "1")
+        cap, attr = _cap_expert_lora_rank(monkeypatch)
+        setattr(base, attr, R // 2)
+        rank_pattern, alpha_pattern = cap(base, R, ALPHA, targets)
+        assert rank_pattern
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            rank_pattern = rank_pattern,
+            alpha_pattern = alpha_pattern,
+            target_modules = ["q_proj"],
+            target_parameters = targets,
+        ),
+    )
+    from peft.tuners.lora.layer import ParamWrapper
+
+    trained = {m.r["default"] for m in model.modules() if isinstance(m, ParamWrapper)}
+    assert trained == (
+        {R} if ranks == "uniform" else {R, R // 2} if ranks != "lower_rank_cap" else {R // 2}
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    (tmp_path / "scratch").mkdir()
+    source = _converter_input(monkeypatch)(model, None, str(adapter), str(tmp_path / "scratch"))
+    out = _helper()(model, source, str(tmp_path / "experts"))
+    with open(os.path.join(out, "adapter_config.json"), encoding = "utf-8") as f:
+        alpha = float(json.load(f)["lora_alpha"])
+    stacked, _ = _converted(load_file(os.path.join(out, "adapter_model.safetensors")))
+    deltas = _peft_deltas(model)
+    assert len(deltas) == 2 * LAYERS
+    for (layer, parameter), want in deltas.items():
+        leaves = ("gate_proj", "up_proj") if parameter == "gate_up_proj" else ("down_proj",)
+        got = torch.cat(
+            [_llama_cpp_delta(*stacked[(layer, leaf)], alpha) for leaf in leaves], dim = 1
+        )
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
