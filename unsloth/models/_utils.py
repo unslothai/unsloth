@@ -15632,6 +15632,8 @@ def _arm_measured_host_promotion(trainer):
         "no",
         "off",
     ):
+        # A plan an earlier arming left pending must not copy either.
+        swapper.__dict__.pop("_unsloth_measured_promotion", None)
         return None
     # "after" is set from the first step this run sees: a run resumed from a checkpoint starts past step 1.
     plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": None}
@@ -15653,16 +15655,27 @@ def _input_tokens(inputs):
         return 0
 
 
-def _activation_growth_bytes(model, seen, tokens):
-    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one);
-    an unknown measured length (seen 0) is charged the growth from one token."""
+def _activation_growth_bytes(
+    model,
+    seen,
+    tokens,
+    device = None,
+):
+    """Reserve the estimate adds on `device` from `seen` to `tokens` tokens per micro-batch (a longer batch than the
+    measured one); an unknown measured length (seen 0) is charged the growth from one token."""
     seen = max(int(seen), 1)
     if seen >= tokens or estimate_training_reserve_bytes is None:
         return 0
+
+    def estimate(n):
+        try:
+            # The flash attention workspace depends on the card holding the layers, not the current one.
+            return estimate_training_reserve_bytes(model.config, n, batch_size = 1, device = device)
+        except TypeError:
+            return estimate_training_reserve_bytes(model.config, n, batch_size = 1)
+
     try:
-        grow = estimate_training_reserve_bytes(model.config, tokens, batch_size = 1)
-        have = estimate_training_reserve_bytes(model.config, seen, batch_size = 1)
-        return max(0, int(grow) - int(have))
+        return max(0, int(estimate(tokens)) - int(estimate(seen)))
     except Exception:
         return 0
 
@@ -15678,7 +15691,16 @@ def _promote_host_layers_measured(
     what it holds between steps (the larger of the peak and the allocator's cached blocks, never below a third of the
     estimate), less a margin and the growth to the longest batch the trainer can send."""
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
-    if plan is None or plan.get("done"):
+    if plan is None:
+        return 0
+    # Measured once per train() run (each builds a new TrainerState): a later run measures again, so a card that had
+    # no room in an earlier run is tried again.
+    run = _host_promotion_run(trainer)
+    if run is not None and plan.get("run") is not run:
+        if "run" in plan:
+            plan.update(done = False, after = None, seen = 0)
+        plan["run"] = run
+    if plan.get("done"):
         return 0
     state = getattr(trainer, "state", None)
     step = int(getattr(state, "global_step", 0) or 0)
@@ -15687,11 +15709,14 @@ def _promote_host_layers_measured(
         # second step's peak holds that state and the activations together.
         plan["after"] = step + 2
     if step < plan["after"]:
-        tokens = _input_tokens(inputs)
-        # One micro-batch of unknown length makes the measured step's length unknown.
-        plan["seen"] = (
-            -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
-        )
+        # Only micro-batches of the step before the measurement count: a longer one run before the optimizer state
+        # existed peaked lower than it would now, so the measured peak does not cover its length.
+        if step >= plan["after"] - 1:
+            tokens = _input_tokens(inputs)
+            # One micro-batch of unknown length makes the measured step's length unknown.
+            plan["seen"] = (
+                -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
+            )
         return 0
     plan["done"] = True
     if _trainer_generates_or_teaches(trainer) or os.environ.get(
@@ -15699,9 +15724,9 @@ def _promote_host_layers_measured(
     ).strip().lower() in ("0", "false", "no", "off"):
         return 0
     caps = _offload_device_caps(model)
-    growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0))
     budgets = {}
     for device in _layer_devices(find_decoder_layers(model)):
+        growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0), device)
         try:
             usable = _capped_usable_bytes(device, caps)
             held = torch.cuda.memory_allocated(device)
@@ -15800,7 +15825,8 @@ def _demote_host_layers_for_eval(trainer):
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
     if plan is not None and plan.get("done"):
         state = getattr(trainer, "state", None)
-        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1)
+        # The lengths seen before the evaluate do not describe the step measured after it.
+        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1, seen = 0)
     if moved:
         torch.cuda.empty_cache()
     return moved
