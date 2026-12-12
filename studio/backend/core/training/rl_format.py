@@ -224,6 +224,9 @@ def run_format_warmup(
         "disable_tqdm",
         "dataset_num_proc",
         "report_to",
+        # Without these the warm-up trains with checkpointing off and can OOM where GRPO fits.
+        "gradient_checkpointing",
+        "gradient_checkpointing_kwargs",
     )
     base = {k: v for k, v in config_args.items() if k in keep}
     base["max_length"] = max_seq_length
