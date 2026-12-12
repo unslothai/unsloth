@@ -183,7 +183,6 @@ def test_cached_suffix_keeps_the_window(stub_xformers, q_len, k_len, window, gra
 
 
 def test_windowed_suffix_training_avoids_the_local_bias(stub_xformers):
-    # The bottom-right local bias has no sm75 backward, so a grad-enabled call takes SDPA.
     _run(3, 11, 4, grad = True)
     assert _SEEN == []
     _run(3, 11, 4, grad = False)
