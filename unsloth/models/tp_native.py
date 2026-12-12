@@ -8994,8 +8994,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
 
 
 def _dp_gather_rows(t, size, group):
-    """t's rows from every rank of group, in rank order, concatenated on dim 0 (a scalar counts as one row).
-    Gathers straight into the result: a list of per-rank receives plus torch.cat holds the result twice."""
+    """Concatenate all ranks' rows on dim 0; gather into the result when supported, else list + cat (2x memory)."""
     import torch.distributed as dist
 
     t = t.reshape(1) if t.ndim == 0 else t.contiguous()
