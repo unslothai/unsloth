@@ -339,7 +339,8 @@ def _position_dtype(full_seq):
 
 
 def _all_gather_positions(local, group):
-    """All-gather positions as int32; int16 goes as bytes (gloo/NCCL lack int16 collectives), zero-extended back."""
+    """All-gather positions. int16 goes as bytes (gloo/NCCL lack int16 collectives) and comes back as uint16, half
+    of int32's memory for as long as attention holds it; consumers widen only the rows they use."""
     world = dist.get_world_size(group)
     if local.dtype != torch.int16:
         gathered = [torch.empty_like(local) for _ in range(world)]
@@ -349,10 +350,8 @@ def _all_gather_positions(local, group):
     gathered = [torch.empty_like(send) for _ in range(world)]
     dist.all_gather(gathered, send, group = group)
     batch, rows, k = local.shape
-    out = torch.empty((batch, rows * world, k), dtype = torch.int32, device = local.device)
-    for dst, part in zip(out.split(rows, dim = 1), gathered):
-        dst.copy_(part.view(torch.uint16).view(batch, rows, k))
-    return out
+    out = torch.cat([part.view(batch, rows, 2 * k) for part in gathered], dim = 1)
+    return out.view(torch.uint16)
 
 
 @torch.no_grad()
@@ -361,7 +360,7 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
 
     Indexer keys are a single 128-d vector per token, so gathering them is cheap. Scores are
     ``[B, chunk, H_idx, S]`` in fp32, so queries are processed in chunks.
-    Returns int32 indices ``[B, S_full, topk]`` identical on every rank.
+    Returns uint16 (full sequence up to 65,536) or int32 indices ``[B, S_full, topk]``, identical on every rank.
     """
     cp = dist.get_world_size(group)
     rank = dist.get_rank(group)
@@ -485,6 +484,14 @@ def _kernel_device_ok(q):
 _SPARSE_MLA_KERNEL_FAILED = {}
 
 
+def _kernel_indices(topk):
+    """[B, S, K] positions -> the zoo kernels' signed int32 indices, future fill-in keys -1 (skipped). One widening
+    copy (uint16 positions reach 65535), masked in place."""
+    idx = topk.to(torch.int32, copy = True)
+    q_pos = torch.arange(topk.shape[1], dtype = torch.int32, device = topk.device).view(1, -1, 1)
+    return idx.masked_fill_(idx > q_pos, -1)
+
+
 def _sparse_mla_kernel(q, k, v, topk, scaling):
     """Zoo sparse-kernel attention, or None when it does not apply (CPU, sm75: no faster than chunked)."""
     zoo = _zoo_sparse_gqa()
@@ -499,8 +506,7 @@ def _sparse_mla_kernel(q, k, v, topk, scaling):
     if not sparse_gqa_fast_path(q, k, v):
         return None
     # Future fill-in keys become -1 (skipped); each row keeps a visible key, so no softmax row is empty.
-    q_pos = torch.arange(q.shape[2], device = topk.device).view(1, -1, 1)
-    idx = torch.where(topk.long() <= q_pos, topk, torch.full_like(topk, -1))
+    idx = _kernel_indices(topk)
     if os.environ.get("UNSLOTH_SPARSE_ATTN_BACKEND", "").strip():
         return sparse_gqa_attn(q, k, v, idx, scaling).contiguous()
     # MLA's dk + dv (192 + 128) has no [K | V] fold kernel, so flex is the only kernel. Unforced, a flex failure
