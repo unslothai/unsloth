@@ -824,7 +824,7 @@ def test_masked_attention_goes_to_cudnn_on_measured_cards(monkeypatch):
     assert _sdp_state() == before
 
 
-@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5)])
+@pytest.mark.parametrize("cap", [(10, 0), (10, 3), (7, 5)])
 def test_unmeasured_cards_keep_cudnn_sdpa_off(monkeypatch, cap):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
     _fake_card(monkeypatch, cap)
@@ -850,15 +850,39 @@ def test_cudnn_sdpa_kill_switch(monkeypatch):
 
 
 def test_masked_cudnn_checks_the_training_card_not_the_current_one(monkeypatch):
-    # Training on cuda:1 (an unmeasured sm90) while cuda:0 (an A100) is current keeps cuDNN off.
+    # Training on cuda:1 (an unmeasured sm100) while cuda:0 (an A100) is current keeps cuDNN off.
     if not hasattr(torch._C, "_get_sdp_priority_order"):
         pytest.skip("needs the SDPA priority API")
     from core.training import diffusion_train_common as T
 
     monkeypatch.setattr(torch, "__version__", "2.14.1+cu130")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    caps = {0: (8, 0), 1: (9, 0), None: (8, 0)}
+    caps = {0: (8, 0), 1: (10, 0), None: (8, 0)}
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: caps[index])
     assert T._masked_cudnn_priority(torch, "cuda:1") is None
     assert T._masked_cudnn_priority(torch, "cuda:0") is not None
     assert T._masked_cudnn_priority(torch, "cuda") is not None
+
+
+@pytest.mark.parametrize(
+    "cap, version, routed",
+    [
+        ((8, 6), "2.14.1+cu130", True),
+        ((9, 0), "2.15.0+cu132", True),
+        # RTX 3090 / H100 were measured on torch 2.14 and 2.15 only.
+        ((8, 6), "2.13.0+cu128", False),
+        ((9, 0), "2.12.1+cu128", False),
+        # The older measured cards keep their torch 2.10 floor.
+        ((8, 0), "2.10.0+cu128", True),
+    ],
+)
+def test_masked_cudnn_per_card_torch_floor(monkeypatch, cap, version, routed):
+    if not hasattr(torch._C, "_get_sdp_priority_order"):
+        pytest.skip("needs the SDPA priority API")
+    from core.training import diffusion_train_common as T
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
+    monkeypatch.setattr(torch, "__version__", version)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    assert (T._masked_cudnn_priority(torch, "cuda") is not None) is routed
