@@ -2941,10 +2941,26 @@ def ltx_chunk_budget_mib() -> float:
         return float(_LTX2_CHUNK_MIB)
 
 
+_LTX_RETRY = threading.local()
+
+
+@contextlib.contextmanager
+def ltx_minimum_chunks():
+    """One eager retry on this thread only. Leave the configured budget and admission prices alone."""
+    prior = getattr(_LTX_RETRY, "minimum", False)
+    _LTX_RETRY.minimum = True
+    try:
+        yield
+    finally:
+        _LTX_RETRY.minimum = prior
+
+
 def ltx_chunk_frames(x: Any, kt: int) -> int:
     t = int(x.shape[2])
     if kt < 2 or not lever_on(LTX2_FRAME_CHUNK_ENV) or _torch().is_grad_enabled():
         return t
+    if not _thread_compiling() and getattr(_LTX_RETRY, "minimum", False):
+        return kt
     budget = ltx_chunk_budget_mib()
     per_frame = (
         int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
