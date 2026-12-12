@@ -71,7 +71,9 @@ def test_multi_weight_and_32bit_plans_keep_their_tables(monkeypatch):
 @pytest.mark.parametrize("own", [True, False])
 def test_singleton_launch_matches_the_table_launch_bitwise(dtype, own):
     if dtype is torch.bfloat16 and torch.cuda.get_device_capability()[0] < 8:
-        pytest.skip("bfloat16 kernels need sm80+")
+        pytest.skip(
+            reason = "bfloat16 8-bit Adam kernels need sm80+; fp32 / fp16 cover the branch here"
+        )
     torch.manual_seed(0)
     p0 = (torch.randn(1001, 129, device = "cuda") * 0.05).to(dtype)
     other0 = (torch.randn(3079, device = "cuda") * 0.05).to(dtype)
