@@ -9,6 +9,12 @@ import {
   readPanelWidth,
   resizedWidth,
 } from "../src/hooks/floating-panel-position.ts";
+import {
+  clampMonitorScale,
+  cornerScale,
+  FLOATING_MONITOR_SCALE_MAX,
+  FLOATING_MONITOR_SCALE_MIN,
+} from "../src/components/floating-monitor-layout.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const BOUNDS = { min: 232, max: 520 };
@@ -64,6 +70,56 @@ test("the stored width is cleared with the stored positions", () => {
   assert.match(monitor, /storageKey: FLOATING_PANEL_POSITION_KEYS\.liveMonitorWidth/);
   assert.match(monitor, /data-edge=\{edge\}/);
   assert.doesNotMatch(monitor, /panel-scale/);
+});
+
+test("only a corner makes the card bigger: its scale follows its width inside fixed limits", () => {
+  assert.equal(cornerScale(1, 256, 384), 1.5);
+  assert.equal(cornerScale(1.5, 384, 256), 1);
+  assert.equal(cornerScale(1, 256, 100), FLOATING_MONITOR_SCALE_MIN);
+  assert.equal(cornerScale(1, 256, 9000), FLOATING_MONITOR_SCALE_MAX);
+  assert.equal(256 * FLOATING_MONITOR_SCALE_MIN, 232);
+  assert.equal(256 * FLOATING_MONITOR_SCALE_MAX, 520);
+  assert.equal(cornerScale(1.2, 0, 300), 1.2);
+  for (const junk of [null, undefined, "2", Number.NaN, 0, -1]) {
+    assert.equal(clampMonitorScale(junk), 1);
+  }
+});
+
+test("every edge makes the card bigger or smaller: nothing stretches it", () => {
+  const monitor = readSrc("components/floating-monitor.tsx");
+  const begin = monitor.slice(monitor.indexOf("function beginResize("), monitor.indexOf("function moveResize("));
+  assert.match(begin, /edges\.x !== 0\) \{/);
+  assert.doesNotMatch(begin, /edges\.y/);
+  assert.doesNotMatch(monitor, /edge: "n"|edge: "s"|minHeight: contentMinHeight/);
+  assert.match(monitor, /clampMonitorScale\(width \/ \(MONITOR_RESIZE\.defaultWidth\(\) \* uiSpaceScale\)\);/);
+  assert.match(monitor, /storeNumber\(FLOATING_PANEL_POSITION_KEYS\.liveMonitorWidth, null\);/);
+  const end = monitor.slice(monitor.indexOf("function endResize("), monitor.indexOf("function resetSize("));
+  assert.match(end, /finishResize\(event\);\s*if \(scaled\) \{[\s\S]*resetWidth\(\);/);
+});
+
+test("the node is scaled before the hook measures it, so no frame clips the content into a scrollbar", () => {
+  const monitor = readSrc("components/floating-monitor.tsx");
+  const move = monitor.slice(monitor.indexOf("function moveResize("), monitor.indexOf("function endResize("));
+  assert.ok(move.indexOf("monitor.style.setProperty(name, String(value))") < move.indexOf("updateResize(event)"));
+  assert.match(monitor, /scrollRef\.current\.style\.overflowY = "hidden";/);
+});
+
+test("double-click on an edge clears the scale with the width", () => {
+  const monitor = readSrc("components/floating-monitor.tsx");
+  const reset = monitor.slice(monitor.indexOf("function resetSize("), monitor.indexOf("function resetSize(") + 400);
+  assert.match(reset, /setScale\(1\);[\s\S]*resetWidth\(\);/);
+  assert.match(monitor, /onDoubleClick=\{resetSize\}/);
+  assert.equal(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, "unsloth_live_monitor_scale");
+});
+
+test("the scale reaches every size in the card through the app's own scale variables", () => {
+  const monitor = readSrc("components/floating-monitor.tsx");
+  assert.match(monitor, /"--monitor-font-scale": "var\(--ui-font-scale, 1\)"/);
+  assert.match(monitor, /"--ui-font-scale": `calc\(var\(--monitor-font-scale, 1\) \* \$\{scale\}\)`/);
+  assert.match(monitor, /"--ui-space-scale": `calc\(var\(--monitor-space-scale, 1\) \* \$\{scale\}\)`/);
+  assert.match(monitor, /"--spacing": "calc\(0\.25rem \* var\(--ui-space-scale, 1\)\)"/);
+  assert.match(monitor, /const scaleStyle = scale === 1 \? undefined : monitorScaleStyle\(scale\);/);
+  assert.match(monitor, /MONITOR_RESIZE\.defaultWidth\(\) \* uiSpaceScaleRef\.current \* scaleRef\.current/);
 });
 
 test("drag, nudge and resize never run at once, and a squeezed monitor grows back to its default width", () => {

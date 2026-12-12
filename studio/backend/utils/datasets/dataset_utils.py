@@ -967,6 +967,7 @@ def format_and_template_dataset(
     dataset_revision = None,
     vlm_fallback_instruction = None,
     prefer_native_alpaca = False,
+    seed = 3407,
 ):
     """Combines format_dataset and apply_chat_template_to_dataset, for UI workflows where one call does everything. custom_prompt_template is retained for signature compatibility; non-None values are rejected because Studio cannot persist a matching inference template. vlm_instruction overrides every row's prompt; vlm_fallback_instruction is used only when the split has no per-row question column (a separate eval split passes the training prompt there). Returns {dataset (with a 'text' column), detected_format, final_format, success, requires_manual_mapping, warnings, errors, summary}."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
@@ -1097,6 +1098,7 @@ def format_and_template_dataset(
                         dataset_name = dataset_name,
                         progress_callback = progress_callback,
                         dataset_revision = dataset_revision,
+                        seed = seed,
                     )
                     warnings.append(
                         f"Applied user VLM mapping: image='{user_vlm_image_column}', text='{user_vlm_text_column}'"
@@ -1307,6 +1309,7 @@ def format_and_template_dataset(
                     dataset_name = dataset_name,
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
+                    seed = seed,
                 )
 
                 if vlm_instruction:

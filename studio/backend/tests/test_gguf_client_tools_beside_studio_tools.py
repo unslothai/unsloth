@@ -283,12 +283,16 @@ def test_client_tool_calls_are_shaped_for_the_caller():
             {"id": "call_0", "function": {"name": "lookup", "arguments": {"q": "x"}}},
             {"id": "abc", "function": {"name": "web_search", "arguments": "{}"}},
             {"function": {"name": " lookup ", "arguments": None}},
+            {"function": {"name": "lookup", "arguments": ""}},
+            {"function": {"name": "lookup", "arguments": "  "}},
         ],
         frozenset({"lookup"}),
     )
 
     assert [call["function"] for call in calls] == [
         {"name": "lookup", "arguments": '{"q": "x"}'},
+        {"name": "lookup", "arguments": "{}"},
+        {"name": "lookup", "arguments": "{}"},
         {"name": "lookup", "arguments": "{}"},
     ]
     # Per-turn text-parser ids repeat across turns, so they are replaced.

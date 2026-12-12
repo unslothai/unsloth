@@ -122,6 +122,8 @@ class TestSetupServerDiskLogging:
             assert os.environ.get("PYTHONFAULTHANDLER") == "1"
             print("tee-capture-marker")
             sys.stdout.flush()
+            # flush() never blocks on the disk; the writer thread lands it.
+            run_mod._drain_session_log()
             assert "tee-capture-marker" in Path(log_path).read_text(
                 encoding = "utf-8", errors = "replace"
             )

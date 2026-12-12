@@ -322,7 +322,7 @@ def fp16_card_hosted_int8_planned_scheme(
             if speed_mode is not None and str(speed_mode).strip().lower() == "off":
                 return None
             if forces_offload or (
-                turing_auto_int8_reason(target, name) is None
+                turing_auto_int8_reason(target, name, base = base) is None
                 and small_host_hosted_int8_reason(fam, target, base = base, cache_dir = cache_dir)
                 is None
             ):

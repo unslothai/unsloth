@@ -2,10 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-import ts from "@typescript/typescript6";
 
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -145,38 +142,10 @@ test("STT download and cancel errors still show the server's string detail", asy
 });
 
 test("a learned memory error without a JSON body shows the fallback", async () => {
-  const source = readFileSync(
-    new URL(
-      "../src/features/settings/api/learned-memory.ts",
-      import.meta.url,
-    ),
-    "utf8",
+  const { requestLearnedMemory: requestMemory } = loadWithStubs<typeof import("../src/features/settings/api/learned-memory.ts")>(
+    new URL("../src/features/settings/api/learned-memory.ts", import.meta.url),
+    { "@/features/auth": { authFetch }, "@/lib/format-fastapi-error": formatFastApiError },
   );
-  const tree = ts.createSourceFile(
-    "memory.tsx",
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
-  const request = tree.statements.find(
-    (node) =>
-      ts.isFunctionDeclaration(node) &&
-      node.name?.text === "requestLearnedMemory",
-  );
-  assert.ok(request);
-  const code = ts.transpileModule(request.getText(tree), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.None,
-    },
-  }).outputText;
-  const requestMemory = runInNewContext(`${code}; requestLearnedMemory`, {
-    exports: {},
-    authFetch,
-    formatApiErrorBody: formatFastApiError.formatApiErrorBody,
-    Error,
-  }) as (query: string, patch?: object) => Promise<unknown>;
   reply = new Response("<html>Bad Gateway</html>", { status: 502 });
   await assert.rejects(requestMemory("scope=global", { revision: 1 }), {
     message: "Could not save memory.",

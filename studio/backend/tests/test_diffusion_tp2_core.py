@@ -309,12 +309,17 @@ def test_engage_falls_back_when_setup_fails(two_cards, monkeypatch):
     assert tp2.engage_for_plan(pipe, plan) is plan and not hasattr(pipe, "_unsloth_tp2")
 
 
-def test_engage_declines_a_companion_split_and_load_time_loras(two_cards):
+def test_engage_declines_a_companion_split_and_load_time_loras(two_cards, monkeypatch):
     pipe = SimpleNamespace(transformer = _stub())
     split = Plan(offload_policy = "none", secondary_components = ("text_encoder",), secondary_ordinal = 1)
     assert tp2.engage_for_plan(pipe, split) is split
     plan = Plan()
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is plan and two_cards == []
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
+    assert (
+        tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is not plan and len(two_cards) == 1
+    )
 
 
 def test_fp16_row_partials_do_not_overflow_into_nan():
@@ -389,7 +394,7 @@ def test_compiled_stage_build_failure_falls_back_to_eager(monkeypatch):
         stack._guarded(runtime_error, lambda *a, **k: "eager")("blk")
 
 
-def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser():
+def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser(monkeypatch):
     from core.inference import diffusion_multigpu as mg
 
     m = _stub()
@@ -402,6 +407,8 @@ def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser():
     assert why is not None and "tensor parallel" in why
     with pytest.raises(RuntimeError, match = "tensor-parallel"):
         mg.build_replica(m, "cpu")
+    assert tp2.lora_block_reason(SimpleNamespace(transformer = m)) is None
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.TP_ENV in tp2.lora_block_reason(SimpleNamespace(transformer = m))
     assert tp2.lora_block_reason(SimpleNamespace(transformer = _stub())) is None
 
@@ -658,3 +665,65 @@ def test_deferred_int8_census_sees_the_tp_cards(monkeypatch):
         mg, "current_selection", lambda: None
     )  # the deferred profile runs outside the load
     assert disp._secondary_cards(0, [dit]) == (1,)
+
+
+class _Pipe:
+    def __init__(self, transformer):
+        self.transformer = transformer
+
+
+def test_placed_tp_is_the_placement_decision_status_reports():
+    # Kaggle 2x T4 Krea-2 Turbo: TP-2 ran while status still showed the refinement's offload choice
+    from core.inference import diffusion_multigpu as mg
+
+    m = _stub(2)
+    tp2.install(m, CPU2, retire = False)
+    pipe = _Pipe(m)
+    with mg.selection_scope(mg.make_selection(0, [0, 1])):
+        mg._record_decision(
+            pipe,
+            mg.current_selection(),
+            "offload",
+            "one card with 'group' offload on cuda:0 (no split fits)",
+            (mg.PlacementCandidate("layer_split", "no cut of the blocks fits every card"),),
+        )
+        tp2.place_atomically(pipe, "tp-plan", "plain-plan", lambda p: ("placed", p))
+    decision = mg.placement_decision(pipe)
+    assert decision.chosen == "tensor_parallel"
+    assert "tensor parallel" in decision.summary and "cpu" in decision.summary
+    assert "differ slightly" in decision.summary
+    kinds = [c.kind for c in decision.rejected]
+    assert kinds[:2] == ["offload", "layer_split"]
+    assert decision.rejected[0].reason.endswith("replaced by tensor parallel")
+    assert mg.placement_status(pipe)["decision"]["chosen"] == "tensor_parallel"
+
+
+def test_a_tp_placement_that_falls_back_keeps_the_refinement_decision():
+    from core.inference import diffusion_multigpu as mg
+
+    m = _stub(2)
+    tp2.install(m, CPU2, retire = False)
+    pipe = _Pipe(m)
+
+    def apply(plan):
+        if plan == "tp-plan":
+            raise tp2.PlacementError("cannot keep the shards resident")
+        return ("placed", plan)
+
+    with mg.selection_scope(mg.make_selection(0, [0, 1])):
+        mg._record_decision(
+            pipe, mg.current_selection(), "offload", "one card with 'group' offload on cuda:0"
+        )
+        out, used = tp2.place_atomically(pipe, "tp-plan", "plain-plan", apply)
+    assert used == "plain-plan"
+    assert mg.placement_decision(pipe).chosen == "offload"
+
+
+def test_tp_outside_a_card_selection_records_nothing():
+    from core.inference import diffusion_multigpu as mg
+
+    m = _stub(2)
+    tp2.install(m, CPU2, retire = False)
+    pipe = _Pipe(m)
+    tp2.place_atomically(pipe, "tp-plan", "plain-plan", lambda p: ("placed", p))
+    assert mg.placement_decision(pipe) is None

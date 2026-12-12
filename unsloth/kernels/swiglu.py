@@ -51,9 +51,8 @@ def _fg_kernel(
 
 
 def swiglu_fg_kernel(e, g):
-    batch, seq_len, hd = e.shape
     n_elements = e.numel()
-    h = torch.empty((batch, seq_len, hd), dtype = e.dtype, device = e.device)
+    h = torch.empty(e.shape, dtype = e.dtype, device = e.device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(e.device):
         _fg_kernel[grid](
@@ -108,7 +107,11 @@ def _DWf_DW_dfg_kernel(
     # df = DW * f
     df_row = DW_row * f_row
     # dg = DW * g
-    dg_row = DW_row * g_row
+    if DW.dtype.element_ty == tl.float16:
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
+        dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
+    else:
+        dg_row = DW_row * g_row
     # de = (dg.float() * se * (1.0 + e * (1.0 - se))).to(dtype)
     de_row = dg_row.to(tl.float32) * se_row * (1.0 + e_row * (1.0 - se_row))
     de_row = de_row.to(DW_row.dtype)
@@ -125,7 +128,7 @@ def _DWf_DW_dfg_traced(DW, e, g):
     f = (se * e_float).to(DW.dtype)
     h = f * g
     df = DW * f
-    dg = DW * g
+    dg = DW.float() * g.float() if DW.dtype == torch.float16 else DW * g
     de = (dg.float() * se * (1.0 + e_float * (1.0 - se))).to(DW.dtype)
     return h, df, de
 

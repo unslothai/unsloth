@@ -107,8 +107,17 @@ def _fast_base_model():
         ):
             node.decorator_list = []
             wanted.insert(0, node)
-    # Follows lifted helpers so guards such as tensor-parallel refusal (#15137) run, not None.
+    # Follows lifted helpers (_utils.py and vision.py's own, #20739) so guards such as #15137 run, not None.
     helpers = {n.name: n for n in utils.body if isinstance(n, ast.FunctionDef)}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name not in ("for_inference", "for_training"):
+            helpers[node.name] = node
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            helpers[node.targets[0].id] = node
     # Helpers that import a sibling module (a relative import has no package in this namespace): stubbed with what
     # they return for these fakes. A model split by hand (apply_pipeline_parallel) keeps no UNSLOTH_PP_SIZE replica.
     stubbed = {
@@ -117,6 +126,7 @@ def _fast_base_model():
         "restore_fp8_lora_for_inference": lambda model: None,
         # for_training frees kept decode graphs and their cache; none exist for these fakes.
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
+        "demote_for_training": lambda model: (0, 0),
     }
     # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
     relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
@@ -126,8 +136,9 @@ def _fast_base_model():
         for ref in ast.walk(todo.pop()):
             if isinstance(ref, ast.Name) and ref.id in helpers and ref.id not in lifted:
                 node = helpers[ref.id]
-                node.decorator_list = []
-                lifted.add(node.name)
+                if isinstance(node, ast.FunctionDef):
+                    node.decorator_list = []
+                lifted.add(ref.id)
                 wanted.insert(0, node)
                 todo.append(node)
     namespace = _Namespace(
@@ -167,6 +178,7 @@ def fbm(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth_zoo", zoo)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.training_utils", utils)
     monkeypatch.delenv(FLAG, raising = False)
+    monkeypatch.delenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", raising = False)
     return _fast_base_model()
 
 
@@ -221,6 +233,7 @@ def _fast_llama_for_training():
         _decode_graphs = types.SimpleNamespace(
             release_for_training = lambda model: None
         ),  # no graphs held here
+        demote_for_training = lambda model: (0, 0),
     )
     module = ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = []))
     exec(compile(module, str(MODELS / "llama.py"), "exec"), namespace)

@@ -27,6 +27,7 @@ __all__ = [
 
 _E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 _E2M1_MAX = 6.0
+_E2M1_MIDS = torch.tensor((0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0))
 _E4M3_MAX = 448.0
 _E4M3_MAX_4OVER6 = 256.0  # largest max / 4 block scale (256 * 6 / 4 = 384) that still fits 448
 NVFP4_GROUP = 16
@@ -95,14 +96,13 @@ def mxfp4_weight_quant_method(method = None):
 
 def _round_e2m1(y):
     """Nearest E2M1 code (0..15, bit 3 = sign) of y, saturating at 6, ties to the even code."""
-    a = y.abs().clamp(max = _E2M1_MAX)
-    grid = torch.tensor(_E2M1, dtype = a.dtype, device = a.device)
-    mid = (grid[1:] + grid[:-1]) / 2
-    idx = torch.bucketize(a, mid, right = False)
-    tie = (idx < 7) & (a == mid[idx.clamp(max = 6)]) & (idx % 2 == 1)
-    idx = torch.where(tie, idx + 1, idx)
-    sign = (y < 0) & (idx > 0)
-    return (idx | (sign.to(idx.dtype) << 3)).to(torch.uint8)
+    a = y.abs()
+    # Left insertion puts a tie on its lower code; 0.75, 1.75, 3.5 sit on an odd one: step them up to the even code.
+    idx = torch.bucketize(a, _E2M1_MIDS.to(device = a.device, dtype = a.dtype), out_int32 = True)
+    idx += (a == 0.75) | (a == 1.75) | (a == 3.5)
+    del a
+    idx.add_((y < 0) & (idx > 0), alpha = 8)
+    return idx.to(torch.uint8)
 
 
 def _e2m1_to_float(codes):

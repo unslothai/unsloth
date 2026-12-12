@@ -11,6 +11,7 @@ import {
   OFF_LEVEL,
   type PickerRow,
   RECOMMENDED_TAB,
+  canUpdateGgufVariant,
   chooseQuant,
   dedupeRows,
   downloadedQuants,
@@ -28,6 +29,7 @@ import {
   pickerSide,
   pickerWidth,
   pickerZoomOut,
+  quantUpdateCachePath,
   repoSection,
   sectionsHaveRows,
   sliderLevels,
@@ -194,7 +196,7 @@ test("thinking without effort levels is a switch, as Preserve thinking is", () =
   );
   assert.match(
     picker,
-    /const showThinkingSwitch =\s*!pane && reasoning\.supportsReasoning && !showEffort;/,
+    /const showThinkingSwitch =\s*ownsReasoning && reasoning\.supportsReasoning && !showEffort;/,
   );
   assert.match(picker, /<SwitchRow\s+label="Thinking"/);
   assert.match(picker, /<SwitchRow\s+label="Preserve thinking"/);
@@ -252,7 +254,7 @@ test("Run settings open inside the composer picker, not the header picker", () =
   assert.match(picker, /<ModelRowMenu/);
   assert.match(
     picker,
-    /openConfig\(modelConfigTarget\(row\.id, meta, row\.label\)\)/,
+    /openConfig\(modelConfigTarget\(row\.id, meta, row\.label, row\.variant\)\)/,
   );
   assert.match(picker, /<ModelConfigPage/);
   assert.match(picker, /forceReload: true/);
@@ -335,7 +337,7 @@ test("the composer renders the model chip where the Thinking pill was", () => {
     page,
     /<ComposerModelPickerContext\.Provider value=\{composerPickerSource\}>/,
   );
-  assert.match(page, /onPick: handleCheckpointChange,/);
+  assert.match(page, /onPick: handleModelPickerChange,/);
 });
 
 test("favorites are one list in both pickers, drawn as stars", () => {
@@ -426,9 +428,19 @@ test("a quant still resolving never overrides a newer pick", () => {
   );
   assert.match(
     picker,
-    /if \(list\.length === 1\) \{\s+if \(pickSeq\.current === seq\)/,
+    /if \(list\.length === 1 && !list\[0\]\.is_strata_ple\) \{\s+if \(pickSeq\.current === seq\)/,
   );
   assert.match(picker, /const seq = supersede\(\);/);
+});
+
+test("arrow keys step over disabled lookup-table quants in both pickers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /"\[data-row-index\], \[data-quant-option\]:not\(:disabled\)"/);
+  const pickers = readSrc("features/model-picker/components/model-selector/pickers.tsx");
+  assert.match(pickers, /return el instanceof HTMLButtonElement && el\.disabled;/);
+  assert.match(pickers, /while \(isDisabledOption\(optionKeys\[nextIndex\]\)\) \{/);
 });
 
 test("composer search keeps Mac-native repos, as the header picker did", () => {
@@ -522,10 +534,26 @@ test("On Device sort and format filter follow the header picker's options", asyn
     ["c", "b", "a"],
   );
   assert.deepEqual(
-    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10 : -1)).map(
+    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10_000 : -1)).map(
       (r) => r.label,
     ),
     ["c", "a", "b"],
+  );
+  const sec = 1_700_000_000;
+  const recent = [
+    row("old-load", "gguf", 1, sec),
+    row("new-download", "gguf", 1, sec + 3600),
+    row("never-loaded", "gguf", 1, sec + 60),
+  ];
+  const loadedAt = (when: number) => (r: { label: string }) =>
+    r.label === "old-load" ? when * 1000 : -1;
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 1800)).map((r) => r.label),
+    ["new-download", "old-load", "never-loaded"],
+  );
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 7200)).map((r) => r.label),
+    ["old-load", "new-download", "never-loaded"],
   );
   assert.deepEqual(
     rows.filter((r) => matchesFormat(r, "safetensors")).map((r) => r.label),
@@ -560,7 +588,7 @@ test("the composer picker carries the header picker's remaining row actions", ()
   // Load times are stamped here now that Chat has no header picker.
   assert.match(
     picker,
-    /useModelLoadTimes\(loadStampId\(checkpoint, source\?\.loaded\)\)/,
+    /useModelLoadTimes\(\s*loadStampId\(checkpoint, isExternalModelId\(checkpoint\) \|\| source\?\.loaded\),?\s*\)/,
   );
 });
 
@@ -883,7 +911,7 @@ test("a per-quant delete reconciles quant favorites and settings keep the vision
   assert.match(picker, /ggufMeta\(row, variant, onDisk, isGguf, hasVision\)/);
   assert.match(
     picker,
-    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*\)/,
+    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*(reserveMenu,\s*)?\)/,
   );
   assert.match(picker, /!mlx,\s*hasVision \?\? row\.gguf\?\.has_vision,\s*\)/);
 });
@@ -907,7 +935,7 @@ test("the search ignores IME confirmation keys, and Chat keeps an adopted handof
   );
 });
 
-test("Compare panes pick through the composer picker, with no reasoning or eject", () => {
+test("Compare panes pick through the composer picker, each with its own thinking and no eject", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const header = page.slice(
     page.indexOf("function GeneralCompareHeader"),
@@ -919,7 +947,7 @@ test("Compare panes pick through the composer picker, with no reasoning or eject
   );
   assert.match(
     header,
-    /selection: \{\s*id: value,\s*ggufVariant: selectedGgufVariant \?\? null,\s*config: selectedConfig \?\? null,\s*\}/,
+    /selection: \{\s*id: value,\s*ggufVariant: selectedGgufVariant \?\? null,\s*config: selectedConfig \?\? null,[^}]*reasoningPane: side === "left" \? "model1" : "model2",\s*\}/,
   );
   assert.doesNotMatch(header, /<ModelSelector/);
   const picker = readSrc(
@@ -931,7 +959,7 @@ test("Compare panes pick through the composer picker, with no reasoning or eject
   );
   assert.match(
     picker,
-    /const reasoningChip = pane \? null : reasoning\.chipLabel;/,
+    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning \? reasoning\.chipLabel : null;/,
   );
   assert.match(picker, /const chosenLoaded = pane\s*\? pane\.loaded === true/);
   // Reopened Run settings start from the pane's own config, not the saved one.
@@ -965,7 +993,7 @@ test("Compare and the API page always show the picker's dropdown chevron", () =>
     picker.match(
       /\{\(chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
     )?.length,
-    2,
+    1,
   );
 });
 
@@ -973,7 +1001,10 @@ test("a folder row the scan calls GGUF lists its quants", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /!lora\.isDirectGguf &&\s*\(lora\.isGguf === true \|\|/);
+  assert.match(
+    picker,
+    /!lora\.isDirectGguf &&\s*!lora\.ggufBase &&\s*\(lora\.isGguf === true \|\|/,
+  );
   assert.match(picker, /lora\.isDirectGguf \|\|\s*lora\.isGguf \|\|/);
 });
 
@@ -1083,6 +1114,19 @@ test("the Connected tab lists every connection's models, favorites then newest f
       .map((r) => r.key)
       .slice(0, 2),
     ["gpt-5.4", "gpt-6-astra"],
+  );
+  // Last used leads its connection, behind favorites.
+  const usedAt = (r: PickerRow) => (r.key === "gpt-5.5" ? 2 : r.key === "gpt-5.4-mini" ? 1 : -1);
+  assert.deepEqual(
+    sortConnectedRows(gpt, (r) => r.key === "gpt-5.4", usedAt)
+      .map((r) => r.key)
+      .slice(0, 4),
+    ["gpt-5.4", "gpt-5.5", "gpt-5.4-mini", "gpt-6-astra"],
+  );
+  assert.deepEqual(
+    sortConnectedRows(connected, undefined, (r) => (r.key === "gpt-5" ? 9 : r.key === "claude-haiku" ? 5 : -1))
+      .map((r) => r.key),
+    ["claude-haiku", "claude-opus", "gpt-5"],
   );
   // Each connection keeps its own tab too.
   assert.deepEqual(
@@ -1243,7 +1287,7 @@ test("trained native-audio adapters stay out of the picker unless merged; on-dis
   );
   assert.match(
     picker,
-    /\(lora\.audioType && !listsAudio\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
+    /\(lora\.audioType &&\s*!listsAudio &&\s*!\(source\?\.listsAudioChat && lora\.audioType === "audio_vlm"\)\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
   );
 });
 
@@ -1595,11 +1639,11 @@ test("an open on-device quant list asks the Hub for updates, as the header picke
   );
   assert.match(
     picker,
-    /quantsOpenFor\(row\.key\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== quantsEpoch/,
+    /quantsOpenFor\(row\.key\) &&\s*pickerUpdates\.canScan\(row\.id\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== updateEpoch[\s\S]*?await scanRowUpdates\(row, \(\) => live, \{/,
   );
   assert.match(
     picker,
-    /const \{ quants \} = await rowQuants\(\{\s*\.\.\.target,\s*remote: true,\s*everyQuant: true,\s*\}\);/,
+    /return rowQuants\(\{\s*\.\.\.target,\s*remote: true,\s*everyQuant: true,?\s*\}\)\.then\(/,
   );
 });
 
@@ -1647,7 +1691,7 @@ test("a pinned-quant row reads its repo's disk state, opens its own Run settings
   );
   assert.match(
     picker,
-    /\}, \[\s*open,\s*shownRows,\s*deviceQuants,\s*expandQuantizations,\s*quantsOpenByRow,\s*quantsEpoch,\s*\]\);/,
+    /\}, \[\s*open,\s*shownRows,\s*diskQuants,\s*devicePartials,\s*expandQuantizations,\s*quantsOpenByRow,\s*online,\s*updateEpoch,\s*\]\);/,
   );
 });
 
@@ -1672,12 +1716,12 @@ test("a model with no logo of its own shows a letter tile from its name", () => 
   const logo = readSrc("features/chat/api-provider-logo.tsx");
   assert.match(logo, /if \(!src && letter\) \{\s+return \(\s+<LetterTile/);
   assert.match(picker, /\) : hasRowMark\(row\) \? \(/);
-  assert.equal(picker.match(/chosenName && chosenEjectable \? \(/g)?.length, 2);
+  assert.equal(picker.match(/chosenName && chosenEjectable \? \(/g)?.length, 1);
   assert.equal(
     picker.match(
       /: "-my-0\.5 -mr-1\.5 w-0 overflow-hidden group-hover\/chip:-mx-0\.5 group-hover\/chip:w-\[calc\(18px\*var\(--ui-space-scale,1\)\)\]"/g,
     )?.length,
-    2,
+    1,
   );
 });
 
@@ -1753,7 +1797,7 @@ test("a connected model in use offers eject, which clears the pick", () => {
     picker,
     /const chosenExternal =\s+!pane && Boolean\(checkpoint && isExternalModelId\(checkpoint\)\);\s+const chosenEjectable = chosenLoaded \|\| chosenExternal;/,
   );
-  assert.equal(picker.match(/chosenName && chosenEjectable \?/g)?.length, 2);
+  assert.equal(picker.match(/chosenName && chosenEjectable \?/g)?.length, 1);
   assert.match(picker, /\(chosenEjectable \|\| loadedModels\.length > 0\)/);
   assert.match(picker, /!pending && chosenEjectable && !modelLoading/);
   assert.match(
@@ -1811,11 +1855,23 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.doesNotMatch(picker, /pointer-coarse:/);
   assert.match(picker, /const smallScreen = useIsMobile\(\);/);
   assert.match(picker, /data-pill-detail=\{chipDetail\}/);
-  assert.match(picker, /setChipTipOpen\(next && !chipIconOnly\(\)\)/);
-  assert.match(picker, /isMobileViewport\(\) &&\s+label instanceof HTMLElement/);
+  assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
+});
+
+test("the collapsed icon chip never ejects and its tooltip names only the model", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /return label instanceof HTMLElement && getComputedStyle\(label\)\.display === "none";/);
   const css = readSrc("index.css");
-  const small = css.slice(css.indexOf("@media (width < 48rem) {"));
-  assert.match(small, /\.composer-model-chip \[data-eject-hit\] \{\s+pointer-events: none;/);
+  const collapsed = css.slice(css.indexOf("@container (max-width: 36rem) {"));
+  const beforeSmall = collapsed.slice(0, collapsed.indexOf("@media (width < 48rem) {"));
+  assert.match(
+    beforeSmall,
+    /\.composer-model-chip:not\(\.composer-model-chip-empty\) \[data-eject-hit\] \{\s+pointer-events: none;/,
+  );
+  assert.match(beforeSmall, /content: attr\(data-pill-label\);/);
+  assert.doesNotMatch(css, /attr\(data-pill-label\) " · " attr\(data-pill-detail\)/);
 });
 
 test("hiding the star on small screens never strands Favorite", () => {
@@ -1980,5 +2036,111 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
       ["Q8_0", true, q8.id],
       ["Q2_K", false, undefined],
     ],
+  );
+});
+
+test("hovering the Effort slider shows the chip's Select effort hint", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /<EffortSlider\s+title="Effort"\s+hint=\{/);
+  const slider = readSrc(
+    "components/assistant-ui/composer-model-picker/effort-slider.tsx",
+  );
+  assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
+});
+
+test("Update is offered on cached and Discover GGUF rows only", () => {
+  const stale = { update_available: true };
+  const yes = [
+    { kind: "gguf", format: "gguf" },
+    { kind: "hub", format: "gguf" },
+  ] as const;
+  for (const row of yes) {
+    assert.equal(canUpdateGgufVariant(row, stale), true);
+  }
+  const no = [
+    { kind: "hub", format: "mlx" },
+    { kind: "hub", format: "checkpoint" },
+    { kind: "localGguf", format: "gguf" },
+    { kind: "local", format: "gguf" },
+  ] as const;
+  for (const row of no) {
+    assert.equal(canUpdateGgufVariant(row, stale), false);
+  }
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, stale, false),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant(
+      { kind: "gguf", format: "gguf" },
+      { update_available: false },
+    ),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, undefined),
+    false,
+  );
+});
+
+test("an update writes to the copy it updates, not the Download to folder", () => {
+  const repo = { cache_path: "/cache/a/models--o--r" };
+  assert.equal(
+    quantUpdateCachePath(
+      { cache_ref: "ref:1", cache_path: "/cache/b/models--o--r" },
+      repo,
+    ),
+    "ref:1",
+  );
+  assert.equal(
+    quantUpdateCachePath({ cache_path: "/cache/b/models--o--r" }, repo),
+    "/cache/b/models--o--r",
+  );
+  assert.equal(quantUpdateCachePath({}, repo), "/cache/a/models--o--r");
+  assert.equal(quantUpdateCachePath({}, { cache_path: "" }), undefined);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const start = picker.slice(
+    picker.indexOf("const startUpdate = async"),
+    picker.indexOf("const updateFor ="),
+  );
+  assert.match(
+    start,
+    /\.\.\.\(updateCachePath \? \{ updateCachePath \} : \{ downloadDir: null \}\)/,
+  );
+});
+
+test("Discover GGUF rows can run the Update their tag offers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /variant && canUpdateGgufVariant\(row, variant, isGguf\)/,
+  );
+  assert.match(
+    picker,
+    /\(onDisk && canUpdateGgufVariant\(row, variant, isGguf\)\)/,
+  );
+  assert.match(
+    picker,
+    /row\.kind === "hub" && row\.onDevice === true && row\.hub\?\.isGguf/,
+  );
+  assert.match(
+    picker,
+    /const headerUpdates = pickerRowUpdates\(\s*updateCandidates,/,
+  );
+  assert.match(
+    picker,
+    /offer\.mlx \|\| \(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
+  );
+  assert.match(picker, /onDisk,\s*updateCandidates,\s*resolving === row\.key/);
+  assert.match(
+    picker,
+    /tracksUpdates\s*\?\s*applyPickerUpdates\(offer\.quants, offerAnswer\)/,
   );
 });

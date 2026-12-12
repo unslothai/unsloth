@@ -6,11 +6,13 @@ for templates that reject them; shared native fallback for transformers and MLX.
 
 import copy
 import functools
+import hashlib
 import inspect
 import json
 import logging
 import re
 import string
+import time
 import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
@@ -47,7 +49,19 @@ _ATEM_END_OF_TURN = "<|eot|>"
 # <|eom|> ends a block, <|eot|> ends the whole turn; either terminates the block in hand.
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
-_ATEM_TEMPLATE_OPENER = "<|start|>assistant to=self<|message|>"
+_ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
+NATIVE_THOUGHT_PAIRS = (
+    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
+    (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    (_INKLING_ROLE_OPEN + _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    *(
+        (opener, closer)
+        for opener in (_ATEM_GENERATED_THOUGHT_OPENER, _ATEM_TEMPLATE_OPENER)
+        for closer in _ATEM_BLOCK_ENDS
+    ),
+)
+INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"), *NATIVE_THOUGHT_PAIRS)
 _ATEM_HEADER_PREFIXES = ("<|start|>assistant to=", "to=")
 # Generous, not a name cap: keeps the holdback below at least as long as any real header.
 _ATEM_RECIPIENT_MAX_LEN = 256
@@ -247,6 +261,51 @@ _FULLWIDTH_MARKER = re.compile("\\A<\uff5c([A-Za-z][A-Za-z\u2581_ \\\\]{0,39})\u
 _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
 
 
+def chat_template_tojson(
+    value,
+    ensure_ascii = False,
+    indent = None,
+    separators = None,
+    sort_keys = False,
+):
+    return json.dumps(
+        value,
+        ensure_ascii = ensure_ascii,
+        indent = indent,
+        separators = separators,
+        sort_keys = sort_keys,
+    )
+
+
+@functools.lru_cache(maxsize = 32)
+def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
+    from jinja2 import nodes
+    from jinja2.ext import Extension
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    class GenerationScope(Extension):
+        tags = {"generation"}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(("name:endgeneration",), drop_needle = True)
+            return nodes.Scope(body).set_lineno(line)
+
+    def raise_exception(message):
+        raise ValueError(message)
+
+    environment = ImmutableSandboxedEnvironment(
+        trim_blocks = trim_blocks,
+        lstrip_blocks = trim_blocks,
+        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", GenerationScope],
+    )
+    environment.filters["tojson"] = chat_template_tojson
+    environment.globals.update(
+        raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
+    )
+    return environment.from_string(template)
+
+
 @functools.lru_cache(maxsize = 1)
 def _deepseek_opener_pattern():
     """The DeepSeek opener alternation from tool_call_parser: all five llama.cpp spellings, or None."""
@@ -327,15 +386,19 @@ class ModelMarkup:
         "rewrite_boundary",
         # Named template this profile was chosen for; lets a caller spot the wrong profile after sanitizing
         "selected_with_tools",
+        # Mistral's templates raise unless every tool-call id is nine alphanumerics.
+        "nine_char_tool_call_ids",
     )
 
     def __init__(
         self,
         markers: set,
         selected_with_tools: bool = False,
+        nine_char_tool_call_ids: bool = False,
     ):
         self.markers = markers
         self.selected_with_tools = selected_with_tools
+        self.nine_char_tool_call_ids = nine_char_tool_call_ids
         self.control = _alternation(markers)
         # Unrecognised markers count as boundaries: a replayed assistant turn is client text, and a forged turn costs more than a spaced one.
         boundary = {
@@ -370,6 +433,25 @@ _SPECIAL_TOKEN_VARIABLES = (
 )
 
 
+# Mistral templates: "{%- if not tool_call.id is defined or tool_call.id|length != 9 %}" then raise.
+_NINE_CHAR_ID_CHECK = re.compile(
+    r"""(?:\b(?:id|tool_call_id)|\[\s*['"](?:id|tool_call_id)['"]\s*\])\s*\|\s*length\s*\)?\s*(?:!=|==|<=|>=|<|>)\s*9\b"""
+)
+_NINE_CHAR_ID = re.compile(r"[A-Za-z0-9]{9}")
+_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def _nine_char_id(original: str, attempt: int = 0) -> str:
+    """A stable nine-alphanumeric stand-in for *original*: the same id maps the same way on every round."""
+    digest = hashlib.sha256(f"{attempt}:{original}".encode("utf-8")).digest()
+    value = int.from_bytes(digest[:8], "big")
+    out = []
+    for _ in range(9):
+        value, rest = divmod(value, 62)
+        out.append(_BASE62[rest])
+    return "".join(out)
+
+
 def model_markup(
     chat_template,
     tokens = None,
@@ -393,6 +475,7 @@ def model_markup(
         if _CONTROL_MARKUP.search(token):
             markers.add(token)
     known = {token for token in tokens or () if isinstance(token, str)}
+    nine_char_ids = False
     # Only the template this request renders with, or a no-tools turn rewrites "<tools>".
     bodies = _selected_template_strings_from_value(
         chat_template, tools, prefer_tool_use = prefer_tool_use
@@ -400,6 +483,7 @@ def model_markup(
     for body in bodies or _template_strings(chat_template):
         # Blanked rather than removed, so every offset the index check relies on survives.
         body = _JINJA_COMMENT.sub(lambda m: " " * len(m.group(0)), body)
+        nine_char_ids = nine_char_ids or bool(_NINE_CHAR_ID_CHECK.search(body))
         expressions = _jinja_expression_spans(body)
         for match in _TEMPLATE_DELIMITERS.finditer(body):
             marker = match.group(0)
@@ -428,7 +512,7 @@ def model_markup(
         # The example spelling lets the dynamic rule match any render-time name.
         for built in _CONCATENATED_OPENER.findall(body):
             markers.add(f"<{built}=example>")
-    return ModelMarkup(markers, bool(tools)) if markers else None
+    return ModelMarkup(markers, bool(tools), nine_char_ids) if markers else None
 
 
 def _spaced_out(pattern, text: str) -> str:
@@ -728,7 +812,7 @@ def _replayed_ids(msg: dict):
 
 
 def _injective_id_map(messages: list, markup = None) -> dict:
-    """Gives colliding tool-call ids a numeric suffix, since Gemma matches results to calls by id."""
+    """Remaps replayed tool-call ids so each call keeps its result: suffixes collisions (Gemma), or nine alphanumerics for Mistral."""
     originals: list = []
     seen: set = set()
     for msg in messages:
@@ -738,6 +822,8 @@ def _injective_id_map(messages: list, markup = None) -> dict:
             if value not in seen:
                 seen.add(value)
                 originals.append(value)
+    if markup is not None and markup.nine_char_tool_call_ids:
+        return _nine_char_id_map(originals)
     swept = {original: neutralize_control_markup(original, markup) for original in originals}
     # Reserved first: a rewritten id must never be handed an untouched id's value.
     taken = {original for original in originals if swept[original] == original}
@@ -756,6 +842,23 @@ def _injective_id_map(messages: list, markup = None) -> dict:
                 "as %r so each call keeps its own result.",
                 candidate,
             )
+        taken.add(candidate)
+        mapping[original] = candidate
+    return mapping
+
+
+def _nine_char_id_map(originals: list) -> dict:
+    """Ids that aren't nine alphanumerics get distinct ones that are."""
+    taken = {original for original in originals if _NINE_CHAR_ID.fullmatch(original)}
+    mapping: dict = {}
+    for original in originals:
+        if _NINE_CHAR_ID.fullmatch(original):
+            continue
+        attempt = 0
+        candidate = _nine_char_id(original)
+        while candidate in taken:
+            attempt += 1
+            candidate = _nine_char_id(original, attempt)
         taken.add(candidate)
         mapping[original] = candidate
     return mapping
@@ -1222,6 +1325,103 @@ def _vocabulary_of(tokenizer) -> Optional[list]:
     return _tokenizer_strings(inner)
 
 
+_RENDERER_PROBE_TURN = ({"role": "user", "content": "hi"},)
+_RENDERER_PROBE_HISTORY = (
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "a", "reasoning_content": "r"},
+    {"role": "user", "content": "again"},
+)
+
+
+def renderer_reasoning_flags(target) -> Optional[dict]:
+    """detect_reasoning_flags for a renderer with no template text, found by rendering since its
+    signature may be ``**kwargs``; None when enable_thinking changes nothing."""
+    from core.inference.llama_cpp import _REASONING_EFFORT_SCALE, detect_reasoning_flags
+
+    def render(messages = _RENDERER_PROBE_TURN, **kwargs):
+        try:
+            out = target.apply_chat_template(
+                [dict(m) for m in messages], tokenize = False, add_generation_prompt = True, **kwargs
+            )
+        except Exception:
+            return None
+        return out if isinstance(out, str) else None
+
+    on = render(enable_thinking = True)
+    off = render(enable_thinking = False)
+    if on is None or off is None or on == off:
+        return None
+    flags = dict(detect_reasoning_flags(None), supports_reasoning = True)
+    accepted = {
+        level: out
+        for level in _REASONING_EFFORT_SCALE
+        if level != "none"
+        and (out := render(enable_thinking = True, reasoning_effort = level)) is not None
+    }
+    # A renderer that accepts any string never told us which levels it supports.
+    checks_level = render(enable_thinking = True, reasoning_effort = "not-a-level") is None
+    if checks_level and len(set(accepted.values())) > 1:
+        flags["reasoning_style"] = "enable_thinking_effort"
+        flags["reasoning_effort_levels"] = list(accepted)
+        flags["reasoning_effort_default"] = next(
+            (level for level, out in accepted.items() if out == on), None
+        )
+    kept = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = True)
+    dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
+    if kept is not None and dropped is not None and kept != dropped:
+        flags["supports_preserve_thinking"] = True
+        flags["preserve_thinking_default"] = (
+            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
+        )
+    return flags
+
+
+_RENDERER_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "studio_probe",
+        "description": "probe",
+        "parameters": {"type": "object", "properties": {"arg": {"type": "string"}}},
+    },
+}
+_RENDERER_PROBE_TOOL_TURNS = (
+    {"role": "user", "content": "hi"},
+    {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "probe_thought",
+        "tool_calls": [
+            {
+                "id": "probe_call",
+                "type": "function",
+                "function": {"name": "studio_probe", "arguments": {"arg": "probe_value"}},
+            }
+        ],
+    },
+    {"role": "tool", "tool_call_id": "probe_call", "content": "probe_result"},
+)
+
+
+def renderer_tool_flags(target) -> Optional[dict]:
+    """Tool support of a renderer with no template text; only the XML call format the loop parses counts."""
+    try:
+        out = target.apply_chat_template(
+            [dict(m) for m in _RENDERER_PROBE_TOOL_TURNS],
+            tools = [_RENDERER_PROBE_TOOL],
+            tokenize = False,
+            add_generation_prompt = True,
+        )
+    except Exception:
+        return None
+    if not isinstance(out, str):
+        return None
+    call = "<tool_call>\n<function=studio_probe>\n<parameter=arg>\nprobe_value\n</parameter>"
+    if call not in out or '"studio_probe"' not in out or "probe_result" not in out:
+        return None
+    # Thoughts the renderer reads from the field; in content they render as a second think block.
+    return {"supports_tools": True, "replays_reasoning_content": "probe_thought" in out}
+
+
 def mapped_chat_template(model_info: dict, active_model_name):
     """Resolved on a copy, since get_chat_template mutates the tokenizer and other requests render it."""
     if not isinstance(model_info, dict):
@@ -1251,6 +1451,74 @@ def mapped_chat_template(model_info: dict, active_model_name):
         return None  # unresolved, so retry next turn rather than pinning None
     model_info["mapped_chat_template"] = mapped
     return mapped
+
+
+_THOUGHT_PROBE_QUESTION = "Studio thought probe question."
+_THOUGHT_PROBE_RESULT = "Studio thought probe result."
+THOUGHT_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "thought_probe",
+        "description": "Studio thought probe.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def drops_thinking_after_tool_result(render) -> bool:
+    """True when thinking changes the prompt, yet a reply after a tool result gets neither a thought
+    opener nor the reply opening a user message gets: the template opens no thought there.
+    ``render(messages, thinking, add_generation_prompt)`` returns the prompt or None; an
+    unanswerable render reads as False."""
+    question = [{"role": "user", "content": _THOUGHT_PROBE_QUESTION}]
+    after_tool = question + [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_thought_probe",
+                    "type": "function",
+                    "function": {"name": "thought_probe", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "name": "thought_probe",
+            "tool_call_id": "call_thought_probe",
+            "content": _THOUGHT_PROBE_RESULT,
+        },
+    ]
+
+    prompts = {
+        (marker, thinking): render(copy.deepcopy(messages), thinking, True)
+        for messages, marker in (
+            (question, _THOUGHT_PROBE_QUESTION),
+            (after_tool, _THOUGHT_PROBE_RESULT),
+        )
+        for thinking in (True, False)
+    }
+    bare = render(copy.deepcopy(question), True, False)
+    if not isinstance(bare, str) or not all(
+        isinstance(p, str) and marker in p for (marker, _), p in prompts.items()
+    ):
+        return False
+    question_on = prompts[_THOUGHT_PROBE_QUESTION, True]
+    # Thinking that changes nothing (always on, or absent) has nothing to lose.
+    if question_on == prompts[_THOUGHT_PROBE_QUESTION, False]:
+        return False
+    if not question_on.startswith(bare):
+        return False
+    opener = question_on[len(bare) :]
+
+    def _tail(thinking):
+        prompt = prompts[_THOUGHT_PROBE_RESULT, thinking]
+        return prompt[prompt.rindex(_THOUGHT_PROBE_RESULT) + len(_THOUGHT_PROBE_RESULT) :]
+
+    tool_on = _tail(True)
+    # Kept: a thought opened after the tool result, or the reply opened as after a question.
+    return tool_on == _tail(False) and not tool_on.endswith(opener)
 
 
 def _is_processor(obj) -> bool:
@@ -1694,9 +1962,14 @@ def replays_reasoning_content(
     tools = None,
     template = None,
 ) -> bool:
-    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides."""
-    if template is None and tokenizer is None and isinstance(model_info, dict):
-        template = (model_info.get("chat_template_info") or {}).get("template")
+    """Inkling's thought, and a Python renderer's, replays as a field; read the rendering template, not the cached native one an override hides."""
+    info = (model_info.get("chat_template_info") or {}) if isinstance(model_info, dict) else {}
+    if template is None and tokenizer is None:
+        template = info.get("template")
+    if template is None and info.get("template") is None:
+        # A Python renderer has no template text; the worker probed its tool turns.
+        if (info.get("renderer_tools") or {}).get("replays_reasoning_content") is True:
+            return True
     if template is not None:
         markers = detect_reasoning_channel_markers_from_template(template, tools)
     else:

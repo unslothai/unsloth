@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -41,6 +41,8 @@ import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
 import { type Bookmark, useBrowserBookmarksStore } from "./bookmarks-store";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
+import { threadOfChatKey } from "./editor-preview-tab";
+import { EditorPreviewPanel } from "@/features/chat/editor-preview/editor-preview-panel";
 import { type DownloadItem, type HistoryItem, useBrowserHistoryStore } from "./history-store";
 import { formatSize, revealLabelKey } from "./download-format";
 import { openTarget } from "./download-open";
@@ -536,10 +538,11 @@ function HistoryPage({ tabId }: { tabId: string }) {
   );
   const { groups, more } = useDays(history, visitTime, matches, filter.bounds, limit);
   const clock = useTimeFormat();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: clock is the trigger.
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock and zone are the triggers.
   const timeFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
-    [locale, clock],
+    [locale, clock, zone],
   );
   const selected = useMemo(() => {
     const ids = new Set(history.map((item) => item.id));
@@ -799,10 +802,11 @@ function DownloadsPage() {
   const matches = useMemo(() => nameMatches(terms), [terms]);
   const { groups } = useDays(downloads, downloadTime, matches, filter.bounds);
   const clock = useTimeFormat();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: clock is the trigger.
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock and zone are the triggers.
   const timeFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
-    [locale, clock],
+    [locale, clock, zone],
   );
   const { missing, recheck } = useMissingDownloads(downloads);
   return (
@@ -939,8 +943,14 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   );
 }
 
+function EditorPage({ tabId }: { tabId: string }) {
+  const chat = useBrowserStore((state) => state.tabs.find((tab) => tab.id === tabId)?.chat ?? "");
+  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} />;
+}
+
 export function InternalPageView({ page, tabId }: { page: InternalPage; tabId: string }) {
   if (page === "history") return <HistoryPage tabId={tabId} />;
   if (page === "bookmarks") return <BookmarksPage tabId={tabId} />;
+  if (page === "editor") return <EditorPage tabId={tabId} />;
   return <DownloadsPage />;
 }

@@ -1,0 +1,55 @@
+{
+ "card": {
+  "capability": "8.9",
+  "driver": "cuda13020,nvrm595.99.02",
+  "mem_gib": 24,
+  "name": "NVIDIA GeForce RTX 4090",
+  "power_w": "450"
+ },
+ "format": 1,
+ "key": "NVIDIA GeForce RTX 4090|8.9|mem_gib=24|2.13.0+cu130|13.0|3.7.1|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=False|c2859fc761dfdb11cd00",
+ "key_code": "ec4c944e598dcdb84b6e",
+ "race": {
+  "(18432, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": "unseen",
+   "4096": 10,
+   "4224": 9,
+   "512": 3
+  },
+  "(3072, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": "unseen",
+   "4096": 8,
+   "4224": 2,
+   "512": 11
+  },
+  "(3072, 9216, 'torch.float32', 'torch.float32', False)": {
+   "16384": "unseen",
+   "4096": 8,
+   "4224": 6,
+   "512": 6
+  },
+  "(9216, 3072, 'torch.float32', 'torch.float32', False)": {
+   "16384": "unseen",
+   "4096": 10,
+   "512": 11
+  }
+ },
+ "race_code": "9b5ac5a50c6ba015be40",
+ "rows": {
+  "(18432, 3072, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224
+  ],
+  "(3072, 3072, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224
+  ],
+  "(3072, 9216, 'torch.float32', 'torch.float32', False)": [
+   4096,
+   4224
+  ]
+ },
+ "source": {
+  "note": "Vast RTX 4090 (C1 coverage campaign), Studio 6c5033128, FLUX.3 Klein 1024x1024 int8 cell r3"
+ }
+}
