@@ -36,6 +36,7 @@ import core.inference.llama_cpp as llama_cpp  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend, _planned_flash_attn_state  # noqa: E402
 
 SWITCH = "UNSLOTH_METAL_INKLING_FA"
+KILL = "GGML_METAL_FA_INDEXED_BIAS"
 FAKE_BINARY = "/fake/llama-server"
 WITH_STRING = b"\x00junk\x00GGML_METAL_FA_INDEXED_BIAS\x00GGML_METAL_FUSION_DISABLE\x00"
 WITHOUT_STRING = b"\x00junk\x00GGML_METAL_FUSION_DISABLE\x00GGML_METAL_FA_INDEXED\x00"
@@ -45,7 +46,7 @@ WITHOUT_STRING = b"\x00junk\x00GGML_METAL_FUSION_DISABLE\x00GGML_METAL_FA_INDEXE
 def host(monkeypatch, tmp_path):
     """One host: Apple Silicon or not, a Metal build or not, and the files beside llama-server.
     Only names the base tree already has are patched, so the base arm fails on its answer."""
-    for name in (SWITCH, "LLAMA_ARG_FLASH_ATTN", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
+    for name in (SWITCH, KILL, "LLAMA_ARG_FLASH_ATTN", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
         monkeypatch.delenv(name, raising = False)
     lib_dir = tmp_path / "build" / "bin"
     lib_dir.mkdir(parents = True)
@@ -156,6 +157,33 @@ class TestOverrides:
     @pytest.mark.parametrize("files", [{}, {"libggml-metal.dylib": WITH_STRING}])
     def test_on_keeps_it_on(self, tmp_path, host, monkeypatch, files):
         host(files = files)
+        monkeypatch.setenv(SWITCH, "on")
+        _assert_agrees(tmp_path, True)
+
+
+class TestLlamaCppKillSwitch:
+    """llama-server inherits Studio's env; ggml-metal reads it as env == NULL || atoi(env) != 0."""
+
+    @pytest.mark.parametrize("value", ["0", "", " 0", "-0", "off", "false", "00"])
+    def test_a_disabling_value_keeps_it_off(self, tmp_path, host, monkeypatch, value):
+        host(files = {"libggml-metal.dylib": WITH_STRING})
+        monkeypatch.setenv(KILL, value)
+        _assert_agrees(tmp_path, False)
+
+    @pytest.mark.parametrize("value", ["1", " 2", "-1", "1abc"])
+    def test_an_enabling_value_keeps_it_on(self, tmp_path, host, monkeypatch, value):
+        host(files = {"libggml-metal.dylib": WITH_STRING})
+        monkeypatch.setenv(KILL, value)
+        _assert_agrees(tmp_path, True)
+
+    def test_from_the_passed_env(self, host):
+        host(files = {"libggml-metal.dylib": WITH_STRING})
+        assert _planned_flash_attn_state(architecture = "inkling2", env = {KILL: "0"}) is False
+        assert _planned_flash_attn_state(architecture = "inkling2", env = {KILL: "1"}) is True
+
+    def test_switch_on_still_wins(self, tmp_path, host, monkeypatch):
+        host(files = {"libggml-metal.dylib": WITH_STRING})
+        monkeypatch.setenv(KILL, "0")
         monkeypatch.setenv(SWITCH, "on")
         _assert_agrees(tmp_path, True)
 

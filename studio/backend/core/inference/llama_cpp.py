@@ -6734,7 +6734,8 @@ def _architecture_forces_flash_attn_off(architecture: Optional[str]) -> bool:
 # CPU/Metal splits a graph on Inkling-2-Mini, decode 30.5 / 9.5 tok/s at 0 / 8K depth against 50.9 / 46.2 with it
 # off (M5 Max). auto probes and lands on off. CUDA, HIP and Vulkan run the op, so only Metal launches it off.
 # unslothai/llama.cpp#626 runs the indexed bias on the Metal GPU (kill switch GGML_METAL_FA_INDEXED_BIAS=0): builds
-# carrying that string in ggml-metal keep it on, pp512 1511 vs 1155 and 8K-depth decode 51.5 vs 47 tok/s against off.
+# carrying that string in ggml-metal keep it on unless the inherited kill switch is set, pp512 1511 vs 1155 and
+# 8K-depth decode 51.5 vs 47 tok/s against off.
 # UNSLOTH_METAL_INKLING_FA=on restores the managed --flash-attn on, =off keeps it off on any build.
 _METAL_INKLING_FA_ENV = "UNSLOTH_METAL_INKLING_FA"
 _METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
@@ -6754,6 +6755,30 @@ def _metal_build_has_indexed_bias_fa(binary: Optional[str] = None) -> bool:
         )
     except Exception:  # noqa: BLE001 -- unknown keeps the managed off
         return False
+
+
+_METAL_FA_INDEXED_BIAS_ENV = "GGML_METAL_FA_INDEXED_BIAS"
+_C_ATOI_RE = re.compile(r"\s*([+-]?\d+)")
+
+
+def _metal_indexed_bias_fa_killed(env: Optional[Mapping[str, str]] = None) -> bool:
+    """llama-server inherits the env: ggml-metal refuses the op when the var is set and atoi() gives 0."""
+    raw = (os.environ if env is None else env).get(_METAL_FA_INDEXED_BIAS_ENV)
+    if raw is None:
+        return False
+    match = _C_ATOI_RE.match(str(raw))
+    return not match or int(match.group(1)) == 0
+
+
+def _metal_inkling_fa_stays_off(
+    binary: Optional[str] = None, env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """On a Metal build: whether Inkling 2's managed --flash-attn stays off (the op would run on the CPU)."""
+    return (
+        _moe_switch(_METAL_INKLING_FA_ENV, env) == "off"
+        or _metal_indexed_bias_fa_killed(env)
+        or not _metal_build_has_indexed_bias_fa(binary)
+    )
 
 
 def _llama_backend_is_metal(binary: Optional[str] = None) -> bool:
@@ -6778,17 +6803,14 @@ def _managed_flash_attn_on(
     build that runs the indexed bias on the GPU (see _flash_attn_metal at the launch)."""
     if str(architecture or "").strip().lower() not in _METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES:
         return True
-    switch = _moe_switch(_METAL_INKLING_FA_ENV, env)
-    if switch == "on":
+    if _moe_switch(_METAL_INKLING_FA_ENV, env) == "on":
         return True
     v_type = (planned_cache_types[1] if planned_cache_types else "f16") or "f16"
     if str(v_type).strip().lower() not in {"f16", "bf16", "f32"}:
         # llama.cpp refuses a quantized V cache under --flash-attn off rather than turning it on.
         return True
     if metal is None:
-        metal = _llama_backend_is_metal() and (
-            switch == "off" or not _metal_build_has_indexed_bias_fa()
-        )
+        metal = _llama_backend_is_metal() and _metal_inkling_fa_stays_off(env = env)
     return not metal
 
 
@@ -31588,10 +31610,7 @@ class LlamaCppBackend:
                     self._architecture in _METAL_FLASH_ATTN_ON_CPU_ARCHITECTURES
                     and not _draft_v_cache_quantized(spec_draft_cache_type, extra_args)
                     and _llama_backend_is_metal(binary)
-                    and (
-                        _moe_switch(_METAL_INKLING_FA_ENV) == "off"
-                        or not _metal_build_has_indexed_bias_fa(binary)
-                    )
+                    and _metal_inkling_fa_stays_off(binary)
                 )
                 # After the cache pair: a quantized V forces flash attention on.
                 planned_flash_attn = _reserved_flash_attn_state(
