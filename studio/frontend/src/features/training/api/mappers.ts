@@ -366,7 +366,7 @@ export function buildTrainingStartPayload(
       trainingLoadsIn4Bit({ ...config, trainingMethod }) &&
       lowPrecision.lora_base_precision === "default" &&
       lowPrecision.qat_scheme === null,
-    // Hidden for decision runs: Laya always trains at 1024 tokens, Clef and LLMs at the recipe's length.
+    // Laya uses a fixed limit; Clef and LLM decision models use the configured context length.
     max_seq_length: isDecision && !hasLlmBackbone ? 1024 : config.contextLength,
     vision_image_size:
       config.isVisionModel && config.isDatasetImage === true && !isDeepseekOcr
