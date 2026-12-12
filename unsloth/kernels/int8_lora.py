@@ -1167,11 +1167,20 @@ def _quantize_weight_rows(
     for r0 in range(0, N, rows_per_chunk):
         w = read_rows(r0, min(N, r0 + rows_per_chunk)).float()
         wr = (w.view(-1, K // GROUP, GROUP) @ h).view(-1, K)
+        del w
         amax = wr.abs().amax(1).clamp_min(1e-30)
-        q[r0 : r0 + rows_per_chunk] = (
-            torch.round(wr * (127.0 / amax)[:, None]).clamp_(-127, 127).to(torch.int8)
-        )
+        if torch.is_grad_enabled() and wr.requires_grad:
+            q[r0 : r0 + rows_per_chunk] = (
+                torch.round(wr * (127.0 / amax)[:, None]).clamp_(-127, 127).to(torch.int8)
+            )
+        else:
+            # wr is this chunk's own rotation output: scale, round and clamp it in place (same values),
+            # holding one FP32 tile instead of four.
+            q[r0 : r0 + rows_per_chunk].copy_(
+                wr.mul_((127.0 / amax)[:, None]).round_().clamp_(-127, 127)
+            )
         s[r0 : r0 + rows_per_chunk] = amax / 127.0
+        del wr
     return q, s
 
 
