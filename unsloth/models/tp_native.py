@@ -4753,19 +4753,36 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 None,
                 None,
             )
-        # (z - m) - log_s: m + log_s would round log_s away on a confident row.
-        log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
-        p = torch.exp(log_p)
         index = local_target.unsqueeze(-1)
-        grad = torch.zeros_like(z)
+        if torch.is_grad_enabled():
+            # Double backward: keep ops out of place so autograd can differentiate them.
+            # (z - m) - log_s: m + log_s would round log_s away on a confident row.
+            log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
+            p = torch.exp(log_p)
+            grad = torch.zeros_like(z)
+            if grad_logp is not None:
+                grad = grad - p * grad_logp.unsqueeze(-1)
+            if grad_entropy is not None:
+                plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
+                grad = grad - plogp * grad_entropy.unsqueeze(-1)
+        else:
+            log_p = z - m.unsqueeze(-1)
+            log_p.sub_(log_s.unsqueeze(-1))
+            p = torch.exp(log_p)
+            plogp = log_p.add_(entropy.unsqueeze(-1)).mul_(p)
+            plogp.masked_fill_((p > 0).logical_not_(), 0.0).mul_(grad_entropy.unsqueeze(-1))
+            # 0 - x (not -x) keeps the sign of zero.
+            if grad_logp is None:
+                grad = torch.sub(plogp.new_zeros(()), plogp, out = plogp)
+            else:
+                grad = torch.sub(p.new_zeros(()), p.mul_(grad_logp.unsqueeze(-1)), out = p)
+                grad.sub_(plogp)
+            del log_p, p, plogp
         target_grad = torch.zeros_like(logp)
         if grad_logp is not None:
-            grad = grad - p * grad_logp.unsqueeze(-1)
             # 1 - p_t as -expm1(log p_t): 1 - p_t rounds to 0 for a confident target.
             target_grad = target_grad + grad_logp * -torch.expm1(logp)
         if grad_entropy is not None:
-            plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
-            grad = grad - plogp * grad_entropy.unsqueeze(-1)
             p_t = torch.exp(logp)
             target_grad = target_grad - grad_entropy * torch.where(
                 p_t > 0, p_t * (logp + entropy), 0.0
