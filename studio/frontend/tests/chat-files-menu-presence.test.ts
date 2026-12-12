@@ -235,7 +235,6 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     { name: "plot.png", key: "chat-file:3", type: "image/png", text: "hi" },
   ]);
 
-  // Files set to open outside the panel fall back to the old jump or download.
   panel = false;
   assert.equal(await openChatFile(snippet), false);
 });

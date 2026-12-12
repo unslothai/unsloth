@@ -3,11 +3,10 @@
 
 import { foldSearchText, searchTerms } from "../../../lib/search-match.ts";
 
-/** Sorted, merged [start, end) spans of `text` that the query's terms match. */
 export function matchRanges(text: string, query: string): [number, number][] {
   const terms = searchTerms(query);
   const folded = foldSearchText(text);
-  // Folding can change the length (ligatures, some scripts): then offsets no longer line up.
+  // Folding can change the length, and then offsets no longer line up.
   if (!terms.length || folded.length !== text.length) return [];
   const spans: [number, number][] = [];
   for (const term of terms) {

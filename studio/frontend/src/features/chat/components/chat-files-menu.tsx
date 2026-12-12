@@ -215,10 +215,10 @@ function dataUrlBlob(url: string): Blob {
   return new Blob([bytes], { type: head.split(";")[0] });
 }
 
-/** Opens the file in the browser panel; false when files open elsewhere (setting off, or no panel). */
+/** False when files open outside the browser panel. */
 export async function openChatFile(file: ChatFile): Promise<boolean> {
   if (!filesOpenInBrowser()) return false;
-  // The chat's own file cards use the same key, so either one reuses the other's tab.
+  // Same key as the chat's file cards, so both reuse one tab.
   const key = file.sandbox
     ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.name}`
     : `chat-file:${file.id}`;
@@ -263,7 +263,6 @@ function findFileTarget(
   return findChatOutputTarget(message, location, path);
 }
 
-/** Sizes in the Library's own format, so a file reads the same on both. */
 function useFileSize(): (file: ChatFile) => string {
   const t = useT();
   const locale = useLocale();
@@ -280,7 +279,6 @@ type TypeFilter =
   | "presentations"
   | "pdfs";
 
-// The Library's own type groups and labels.
 const TYPE_FILTERS: { value: Exclude<TypeFilter, "all">; label: TranslationKey }[] = [
   { value: "images", label: "library.tabs.images" },
   { value: "videos", label: "library.tabs.videos" },
@@ -384,7 +382,6 @@ function ViewMenu({
         align="end"
         sideOffset={4}
         className="library-menu w-max min-w-44"
-        // Back to the search field, not the trigger: typing is what comes next.
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
         <DropdownMenuLabel className="px-3 pb-1 pt-2 font-normal text-muted-foreground">
@@ -586,7 +583,6 @@ function ChatFileRow({
         data-chat-file={file.id}
         onClick={open}
         onKeyDown={(event) => {
-          // ⌘/Ctrl+Enter jumps to the message; plain Enter opens the file.
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && jump) {
             event.preventDefault();
             jump();
@@ -595,7 +591,7 @@ function ChatFileRow({
         className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
       >
         {file.kind === "image" && chatFilePreviewSource(file) !== null ? (
-          // A rewrite keeps the id and path; the new messageId remounts it to fetch again.
+          // A rewrite keeps the id; a new messageId refetches.
           <RowThumb key={file.messageId} file={file} />
         ) : (
           <ChatFileIcon file={file} />
@@ -608,7 +604,6 @@ function ChatFileRow({
             {t("chatFiles.edited")}
           </span>
         )}
-        {/* Shown on hover only, beside the download button it leaves room for. */}
         <span className="me-[calc(30px*var(--ui-space-scale,1))] hidden shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-within/row:inline [@media(hover:hover)]:group-hover/row:inline">
           {size}
         </span>
@@ -783,7 +778,7 @@ function ChatFilesContents({
         onKeyDown={navigateRows}
         className={cn(
           "chat-files-list panel-scroll-fade-action mt-2 min-h-0 max-h-80 overflow-y-auto overscroll-contain",
-          // Pinned prompt headings already mark the top edge, so only a flat list fades there.
+          // Pinned headings would fade at the top, so only a flat list fades there.
           flat ? fades.className : fades.className.replace("is-scrolled", ""),
         )}
       >
@@ -820,7 +815,6 @@ function ChatFilesContents({
               }
             >
               {!isFlat && (
-                // Pinned while its files scroll under it.
                 <h3 className="sticky top-0 z-[1] bg-popover px-3 py-2 text-xs text-muted-foreground">
                   {promptId === null ? (
                     <span className="block truncate">{label}</span>
@@ -938,7 +932,7 @@ export function ChatFilesMenu() {
           }
         }}
         onEscapeKeyDown={(event) => {
-          // Escape ends an IME composition in the search field, not the menu.
+          // Escape ends an IME composition, not the menu.
           if (isImeComposing(event)) event.preventDefault();
         }}
         className="chat-files-popover menu-soft-surface w-fit max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 ring-0"

@@ -681,7 +681,6 @@ test("each edit_file receipt adds its diff to the file, oldest first", () => {
   );
   assert.equal(files.length, 1);
   assert.deepEqual(files[0].edits, ["@@ -1 +1 @@\n-a\n+b", "@@ -2 +2 @@\n-c\n+d"]);
-  // A receipt with no diff body marks no edit to show.
   const bare = collectChatFiles(
     [{ ...edit("a4", ""), content: [{ type: "tool-call", toolName: "edit_file", toolCallId: "x", args: { path: "./notes.md" }, result: { text: "Edited notes.md (1 replacement)", sessionId: "s", images: [] } }] }],
     [folder("s", "notes.md")],
@@ -710,7 +709,6 @@ test("name and size orders flatten the prompt groups; the filter runs first", ()
   const onlyText = arrangeChatFiles(files, "", "name", (f) => f.name.endsWith(".txt"));
   assert.deepEqual(onlyText[0].files.map((f) => f.id), ["2", "1"]);
   assert.deepEqual(arrangeChatFiles(files, "zzz", "size"), []);
-  // Snippets compare in the UTF-8 bytes their downloads have, not UTF-16 units.
   const snippet = (id: string, text: string): ChatFile => ({ ...file(id, `${id}.txt`), text });
   const bySize = arrangeChatFiles([snippet("ascii", "abc"), snippet("cjk", "你好")], "", "size");
   assert.deepEqual(bySize[0].files.map((f) => f.id), ["cjk", "ascii"]);

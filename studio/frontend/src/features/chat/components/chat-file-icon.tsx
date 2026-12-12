@@ -6,7 +6,6 @@ import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ChatFile } from "../lib/chat-files";
 
-/** A round icon button with a light ink wash on hover, as on the browser toolbar. */
 export const CHAT_FILE_ICON_BUTTON =
   "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-open:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] data-open:text-foreground max-md:size-8";
 
@@ -18,7 +17,6 @@ export function chatFileExtension(file: ChatFile): string {
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
 }
 
-/** The Library's file-type glyph, so a file looks the same here as on the Library page. */
 export function ChatFileIcon({
   file,
   className,

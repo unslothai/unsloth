@@ -47,7 +47,6 @@ export type ChatFile = {
   dataUrl?: string;
   sizeBytes?: number;
   sandbox?: { sessionId: string; name: string };
-  /** Unified diffs from each edit_file receipt, oldest first. */
   edits?: string[];
 };
 
@@ -219,7 +218,7 @@ type EditReceipt = {
   diff?: string;
 };
 
-/** The receipt's diff body; its first line is the "Edited name (n replacements)" summary. */
+/** The receipt minus its "Edited name (n replacements)" line. */
 function receiptDiff(text: unknown): string | undefined {
   if (typeof text !== "string") return undefined;
   const body = text.slice(text.indexOf("\n") + 1);
@@ -532,13 +531,11 @@ export type ChatFileGroup = {
   promptId: string | null;
   promptText: string;
   files: ChatFile[];
-  /** One list sorted by name or size, not a prompt's files: shown without a heading. */
   flat?: boolean;
 };
 
 export type ChatFileSort = "newest" | "oldest" | "name" | "size";
 
-/** UTF-8 length without encoding a copy: a lone surrogate half counts as one extra byte. */
 function utf8Bytes(text: string): number {
   let bytes = text.length;
   for (let i = 0; i < text.length; i++) {
@@ -550,14 +547,12 @@ function utf8Bytes(text: string): number {
   return bytes;
 }
 
-/** The size a download would have: the folder's byte count, or an inline snippet's UTF-8 length. */
 export function chatFileBytes(file: ChatFile): number | null {
   return file.sizeBytes ?? (file.text != null ? utf8Bytes(file.text) : null);
 }
 
 const NAME_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-/** Group by prompt for the time orders; one flat list for name and size. */
 export function arrangeChatFiles(
   files: readonly ChatFile[],
   query: string,
