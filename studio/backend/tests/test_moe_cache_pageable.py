@@ -214,7 +214,6 @@ def test_the_copy_fits_beside_the_peak_with_llama_cpps_margin():
     assert fits(97 * GIB, 48 * GIB, 100 * 1024)
     assert not fits(98 * GIB, 48 * GIB, 100 * 1024)
     assert not fits(1 * GIB, 0, 100 * 1024)
-    # An unread budget is no room: the caller does not read RAM again.
     assert not fits(1 * GIB, 1 * GIB, None)
 
 
@@ -294,8 +293,6 @@ def _planned(tmp_path, name, **kwargs):
 
 
 def _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs):
-    """RAM where the copy fits beside half of the prompt cache planned with ample RAM (llama.cpp's
-    2 GiB margin), but not beside all of it, and that planned size."""
     backend, _cmd, full = _planned(tmp_path, "ample", **kwargs)
     full_mib = int(full)
     return (backend._host_peak_estimate_bytes + 2 * GIB) // MIB - full_mib // 2, full_mib
@@ -313,7 +310,6 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
     _windows_hip(monkeypatch)
     kwargs = {}
     if lock == "setting":
-        # "Keep model in GPU memory".
         import utils.model_memory_settings as memory_settings
         monkeypatch.setattr(
             memory_settings, "capture_model_memory_settings", lambda publish: (True, False)
@@ -330,7 +326,6 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs)
     _rocm_cache_env.clear()
     backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib, **kwargs)
-    # A page-locked launch prices the copy as the mapped peak plus every expert byte.
     assert lc._argv_locks_pages(cmd) is (lock in ("setting", "extra_args"))
     _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
     assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full_mib, lowered)
@@ -338,7 +333,6 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
 
 
 def test_linux_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeypatch):
-    # HIP on Linux registers the mapping, so llama.cpp never makes the copy there.
     _windows_hip(monkeypatch, refuses = False)
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     _rocm_cache_env.clear()
@@ -350,7 +344,6 @@ def test_linux_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeyp
 def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # RAM falls 1 MiB per read: judging the copy on a later reading than the cache dropped the copy.
     _windows_hip(monkeypatch)
     avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     reads = iter(range(avail_mib, 0, -1))
@@ -362,7 +355,6 @@ def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
 def test_an_unread_ram_budget_keeps_the_planned_prompt_cache(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # Unreadable at launch, readable afterwards: no second reading may size the cache or allow the copy.
     _windows_hip(monkeypatch)
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     real = LlamaCppBackend._host_ram_budget_mib
@@ -394,13 +386,11 @@ def test_dropping_the_expert_cache_gives_the_prompt_cache_back(
     retry = backend._drop_moe_cache(cmd, "retry")
     assert not placement._has_moe_cache(retry)
     assert _flag(retry, "--cache-ram") == str(full_mib)
-    # Pure: a caller may discard the result.
     assert backend._sized_cache_ram_flags == flags_before
     assert _flag(cmd, "--cache-ram") == lowered
 
 
 def _crash_once_on_the_cache(monkeypatch):
-    """placement._launch whose first spawn dies on a MoE cache error; returns every spawned argv."""
     spawned = []
     crash = "llama_init_from_model: MoE cache is too small to hold the experts of one token"
 
@@ -460,13 +450,10 @@ def test_a_retry_without_the_expert_cache_runs_the_planned_prompt_cache(
     assert placement._has_moe_cache(first) and int(_flag(first, "--cache-ram")) < full_mib
     assert not placement._has_moe_cache(retry)
     assert _flag(retry, "--cache-ram") == str(full_mib)
-    # What other servers reserve follows the attempt that runs.
     assert backend._sized_cache_ram_flags == ["--cache-ram", str(full_mib)]
 
 
 def _crash_spawns(monkeypatch, outcomes):
-    """placement._launch whose n-th spawn ends as ``outcomes[n]`` ((returncode, log line), or None
-    for a healthy start); returns every spawn as (argv, MATERIALIZE value in its env)."""
     spawned = []
 
     def outcome():
@@ -523,8 +510,7 @@ def _crash_spawns(monkeypatch, outcomes):
 def test_the_22854_retry_chain_runs_the_planned_prompt_cache(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # #22854's log: an abort at warm-up (n_ubatch > n_keep_tail), a --flash-attn off retry that
-    # drops the expert cache and aborts too, then a retry without speculative decoding.
+    # #22854's log: a warm-up abort, a --flash-attn off retry that also aborts, then no speculative decoding.
     _windows_hip(monkeypatch)
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
     abort = (-6, "GGML_ASSERT(n_ubatch > n_keep_tail) failed")
@@ -535,7 +521,6 @@ def test_the_22854_retry_chain_runs_the_planned_prompt_cache(
     backend, _cmd, _final = _planned(tmp_path, "chain", avail_mib = avail_mib)
     assert len(spawned) == 3, [c for c, _ in spawned]
     (first, first_env), (no_flash, no_flash_env), (no_spec, no_spec_env) = spawned
-    # The first launch kept the copy by lowering the prompt cache.
     assert placement._has_moe_cache(first) and int(_flag(first, "--cache-ram")) < full_mib
     assert first_env is None
     assert _flag(no_flash, "--flash-attn") == "off"
@@ -554,8 +539,6 @@ def _stub_windows_commit(
     commit_mib,
     launch_priced = True,
 ):
-    """Windows commit headroom ``commit_mib``; the launch without the copy commits 3 GiB of private
-    host memory and 15 GiB of GPU memory (None: unpriced). Returns the argv each pricing read."""
     priced_argv = []
 
     def launch_commit(self, cmd, *a, **k):
@@ -569,7 +552,6 @@ def _stub_windows_commit(
 
 
 def _copy_commit_need(tmp_path, monkeypatch):
-    """(expert bytes, server growth beside the full prompt cache) the ample launch judged the copy on."""
     seen = []
     real = LlamaCppBackend._rocm_expert_copy_fits
 
@@ -594,8 +576,6 @@ def _copy_commit_need(tmp_path, monkeypatch):
     "room", ["ample", "half_the_cache", "none", "no_launch_room", "launch_unpriced"]
 )
 def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, room):
-    # The copy is private memory: Windows charges it to commit (RAM plus page file), not only RAM,
-    # beside what the rest of the launch commits (private host memory, GPU memory under WDDM).
     _windows_hip(monkeypatch)
     expert, growth = _copy_commit_need(tmp_path, monkeypatch)
     launch_mib = _LAUNCH_PRIVATE_MIB + _LAUNCH_GPU_MIB
@@ -606,14 +586,12 @@ def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypa
         "ample": launch_mib + need_mib,
         "half_the_cache": launch_mib + need_mib - full_mib // 2,
         "none": launch_mib + (expert + margin) // MIB - 1,
-        # Room for the copy only if the rest of the launch committed nothing.
         "no_launch_room": need_mib,
         "launch_unpriced": need_mib,
     }[room]
     priced_argv = _stub_windows_commit(monkeypatch, commit_mib, room != "launch_unpriced")
     _rocm_cache_env.clear()
     backend, cmd, size = _planned(tmp_path, "commit")
-    # The launch is priced as it starts, expert cache included.
     assert priced_argv and all(placement._has_moe_cache(argv) for argv in priced_argv)
     if room in ("none", "no_launch_room"):
         assert int(size) == full_mib
@@ -630,7 +608,6 @@ def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypa
 
 
 def test_the_commit_budget_reserves_the_launch_and_its_checkpoints(monkeypatch):
-    # Checkpoints are private host memory the launch pricing leaves out, so the budget takes them.
     _stub_windows_commit(monkeypatch, 64 * 1024)
     monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 1024)
     monkeypatch.setattr(LlamaCppBackend, "_auto_load_mode_unmapped", lambda self, *a, **k: False)
@@ -653,7 +630,6 @@ def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monk
 def test_another_servers_prompt_cache_is_reserved_from_the_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # Raw RAM fits the copy beside the full cache, but another server's cache may grow 4 GiB into it.
     _windows_hip(monkeypatch)
     backend, _cmd, full = _planned(tmp_path, "ample")
     avail_mib = (backend._host_peak_estimate_bytes + 2 * GIB) // MIB + 1
@@ -666,7 +642,6 @@ def test_another_servers_prompt_cache_is_reserved_from_the_copy(
 
 
 def test_a_tensor_spill_plan_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeypatch):
-    # The spill replaces the expert cache, so no copy is made and nothing is gained by shrinking.
     from core.inference.offload_planner import Plan
 
     _windows_hip(monkeypatch)
@@ -737,7 +712,6 @@ def test_a_user_copy_switch_decides_whether_the_prompt_cache_gives_way(
 def test_a_lowered_prompt_cache_always_launches_the_copy(
     tmp_path, _rocm_cache_env, monkeypatch, keep_resident, no_reserve, mlock_extra
 ):
-    # Lowering the prompt cache buys room for the copy, so a lowered launch never skips it.
     import utils.model_memory_settings as memory_settings
 
     _windows_hip(monkeypatch)

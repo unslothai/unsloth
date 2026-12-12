@@ -9586,12 +9586,11 @@ def _argv_locks_pages(cmd: Sequence[str]) -> bool:
 
 
 def _rocm_copies_mapped_experts() -> bool:
-    """HIP on Windows refuses to register the read-only mapping, so llama.cpp copies the experts."""
+    """HIP on Windows refuses the read-only mapping, so llama.cpp copies the experts."""
     return sys.platform == "win32"
 
 
 def _rocm_copy_fit(fit_kwargs: Mapping[str, Any], expert_bytes: int) -> dict:
-    """``fit_kwargs`` with the routed experts held in host memory, where llama.cpp's copy puts them."""
     fit = dict(fit_kwargs)
     fit["model_size"] = max(1, fit["model_size"] - expert_bytes)
     fit["host_only_bytes"] = fit.get("host_only_bytes", 0) + expert_bytes
@@ -11287,7 +11286,6 @@ class LlamaCppBackend:
         self._moe_cache_on_rocm_mmap = False
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
-        # --cache-ram value pair (lowered for the ROCm expert copy, planned) to swap the same way.
         self._moe_cache_cache_ram_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
         # Memory can replace the load mode; Windows full-offload owns the two cache knobs.
@@ -15577,10 +15575,7 @@ class LlamaCppBackend:
         commit_mib: Optional[int] = None,
         growth_bytes: int = 0,
     ) -> bool:
-        """Whether ``avail_mib`` (None answers no) holds ``peak_bytes``, the host peak with the expert
-        copy, plus the margin materialize_mapped keeps (max(2 GiB, 1/16 of the copy)). The copy is
-        private memory, so on Windows ``commit_mib`` (None: unread, no bound) must also hold it with
-        the prompt cache and server growth beside it."""
+        """Peak plus llama.cpp's margin must fit RAM and, on Windows, commit."""
         if avail_mib is None or expert_bytes <= 0:
             return False
         margin = max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, expert_bytes // 16)
@@ -20992,7 +20987,6 @@ class LlamaCppBackend:
         return None
 
     def _host_ram_budget_mib(self) -> Optional[int]:
-        """Available RAM less the prompt caches other live servers may still grow into."""
         avail = self._available_system_memory_mib()
         if avail is not None:
             avail -= self._other_sized_cache_mib()
@@ -21010,10 +21004,6 @@ class LlamaCppBackend:
         is_vulkan_backend: bool = False,
         checkpoint_bytes: int = 0,
     ) -> Optional[int]:
-        """Windows commit headroom plus page file growth, less other live servers' prompt caches,
-        ``checkpoint_bytes`` and what ``cmd`` commits without the copy (private host bytes and, as
-        WDDM backs it, GPU memory: _windows_launch_commit_bytes); None off Windows or unread. An unpriced launch (APU, unified
-        memory, unread GPU probe) charges nothing, as the Windows commit pre-checks do."""
         headroom = _windows_host_commit_headroom_mib()
         if headroom is None:
             return None
@@ -21216,9 +21206,7 @@ class LlamaCppBackend:
     def _rocm_copy_peak_bytes(
         self, fit_kwargs: Mapping[str, Any], growth_bytes: int, expert_bytes: int, *, locked: bool
     ) -> Optional[int]:
-        """The host peak with llama.cpp's copy of the routed experts. materialize_mapped releases
-        each source tensor once copied, so the experts the mapped peak already spills are not paid
-        twice; a page-locked launch keeps both copies on a libllama without the locked-page release."""
+        """Host peak with the copy: a page-locked launch keeps both copies."""
         mapped = self._host_peak_bytes(fit_kwargs, growth_bytes)
         if mapped is None:
             return None
@@ -21240,8 +21228,6 @@ class LlamaCppBackend:
         avail_mib: int,
         commit_mib: Optional[int] = None,
     ) -> Optional[int]:
-        """Largest --cache-ram below ``cache_mib`` leaving room for the expert copy, else None."""
-
         def fits(mib: int) -> bool:
             growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
             peak = self._rocm_copy_peak_bytes(fit_kwargs, growth, expert_bytes, locked = locked)
@@ -29955,7 +29941,6 @@ class LlamaCppBackend:
         return stripped
 
     def _follow_swapped_cache_ram(self, argv: Sequence[str]) -> None:
-        """Point the sized --cache-ram pair at this attempt's size, so other servers reserve it."""
         swap = getattr(self, "_moe_cache_cache_ram_swap", None)
         for value in swap or ():
             pair = ["--cache-ram", value]
@@ -31675,7 +31660,6 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap_rocm = False
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
                 _rocm_copy_peak: Optional[int] = None
-                # Fit and prompt-cache state behind the copy peak, re-priced at launch.
                 _rocm_cache_fit: Optional[dict] = None
                 _rocm_cache_state = 0
                 _rocm_copy_growth = 0
@@ -40002,7 +39986,6 @@ class LlamaCppBackend:
                             and _sized_cache[1].isdigit()
                             and _sized_cache[0] in cmd
                         ):
-                            # The copy serves the GPU expert lookups, so the prompt cache gives way.
                             _locked = _argv_locks_pages(cmd)
                             _cache_mib = self._rocm_copy_cache_cap(
                                 _rocm_cache_fit,
