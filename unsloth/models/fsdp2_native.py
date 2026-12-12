@@ -5664,11 +5664,12 @@ def native_save_optimizer_sharded(
         raise RuntimeError(
             "Unsloth: the sharded optimizer checkpoint needs a process group spanning the model's mesh."
         )
-    state = get_optimizer_state_dict(
-        root,
-        _inner_optimizer(optimizer),
-        options = StateDictOptions(full_state_dict = False),
-    )
+    with _dcp_export(_inner_optimizer(optimizer)):
+        state = get_optimizer_state_dict(
+            root,
+            _inner_optimizer(optimizer),
+            options = StateDictOptions(full_state_dict = False),
+        )
     directory = os.fspath(directory).rstrip("/\\") or os.fspath(directory)
     distributed = dist.is_available() and dist.is_initialized()
     if step is None:
@@ -5858,6 +5859,29 @@ def _q8_sharded_decode(state, decode):
         )
 
 
+@contextlib.contextmanager
+def _dcp_export(optimizer):
+    optimizer._unsloth_dcp_export = True
+    try:
+        yield
+    finally:
+        optimizer._unsloth_dcp_export = False
+
+
+def _per_shard_load_targets(optimizer, state, directory):
+    keys = getattr(optimizer, "_unsloth_dcp_per_shard_keys", ())
+    if not keys:
+        return
+    metadata = _read_dcp_metadata(directory)
+    for fqn, entry in (state.get("state") or {}).items():
+        for key in keys:
+            value, md = entry.get(key), metadata.get(f"state.{fqn}.{key}")
+            size = getattr(md, "size", None)
+            dtype = getattr(getattr(md, "properties", None), "dtype", None)
+            if torch.is_tensor(value) and size is not None and tuple(value.shape) != tuple(size):
+                entry[key] = torch.empty(tuple(size), dtype = dtype or value.dtype)
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -5878,8 +5902,10 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     options = StateDictOptions(full_state_dict = False)
     error = None
     try:
-        state = get_optimizer_state_dict(root, optimizer, options = options)
+        with _dcp_export(optimizer):
+            state = get_optimizer_state_dict(root, optimizer, options = options)
         unstepped = _match_saved_optimizer_keys(state, directory, root)
+        _per_shard_load_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
         unsaved = _drop_unsaved_group_keys(state, directory)
         decode = _q8_sharded_load_targets(root, optimizer, state, directory)

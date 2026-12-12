@@ -380,6 +380,36 @@ def _q8_blockwise_dense(entry, shape = None):
     return out
 
 
+def _load_q8_blockwise(s, entry, shape):
+    from ..models.fsdp2_bnb_optim import _BLOCKSIZE
+    from .cpu_adamw_lowmem import _TILE, BLOCK, q8_quantize
+
+    if BLOCK != _BLOCKSIZE or _TILE % BLOCK:
+        return False
+    n = math.prod(shape)
+    blocks = -(-n // BLOCK)
+    for i in ("1", "2"):
+        codes, absmax = entry["state" + i], entry["absmax" + i]
+        if codes.numel() != n or absmax.dim() != 1 or absmax.numel() != blocks:
+            return False
+    for i, key in (("1", "exp_avg"), ("2", "exp_avg_sq")):
+        moment = getattr(s, key)
+        codes = entry["state" + i].detach().reshape(-1)
+        absmax = entry["absmax" + i].detach().to("cpu", torch.float32).reshape(-1)
+        code = entry["qmap" + i].detach().to("cpu", torch.float32)
+        flat = None if isinstance(moment, tuple) else moment.view(-1)
+        for start in range(0, n, _TILE):
+            end = min(n, start + _TILE)
+            b0, b1 = start // BLOCK, -(-end // BLOCK)
+            scale = absmax[b0:b1].repeat_interleave(BLOCK)[: end - start]
+            values = torch.mul(code[codes[start:end].to("cpu").long()], scale)
+            if flat is not None:
+                flat[start:end].copy_(values)
+            else:
+                q8_quantize(values, moment[0][start:end], moment[1][b0:b1], key == "exp_avg")
+    return True
+
+
 def _load_moment(moment, key, state, shape):
     from .cpu_adamw_lowmem import q8_dequantize, q8_quantize
 
@@ -870,11 +900,15 @@ class CpuStepEngine:
         self._wait([s])
         # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
         shape = s.master.shape
-        if _is_q8_blockwise_entry(state):
-            # AdamW4bit's 8-bit embedding state, saved without the CPU step
-            state = _q8_blockwise_dense(state, shape)
         if _moment_dtype_of(s.exp_avg) != _slot_dtype(shape, self.moment_dtype):
             s.exp_avg, s.exp_avg_sq = _new_moments(shape, self.moment_dtype)
+        if _is_q8_blockwise_entry(state):
+            if not isinstance(s.exp_avg, _Q4) and _load_q8_blockwise(s, state, shape):
+                step = state.get("step")
+                if step is not None:
+                    s.step.fill_(_float(step))
+                return
+            state = _q8_blockwise_dense(state, shape)
         if isinstance(s.exp_avg, _Q4):
             _load_q4(s.exp_avg, state, shape, eps)
         else:
