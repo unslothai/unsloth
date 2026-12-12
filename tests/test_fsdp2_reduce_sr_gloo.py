@@ -233,8 +233,6 @@ def test_row_scales_keep_large_float16_sums_finite():
 
 
 def test_row_scales_reduce_without_a_float32_magnitude_copy():
-    """The scales of a strided float32 transport piece match abs().amax bitwise (NaN, inf, zero and tiny
-    rows included) and are computed without materialising |piece|: that copy is as large as the piece."""
     m = _reduce_module()
     g = torch.Generator().manual_seed(0)
     full = torch.randn(4, 300, generator = g) * torch.logspace(-40, 30, 300)
@@ -255,8 +253,7 @@ def test_row_scales_reduce_without_a_float32_magnitude_copy():
     with profile(activities = [ProfilerActivity.CPU], record_shapes = True) as prof:
         got = m._row_scales(piece)
     assert torch.equal(got.view(torch.int32), want.view(torch.int32))
-    assert got[3] == 1 and got[1] == 1 and got[2] == 1  # zero, NaN and inf rows keep scale 1
-    # isfinite on the [rows] amax may take an abs; none may run over the piece itself.
+    assert got[3] == 1 and got[1] == 1 and got[2] == 1
     abs_shapes = [e.input_shapes for e in prof.events() if e.name == "aten::abs"]
     assert all(list(piece.shape) not in shapes for shapes in abs_shapes), abs_shapes
 
