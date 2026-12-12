@@ -262,18 +262,40 @@ export function sortConnectedRows<T extends PickerRow>(
 const norm = (value: string | null | undefined): string =>
   (value ?? "").trim().toLowerCase();
 
+const WINDOWS_PATH_LIKE = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+
+/** Normalize Windows paths case-insensitively and POSIX paths with exact case (stripping trailing slashes). */
+export function normalizePathId(value: string | null | undefined): string {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (WINDOWS_PATH_LIKE.test(trimmed) || trimmed.includes("\\")) {
+    const slashed = trimmed.replaceAll("\\", "/");
+    const withoutTrailing =
+      slashed.length > 1 && !/^[a-zA-Z]:\/$/.test(slashed)
+        ? slashed.replace(/\/+$/, "")
+        : slashed;
+    return withoutTrailing.toLowerCase();
+  }
+  if (trimmed.startsWith("/")) {
+    return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+  }
+  return trimmed.toLowerCase();
+}
+
 export function rowMatchesCheckpoint(
   row: Pick<PickerRow, "id" | "aliases">,
   checkpoint: string | null | undefined,
 ): boolean {
-  const target = norm(checkpoint);
+  const target = normalizePathId(checkpoint);
   if (!target) {
     return false;
   }
-  if (norm(row.id) === target) {
+  if (normalizePathId(row.id) === target) {
     return true;
   }
-  return (row.aliases ?? []).some((alias) => norm(alias) === target);
+  return (row.aliases ?? []).some((alias) => normalizePathId(alias) === target);
 }
 
 export function findChosenRow<T extends PickerRow>(
@@ -330,7 +352,7 @@ export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
   for (const row of rows) {
-    const key = norm(row.id);
+    const key = normalizePathId(row.id);
     if (seen.has(key)) {
       continue;
     }
@@ -338,6 +360,82 @@ export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
     out.push(row);
   }
   return out;
+}
+
+function normalizeDedupFormat(
+  format: string | null | undefined,
+  fallback: string,
+): string {
+  const raw = norm(format);
+  if (!raw || raw === "unknown") {
+    return fallback;
+  }
+  if (raw === "safetensors" || raw === "checkpoint") {
+    return "checkpoint";
+  }
+  return raw;
+}
+
+/**
+ * Suppress an inactive custom-folder HF cache row only when an equivalent active-cache
+ * entry is demonstrably complete (`partial === false`) and matches repo ID, compatible
+ * format, and strict normalized `format_variant`.
+ */
+export function isShadowedByActiveCacheRow(
+  lora: {
+    localSource?: string;
+    modelId?: string;
+    modelFormat?: string;
+    formatVariant?: string;
+    isGguf?: boolean;
+    isDirectGguf?: boolean;
+  },
+  cachedGguf: readonly {
+    repo_id: string;
+    partial?: boolean;
+    format_variant?: string | null;
+  }[],
+  cachedModels: readonly {
+    repo_id: string;
+    partial?: boolean;
+    model_format?: string | null;
+    format_variant?: string | null;
+  }[],
+): boolean {
+  if (lora.localSource !== "hf_cache") {
+    return false;
+  }
+  const repoId = norm(lora.modelId);
+  if (!repoId) {
+    return false;
+  }
+  const format = normalizeDedupFormat(
+    lora.modelFormat,
+    lora.isGguf || lora.isDirectGguf ? "gguf" : "checkpoint",
+  );
+  const variant = norm(lora.formatVariant);
+
+  for (const repo of cachedGguf) {
+    if (
+      repo.partial === false &&
+      norm(repo.repo_id) === repoId &&
+      format === "gguf" &&
+      norm(repo.format_variant) === variant
+    ) {
+      return true;
+    }
+  }
+  for (const repo of cachedModels) {
+    if (
+      repo.partial === false &&
+      norm(repo.repo_id) === repoId &&
+      normalizeDedupFormat(repo.model_format, "checkpoint") === format &&
+      norm(repo.format_variant) === variant
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Favorites lists each pinned quant of a repo as its own row, as the header picker did. */

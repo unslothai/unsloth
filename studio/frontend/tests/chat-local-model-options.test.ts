@@ -102,6 +102,159 @@ test("a directory with two weight formats yields one option per load id", () => 
 
 test("hf_cache rows stay out of the local list", () => {
   assert.deepEqual(chatLocalModelOptions([row({ source: "hf_cache" })]), []);
+  assert.deepEqual(
+    chatLocalModelOptions([
+      // biome-ignore lint/style/useNamingConvention: API schema
+      row({ source: "hf_cache", active_cache: true }),
+      // biome-ignore lint/style/useNamingConvention: API schema
+      row({ source: "hf_cache", active_cache: null }),
+    ]),
+    [],
+  );
+});
+
+test("inactive custom-folder hf_cache snapshots are admitted under Custom Folders with format metadata", () => {
+  const winSnap =
+    String.raw`E:\D\unsloth studio desktop models\hub\models--unsloth--gemma-4-26B-A4B-it-qat-GGUF\snapshots\abc123`;
+  const winSnapDup =
+    "e:/D/unsloth studio desktop models/hub/models--unsloth--gemma-4-26B-A4B-it-qat-GGUF/snapshots/abc123/";
+  const stSnap =
+    String.raw`E:\old unsloth and models\cache\huggingface\hub\models--XHToken--Spark-X2.6-4B\snapshots\def456`;
+
+  const options = chatLocalModelOptions([
+    row({
+      id: winSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: winSnap,
+      path: winSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "gemma-4-26B-A4B-it-qat-GGUF",
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_id: "unsloth/gemma-4-26B-A4B-it-qat-GGUF",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "gguf",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      format_variant: null,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: true },
+    }),
+    // Same snapshot with different Windows drive casing and forward slashes: dedupes to one option.
+    row({
+      id: winSnapDup,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: winSnapDup,
+      path: winSnapDup,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "gemma-4-26B-A4B-it-qat-GGUF",
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_id: "unsloth/gemma-4-26B-A4B-it-qat-GGUF",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "gguf",
+    }),
+    row({
+      id: stSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: stSnap,
+      path: stSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "Spark-X2.6-4B",
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_id: "XHToken/Spark-X2.6-4B",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "safetensors",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      format_variant: "bf16",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: true },
+    }),
+  ]);
+
+  assert.equal(options.length, 2);
+  const [gguf, st] = options;
+  assert.equal(gguf?.id, winSnap);
+  assert.equal(gguf?.baseModel, "Custom Folders");
+  assert.equal(gguf?.localSource, "hf_cache");
+  assert.equal(gguf?.isGguf, true);
+  assert.equal(gguf?.isDirectGguf, undefined);
+  assert.equal(localGgufKindFor(gguf, true), "variants");
+  assert.equal(gguf?.modelId, "unsloth/gemma-4-26B-A4B-it-qat-GGUF");
+  assert.equal(gguf?.modelFormat, "gguf");
+  assert.equal(gguf?.formatVariant, undefined);
+
+  assert.equal(st?.id, stSnap);
+  assert.equal(st?.baseModel, "Custom Folders");
+  assert.equal(st?.localSource, "hf_cache");
+  assert.equal(st?.isGguf, undefined);
+  assert.equal(st?.modelId, "XHToken/Spark-X2.6-4B");
+  assert.equal(st?.modelFormat, "safetensors");
+  assert.equal(st?.formatVariant, "bf16");
+
+  // POSIX paths differing only by case stay distinct (Linux filesystems are case-sensitive).
+  const posixOptions = chatLocalModelOptions([
+    row({
+      id: "/mnt/Models/Qwen",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: "/mnt/Models/Qwen",
+      path: "/mnt/Models/Qwen",
+      source: "custom",
+    }),
+    row({
+      id: "/mnt/models/Qwen",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: "/mnt/models/Qwen",
+      path: "/mnt/models/Qwen",
+      source: "custom",
+    }),
+  ]);
+  assert.deepEqual(
+    posixOptions.map((o) => o.id),
+    ["/mnt/Models/Qwen", "/mnt/models/Qwen"],
+  );
+});
+
+test("inactive hf_cache snapshots exclude non-chat, companion-prefetch, partial, and non-chat-task rows", () => {
+  const base = (over: Record<string, unknown>) =>
+    row({
+      id: String.raw`E:\hub\models--org--demo\snapshots\111`,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: String.raw`E:\hub\models--org--demo\snapshots\111`,
+      path: String.raw`E:\hub\models--org--demo\snapshots\111`,
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "gguf",
+      ...over,
+    });
+
+  const options = chatLocalModelOptions([
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: String.raw`E:\hub\models--org--emb\snapshots\1`, load_id: String.raw`E:\hub\models--org--emb\snapshots\1`, capabilities: { can_chat: false } }),
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: String.raw`E:\hub\models--org--pref\snapshots\2`, load_id: String.raw`E:\hub\models--org--pref\snapshots\2`, companion_prefetch: true }),
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: String.raw`E:\hub\models--org--part\snapshots\3`, load_id: String.raw`E:\hub\models--org--part\snapshots\3`, partial: true }),
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: String.raw`E:\hub\models--org--img\snapshots\4`, load_id: String.raw`E:\hub\models--org--img\snapshots\4`, task: "text-to-image" }),
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: String.raw`E:\hub\models--org--feat\snapshots\5`, load_id: String.raw`E:\hub\models--org--feat\snapshots\5`, task: "feature-extraction" }),
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: String.raw`E:\hub\models--org--asr\snapshots\6`, load_id: String.raw`E:\hub\models--org--asr\snapshots\6`, task: "automatic-speech-recognition" }),
+    // Non-path load_id is not a pinned local snapshot
+    // biome-ignore lint/style/useNamingConvention: API schema
+    base({ id: "org/not-a-path", load_id: "org/not-a-path", path: "org/not-a-path" }),
+  ]);
+
+  assert.deepEqual(options, []);
 });
 
 test("LM Studio rows use the model name without the publisher folder", () => {
