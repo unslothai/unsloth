@@ -503,13 +503,11 @@ _REAL_COPY_FITS = LlamaCppBackend._rocm_expert_copy_fits
 
 
 def _avail_when_judging_copy(monkeypatch, mib):
-    # A roomy host for the rest of the plan, so the prompt cache sizes to its default.
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10**7)
     )
 
     def fits(self, *a):
-        # Only the copy's judgment sees this RAM; the rest of the plan keeps the host's.
         self._available_system_memory_mib = lambda: mib
         try:
             return _REAL_COPY_FITS(self, *a)
@@ -523,15 +521,13 @@ def _avail_when_judging_copy(monkeypatch, mib):
 def test_the_prompt_cache_shrinks_to_keep_the_rocm_copy(
     tmp_path, _rocm_cache_env, monkeypatch, short_mib
 ):
-    # #22880: a 9070 XT decoded ~2x slower after the update because the prompt cache was grown
-    # first and then left no room for the experts copy. A smaller prompt cache keeps the copy.
+    # #22880: a prompt cache grown first left the ROCm experts copy no room (~2x slower decode).
     (tmp_path / "roomy").mkdir()
     _avail_when_judging_copy(monkeypatch, 10**7)
     backend, cmd = _spilled_qwen4(tmp_path / "roomy")
     full_cache = int(_flag(cmd, "--cache-ram"))
     assert full_cache >= 2 * short_mib, cmd
     full_peak = backend._host_peak_estimate_bytes
-    # RAM holds the copy only with short_mib less prompt cache.
     _rocm_cache_env.clear()
     _avail_when_judging_copy(monkeypatch, (full_peak + 2 * GIB) // 1024**2 - short_mib)
     backend, cmd = _spilled_qwen4(tmp_path)
@@ -562,8 +558,6 @@ def test_the_prompt_cache_is_kept_when_no_cache_size_fits_the_rocm_copy(
 def test_the_keep_resident_lock_is_priced_when_sizing_for_the_rocm_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # Model Memory's keep-resident adds --load-mode mmap+mlock after the cache is sized; locked
-    # source pages stay beside the copy, so the sizer must price the full copy on top.
     import utils.model_memory_settings as mms
 
     monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (True, False))
@@ -585,8 +579,7 @@ def test_the_keep_resident_lock_is_priced_when_sizing_for_the_rocm_copy(
 def test_a_named_load_mode_never_reaches_the_rocm_mapped_cache_sizer(
     tmp_path, _rocm_cache_env, monkeypatch, source
 ):
-    # The sizer prices only Model Memory's lock because a named load mode keeps the mapped plan
-    # off (_moe_cache_dropped_by_mmap). If that changes, the sizer must price the named lock too.
+    # Named load modes drop the mapped plan; if that changes, the sizer must price their lock too.
     kwargs = (
         {"load_mode": "mmap+mlock"}
         if source == "request"
@@ -600,8 +593,6 @@ def test_a_named_load_mode_never_reaches_the_rocm_mapped_cache_sizer(
 def test_a_stripped_mlock_is_not_priced_when_sizing_for_the_rocm_copy(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
-    # Model Memory's no-reserve strips a pass-through --mlock before launch, so the copy is
-    # priced unlocked: the source pages it replaces are released.
     import utils.model_memory_settings as mms
 
     monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (False, True))
@@ -625,8 +616,6 @@ def test_a_stripped_mlock_is_not_priced_when_sizing_for_the_rocm_copy(
 def test_the_launch_never_refuses_a_rocm_copy_the_sizer_kept(
     tmp_path, _rocm_cache_env, monkeypatch, settings, extra_args
 ):
-    # The sizer reads the page lock from the Model Memory policy; the launch check reads the final
-    # argv. If they disagree, the sizer shrinks the prompt cache for a copy the launch then skips.
     import utils.model_memory_settings as mms
 
     monkeypatch.setattr(mms, "get_model_memory_settings", lambda: settings)
@@ -646,5 +635,4 @@ def test_the_launch_never_refuses_a_rocm_copy_the_sizer_kept(
         if int(_flag(cmd, "--cache-ram")) < full_cache:
             shrunk += 1
             assert lc._MOE_CACHE_MATERIALIZE_ENV not in _rocm_cache_env, (short_mib, cmd)
-    # The sweep must reach the sizer's shrink, or it pins nothing.
     assert shrunk, settings

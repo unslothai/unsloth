@@ -15566,15 +15566,13 @@ class LlamaCppBackend:
     def _rocm_expert_copy_peak(
         self, fit_kwargs: Mapping[str, Any], growth_bytes: int, expert_bytes: int, *, locked: bool
     ) -> Optional[int]:
-        """Host peak with llama.cpp's copy of the routed experts; None when unpriceable."""
         mapped = self._host_peak_bytes(fit_kwargs, growth_bytes)
         if mapped is None:
             return None
         if locked:
             # A libllama without the locked-page release keeps both copies.
             return mapped + expert_bytes
-        # materialize_mapped releases each source tensor once copied, so the experts the
-        # mapped peak already spills are not paid twice.
+        # materialize_mapped frees each copied source tensor, so spilled experts aren't paid twice.
         copy_fit = dict(fit_kwargs)
         copy_fit["model_size"] = max(1, copy_fit["model_size"] - expert_bytes)
         copy_fit["host_only_bytes"] = copy_fit.get("host_only_bytes", 0) + expert_bytes
@@ -37906,16 +37904,13 @@ class LlamaCppBackend:
                                     peak, _moe_host_expert_bytes
                                 )
 
-                            # On Windows ROCm the expert copy is what runs the cache lookups on
-                            # the GPU (about 2x decode); a prompt cache that crowds it out costs
-                            # more than it saves, so size the cache to leave the copy its room.
+                            # The ROCm expert copy (~2x decode) outranks the prompt cache for RAM.
                             _keep_copy = (
                                 _moe_cache_on_mmap_rocm
                                 and _rocm_expert_copy_override(_fit_env) is None
                             )
                             if _keep_copy:
-                                # Lock as the launch will: Model Memory adds its keep-resident
-                                # lock and, with no-reserve, strips a pass-through --mlock.
+                                # Lock as the launch will (Model Memory may add or strip --mlock).
                                 _copy_managed, _copy_extras = apply_model_memory_policy(
                                     _fit_extras,
                                     supports_load_mode = load_mode_support(server_caps),
