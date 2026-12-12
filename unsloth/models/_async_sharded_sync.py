@@ -178,7 +178,7 @@ def _gather_to_sender(param, dtype, dist, rank, world):
         return False
     total = param.size(0)
     rows = -(-total // world)
-    local = param.to_local()
+    local = param.to_local().detach()
     if dtype is not None:
         local = local.to(dtype)
     if local.size(0) != rows:
@@ -224,24 +224,26 @@ def _stream(trainer, module):
             # The client drops this entry before reading it, so no rank gathers it.
             yield name, None
             continue
-        if param in lora_layers:
-            with module.implicit_replication():
-                param = module._merge_lora(lora_layers[param], param)
-        if param.is_cpu:
-            param = param.to(device)
-        if isinstance(param, module.DTensor):
-            narrow = (
-                dtype is not None
-                and param.is_floating_point()
-                and dtype.is_floating_point
-                and dtype.itemsize < param.dtype.itemsize
-                and _cast_commutes(param)
-            )
-            full = _gather_to_sender(param, dtype if narrow else None, dist, rank, world)
-            if full is False:
-                full = (param.to(dtype) if narrow else param).full_tensor()
-        else:
-            full = param.detach()
-        if full is not None and full.device != device:
-            full = full.to(device)
+        # Nothing here is differentiated; NCCL gathers into chunk views, which autograd refuses to write.
+        with torch.no_grad():
+            if param in lora_layers:
+                with module.implicit_replication():
+                    param = module._merge_lora(lora_layers[param], param)
+            if param.is_cpu:
+                param = param.to(device)
+            if isinstance(param, module.DTensor):
+                narrow = (
+                    dtype is not None
+                    and param.is_floating_point()
+                    and dtype.is_floating_point
+                    and dtype.itemsize < param.dtype.itemsize
+                    and _cast_commutes(param)
+                )
+                full = _gather_to_sender(param, dtype if narrow else None, dist, rank, world)
+                if full is False:
+                    full = (param.to(dtype) if narrow else param).full_tensor()
+            else:
+                full = param.detach()
+            if full is not None and full.device != device:
+                full = full.to(device)
         yield name, full
