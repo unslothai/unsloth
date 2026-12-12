@@ -5310,7 +5310,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
-    state = as_named_state(root, inner, state)
+    positional_packed = {}
+    state = as_named_state(root, inner, state, packed_out = positional_packed)
     if any(
         isinstance(e, dict) and "momentum_absmax" in e for e in (state.get("state") or {}).values()
     ):
@@ -5321,6 +5322,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
         state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
+    packed.update(positional_packed)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
