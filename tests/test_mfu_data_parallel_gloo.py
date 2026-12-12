@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MFU logging over a data parallel world (gloo, 2 CPU ranks): every rank reports the group's rate, which
-does not depend on which replica got the longer rows."""
-
 import multiprocessing
 import os
 
@@ -22,7 +19,7 @@ pytestmark = pytest.mark.xdist_group("test_mfu_data_parallel_gloo")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_layout_agree_gloo import _init, _spawn  # noqa: E402
 
-ELAPSED = (1.0, 2.0)  # seconds of training window per rank
+ELAPSED = (1.0, 2.0)
 
 
 class _State:
@@ -42,14 +39,14 @@ def _window(
 
     calls = []
 
-    def clock():  # window opens at 0, every later reading is the end of this rank's window
+    def clock():
         calls.append(None)
         return 0.0 if len(calls) == 1 else ELAPSED[rank]
 
     mfu.time.perf_counter = clock
     callback = mfu.UnslothMFUCallback(peak_tflops = peak, gradient_checkpointing = False)
     model = _model().train()
-    if mark:  # a composed-axis marker on this rank's modules only
+    if mark:
         model.model.layers[0].__dict__["_unsloth_tp_local"] = True
     callback.on_train_begin(None, _State(), None, model = model)
     callback.on_step_begin(None, None, None)
@@ -87,9 +84,7 @@ def _worker(rank, world, port, out, path):
             "empty": _window(mfu, rank, (0, 24)[rank], 1.0),
             "unknown_peak": _window(mfu, rank, (8, 24)[rank], (1.0, None)[rank]),
         }
-        os.environ["UNSLOTH_TP_SIZE"] = (
-            "2"  # a composed mesh: the data parallel scope is not the world
-        )
+        os.environ["UNSLOTH_TP_SIZE"] = "2"
         try:
             res["tp"] = _window(mfu, rank, (8, 24)[rank], 1.0)
         finally:
@@ -123,9 +118,7 @@ def test_rate_does_not_depend_on_which_rank_got_the_long_rows(ranks):
     a, b = ranks[0]["a"]["logs"], ranks[0]["b"]["logs"]
     assert a["train_tflops_per_gpu"] == pytest.approx(b["train_tflops_per_gpu"], rel = 1e-12)
     assert a["train_tflops_per_gpu"] == pytest.approx(_expected(ranks, "a"), rel = 1e-12)
-    assert a["train_mfu"] == pytest.approx(
-        a["train_tflops_per_gpu"], rel = 1e-12
-    )  # peak 1 TFLOP/s each
+    assert a["train_mfu"] == pytest.approx(a["train_tflops_per_gpu"], rel = 1e-12)
 
 
 def test_every_rank_reports_the_same_group_rate(ranks):

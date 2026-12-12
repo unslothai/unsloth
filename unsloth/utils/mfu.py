@@ -499,8 +499,7 @@ def _fsdp_sharded_params(model):
 
 
 def _data_parallel_candidate(args):
-    """World size when the run may be pure data parallel: initialised, more than one rank, every rank in
-    this Trainer, no composed axis in the env or `parallelism_config`. Uniform across ranks."""
+    """World size if pure data parallel, else 1; must be the same on every rank."""
     try:
         import torch.distributed as dist
         if not (dist.is_available() and dist.is_initialized()):
@@ -522,9 +521,7 @@ def _data_parallel_candidate(args):
 
 
 def _model_is_replica(model, world):
-    """This rank's model is a data parallel replica (DDP, or FSDP2 sharding over one 1-D mesh of every
-    rank). Tensor, pipeline, context and expert parallel ranks share or split rows, so summing their counts
-    would charge one row's work several times. Local: ranks must agree on it."""
+    """DDP, or FSDP2 on one 1-D mesh of all ranks. TP/PP/CP/EP ranks share or split rows, so summing overcounts."""
     for module in model.modules():
         if any(key.startswith(_COMPOSED_PARALLEL_MARKS) for key in module.__dict__):
             return False
@@ -535,7 +532,6 @@ def _model_is_replica(model, world):
             continue
         if sharded is None:
             sharded = _fsdp_sharded_params(model)
-        # A DTensor FSDP2 does not manage is tensor parallel; a 2-D mesh composes another axis.
         if id(param) not in sharded or mesh.ndim != 1 or mesh.size() != world:
             return False
     return True
@@ -673,8 +669,7 @@ class UnslothMFUCallback(TrainerCallback):
                 self.peak_tflops = sum(peaks) / len(peaks)
         self._dp_world = _data_parallel_candidate(args)
         if self._dp_world > 1:
-            # Every candidate rank joins, whatever its own model says, so all take the same on_log
-            # branch (its gather is a collective).
+            # Every candidate rank joins, whatever its own model says: the on_log gather is a collective.
             import torch.distributed as dist
 
             try:
@@ -767,9 +762,7 @@ class UnslothMFUCallback(TrainerCallback):
             state.log_history[-1].update(extra)
 
     def _group_rates(self, tokens, flops, hw_flops, elapsed):
-        """Data parallel replicas: one fixed-size gather per log window. FLOPs, devices and peak capacity add
-        up over the ranks, time is the slowest rank's window (each without its own save / evaluation
-        pauses), so every rank reports the same group rate whichever replica got the longer rows."""
+        """Time is the slowest rank's window (pauses excluded), so every rank reports the same rate."""
         import torch.distributed as dist
 
         known = 1.0 if self.peak_tflops else 0.0
@@ -798,7 +791,6 @@ class UnslothMFUCallback(TrainerCallback):
             "train_hw_tflops_per_gpu": hw_flops / devices / elapsed / 1e12,
         }
         if known == self._dp_world and capacity > 0:
-            # Capacity-weighted: a mixed-GPU group divides by the sum of its peaks.
             extra["train_mfu"] = flops / elapsed / 1e12 / capacity
             extra["train_hfu"] = hw_flops / elapsed / 1e12 / capacity
         return extra
