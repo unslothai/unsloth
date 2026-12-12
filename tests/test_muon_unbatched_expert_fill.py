@@ -72,7 +72,10 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
         stack.grad = g.clone()
         a.step()
     assert most[0] == 0
-    assert direct[0] == len(grads) * (shape[0] - 1)
+    # Wide experts take the last product straight into their slice. A tall expert would write through a transposed
+    # view, which BLAS rounds differently (MKL's AVX2 path), so it is copied instead and stays bitwise equal.
+    tall = shape[1] > shape[2]
+    assert direct[0] == (0 if tall else len(grads) * (shape[0] - 1))
     monkeypatch.setattr(M, "_zeropower_2d", real)
     for g in grads:
         for p, gi in zip(mats, g.unbind(0)):
