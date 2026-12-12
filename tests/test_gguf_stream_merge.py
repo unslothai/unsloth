@@ -813,6 +813,58 @@ def test_model_order_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
         sm.write_stream_merged_gguf(plan, tmp_path / "mismatch.gguf")
 
 
+@pytest.mark.parametrize("split", (False, True))
+def test_rotary_targets_stream_in_row_tiles(tmp_path, monkeypatch, split):
+    # Query / key rows are stored in llama.cpp's rotary order: compared, merged and written one tile at a time.
+    model = _packed_lora(tmp_path, split = split)
+    # Multiples of 2**-8 keep float32 sums exact whatever the tile's matmul kernel, so only row placement can differ.
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "lora_A" in name or "lora_B" in name:
+                parameter.copy_((parameter * 256).round() / 256)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    rotary = ("attn_q.weight", "attn_k.weight")
+    targets = [t for t in plan["targets"] if t[0]["name"].endswith(rotary)]
+    assert targets
+    # The fixture's query / key rows really are permuted, so the scattered writes run.
+    for info, _, layer, _ in targets:
+        rows = int(info["ne"][1])
+        orders = [o for o in sm._llama_row_orders(rows, plan["config"]) if o is not None]
+        packed = gp._resident_packed(layer.get_base_layer())
+        assert any(not torch.equal(packed[o], packed) for o in orders), info["name"]
+    whole = _write(plan, tmp_path / "whole.gguf")
+    sizes, copying = [], []
+    copy_range = sm._copy_range
+
+    def recorded_copy(*args):
+        copying.append(1)
+        try:
+            return copy_range(*args)
+        finally:
+            copying.pop()
+
+    monkeypatch.setattr(sm, "_copy_range", recorded_copy)
+    monkeypatch.setattr(
+        sm, "open", lambda *a, **k: _RecordedFile(open(*a, **k), sizes, copying), raising = False
+    )
+    # 3 rows per tile: not a whole head, so a tile's GGUF rows split into several runs.
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
+    assert _write(plan, tmp_path / "tiled.gguf") == whole
+    for info, *_ in targets:
+        nbytes = sm._tensor_nbytes(info)
+        rows = int(info["ne"][1])
+        assert 3 * (nbytes // rows) < nbytes
+        assert nbytes not in sizes, info["name"]
+
+    monkeypatch.setattr(sm, "open", open, raising = False)
+    info, _, layer, _ = targets[0]
+    with torch.no_grad():
+        gp._resident_packed(layer.get_base_layer())[-1, 0] ^= 1
+    with pytest.raises(sm.StreamMergeFallback, match = "not the source tensor's rows"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "mismatch.gguf")
+
+
 def test_empty_imatrix_takes_the_16bit_route(tmp_path):
     model = _packed_lora(tmp_path)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m", imatrix_file = "")
