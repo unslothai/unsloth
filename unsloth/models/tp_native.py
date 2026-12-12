@@ -6507,6 +6507,7 @@ class _ConversionCache:
     def __init__(self, reader, model):
         self._reader = reader
         self._model = model
+        self._expected_shapes = {name: tuple(t.shape) for name, t in model.state_dict().items()}
         self._pending = {}
 
     def pop(self, key):
@@ -6522,6 +6523,17 @@ class _ConversionCache:
         tensor = outputs.pop(key.target_name)
         if not outputs:
             del self._pending[gid]
+        if not isinstance(tensor, torch.Tensor):
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: weight converter produced {type(tensor).__name__} instead of Tensor for "
+                f"'{key.target_name}'."
+            )
+        expected = self._expected_shapes.get(key.target_name)
+        if expected is not None and tuple(tensor.shape) != expected:
+            raise ValueError(
+                f"Unsloth: converted tensor '{key.target_name}' has shape {tuple(tensor.shape)}, "
+                f"the model expects {expected}."
+            )
         return tensor
 
     def _run(self, group):
@@ -6734,14 +6746,14 @@ def _checkpoint_aliases(
     out = {}
     stacks = {}
     stack_sources = {}
-    converter_by_source = {}
+    converters_by_source = {}
     conv_groups = {}
     if stacked_experts and converters:
         stack_sources = _expert_stack_sources(converters)
         for conv in converters:
             for src in conv.source_patterns:
                 if src not in stack_sources:
-                    converter_by_source[src] = conv
+                    converters_by_source.setdefault(src, []).append(conv)
     for key in index:
         new = key
         for pattern, replacement in legacy.items():
@@ -6771,10 +6783,10 @@ def _checkpoint_aliases(
                         stacks[new] = None  # keep the refusal
                     else:
                         parts[part][expert] = key
-            elif converted in converter_by_source:
-                conv_groups.setdefault(new, (converter_by_source[converted], []))[1].append(
-                    (converted, key)
-                )
+            elif converted in converters_by_source:
+                matched_conv = _match_converter(converters_by_source[converted], new, prefix)
+                if matched_conv is not None:
+                    conv_groups.setdefault(new, (matched_conv, []))[1].append((converted, key))
         elif new != key:
             out.setdefault(new, key)
     for name, parts in stacks.items():
@@ -6793,6 +6805,29 @@ def _checkpoint_aliases(
         for target_name in target_names:
             out[target_name] = _ConversionKey(group, target_name)
     return out
+
+
+def _match_converter(candidates, renamed_key, base_prefix):
+    """Select the converter whose scope_prefix and target_patterns[0] match renamed_key."""
+    if len(candidates) == 1:
+        return candidates[0]
+    matched = []
+    for conv in candidates:
+        scope = getattr(conv, "scope_prefix", None)
+        if scope:
+            scope_ok = renamed_key.startswith(f"{scope}.") or (
+                bool(base_prefix) and renamed_key.startswith(f"{base_prefix}.{scope}.")
+            )
+            if not scope_ok:
+                continue
+        targets = getattr(conv, "target_patterns", None) or ()
+        if targets and targets[0] not in renamed_key:
+            continue
+        matched.append((len(scope or ""), len(targets[0]) if targets else 0, conv))
+    if not matched:
+        return None
+    matched.sort(key = lambda item: (item[0], item[1]), reverse = True)
+    return matched[0][2]
 
 
 def _expert_stack_sources(converters):

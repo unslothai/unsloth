@@ -138,3 +138,77 @@ def test_chunk_qkv_weight_and_bias_sharded_and_read_once(monkeypatch):
                 assert torch.equal(mod.bias.detach(), want_b[proj])
                 # Sliced weight owns compact storage (not a view into the 3*hidden fused tensor).
                 assert mod.weight.untyped_storage().nbytes() == mod.weight.numel() * 4
+
+
+def test_conversion_cache_validates_tensor_type_and_shape():
+    import pytest
+    from unsloth.models import tp_native as tp
+
+    class _FakeConverter:
+        def __init__(self, result):
+            self._result = result
+            self.collected_tensors = {}
+            self.layer_targets = {}
+
+        def add_tensor(self, *args, **kwargs):
+            pass
+
+        def convert(self, *args, **kwargs):
+            return self._result
+
+    class _FakeReader:
+        def full(self, key):
+            return torch.zeros(2, 2)
+
+    model = _TinyVisionModel(hidden = 4)
+    cache = tp._ConversionCache(_FakeReader(), model)
+
+    # Non-Tensor output raises _TensorByTensorUnsupported.
+    bad_type_group = tp._ConversionGroup(
+        _FakeConverter({"attn.q_proj.weight": "not_a_tensor"}),
+        "attn.q_proj.weight",
+        (("attn.qkv", "attn.qkv.weight"),),
+    )
+    with pytest.raises(tp._TensorByTensorUnsupported, match = "instead of Tensor"):
+        cache.pop(tp._ConversionKey(bad_type_group, "attn.q_proj.weight"))
+
+    # Wrong shape raises ValueError.
+    bad_shape_group = tp._ConversionGroup(
+        _FakeConverter({"attn.q_proj.weight": torch.zeros(2, 4)}),
+        "attn.q_proj.weight",
+        (("attn.qkv", "attn.qkv.weight"),),
+    )
+    with pytest.raises(ValueError, match = "has shape"):
+        cache.pop(tp._ConversionKey(bad_shape_group, "attn.q_proj.weight"))
+
+
+def test_match_converter_preserves_shared_source_pattern_across_scopes():
+    from types import SimpleNamespace
+    from unsloth.models import tp_native as tp
+
+    vision_conv = SimpleNamespace(
+        scope_prefix = "vision_model",
+        target_patterns = ["attention.q_proj", "attention.k_proj", "attention.v_proj"],
+    )
+    audio_conv = SimpleNamespace(
+        scope_prefix = "audio_tower",
+        target_patterns = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
+    )
+    candidates = [vision_conv, audio_conv]
+
+    assert (
+        tp._match_converter(candidates, "vision_model.layer.0.attention.q_proj.weight", None)
+        is vision_conv
+    )
+    assert (
+        tp._match_converter(candidates, "audio_tower.layer.0.self_attn.q_proj.weight", None)
+        is audio_conv
+    )
+    assert (
+        tp._match_converter(candidates, "model.audio_tower.layer.0.self_attn.q_proj.weight", "model")
+        is audio_conv
+    )
+    assert (
+        tp._match_converter(candidates, "other_scope.layer.0.attention.q_proj.weight", None)
+        is None
+    )
