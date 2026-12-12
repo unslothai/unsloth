@@ -3320,6 +3320,9 @@ def _tp_dropout(
     )
 
 
+_TORCH_SDPA = torch._C._nn.scaled_dot_product_attention
+
+
 def _dropout_mode_class():
     from torch.overrides import TorchFunctionMode
     class _TPDropoutMode(TorchFunctionMode):
@@ -3339,10 +3342,10 @@ def _dropout_mode_class():
                 return _tp_dropout(self.state, *args, **kwargs)
             if func is torch.dropout:
                 return _tp_dropout(self.state, *args, **kwargs)
-            if (
-                func is F.scaled_dot_product_attention
-                and (kwargs.get("dropout_p", args[4] if len(args) > 4 else 0.0) or 0.0) > 0
-            ):
+            # torch hands modes the builtin even when F.scaled_dot_product_attention is wrapped.
+            if (func is F.scaled_dot_product_attention or func is _TORCH_SDPA) and (
+                kwargs.get("dropout_p", args[4] if len(args) > 4 else 0.0) or 0.0
+            ) > 0:
                 raise RuntimeError(
                     f"Unsloth: {self.state.path} passes dropout_p > 0 to scaled_dot_product_attention, which "
                     "draws the mask inside the kernel and cannot be split over the tp ranks' heads; use the eager "
