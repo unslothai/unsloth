@@ -201,7 +201,8 @@ export function VramBudgetControl({
           </div>
         }
       />
-      {devices.length > 1 && (
+      {/* Diffusers reads only the global budget; image models run on one card. */}
+      {!image && devices.length > 1 && (
         <div className="space-y-2">
           <p className="text-ui-11 text-muted-foreground">
             Overrides the budget for this GPU. GPUs without an override use the

@@ -1541,13 +1541,16 @@ def _vram_budget_reload_required(
 
         backend = get_llama_cpp_backend()
         launched_by_gpu = getattr(backend, "_vram_fraction_by_gpu_launched", None)
-        if (
-            launched_by_gpu is not None
-            and parts is not None
-            and (launched_by_gpu[1] or parts[1])
-            and launched_by_gpu != parts
-        ):
-            return True
+        # With overrides the launched scalar is scoped to the GPU selection, so the parts are the identity.
+        if parts is not None and (parts[1] or (launched_by_gpu is not None and launched_by_gpu[1])):
+            if backend.is_active:
+                return bool(launched_by_gpu is not None and launched_by_gpu != parts)
+            # A load that has not spawned yet is compared by the identity it was planned against.
+            pending_scalar = getattr(backend, "_vram_fraction_pending", None)
+            pending_by_gpu = getattr(backend, "_vram_fraction_by_gpu_pending", None)
+            if pending_scalar is None:
+                return False
+            return bool(pending_by_gpu is None or pending_by_gpu != parts)
         # An unspawned load has no _process yet; answer from the pending value.
         pending = getattr(backend, "_vram_fraction_pending", None)
         if pending is not None:

@@ -375,6 +375,17 @@ class TestLaunchedMarker:
             lc.GgufLoadIntent(model_identifier = "owner/repo")
         )
 
+    def test_adopt_ignores_an_override_on_an_unselected_gpu(self, monkeypatch):
+        # Launched on GPU 1 only, so the scalar marker is the global 0.97, not GPU 0's 0.75.
+        backend, lc = self._adoptable(monkeypatch, launched = 0.97)
+        backend._vram_fraction_by_gpu_launched = (0.97, {0: 0.75})
+        monkeypatch.setattr(lc, "_active_vram_fraction", lambda: 0.75)
+        monkeypatch.setattr(lc, "_active_vram_fraction_parts", lambda: (0.97, {0: 0.75}))
+
+        assert backend.adopt_load_intent_if_matched(
+            lc.GgufLoadIntent(model_identifier = "owner/repo", gpu_ids = (1,))
+        )
+
     def test_marker_is_committed_with_the_rest_of_the_launch_state(self):
         compact = _shared_setup_1()
         assert (
@@ -455,6 +466,38 @@ class TestRouteContract:
         assert rs._vram_budget_reload_required(0.5, (0.8, {0: 0.5}))
         assert not rs._vram_budget_reload_required(0.5, (0.97, {0: 0.5}))
 
+    def test_pending_per_gpu_load_compares_its_planned_identity(self, monkeypatch):
+        rs = self._settings_module()
+
+        class _Backend:
+            is_active = False
+            _vram_fraction_pending = 0.97
+            _vram_fraction_by_gpu_pending = (0.97, {0: 0.5})
+
+        import routes.inference as ri
+
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: _Backend(), raising = False)
+
+        assert rs._vram_budget_reload_required(0.5, (0.97, {0: 0.75}))
+        assert not rs._vram_budget_reload_required(0.5, (0.97, {0: 0.5}))
+
+    def test_per_gpu_reload_ignores_the_selection_scoped_scalar(self, monkeypatch):
+        rs = self._settings_module()
+
+        class _Backend:
+            is_active = True
+            _vram_fraction_pending = None
+            _vram_fraction_launched = 0.97
+            _vram_fraction_by_gpu_launched = (0.97, {0: 0.75})
+
+        import routes.inference as ri
+
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: _Backend(), raising = False)
+
+        assert not rs._vram_budget_reload_required(0.75, (0.97, {0: 0.75}))
+        _Backend.is_active = False
+        assert not rs._vram_budget_reload_required(0.75, (0.9, {0: 0.75}))
+
 
 class TestDiffusionPath:
     def test_the_diffusion_launch_clears_the_marker(self):
@@ -498,6 +541,17 @@ class TestLaunchFinalization:
         compact = "".join(helper.split())
         assert "ifintent.cpu_fallback:returnNone" in compact
         assert compact.index("ifintent.cpu_fallback:returnNone") < compact.index("ifgpus:")
+
+    def test_overrides_outside_the_gpu_selection_do_not_lower_the_plan(self):
+        compact = self._load_model_source()
+        # The compact source keeps the comment line inside the `if gpu_ids:` block.
+        scoped = compact.index(
+            "ifgpu_ids:#Unselectedcardsneverhostthemodel,sotheiroverridesmustnotshrinktheplan."
+            "_vram_frac=min([_vram_frac_global,*(_vram_frac_by_gpu[int(i)]"
+            "foriingpu_idsifint(i)in_vram_frac_by_gpu),])"
+        )
+        assert compact.index("_vram_frac=_active_vram_fraction()") < scoped
+        assert scoped < compact.index("self._vram_fraction_pending=_vram_frac")
 
 
 class TestPreLaunchWindow:

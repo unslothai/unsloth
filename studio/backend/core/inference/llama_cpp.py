@@ -11277,6 +11277,8 @@ class LlamaCppBackend:
         self._vram_fraction_by_gpu_launched: Optional[tuple[float, dict[int, float]]] = None
         # Budget a load has committed but not published, from planning to Popen, as _memory_pending_launch.
         self._vram_fraction_pending: Optional[float] = None
+        # Per-GPU identity the pending load was planned against; paired with _vram_fraction_pending.
+        self._vram_fraction_by_gpu_pending: Optional[tuple[float, dict[int, float]]] = None
         # --batch-size / --ubatch-size the last load asked for; none = defaults or extras / env
         self._requested_n_batch: Optional[int] = None
         self._requested_n_ubatch: Optional[int] = None
@@ -30205,6 +30207,7 @@ class LlamaCppBackend:
                 yield
             finally:
                 self._vram_fraction_pending = None
+                self._vram_fraction_by_gpu_pending = None
                 self._binary_revision_pending = None
                 # Cleared here, or a finished load could blank a queued load's marker.
                 self._memory_pending_launch = None
@@ -30405,6 +30408,15 @@ class LlamaCppBackend:
             def _frac_of(i):
                 return _vram_frac_by_gpu.get(int(i), _vram_frac_global)
 
+            if gpu_ids:
+                # Unselected cards never host the model, so their overrides must not shrink the plan.
+                _vram_frac = min(
+                    [
+                        _vram_frac_global,
+                        *(_vram_frac_by_gpu[int(i)] for i in gpu_ids if int(i) in _vram_frac_by_gpu),
+                    ]
+                )
+
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -30432,6 +30444,7 @@ class LlamaCppBackend:
 
             # Armed before the duplicate check so a racing save sees the pending value.
             self._vram_fraction_pending = _vram_frac
+            self._vram_fraction_by_gpu_pending = (_vram_frac_global, dict(_vram_frac_by_gpu))
             # _vram_fraction_launched is committed at the launch site, not here.
             if self.adopt_load_intent_if_matched(intent):
                 logger.info(
@@ -41630,6 +41643,7 @@ class LlamaCppBackend:
                     # No child will carry this budget; left set, the route reads it
                     # ahead of is_active and asks for a reload with nothing loaded.
                     self._vram_fraction_pending = None
+                    self._vram_fraction_by_gpu_pending = None
                     raise RuntimeError(detail)
 
                 def _vulkan_stall_pending() -> bool:
@@ -41646,6 +41660,7 @@ class LlamaCppBackend:
                     self._unload_audio_codec()
                     self._healthy = False
                     self._vram_fraction_pending = None
+                    self._vram_fraction_by_gpu_pending = None
 
                 def _finish_cancelled_health_wait(message: str) -> bool:
                     if not getattr(self, "_health_wait_cancelled", False):
@@ -41731,6 +41746,7 @@ class LlamaCppBackend:
                             LlamaCppBackend._record_sched_reserve_abort(binary, _abort_memo_model)
                         self._cleanup_failed_cpu_fallback()
                         self._vram_fraction_pending = None
+                        self._vram_fraction_by_gpu_pending = None
                         raise RuntimeError(detail)
 
                     # The replay dropped the fit's --load-mode none, so a record taken
@@ -43351,6 +43367,7 @@ class LlamaCppBackend:
                 # Only a launch that gets this far replaces the runtime, so a rejected preflight
                 # keeps the old marker; diffusion returns early without llama-server capability.
                 self._capability_probe_inconclusive = _launch_probe_inconclusive
+                self._vram_fraction_by_gpu_pending = None
                 # Budget this child was sized against, committed with the known-good state so a
                 # duplicate or failed load keeps the previous marker and the route keeps asking for
                 # reload; None when placement never used it (_budget_priced_placement).
@@ -44187,18 +44204,15 @@ class LlamaCppBackend:
         # keeps the signature callers and test doubles use.
         _pending_frac = self._vram_fraction_pending
         _active_frac = _pending_frac if _pending_frac is not None else _active_vram_fraction()
-        if _launched_frac is not None and float(_launched_frac) != _active_frac:
-            logger.info("VRAM budget changed since launch; forcing a reload")
-            return False
         _launched_by_gpu = self._vram_fraction_by_gpu_launched
         _active_parts = _active_vram_fraction_parts()
-        # Cards without an override run at the global budget, so it is part of the identity once any card has one.
-        if (
-            _launched_by_gpu is not None
-            and (_launched_by_gpu[1] or _active_parts[1])
-            and _launched_by_gpu != _active_parts
-        ):
-            logger.info("Per-GPU VRAM budget changed since launch; forcing a reload")
+        # With overrides the launched scalar is scoped to the GPU selection, so the parts are the identity.
+        if _launched_by_gpu is not None and (_launched_by_gpu[1] or _active_parts[1]):
+            if _launched_by_gpu != _active_parts:
+                logger.info("Per-GPU VRAM budget changed since launch; forcing a reload")
+                return False
+        elif _launched_frac is not None and float(_launched_frac) != _active_frac:
+            logger.info("VRAM budget changed since launch; forcing a reload")
             return False
         if self._hand_added_projector_since_launch(candidate_extra_args):
             logger.info("A projector was added beside the cached weight; forcing a reload")
@@ -44464,6 +44478,7 @@ class LlamaCppBackend:
             self._memory_mlock_applicable = True
             self._memory_pending_launch = None
             self._vram_fraction_pending = None
+            self._vram_fraction_by_gpu_pending = None
             self._loaded_by_user_action = False
             self._n_ubatch = self._DEFAULT_N_UBATCH
             self._launched_batch_sizes = None
