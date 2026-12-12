@@ -109,6 +109,20 @@ def _count_layer(
         stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
 
 
+def _cudagraph_tree_error(e):
+    """A runtime error raised inside torch's cudagraph trees (recording, warmup or the pool checks, e.g.
+    "Detected N tensor(s) in the cudagraph pool not tracked as outputs"), not a failed compile."""
+    if isinstance(e, torch.OutOfMemoryError) or _backend_compile_failed(e):
+        return False
+    tb = e.__traceback__
+    while tb is not None:
+        name = tb.tb_frame.f_code.co_filename.replace("\\", "/")
+        if name.endswith("_inductor/cudagraph_trees.py"):
+            return True
+        tb = tb.tb_next
+    return False
+
+
 def _failure_cause(e):
     inner = getattr(e, "inner_exception", None) if _backend_compile_failed(e) else None
     error = inner if isinstance(inner, BaseException) else e
@@ -4052,6 +4066,15 @@ def _wrap(
                     try:
                         return _graphs_run(self, hidden_states, args, kwargs)
                     except Exception as e:
+                        if _cudagraph_tree_error(e):
+                            # The block compiled; recording or replaying its CUDA graph failed. Not a
+                            # compile failure: keep the compiled block and turn graphs off.
+                            _graphs_off(
+                                "graph error",
+                                f"Unsloth: {cls.__name__} block CUDA graph failed ({_failure_cause(e)}); "
+                                "blocks run compiled without CUDA graphs.",
+                            )
+                            return plain(self, hidden_states, *args, **kwargs)
                         # DDP: failed graph compile runs plain and votes 0, so peers never wait.
                         if (
                             not ddp_run
