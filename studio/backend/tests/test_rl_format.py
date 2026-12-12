@@ -569,7 +569,7 @@ def test_the_worker_and_the_warmup_come_before_the_trainer_which_gets_the_worker
     assert calls["warmup"]["steps"] == 30 and calls["warmup"]["dataset"] == ROWS
     # Fitted to the GRPO completion cap, so it never teaches answers GRPO cuts off.
     assert calls["warmup"]["max_completion_length"] == rl_lengths("grpo", 2048, settings)[1]
-    assert statuses == ["Format warm-up: step 0 of 30...", "Format warm-up: step 3 of 30..."]
+    assert statuses == ["Format warm-up 0% (0/30)", "Format warm-up 10% (3/30)"]
     assert warnings == []
 
 
@@ -657,3 +657,32 @@ def test_the_frontend_preview_shows_the_system_prompt_training_uses():
     literal = re.search(r'GRPO_REASONING_SYSTEM_PROMPT =\s*("(?:[^"\\]|\\.)*");', ts)
     assert literal, "GRPO_REASONING_SYSTEM_PROMPT is no longer a single string literal"
     assert json.loads(literal.group(1)) == SYSTEM_PROMPT
+
+
+def test_the_warmup_status_is_the_counted_shape_the_train_page_draws_as_a_bar():
+    import re
+    from pathlib import Path
+
+    ts = (
+        Path(__file__).resolve().parents[2] / "frontend/src/features/studio/preparation-progress.ts"
+    ).read_text()
+    source = re.search(r"const COUNTED_PREPARATION_RE =\s*/(.+)/;", ts).group(1)
+    counted = re.compile(source.replace("(?<", "(?P<"))
+    for step, steps, pct in ((0, 100, "0"), (37, 100, "37"), (3, 30, "10"), (30, 30, "100")):
+        match = counted.match(rl_format.warmup_status(step, steps))
+        assert match, rl_format.warmup_status(step, steps)
+        assert (match["percent"], match["current"], match["total"]) == (pct, str(step), str(steps))
+    # The status route maps these words to other phases; the warm-up must stay in `training`.
+    lowered = rl_format.warmup_status(5, 100).lower()
+    assert not any(
+        k in lowered
+        for k in (
+            "loading",
+            "importing",
+            "preparing",
+            "initializing",
+            "configuring",
+            "saving",
+            "merging",
+        )
+    )

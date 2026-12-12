@@ -176,6 +176,11 @@ def warmup_callback(
     return _WarmupProgress()
 
 
+def warmup_status(step: int, steps: int) -> str:
+    """The tqdm shape the Train page parses into a progress bar (`<label> <pct>% (<n>/<total>)`)."""
+    return f"Format warm-up {step * 100 // max(steps, 1)}% ({step}/{steps})"
+
+
 def _warmup_optimizer(device_backend: Optional[str] = None) -> str:
     """The notebooks' 8-bit AdamW, normalised for the device as the run's own optimizer is (XPU has
     no bitsandbytes optimizers)."""
@@ -305,7 +310,7 @@ def warmup_then_build(
             # A PEFT reference is the adapter switched off, which the warm-up never touched.
             if float(settings.get("beta") or 0) > 0 and getattr(model, "peft_config", None):
                 on_warning(warmup_beta_warning())
-            on_status(f"Format warm-up: step 0 of {steps}...")
+            on_status(warmup_status(0, steps))
             run_format_warmup(
                 model,
                 tokenizer,
@@ -313,7 +318,7 @@ def warmup_then_build(
                 steps,
                 should_stop = should_stop,
                 dataset = source,
-                on_step = lambda step, total: on_status(f"Format warm-up: step {step} of {total}..."),
+                on_step = lambda step, total: on_status(warmup_status(step, total)),
                 max_completion_length = rl.rl_lengths(
                     "grpo", int(config_args.get("max_seq_length") or 2048), settings
                 )[1],
