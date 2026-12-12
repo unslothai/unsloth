@@ -17,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-export { loadBackendFile, loadSandboxFile } from "./sandbox-file-load";
 
 const WebLinkMenuContent = lazy(() =>
   import("./link-menu-content").then((module) => ({ default: module.WebLinkMenuContent })),

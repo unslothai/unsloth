@@ -3,7 +3,7 @@
 
 "use client";
 
-import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
+import { loadSandboxFile } from "@/components/assistant-ui/sandbox-file-load";
 import { saveSandboxFile } from "@/components/assistant-ui/sandbox-download";
 import type { SandboxFile } from "@/components/assistant-ui/sandbox-files";
 import {

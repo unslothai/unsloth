@@ -128,10 +128,9 @@ import { AudioPlayer } from "./audio-player";
 import {
   type ContextFile,
   FileContextMenu,
-  loadBackendFile,
-  loadSandboxFile,
   WebLinkContextMenu,
 } from "./link-context-menu";
+import { loadBackendFile, loadSandboxFile } from "./sandbox-file-load";
 import {
   decodeSegment,
   markdownSandboxImageSrc,

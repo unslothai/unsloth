@@ -17,7 +17,8 @@ import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 
-import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
+import { FileContextMenu } from "./link-context-menu";
+import { loadSandboxFile } from "./sandbox-file-load";
 import { saveSandboxFile } from "./sandbox-download";
 import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";

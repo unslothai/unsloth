@@ -8384,13 +8384,12 @@ export function createOpenAIStreamAdapter(
                           };
                     }
                     // Keep open browser tabs current: this result created, overwrote, or edited these files.
-                    if (SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")) {
+                    const part = toolCallParts[idx];
+                    if (SANDBOX_FILE_TOOLS.has(part.toolName ?? "")) {
                       const fileSessionId = sandboxSessionId || "_default";
                       for (const file of createdFiles) refreshSandboxFileTabs(fileSessionId, file.name);
-                      const receipt = editedSandboxReceiptPath(toolCallParts[idx].toolName, rawResult);
-                      const edited = receipt
-                        ? editedFilePath(receipt, (toolCallParts[idx] as PositionedToolCallPart).args)
-                        : null;
+                      const receipt = editedSandboxReceiptPath(part.toolName, rawResult);
+                      const edited = receipt ? editedFilePath(receipt, (part as PositionedToolCallPart).args) : null;
                       if (edited) refreshSandboxFileTabs(fileSessionId, edited);
                     }
                     const nextArgs =
