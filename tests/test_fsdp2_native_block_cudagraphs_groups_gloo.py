@@ -7,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -83,7 +83,6 @@ def _per_param_mesh(
         block = sum(p.numel() * 4 for p in model.model.layers[0].parameters())
         os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB"] = str(block * budget_blocks / 2**30)
     mlp = {id(p) for layer in model.model.layers for p in layer.mlp.parameters()}
-    # Same ranks, its own process group: FSDP2 groups parameters by process group.
     mesh = DeviceMesh.from_group(dist.new_group([0, 1]), "cpu")
     second = common.FSDPMeshInfo(mesh, shard_mesh_dim = 0)
 
@@ -123,7 +122,6 @@ def _shared_state(native, bc):
     model = _build("sdpa")
     layers = list(model.model.layers)
     total = sum(p.numel() * 4 for layer in layers for p in layer.parameters())
-    # Fits both layers once (1.5x), not twice.
     os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB"] = str(total * 1.5 / 2**30)
     restore = _mark_blocks(model, bc)
     try:
@@ -155,7 +153,6 @@ def _worker(rank, world, port, out, path):
         bc = _load_block_compile()
         res = {
             "multi": _per_param_mesh(native, bc, rank),
-            # Two whole blocks (both groups counted) against 1.5 blocks of budget: nothing is kept.
             "multi_budget": _per_param_mesh(native, bc, rank, budget_blocks = 1.5),
             "shared": _shared_state(native, bc),
         }
