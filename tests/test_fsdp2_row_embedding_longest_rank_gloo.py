@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 row-sharded input embedding (gloo world of 2) where ranks already hold the longest batch.
-
-Those ranks send their ids and output gradient straight to the all-gather instead of a padded copy. Outputs and
-the table gradient must still match an unsharded nn.Embedding, also for a lazily negated output gradient (its
-storage is not negated, so it must be resolved before the collective reads it) and for a strided one."""
-
 import multiprocessing
 import os
 
@@ -28,7 +22,6 @@ HIDDEN = 8
 WORLD = 2
 VOCAB = 16
 CASES = {
-    # name: (padding_idx, ids of rank 0, ids of rank 1, grad kind)
     "equal_lengths": (None, [1, 9, 3, 12, 9], [0, 15, 7, 7, 8], "plain"),
     "equal_lengths_padding_idx": (0, [0, 9, 3, 0], [8, 0, 7, 1], "plain"),
     "uneven_longest_rank0": (None, [1, 9, 3, 12, 9], [15, 2], "plain"),
@@ -57,8 +50,6 @@ def _grad(n, rank, kind):
 
 
 class _InjectGrad(torch.autograd.Function):
-    """Identity forward; backward hands the given (possibly lazy / strided) gradient upstream unchanged."""
-
     @staticmethod
     def forward(ctx, x, g):
         ctx.g = g
