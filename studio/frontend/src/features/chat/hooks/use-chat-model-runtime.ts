@@ -6,6 +6,7 @@ import {
   engineDisplayName,
   engineForModel,
   ggufOnManagedEngine,
+  loadPathForEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -1616,13 +1617,15 @@ export function useChatModelRuntime() {
         const managedFlags = residentStatus
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
+        // What /load would name: a Strata catalog row loads by repo id, not its snapshot path.
+        const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
         // Hoisted to run twice: another tab can swap the resident model during the awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
           residentModelMatchesPick(status, {
             id: modelId,
-            loadPath,
+            loadPath: adoptPath,
             ggufVariant,
           }) &&
           // Do not skip /load while the audio probe is pending, or audio stays undetected.
@@ -1714,7 +1717,7 @@ export function useChatModelRuntime() {
               useChatRuntimeStore.getState().activeGgufVariant;
             // Adopt this pick's own pin, or Apply would reload an earlier resident.
             useChatRuntimeStore.setState({
-              activeLoadId: loadPath === modelId ? null : loadPath,
+              activeLoadId: adoptPath === modelId ? null : adoptPath,
             });
             useChatRuntimeStore
               .getState()
@@ -2437,7 +2440,11 @@ export function useChatModelRuntime() {
               loadChatTemplateOverride?.trim() ? loadChatTemplateOverride : null;
             // Build lazily: validation, the engine offer and consent update these values.
             const loadRequest = (): LoadModelRequest => ({
-              model_path: loadPath,
+              model_path: loadPathForEngine(
+                engineForModel(loadEngineFields.engine, isGguf),
+                modelId,
+                loadPath,
+              ),
               ...loadEngineFields,
               engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
@@ -2701,7 +2708,8 @@ export function useChatModelRuntime() {
               chatModelLifecycleGate.markLoading(lifecycleLease);
             }
             // Bind the request ID before the POST so an early cancel lands as a backend tombstone.
-            loadRun.loadAttemptPath = loadPath;
+            const loadedPath = loadRequest().model_path;
+            loadRun.loadAttemptPath = loadedPath;
 
             progressEngramPrecision = loadRequest().engram_precision ?? null;
             const loadResponse = await loadModel({
@@ -2962,7 +2970,7 @@ export function useChatModelRuntime() {
               mmprojFallbackReason: loadResponse.mmproj_fallback_reason ?? null,
               loadedIsDiffusion: loadResponse.is_diffusion ?? false,
               activeModelIsLocal: loadResponse.is_local_model ?? false,
-              activeLoadId: loadPath === modelId ? null : loadPath,
+              activeLoadId: loadedPath === modelId ? null : loadedPath,
               activeNativePathToken: nativePathToken ?? null,
               activeNativePathExpiresAtMs: nativePathToken
                 ? nativePathExpiresAtMs
