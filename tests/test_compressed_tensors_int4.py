@@ -970,7 +970,6 @@ def _peak_mib(fn):
 
 
 def _marlin_words(ip, words, N, K):
-    """Marlin-layout words built from the tile bit table (no vLLM needed)."""
     TN, TK, _, bits = ip._LAYOUTS["marlin"]
     codes = (
         (words.unsqueeze(-1) >> torch.arange(0, 32, 4, device = "cuda", dtype = torch.int32)) & 15
@@ -995,7 +994,7 @@ def _marlin_words(ip, words, N, K):
 def test_repack_checks_every_value_in_row_chunks(layout, sym, monkeypatch):
     import unsloth.kernels.int4_packed as ip
 
-    N, K = 1088, 1024  # 64-row tiles: chunks of 128 rows end in a short one
+    N, K = 1088, 1024
     words, scale, zp = _random_words(N, K, 128, sym)
     if layout == "tinygemm":
         if not hasattr(torch, "_convert_weight_to_int4pack"):
@@ -1011,7 +1010,7 @@ def test_repack_checks_every_value_in_row_chunks(layout, sym, monkeypatch):
     ref = ip.int4_dequantize(
         words, ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
     )
-    for row in (None, 0, N - 1):  # accepted, then a flipped nibble in the first and the last chunk
+    for row in (None, 0, N - 1):
         bad = good.clone()
         if row is not None:
             if layout == "marlin":
@@ -1034,7 +1033,7 @@ def test_repack_checks_every_value_in_row_chunks(layout, sym, monkeypatch):
 def test_repack_check_does_not_decode_the_whole_weight_twice(monkeypatch):
     import unsloth.kernels.int4_packed as ip
 
-    N, K = 8192, 4096  # 64 MiB per bf16 decode
+    N, K = 8192, 4096
     words, scale, zp = _random_words(N, K, 128, False)
     good = _marlin_words(ip, words, N, K)
     monkeypatch.setattr(ip, "_pick_layout", lambda packed, qs: "marlin")
@@ -1043,6 +1042,5 @@ def test_repack_check_does_not_decode_the_whole_weight_twice(monkeypatch):
     qs = ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
     got, peak = _peak_mib(lambda: ip.int4_repack_(words, qs))
     assert got == "marlin"
-    # Repacked words (16 MiB), one chunk of them and two chunk decodes plus their equality mask; decoding both whole
-    # weights took 176 MiB.
-    assert peak <= words.nbytes / 2**20 + 3 * 16 + 8, peak  # 16 MiB chunk budget
+    # 16 MiB words + 3 x 16 MiB chunk budget (chunk, two decodes) + 8 MiB mask; whole decodes took 176 MiB.
+    assert peak <= words.nbytes / 2**20 + 3 * 16 + 8, peak

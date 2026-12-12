@@ -586,16 +586,15 @@ def int4_repack_(packed, qs):
     return layout
 
 
-# Dense bytes per side when checking a repack: whole-weight decodes would add two dense copies to the load peak.
+# Dense bytes per side of a check chunk: whole-weight decodes would add two dense copies to the load peak.
 _REPACK_CHECK_BYTES = 16 << 20
 
 
 def _repack_matches(packed, words, qs, layout):
-    """Decode the checkpoint and repacked words in whole tile rows and require every value to match."""
     N, K = qs.shape
     TN, TK, nfast, _ = _LAYOUTS[layout]
     item = torch.empty((), dtype = qs.dtype).element_size()
-    # Whole tile rows, so a multiple of 8: packed zero-point words stay whole.
+    # Multiple of 8, so packed zero-point words stay whole.
     rows = max(1, _REPACK_CHECK_BYTES // (item * K * TN)) * TN
     zp = qs.zero_point
     for start in range(0, N, rows):
@@ -609,7 +608,7 @@ def _repack_matches(packed, words, qs, layout):
             qs.group_size,
             qs.dtype,
         )
-        if nfast:  # marlin tiles run along N first: tile row slice of every K tile
+        if nfast:
             chunk = words.view(K // TK, N // TN, 128)[:, start // TN : end // TN].contiguous()
         else:
             chunk = words[start:end]
