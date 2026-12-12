@@ -932,3 +932,58 @@ def test_training_linear_traces_inside_torch_compile(layout):
         assert sum(dynamo_utils.counters["graph_break"].values()) == 0
     finally:
         torch._dynamo.reset()
+
+
+def _random_words(
+    N,
+    K,
+    group,
+    sym,
+    seed = 0,
+):
+    g = torch.Generator(device = "cuda").manual_seed(seed)
+    words = torch.randint(
+        -(2**31), 2**31 - 1, (N, K // 8), device = "cuda", dtype = torch.int32, generator = g
+    )
+    scale = (torch.rand(N, K // group, device = "cuda", generator = g) * 0.01 + 1e-3).to(torch.bfloat16)
+    zp = None
+    if not sym:
+        zp = torch.randint(
+            -(2**31),
+            2**31 - 1,
+            ((N + 7) // 8, K // group),
+            device = "cuda",
+            dtype = torch.int32,
+            generator = g,
+        )
+    return words, scale, zp
+
+
+def _peak_mib(fn):
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    out = fn()
+    torch.cuda.synchronize()
+    return out, (torch.cuda.max_memory_allocated() - before) / 2**20
+
+
+@needs_gpu
+@needs_sm80
+@pytest.mark.parametrize("sym", [True, False])
+def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
+    import unsloth.kernels.int4_packed as ip
+
+    if not hasattr(torch, "_convert_weight_to_int4pack"):
+        pytest.skip("needs torch's tinygemm converter")
+    monkeypatch.setattr(ip, "_MARLIN_API", False)
+    N, K = 2048, 4096
+    words, scale, zp = _random_words(N, K, 128, sym)
+    checkpoint = words.clone()
+    qs = ip.Int4QuantState(scale, zp, None, (N, K), 4, 128, torch.bfloat16)
+    assert ip.int4_repack_(words, qs) == "tinygemm"
+    got, peak = _peak_mib(lambda: ip.int4_unpack(words, qs))
+    assert got.dtype == torch.int32 and got.is_contiguous() and torch.equal(got, checkpoint)
+    # Only the output: the int8 codes plus their int32 cast took about 11x the words.
+    assert peak <= 1.5 * words.nbytes / 2**20, peak
