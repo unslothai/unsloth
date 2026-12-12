@@ -729,7 +729,7 @@ const REQUEST_SCOPED_FLAGS = new Set([
   "--predict",
   "--n-predict",
 ]);
-// The rest are read back by the server as the API default (inference_config.py).
+// The only request-scoped flags the server doesn't read back as the API default (inference_config.py).
 const TOKEN_LIMIT_FLAGS = new Set(["-n", "--predict", "--n-predict"]);
 
 export type ExtraArgsContext = {
