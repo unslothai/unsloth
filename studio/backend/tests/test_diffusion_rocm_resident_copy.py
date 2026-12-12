@@ -98,3 +98,30 @@ def test_stream_group_sources_come_from_cpu_param_dict(monkeypatch):
         assert torch.equal(t.data, entries[t])
     assert pageable.data.data_ptr() != entries[pageable].data_ptr()
     assert pinned.data.data_ptr() == pinned_ptr
+
+
+def test_an_oom_part_way_through_a_group_moves_it_back_and_keeps_it_streaming(monkeypatch):
+    _rocm(monkeypatch, False)
+    model, host = _offloaded()
+    monkeypatch.setattr(dm, "_placed_on", lambda *args, **kwargs: False)
+    calls = [0]
+
+    def copy(src, device):
+        calls[0] += 1
+        if calls[0] == 4:  # the second group's second tensor
+            raise RuntimeError("CUDA out of memory (simulated)")
+        return src.detach().clone()
+
+    monkeypatch.setattr(dm, "_resident_device_copy", copy)
+    dm._keep_groups_resident(model, 1 << 20, "cpu")
+    groups = dm._offload_groups(model)
+    resident = [g for g in groups if getattr(g, "_unsloth_resident", False)]
+    assert len(resident) == 1, "the group before the failure stays resident"
+    params = dict(model.named_parameters())
+    moved_ids = {id(t) for t in dm._resident_tensors(resident[0])}
+    for name, p in params.items():
+        if id(p) in moved_ids:
+            assert p.data.data_ptr() != host[name].data_ptr(), name
+        else:
+            # the failed group's first tensor went back to its host data: nothing is stranded
+            assert p.data.data_ptr() == host[name].data_ptr(), name
