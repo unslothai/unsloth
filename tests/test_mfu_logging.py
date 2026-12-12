@@ -876,7 +876,6 @@ def test_every_table_name_resolves_to_its_own_entry(monkeypatch):
 
 
 def test_collective_device_on_torch_26_accelerator_spelling(monkeypatch):
-    # torch 2.6 has torch.accelerator.current_device_idx only; current_device_index arrived in 2.7.
     import types
 
     import torch.distributed as dist

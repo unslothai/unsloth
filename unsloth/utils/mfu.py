@@ -521,7 +521,7 @@ def _data_parallel_candidate(args):
 
 
 def _model_is_replica(model, world):
-    """DDP, or FSDP2 on one 1-D mesh of all ranks. TP/PP/CP/EP ranks share or split rows, so summing overcounts."""
+    """TP/PP/CP/EP ranks share or split rows, so summing overcounts."""
     for module in model.modules():
         if any(key.startswith(_COMPOSED_PARALLEL_MARKS) for key in module.__dict__):
             return False
@@ -765,7 +765,7 @@ class UnslothMFUCallback(TrainerCallback):
             state.log_history[-1].update(extra)
 
     def _group_rates(self, tokens, flops, hw_flops, elapsed):
-        """Time is the slowest rank's window (pauses excluded), so every rank reports the same rate."""
+        """Slowest rank's window is the elapsed time, so all ranks report the same rate."""
         import torch.distributed as dist
 
         known = 1.0 if self.peak_tflops else 0.0
