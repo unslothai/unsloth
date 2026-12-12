@@ -24957,7 +24957,7 @@ def _sampling_defaults_for(model: str) -> dict:
             )
             variant_kwargs = {
                 **_loaded_variant_kwargs(llama_backend),
-                "extra_args": _loaded_llama_extra_args(model_id),
+                "extra_sampling": _loaded_extra_args_sampling(model_id),
             }
     return resolve_effective_sampling(model_id, {}, thinking = thinking, **variant_kwargs)
 
@@ -35317,16 +35317,18 @@ def _client_sampling(payload) -> dict:
     }
 
 
-def _loaded_llama_extra_args(model_id) -> Optional[list]:
-    """Extra Arguments of the routed llama-server, when ``model_id`` is the model it serves."""
+def _loaded_extra_args_sampling(model_id) -> dict:
+    """Sampling flags in the routed llama-server's Extra Arguments, when ``model_id`` is the model it serves."""
+    from utils.inference.inference_config import sampling_from_extra_args
+
     backend = get_llama_cpp_backend()
     if (
         model_id
         and getattr(backend, "is_loaded", False)
         and getattr(backend, "model_identifier", None) == model_id
     ):
-        return getattr(backend, "extra_args", None)
-    return None
+        return sampling_from_extra_args(getattr(backend, "extra_args", None))
+    return {}
 
 
 def _loaded_variant_kwargs(llama_backend) -> dict:
@@ -35352,21 +35354,18 @@ def _fill_recommended_sampling_openai(
     use_extra_args = True,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
-    from utils.inference.inference_config import (
-        resolve_effective_sampling,
-        sampling_from_extra_args,
-    )
+    from utils.inference.inference_config import resolve_effective_sampling
 
     if explicit is None:
         explicit = _client_sampling(payload)
-    extra_args = _loaded_llama_extra_args(model_id) if use_extra_args else None
+    extra_sampling = _loaded_extra_args_sampling(model_id) if use_extra_args else {}
     effective = resolve_effective_sampling(
-        model_id, explicit, thinking = thinking, variant = variant, extra_args = extra_args
+        model_id, explicit, thinking = thinking, variant = variant, extra_sampling = extra_sampling
     )
     for field, value in effective.items():
         setattr(payload, field, value)
     # frequency_penalty is outside the shared resolution and always forwarded (default 0).
-    frequency = sampling_from_extra_args(extra_args).get("frequency_penalty")
+    frequency = extra_sampling.get("frequency_penalty")
     if (
         hasattr(payload, "frequency_penalty")
         and frequency is not None
@@ -35393,7 +35392,7 @@ def _fill_recommended_sampling_completions(
         explicit,
         fill_defaults = False,
         variant = variant,
-        extra_args = _loaded_llama_extra_args(model_id),
+        extra_sampling = _loaded_extra_args_sampling(model_id),
     )
     for field, value in effective.items():
         body[_COMPLETIONS_SAMPLING_BODY_KEY.get(field, field)] = value
@@ -50263,7 +50262,7 @@ async def anthropic_messages(
             "presence_penalty": payload.presence_penalty,
         },
         thinking = _sampling_thinking_mode(llama_backend, payload),
-        extra_args = _loaded_llama_extra_args(_anthropic_model_id),
+        extra_sampling = _loaded_extra_args_sampling(_anthropic_model_id),
         **_loaded_variant_kwargs(llama_backend),
     )
     temperature = _anthropic_sampling["temperature"]

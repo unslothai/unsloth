@@ -65,7 +65,7 @@ def test_precedence(monkeypatch, saved, sent, env, expected):
     if env:
         monkeypatch.setenv("UNSLOTH_SAMPLING_TOP_K", env)
     explicit = {**{f: None for f in SAMPLING_FIELD_NAMES}, "temperature": sent}
-    eff = resolve_effective_sampling(MODEL, explicit, extra_args = ARGS)
+    eff = resolve_effective_sampling(MODEL, explicit, extra_sampling = sampling_from_extra_args(ARGS))
     assert (eff["temperature"], eff["top_k"]) == expected
 
 

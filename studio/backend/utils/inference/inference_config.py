@@ -300,9 +300,9 @@ def resolve_effective_sampling(
     fill_defaults: bool = True,
     thinking: Optional[bool] = None,
     variant: Optional[str] = None,
-    extra_args = None,
+    extra_sampling: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Resolve the effective sampling params for a request. ``explicit`` maps each field in :data:`SAMPLING_FIELD_NAMES` to the client-sent value, or ``None`` when the client omitted it. ``extra_args`` are the Extra Arguments the model's llama-server was launched with. Precedence, highest first: an operator ``UNSLOTH_SAMPLING_*`` pin, the client's explicit value, the defaults the user saved for this model, a sampling flag in ``extra_args``, the per-model recommendation, then the static schema default. When ``fill_defaults`` is False a field with none of the first five is omitted rather than set to the static default, so a raw proxy body (``/v1/completions``) keeps llama-server's own default for that field."""
+    """Resolve the effective sampling params for a request. ``explicit`` maps each field in :data:`SAMPLING_FIELD_NAMES` to the client-sent value, or ``None`` when the client omitted it. ``extra_sampling`` is :func:`sampling_from_extra_args` of the Extra Arguments the model's llama-server was launched with. Precedence, highest first: an operator ``UNSLOTH_SAMPLING_*`` pin, the client's explicit value, the defaults the user saved for this model, a sampling flag in ``extra_sampling``, the per-model recommendation, then the static schema default. When ``fill_defaults`` is False a field with none of the first five is omitted rather than set to the static default, so a raw proxy body (``/v1/completions``) keeps llama-server's own default for that field."""
     # One-argument call unless a variant is known, so existing callers and stubs see the same call.
     recommended = (
         _recommended_sampling(model_id or "", variant)
@@ -318,7 +318,7 @@ def resolve_effective_sampling(
             "presence_penalty": 1.5,
             **low_bit_sampling_overrides(model_id, variant),
         }
-    recommended = {**recommended, **sampling_from_extra_args(extra_args)}
+    recommended = {**recommended, **(extra_sampling or {})}
     saved = _saved_sampling(model_id)
     if saved:
         recommended = {**recommended, **saved}
