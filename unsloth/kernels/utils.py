@@ -126,15 +126,24 @@ def is_rdna():
     )
 
 
-@functools.lru_cache(1)
-def max_num_warps():
-    # 1024 threads per block: 16 warps on every wave64 AMD arch (gfx906 / gfx90a too, not only is_cdna's).
-    if not is_hip():
-        return 32
+@functools.lru_cache(maxsize = None)
+def _max_num_warps_at(index):
     try:
-        return 1024 // int(triton.runtime.driver.active.get_current_target().warp_size)
+        with torch.cuda.device(index):
+            return 1024 // int(triton.runtime.driver.active.get_current_target().warp_size)
     except Exception:
         return 16
+
+
+def max_num_warps(device = None):
+    # 1024 threads per block: 16 warps on every wave64 AMD arch (gfx906 / gfx90a too, not only is_cdna's).
+    # Keyed by device, since one process can hold both wave32 and wave64 GPUs.
+    if not is_hip():
+        return 32
+    index = getattr(device, "index", device)
+    if index is None:
+        index = torch.cuda.current_device()
+    return _max_num_warps_at(index)
 
 
 def calculate_settings(
