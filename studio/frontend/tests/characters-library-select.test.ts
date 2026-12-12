@@ -68,6 +68,8 @@ test("a card's hover checkbox in the bottom-right, with Chat in the bottom-left,
 
 test("the selection bar deletes the picked characters after a confirm", () => {
   assert.match(bar, /onClick=\{onDelete\}/);
+  assert.match(bar, /overflow-x-auto \[scrollbar-width:none\]/);
+  assert.match(bar, /flex -space-x-2 max-sm:hidden/);
   assert.match(bar, /aria-label=\{t\("characters\.clearSelection"\)\}/);
   assert.match(
     library,

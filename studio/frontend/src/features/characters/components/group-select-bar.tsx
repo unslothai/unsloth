@@ -30,7 +30,7 @@ export function GroupSelectBar({
       data-floating-bar={true}
       className="pointer-events-none sticky bottom-6 z-20 mt-8 flex justify-center"
     >
-      <div className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
+      <div className="glass-card pointer-events-auto flex w-max max-w-full items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]">
         <span
           className="mr-1 whitespace-nowrap text-sm font-medium"
           aria-live="polite"
@@ -39,7 +39,7 @@ export function GroupSelectBar({
             ? t("characters.groupNeedsTwo")
             : t("characters.selectedCount", { count: selected.length })}
         </span>
-        <div className="mr-1 flex -space-x-2">
+        <div className="mr-1 flex -space-x-2 max-sm:hidden">
           {selected.slice(0, 5).map((character) => (
             <Portrait
               key={character.id}
