@@ -1082,8 +1082,7 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
             op = None
 
     def _compact_host_embedding(module, ids, target):
-        """Host table lookup that copies each distinct row to the GPU once and expands it there (None: not worth it).
-        The eager path otherwise gathers and transfers one row per token, repeats included."""
+        """Host table lookup that copies each distinct row to the GPU once and expands it there (None: not worth it)."""
         weight = module.weight
         if (
             target is None
