@@ -1233,6 +1233,10 @@ class AdamW4bit(torch.optim.Optimizer):
                 values = self._load_dense(p, group, _seed_index(index, count, p), *moments)
                 del moments
             else:
+                # Own a copy: in-place step increments must not write through to the source state dict.
+                step = self.state.get(p, {}).get("step")
+                if torch.is_tensor(step):
+                    self.state[p]["step"] = step.detach().clone()
                 values = {k: v.clone() for k, v in saved.get(i, {}).items()}
                 if _saved_bits(values) == 8:
                     _floor_8bit_v(values)
