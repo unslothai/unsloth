@@ -6729,7 +6729,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         and not (_pk_unsafe is not None and _pk_T >= _pk_unsafe)
                     )
                     if _pk_fits:
-                        _pk_flat = input_ids[_pk_keep].unsqueeze(0)
                         # Per-row completion mask (same as the loss); prompt-only rows count as inactive.
                         if _real is not None:
                             _pk_cmask = _real_cmask(
@@ -6751,8 +6750,19 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 _pk_pad,
                                 **({} if _eos_rows is None else {"eos_rows": _eos_rows}),
                             )
-                        # Completion tokens per row, one read: active rows and the re-verify row pick.
-                        _pk_ccount_cpu = _pk_cmask.sum(dim = 1).tolist()
+                        # Per-row completion start after left-packing, matching create_completion_attention_mask.
+                        _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
+                        _pk_csum = _pk_keep.cumsum(dim = 1)
+                        # Scored targets per row: real, in the completion, and not the row's first real token.
+                        _pk_target = (_pk_keep & (_pk_csum > 1)) & (
+                            torch.arange(_pk_L, device = input_ids.device) >= _pk_cstart.unsqueeze(1)
+                        )
+                        # Completion tokens and target counts per row in one read: active rows, the
+                        # re-verify row pick, and pre-sized indices below (no per-bin boolean gathers).
+                        _pk_ccount_cpu, _pk_ntgt_cpu = torch.stack(
+                            (_pk_cmask.sum(dim = 1).long(), _pk_target.sum(dim = 1))
+                        ).tolist()
+                        _pk_target = None
                         # With several bins, re-verify picks rows only from multi-row bins: a one-row bin shares no forward.
                         _pk_vcount_cpu = (
                             _pk_ccount_cpu
@@ -6764,13 +6774,18 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             for _pk_lo, _pk_hi in _pk_bins
                         )
                     if _pk_fits and (_pk_ok is True or _pk_active >= 2):
-                        _pk_pos = (_pk_keep.cumsum(dim = 1) - 1)[_pk_keep].unsqueeze(0)
-                        _pk_nz_idx = _pk_keep.nonzero(
-                            as_tuple = False
-                        )  # [T, 2] = (row, col), row-major
+                        try:
+                            from unsloth_zoo.rl_replacements import (
+                                grpo_nonzero_static as _pk_nonzero,
+                            )
+                        except Exception:
+                            _pk_nonzero = lambda _m, _n: _m.nonzero(as_tuple = False)
+                        # [sum(lengths), 2] = (row, col), row-major; the count is the host read above.
+                        _pk_nz_idx = _pk_nonzero(_pk_keep, sum(_pk_len_cpu))
+                        _pk_flat = input_ids[_pk_nz_idx[:, 0], _pk_nz_idx[:, 1]].unsqueeze(0)
+                        _pk_pos = (_pk_csum[_pk_nz_idx[:, 0], _pk_nz_idx[:, 1]] - 1).unsqueeze(0)
+                        _pk_csum = None
                         _pk_within = _pk_nz_idx[1:, 0] == _pk_nz_idx[:-1, 0]  # [T-1]
-                        # Per-row completion start after left-packing, matching create_completion_attention_mask.
-                        _pk_cstart = (_pk_L - logits_to_keep) - left_pad_tokens_per_prompt  # [rows]
                         _pk_ctgt = (_pk_nz_idx[1:, 1] >= _pk_cstart[_pk_nz_idx[1:, 0]]) & _pk_within
                         _pk_offs = [0]
                         for _pk_n in _pk_len_cpu:
@@ -6782,7 +6797,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             if _pk_e - _pk_s < 2:
                                 continue
                             # Bin-internal targets: the pair across a bin edge is excluded.
-                            _pk_bctgt = _pk_ctgt[_pk_s : _pk_e - 1]
+                            _pk_bctgt = _pk_nonzero(
+                                _pk_ctgt[_pk_s : _pk_e - 1], sum(_pk_ntgt_cpu[_pk_lo:_pk_hi])
+                            ).squeeze(1)
                             _pk_bflat = _pk_flat[:, _pk_s:_pk_e]
                             with torch.no_grad():
                                 with torch.amp.autocast(
@@ -7103,6 +7120,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 _pg_layout = _pg_forward_fn = None
                 # Index buffers of a declined packed batch would otherwise live through the padded loop.
                 _pk_keep = _pk_len = _pk_flat = _pk_pos = _pk_cmask = None
+                _pk_csum = _pk_target = _pk_bctgt = None
                 _pk_nz_idx = _pk_within = _pk_cstart = _pk_ctgt = _pk_tgt = _pk_ids = _pk_cm = None
 
             with torch.no_grad():
