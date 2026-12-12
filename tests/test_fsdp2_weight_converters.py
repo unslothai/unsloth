@@ -205,10 +205,11 @@ def test_match_converter_preserves_shared_source_pattern_across_scopes():
         is audio_conv
     )
     assert (
-        tp._match_converter(candidates, "model.audio_tower.layer.0.self_attn.q_proj.weight", "model")
+        tp._match_converter(
+            candidates, "model.audio_tower.layer.0.self_attn.q_proj.weight", "model"
+        )
         is audio_conv
     )
     assert (
-        tp._match_converter(candidates, "other_scope.layer.0.attention.q_proj.weight", None)
-        is None
+        tp._match_converter(candidates, "other_scope.layer.0.attention.q_proj.weight", None) is None
     )
