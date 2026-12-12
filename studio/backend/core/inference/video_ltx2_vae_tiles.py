@@ -613,9 +613,39 @@ def tiled_decode(
         "_unsloth_wide_tiles_stats", {"untiled": 0, "tiled": 0, "oom_fallback": 0}
     )
     vae._unsloth_last_decode_tile = (th, tw)
+
+    def attempt(h: int, w: int, fp32: bool) -> Any:
+        try:
+            return _decode_tiles(vae, z, temb, causal, h, w, fp32)
+        except Exception as exc:  # noqa: BLE001
+            if (
+                (h, w) != floor
+                or _thread_compiling()
+                or not _is_oom(exc)
+                or not getattr(vae, "_unsloth_vae_fused_installed", 0)
+                or not frame_chunked(vae)
+            ):
+                raise
+            import torch
+
+            from .diffusion_vae_fused import _count, ltx_chunk_budget_mib, ltx_minimum_chunks
+
+            if torch.is_grad_enabled() or ltx_chunk_budget_mib() * 2**20 < 1:
+                raise
+            if z.is_cuda:
+                with torch.cuda.device(z.device):
+                    if torch.cuda.is_current_stream_capturing():
+                        raise
+        # The failed attempt's traceback is gone. Keep the same tiles, overlaps and accumulator dtype.
+        clear_partial_decode(vae, z)
+        torch.cuda.empty_cache()
+        _count("ltx2_floor_min_chunks")
+        with ltx_minimum_chunks():
+            return _decode_tiles(vae, z, temb, causal, h, w, fp32)
+
     failed = False
     try:
-        dec = _decode_tiles(vae, z, temb, causal, th, tw, budgeted)
+        dec = attempt(th, tw, budgeted)
     except Exception as exc:  # noqa: BLE001
         if (th, tw) == floor or not _is_oom(exc):
             raise
@@ -639,7 +669,7 @@ def tiled_decode(
         torch.cuda.empty_cache()
         th, tw = floor
         vae._unsloth_last_decode_tile = floor
-        dec = _decode_tiles(vae, z, temb, causal, th, tw, False)
+        dec = attempt(th, tw, False)
     stats["untiled" if (th, tw) == tuple(int(x) for x in z.shape[-2:]) else "tiled"] += 1
     if not return_dict:
         return (dec,)
