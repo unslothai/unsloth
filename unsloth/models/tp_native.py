@@ -4967,6 +4967,16 @@ def vocab_parallel_head_for(weight):
     return matches[0]
 
 
+def _gather_vocab_rows(weight, group):
+    import torch.distributed._functional_collectives as funcol
+
+    # all_gather_tensor warns on newer torch, so prefer all_gather_single when present.
+    gather = getattr(funcol, "all_gather_single", None) or funcol.all_gather_tensor
+    out = gather(weight.contiguous(), 0, group)
+    wait = getattr(out, "wait", None)
+    return wait() if callable(wait) else out
+
+
 def vocab_parallel_full_weight(
     head,
     dtype = None,
@@ -4991,6 +5001,9 @@ def vocab_parallel_full_weight(
             B = _local(head.lora_B[adapter].weight).float()
             W = W + (B @ A) * head.scaling[adapter]
     VOCAB_PARALLEL_CALLS["weight_gather"] += 1
+    if not torch.is_grad_enabled():
+        return _gather_vocab_rows(W, group)
+    # Column-major weight suits backward GEMMs (row-major measured slower).
     return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
 
 

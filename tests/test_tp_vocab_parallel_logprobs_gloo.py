@@ -620,11 +620,67 @@ def _case_masked_hidden(rank, world, tmp):
     return out
 
 
+def _case_full_weight(rank, world, tmp, head):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _build(head)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
+    vp = _head(model)
+
+    def merged(dtype):
+        local = tpn._local(vp.weight)
+        local = local.to(dtype) if dtype is not None else local
+        if head == "lora":
+            A = tpn._local(vp.lora_A["default"].weight).float()
+            B = tpn._local(vp.lora_B["default"].weight).float()
+            local = local.float() + (B @ A) * vp.scaling["default"]
+        return local
+
+    out = {}
+    for dtype in (None, torch.float64):
+        with torch.no_grad():
+            W0 = tpn.vocab_parallel_full_weight(vp, dtype)
+            local = merged(dtype)
+            parts = [torch.empty_like(local) for _ in range(world)]
+            dist.all_gather(parts, local.contiguous())
+            whole = torch.cat(parts)
+        with torch.inference_mode():
+            Wi = tpn.vocab_parallel_full_weight(vp, dtype)
+        model.zero_grad(set_to_none = True)
+        W = tpn.vocab_parallel_full_weight(vp, dtype)
+        rows = W.shape[0] // world
+        upstream = torch.randn(W.shape, generator = torch.Generator().manual_seed(11)).to(W.dtype)
+        if W.requires_grad:
+            (W * upstream).sum().backward()
+        got = {
+            n: tpn._local(p.grad).clone() for n, p in vp.named_parameters() if p.grad is not None
+        }
+        # reference: the column-major local gradient the transposed gather handed back
+        model.zero_grad(set_to_none = True)
+        local = merged(dtype)
+        if local.requires_grad:
+            local.backward(upstream[rank * rows : (rank + 1) * rows].t().contiguous().t())
+        want = {
+            n: tpn._local(p.grad).clone() for n, p in vp.named_parameters() if p.grad is not None
+        }
+        out[str(dtype)] = dict(
+            no_grad_row_major = all(w.is_contiguous() and torch.equal(w, whole) for w in (W0, Wi)),
+            grad_column_major = W.t().is_contiguous() and torch.equal(W.detach(), whole),
+            grads_equal = got.keys() == want.keys()
+            and all(torch.equal(got[n], want[n]) for n in got),
+            n_grads = len(got),
+        )
+    return out
+
+
 CASES = {
     "parity": _case_parity,
     "scorers": _case_scorers,
     "padded_opd": _case_padded_opd,
     "masked_hidden": _case_masked_hidden,
+    "full_weight": _case_full_weight,
 }
 
 
@@ -839,3 +895,15 @@ def test_masked_row_with_nonfinite_hidden_leaves_head_grads_untouched():
             assert head_grads.keys() == clean_head.keys()
             for name, grad in head_grads.items():
                 assert torch.equal(grad, clean_head[name]), (fill, name)
+
+
+@pytest.mark.parametrize("head", ["frozen", "lora", "full"])
+def test_dense_full_weight_gathers_rows_and_keeps_grads_bitwise(head):
+    for rank, res in enumerate(_spawn("full_weight", 2, head = head)):
+        for dtype, r in res.items():
+            assert r["no_grad_row_major"] and r["grad_column_major"] and r["grads_equal"], (
+                rank,
+                dtype,
+                r,
+            )
+            assert r["n_grads"] == {"frozen": 0, "lora": 2, "full": 1}[head], (rank, dtype, r)
