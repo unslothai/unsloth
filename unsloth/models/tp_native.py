@@ -6480,6 +6480,75 @@ def _checkpoint_index(name, kwargs):
     return {k: paths[v] for k, v in weight_map.items()}
 
 
+class _ConversionGroup:
+    """One transformers 5 WeightConverter invocation producing one or more model parameters."""
+
+    __slots__ = ("converter", "first_param_name", "sources")
+
+    def __init__(self, converter, first_param_name, sources):
+        self.converter = converter
+        self.first_param_name = first_param_name
+        self.sources = sources  # tuple of (source_pattern, checkpoint_key) in dot_natural_key order
+
+
+class _ConversionKey:
+    """Alias entry pointing one model parameter to its output in a _ConversionGroup."""
+
+    __slots__ = ("group", "target_name")
+
+    def __init__(self, group, target_name):
+        self.group = group
+        self.target_name = target_name
+
+
+class _ConversionCache:
+    """Runs each _ConversionGroup once on CPU and caches sibling outputs until popped."""
+
+    def __init__(self, reader, model):
+        self._reader = reader
+        self._model = model
+        self._pending = {}
+
+    def pop(self, key):
+        gid = id(key.group)
+        outputs = self._pending.get(gid)
+        if outputs is None:
+            outputs = self._run(key.group)
+            self._pending[gid] = outputs
+        if key.target_name not in outputs:
+            raise _TensorByTensorUnsupported(
+                f"Unsloth: weight converter did not produce '{key.target_name}'."
+            )
+        tensor = outputs.pop(key.target_name)
+        if not outputs:
+            del self._pending[gid]
+        return tensor
+
+    def _run(self, group):
+        conv = copy.deepcopy(group.converter)
+        conv.collected_tensors.clear()
+        conv.layer_targets.clear()
+        for source_pattern, ckpt_key in group.sources:
+            tensor = self._reader.full(ckpt_key)
+            conv.add_tensor(group.first_param_name, ckpt_key, source_pattern, tensor)
+        result = conv.convert(
+            group.first_param_name,
+            model = self._model,
+            config = getattr(self._model, "config", None),
+            hf_quantizer = None,
+            loading_info = None,
+        )
+        out = {}
+        for name, value in result.items():
+            if isinstance(value, list) and len(value) == 1:
+                value = value[0]
+            out[name] = value
+        return out
+
+    def clear(self):
+        self._pending.clear()
+
+
 class _SliceReader:
     """safetensors reads of whole tensors or of this rank's slices (only the slice's bytes are read)."""
 
@@ -6489,6 +6558,7 @@ class _SliceReader:
         self.quant = (
             None  # bnb_sharded_load.QuantReads of a pre-quantized bitsandbytes 4-bit checkpoint
         )
+        self._conversion_cache = None
 
     def _open(self, key):
         path = self.index[key]
@@ -6517,6 +6587,8 @@ class _SliceReader:
         return tuple(self._open(key).get_slice(key).get_shape())
 
     def full(self, key):
+        if isinstance(key, _ConversionKey):
+            return self._conversion_cache.pop(key)
         t = self._open(key).get_tensor(key)
         self.full_bytes += t.numel() * t.element_size()
         return t
@@ -6550,6 +6622,9 @@ class _SliceReader:
     ):
         """Rows [start, stop) as `dtype` on `device`, read in ~_READ_SLICE_BYTES slices (no whole-table host copy).
         A tuple key: row i is expert i's checkpoint tensors concatenated on dim 0."""
+        if isinstance(key, _ConversionKey):
+            t = self._conversion_cache.pop(key)
+            return t[start:stop].to(device = device, dtype = dtype, copy = True)
         if isinstance(key, tuple):
             out = torch.empty((stop - start,) + self.shape(key)[1:], dtype = dtype, device = device)
             for row, sources in enumerate(key[start:stop]):
@@ -6593,6 +6668,9 @@ class _SliceReader:
         device,
         sliced = False,
     ):
+        if isinstance(key, _ConversionKey):
+            t = self._conversion_cache.pop(key)
+            return t.to(device = device, dtype = dtype, copy = True)
         shape = self.shape(key)
         if len(shape) == 0:
             return self.full(key).to(device = device, dtype = dtype)
@@ -6630,12 +6708,13 @@ def _checkpoint_aliases(
     stacked_experts: a per-expert stack (see _expert_stack_sources) with experts 0..E-1 maps to a tuple of, per
     expert, its checkpoint keys in source order."""
     legacy = getattr(model, "_checkpoint_conversion_mapping", None) or {}
-    renamings = converters = None
+    renamings = converters = dot_natural_key = None
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
         from transformers.core_model_loading import (
             WeightConverter,
             WeightRenaming,
+            dot_natural_key,
             rename_source_key,
         )
 
@@ -6655,8 +6734,14 @@ def _checkpoint_aliases(
     out = {}
     stacks = {}
     stack_sources = {}
+    converter_by_source = {}
+    conv_groups = {}
     if stacked_experts and converters:
         stack_sources = _expert_stack_sources(converters)
+        for conv in converters:
+            for src in conv.source_patterns:
+                if src not in stack_sources:
+                    converter_by_source[src] = conv
     for key in index:
         new = key
         for pattern, replacement in legacy.items():
@@ -6686,12 +6771,27 @@ def _checkpoint_aliases(
                         stacks[new] = None  # keep the refusal
                     else:
                         parts[part][expert] = key
+            elif converted in converter_by_source:
+                conv_groups.setdefault(new, (converter_by_source[converted], []))[1].append(
+                    (converted, key)
+                )
         elif new != key:
             out.setdefault(new, key)
     for name, parts in stacks.items():
         experts = len(parts[0]) if parts else 0
         if experts and all(sorted(p) == list(range(experts)) for p in parts):
             out[name] = tuple(tuple(p[e] for p in parts) for e in range(experts))
+    for first_param_name, (conv, entries) in conv_groups.items():
+        entries.sort(key = lambda pair: dot_natural_key(pair[1]))
+        group = _ConversionGroup(conv, first_param_name, tuple(entries))
+        targets = conv.target_patterns
+        if targets and targets[0] in first_param_name:
+            pre, _, suf = first_param_name.partition(targets[0])
+            target_names = [pre + tp + suf for tp in targets]
+        else:
+            target_names = [first_param_name]
+        for target_name in target_names:
+            out[target_name] = _ConversionKey(group, target_name)
     return out
 
 
@@ -6821,6 +6921,14 @@ def _fill_from_checkpoint(
                 f"this model without sharded loading ({fallback})."
             )
         quantized_module = quantized.get(id(old))
+        if isinstance(key, _ConversionKey):
+            if quantized_module is not None:
+                raise _TensorByTensorUnsupported(
+                    f"Unsloth: {label} sharded loading cannot read quantized '{names[0]}' through a weight "
+                    f"converter; load this model without sharded loading ({fallback})."
+                )
+            slots.append((old, where, key, quantized_module))
+            continue
         stored = reader.shape(key)
         if quantized_module is not None:
             shape = (quantized_module.out_features, quantized_module.in_features)
@@ -6856,30 +6964,34 @@ def _fill_from_checkpoint(
             key = f"{module_name}.{bname}" if module_name else bname
             source = find([key]) if bname not in module._non_persistent_buffers_set else None
             buffers.append((module, bname, buf, key, source))
-    for old, where, key, quantized_module in slots:
-        new = read_local(old, reader, key)
-        if new is None and quantized_module is not None:
-            new = reader.quant.whole(key, quantized_module, device)
-            full_numel += old.numel()
-        elif new is None:
-            target = torch.device("cpu") if id(old) in host else device
-            value = reader.full_to(key, old.dtype, target)
-            new = nn.Parameter(value, requires_grad = old.requires_grad)
-            full_numel += old.numel()
-        else:
-            sharded_numel += old.numel()
-        for module, pname in where:
-            module._parameters[pname] = new
-    skeleton = None
-    for module, bname, buf, key, source in buffers:
-        if source is not None:
-            value = reader.full(source)
-        else:
-            skeleton = skeleton if skeleton is not None else _buffer_skeleton(model)
-            value = skeleton.get_buffer(key)
-            if value.is_meta:
-                raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
-        module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
+    reader._conversion_cache = _ConversionCache(reader, model)
+    try:
+        for old, where, key, quantized_module in slots:
+            new = read_local(old, reader, key)
+            if new is None and quantized_module is not None:
+                new = reader.quant.whole(key, quantized_module, device)
+                full_numel += old.numel()
+            elif new is None:
+                target = torch.device("cpu") if id(old) in host else device
+                value = reader.full_to(key, old.dtype, target)
+                new = nn.Parameter(value, requires_grad = old.requires_grad)
+                full_numel += old.numel()
+            else:
+                sharded_numel += old.numel()
+            for module, pname in where:
+                module._parameters[pname] = new
+        skeleton = None
+        for module, bname, buf, key, source in buffers:
+            if source is not None:
+                value = reader.full(source)
+            else:
+                skeleton = skeleton if skeleton is not None else _buffer_skeleton(model)
+                value = skeleton.get_buffer(key)
+                if value.is_meta:
+                    raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
+            module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
+    finally:
+        reader._conversion_cache.clear()
     if isinstance(getattr(model, "hf_device_map", None), dict):
         model.hf_device_map = {"": device.index if device.type == "cuda" else device.type}
     return reader, sharded_numel, full_numel
