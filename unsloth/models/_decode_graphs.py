@@ -242,7 +242,7 @@ def rl_generating():
 # transformers >= 5.17 can read the "every sequence finished?" flag one step late (DeferredStopCheck) so the
 # host never waits on the device between decode steps, but enables it only on MPS (5.27+: also a compiled CUDA
 # forward). RL rollouts on CUDA are device bound (graph replays), and the per-token read stalls the launch
-# queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.83-9.90 -> 9.71-9.72 s. The tokens returned are the
+# queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.80-9.85 -> 9.66-9.70 s (0.6B: -2.5%). The tokens returned are the
 # same; when every row stops on EOS one extra step runs (pad tokens, one more sampler draw) and is undone.
 # UNSLOTH_ROLLOUT_DEFERRED_STOP=0 keeps transformers' own choice.
 _ROLLOUT_STOP_CHECK = {"tried": False, "installed": False, "deferred": 0}
