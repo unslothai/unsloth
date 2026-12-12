@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The xformers route keeps the sliding window when the caller passes no mask.
-
-A stub of the xformers bias classes materializes each mask, so this runs on CPU and checks the
-dispatcher's mask choice against SDPA with the same window. The stub also refuses, under grad,
-any bias xformers' CUTLASS backward (the only backward a T4 has) does not take.
-"""
-
 import types
 
 import pytest
@@ -52,8 +45,6 @@ class LowerTriangularFromBottomRightLocalAttentionMask(LowerTriangularFromBottom
 
 
 class BlockDiagonalCausalMask:
-    """Causal (optionally local) attention inside each segment of one flattened row."""
-
     def __init__(
         self,
         seqlens,
@@ -99,7 +90,7 @@ def _fake_xformers_attention(
     _SEEN.append((type(attn_bias), grad))
     if grad:
         assert type(attn_bias) in _BACKWARD_OK, f"{type(attn_bias).__name__} has no sm75 backward"
-    if Q.dim() == 5:  # grouped inference layout (B, M, G, H, D)
+    if Q.dim() == 5:
         B, M, G, H, D = Q.shape
         out = _fake_xformers_attention(
             Q.reshape(B, M, G * H, D),
@@ -148,7 +139,6 @@ def _run(
     grad = True,
 ):
     g = torch.Generator().manual_seed(0)
-    # The models' layout: projections viewed as (bsz, seq, heads, dim), then transposed.
     leaves = [
         torch.randn(bsz, n, h, dim, generator = g).requires_grad_(grad)
         for n, h in ((q_len, heads), (k_len, kv_heads), (k_len, kv_heads))
@@ -196,7 +186,6 @@ def test_windowed_suffix_training_avoids_the_local_bias(stub_xformers):
     # The bottom-right local bias has no sm75 backward, so a grad-enabled call takes SDPA.
     _run(3, 11, 4, grad = True)
     assert _SEEN == []
-    # Inference keeps xformers with the windowed bias.
     _run(3, 11, 4, grad = False)
     assert _SEEN == [(LowerTriangularFromBottomRightLocalAttentionMask, False)]
 
