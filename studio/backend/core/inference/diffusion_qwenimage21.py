@@ -800,7 +800,6 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         encoder_hidden_states = self.txt_in(encoder_hidden_states)
         self.__dict__["_unsloth_q21_text_dtype"][dtype_key] = encoder_hidden_states.dtype
         target_tokens = math.prod(img_shapes[0][-1])
-        # A text-only prefix followed by exactly the target needs no expanded placeholders.
         direct = (
             lay.tail_is_image
             and lay.tail_all_target
@@ -837,7 +836,6 @@ def _make_forward(mod: Any, stock: Any) -> Any:
         else:
             modulation_mask = None
         temb = self.time_text_embed(timestep, hidden_states)
-        # Both projections now live in the joint sequence; the blocks never read them.
         del hidden_states, encoder_hidden_states
         modulation = self.modulation(temb)
 

@@ -474,7 +474,5 @@ def test_text_to_image_prefill_joins_text_and_target_directly(case, direct, monk
     got = _render(m, inp)
     for a, b in zip(ref, got):
         assert torch.equal(a, b)
-    # Only the extract step joins; a text-only prefix needs no placeholder expansion or scatter.
     assert len(expands) == (0 if direct else 1)
-    # The image projection is copied into the joint sequence (directly or by the scatter), so block 0 never holds it.
     assert alive[0] is False
