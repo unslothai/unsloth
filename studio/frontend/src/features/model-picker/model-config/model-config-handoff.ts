@@ -16,7 +16,7 @@ import {
   residentModelIdMatches,
   withoutNamedQuant,
 } from "./model-identity";
-import { adoptLegacyConfigKey } from "./per-model-config";
+import { adoptLegacyConfigKey, type PerModelConfig } from "./per-model-config";
 
 export interface ModelConfigHandoffRequest {
   requestId: string;
@@ -28,6 +28,13 @@ export interface ModelConfigHandoffRequest {
   /** Section or field the Run settings page opens on. */
   focus?: ModelConfigFocus;
   standalone?: boolean;
+  /** Opens on this exact target instead of one derived from id + meta (the resident model's keys). */
+  target?: ModelPickTarget;
+  /** Replaces the picker's load: reloading the resident model needs its load id and native path token. */
+  onRun?: (config: PerModelConfig, isDiffusion?: boolean) => void;
+  /** Seeds the page as the sidebar did: a diffusion flag, and a failed load's legacy-keyed settings. */
+  isDiffusion?: boolean;
+  initialConfig?: PerModelConfig | null;
 }
 
 export type ModelConfigFocus = "advanced" | "parallelSlots";
