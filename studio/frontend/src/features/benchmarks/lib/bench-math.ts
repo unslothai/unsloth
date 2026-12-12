@@ -1183,18 +1183,22 @@ export function aggregate(
     if (concurrent) {
       // A stream's session turns run one after another, so its wall is their sum; the rep lasts
       // as long as its slowest stream.
+      // A stream with no token count makes its rep's total unknown, so that rep is left out.
       let totalTokens = 0;
       let totalMs = 0;
       for (const rep of new Set(list.map((r) => r.rep))) {
+        const inRep = list.filter((r) => r.rep === rep);
+        if (inRep.some((r) => r.genTokens === null)) continue;
         const walls = new Map<number, number>();
-        for (const r of list) {
-          if (r.rep !== rep) continue;
+        for (const r of inRep) {
           totalTokens += r.genTokens ?? 0;
           walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
         }
         totalMs += Math.max(0, ...walls.values());
       }
       throughput = totalMs > 0 ? (totalTokens / totalMs) * 1000 : null;
+      // One stream's decode rate is not a concurrent row's throughput: no countable rep, no row.
+      if (throughput === null) continue;
     }
     // Range, sample count and first run are per rep, in the row's own unit: a rep's turns and
     // streams are one sample, never a turn or one stream set against a whole rep.
@@ -1336,6 +1340,7 @@ export function completionTokens(timings: Record<string, unknown>, usageTokens: 
  *  (its turns summed) when the run is concurrent, else tokens over decode time. */
 export function repRate(list: RunResult[], concurrent: boolean): number | null {
   if (concurrent) {
+    if (list.some((r) => r.genTokens === null)) return null;
     let tokens = 0;
     const walls = new Map<number, number>();
     for (const r of list) {

@@ -32,7 +32,8 @@ _loads_in_flight: dict[Optional[str], int] = {}
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args).
+    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    in a row's failure reason.
     The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
@@ -52,6 +53,14 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
             if isinstance(b, dict) and isinstance(b.get("value"), str)
             else b
             for b in run["base"]
+        ]
+    if isinstance(run.get("outcomes"), list):
+        # A failed load's reason is the server's error, which can name the GGUF path.
+        out["outcomes"] = [
+            {**o, "reason": redact_paths_in_text(o["reason"])}
+            if isinstance(o, dict) and isinstance(o.get("reason"), str)
+            else o
+            for o in run["outcomes"]
         ]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}

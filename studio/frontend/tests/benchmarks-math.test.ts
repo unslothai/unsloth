@@ -826,6 +826,24 @@ test("a reply without server timings still counts its tokens toward throughput",
   assert.equal(row.mean, 256);
 });
 
+test("a parallel stream with no token count leaves its rep out instead of counting zero", () => {
+  const rep = (n: number, missing: boolean) =>
+    [0, 1].map((k) =>
+      result("2 parallel slots", n, 90, {
+        genTokens: missing && k === 1 ? completionTokens({}, null) : 256,
+        streams: 2,
+        stream: k,
+        wallMs: 2000,
+      }),
+    );
+  // Rep 0 is whole (512 tokens over 2 s); rep 1 has an unknown stream and drops out.
+  const [row] = aggregate([...rep(0, false), ...rep(1, true)], [], null);
+  assert.equal(row.mean, 256);
+  assert.equal(row.n, 1);
+  // Every rep unknown: no throughput to show, so no row rather than one stream's decode rate.
+  assert.deepEqual(aggregate(rep(0, true), [], null), []);
+});
+
 test("a sweep leaves chat's settings byte-identical", async () => {
   const { holdChatSettings, HELD_CHAT_KEYS } = await import(
     "../src/features/benchmarks/lib/chat-hold.ts"

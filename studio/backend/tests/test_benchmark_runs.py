@@ -599,6 +599,21 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
     assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
 
 
+def test_api_key_callers_get_outcome_reasons_without_host_paths():
+    run = _run()
+    run["outcomes"] = [
+        {"label": "MTP · 2 draft tokens", "state": "error",
+         "reason": "Failed to load /home/someone/models/Qwen4-35B-A3B-UD-Q4_K_XL.gguf: out of memory"},
+        {"label": "Speculation off", "state": "done"},
+    ]
+    redacted = benchmarks_routes._redact_run(run, via_api_key = True)["outcomes"]
+    assert redacted[0]["reason"].startswith("Failed to load ")
+    assert "/home/someone" not in redacted[0]["reason"]
+    assert redacted[0]["label"] == "MTP · 2 draft tokens" and redacted[0]["state"] == "error"
+    assert redacted[1] == run["outcomes"][1]
+    assert benchmarks_routes._redact_run(run, via_api_key = False)["outcomes"] == run["outcomes"]
+
+
 def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
     # Four streams of 256 tokens, the slowest done in 2.5 s: 1024 / 2.5 s, not one stream's decode rate.
     streams = [
