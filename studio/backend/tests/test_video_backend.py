@@ -990,6 +990,12 @@ def test_validate_rejects_gguf_repo_as_pipeline():
         backend.validate_load_request("unsloth/Wan2.2-TI2V-5B-GGUF/")
 
 
+def test_validate_cosmos3_gguf_repo_says_gguf_cannot_load():
+    with pytest.raises(ValueError, match = "no single-file loader") as exc:
+        VideoBackend().validate_load_request("Hob-forge/Cosmos3-Nano-GGUF")
+    assert "pick one of its .gguf files" not in str(exc.value)
+
+
 def test_detect_load_family_filename_fallback():
     fam = _detect_load_family("Lightricks/LTX-2", None, None)
     assert fam is not None and fam.name == "ltx-2"

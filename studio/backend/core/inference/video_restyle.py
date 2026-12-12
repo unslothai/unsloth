@@ -344,6 +344,44 @@ def binary_supports_cosmos3(binary: str) -> bool:
     return _binary_has_marker(binary, _COSMOS3_MARKER)
 
 
+# The status route polls and each probe execs the server, so definite answers are cached.
+_ENGINE_PROBE_CACHE: dict[tuple, Optional[str]] = {}
+
+
+def engine_problem(binary: str) -> Optional[str]:
+    """Why a Cosmos3-capable sd-server cannot run Restyle here (does not start, or CPU-only), or None."""
+    from core.inference.sd_cpp_backend import (
+        _device_listing_identity,
+        sd_cpp_accelerator_device_verdict,
+    )
+    from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
+
+    ident = _device_listing_identity(binary)
+    key = (binary, ident) if ident[0] is not None else None
+    if key is not None and key in _ENGINE_PROBE_CACHE:
+        return _ENGINE_PROBE_CACHE[key]
+    problem: Optional[str] = None
+    # Not a clean-exit probe: old builds print their help and exit 1.
+    if not sd_cpp_binary_identifies(binary):
+        # A timeout looks like a loader failure, so this answer is never cached.
+        decisive = False
+        problem = (
+            f"The stable-diffusion.cpp server at {binary} does not start on this machine (often a CUDA runtime "
+            "it was not built for). Set up Restyle again, or point SD_SERVER_PATH at a build that runs here."
+        )
+    else:
+        verdict = sd_cpp_accelerator_device_verdict(binary)
+        decisive = verdict is not None
+        if verdict is False:
+            problem = (
+                f"The stable-diffusion.cpp server at {binary} is a CPU-only build, and Restyle needs a GPU build. "
+                "Set up Restyle again, or point SD_SERVER_PATH at a GPU build."
+            )
+    if key is not None and decisive:
+        _ENGINE_PROBE_CACHE[key] = problem
+    return problem
+
+
 def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
     """sd-server flags. Metal without IM2COL_3D runs Wan2.2 VAE conv3d on ggml-metal's naive kernel
     (~4.5x slower than Accelerate), so the VAE goes to CPU; paravirtual GPUs already do."""
@@ -384,6 +422,9 @@ def availability(env: Optional[dict[str, str]] = None) -> dict[str, Any]:
     if not binary or not binary_supports_cosmos3(binary):
         missing.append("engine")
         reason = reason or "No stable-diffusion.cpp server with Cosmos3 support is installed."
+    elif problem := engine_problem(binary):
+        missing.append("engine")
+        reason = reason or problem
     out: dict[str, Any] = {
         "available": not missing,
         "reason": reason,

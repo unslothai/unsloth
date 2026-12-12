@@ -7827,6 +7827,15 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         # A -GGUF repo without a quant filename would fail in from_pretrained after eviction.
         if kind == "pipeline" and repo_id.strip().lower().rstrip("/").endswith("-gguf"):
+            try:
+                gguf_fam = _detect_load_family(
+                    repo_id, None, family_override, display_repo_id, model_kind
+                )
+            except ValueError:
+                gguf_fam = None
+            if gguf_fam is not None and gguf_fam.name in COSMOS3_FAMILIES:
+                from .video_cosmos3 import load_request_refusal as cosmos3_load_request_refusal
+                raise ValueError(cosmos3_load_request_refusal(gguf_fam.name, "gguf", None))
             raise ValueError(
                 f"'{repo_id}' is a GGUF repo: pick one of its .gguf files "
                 "(gguf_filename) instead of loading it as a diffusers pipeline."
