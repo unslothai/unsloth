@@ -33,6 +33,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 import torch
 
@@ -203,6 +204,33 @@ def _driver_identity():
     return f"{platform.system()} {platform.release()} {platform.version()}"
 
 
+_RUNTIME_LIBS = ("libamdhip64", "libhsa-runtime64", "libaotriton")
+
+
+def _runtime_identity():
+    """Path, size and mtime of the loaded HIP / HSA runtime and AOTriton libraries (Linux), so a
+    ROCm runtime upgraded under an unchanged torch build is a miss."""
+    try:
+        with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as f:
+            paths = {
+                line.split(None, 5)[5].strip()
+                for line in f
+                if line.count(" ") >= 5 and any(n in line for n in _RUNTIME_LIBS)
+            }
+    except Exception:
+        return []
+    found = []
+    for path in sorted(paths):
+        if not os.path.basename(path).startswith(_RUNTIME_LIBS):
+            continue
+        try:
+            st = os.stat(path)
+            found.append([path, st.st_size, st.st_mtime_ns])
+        except OSError:
+            found.append([path, None, None])
+    return found
+
+
 def _cache_key(index, arch):
     """A digest of everything a verdict depends on, or None when the device cannot be identified."""
     try:
@@ -220,6 +248,7 @@ def _cache_key(index, arch):
         "hip": str(torch.version.hip),
         "git": str(getattr(torch.version, "git_version", "")),
         "driver": _driver_identity(),
+        "runtime": _runtime_identity(),
         "child": hashlib.sha256(_CHILD.encode("utf-8")).hexdigest(),
         "env": env,
         "python": sys.version.split()[0],
@@ -263,8 +292,6 @@ def _cache_write(key, detail):
                 table = {}
         except Exception:
             table = {}
-        import time
-
         table[key] = {"flash": True, "efficient": True, "detail": detail, "time": time.time()}
         if len(table) > _CACHE_MAX_ENTRIES:
             newest = sorted(

@@ -344,6 +344,9 @@ def test_failed_or_inconclusive_check_runs_again(fresh_verdicts, monkeypatch, ca
         lambda mp: mp.setenv("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "0"),
         lambda mp: mp.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0"),
         lambda mp: mp.setattr(check, "_driver_identity", lambda: "amdgpu 6.99"),
+        lambda mp: mp.setattr(
+            check, "_runtime_identity", lambda: [["/opt/rocm/lib/libamdhip64.so.7", 1, 2]]
+        ),
         lambda mp: mp.setattr(check, "_CHILD", check._CHILD + "\n# changed\n"),
         lambda mp: mp.setenv("UNSLOTH_ROCM_SDPA_CHECK_CACHE", "0"),
     ],
@@ -370,6 +373,27 @@ def test_unreadable_cache_is_a_miss_and_is_rewritten(
     assert check.rocm_sdpa_verdict(0)["source"] == "check"
     _new_process(monkeypatch)
     assert check.rocm_sdpa_verdict(0)["source"] == "cache" and calls == [0]
+
+
+@needs_check
+def test_runtime_identity_lists_only_loaded_rocm_libraries(monkeypatch, tmp_path):
+    if check is None:
+        pytest.skip("tree has no rocm_sdpa_check")
+    lib = tmp_path / "libamdhip64.so.7"
+    lib.write_bytes(b"x" * 7)
+    maps = tmp_path / "maps"
+    maps.write_text(
+        f"7f00-7f01 r-xp 00000000 08:01 1 {lib}\n"
+        f"7f01-7f02 r-xp 00000000 08:01 2 {tmp_path / 'libc.so.6'}\n"
+        "7f02-7f03 rw-p 00000000 00:00 0 \n"
+    )
+    real_open = open
+    monkeypatch.setattr(
+        "builtins.open",
+        lambda path, *a, **k: real_open(maps if path == "/proc/self/maps" else path, *a, **k),
+    )
+    found = check._runtime_identity()
+    assert [entry[:2] for entry in found] == [[str(lib), 7]]
 
 
 @needs_check
