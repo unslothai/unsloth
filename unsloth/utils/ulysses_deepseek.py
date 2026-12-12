@@ -387,6 +387,7 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_t = k_full.transpose(-1, -2).float().unsqueeze(1)  # [B, 1, D, S]
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
+    # Invariant for the int16 wire format: every index is in [0, full_seq); the -1 fill comes later.
     position_dtype = _position_dtype(full_seq)
     chunk = max(1, _attn_chunk() // 4)
     q_start = rank * local_seq
