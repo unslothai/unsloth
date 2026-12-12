@@ -179,9 +179,11 @@ def _worker(rank, world, port, out, path):
 def ranks(tmp_path_factory):
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Gemma3TextConfig"):
-        pytest.skip("transformers without Gemma3")
+        pytest.skip(reason = "needs transformers with Gemma3TextConfig for the tiny model")
     if _fsdp_common() is None:
-        pytest.skip("torch without per-parameter FSDP2 meshes (ShardPlacementResult)")
+        pytest.skip(
+            reason = "needs a torch whose FSDP2 has ShardPlacementResult (per-parameter meshes)"
+        )
     path = str(tmp_path_factory.mktemp("cudagraphs_groups") / "res.pt")
     payloads = _spawn(_worker, path)
     assert payloads == ["ok", "ok"], payloads
