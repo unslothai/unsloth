@@ -186,9 +186,10 @@ class Text(nn.Module):
 
 
 def test_routing_engages_on_stock_modules_and_matches_the_stock_forward():
-    _run(
+    out = _run(
         _FAKE_MODULES
-        + """
+        + textwrap.dedent(
+            """
         torch.manual_seed(0)
         h = 48
         ref = Text(h)
@@ -245,7 +246,9 @@ def test_routing_engages_on_stock_modules_and_matches_the_stock_forward():
         assert kern.FUSED_RESIDUAL_STATS["forward"] == n + 1
         print("OK")
         """
+        )
     )
+    assert "OK" in out
 
 
 def test_real_inkling2_loop_residuals_route_through_the_kernel():
@@ -285,3 +288,29 @@ def test_real_inkling2_loop_residuals_route_through_the_kernel():
     if "SKIP no inkling2_loop" in out:
         pytest.skip("transformers without Inkling 2 Loop")
     assert "OK real" in out
+
+
+def test_patched_forward_traces_under_torch_compile():
+    """Under torch.compile the patched forwards trace the stock body: fullgraph holds, values match, no kernel call."""
+    out = _run(
+        _FAKE_MODULES
+        + textwrap.dedent(
+            """
+        torch.manual_seed(0)
+        model = Text(48)
+        ink2._NORM_PROBED.clear()
+        assert ink2.fuse_inkling2_block_residuals(model) == 1
+        assert ink2.checkpoint_inkling2_message_inputs(model) == 1
+        b, p = torch.randn(2, 5, 4, 48), torch.randn(2, 5, 48)
+        m = model.inputs[1]
+        want = torch.stack(type(m).forward._unsloth_original(m, b, p), -2)
+        n = kern.FUSED_RESIDUAL_STATS["forward"]
+        got = torch.stack(torch.compile(m, fullgraph = True, backend = "eager")(b, p), -2)
+        msg = torch.compile(lambda b, p: model.message_input(b, p, 1), fullgraph = True, backend = "eager")(b, p)
+        assert kern.FUSED_RESIDUAL_STATS["forward"] == n
+        assert torch.allclose(got, want) and msg.shape == (2, 5, 4, 48)
+        print("OK")
+        """
+        )
+    )
+    assert "OK" in out

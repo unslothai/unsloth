@@ -1378,7 +1378,13 @@ class _CheckpointedMessageInput:
         the stock forward of ``mi``: no instance forward (accelerate hook) inside, plain loop index."""
         import torch
 
-        if self._forward is not None or kwargs or len(args) != 3 or isinstance(args[2], bool):
+        if (
+            self._forward is not None
+            or kwargs
+            or len(args) != 3
+            or isinstance(args[2], bool)
+            or torch.compiler.is_compiling()
+        ):
             return None
         block_states, partial_block_states, loop_layer_idx = args
         query = getattr(mi, "query", None)
@@ -1564,9 +1570,12 @@ def _fused_block_residual_forward(original):
     applies, else the original forward."""
     import functools
 
+    import torch
+
     @functools.wraps(original)
     def forward(self, *args, **kwargs):
-        if len(args) == 2 and not kwargs:
+        # Under torch.compile the stock forward is traced as is (the probe and kernel lookup would break the graph).
+        if len(args) == 2 and not kwargs and not torch.compiler.is_compiling():
             query = getattr(self, "query", None)
             eps = _fused_residual_eps(self, args[0], args[1], query)
             if eps is not None:
