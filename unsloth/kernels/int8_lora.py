@@ -20,6 +20,7 @@ import contextlib
 import math
 import os
 import threading
+import weakref
 from typing import Optional
 
 import torch
@@ -1022,11 +1023,18 @@ def _dgrad_mm(dyq, dys, wqt, delta, out_dtype):
 
 
 # One shared activation quantization: q / k / v (and gate / up) read the same X one after the other. Eager only:
-# the key is the identity of the root tensor X is a view of (held, so the id cannot be reused while the entry
-# lives) plus its version counter (bumped by every in-place write through any view). Traced code always
+# the key is the identity of the root tensor X is a view of plus its version counter (bumped by every in-place
+# write through any view). The root is held weakly: when it is freed its codes go too (the id cannot be reused
+# while the entry lives), so the last layer's input and codes do not outlive the forward. Traced code always
 # quantizes: buffer reuse inside a compiled graph would not bump a version counter. One entry, replaced by the
 # next different input.
 _XQ = [None]
+
+
+def _xq_drop(ref):
+    entry = _XQ[0]
+    if entry is not None and entry[1] is ref:
+        _XQ[0] = None
 
 
 def _xq_key(x):
@@ -1052,11 +1060,16 @@ def quantize_x(x):
         return int8_lora_quant_x(x)
     root, key = _xq_key(x)
     entry = _XQ[0]
-    if key is not None and entry is not None and entry[0] == key:
+    if key is not None and entry is not None and entry[0] == key and entry[1]() is root:
         _count("x_quant_shared")
         return entry[2], entry[3]
+    _XQ[0] = None  # the old codes are freed before the new ones are allocated
     q, s = int8_lora_quant_x(x)
-    _XQ[0] = (key, root, q, s) if key is not None else None
+    if key is not None:
+        try:
+            _XQ[0] = (key, weakref.ref(root, _xq_drop), q, s)
+        except TypeError:
+            pass
     return q, s
 
 
