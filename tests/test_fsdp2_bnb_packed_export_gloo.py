@@ -180,7 +180,9 @@ def test_full_export_gathers_8bit_moments_packed():
     try:
         bnb.optim.AdamW8bit([probe], min_8bit_size = 0).step()
     except RuntimeError as exc:
-        pytest.skip(f"this bitsandbytes cannot step 8-bit state on the CPU ({str(exc)[:60]})")
+        pytest.skip(
+            reason = f"this bitsandbytes cannot step 8-bit state on the CPU ({str(exc)[:60]})"
+        )
     results = _run()
     for rank, r in results.items():
         assert r["uint8"] >= 3, r
