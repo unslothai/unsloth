@@ -285,7 +285,7 @@ def _auto_dflash_spill(tmp_path, monkeypatch, **load_kwargs):
         tmp_path,
         dflash_draft_path = str(draft),
         caps_extra = {"supports_dflash": True},
-        sidecar_bytes = 431_124_544,  # the shipped Q8_0 sidecar
+        sidecar_bytes = 431_124_544,
         **load_kwargs,
     )[1]
 
