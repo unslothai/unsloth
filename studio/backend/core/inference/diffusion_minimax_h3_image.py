@@ -5552,10 +5552,10 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
     diffusers / PEFT layout (``<module>.lora_A.weight`` + ``lora_B``, or ``lora_down`` / ``lora_up`` + ``.alpha``).
     The scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else ``alpha / r``
     from an ``.alpha`` key, else 1 (alpha = r, as diffusers reads a file without either). Kohya ``lora_unet_`` names
-    read as the native module they spell."""
+    read as the native module they spell. Fused qkv B is contiguous thirds; DiffSynth's per-head rows are reordered."""
     from safetensors.torch import load_file
 
-    from .video_lora import h3_kohya_module
+    from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
@@ -5579,7 +5579,10 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
                 if hit is not None:
                     module = name[: -len(hit)]
                     # musubi-tuner's kohya spelling of the native names: the same module, read as its dotted path
-                    parts.setdefault(h3_kohya_module(module) or module, {})[slot] = tensor
+                    slots = parts.setdefault(h3_kohya_module(module) or module, {})
+                    slots[slot] = tensor
+                    if slot == "b":
+                        slots["per_head_qkv"] = hit == ".lora_B.default.weight"
                     break
         if not parts:
             raise ValueError(f"{Path(str(path)).name} holds no LoRA weights this loader recognises")
@@ -5599,7 +5602,16 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
                     or rank
                 )
+            alpha = checked_lora_alpha(float(alpha), Path(str(path)).name, module)
             scale = alpha / (math.sqrt(rank) if meta.get("use_rslora") else rank)
+            if module.endswith(".attn.qkv_proj") and slots.get("per_head_qkv"):
+                rows = int(b.shape[0])
+                if rows % (3 * _H3_HEAD_DIM):
+                    raise ValueError(
+                        f"{Path(str(path)).name}: {module} per-head fused qkv has {rows} rows, "
+                        f"not heads * 3 * {_H3_HEAD_DIM}"
+                    )
+                b = reorder_interleaved_qkv(b, rows // (3 * _H3_HEAD_DIM), _H3_HEAD_DIM)
             out.setdefault(module, []).append((a, b, scale * float(weight)))
     return out
 
@@ -5616,10 +5628,7 @@ _NATIVE_LORA_PREFIXES = (
 
 def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
     """``read_lora_deltas`` output with MiniMax's native module names (ai-toolkit LoRAs, ostris' training
-    adapter: ``blocks.N.attn.qkv_proj``, ``mlp.fc1``, ...) moved onto the diffusers modules, as the checkpoint
-    converter moves the weights: a fused per-head-interleaved qkv B is reordered and split into ``to_q`` / ``to_k`` /
-    ``to_v`` sharing A, and fc1's ``[gate; value]`` B rows become ``ff.net.0.proj``'s ``[value; gate]``. Diffusers
-    names pass through unchanged."""
+    adapter: ``blocks.N.attn.qkv_proj``, ...) moved onto diffusers modules; fused qkv B is already contiguous thirds, not per head."""
     import torch
 
     out: dict = {}
@@ -5630,7 +5639,11 @@ def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
         if module.endswith(".attn.qkv_proj"):
             prefix = native_transformer_key(module + ".weight")[: -len("qkv_proj.weight")]
             for a, b, scale in terms:
-                q, k, v = reorder_interleaved_qkv(b, heads, head_dim).split(heads * head_dim, dim = 0)
+                if b.shape[0] != 3 * heads * head_dim:
+                    raise ValueError(
+                        f"LoRA layer {module} has {b.shape[0]} qkv rows, the image DiT has 3 * {heads} heads * {head_dim}"
+                    )
+                q, k, v = b.split(heads * head_dim, dim = 0)
                 for leaf, part in (("to_q", q), ("to_k", k), ("to_v", v)):
                     out.setdefault(prefix + leaf, []).append((a, part.contiguous(), scale))
             continue

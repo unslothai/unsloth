@@ -1045,6 +1045,11 @@ export const pl = {
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",
+    sortAndFilter: "Sortuj i filtruj",
+    allTypes: "Wszystkie typy",
+    editedOnly: "Tylko edytowane pliki",
+    edited: "Edytowano",
+    resultCount: "{count} z {total}",
   },
   welcome: {
     goodToSeeYou: "Miło Cię widzieć",
@@ -1849,6 +1854,10 @@ export const pl = {
         openMcpServers: {
           label: "Serwery MCP",
           description: "Skonfiguruj serwery MCP dla tego czatu",
+        },
+        openChatFiles: {
+          label: "Pliki czatu",
+          description: "Pokaż pliki w tym czacie",
         },
         logOut: {
           label: "Wyloguj się",
@@ -3768,6 +3777,8 @@ export const pl = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpowiedzi" },
         thinkingTools: { title: "Myślenie i narzędzia" },
@@ -5363,6 +5374,8 @@ export const pl = {
       prefetchDepth: "Głębokość pobierania z wyprzedzeniem",
       prefetchDepthTooltip:
         "Ile odciążonych warstw jest kopiowanych z wyprzedzeniem przed uruchamianą. Automatycznie zaczyna od 1 i utrzymuje głębszą pulę tylko wtedy, gdy wymiernie skraca oczekiwanie na kopie.",
+      offloadExpertLoraLowerRank: "Niższa ranga LoRA ekspertów",
+      offloadExpertLoraLowerRankTooltip: "Modele MoE z automatycznym odciążaniem: gdy żadna liczba odciążonych warstw nie zostawia miejsca na tę rangę LoRA w warstwach ekspertów, są one trenowane z rangą 8 lub 4 zamiast pomijania. Ta sama skala aktualizacji, więcej trenowalnych parametrów, wolniejsze kroki.",
       offloadPanelTitle: "Odciążone warstwy",
       offloadPanelGpu: "Na GPU",
       offloadPanelHost: "W systemowej RAM",

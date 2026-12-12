@@ -109,6 +109,20 @@ def _count_layer(
         stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
 
 
+def _cudagraph_tree_error(e):
+    """A runtime error raised inside torch's cudagraph trees (recording, warmup or the pool checks, e.g.
+    "Detected N tensor(s) in the cudagraph pool not tracked as outputs"), not a failed compile."""
+    if isinstance(e, torch.OutOfMemoryError) or _backend_compile_failed(e):
+        return False
+    tb = e.__traceback__
+    while tb is not None:
+        name = tb.tb_frame.f_code.co_filename.replace("\\", "/")
+        if name.endswith("_inductor/cudagraph_trees.py"):
+            return True
+        tb = tb.tb_next
+    return False
+
+
 def _failure_cause(e):
     inner = getattr(e, "inner_exception", None) if _backend_compile_failed(e) else None
     error = inner if isinstance(inner, BaseException) else e
@@ -594,6 +608,7 @@ def _new_cudagraph_state():
         "notes": set(),
         "auto": _new_auto_state(),
         "kept": weakref.WeakSet(),
+        "gc_kinds": weakref.WeakSet(),
     }
 
 
@@ -628,6 +643,58 @@ _SHAPES_NOTE = (
     "lengths). Pad every batch to one length (padding='max_length') to keep them, or raise "
     "UNSLOTH_BLOCK_CUDAGRAPHS_MAX_SHAPES."
 )
+
+
+_MIXED_KEEP_NOTE = (
+    "Unsloth: block CUDA graphs turned off: some decoder layers keep their activations while others "
+    "recompute them (UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP=off)."
+)
+
+
+# Partial keep: only one layer kind graphs: "recompute" (default), "kept" (crashed on L4 forced on), "off" none.
+_MIXED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MIXED_KEEP", "recompute").strip().lower()
+if _MIXED_GRAPHS not in ("kept", "recompute", "off"):
+    _MIXED_GRAPHS = "recompute"
+
+
+def _gc_kind(layer):
+    if not layer.training:
+        return None
+    state = layer.__dict__
+    if state.get("_unsloth_skip_checkpoint", False):
+        return "kept"
+    if getattr(layer, "gradient_checkpointing", False):
+        return "recompute"
+    # gradient_checkpointing_enable(every_n_layers) marks the layers it leaves out (their flag reads False).
+    return "kept" if state.get("_unsloth_every_n_skip", False) else None
+
+
+def _checkpoint_keep_mixed(layer):
+    """True when the model mixes kept and recomputed layers; reads every registered peer, not just the blocks seen."""
+    seen = _CUDAGRAPH_STATE["gc_kinds"]
+    try:
+        seen.add(layer)
+        refs = _BLOCK_PEERS.get(layer)
+        layers = [m for m in (ref() for ref in refs) if m is not None] if refs else list(seen)
+        kinds = {_gc_kind(layer)}
+        for m in layers:
+            kinds.add(_gc_kind(m))
+            if "kept" in kinds and "recompute" in kinds:
+                return True
+    except TypeError:
+        pass
+    return False
+
+
+def _mixed_keep_plain(layer):
+    """Graphed-kind layers skip the mix check (they only register, so no O(layers) scan)."""
+    if _gc_kind(layer) != _MIXED_GRAPHS:
+        return _checkpoint_keep_mixed(layer)
+    try:
+        _CUDAGRAPH_STATE["gc_kinds"].add(layer)
+    except TypeError:
+        pass
+    return False
 
 
 _PACKED_STOCK_NOTE = (
@@ -1697,6 +1764,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
         return "non-reentrant checkpointing"
+    if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
+        return "some layers keep activations, others recompute them"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
     if _graphs_unsafe_int8(layer, note = False):
@@ -2223,7 +2292,7 @@ _GDN_FP32_FAULTS = [frozenset()]
 
 
 def _rocm_fp32_fault_devices():
-    if not getattr(torch.version, "hip", None):
+    if not is_rocm_torch(torch):
         return frozenset()
     try:
         return frozenset(
@@ -2249,6 +2318,7 @@ _GDN_STATS = {
     "routed": 0,
     "op": 0,
     "fallback": 0,
+    "fp32_torch": 0,
     "unrouted": 0,
     "conv_op": 0,
     "conv_torch": 0,
@@ -2265,6 +2335,10 @@ def _count_gdn_op(ctx = None):
 
 def _count_gdn_fallback(ctx = None):
     _GDN_STATS["fallback"] += 1
+
+
+def _count_gdn_fp32(ctx = None):
+    _GDN_STATS["fp32_torch"] += 1
 
 
 def _count_conv_op(ctx = None):
@@ -2309,8 +2383,20 @@ def _hub_forwarded_params(fn):
     return None
 
 
+def _gdn_fp32_fn_id(original):
+    # The registry keeps its callables for the process: only a host with a gfx11 GPU can take the route.
+    if not (_GDN_FP32_FAULTS[0] or _rocm_fp32_fault_devices()):
+        return None
+    try:
+        from . import _gdn_op
+        return None if _gdn_op._gdn_fp32 is None else _gdn_op.fp32_fn_id(original)
+    except Exception:
+        return None
+
+
 def _gdn_chunk_adapter(original):
     forwarded = _hub_forwarded_params(original)
+    fp32_id = _gdn_fp32_fn_id(original)
 
     # updated = (): the original's __dict__ carries torch.compiler.disable's marker.
     @functools.wraps(original, updated = ())
@@ -2352,6 +2438,33 @@ def _gdn_chunk_adapter(original):
                 )
             return out[0], None
         if _GDN_OP[0] and torch.compiler.is_compiling():
+            if (
+                fp32_id is not None
+                and _gdn_fp32_faults(q)
+                and g is not None
+                and beta is not None
+                and "tree_segment_parents" not in kwargs
+                and kwargs.get("use_qk_l2norm_in_kernel") is True
+                and all(
+                    value is None or value is False
+                    for key, value in kwargs.items()
+                    if key not in ("use_qk_l2norm_in_kernel", "cu_seqlens")
+                    and (forwarded is None or key in forwarded)
+                )
+            ):
+                # Same torch path as below, inside one opaque op: a disabled call would break the graph.
+                _count_at_trace(_count_gdn_fp32)
+                # Trace-time constant: keep the forward's autograd graph only when a backward follows.
+                keep = int(
+                    torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v, g, beta))
+                )
+                if cu_seqlens is None:
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(q, k, v, g, beta, fp32_id, keep)
+                else:
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(
+                        q, k, v, g, beta, fp32_id, keep, cu_seqlens
+                    )
+                return out, None
             _count_at_trace(_count_gdn_fallback)
         return original(q, k, v, g, beta, **kwargs)
 
@@ -2743,6 +2856,9 @@ def _gdn_check_inputs(
         qk_heads = heads
     B, T = shape if shape is not None else (hidden_states.shape[0], hidden_states.shape[1])
     dev, dt = hidden_states.device, hidden_states.dtype
+    # fla's float32 kernels fault on gfx11, so check bfloat16: a float32 check fails and leaves the op off.
+    if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
+        dt = torch.bfloat16
 
     def make_inputs():
         gen = torch.Generator(device = dev).manual_seed(0)
@@ -3967,7 +4083,9 @@ def _wrap(
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
                     shape = tuple(hidden_states.shape)
-                    if _packed_kwargs(kwargs):
+                    if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
+                        _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
+                    elif _packed_kwargs(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
                         if len(graph_shapes) >= _CUDAGRAPH_MAX_SHAPES:
@@ -3989,6 +4107,7 @@ def _wrap(
                     or _graphs_unsafe_int8(self)
                     or flex
                     or side
+                    or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
                 ):
                     _after_graphs_off(self)
                     region = fast(kwargs) if plain is compiled else plain
@@ -4000,6 +4119,15 @@ def _wrap(
                     try:
                         return _graphs_run(self, hidden_states, args, kwargs)
                     except Exception as e:
+                        if _cudagraph_tree_error(e):
+                            # The block compiled; recording or replaying its CUDA graph failed. Not a
+                            # compile failure: keep the compiled block and turn graphs off.
+                            _graphs_off(
+                                "graph error",
+                                f"Unsloth: {cls.__name__} block CUDA graph failed ({_failure_cause(e)}); "
+                                "blocks run compiled without CUDA graphs.",
+                            )
+                            return plain(self, hidden_states, *args, **kwargs)
                         # DDP: failed graph compile runs plain and votes 0, so peers never wait.
                         if (
                             not ddp_run

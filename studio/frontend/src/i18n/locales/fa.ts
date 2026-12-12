@@ -1033,6 +1033,11 @@ export const fa = {
     showInChat: "نمایش در گفتگو",
     download: "دانلود {name}",
     saveFailed: "ذخیرهٔ {name} ممکن نشد.",
+    sortAndFilter: "مرتب‌سازی و فیلتر",
+    allTypes: "همه انواع",
+    editedOnly: "فقط فایل‌های ویرایش‌شده",
+    edited: "ویرایش‌شده",
+    resultCount: "{count} از {total}",
   },
   welcome: {
     goodToSeeYou: "از دیدنتان خوشحالیم",
@@ -1826,6 +1831,10 @@ export const fa = {
         openMcpServers: {
           label: "سرورهای MCP",
           description: "پیکربندی سرورهای MCP برای این گفتگو",
+        },
+        openChatFiles: {
+          label: "فایل‌های گفتگو",
+          description: "نمایش فایل‌های این گفتگو",
         },
         logOut: {
           label: "خروج",
@@ -3714,6 +3723,8 @@ export const fa = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "پاسخ‌ها" },
         thinkingTools: { title: "تفکر و ابزارها" },
@@ -5291,6 +5302,8 @@ export const fa = {
       prefetchDepth: "عمق پیش‌واکشی",
       prefetchDepthTooltip:
         "تعداد لایه‌های برون‌سپاری‌شده‌ای که پیش از لایهٔ در حال اجرا کپی می‌شوند. حالت خودکار از 1 شروع می‌کند و فقط تا زمانی که انتظار برای کپی‌ها به‌طور محسوسی کاهش یابد، مخزن عمیق‌تری نگه می‌دارد.",
+      offloadExpertLoraLowerRank: "رتبه LoRA پایین‌تر برای متخصص‌ها",
+      offloadExpertLoraLowerRankTooltip: "مدل‌های MoE با تخلیه خودکار: وقتی هیچ تعداد لایه تخلیه‌شده‌ای جا برای این رتبه LoRA روی لایه‌های متخصص باقی نگذارد، به‌جای کنار گذاشتن، با رتبه 8 یا 4 آموزش می‌بینند. همان مقیاس به‌روزرسانی، پارامترهای قابل آموزش بیشتر، گام‌های کندتر.",
       offloadPanelTitle: "لایه‌های برون‌سپاری‌شده",
       offloadPanelGpu: "روی GPU",
       offloadPanelHost: "در RAM سیستم",

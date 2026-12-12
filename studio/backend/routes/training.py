@@ -2687,6 +2687,7 @@ async def _admit_training_request(
         "offload_layers": request.offload_layers,
         "offload_vram_gb": request.offload_vram_gb,
         "offload_vram_gb_per_device": request.offload_vram_gb_per_device,
+        "offload_expert_lora_lower_rank": request.offload_expert_lora_lower_rank,
         "prefetch_depth": request.prefetch_depth,
         "gguf_int8_base": request.gguf_int8_base,
         "lora_base_precision": request.lora_base_precision,

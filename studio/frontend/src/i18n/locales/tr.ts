@@ -1031,6 +1031,11 @@ export const tr = {
     showInChat: "Sohbette göster",
     download: "{name} dosyasını indir",
     saveFailed: "{name} kaydedilemedi.",
+    sortAndFilter: "Sırala ve filtrele",
+    allTypes: "Tüm türler",
+    editedOnly: "Yalnızca düzenlenen dosyalar",
+    edited: "Düzenlendi",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "Sizi görmek güzel",
@@ -1834,6 +1839,10 @@ export const tr = {
         openMcpServers: {
           label: "MCP sunucuları",
           description: "Bu sohbet için MCP sunucularını yapılandırın",
+        },
+        openChatFiles: {
+          label: "Sohbet dosyaları",
+          description: "Bu sohbetteki dosyaları göster",
         },
         logOut: {
           label: "Oturumu kapat",
@@ -3728,6 +3737,8 @@ export const tr = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Yanıtlar" },
         thinkingTools: { title: "Düşünme ve araçlar" },
@@ -5314,6 +5325,8 @@ export const tr = {
       prefetchDepth: "Ön getirme derinliği",
       prefetchDepthTooltip:
         "Çalışan katmandan önce kaç boşaltılmış katmanın önceden kopyalanacağı. Otomatik seçeneği 1 ile başlar ve daha derin bir havuzu yalnızca kopyalama beklemesini ölçülebilir şekilde azalttığı sürece korur.",
+      offloadExpertLoraLowerRank: "Uzmanlar için düşük LoRA rankı",
+      offloadExpertLoraLowerRankTooltip: "Otomatik boşaltmalı MoE modelleri: boşaltılan katman sayısı ne olursa olsun uzman katmanlarında bu LoRA rankına yer kalmıyorsa, atlanmak yerine rank 8 veya 4 ile eğitilirler. Aynı güncelleme ölçeği, daha fazla eğitilebilir parametre, daha yavaş adımlar.",
       offloadPanelTitle: "Boşaltılan katmanlar",
       offloadPanelGpu: "GPU'da",
       offloadPanelHost: "Sistem RAM'inde",

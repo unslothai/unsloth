@@ -1043,6 +1043,11 @@ export const uk = {
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",
+    sortAndFilter: "Сортування й фільтр",
+    allTypes: "Усі типи",
+    editedOnly: "Лише змінені файли",
+    edited: "Змінено",
+    resultCount: "{count} з {total}",
   },
   welcome: {
     goodToSeeYou: "Радий вас бачити",
@@ -1846,6 +1851,10 @@ export const uk = {
         openMcpServers: {
           label: "Сервери MCP",
           description: "Налаштувати сервери MCP для цього чату",
+        },
+        openChatFiles: {
+          label: "Файли чату",
+          description: "Показати файли цього чату",
         },
         logOut: {
           label: "Вийти",
@@ -3755,6 +3764,8 @@ export const uk = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Відповіді" },
         thinkingTools: { title: "Міркування та інструменти" },
@@ -5355,6 +5366,8 @@ export const uk = {
       prefetchDepth: "Глибина попередньої вибірки",
       prefetchDepthTooltip:
         "Скільки перенесених шарів копіюється заздалегідь перед поточним. «Авто» починає з 1 і зберігає глибший пул лише тоді, коли це помітно скорочує очікування копіювання.",
+      offloadExpertLoraLowerRank: "Знижений ранг LoRA для експертів",
+      offloadExpertLoraLowerRankTooltip: "MoE-моделі з автоматичним вивантаженням: якщо жодна кількість вивантажених шарів не залишає місця для цього рангу LoRA на шарах експертів, вони навчаються з рангом 8 або 4 замість пропуску. Той самий масштаб оновлення, більше параметрів для навчання, повільніші кроки.",
       offloadPanelTitle: "Перенесені шари",
       offloadPanelGpu: "На GPU",
       offloadPanelHost: "У системній RAM",

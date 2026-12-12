@@ -940,6 +940,11 @@ export const hi = {
     showInChat: "चैट में दिखाएँ",
     download: "{name} डाउनलोड करें",
     saveFailed: "{name} सहेजा नहीं जा सका।",
+    sortAndFilter: "क्रम और फ़िल्टर",
+    allTypes: "सभी प्रकार",
+    editedOnly: "केवल संपादित फ़ाइलें",
+    edited: "संपादित",
+    resultCount: "{total} में से {count}",
   },
   welcome: {
     goodToSeeYou: "आपको देखकर अच्छा लगा",
@@ -1706,6 +1711,10 @@ export const hi = {
         openMcpServers: {
           label: "MCP सर्वर",
           description: "इस चैट के लिए MCP सर्वर कॉन्फ़िगर करें",
+        },
+        openChatFiles: {
+          label: "चैट फ़ाइलें",
+          description: "इस चैट की फ़ाइलें दिखाएँ",
         },
         logOut: {
           label: "लॉग आउट",
@@ -3506,6 +3515,8 @@ export const hi = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "उत्तर" },
         thinkingTools: { title: "सोच और टूल" },
@@ -5006,6 +5017,8 @@ export const hi = {
       offloadVramBudgetGpu: "GPU {index} VRAM बजट (GiB)",
       prefetchDepth: "प्रीफ़ेच गहराई",
       prefetchDepthTooltip: "चल रही परत से पहले कितनी ऑफ़लोड परतें कॉपी हों। ऑटो 1 से शुरू होता है और गहरा पूल तभी रखता है जब वह कॉपी का इंतज़ार सच में घटाए।",
+      offloadExpertLoraLowerRank: "एक्सपर्ट के लिए कम LoRA रैंक",
+      offloadExpertLoraLowerRankTooltip: "ऑटो ऑफ़लोड वाले MoE मॉडल: जब ऑफ़लोड की गई परतों की कोई भी संख्या एक्सपर्ट परतों पर इस LoRA रैंक के लिए जगह नहीं छोड़ती, तो उन्हें छोड़ने के बजाय रैंक 8 या 4 पर ट्रेन किया जाता है। वही अपडेट स्केल, अधिक ट्रेन होने वाले पैरामीटर, धीमे स्टेप।",
       offloadPanelTitle: "ऑफ़लोड परतें",
       offloadPanelGpu: "GPU पर",
       offloadPanelHost: "सिस्टम RAM में",

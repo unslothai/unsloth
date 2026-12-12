@@ -168,6 +168,7 @@ import textwrap
 import logging
 import warnings, subprocess, inspect, psutil, os, math
 import contextvars
+import types
 import collections.abc
 from unsloth_zoo.utils import Version, get_quant_type
 from importlib.metadata import version as importlib_version
@@ -7089,6 +7090,32 @@ def _fla_rocm_host_is_mixed():
         return False
 
 
+def _fla_rocm_own_hooks(tuner, original):
+    # Triton's and zoo's restore_value / reset_to_zero hooks close over the tuner that built them; a copy
+    # keeping them would save and restore through the original's restore_copies, so two architectures
+    # tuning at once could write one launch's buffer back into the other. Rebind them to the copy.
+    for name in ("pre_hook", "post_hook"):
+        hook = tuner.__dict__.get(name)
+        cells = getattr(hook, "__closure__", None)
+        if not cells:
+            continue
+        rebound, changed = [], False
+        for cell in cells:
+            try:
+                if cell.cell_contents is original:
+                    cell, changed = types.CellType(tuner), True
+            except ValueError:  # empty cell
+                pass
+            rebound.append(cell)
+        if changed:
+            fn = types.FunctionType(
+                hook.__code__, hook.__globals__, hook.__name__, hook.__defaults__, tuple(rebound)
+            )
+            fn.__kwdefaults__ = hook.__kwdefaults__
+            tuner.__dict__[name] = fn
+    tuner.restore_copies = {}
+
+
 def _fla_rocm_arch_tuner(self, args, kwargs):
     # Triton's key has no device: a shared tuner launches one architecture's config on the other.
     arch = _fla_rocm_device_arch(_fla_rocm_launch_device(args, kwargs))
@@ -7108,6 +7135,7 @@ def _fla_rocm_arch_tuner(self, args, kwargs):
             tuner.__dict__.pop(name, None)
         tuner.cache = copy.copy(self.cache)
         tuner.cache.clear()
+        _fla_rocm_own_hooks(tuner, self)
         tuner = tuners.setdefault(arch, tuner)
     elif type(tuner.cache) is not type(self.cache):
         # zoo swapped in its reuse cache after this architecture's first launch.
@@ -12464,7 +12492,11 @@ def _fp8_checkpoint_dequantizes_below_sm89():
         return False
 
 
-def verify_fp8_support_if_applicable(model_config, fast_inference = False):
+def verify_fp8_support_if_applicable(
+    model_config,
+    fast_inference = False,
+    keep_fp8_experts = False,
+):
     quant_method = get_quant_type(model_config)
     if quant_method == "fbgemm_fp8" and DEVICE_TYPE not in ("cuda", "xpu"):
         raise ValueError(
@@ -12492,6 +12524,11 @@ def verify_fp8_support_if_applicable(model_config, fast_inference = False):
             )
         if quant_method == "fp8" and major_version * 10 + minor_version < 89:
             # Only vLLM keeps FP8 weights; transformers dequantizes them.
+            if not fast_inference and keep_fp8_experts:
+                logger.warning_once(
+                    f"Unsloth: {torch.cuda.get_device_name()} has no FP8 compute (compute capability 8.9 or higher); this checkpoint's FP8 MoE experts stay FP8 and are decoded inside Unsloth's grouped GEMM. This saves memory but is slower per step than 16-bit experts."
+                )
+                return
             if not fast_inference and _fp8_checkpoint_dequantizes_below_sm89():
                 logger.warning_once(
                     f"Unsloth: {torch.cuda.get_device_name()} has no FP8 compute (compute capability 8.9 or higher), so this FP8 checkpoint is dequantized to 16-bit on load."
@@ -14665,6 +14702,134 @@ def _wrapper_chain(model):
 
 
 EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
+EXPERT_LORA_RANK_ATTR = "_unsloth_auto_offload_expert_lora_rank"
+
+
+def _expert_rank_pattern_key(name):
+    """Pattern key for a target parameter: matches its path (newer PEFT) or its module's path (older PEFT)."""
+    module, _, param = str(name).rpartition(".")
+    if not module:
+        return re.escape(str(name))
+    return f"{re.escape(module)}(?:\\.{re.escape(param)})?"
+
+
+def _pattern_names(patterns, name):
+    """Whether a rank / alpha pattern key covers target parameter `name` by its path or its module's (dotted suffix)."""
+    name = str(name)
+    paths = (name, name.rpartition(".")[0]) if "." in name else (name,)
+    return any(re.match(rf"(.*\.)?({key})$", path) for key in (patterns or {}) for path in paths)
+
+
+def _names_an_expert_stack(name):
+    return any("expert" in part.lower() for part in str(name).split(".")[:-1])
+
+
+def _expert_stack_targets(model, target_parameters):
+    """Expert-stack entries of target_parameters; a bare suffix expands only to the expert params it names."""
+    out, params = [], None
+    for target in map(str, target_parameters):
+        if _names_an_expert_stack(target):
+            out.append(target)
+            continue
+        if params is None:
+            params = [name for name, _ in model.named_parameters()]
+        out.extend(
+            name
+            for name in params
+            if (name == target or name.endswith("." + target)) and _names_an_expert_stack(name)
+        )
+    return list(dict.fromkeys(out))
+
+
+def _expert_lora_lower_rank_opted_in():
+    return os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_LOWER_RANK", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _agree_on_expert_lora_rank(model, cap, r):
+    """Lowest expert-stack rank any DDP rank has room for, so adapter shapes match (None when all fit `r`)."""
+    import torch.distributed as dist
+
+    if not dist.is_available():
+        return cap
+    device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    if not dist.is_initialized():
+        # The group the Trainer's accelerate state would create; the Trainer reuses it.
+        from ..nccl_env import init_default_process_group
+        init_default_process_group("nccl" if device is not None else "gloo", device = device)
+    if "nccl" not in str(dist.get_backend()).lower():
+        device = torch.device("cpu")
+    elif device is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    agreed = torch.tensor([cap or r], dtype = torch.int64, device = device)
+    dist.all_reduce(agreed, op = dist.ReduceOp.MIN)
+    agreed = int(agreed.item())
+    return agreed if agreed < r else None
+
+
+def cap_expert_lora_rank(
+    model,
+    r,
+    lora_alpha,
+    target_parameters,
+    rank_pattern = None,
+    alpha_pattern = None,
+    use_rslora = False,
+):
+    # 0 = the 'auto' plan ran and capped nothing (it still joins the DDP agreement); absent = no 'auto' plan.
+    planned = [
+        getattr(m, EXPERT_LORA_RANK_ATTR)
+        for m in _wrapper_chain(model)
+        if getattr(m, EXPERT_LORA_RANK_ATTR, None) is not None
+    ]
+    if (
+        not planned
+        or not target_parameters
+        or isinstance(target_parameters, str)
+        or not isinstance(r, int)
+        or isinstance(r, bool)
+    ):
+        return rank_pattern, alpha_pattern
+    cap = next((c for c in planned if c), None)
+    # Same on every rank, so either all ranks reach the collective or none do.
+    if _expert_lora_lower_rank_opted_in():
+        from .loader_utils import is_distributed
+        if is_distributed():
+            cap = _agree_on_expert_lora_rank(model, cap, r)
+    if not cap or r <= cap:
+        return rank_pattern, alpha_pattern
+    names = [
+        t
+        for t in _expert_stack_targets(model, target_parameters)
+        if not _pattern_names(rank_pattern, t)
+    ]
+    if not names:
+        return rank_pattern, alpha_pattern
+    callers_alpha = dict(alpha_pattern or {})
+    rank_pattern = dict(rank_pattern or {})
+    alpha_pattern = dict(alpha_pattern or {})
+    # First matching key wins in PEFT: pin the caller's rank keys to lora_alpha ahead of the expert keys.
+    for key in rank_pattern:
+        alpha_pattern.setdefault(key, lora_alpha)
+    alpha = lora_alpha * ((cap / r) ** 0.5 if use_rslora else cap / r)
+    if float(alpha).is_integer():
+        alpha = int(alpha)
+    for name in names:
+        key = _expert_rank_pattern_key(name)
+        rank_pattern[key] = cap
+        if not _pattern_names(callers_alpha, name):
+            alpha_pattern[key] = alpha
+    print(
+        f"Unsloth: LoRA rank {r} requested, the expert stacks train at rank {cap} (lora_alpha {alpha:.4g}, the same "
+        f"update scale; every other adapter keeps rank {r}): offload_layers = 'auto' found no layer count with room "
+        f"for rank {r} on them on this GPU. To force rank {r} there, load with a fixed offload_layers count (more "
+        "layers offloaded, slower) instead of 'auto'."
+    )
+    return rank_pattern, alpha_pattern
 
 
 def raise_if_expert_lora_shortfall(model, error):
@@ -15504,6 +15669,8 @@ def _arm_measured_host_promotion(trainer):
         "no",
         "off",
     ):
+        # A plan an earlier arming left pending must not copy either.
+        swapper.__dict__.pop("_unsloth_measured_promotion", None)
         return None
     # "after" is set from the first step this run sees: a run resumed from a checkpoint starts past step 1.
     plan = {"reserve": int(reserve), "tokens": int(rows) * int(seq_len), "seen": 0, "after": None}
@@ -15525,16 +15692,27 @@ def _input_tokens(inputs):
         return 0
 
 
-def _activation_growth_bytes(model, seen, tokens):
-    """Reserve the estimate adds from `seen` to `tokens` tokens per micro-batch (a longer batch than the measured one);
-    an unknown measured length (seen 0) is charged the growth from one token."""
+def _activation_growth_bytes(
+    model,
+    seen,
+    tokens,
+    device = None,
+):
+    """Reserve the estimate adds on `device` from `seen` to `tokens` tokens per micro-batch (a longer batch than the
+    measured one); an unknown measured length (seen 0) is charged the growth from one token."""
     seen = max(int(seen), 1)
     if seen >= tokens or estimate_training_reserve_bytes is None:
         return 0
+
+    def estimate(n):
+        try:
+            # The flash attention workspace depends on the card holding the layers, not the current one.
+            return estimate_training_reserve_bytes(model.config, n, batch_size = 1, device = device)
+        except TypeError:
+            return estimate_training_reserve_bytes(model.config, n, batch_size = 1)
+
     try:
-        grow = estimate_training_reserve_bytes(model.config, tokens, batch_size = 1)
-        have = estimate_training_reserve_bytes(model.config, seen, batch_size = 1)
-        return max(0, int(grow) - int(have))
+        return max(0, int(estimate(tokens)) - int(estimate(seen)))
     except Exception:
         return 0
 
@@ -15550,7 +15728,16 @@ def _promote_host_layers_measured(
     what it holds between steps (the larger of the peak and the allocator's cached blocks, never below a third of the
     estimate), less a margin and the growth to the longest batch the trainer can send."""
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
-    if plan is None or plan.get("done"):
+    if plan is None:
+        return 0
+    # Measured once per train() run (each builds a new TrainerState): a later run measures again, so a card that had
+    # no room in an earlier run is tried again.
+    run = _host_promotion_run(trainer)
+    if run is not None and plan.get("run") is not run:
+        if "run" in plan:
+            plan.update(done = False, after = None, seen = 0)
+        plan["run"] = run
+    if plan.get("done"):
         return 0
     state = getattr(trainer, "state", None)
     step = int(getattr(state, "global_step", 0) or 0)
@@ -15559,11 +15746,14 @@ def _promote_host_layers_measured(
         # second step's peak holds that state and the activations together.
         plan["after"] = step + 2
     if step < plan["after"]:
-        tokens = _input_tokens(inputs)
-        # One micro-batch of unknown length makes the measured step's length unknown.
-        plan["seen"] = (
-            -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
-        )
+        # Only micro-batches of the step before the measurement count: a longer one run before the optimizer state
+        # existed peaked lower than it would now, so the measured peak does not cover its length.
+        if step >= plan["after"] - 1:
+            tokens = _input_tokens(inputs)
+            # One micro-batch of unknown length makes the measured step's length unknown.
+            plan["seen"] = (
+                -1 if tokens <= 0 or plan.get("seen", 0) < 0 else max(plan.get("seen", 0), tokens)
+            )
         return 0
     plan["done"] = True
     if _trainer_generates_or_teaches(trainer) or os.environ.get(
@@ -15571,9 +15761,9 @@ def _promote_host_layers_measured(
     ).strip().lower() in ("0", "false", "no", "off"):
         return 0
     caps = _offload_device_caps(model)
-    growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0))
     budgets = {}
     for device in _layer_devices(find_decoder_layers(model)):
+        growth = _activation_growth_bytes(model, plan.get("seen", 0), plan.get("tokens", 0), device)
         try:
             usable = _capped_usable_bytes(device, caps)
             held = torch.cuda.memory_allocated(device)
@@ -15672,7 +15862,8 @@ def _demote_host_layers_for_eval(trainer):
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
     if plan is not None and plan.get("done"):
         state = getattr(trainer, "state", None)
-        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1)
+        # The lengths seen before the evaluate do not describe the step measured after it.
+        plan.update(done = False, after = int(getattr(state, "global_step", 0) or 0) + 1, seen = 0)
     if moved:
         torch.cuda.empty_cache()
     return moved
@@ -16114,6 +16305,7 @@ def attach_offload_layers(
     load_in_4bit,
     skip_modules = (),
     prefetch_depth = 2,
+    auto = False,
     **hub_kwargs,
 ):
     if saved is None:
@@ -16164,6 +16356,8 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if auto and swapper is not None:
+        model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
 
 

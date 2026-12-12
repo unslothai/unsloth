@@ -166,8 +166,7 @@ function WidgetFrame({
   const height = shown?.height;
   const stopDrag = useRef<(() => void) | null>(null);
 
-  // Leaving edit mode or unmounting mid-drag removes the overlay, and with it
-  // the pointerup that would stop the frame loop.
+  // Exiting edit mode mid-drag removes the overlay before its pointerup.
   useEffect(() => {
     if (!editing) {
       stopDrag.current?.();
@@ -175,8 +174,7 @@ function WidgetFrame({
   }, [editing]);
   useEffect(() => () => stopDrag.current?.(), []);
 
-  // Pointer events, not HTML5 drag and drop: Tauri's native file-drop
-  // handler (dragDropEnabled, on by default) intercepts HTML5 drags.
+  // Not HTML5 drag and drop: Tauri's file-drop handler intercepts it.
   function startDrag(event: PointerEvent<HTMLDivElement>): void {
     const frame = frameRef.current;
     if (
@@ -227,8 +225,7 @@ function WidgetFrame({
         raf = window.requestAnimationFrame(tick);
       }
     };
-    // On window: reordering moves the card's DOM node, which drops pointer
-    // capture, so events stop reaching the overlay mid-drag.
+    // On window: a reorder moves the node and drops pointer capture.
     const end = (): void => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", end);
@@ -470,8 +467,7 @@ export function MonitorGrid({
               setDragId(id);
             }}
             onDragOver={(target) => {
-              // Unequal cards can leave the pointer on the one just swapped
-              // past; swapping again would bounce it back every frame.
+              // Unequal sizes leave the pointer on the card just swapped; re-swapping bounces.
               if (target === lastTarget.current) {
                 return;
               }

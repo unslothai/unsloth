@@ -939,6 +939,11 @@ export const zhCN = {
     showInChat: "在聊天中显示",
     download: "下载 {name}",
     saveFailed: "无法保存 {name}。",
+    sortAndFilter: "排序和筛选",
+    allTypes: "所有类型",
+    editedOnly: "仅已编辑的文件",
+    edited: "已编辑",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "很高兴见到你",
@@ -1688,6 +1693,10 @@ export const zhCN = {
         openMcpServers: {
           label: "MCP 服务器",
           description: "为该聊天配置 MCP 服务器",
+        },
+        openChatFiles: {
+          label: "聊天文件",
+          description: "显示此聊天中的文件",
         },
         logOut: {
           label: "退出登录",
@@ -3444,6 +3453,8 @@ export const zhCN = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回复" },
         thinkingTools: { title: "思考与工具" },
@@ -4891,6 +4902,8 @@ export const zhCN = {
       offloadVramBudgetGpu: "GPU {index} 显存预算 (GiB)",
       prefetchDepth: "预取深度",
       prefetchDepthTooltip: "在当前层之前提前复制的卸载层数量。自动从 1 开始，只有在确实减少复制等待时才加深。",
+      offloadExpertLoraLowerRank: "降低专家 LoRA 秩",
+      offloadExpertLoraLowerRankTooltip: "使用自动卸载的 MoE 模型：当任何卸载层数都无法在专家层上为此 LoRA 秩留出空间时，以秩 8 或 4 训练专家层，而不是跳过它们。更新尺度相同，可训练参数更多，每步更慢。",
       offloadPanelTitle: "卸载的层",
       offloadPanelGpu: "在 GPU 上",
       offloadPanelHost: "在系统内存中",

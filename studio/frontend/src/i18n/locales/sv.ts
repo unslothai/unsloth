@@ -993,6 +993,11 @@ export const sv = {
     showInChat: "Visa i chatten",
     download: "Ladda ned {name}",
     saveFailed: "Det gick inte att spara {name}.",
+    sortAndFilter: "Sortera och filtrera",
+    allTypes: "Alla typer",
+    editedOnly: "Endast redigerade filer",
+    edited: "Redigerad",
+    resultCount: "{count} av {total}",
   },
   welcome: {
     goodToSeeYou: "Kul att se dig",
@@ -1782,6 +1787,10 @@ export const sv = {
         openMcpServers: {
           label: "MCP-servrar",
           description: "Konfigurera MCP-servrar för denna chatt",
+        },
+        openChatFiles: {
+          label: "Chattfiler",
+          description: "Visa filerna i den här chatten",
         },
         logOut: {
           label: "Logga ut",
@@ -3648,6 +3657,8 @@ export const sv = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Svar" },
         thinkingTools: { title: "Tänkande och verktyg" },
@@ -5192,6 +5203,8 @@ export const sv = {
       offloadWholeCard: "hela kortet",
       prefetchDepth: "Förhämtningsdjup",
       prefetchDepthTooltip: "Hur många avlastade lager som kopieras i förväg före det som körs. Auto börjar på 1 och behåller en djupare pool bara så länge den mätbart minskar väntan på kopior.",
+      offloadExpertLoraLowerRank: "Lägre LoRA-rang för experter",
+      offloadExpertLoraLowerRankTooltip: "MoE-modeller med automatisk avlastning: när inget antal avlastade lager lämnar plats för denna LoRA-rang på expertlagren tränas de med rang 8 eller 4 i stället för att hoppas över. Samma uppdateringsskala, fler träningsbara parametrar, långsammare steg.",
       offloadPanelTitle: "Avlastade lager",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Okänt kort",

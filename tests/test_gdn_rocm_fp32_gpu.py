@@ -110,6 +110,39 @@ def test_bf16_packed_warmup_then_fp32_dense_keeps_the_stock_path(toy):
     assert block._GDN_STATS["op"] == before
 
 
+@pytest.mark.parametrize("packed", [False, True], ids = ["dense", "packed"])
+def test_fp32_after_bf16_packed_warmup_compiles_fullgraph(toy, packed):
+    # zoo's float32 torch path sits behind torch.compiler.disable: it must not break a fullgraph block.
+    block, layer, inputs, stock, gen = toy
+    from unsloth_zoo.temporary_patches import fla_vendor
+
+    compiled = torch.compile(layer, backend = "inductor", dynamic = True, fullgraph = True)
+    before = block._GDN_STATS["op"]
+    for length in (256, 512):
+        batch, cuts = (
+            (1, torch.tensor([0, 21, 96, length], device = "cuda", dtype = torch.int32))
+            if packed
+            else (2, None)
+        )
+        args = inputs(batch, length, torch.float32)
+        ref_args = tuple(t.detach().clone().requires_grad_() for t in args)
+        y = compiled(*args, cu_seqlens = cuts)
+        x, g, beta = ref_args
+        q, k, v = (t.unflatten(-1, (8, 128)).contiguous() for t in x.split(1024, dim = -1))
+        ref = fla_vendor._rocm_fp32_chunk_gated_delta_rule(
+            q, k, v, g, beta, use_qk_l2norm_in_kernel = True, cu_seqlens = cuts
+        )[0]
+        dy = torch.randn(y.shape, device = y.device, dtype = y.dtype, generator = gen)
+        torch.autograd.backward(y, dy)
+        torch.autograd.backward(ref, dy)
+        torch.cuda.synchronize()
+        assert torch.isfinite(y).all()
+        torch.testing.assert_close(y, ref, rtol = 1e-5, atol = 1e-5)
+        for a, b in zip(args, ref_args):
+            torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
+    assert block._GDN_STATS["op"] == before
+
+
 def test_bf16_dense_after_bf16_packed_warmup_uses_the_op(toy, record_property):
     block, layer, inputs, stock, gen = toy
     from unsloth.models import _utils as U

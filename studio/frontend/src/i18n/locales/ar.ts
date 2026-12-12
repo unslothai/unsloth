@@ -940,6 +940,11 @@ export const ar = {
     showInChat: "إظهار في المحادثة",
     download: "تنزيل {name}",
     saveFailed: "تعذّر حفظ {name}.",
+    sortAndFilter: "الفرز والتصفية",
+    allTypes: "كل الأنواع",
+    editedOnly: "الملفات المعدّلة فقط",
+    edited: "معدّل",
+    resultCount: "{count} من {total}",
   },
   welcome: {
     goodToSeeYou: "سعيد برؤيتك",
@@ -1703,6 +1708,10 @@ export const ar = {
         openMcpServers: {
           label: "خوادم MCP",
           description: "إعداد خوادم MCP لهذه المحادثة",
+        },
+        openChatFiles: {
+          label: "ملفات الدردشة",
+          description: "عرض الملفات في هذه الدردشة",
         },
         logOut: {
           label: "تسجيل الخروج",
@@ -3498,6 +3507,8 @@ export const ar = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "الردود" },
         thinkingTools: { title: "التفكير والأدوات" },
@@ -4997,6 +5008,8 @@ export const ar = {
       offloadVramBudgetGpu: "حد ذاكرة الفيديو لـ GPU {index} (GiB)",
       prefetchDepth: "عمق الجلب المسبق",
       prefetchDepthTooltip: "عدد الطبقات المفرّغة التي تُنسخ قبل الطبقة الجارية. الوضع التلقائي يبدأ من 1 ولا يحتفظ بعمق أكبر إلا إذا قلّل الانتظار فعلًا.",
+      offloadExpertLoraLowerRank: "رتبة LoRA أقل للخبراء",
+      offloadExpertLoraLowerRankTooltip: "نماذج MoE مع التفريغ التلقائي: عندما لا يترك أي عدد من الطبقات المفرغة مساحة لرتبة LoRA هذه على طبقات الخبراء، تُدرَّب بالرتبة 8 أو 4 بدلًا من تخطيها. نفس مقياس التحديث، ومعاملات قابلة للتدريب أكثر، وخطوات أبطأ.",
       offloadPanelTitle: "الطبقات المفرّغة",
       offloadPanelGpu: "على وحدة الرسومات",
       offloadPanelHost: "في ذاكرة النظام",

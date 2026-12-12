@@ -295,3 +295,32 @@ def test_positional_operand_narrows_by_its_own_device(monkeypatch):
     U.patch_fla_rocm_autotune()
     tuner, _ = _dhu_tuner(cache, triton, monkeypatch, reuse = False)
     assert tuner.run(_on(0), T = 512) == 64
+
+
+@pytest.mark.parametrize("archs", [("gfx942", "gfx1151"), ("gfx1151", "gfx942")])
+def test_mixed_host_arch_tuners_restore_their_own_buffers(monkeypatch, archs):
+    # restore_value=['cache'] (fla's conv decode update): each architecture copy must save and restore
+    # through its own state, or interleaved cold tunes write one launch's buffer into the other's.
+    cache, triton = _vendored_fla_cache(monkeypatch)
+    _hip_host(monkeypatch, archs)
+    U.patch_fla_rocm_autotune()
+
+    class Kernel:
+        @staticmethod
+        def fn():
+            pass
+
+    configs = [triton.Config({"BV": bv}, num_warps = 4, num_stages = 1) for bv in (32, 64)]
+    tuner = cache.CachedAutotuner(Kernel(), ["q", "cache"], configs, ["q"], None, ["cache"])
+    a = U._fla_rocm_arch_tuner(tuner, (), {"q": _on(0)})
+    b = U._fla_rocm_arch_tuner(tuner, (), {"q": _on(1)})
+    assert a is not b and a is not tuner and b is not tuner
+    buf_a, buf_b = U.torch.tensor([10.0]), U.torch.tensor([20.0])
+    a.pre_hook({"q": _on(0), "cache": buf_a})
+    b.pre_hook({"q": _on(1), "cache": buf_b})
+    buf_a += 1
+    buf_b += 1
+    a.post_hook({"q": _on(0), "cache": buf_a}, None)
+    b.post_hook({"q": _on(1), "cache": buf_b}, None)
+    assert (buf_a.item(), buf_b.item()) == (10.0, 20.0)
+    assert not getattr(tuner, "restore_copies", {})

@@ -941,6 +941,11 @@ export const ptBR = {
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",
+    sortAndFilter: "Ordenar e filtrar",
+    allTypes: "Todos os tipos",
+    editedOnly: "Somente arquivos editados",
+    edited: "Editado",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Que bom ver você",
@@ -1707,6 +1712,10 @@ export const ptBR = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",
+        },
+        openChatFiles: {
+          label: "Arquivos do chat",
+          description: "Mostrar os arquivos deste chat",
         },
         logOut: {
           label: "Sair",
@@ -3516,6 +3525,8 @@ export const ptBR = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respostas" },
         thinkingTools: { title: "Raciocínio e ferramentas" },
@@ -5020,6 +5031,8 @@ export const ptBR = {
       offloadVramBudgetGpu: "Orçamento de VRAM GPU {index} (GiB)",
       prefetchDepth: "Profundidade de pré-busca",
       prefetchDepthTooltip: "Quantas camadas descarregadas são copiadas antes da que está rodando. Auto começa em 1 e só mantém mais se reduzir de forma mensurável a espera por cópias.",
+      offloadExpertLoraLowerRank: "Rank LoRA menor para especialistas",
+      offloadExpertLoraLowerRankTooltip: "Modelos MoE com descarregamento automático: quando nenhum número de camadas descarregadas deixa espaço para este rank LoRA nas camadas de especialistas, elas são treinadas com rank 8 ou 4 em vez de serem ignoradas. Mesma escala de atualização, mais parâmetros treináveis, passos mais lentos.",
       offloadPanelTitle: "Camadas descarregadas",
       offloadPanelGpu: "Na GPU",
       offloadPanelHost: "Na RAM do sistema",

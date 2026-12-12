@@ -942,6 +942,11 @@ export const de = {
     showInChat: "Im Chat anzeigen",
     download: "{name} herunterladen",
     saveFailed: "{name} konnte nicht gespeichert werden.",
+    sortAndFilter: "Sortieren und filtern",
+    allTypes: "Alle Typen",
+    editedOnly: "Nur bearbeitete Dateien",
+    edited: "Bearbeitet",
+    resultCount: "{count} von {total}",
   },
   welcome: {
     goodToSeeYou: "Schön, dich zu sehen",
@@ -1713,6 +1718,10 @@ export const de = {
         openMcpServers: {
           label: "MCP-Server",
           description: "MCP-Server für diesen Chat einrichten",
+        },
+        openChatFiles: {
+          label: "Chat-Dateien",
+          description: "Dateien in diesem Chat anzeigen",
         },
         logOut: {
           label: "Abmelden",
@@ -3544,6 +3553,8 @@ export const de = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antworten" },
         thinkingTools: { title: "Denken und Werkzeuge" },
@@ -5063,6 +5074,8 @@ export const de = {
       offloadVramBudgetGpu: "VRAM-Budget GPU {index} (GiB)",
       prefetchDepth: "Prefetch-Tiefe",
       prefetchDepthTooltip: "Wie viele ausgelagerte Schichten vor der laufenden kopiert werden. Auto beginnt bei 1 und behält eine tiefere Reserve nur, solange sie das Warten auf Kopien messbar verkürzt.",
+      offloadExpertLoraLowerRank: "Niedrigerer LoRA-Rang für Experten",
+      offloadExpertLoraLowerRankTooltip: "MoE-Modelle mit Auto-Auslagerung: Wenn keine Anzahl ausgelagerter Schichten Platz für diesen LoRA-Rang auf den Expertenschichten lässt, werden sie mit Rang 8 oder 4 trainiert statt ausgelassen. Gleiche Update-Skalierung, mehr trainierbare Parameter, langsamere Schritte.",
       offloadPanelTitle: "Ausgelagerte Schichten",
       offloadPanelGpu: "Auf der GPU",
       offloadPanelHost: "Im Arbeitsspeicher",

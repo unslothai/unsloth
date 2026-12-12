@@ -940,6 +940,11 @@ export const ja = {
     showInChat: "チャットで表示",
     download: "{name} をダウンロード",
     saveFailed: "{name} を保存できませんでした。",
+    sortAndFilter: "並べ替えとフィルター",
+    allTypes: "すべての種類",
+    editedOnly: "編集したファイルのみ",
+    edited: "編集済み",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "お会いできてうれしいです",
@@ -1692,6 +1697,10 @@ export const ja = {
         openMcpServers: {
           label: "MCP サーバー",
           description: "このチャットの MCP サーバーを設定します",
+        },
+        openChatFiles: {
+          label: "チャットのファイル",
+          description: "このチャットのファイルを表示します",
         },
         logOut: {
           label: "ログアウト",
@@ -3471,6 +3480,8 @@ export const ja = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "応答" },
         thinkingTools: { title: "思考とツール" },
@@ -4935,6 +4946,8 @@ export const ja = {
       offloadVramBudgetGpu: "GPU {index} のVRAM予算 (GiB)",
       prefetchDepth: "プリフェッチ深度",
       prefetchDepthTooltip: "実行中の層より先にコピーするオフロード層の数です。自動は1から始め、コピー待ちが実際に減る場合だけ深くします。",
+      offloadExpertLoraLowerRank: "エキスパートの LoRA ランクを下げる",
+      offloadExpertLoraLowerRankTooltip: "自動オフロードの MoE モデル: オフロードするレイヤー数をどう選んでもエキスパート層にこの LoRA ランクの余裕がない場合、スキップせずランク 8 または 4 で学習します。更新スケールは同じで、学習パラメータは増え、ステップは遅くなります。",
       offloadPanelTitle: "オフロード層",
       offloadPanelGpu: "GPU上",
       offloadPanelHost: "システムRAM",

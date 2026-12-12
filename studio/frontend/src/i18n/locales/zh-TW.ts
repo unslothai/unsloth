@@ -984,6 +984,11 @@ export const zhTW = {
     showInChat: "在聊天中顯示",
     download: "下載 {name}",
     saveFailed: "無法儲存 {name}。",
+    sortAndFilter: "排序與篩選",
+    allTypes: "所有類型",
+    editedOnly: "僅已編輯的檔案",
+    edited: "已編輯",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "很高興見到您",
@@ -1750,6 +1755,10 @@ export const zhTW = {
         openMcpServers: {
           label: "MCP 伺服器",
           description: "為此聊天設定 MCP 伺服器",
+        },
+        openChatFiles: {
+          label: "聊天檔案",
+          description: "顯示此聊天中的檔案",
         },
         logOut: {
           label: "登出",
@@ -3566,6 +3575,8 @@ export const zhTW = {
       },
     },
     chat: {
+      admissionContextCapacity: "Waiting for shared context capacity",
+      admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回覆" },
         thinkingTools: { title: "思考與工具" },
@@ -5052,6 +5063,8 @@ export const zhTW = {
       prefetchDepth: "預先擷取深度",
       prefetchDepthTooltip:
         "在執行中的層之前預先複製多少個已卸載的層。「自動」從 1 開始，只有在明顯減少等待複製的時間時才維持較深的緩衝池。",
+      offloadExpertLoraLowerRank: "降低專家 LoRA 秩",
+      offloadExpertLoraLowerRankTooltip: "使用自動卸載的 MoE 模型：當任何卸載層數都無法在專家層上為此 LoRA 秩留出空間時，以秩 8 或 4 訓練專家層，而不是跳過它們。更新尺度相同，可訓練參數更多，每步更慢。",
       offloadPanelTitle: "已卸載的層",
       offloadPanelGpu: "在 GPU 上",
       offloadPanelHost: "在系統 RAM 中",
