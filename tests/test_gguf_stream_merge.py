@@ -810,19 +810,21 @@ def test_lora_delta_added_in_row_and_column_blocks_matches_the_whole_delta():
     gen = torch.Generator().manual_seed(0)
     rows, cols, rank = 8, 1000, 64
     layer = SimpleNamespace(
-        lora_A = {"a": nn.Linear(cols, rank, bias = False)},
-        lora_B = {"a": nn.Linear(rank, 64, bias = False)},
-        scaling = {"a": 2.0},
+        lora_A = {"a": nn.Linear(cols, rank, bias = False), "b": nn.Linear(cols, 8, bias = False)},
+        lora_B = {"a": nn.Linear(rank, 64, bias = False), "b": nn.Linear(8, 64, bias = False)},
+        scaling = {"a": 2.0, "b": 0.5},
     )
     with torch.no_grad():
         for module in (*layer.lora_A.values(), *layer.lora_B.values()):
             module.weight.copy_(torch.randn(module.weight.shape, generator = gen) * 0.02)
     part = slice(16, 16 + rows)
-    weight = torch.zeros(rows, cols)
-    sm._add_lora_delta(weight, layer, ("a",), torch.device("cpu"), part)
-    whole = sm._lora_delta(layer, ("a",), "cpu")[part]
-    assert int((weight != whole).sum()) <= 2
-    torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
+    base = torch.randn(rows, cols, generator = gen)
+    for adapters in (("a",), ("a", "b")):
+        weight = base.clone()
+        sm._add_lora_delta(weight, layer, adapters, torch.device("cpu"), part)
+        whole = base + sm._lora_delta(layer, adapters, "cpu")[part]
+        assert int((weight != whole).sum()) <= 2, adapters
+        torch.testing.assert_close(weight, whole, rtol = 2**-23, atol = 0)
 
 
 @pytest.mark.parametrize("split", (False, True))
