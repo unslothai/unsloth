@@ -117,6 +117,7 @@ def test_rule_types(body, text, reference, expected):
         (_md("t", "type: exact_match\ncompare_to: completions"), "TRL reserves"),
         (_md("t", "type: exact_match\ncompare_to: image"), "TRL reserves"),
         (_md("t", "type: exact_match\ncompare_to: tools"), "Studio uses"),
+        (_md("t", "type: exact_match\ncompare_to: chat_template_kwargs"), "Studio uses"),
         (
             _md("t", "type: numeric\ncompare_to: _studio_prefill\nbands: [{within: 0, score: 1}]"),
             "Studio uses",
@@ -145,6 +146,12 @@ def test_bundled_rewards_read_gsm8k_style_references(user_root):
     gsm8k = "Natalia sold 48/2 = 24 clips in May.\n#### 72"
     assert rewards.score_rule(specs["exact-answer"]["rule"], GOOD, gsm8k) == 2.0
     assert rewards.score_rule(specs["numeric-close"]["rule"], GOOD, gsm8k) == 3.0
+    # Only a final "#### <answer>" line is the answer; a "####" heading above the body is not.
+    heading = "#### Working\nNatalia sold 48/2 = 24 clips in May, 72 in all."
+    assert (
+        rewards.score_rule(specs["exact-answer"]["rule"], "<answer>Working</answer>", heading)
+        == 0.0
+    )
 
 
 def test_make_reward_func_reads_the_reference_column_and_conversational_completions():
