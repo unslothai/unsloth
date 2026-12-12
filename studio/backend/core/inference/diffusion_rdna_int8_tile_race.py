@@ -157,13 +157,21 @@ def _preraced_today(index: int, skey: str) -> bool:
     """Whether this card's arch ships a pre-raced "today's tile" verdict for ``skey`` (auto mode only)."""
     if race_mode() != "auto":
         return False
+    # redirected lanes only make today's tile faster: a race it won without them it wins with them
+    skey = skey[: -len(_ZERO_TAIL_SUFFIX)] if skey.endswith(_ZERO_TAIL_SUFFIX) else skey
     return skey in PRERACED_TODAY.get(str(_card_arch(index) or ""), frozenset())
+
+
+_ZERO_TAIL_SUFFIX = "|zero_tail"
 
 
 def _skey(key: tuple, today_cfg: tuple) -> str:
     """Store key; today's tile is part of it (``UNSLOTH_NATIVE_INT8_RDNA_TILES`` can move it)."""
+    from .diffusion_native_w8a8_rdna import zero_tail
+
     _, n, k, bucket, dtype, bias = key
-    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}"
+    suffix = _ZERO_TAIL_SUFFIX if zero_tail(today_cfg) else ""
+    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}{suffix}"
 
 
 def _valid_tile(t: Any) -> Optional[tuple]:
