@@ -2888,6 +2888,23 @@ def _trim_expert_pad(full, dim, groups, experts, padded, per):
     )
 
 
+def _padded_expert_slice(t, dim, groups, per, experts, padded, rank, tp):
+    """shard_slice of `t` zero padded from `experts` to `padded` experts per group, without building the padded
+    stack: only this rank's experts are copied and only its tail past the last real expert is zeroed."""
+    count = padded // tp
+    start = min(rank * count, experts)
+    live = min(count, experts - start)
+    src = t.unflatten(dim, (groups, experts, per))
+    shape = list(src.shape)
+    shape[dim + 1] = count
+    local = t.new_empty(shape)
+    if live:
+        local.narrow(dim + 1, 0, live).copy_(src.narrow(dim + 1, start, live))
+    if live < count:
+        local.narrow(dim + 1, live, count - live).zero_()
+    return local.flatten(dim, dim + 2)
+
+
 def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp):
     full = owner._parameters[name]
     preload = getattr(full, _EXPERT_PRELOAD, None)
@@ -2917,14 +2934,25 @@ def _shard_expert_param(owner, name, dim, groups, per, E, E_pad, mesh, rank, tp)
         param._unsloth_tp_parts = (0, (E,), pad)
         owner.__dict__.setdefault("_unsloth_tp_layouts", {})[name] = (0, (E,), tp, pad)
         return param
-    t = full.detach()
-    if E_pad != E:
-        view = t.unflatten(dim, (groups, E, per))
-        zeros = view.new_zeros(view.shape[: dim + 1] + (E_pad - E,) + view.shape[dim + 2 :])
-        t = torch.cat([view, zeros], dim = dim + 1).flatten(dim, dim + 2)
-    t.requires_grad_(full.requires_grad)
     parts = (E_pad * per,) * groups
-    param = _set_dtensor(owner, name, t, mesh, "shard", parts, dim, rank, tp)
+    if E_pad == E:
+        param = _set_dtensor(owner, name, full, mesh, "shard", parts, dim, rank, tp)
+    else:
+        # Uneven split: the global shape counts the zero padding experts, but only this rank's slice is built.
+        local = _padded_expert_slice(full.detach(), dim, groups, per, E, E_pad, rank, tp)
+        shape = list(full.shape)
+        shape[dim] = sum(parts)
+        DTensor, _, _, Shard = _dtensor_api()
+        dt = DTensor.from_local(
+            local,
+            mesh,
+            [Shard(dim)],
+            run_check = False,
+            shape = torch.Size(shape),
+            stride = torch.empty(shape, device = "meta").stride(),
+        )
+        param = _as_param(dt, full)
+        owner._parameters[name] = param
     pad = (groups, E, E_pad, per)
     param._unsloth_tp_parts = (dim, parts, pad)
     owner.__dict__.setdefault("_unsloth_tp_layouts", {})[name] = (dim, parts, tp, pad)
