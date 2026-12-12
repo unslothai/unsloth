@@ -8563,6 +8563,27 @@ _DFLASH_DRAFT_UBATCH_ENV = "UNSLOTH_DFLASH_DRAFT_UBATCH"
 _BLOCK_DRAFT_PRICE_MIN_MIB = 22 * 1024
 
 
+# Gemma 4 26B spilled on a 10-12 GB card at long context: two 896-token target passes and a
+# one-row shared-KV assistant instead of 512 / 512. Off: "0" / "off".
+_GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
+
+
+def _gemma_shared_assistant(path, caps, args, env) -> bool:
+    """Only the shared-KV assistant skips prompt catch-up and reads one row per slot."""
+    if (
+        not path
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" in env
+        or _extra_args_set_any_flag(args, {"--spec-draft-n-ubatch"})
+    ):
+        return False
+    try:
+        from utils.models.gguf_metadata import read_gguf_architecture  # noqa: PLC0415
+        return read_gguf_architecture(str(path)) == "gemma4-assistant"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _block_draft_n_ubatch(
     path: Optional[str], n_parallel: Optional[int], caps: Mapping[str, object], args, env
 ) -> Optional[int]:
@@ -31913,6 +31934,7 @@ class LlamaCppBackend:
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+                _gemma_pair = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
@@ -36651,7 +36673,49 @@ class LlamaCppBackend:
                                 if _pre_raise[1] is not None
                                 else _DEFAULT_LLAMA_N_UBATCH
                             )
-                            for _ub in _MOE_SPILL_PARTIAL_N_UBATCHES:
+                            widths = _MOE_SPILL_PARTIAL_N_UBATCHES
+                            # On a long-context Gemma spill, move the unused assistant
+                            # prompt reserve to the target. Keep pricing both at the
+                            # wider width here so the ordinary fit gates stay conservative.
+                            if (
+                                _moe_switch(_GEMMA_PREFILL_PAIR_ENV) != "off"
+                                and cached
+                                and _cache_switch_now != "off"
+                                and not _user_named_batch
+                                and _pre_raise[:2] == (None, None)
+                                and use_fit
+                                and n_parallel == 1
+                                and _extra_args_n_parallel(extra_args) is None
+                                and len(_detected_gpus or ()) == 1
+                                and len(gpu_indices or ()) <= 1
+                                and not tensor_parallel
+                                and _mtp_will_engage
+                                and not _draft_on_cpu
+                                and not _user_draft_via_extras
+                                and not _user_mtp_via_extras
+                                and not _cache_room_rule
+                                and _share_before is not None
+                                and 0.25 <= _share_before < 0.50
+                                and self._architecture == "gemma4"
+                                and getattr(self, "_n_experts", None) == 128
+                                and getattr(self, "_expert_used_count", None) == 8
+                                and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                                and planned_flash_attn
+                                and _scratch_cache_type_kv == "q8_0"
+                                and effective_ctx >= 170000
+                                and not _extra_args_set_any_flag(
+                                    extra_args, _MOE_CACHE_USER_OWNED_FLAGS
+                                )
+                                and not any(
+                                    os.environ.get(key) for key in _MOE_CACHE_USER_OWNED_ENV
+                                )
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                                and _gemma_shared_assistant(
+                                    _mtp_draft_for_budget, server_caps, extra_args, os.environ
+                                )
+                            ):
+                                widths += (896,)
+                            for _ub in widths:
                                 if not _default_ub < _ub < _spill_n_ubatch:
                                     continue
                                 n_ubatch = _ub
@@ -36690,6 +36754,14 @@ class LlamaCppBackend:
                             _raise_ok = _partial is not None
                             if _partial is not None:
                                 _raised_ubatch, _share_after = _partial
+                                if (
+                                    _raised_ubatch == 896
+                                    and _moe_switch(_GEMMA_PREFILL_PAIR_ENV) != "off"
+                                ):
+                                    # Two even passes. A 2048 batch would force a third
+                                    # 256-token pass through the host experts.
+                                    n_batch = 2 * _raised_ubatch
+                                    _gemma_pair = True
                                 # Kept only on the cache's room: a load without the cache re-prices it.
                                 _raise_rides_cache = _cache_room_rule and not (
                                     _moe_spill_raise_keeps_experts(
@@ -39684,6 +39756,24 @@ class LlamaCppBackend:
                             "llama-server has no draft KV cache flags; skipping the requested %s.",
                             _draft_cache_type,
                         )
+                if _gemma_pair and (n_batch, n_ubatch) == (1792, 896):
+                    if (
+                        _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and _placed_by_fitter
+                        and n_parallel == 1
+                        and self._speculative_type == "draft-mtp"
+                        and "--model-draft" in spec_flags
+                        and spec_flags[spec_flags.index("--model-draft") + 1]
+                        == _mtp_draft_for_budget
+                    ):
+                        spec_flags.extend(["--spec-draft-n-ubatch", "1"])
+                    else:
+                        # Placement can drop the assistant or the cache after sizing.
+                        cmd = self._undo_moe_spill_batch(cmd)
+                        n_batch, n_ubatch = _pre_raise[:2]
+                        self._moe_spill_batch_tokens = None
+                        self._moe_spill_batch_restore = None
                 # --fit measures a block drafter at the target's ubatch unless told the one it runs at.
                 if (
                     self._speculative_type in ("draft-dspark", "draft-dflash")

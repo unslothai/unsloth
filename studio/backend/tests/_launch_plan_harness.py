@@ -64,6 +64,14 @@ PROFILES = {
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
+    # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
+    "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
+    "txt32_pair_off": {
+        "cpus": 32,
+        "phys": 16,
+        "disable_vision": True,
+        "env": {"UNSLOTH_GEMMA_PREFILL_PAIR": "0"},
+    },
 }
 
 
@@ -123,6 +131,11 @@ def cells(full = None):
             add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 32, "i22854")
         if group.startswith("cuda"):
             add(group, "qwen4_35b_a3b_iq3xxs", 12, 3, 32, "i22854")
+    for group in ("cuda-linux", "cuda-win"):
+        for gen in (3, 4):
+            add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
+            add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "txt32_pair_off")
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
             for gen in (3, 4):
@@ -664,11 +677,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     manifest = load_manifest()
     model_path = os.path.join(models_dir, manifest["models"][cell["model"]]["weights"][0])
     prof = PROFILES[cell["profile"]]
+    os.environ.update(prof.get("env", {}))  # this cell's forked process only
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if prof.get("disable_vision"):
+        req_kw["disable_vision"] = True
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
