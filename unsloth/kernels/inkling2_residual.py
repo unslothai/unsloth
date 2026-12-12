@@ -94,11 +94,11 @@ if triton is not None:
         sb_row,
         sb_blk,
         sp_row,
-        NB: tl.constexpr,
-        NP: tl.constexpr,
-        QN: tl.constexpr,
-        QP: tl.constexpr,
-        BH: tl.constexpr,
+        NB: tl.constexpr,  # completed block states per row
+        NP: tl.constexpr,  # power of two >= NB + 1 (the completed blocks and the partial one)
+        QN: tl.constexpr,  # residual queries per row
+        QP: tl.constexpr,  # power of two >= QN
+        BH: tl.constexpr,  # hidden columns per loop step
     ):
         row = tl.program_id(0).to(tl.int64)
         i = tl.arange(0, NP)
@@ -160,11 +160,11 @@ if triton is not None:
         sb_row,
         sb_blk,
         sp_row,
-        NB: tl.constexpr,
-        NP: tl.constexpr,
-        QN: tl.constexpr,
-        QP: tl.constexpr,
-        BH: tl.constexpr,
+        NB: tl.constexpr,  # completed block states per row
+        NP: tl.constexpr,  # power of two >= NB + 1 (the completed blocks and the partial one)
+        QN: tl.constexpr,  # residual queries per row
+        QP: tl.constexpr,  # power of two >= QN
+        BH: tl.constexpr,  # hidden columns per loop step
     ):
         row = tl.program_id(0).to(tl.int64)
         i = tl.arange(0, NP)
@@ -289,6 +289,7 @@ class _FusedResidual(torch.autograd.Function):
                     QP = qp,
                     BH = _BLOCK_H,
                     num_warps = 4,
+                    enable_fp_fusion = True,
                 )
         FUSED_RESIDUAL_STATS["forward"] += 1
         # Save the inputs as given, not copies; r and qx add N + Q * N floats a row.
@@ -329,6 +330,7 @@ class _FusedResidual(torch.autograd.Function):
                     QP = qp,
                     BH = _BLOCK_H,
                     num_warps = 4,
+                    enable_fp_fusion = True,
                 )
         FUSED_RESIDUAL_STATS["backward"] += 1
         return db.view(*lead, nb, hidden), dp.view(*lead, hidden), None, None

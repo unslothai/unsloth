@@ -2,7 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import os
-import socket
 
 import pytest
 import torch
@@ -15,10 +14,9 @@ from unsloth.models import tp_native
 def gloo_group():
     if dist.is_initialized():
         pytest.skip("a process group is already initialized")
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
+    from tests._rendezvous_port import free_port
+
+    port = free_port()
     os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
     os.environ["MASTER_PORT"] = str(port)
     dist.init_process_group("gloo", rank = 0, world_size = 1)
