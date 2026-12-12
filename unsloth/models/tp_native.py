@@ -9095,6 +9095,9 @@ def _dp_gather_rows(t, size, group):
     """Concatenate all ranks' rows on dim 0; gather into the result when supported, else list + cat (2x memory)."""
     import torch.distributed as dist
 
+    # Gathered values are metrics, never differentiated: the list all_gather never tracked autograd, and
+    # all_gather_into_tensor raises on an input that requires grad (gloo copies it into no_grad views of out).
+    t = t.detach()
     t = t.reshape(1) if t.ndim == 0 else t.contiguous()
     # all_gather_into_tensor warns FutureWarning on torch >= 2.14 (renamed all_gather_single).
     gather_into = getattr(dist, "all_gather_single", None) or getattr(
