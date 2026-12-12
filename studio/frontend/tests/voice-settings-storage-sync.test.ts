@@ -9,6 +9,8 @@ import * as zustandMiddleware from "zustand/middleware";
 import * as audioCppCatalog from "../src/features/audio/audio-cpp-catalog.ts";
 import * as sttContext from "../src/features/settings/stores/stt-context.ts";
 import * as sttModelCatalog from "../src/features/settings/stores/stt-model-catalog.ts";
+import * as voiceModeOptions from "../src/features/chat/voice/voice-mode-options.ts";
+import * as voiceOrbOverlayPrefs from "../src/features/settings/stores/voice-orb-overlay-prefs.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -25,6 +27,8 @@ const { useVoiceSettingsStore } = loadWithStubs<
     zustand,
     "zustand/middleware": zustandMiddleware,
     "./stt-model-catalog": sttModelCatalog,
+    "./voice-orb-overlay-prefs": voiceOrbOverlayPrefs,
+    "../../chat/voice/voice-mode-options": voiceModeOptions,
     "./stt-context": sttContext,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },
   },
@@ -60,4 +64,18 @@ test("writes to other keys leave the settings alone", () => {
   const before = useVoiceSettingsStore.getState().dictionary;
   fireWindowEvent("storage", { key: "unsloth_theme" });
   assert.equal(useVoiceSettingsStore.getState().dictionary, before);
+});
+
+test("the decision arcs and caption start hidden and each saved toggle comes back", async () => {
+  assert.equal(useVoiceSettingsStore.getState().showVoiceArcs, false);
+  assert.equal(useVoiceSettingsStore.getState().showVoiceCaption, false);
+  useVoiceSettingsStore.getState().setShowVoiceArcs(true);
+  assert.equal(saved().showVoiceArcs, true);
+  const snapshot = { ...saved(), showVoiceCaption: "yes" };
+  useVoiceSettingsStore.getState().setShowVoiceArcs(false);
+  store.set(KEY, JSON.stringify({ state: snapshot, version: 1 }));
+  await useVoiceSettingsStore.persist.rehydrate();
+  assert.equal(useVoiceSettingsStore.getState().showVoiceArcs, true);
+  assert.equal(useVoiceSettingsStore.getState().showVoiceCaption, false);
+  useVoiceSettingsStore.getState().setShowVoiceArcs(false);
 });

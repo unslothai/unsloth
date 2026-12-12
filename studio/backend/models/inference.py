@@ -162,6 +162,10 @@ class LoadRequest(BaseModel):
         False,
         description = "Load alongside even when it only partly fits the free GPU memory",
     )
+    voice: bool = Field(
+        False,
+        description = "Voice mode's speaking model: kept next to the chat model even with multi-model off",
+    )
     native_path_lease: Optional[str] = Field(
         None, description = "Frontend-visible signed native path grant"
     )
@@ -728,6 +732,14 @@ class TranscribeRequest(SttContextSettings):
 class SttLoadRequest(SttContextSettings):
     """Warm the STT sidecar with a model without transcribing."""
 
+    live: bool = Field(
+        False,
+        description = (
+            "Voice mode: also make the model ready to transcribe speech while it is spoken, "
+            "when it can (see /audio/stt/live). Other models load as usual."
+        ),
+    )
+
     model: Optional[str] = Field(None, description = "STT model id; defaults server-side")
     engine: Optional[str] = Field(
         None,
@@ -770,6 +782,12 @@ class SttLoadRequest(SttContextSettings):
         ):
             self.model = f"{model}:{variant}"
         return self
+
+
+class ClipModelRequest(BaseModel):
+    """Voice mode's speech detector or turn model to load."""
+
+    model: Optional[str] = None
 
 
 class ValidateModelRequest(BaseModel):
@@ -3333,11 +3351,13 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             'Output modalities, as OpenAI\'s. ["text", "audio"] asks a model that speaks (status '
-            "speaks) to answer the spoken question in audio_base64 in its own voice as well: the "
-            "reply text, then message.audio / delta.audio {data: base64 wav, format: wav, "
-            "sample_rate}. The model samples the reply its own way, so sampling settings do not "
+            "speaks) to answer the spoken question in audio_base64 in its own voice as well: "
+            "message.audio {data: base64 wav, format: wav, sample_rate} beside the reply text. "
+            "Streamed, text and delta.audio arrive as they are made, the audio as headerless "
+            "{format: pcm16} chunks to concatenate (with X-Unsloth-Events: 1, each chunk is its "
+            "own wav). The model samples the reply its own way, so sampling settings do not "
             "apply and stop sequences are refused; max_tokens and usage count speech frames as "
-            "well as text tokens; a streamed reply arrives whole, as one text delta and one audio delta."
+            "well as text tokens."
         ),
     )
     extra_audio_base64: Optional[List[str]] = Field(
@@ -7452,6 +7472,20 @@ class AudioGenerateRequest(ChatCompletionRequest):
             "model must clone. Language, instructions, options, seed and the token cap apply."
         ),
     )
+    reference_input_id: Optional[str] = Field(
+        None,
+        pattern = _AUDIO_ID_PATTERN,
+        description = (
+            "[x-unsloth] An uploaded clip (POST /audio/inputs) to speak in, for a model that "
+            "clones; voice_id wins when both are sent. Voice mode pins its first sentence's voice "
+            "this way, so a model with no preset speaker keeps one voice for the session."
+        ),
+    )
+    reference_text: Optional[str] = Field(
+        None,
+        max_length = 4000,
+        description = "[x-unsloth] What reference_input_id says, for models that use a transcript.",
+    )
     persist: bool = Field(
         True, description = "[x-unsloth] Keep the clip in Audio history. Read aloud sends false."
     )
@@ -7828,6 +7862,15 @@ class AudioVoicePatch(BaseModel):
 
 class AudioVoiceListResponse(BaseModel):
     voices: List[AudioVoice] = Field(default_factory = list)
+
+
+class AudioModelOptionsResponse(BaseModel):
+    model: str
+    audio_family: Optional[str] = None
+    audio_options: List[Dict[str, Any]] = Field(
+        default_factory = list,
+        description = "As in status audio_options: {name, type, description, default, min, max, values, required}.",
+    )
 
 
 class AudioCatalogModel(BaseModel):

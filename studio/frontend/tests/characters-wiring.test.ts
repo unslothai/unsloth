@@ -127,7 +127,7 @@ test("View prompt shows each block a send puts ahead of the character prompt, an
   assert.match(inspector, /copy\(composeChatInstructions\(\{ \.\.\.parts, systemPrompt: run\.system \}\)\)/);
   const adapter = read("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /export function characterInstructionParts\(threadId: string\): Promise<InstructionParts> \{\s*return instructionParts\(threadId, undefined, \{ agentsMd: true \}\);/);
-  assert.match(adapter, /return composeChatInstructions\(\{\s*\.\.\.\(await instructionParts\(threadId, readThreadRecord, opts\)\),\s*systemPrompt,\s*\}\);/);
+  assert.match(adapter, /= composeChatInstructions\(\{\s*\.\.\.\(await instructionParts\(threadId, readThreadRecord, opts\)\),\s*systemPrompt,\s*\}\);/);
   assert.match(adapter, /export function projectInstructionsFor\(threadId: string, systemPrompt = ""\): Promise<string> \{\s*return withProjectInstructions\(threadId, systemPrompt, undefined, \{ agentsMd: true \}\);/);
 });
 

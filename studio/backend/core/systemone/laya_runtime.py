@@ -49,6 +49,7 @@ _unloads = 0
 _last_used = 0.0
 _idle_timer: threading.Timer | None = None
 _fallback_reason: str | None = None
+_placement_reason: str | None = None
 # A Clef a training run unloaded, reloading once the run ends; an unload cancels it instead of waiting.
 _reloading: Checkpoint | None = None
 # Why the reload's load was stopped ("training" or "gpu"), recorded when it happens: a short run can be over by the join.
@@ -346,6 +347,8 @@ def _mlx_choice(
             return None
         if not native.is_local and is_cached(native) and not is_cached(target):
             return None
+        if _gpu_taken() and (_fits_beside(native) or not _fits_beside(target)):
+            return None
     return target
 
 
@@ -369,6 +372,8 @@ def _native_target(checkpoint: Checkpoint) -> Checkpoint | None:
         return dataclasses.replace(
             checkpoint, backend = LLAMA_CPP, revision = _files_revision(files[1:])
         )
+    if checkpoint.layout == "laya":
+        return None
     companion = GGUF_COMPANIONS.get(checkpoint.name)
     if companion is None or CHECKPOINTS.get(checkpoint.name) != checkpoint:
         return None
@@ -458,7 +463,8 @@ def _binary_key(binary: str) -> tuple[str, int]:
 def _native_unavailable(checkpoint: Checkpoint, native: Checkpoint | None) -> str | None:
     if native is None:
         if checkpoint.is_local:
-            return "This Clef folder has no current GGUF export."
+            kind = "Clef" if checkpoint.layout == "clef" else "Laya"
+            return f"This {kind} folder has no current GGUF export."
         return f"{checkpoint.name} has no GGUF build."
     from .native_worker import resolve_binary
 
@@ -548,9 +554,10 @@ def select(
         reason = request_gap(questions or {})
         if reason is None:
             # Auto keeps a resident PyTorch Clef for text rather than reloading the model.
+            # A resident PyTorch Laya was a fallback (training, a busy GPU): once that ends, its GGUF serves.
             resident = _loaded == checkpoint and _agent is not None
             if preference == "auto" and not images:
-                if resident:
+                if resident and checkpoint.layout != "laya":
                     return checkpoint, None
                 if (why := _auto_keeps_pytorch(checkpoint, native)) is not None:
                     return checkpoint, why
@@ -613,6 +620,99 @@ def _gpu_taken() -> bool:
     return any(owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents())
 
 
+_BESIDE_HEADROOM_MIB = 2048
+
+
+def _footprint_mib(checkpoint) -> int | None:
+    """Rough resident size of a GPU decision model: its weights on disk plus runtime overhead."""
+    try:
+        if _is_native(checkpoint):
+            paths = [
+                path for path in _native_files(checkpoint, local_only = True) if path is not None
+            ]
+        elif _is_mlx(checkpoint):
+            paths = [
+                path
+                for folder in _mlx_dirs(checkpoint, local_only = True)
+                if folder is not None
+                for path in folder.rglob("*.safetensors")
+                # Saved training checkpoints under a run folder are never loaded with it.
+                if not any(
+                    part.startswith("checkpoint-") for part in path.relative_to(folder).parts[:-1]
+                )
+            ]
+        else:
+            return None
+        weights = sum(path.stat().st_size for path in paths)
+    except Exception:
+        return None
+    return int(weights * 1.2) // 2**20 + 512 if weights else None
+
+
+def _free_mib() -> int | None:
+    """Free VRAM on the tightest GPU, or available memory where the GPU shares it (Apple Silicon); None when unknown."""
+    try:
+        from core.inference.gpu_residency import _free_mib_by_gpu
+        from utils.hardware import hardware
+
+        rows, why = _free_mib_by_gpu()
+        discrete = [row["free_mib"] for row in (rows or {}).values() if "free_mib" in row]
+        if discrete:
+            return min(discrete)
+        unified = bool(rows) and all(row.get("unified") for row in rows.values())
+        if not unified and not (why == "non_accelerator" and hardware.is_apple_silicon()):
+            return None
+        import psutil
+
+        return psutil.virtual_memory().available // 2**20
+    except Exception:
+        logger.debug("Could not read free GPU memory for the Decision API", exc_info = True)
+        return None
+
+
+def _fits_beside(checkpoint) -> bool:
+    need = _footprint_mib(checkpoint)
+    free = _free_mib() if need is not None else None
+    return free is not None and need + _BESIDE_HEADROOM_MIB <= free
+
+
+def _placement(checkpoint) -> tuple[str, str | None]:
+    """(where, why) for a GPU decision model while another model holds the GPU: "beside" it when it fits, else
+    llama.cpp on the "cpu". Raises when neither can serve it."""
+    need = _footprint_mib(checkpoint)
+    free = _free_mib() if need is not None else None
+    outgoing = _loaded
+    if (
+        free is not None
+        and outgoing is not None
+        and outgoing != checkpoint
+        and _is_mlx(checkpoint)
+        and _is_mlx(outgoing)
+    ):
+        # The MLX load evicts the current decision model first, so its memory counts as free.
+        free += _footprint_mib(outgoing) or 0
+    if need is not None and free is not None and need + _BESIDE_HEADROOM_MIB <= free:
+        return "beside", None
+    if _is_native(checkpoint):
+        return (
+            "cpu",
+            "The GPU is busy with another model and this one does not fit beside it; llama.cpp serves it on the CPU.",
+        )
+    if need is None or free is None:
+        detail = "Unsloth Studio cannot tell whether it fits beside the resident chat, image or video model."
+    else:
+        detail = (
+            f"It needs about {need / 1024:.1f} GB beside the resident chat, image or video model, "
+            f"and {free / 1024:.1f} GB is free."
+        )
+    raise Unavailable(
+        409,
+        "gpu_busy",
+        f"{checkpoint.name} cannot load: {detail} Unload that model, or export a GGUF so it can run on the CPU.",
+        retry_after = 1,
+    )
+
+
 def _torch_gpu(checkpoint: Checkpoint) -> bool:
     if _is_mlx(checkpoint) or _is_native(checkpoint):
         return False
@@ -651,8 +751,10 @@ def _auto_keeps_pytorch(checkpoint: Checkpoint, native: Checkpoint) -> str | Non
 
     if _loaded == native and _agent is not None:
         return None
-    if clef_unsupported_reason(wait = False) is not None:
+    if checkpoint.layout == "clef" and clef_unsupported_reason(wait = False) is not None:
         return None
+    if checkpoint.layout == "laya" and _native_gpu() and _training_active():
+        return "A training run is using the GPU."
     if _native_gpu() and _gpu_taken():
         return "Another model is using the GPU."
     if not native.is_local and not is_cached(native) and is_cached(checkpoint):
@@ -1136,7 +1238,12 @@ def _load_mlx(checkpoint: Checkpoint):
         with _state_lock:
             _gpu_load = True
         try:
-            gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
+            gpu_arbiter.acquire_for(
+                gpu_arbiter.DECISIONS,
+                allow_evict = False,
+                beside = _placed_beside(),
+                admit = _beside_admit(checkpoint),
+            )
         except gpu_arbiter.GpuOwnerBusyError:
             raise RuntimeError(_GPU_BUSY.format(checkpoint.name)) from None
     agent = None
@@ -1346,12 +1453,17 @@ def _load_native(checkpoint: Checkpoint):
     # Fetched (pinned revision) before the eviction, so a failed download leaves the resident model serving.
     model, mmproj = _native_files(checkpoint, local_only = False)
     _evict()
-    gpu = _native_gpu()
+    gpu = _native_gpu() and getattr(_load_generation, "placement", None) != "cpu"
     if gpu:
         with _state_lock:
             _gpu_load = True
         try:
-            gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
+            gpu_arbiter.acquire_for(
+                gpu_arbiter.DECISIONS,
+                allow_evict = False,
+                beside = _placed_beside(),
+                admit = _beside_admit(checkpoint),
+            )
         except gpu_arbiter.GpuOwnerBusyError:
             raise NativeError(_GPU_BUSY.format("a decision model through llama.cpp")) from None
     try:
@@ -1388,6 +1500,31 @@ def _load_native(checkpoint: Checkpoint):
 
 
 _GPU_BUSY = "Unload the resident chat, image or video model before serving {} on the GPU."
+_BESIDE_TAKEN = (
+    "Another model took the GPU memory this one was going to use; llama.cpp serves it on the CPU."
+)
+
+
+def _placed_beside() -> bool:
+    return getattr(_load_generation, "placement", None) == "beside"
+
+
+def _beside_admit(checkpoint):
+    """For a beside load, the arbiter's admission check: the placement was priced before the lock, so
+    another model that started loading since, or memory taken meanwhile, refuses it there."""
+    if not _placed_beside():
+        return None
+
+    def admit() -> None:
+        from core.inference import gpu_arbiter
+        from core.inference.gpu_residency import chat_load_in_flight
+
+        loading = chat_load_in_flight() or gpu_arbiter.media_loading_on_gpu()
+        if loading or not _fits_beside(checkpoint):
+            _load_generation.refused = True
+            raise gpu_arbiter.GpuOwnerBusyError(gpu_arbiter.DECISIONS)
+
+    return admit
 
 
 _build_lock = threading.Lock()
@@ -1601,8 +1738,13 @@ def loading_repo_ids() -> tuple[str, ...]:
     return ()
 
 
-def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
+def _load(
+    checkpoint: Checkpoint,
+    unloads: int | None = None,
+    placement: tuple[str, str | None] | None = None,
+) -> None:
     global _agent, _loaded, _device_name, _loading, _failure, _generation, _last_used, _gpu_load
+    global _placement_reason
     started = time.monotonic()
     if unloads is None:
         unloads = _unloads
@@ -1612,13 +1754,24 @@ def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
         logger.info("System One dropped %s: it was unloaded before it loaded", checkpoint.name)
         return
     _load_generation.unloads = unloads
+    _load_generation.placement = placement[0] if placement else None
+    _load_generation.refused = False
     try:
-        agent, device = _load_checkpoint(checkpoint)
+        try:
+            agent, device = _load_checkpoint(checkpoint)
+        except Exception:
+            # The room priced for a beside load was taken before the arbiter admitted it: llama.cpp can
+            # still serve it on the CPU; anything else is priced again on the next call (gpu_busy).
+            if not (_load_generation.refused and _is_native(checkpoint)):
+                raise
+            placement = ("cpu", _BESIDE_TAKEN)
+            _load_generation.placement = "cpu"
+            agent, device = _load_checkpoint(checkpoint)
     except Exception as exc:
         message = f"Could not load {checkpoint.name}: {type(exc).__name__}: {exc}"
         with _state_lock:
             stale = _unloads != unloads
-            if not stale:
+            if not stale and not _load_generation.refused:
                 _failure = (checkpoint, message, time.monotonic() + FAILURE_BACKOFF_S)
             _loading = None
             _gpu_load = False
@@ -1629,10 +1782,12 @@ def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
         return
     finally:
         del _load_generation.unloads
+        _load_generation.refused = False
     with _state_lock:
         stale = _unloads != unloads
         if not stale:
             _agent, _loaded, _device_name = agent, checkpoint, str(getattr(agent, "device", device))
+            _placement_reason = placement[1] if placement else None
             _loading = None
         _failure = None
         _gpu_load = False
@@ -1759,6 +1914,9 @@ def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
         raise Unavailable(400, "api_usage_error", reason)
     if (_is_native(checkpoint) and not _native_gpu()) or not _training_active():
         return
+    # Already serving it off the GPU (placed on the CPU beside a chat model): training does not touch it.
+    if _loaded == checkpoint and _agent is not None and not _holds_gpu():
+        return
     # Clef has no CPU fallback: it waits for the GPU instead of taking it from the run.
     # Only a resident on the GPU: a llama.cpp server on CPU keeps serving during the run.
     if (
@@ -1780,10 +1938,21 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
     # Asked before _state_lock: the training backend takes its own lock.
     _clef_blocked_by_training(checkpoint)
     misplaced = _misplaced()
+    placement = None
+    # An in-flight load of it is joined, not repriced: its own memory would make it look like it no longer fits.
+    in_flight = _loading == checkpoint
+    if (
+        _wants_gpu(checkpoint)
+        and _gpu_taken()
+        and not in_flight
+        and not (_loaded == checkpoint and _agent is not None)
+    ):
+        # Outside _state_lock: pricing it probes the GPU.
+        placement = _placement(checkpoint)
     with _state_lock:
         if _loaded == checkpoint and _agent is not None and not misplaced:
             return None
-        if _wants_gpu(checkpoint):
+        if _wants_gpu(checkpoint) and placement is None and _loading != checkpoint:
             if _gpu_taken():
                 busy = _GPU_BUSY.format(
                     checkpoint.name if _is_mlx(checkpoint) else "a decision model through llama.cpp"
@@ -1799,7 +1968,10 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
         if _loading is not None:
             if _loading != checkpoint:
                 raise Unavailable(
-                    503, "model_loading", f"{_loading.name} is loading", retry_after = 5
+                    503,
+                    "model_loading",
+                    f"{checkpoint.name} loads once {_loading.name} has finished loading",
+                    retry_after = 5,
                 )
             if _loader is not None and _loader.is_alive():
                 return _loader
@@ -1825,7 +1997,10 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
         raise Unavailable(503, "model_loading", f"{checkpoint.name} is downloading", retry_after = 5)
     with _state_lock:
         _loader = threading.Thread(
-            target = _load, args = (checkpoint, unloads), name = "systemone-load", daemon = True
+            target = _load,
+            args = (checkpoint, unloads, placement),
+            name = "systemone-load",
+            daemon = True,
         )
         _loader.start()
         return _loader
@@ -2429,11 +2604,13 @@ def decide(
     questions: dict[str, dict[str, Any]],
     images: list[str] | None = None,
     audio: list[str] | None = None,
+    load_wait: float | None = None,
 ) -> dict[str, Any]:
+    """Seconds to wait on a loading checkpoint before a 503; 0 starts the load and answers now."""
     if not _admission.acquire(blocking = False):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
-        return _route(checkpoint, state, questions, images or None, audio or None)
+        return _route(checkpoint, state, questions, images or None, audio or None, load_wait)
     finally:
         _admission.release()
 
@@ -2444,6 +2621,7 @@ def _route(
     questions,
     images,
     audio = None,
+    load_wait: float | None = None,
 ) -> dict[str, Any]:
     global _fallback_reason
     from utils.systemone_settings import get_backend
@@ -2463,7 +2641,7 @@ def _route(
     try:
         if _is_laya_export(target):
             _refuse_cut_questions(target, questions)
-        return _decide(target, state, questions, images, audio)
+        return _decide(target, state, questions, images, audio, load_wait)
     except NativeContextOverflow as exc:
         # Auto answers on PyTorch only what its longer window can hold, and only from a download already made.
         from .catalog import clef_unsupported_reason
@@ -2479,7 +2657,7 @@ def _route(
         ):
             raise Unavailable(422, "invalid_request_error", str(exc)) from None
         _fallback_reason = "The request is longer than the llama.cpp context."
-        return _decide(checkpoint, state, questions, None)
+        return _decide(checkpoint, state, questions, None, None, load_wait)
     except Unavailable:
         # A llama-server that turned out not to serve decisions: Auto answers this request on PyTorch.
         if not _is_native(target) or get_backend() != "auto" or images or state_images:
@@ -2488,7 +2666,7 @@ def _route(
         if retry == target:
             raise
         _fallback_reason = reason
-        return _decide(retry, state, questions, None)
+        return _decide(retry, state, questions, None, None, load_wait)
 
 
 def _state_has_images(state) -> bool:
@@ -2508,9 +2686,10 @@ def _decide(
     questions: dict[str, dict[str, Any]],
     images: list[str] | None = None,
     audio: list[str] | None = None,
+    load_wait: float | None = None,
 ) -> dict[str, Any]:
     global _last_used, _device_name
-    agent = _agent_for(checkpoint, LOAD_WAIT_S)
+    agent = _agent_for(checkpoint, LOAD_WAIT_S if load_wait is None else load_wait)
     if not _run_lock.acquire(timeout = RUN_WAIT_S):
         raise Unavailable(529, "overloaded", "System One is busy; retry shortly", retry_after = 1)
     try:
@@ -2613,8 +2792,13 @@ def status() -> dict[str, Any]:
         return {
             "loaded_model": _loaded.name if _loaded else None,
             "loaded_backend": _loaded.backend if _loaded else None,
-            # Laya never falls back, so a reason left by an earlier Clef is not its status.
-            "fallback_reason": _fallback_reason if _loaded and _loaded.layout != "laya" else None,
+            # A stock Laya never falls back, so a reason left by an earlier Clef is not its status.
+            "fallback_reason": (_placement_reason if _loaded else None)
+            or (
+                _fallback_reason
+                if _loaded and (_loaded.layout != "laya" or _loaded.is_local)
+                else None
+            ),
             "device": _device_name,
             "holds_gpu": _holds_gpu(),
             "loading_model": _loading.name if _loading else None,
@@ -2625,10 +2809,16 @@ def status() -> dict[str, Any]:
         }
 
 
-def unload(reload_after_training: bool = False) -> bool:
+def unload(reload_after_training: bool = False, only: str | None = None) -> bool:
+    """Drop the resident model and any load in flight; ``only`` leaves it alone unless that model is the one."""
     global _agent, _loaded, _device_name, _failure, _generation, _unloads
     # _state_lock too: a load publishes under it, so it can never land just after this unload.
     with _run_lock, _state_lock:
+        if only is not None and only not in (
+            getattr(_loaded, "name", None),
+            getattr(_loading, "name", None),
+        ):
+            return False
         agent, was_loaded, checkpoint = _agent, _agent is not None, _loaded
         _agent = _loaded = _device_name = None
         _failure = None

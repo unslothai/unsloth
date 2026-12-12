@@ -24,7 +24,6 @@ the binary.
 from __future__ import annotations
 
 import http.client
-import io
 import json
 import os
 import re
@@ -37,7 +36,6 @@ import threading
 import time
 import urllib.request
 import uuid
-import wave
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional
@@ -720,17 +718,8 @@ def _supports_request_path(binary: str) -> bool:
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
     """Wrap decoded float32 mono 16 kHz PCM into an in-memory 16-bit WAV."""
-    import numpy as np
-
-    clipped = np.clip(decoded_audio, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype("<i2")
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(_TARGET_SAMPLE_RATE)
-        w.writeframes(pcm16.tobytes())
-    return buf.getvalue()
+    from core.inference.speech_wav import wav_bytes
+    return wav_bytes(decoded_audio, _TARGET_SAMPLE_RATE)
 
 
 class GgmlSttSidecar:
@@ -1004,6 +993,7 @@ class GgmlSttSidecar:
                     stdin = subprocess.DEVNULL,
                     # Co-located GPU libs on the loader path (WSL system HIP first); secrets scrubbed from child env.
                     env = _whisper_server_child_env(binary),
+                    **windows_hidden_subprocess_kwargs(),
                     # Die with Unsloth (Linux PDEATHSIG, Windows job) so a crash cannot orphan the model server.
                     **child_popen_kwargs(),
                 )
