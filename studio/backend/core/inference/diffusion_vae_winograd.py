@@ -1152,9 +1152,8 @@ def _wait_idle(job: _IdleJob) -> bool:
 def _empty_cache_outside_capture() -> None:
     """``empty_cache`` is process-wide: skipped while a CUDA graph records anywhere (the next spell frees it)."""
     try:
-        from .diffusion_cuda_graph import run_if_capture_idle
-        from .diffusion_cuda_graph import empty_cache_synced
-        run_if_capture_idle(empty_cache_synced)  # peers synced first, as every other release does
+        from .diffusion_cuda_graph import empty_cache_synced, run_if_capture_idle
+        run_if_capture_idle(empty_cache_synced)
     except Exception:  # noqa: BLE001 - memory hand-back is best effort
         pass
 
