@@ -143,6 +143,7 @@ def test_chunk_qkv_weight_and_bias_sharded_and_read_once(monkeypatch):
 
 def test_conversion_cache_validates_tensor_type_and_shape():
     import pytest
+
     tp = _tp()
 
     class _FakeConverter:
@@ -185,6 +186,7 @@ def test_conversion_cache_validates_tensor_type_and_shape():
 
 def test_match_converter_preserves_shared_source_pattern_across_scopes():
     from types import SimpleNamespace
+
     tp = _tp()
 
     vision_conv = SimpleNamespace(
@@ -219,6 +221,7 @@ def test_match_converter_preserves_shared_source_pattern_across_scopes():
 def test_keys_to_ignore_on_load_missing_initialized_via_init_weights():
     from accelerate import init_empty_weights
     from safetensors.torch import save_file
+
     tp = _tp()
 
     class _LayerScale(nn.Module):
