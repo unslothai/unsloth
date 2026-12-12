@@ -1753,6 +1753,47 @@ def applies_prefix_seg_info(forward):
 _WINDOW_MASK_CACHE: dict = {}
 
 
+def _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset) -> Tensor:
+    q_pos = torch.arange(q_offset, q_offset + q_len, device = device)
+    k_pos = torch.arange(k_len, device = device)
+    mask = k_pos[None, :] <= q_pos[:, None]
+    if sliding_window is not None:
+        mask = mask & (k_pos[None, :] >= (q_pos[:, None] - (sliding_window - 1)))
+    return mask[None, None, :, :]
+
+
+def _capturing_cuda_graph(device) -> bool:
+    return torch.device(device).type == "cuda" and torch.cuda.is_current_stream_capturing()
+
+
+try:
+    from torch.backends.cuda import (
+        SDPAParams as _SDPAParams,
+        can_use_efficient_attention as _can_use_efficient_attention,
+        can_use_flash_attention as _can_use_flash_attention,
+    )
+    from torch.nn.attention.bias import CausalBias as _CausalBias, causal_lower_right
+except Exception:
+    _CausalBias = None
+
+
+def _lower_right_causal_bias(Q, K, V, enable_gqa, dropout_p):
+    """Eager CUDA suffix whose queries are K's last rows: a lower right CausalBias keeps Flash and
+    mem-efficient SDPA eligible and allocates no (q_len, k_len) mask. None when neither kernel takes
+    the call (the bias would materialise the mask anyway) or when traced / captured (unsupported)."""
+    if _CausalBias is None or not Q.is_cuda or torch.compiler.is_compiling():
+        return None
+    if torch.cuda.is_current_stream_capturing() or _ring_attention_active():
+        return None
+    try:
+        params = _SDPAParams(Q, K, V, None, float(dropout_p or 0.0), False, bool(enable_gqa))
+        if not (_can_use_flash_attention(params) or _can_use_efficient_attention(params)):
+            return None
+    except Exception:
+        return None
+    return causal_lower_right(Q.shape[-2], K.shape[-2])
+
+
 def _windowed_causal_mask(
     q_len: int,
     k_len: int,
@@ -1763,6 +1804,14 @@ def _windowed_causal_mask(
     """Causal band mask (1, 1, q_len, k_len), cached and shared: callers must not mutate it."""
     if q_offset is None:
         q_offset = k_len - q_len
+    if torch.compiler.is_compiling():
+        # Traced: a cached hit guards on its Python params, which specialises dynamic suffix and decode
+        # lengths (marked dims then raise). Square prefill keeps the one mask shared by all layers.
+        if q_offset != 0 or q_len != k_len:
+            return _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset)
+    elif _capturing_cuda_graph(device):
+        # A capture must own its mask: replay reads the address, and the cache drops it on a shape change.
+        return _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset)
     params = (q_len, k_len, sliding_window, q_offset)
     entry = _WINDOW_MASK_CACHE.get(device)
     if entry is not None and entry["params"] == params and _cache_hit(entry):
@@ -1770,12 +1819,7 @@ def _windowed_causal_mask(
     # Drop the outgoing mask first so a shape change does not peak a whole mask higher.
     _WINDOW_MASK_CACHE.pop(device, None)
     entry = None
-    q_pos = torch.arange(q_offset, q_offset + q_len, device = device)
-    k_pos = torch.arange(k_len, device = device)
-    mask = k_pos[None, :] <= q_pos[:, None]
-    if sliding_window is not None:
-        mask = mask & (k_pos[None, :] >= (q_pos[:, None] - (sliding_window - 1)))
-    mask = mask[None, None, :, :]
+    mask = _build_windowed_causal_mask(q_len, k_len, sliding_window, device, q_offset)
     _WINDOW_MASK_CACHE[device] = {
         "params": params,
         "mask": mask,
@@ -3033,9 +3077,22 @@ def _run_attention(
                     q_offset_local == 0 or q_len_local == 1
                 )
                 if windowed or not native:
-                    local_mask = _windowed_causal_mask(
-                        q_len_local, k_len_local, sliding_window, Q.device, q_offset_local
-                    )
+                    if (
+                        not windowed
+                        and not torch.compiler.is_compiling()
+                        and q_offset_local + q_len_local == k_len_local
+                    ):
+                        local_mask = _lower_right_causal_bias(
+                            Q,
+                            K,
+                            V,
+                            config.n_groups != 1,
+                            sdpa_kwargs.get("dropout_p", 0.0),
+                        )
+                    if local_mask is None:
+                        local_mask = _windowed_causal_mask(
+                            q_len_local, k_len_local, sliding_window, Q.device, q_offset_local
+                        )
             elif local_mask is None and sliding_window is not None and k_len_local > sliding_window:
                 # SDPA's is_causal has no window, so build the windowed mask explicitly.
                 local_mask = _windowed_causal_mask(
@@ -3065,6 +3122,7 @@ def _run_attention(
             use_sdpa_gqa
             and (not requires_grad)
             and isinstance(local_mask, torch.Tensor)
+            and not (_CausalBias is not None and isinstance(local_mask, _CausalBias))
             and local_mask.dim() >= 3
             and local_mask.shape[0] > 1
         ):

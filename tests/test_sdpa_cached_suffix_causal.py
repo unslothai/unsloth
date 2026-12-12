@@ -268,3 +268,146 @@ def test_hot_paths_build_no_mask(monkeypatch, n_groups, q_len, k_len, window, kw
     assert seen == [kwargs]
     ref = _ref_attention(Q, K, V, n_groups, k_len - q_len, k_len, window)
     torch.testing.assert_close(out, ref, rtol = 0, atol = 1e-12)
+
+
+@pytest.mark.parametrize("training", [False, True])
+@pytest.mark.parametrize("window", [None, 4])
+def test_compiled_suffix_keeps_marked_lengths_dynamic(training, window):
+    # A cached mask makes the trace guard on its Python params: marked dims then raise.
+    from torch._dynamo.backends.registry import lookup_backend
+
+    torch._dynamo.reset()
+    ad._WINDOW_MASK_CACHE.clear()
+    graphs = []
+    aot = lookup_backend("aot_eager")
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return aot(gm, example_inputs)
+
+    def forward(Q, K, V):
+        return _dispatch(Q, K, V, 1, K.shape[-2], window, training = training)
+
+    compiled = torch.compile(forward, backend = backend, fullgraph = True, dynamic = True)
+    try:
+        with torch.set_grad_enabled(training):
+            forward(*_qkv(3, 11, 1, requires_grad = training))
+            for q_len, k_len in ((3, 11), (3, 11), (4, 13), (5, 17)):
+                Q, K, V = _qkv(q_len, k_len, 1, requires_grad = training)
+                for t in (Q, K, V):
+                    torch._dynamo.mark_dynamic(t, 2)
+                out = compiled(Q, K, V)
+                ref = _ref_attention(Q, K, V, 1, k_len - q_len, k_len, window)
+                torch.testing.assert_close(out, ref, rtol = 0, atol = 1e-12)
+                if training:
+                    got = torch.autograd.grad(out.sum(), (Q, K, V))
+                    want = torch.autograd.grad(ref.sum(), (Q, K, V))
+                    for a, b in zip(got, want):
+                        torch.testing.assert_close(a, b, rtol = 0, atol = 1e-10)
+    finally:
+        torch._dynamo.reset()
+        ad._WINDOW_MASK_CACHE.clear()
+    assert len(graphs) <= 2
+
+
+@pytest.mark.skipif(getattr(ad, "_CausalBias", None) is None, reason = "torch has no CausalBias")
+def test_lower_right_bias_matches_the_dense_suffix_mask():
+    cpu = torch.device("cpu")
+    for q_len, k_len in ((3, 11), (1, 7), (5, 5)):
+        bias = ad.causal_lower_right(q_len, k_len)
+        dense = ad._build_windowed_causal_mask(q_len, k_len, None, cpu, k_len - q_len)
+        assert torch.equal(bias._materialize(cpu), dense[0, 0])
+    # Off CUDA (no Flash / mem-efficient kernel to keep) the dense mask stays.
+    Q, K, V = _qkv(3, 11, 1)
+    assert ad._lower_right_causal_bias(Q, K, V, False, 0.0) is None
+
+
+_needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+
+
+def _cuda_qkv(
+    q_len,
+    k_len,
+    n_groups,
+    dtype,
+    requires_grad = False,
+):
+    torch.manual_seed(3)
+    n_heads, head_dim = 4, 64
+    shapes = ((n_heads, q_len), (n_heads // n_groups, k_len), (n_heads // n_groups, k_len))
+    return [
+        torch.randn(2, h, n, head_dim, device = "cuda", dtype = dtype).requires_grad_(requires_grad)
+        for h, n in shapes
+    ]
+
+
+@_needs_cuda
+@pytest.mark.parametrize("n_groups", [1, 2])
+@pytest.mark.parametrize("training", [False, True])
+def test_cuda_flash_only_rectangular_suffix(n_groups, training):
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    if not torch.backends.cuda.is_flash_attention_available():
+        pytest.skip("no Flash SDPA in this build")
+    Q, K, V = _cuda_qkv(3, 11, n_groups, torch.float16, requires_grad = training)
+    with sdpa_kernel(SDPBackend.FLASH_ATTENTION), torch.set_grad_enabled(training):
+        try:
+            out = _dispatch(Q, K, V, n_groups, 11, None, training = training)
+        except RuntimeError as error:
+            if "No available kernel" in str(error) and torch.cuda.get_device_capability() < (8, 0):
+                pytest.skip("Flash SDPA needs SM80+")
+            raise
+        ref = _ref_attention(*(t.double().cpu() for t in (Q, K, V)), n_groups, 8, 11)
+        torch.testing.assert_close(out.double().cpu(), ref, rtol = 0, atol = 2e-3)
+        if training:
+            out.float().sum().backward()
+            assert all(torch.isfinite(t.grad).all() for t in (Q, K, V))
+
+
+@_needs_cuda
+@pytest.mark.parametrize("window", [None, 4])
+@pytest.mark.parametrize("filled", [11, 9])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_cuda_suffix_matches_reference(window, filled, dtype):
+    ad._WINDOW_MASK_CACHE.clear()
+    Q, K, V = _cuda_qkv(3, 11, 2, dtype, requires_grad = True)
+    out = _dispatch(Q, K, V, 2, filled, window, training = True)
+    ref_in = [t.detach().double().cpu().requires_grad_(True) for t in (Q, K, V)]
+    ref = _ref_attention(*ref_in, 2, filled - 3, filled, window)
+    tol = 2e-3 if dtype == torch.float16 else 1e-4
+    torch.testing.assert_close(out.double().cpu(), ref, rtol = 0, atol = tol)
+    grad = torch.randn_like(ref)
+    got = torch.autograd.grad(out, (Q, K, V), grad.to(out))
+    want = torch.autograd.grad(ref, ref_in, grad)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a.double().cpu(), b, rtol = 0, atol = 10 * tol)
+    ad._WINDOW_MASK_CACHE.clear()
+
+
+@_needs_cuda
+@pytest.mark.parametrize("window", [None, 4])
+def test_cuda_graph_capture_owns_its_suffix_mask(window):
+    # Replay reads the captured mask's address; a later shape must not free it.
+    ad._WINDOW_MASK_CACHE.clear()
+    Q, K, V = _cuda_qkv(3, 11, 1, torch.float16)
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.no_grad(), torch.cuda.stream(side):
+        for _ in range(3):
+            _dispatch(Q, K, V, 1, 9, window)
+    torch.cuda.current_stream().wait_stream(side)
+    graph = torch.cuda.CUDAGraph()
+    with torch.no_grad(), torch.cuda.graph(graph):
+        out = _dispatch(Q, K, V, 1, 9, window)
+    with torch.no_grad():
+        for _ in range(3):
+            # A new shape evicts the cache; scribble over freed memory before replaying.
+            _dispatch(*_cuda_qkv(4, 13, 1, torch.float16), 1, 13, window)
+            junk = torch.zeros(64 << 20, dtype = torch.uint8, device = "cuda")
+            del junk
+            for t in (Q, K, V):
+                t.normal_()
+            graph.replay()
+            ref = _dispatch(Q, K, V, 1, 9, window)
+            torch.testing.assert_close(out, ref, rtol = 0, atol = 2e-3)
+    ad._WINDOW_MASK_CACHE.clear()
