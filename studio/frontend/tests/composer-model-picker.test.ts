@@ -24,6 +24,7 @@ import {
   SECTION_LABEL,
   localSection,
   mergeChanged,
+  normalizePathId,
   orderBySection,
   pickerAlignOffset,
   pickerDropOffset,
@@ -34,6 +35,7 @@ import {
   quantUpdateCachePath,
   readBounded,
   repoSection,
+  rowMatchesCheckpoint,
   sectionsHaveRows,
   sliderLevels,
   sliderValue,
@@ -2735,4 +2737,50 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     /isShadowedByActiveCacheRow\(\s*lora,\s*inventory\.cachedGguf,\s*inventory\.cachedModels/,
   );
   assert.match(pickerSrc, /normalizePathId\(/);
+});
+
+test("normalizePathId preserves literal backslashes and case in POSIX paths while keeping Windows and root-slash behavior", () => {
+  const posixBackslash = String.raw`/mnt/models/Foo\Bar`;
+  const posixSlash = "/mnt/models/foo/bar";
+
+  assert.equal(normalizePathId(posixBackslash), posixBackslash);
+  assert.equal(normalizePathId(`${posixBackslash}/`), posixBackslash);
+  assert.notEqual(normalizePathId(posixBackslash), normalizePathId(posixSlash));
+
+  const rows = [
+    row({ key: "bs", id: posixBackslash, kind: "local", section: "custom" }),
+    row({ key: "sl", id: posixSlash, kind: "local", section: "custom" }),
+  ];
+
+  assert.deepEqual(
+    dedupeRows(rows).map((r) => r.key),
+    ["bs", "sl"],
+  );
+
+  assert.equal(rowMatchesCheckpoint(rows[0], posixBackslash), true);
+  assert.equal(rowMatchesCheckpoint(rows[0], posixSlash), false);
+  assert.equal(rowMatchesCheckpoint(rows[1], posixBackslash), false);
+  assert.equal(rowMatchesCheckpoint(rows[1], posixSlash), true);
+  assert.equal(findChosenRow(rows, posixBackslash)?.key, "bs");
+  assert.equal(findChosenRow(rows, posixSlash)?.key, "sl");
+
+  // Windows drive and backslash UNC paths continue to normalize case- and separator-insensitively.
+  assert.equal(
+    normalizePathId("C:\\Models\\Qwen"),
+    normalizePathId("c:/models/qwen/"),
+  );
+  assert.equal(normalizePathId("C:\\"), normalizePathId("c:/"));
+  assert.equal(
+    normalizePathId("\\\\server\\share\\Model"),
+    normalizePathId("\\\\SERVER\\Share\\model\\"),
+  );
+  assert.equal(
+    normalizePathId("\\\\server\\share\\Model"),
+    "//server/share/model",
+  );
+
+  // All-slash POSIX paths are preserved verbatim without collapsing.
+  assert.equal(normalizePathId("/"), "/");
+  assert.equal(normalizePathId("//"), "//");
+  assert.equal(normalizePathId("///"), "///");
 });

@@ -295,7 +295,10 @@ export function normalizePathId(value: string | null | undefined): string {
   if (!trimmed) {
     return "";
   }
-  if (WINDOWS_PATH_LIKE.test(trimmed) || trimmed.includes("\\")) {
+  if (
+    WINDOWS_PATH_LIKE.test(trimmed) ||
+    (!trimmed.startsWith("/") && trimmed.includes("\\"))
+  ) {
     const slashed = trimmed.replaceAll("\\", "/");
     const withoutTrailing =
       slashed.length > 1 && !/^[a-zA-Z]:\/$/.test(slashed)
@@ -304,7 +307,7 @@ export function normalizePathId(value: string | null | undefined): string {
     return withoutTrailing.toLowerCase();
   }
   if (trimmed.startsWith("/")) {
-    return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+    return /^\/+$/.test(trimmed) ? trimmed : trimmed.replace(/\/+$/, "");
   }
   return trimmed.toLowerCase();
 }
