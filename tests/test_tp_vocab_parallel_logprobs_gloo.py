@@ -621,9 +621,6 @@ def _case_masked_hidden(rank, world, tmp):
 
 
 def _case_full_weight(rank, world, tmp, head):
-    """vocab_parallel_full_weight (the dense fallback): under no_grad / inference_mode one row gather gives the
-    row-major whole weight; with grad the transposed gather keeps its column-major whole weight and hands this rank
-    its rows column-major, so downstream GEMMs and LoRA grads stay bitwise."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
