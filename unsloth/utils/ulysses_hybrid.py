@@ -9,6 +9,7 @@ import builtins
 import functools
 import inspect
 import os
+import weakref
 
 import torch
 import torch.distributed as dist
@@ -723,6 +724,31 @@ def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
     return mask.masked_fill_(allowed.logical_not_(), torch.finfo(dtype).min)[None, None]
 
 
+def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
+    """CPU sdpa keeps each layer's [T, T] mask alive until backward; layers of one forward can share one. Only
+    the geometry-only mask (no documents) during an eager, grad-enabled forward."""
+    return (
+        implementation == "sdpa"
+        and query.device.type == "cpu"
+        and cu_seqlens is None
+        and torch.is_grad_enabled()
+        and not torch.is_inference_mode_enabled()
+        and not torch.compiler.is_compiling()
+    )
+
+
+def _shared_window_mask(owner, total, query, window):
+    """The mask an earlier layer built for the same length, device, dtype and window while backward still holds
+    it, else a fresh one. Only a weak reference is kept, so no [T, T] tensor outlives its graph."""
+    key = (total, query.device, query.dtype, window)
+    cached = getattr(owner, "_window_mask", None)
+    mask = cached[1]() if cached is not None and cached[0] == key else None
+    if mask is None:
+        mask = _whole_sequence_mask(total, query.device, query.dtype, window, None)
+        owner._window_mask = (key, weakref.ref(mask))
+    return mask
+
+
 # Masked sdpa past this many tokens runs in query chunks, not one [T, T] mask (12 GiB at 64K in 16-bit).
 _DENSE_MASK_MAX_TOKENS = 8192
 # Elements of one chunk's [rows, keys] mask: 384 MiB at 16-bit (bool plus the additive mask).
@@ -934,6 +960,7 @@ def _ulysses_hf_attention(
     implementation,
     packed_seq_lengths = None,
     caller_lengths = None,
+    _mask_owner = None,
     **kwargs,
 ):
     """Ulysses around the model's own attention function: q / k / v go from sequence shards to head shards,
@@ -1007,11 +1034,12 @@ def _ulysses_hf_attention(
         # Long sdpa sequences run in query chunks (no [T, T] mask); eager and short ones keep the dense mask.
         chunk_rows = _mask_chunk_rows(implementation, total)
         # No data-dependent padding check here: it graph-broke compiled packed attention.
-        mask = (
-            None
-            if chunk_rows
-            else _whole_sequence_mask(total, query.device, query.dtype, window, cu_seqlens)
-        )
+        if chunk_rows:
+            mask = None
+        elif _mask_owner is not None and _shares_window_mask(implementation, query, cu_seqlens):
+            mask = _shared_window_mask(_mask_owner, total, query, window)
+        else:
+            mask = _whole_sequence_mask(total, query.device, query.dtype, window, cu_seqlens)
     if chunk_rows:
         out = _chunked_masked_attention(
             shard,
@@ -1107,6 +1135,7 @@ def _ulysses_attention_wrapper(current, implementation, get_cp_manager):
             group = manager.group,
             attention_fn = current,
             implementation = implementation,
+            _mask_owner = manager,
             caller_lengths = _caller_pad_lengths(
                 manager, query.shape[0], query.shape[2] * manager.size
             ),
