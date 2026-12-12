@@ -985,5 +985,5 @@ def test_unpack_writes_checkpoint_words_without_dense_codes(sym, monkeypatch):
     assert ip.int4_repack_(words, qs) == "tinygemm"
     got, peak = _peak_mib(lambda: ip.int4_unpack(words, qs))
     assert got.dtype == torch.int32 and got.is_contiguous() and torch.equal(got, checkpoint)
-    # Only the output: the int8 codes plus their int32 cast took about 11x the words.
+    # Output only: dense int8 codes plus their int32 cast would be ~11x the words.
     assert peak <= 1.5 * words.nbytes / 2**20, peak

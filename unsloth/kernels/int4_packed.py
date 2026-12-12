@@ -612,7 +612,7 @@ def _dequant_repacked_kernel(
     R: tl.constexpr,  # tiles along K per program
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
-    WORDS: tl.constexpr,  # store checkpoint-layout int32 words (8 codes, low nibble first) instead of weights
+    WORDS: tl.constexpr,
     IDX64: tl.constexpr,  # int64 offsets, only when a tensor spans past int32 (one variant per width)
 ):
     # One program: tile row tn, R tiles along K, written as [TN, R * TK] contiguous rows.
