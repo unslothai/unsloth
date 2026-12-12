@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Rebuilding a replicated table from row chunks (native FSDP2 sharded loading) gathers it in slices. The
-receive buffers of one slice, every rank's piece together, stay within _GATHER_SLICE_BYTES (at least one row
-per rank): sizing the slice per rank held world x the budget next to the full table. Output is exact."""
+"""Sharded-load table rebuild: one slice's receive buffers, all ranks together, stay within
+_GATHER_SLICE_BYTES (at least one row per rank), and the output is exact."""
 
 import multiprocessing
 import os

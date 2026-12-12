@@ -1113,8 +1113,7 @@ def _full_from_chunks(
     size = math.ceil(rows / world)
     tail = tuple(info["shape"][1:])
     row_bytes = max(1, math.prod(tail) * local.element_size())
-    # The whole slice gather (world pieces) fits in about _GATHER_SLICE_BYTES, not each rank's piece: 8 ranks held
-    # 8 x 64 MiB of receive buffers per slice next to the full table. At least one row per rank.
+    # Budget the world pieces together, not each rank's piece (8 ranks held 8 x 64 MiB beside the full table).
     step = max(1, min(size, _GATHER_SLICE_BYTES // (row_bytes * world))) if size else 1
     comm = local.device  # the group's device: every slice is gathered there
     target = comm if device is None else torch.device(device)
@@ -1128,9 +1127,9 @@ def _full_from_chunks(
         _release_cached(comm)
     full = torch.empty((rows,) + tail, dtype = local.dtype, device = target)
     group = mesh.get_group()
-    # NCCL's list all_gather receives into a flat buffer of its own, then copies out: gather straight into one.
+    # NCCL's list all_gather stages through its own flat buffer: gather straight into one.
     packed = comm.type == "cuda" and "nccl" in str(dist.get_backend(group))
-    # all_gather_single: the newer name (torch 2.14 deprecates all_gather_into_tensor).
+    # torch 2.14 deprecates all_gather_into_tensor for all_gather_single.
     gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
     for start in range(0, size, step):
         n = min(step, size - start)
