@@ -6841,8 +6841,11 @@ def _checkpoint_aliases(
                         parts[part][expert] = key
             elif converted in converters_by_source:
                 matched_conv = _match_converter(converters_by_source[converted], new, prefix)
-                if matched_conv is not None:
-                    conv_groups.setdefault(new, (matched_conv, []))[1].append((converted, key))
+                if matched_conv is None:
+                    raise _TensorByTensorUnsupported(
+                        f"Unsloth: cannot resolve all weight converter targets for '{new}'."
+                    )
+                conv_groups.setdefault(new, (matched_conv, []))[1].append((converted, key))
         elif new != key:
             out.setdefault(new, key)
     for name, parts in stacks.items():
@@ -6885,8 +6888,6 @@ def _is_chunk_dim0_converter(conv):
 
 def _match_converter(candidates, renamed_key, base_prefix):
     """Select the converter whose scope_prefix and target_patterns[0] match renamed_key."""
-    if len(candidates) == 1:
-        return candidates[0]
     matched = []
     for conv in candidates:
         scope = getattr(conv, "scope_prefix", None)

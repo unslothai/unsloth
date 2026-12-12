@@ -198,6 +198,9 @@ def test_match_converter_preserves_shared_source_pattern_across_scopes():
         target_patterns = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
     )
     candidates = [vision_conv, audio_conv]
+    # Only the vision converter survived filtering; audio needs an additional transpose.
+    assert tp._match_converter([vision_conv], "audio_tower.attention.q_proj.weight", None) is None
+    assert tp._match_converter([vision_conv], "vision_model.self_attn.q_proj.weight", None) is None
 
     assert (
         tp._match_converter(candidates, "vision_model.layer.0.attention.q_proj.weight", None)
