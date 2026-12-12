@@ -672,6 +672,8 @@ def score_completion_logps(
     if callable(get_head):
         head = get_head()
     vocab = getattr(getattr(head, "weight", None), "shape", (None,))[0]
+    # A head padded past unpadded_vocab_size: the padding rows are not tokens, so scores normalize over the logical vocab.
+    logical = _logical_head_vocab(model, vocab)
     # Only the columns from each chunk's earliest predicting position on reach the head (logits_to_keep), so the
     # teacher's logits memory and head FLOPs scale with the completion, not the prompt. The chunk size stays sized by
     # the full length, so a chunk's peak never exceeds a full-width one's even when its rows are all long.
@@ -789,9 +791,12 @@ def score_completion_logps(
                 del hidden, token
                 continue
             SCORING_ROUTES["logits"] += 1
-            if vocab is not None and logits.shape[-1] != vocab:
+            if logical != vocab and logits.shape[-1] == vocab:
+                # The forward kept the padding columns: drop them before log_softmax (a view, no copy).
+                logits = logits[..., :logical]
+            if vocab is not None and logits.shape[-1] != logical:
                 raise RuntimeError(
-                    f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
+                    f"Unsloth: distillation scoring expected logits over {logical} tokens, but the forward "
                     f"returned a last dimension of {logits.shape[-1]}."
                 )
             # A forward ignoring logits_to_keep returns all span columns: index from the real width.
@@ -848,15 +853,37 @@ def _autocast_dtype(trainer):
     return None
 
 
+def _logical_head_vocab(model, rows):
+    """``rows`` (the head's output rows), or ``unpadded_vocab_size`` when the head is padded past it."""
+    if rows is None:
+        return None
+    try:
+        from .rl_replacements import _unsloth_head_logical_vocab
+
+        # teacher_model = "base" holds no modules: its config is the student's.
+        return _unsloth_head_logical_vocab(
+            _unwrap(model.__dict__.get("_unsloth_student", model)), rows
+        )
+    except Exception:
+        return rows
+
+
 def _vocab_size(model):
+    """The logical vocab size: ``unpadded_vocab_size`` when the config pads the head past it, else ``vocab_size``."""
     config = getattr(model, "config", None)
     if config is None:
         # A PEFT model forwards its config; read the causal LM it wraps when the wrapper does not.
         config = getattr(getattr(getattr(model, "base_model", None), "model", None), "config", None)
     try:
-        return config.get_text_config().vocab_size
+        text_config = config.get_text_config()
     except Exception:
-        return getattr(config, "vocab_size", None)
+        text_config = config
+    vocab = getattr(text_config, "vocab_size", None)
+    for holder in (config, text_config):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and type(vocab) is int and 0 < unpadded < vocab:
+            return unpadded
+    return vocab
 
 
 def grpo_check_sampler_kl(trainer):
