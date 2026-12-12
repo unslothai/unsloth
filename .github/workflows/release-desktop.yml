@@ -2175,9 +2175,7 @@ jobs:
   virustotal-scan:
     # Not "post-publish": by default the assets are uploaded to a draft.
     name: VirusTotal release asset scan
-    # Only prepare-version so this takes its runner while the release builds. With
-    # `needs: publish-release` it was queued only after publishing, behind whatever CI had
-    # piled up by then. "Wait for the published release" below restores that gate.
+    # Not `needs: publish-release`: that queued it behind CI after publishing. The wait step gates instead.
     needs: [prepare-version]
     runs-on: ubuntu-latest
     # A missing secret, a VirusTotal outage or quota exhaustion must not fail
@@ -2185,7 +2183,6 @@ jobs:
     continue-on-error: true
     # The wait for publish-release (120 min job timeout) plus the scan itself.
     timeout-minutes: 160
-    # Read-only: the waiter reads this run's job list. Still no release (write) token.
     permissions:
       contents: read
       actions: read
@@ -2195,8 +2192,6 @@ jobs:
         with:
           egress-policy: audit
 
-      # Replaces `needs: publish-release` and must be at least as strict: nothing is downloaded,
-      # and nothing reaches VirusTotal, unless publishing succeeded.
       - name: Wait for the published release
         env:
           GH_TOKEN: ${{ github.token }}

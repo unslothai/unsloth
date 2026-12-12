@@ -863,8 +863,6 @@ class TestWorkflowOrdering:
         return argv[argv.index("scripts/virustotal_scan.py") + 1 :]
 
     def test_the_scan_is_its_own_job_gated_on_publish_release(self):
-        # It queues beside the build so it is not stuck behind CI once publishing ends; the
-        # wait step is then the only gate, so it must name publish-release and run first.
         job = self._scan_job()
         assert job["needs"] == ["prepare-version"]
         names = [step.get("name") for step in job["steps"]]
