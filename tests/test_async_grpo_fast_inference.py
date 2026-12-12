@@ -1130,7 +1130,6 @@ def test_a_reload_that_fails_after_registering_does_not_leave_the_new_version_in
         )
     assert error.value.code == 400
     (slot,) = set(engine.added_loras)
-    # The rollback must reach the engine with the previous version, not touch the half written one.
     assert registry == {slot: "/tmp/v1"}
 
 
