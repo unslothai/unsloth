@@ -1104,8 +1104,8 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
         if torch.unique(flat[:1024]).numel() > 768:
             return None
         unique, inverse = torch.unique(flat, return_inverse = True)
-        # Half the rows or fewer: the compact rows sit next to the output on the GPU for one gather.
-        if unique.numel() * 2 > ids.numel():
+        # Same 3/4 bar as the sample, so a batch that passed it is rarely sorted only to be declined.
+        if unique.numel() * 4 > ids.numel() * 3:
             return None
         rows = torch.nn.Embedding.forward(module, unique).to(target)
         out = rows.index_select(0, inverse.to(target))
