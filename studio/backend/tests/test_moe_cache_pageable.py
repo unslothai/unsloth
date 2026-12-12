@@ -542,6 +542,37 @@ def test_a_user_copy_switch_decides_whether_the_prompt_cache_gives_way(
     assert _rocm_cache_env.get(name) == value
 
 
+@pytest.mark.parametrize("mlock_extra", [False, True], ids = ["no_extras", "mlock_extra"])
+@pytest.mark.parametrize(
+    "keep_resident, no_reserve",
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids = ["defaults", "keep_resident", "no_reserve", "both"],
+)
+def test_a_lowered_prompt_cache_always_launches_the_copy(
+    tmp_path, _rocm_cache_env, monkeypatch, keep_resident, no_reserve, mlock_extra
+):
+    # Lowering the prompt cache buys room for the copy, so a lowered launch never skips it.
+    import utils.model_memory_settings as memory_settings
+
+    _windows_hip(monkeypatch)
+    monkeypatch.setattr(
+        memory_settings,
+        "capture_model_memory_settings",
+        lambda publish: (keep_resident, no_reserve),
+    )
+    kwargs = {"extra_args": ["--mlock"]} if mlock_extra else {}
+    half_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch, **kwargs)
+    lowered_cells = 0
+    ram_steps = (half_mib - full_mib // 4, half_mib, half_mib + full_mib // 4)
+    for step, avail_mib in enumerate(ram_steps):
+        _rocm_cache_env.clear()
+        backend, cmd, size = _planned(tmp_path, f"ram{step}", avail_mib = avail_mib, **kwargs)
+        if int(size) < full_mib:
+            lowered_cells += 1
+            _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
+    assert lowered_cells, (full_mib, half_mib)
+
+
 def test_tensor_spill_omits_the_cache_and_its_copy_from_the_peak(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
