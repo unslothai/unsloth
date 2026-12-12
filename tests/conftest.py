@@ -239,10 +239,15 @@ def _main_torch_threads_reasserted():
         set_num_threads(count)
 
 
+_Thread = (
+    threading.Thread
+)  # bound now: a test's monkeypatched threading.Thread may still be in place at teardown
+
+
 def _fresh_thread_torch_threads(torch) -> int:
     """The count a newly started thread takes: ATen's process-wide value, which the main thread cannot read."""
     out = []
-    probe = threading.Thread(target = lambda: out.append(torch.get_num_threads()))
+    probe = _Thread(target = lambda: out.append(torch.get_num_threads()))
     probe.start()
     probe.join()
     return out[0] if out else -1
