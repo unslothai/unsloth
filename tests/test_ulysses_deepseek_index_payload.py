@@ -19,7 +19,9 @@ from unsloth.utils import ulysses_deepseek as UD
 
 def _spawn(fn, world, *args):
     if "fork" not in mp.get_all_start_methods():
-        pytest.skip("needs the fork start method")
+        pytest.skip(
+            reason = "ranks are forked so each does not re-import unsloth; no fork on this platform"
+        )
     with tempfile.TemporaryDirectory() as d:
         mp.start_processes(
             _entry,
