@@ -89,6 +89,13 @@ def _case_buckets(rank, world, tmp):
             out["max_staging"] = max(out["max_staging"], tensor.numel() * tensor.element_size())
         return real(tensor, *args, **kwargs)
 
+    real_copy = torch._foreach_copy_
+    out["foreach_copies"], out["grads_kept"] = 0, True
+
+    def counting_copy(dst, src, *args, **kwargs):
+        out["foreach_copies"] += 1
+        return real_copy(dst, src, *args, **kwargs)
+
     for step in range(2):
         ids = torch.randint(
             0, vocab, (2, 6), generator = torch.Generator().manual_seed(100 * step + rank)
@@ -99,11 +106,15 @@ def _case_buckets(rank, world, tmp):
             ddp(input_ids = ids, labels = ids, use_cache = False).loss.backward()
             if i == 0:
                 grads_of = {id(p.grad) for _, p in epn._ep_params(model) if p.grad is not None}
-                dist.all_reduce = probe
+                before = {k: p.grad for k, p in epn._ep_params(model) if p.grad is not None}
+                dist.all_reduce, torch._foreach_copy_ = probe, counting_copy
                 try:
                     epn.ep_sync_expert_grads(model)
                 finally:
-                    dist.all_reduce = real
+                    dist.all_reduce, torch._foreach_copy_ = real, real_copy
+                out["grads_kept"] &= all(
+                    p.grad is before[k] for k, p in epn._ep_params(model) if k in before
+                )
             else:
                 _one_buffer_sum(epn, model)
             grads = {k: p.grad.clone() for k, p in epn._ep_params(model) if p.grad is not None}
@@ -194,5 +205,6 @@ def test_replica_sum_in_bounded_buckets_is_bitwise_the_one_buffer_sum():
             assert step["expert_grads"] > 0 and step["grads_equal"] and step["params_equal"], step
             assert step["largest_grad"] > CAP, step  # an oversized stack is reduced in place
         assert r["in_place"] > 0, r
+        assert r["foreach_copies"] > 0 and r["grads_kept"], r
         assert 0 < r["max_staging"] <= CAP, r["max_staging"]
         assert r["none_grad_kept"] and r["others_summed"], r

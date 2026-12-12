@@ -8583,9 +8583,9 @@ def _dp_average(params, mesh):
     """Averages grads over dp (one all-reduce per dtype/device bucket); a param with grads on only
     some replicas gets zeros first, so buckets match; params with no grad stay None."""
     import torch.distributed as dist
-    from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
+    from torch._utils import _flatten_dense_tensors
 
-    from .ep_native import _REPLICA_BUCKET_BYTES, _replica_buckets
+    from .ep_native import _REPLICA_BUCKET_BYTES, _copy_reduced_bucket, _replica_buckets
 
     params = [p for p in params if p.requires_grad]
     if not params:
@@ -8623,10 +8623,8 @@ def _dp_average(params, mesh):
                 flat = flat.float()
             dist.all_reduce(flat, group = group)
             flat.div_(n)
-            for t, value in zip(tensors, _unflatten_dense_tensors(flat, tensors)):
-                t.copy_(value)
-            # A view of flat in value would keep it alive beside the next bucket's buffer.
-            del flat, value
+            _copy_reduced_bucket(tensors, flat)
+            del flat
 
 
 def _dp_sync_before_step(sync, optimizer, args, kwargs):
