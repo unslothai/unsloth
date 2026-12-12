@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm training worker env: hipBLASLt for measured-faster configs, or when explicitly requested.
-
-Windows ROCm torch ignores the runtime BLAS setter, so only TORCH_BLAS_PREFER_HIPBLASLT set before torch loads works.
-"""
+"""Windows ROCm worker env for hipBLASLt; only works if set before torch loads (runtime setter is ignored)."""
 
 from __future__ import annotations
 
@@ -54,7 +51,7 @@ def _visible_rocm_arches(torch_module: Any) -> list[str]:
         cuda = torch_module.cuda
         if not cuda.is_available():
             return []
-        # Same spellings as hardware detection: gcnArchName alone is empty on AMD SDK / Radeon wheels.
+        # gcnArchName alone is empty on AMD SDK / Radeon wheels; use hardware detection's reader.
         from utils.hardware.hardware import _props_gfx_arch
 
         count = max(int(cuda.device_count()), 1)
@@ -100,7 +97,7 @@ def worker_blas_env(
     torch_module: Any = None,
     params_fn: Optional[Callable[[Mapping[str, Any], Optional[str]], Optional[int]]] = None,
 ) -> dict[str, str]:
-    """Env to add to the training worker: {TORCH_BLAS_PREFER_HIPBLASLT: "1"} or {}. Never raises."""
+    """Extra worker env: {TORCH_BLAS_PREFER_HIPBLASLT: "1"} or {}; never raises."""
     try:
         platform = sys.platform if platform is None else platform
         if not platform.startswith("win"):
@@ -111,7 +108,7 @@ def worker_blas_env(
         flag = _prefer_rocblas_flag(environ)
         if flag is True:
             return {}
-        # The parent imported torch for hardware detection; never import it here just to decide.
+        # Parent already imported torch for hardware detection; don't import it here.
         torch_module = sys.modules.get("torch") if torch_module is None else torch_module
         if torch_module is None:
             return {}
@@ -119,14 +116,12 @@ def worker_blas_env(
         if not arches:
             return {}
         if flag is False:
-            # Asked for hipBLASLt; on Windows only the pre-import env can honour it.
             return {ENV: "1"}
         if any(a not in MEASURED_ARCHES for a in arches):
             return {}
         if not _hip_at_least(getattr(torch_module.version, "hip", None), MIN_HIP):
             return {}
         if config.get("batch_members") or any(config.get(k) for k in _UNMEASURED_KINDS):
-            # Multi-adapter batches, embedding / decision / vision / audio runs: not measured.
             return {}
         params = (params_fn or _model_params)(config, hf_token)
         if not config_measured_faster(
