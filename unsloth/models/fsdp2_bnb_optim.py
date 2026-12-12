@@ -266,10 +266,17 @@ def _dequantize(
     step = (chunk_blocks or _CHUNK_BLOCKS) * _BLOCKSIZE
     for start in range(0, n, step):
         end = min(start + step, n)
-        codes = flat_codes[start:end].to(device).long()
+        dst = out[start:end]
+        codes = flat_codes[start:end].to(device).int()
+        torch.index_select(code, 0, codes, out = dst)
+        del codes
         scale = absmax[start // _BLOCKSIZE : (end + _BLOCKSIZE - 1) // _BLOCKSIZE]
-        scale = scale.to(device = device, dtype = torch.float32).repeat_interleave(_BLOCKSIZE)
-        torch.mul(code[codes], scale[: end - start], out = out[start:end])
+        scale = scale.to(device = device, dtype = torch.float32)
+        blocks, tail = divmod(end - start, _BLOCKSIZE)
+        if blocks:
+            dst[: blocks * _BLOCKSIZE].view(blocks, _BLOCKSIZE).mul_(scale[:blocks, None])
+        if tail:
+            dst[-tail:].mul_(scale[blocks])
     return out.reshape(value.shape)
 
 
@@ -278,10 +285,13 @@ def _nearest_codes(padded, sorted_code, scale):
     table = sorted_code.unsqueeze(0) * scale.unsqueeze(1)  # (blocks, 256), ascending per row
     hi = torch.searchsorted(table, padded.contiguous()).clamp_(max = table.shape[1] - 1)
     lo = (hi - 1).clamp_(min = 0)
-    err_lo = (padded - table.gather(1, lo)).abs()
-    err_hi = (table.gather(1, hi) - padded).abs()
+    err_lo = table.gather(1, lo).sub_(padded).abs_()
+    err_hi = table.gather(1, hi).sub_(padded).abs_()
+    del table
     pick_lo = err_lo < err_hi
-    return torch.where(pick_lo, lo, hi), torch.where(pick_lo, err_lo, err_hi).sum(dim = 1)
+    torch.where(pick_lo, lo, hi, out = hi)
+    del lo
+    return hi, torch.where(pick_lo, err_lo, err_hi).sum(dim = 1)
 
 
 def _quantize_into(
@@ -306,6 +316,7 @@ def _quantize_into(
         return
     sorted_code, order = torch.sort(code)
     min_code = float(sorted_code[0].item())
+    order = order.to(torch.uint8)
     codes_out = out_codes.view(-1)
     step = (chunk_blocks or _CHUNK_BLOCKS) * _BLOCKSIZE
     for start in range(0, n, step):
@@ -315,7 +326,8 @@ def _quantize_into(
         if chunk.numel() != blocks * _BLOCKSIZE:  # the ragged tail block, zero padded
             chunk = torch.nn.functional.pad(chunk, (0, blocks * _BLOCKSIZE - chunk.numel()))
         index, scale = _quantize_blocks(chunk.view(blocks, _BLOCKSIZE), sorted_code, min_code)
-        codes_out[start:end].copy_(order[index].reshape(-1)[: end - start].to(torch.uint8))
+        codes_out[start:end].copy_(order[index].reshape(-1)[: end - start])
+        del index
         out_absmax[start // _BLOCKSIZE : start // _BLOCKSIZE + blocks].copy_(
             scale.to(out_absmax.dtype)
         )
@@ -369,9 +381,10 @@ def _quantize_blocks(padded, sorted_code, min_code):
     best_scale = best_index = best_err = None
     for scale in candidates:
         index, err = _nearest_codes(padded, sorted_code, scale)
-        valid = scale >= positive
-        if negative is not None:
-            valid = valid & (scale * (-min_code) >= negative)
+        if negative is None:
+            return index, scale  # the unsigned map has only one candidate
+        index = index.to(torch.uint8)
+        valid = (scale >= positive) & (scale * (-min_code) >= negative)
         err = torch.where(valid, err, torch.full_like(err, float("inf")))
         if best_err is None:
             best_scale, best_index, best_err = scale, index, err
@@ -380,7 +393,7 @@ def _quantize_blocks(padded, sorted_code, min_code):
         best_scale = torch.where(better, scale, best_scale)
         best_index = torch.where(better.unsqueeze(1), index, best_index)
         best_err = torch.where(better, err, best_err)
-    return best_index, best_scale
+    return best_index.long(), best_scale
 
 
 class _LocalShardMixin:
