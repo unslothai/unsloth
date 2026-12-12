@@ -48,7 +48,6 @@ def fresh(monkeypatch):
 
 
 def _compiled(t):
-    # The type compiled (one decoder per output dtype / inference mode) and never fell back to eager for good.
     state = ref._CPU_DECODERS[t][1]
     return isinstance(state, dict) and bool(state) and all(callable(f) for f in state.values())
 
@@ -207,7 +206,7 @@ def test_compiled_decoder_writes_into_the_output_slice(fresh):
 
 def test_each_type_compiles_its_own_code_object():
     # Dynamo keeps graphs per code object: one shared writer for every type hit the recompile limit (8) and sent
-    # later types back to eager decode. Likewise one per output dtype and inference mode within a type.
+    # later types back to eager decode.
     fn = ref._DEQUANT[ref.GGML_TYPE_IDS["Q4_K"]]
     keys = ("", "_bfloat16", "_float32", "_float16_inference")
     codes = {ref._writer(fn, t, k).__code__ for t in ref._DEQUANT for k in keys}
@@ -220,9 +219,6 @@ def _cache_entries(fn):
 
 
 def test_many_types_dtypes_and_modes_stay_compiled(fresh):
-    # Every output dtype under no_grad and inference_mode, twice: each compiled decoder stays under the recompile
-    # limit, and the second pass runs on cached graphs only (no new frame, so no eager fallback). One decoder per
-    # type for all of them hit the limit (8) and decoded eagerly, about 4x slower.
     if not _compiles():
         pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
     from torch._dynamo.utils import counters
@@ -301,8 +297,6 @@ def test_tables_are_built_before_the_first_compile(fresh):
 
 
 def test_fake_trace_neither_caches_fake_tables_nor_drops_the_compiled_decoder(fresh):
-    # A cold make_fx(tracing_mode="fake") trace cached fake lookup tables (the next real IQ4_XS decode then failed in
-    # aten.index) and ran the compiled function under FX, whose error made Q4_K eager for good.
     if not _compiles():
         pytest.skip("torch.compile cannot build CPU kernels here (no C++ compiler)")
     from torch._subclasses.fake_tensor import FakeTensor
