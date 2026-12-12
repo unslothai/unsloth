@@ -402,8 +402,6 @@ def test_the_direct_promote_drives_diffusers_own_tensor_transfer():
 
 @pytest.mark.parametrize("owned", [False, True])
 def test_refit_partial_upload_rolls_back(monkeypatch, owned):
-    """A re-fit whose promotion fails after the first transfer restores the group's host copy: the next smaller plan
-    must not leave an uncounted device prefix behind an unmarked group."""
     from core.inference import video_minimax_h3_residency as res
 
     monkeypatch.setenv("UNSLOTH_H3_RESIDENT_UNPIN", "0")

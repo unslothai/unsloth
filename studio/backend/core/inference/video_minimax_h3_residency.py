@@ -568,16 +568,14 @@ def make_resident(group: Any) -> None:
     try:
         _promote_group(group)
     except Exception:
-        # An onload that fails partway leaves its transferred prefix on the device while the group is still unmarked:
-        # a request-time re-fit has no load-time release_all, and demote / resident_bytes skip an unmarked group.
+        # Roll back a partial onload: demote skips unmarked groups; owned groups skip the prefetcher (no window refill).
         try:
             owns = getattr(getattr(group, "_unsloth_prefetcher", None), "owns", None)
             if callable(owns) and owns(group):
-                # The promotion bypassed the prefetcher, so the rollback does too (no window refill).
                 _outside_inference_mode(type(group).offload_)(group)
             else:
                 group.offload_()
-        except Exception as exc:  # noqa: BLE001 -- the original transfer failure is re-raised
+        except Exception as exc:  # noqa: BLE001
             logging.getLogger(__name__).warning(
                 "video.h3_residency: could not roll back a partially onloaded group: %s", exc
             )
