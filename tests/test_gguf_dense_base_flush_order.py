@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""write_gguf_dense_base holds one shard in host RAM: a decoded weight (still on the GPU) that will not fit flushes the
-filled shard before it is copied to the host, so the host never holds a full shard plus the next weight."""
-
 import json
 
 import safetensors.torch
