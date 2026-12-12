@@ -932,3 +932,61 @@ def test_training_linear_traces_inside_torch_compile(layout):
         assert sum(dynamo_utils.counters["graph_break"].values()) == 0
     finally:
         torch._dynamo.reset()
+
+
+def _random_words(
+    N,
+    K,
+    group,
+    sym,
+    seed = 0,
+):
+    g = torch.Generator(device = "cuda").manual_seed(seed)
+    words = torch.randint(
+        -(2**31), 2**31 - 1, (N, K // 8), device = "cuda", dtype = torch.int32, generator = g
+    )
+    scale = (torch.rand(N, K // group, device = "cuda", generator = g) * 0.01 + 1e-3).to(torch.bfloat16)
+    zp = None
+    if not sym:
+        zp = torch.randint(
+            -(2**31),
+            2**31 - 1,
+            ((N + 7) // 8, K // group),
+            device = "cuda",
+            dtype = torch.int32,
+            generator = g,
+        )
+    return words, scale, zp
+
+
+def _peak_mib(fn):
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    out = fn()
+    torch.cuda.synchronize()
+    return out, (torch.cuda.max_memory_allocated() - before) / 2**20
+
+
+@needs_gpu
+@needs_sm80
+def test_tinygemm_repack_swaps_nibbles_in_bytes():
+    import unsloth.kernels.int4_packed as ip
+
+    if not hasattr(torch, "_convert_weight_to_int4pack"):
+        pytest.skip("needs torch's tinygemm converter")
+    N, K = 2048, 4096
+    words, _, _ = _random_words(N, K, 128, True)
+    # Reference: every byte widened to int32 before its two nibbles trade places.
+    b = words.unsqueeze(-1) >> torch.arange(0, 32, 8, device = "cuda", dtype = torch.int32)
+    pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
+    want = torch._convert_weight_to_int4pack(pairs, 8).reshape(N, K // 8)
+    del b, pairs
+    checkpoint = words.clone()
+    got, peak = _peak_mib(lambda: ip._repack_words("tinygemm", words, N, K))
+    assert torch.equal(got, want) and torch.equal(words, checkpoint)
+    # Output plus two byte-sized buffers (4 MiB each here); widening to int32 took 16x the checkpoint words.
+    assert peak <= 4 * words.nbytes / 2**20, peak
+    strided = words.t().contiguous().t()
+    assert torch.equal(ip._repack_words("tinygemm", strided, N, K), want)
