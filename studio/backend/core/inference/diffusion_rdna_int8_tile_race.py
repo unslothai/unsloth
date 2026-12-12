@@ -84,7 +84,7 @@ _STATE: dict = {
     "published": 0,
 }
 _STORE: list = [None]
-# key -> owner (``diffusion_int8_cutlass_defer.current_owner``) of a queued unit
+# key -> the deferred race job holding its unit (None until scheduled)
 _DEFERRED: dict = {}
 
 
@@ -418,7 +418,7 @@ def _defer(
     }
     owner = defer.current_owner() or 0
     with _LOCK:
-        _DEFERRED[key] = owner
+        _DEFERRED[key] = None
         _STATE["deferred"] += 1
         _STATE["info"][ikey] = {"pick": None, "source": "deferred", "kind": kind}
     try:
@@ -433,6 +433,11 @@ def _defer(
             drain = False,
             promote_after = _DEFER_TRICKLE_AFTER,
         )
+        with defer._COND:
+            job = defer._JOBS.get((int(index), owner, "idle"))
+        with _LOCK:
+            if key in _DEFERRED:
+                _DEFERRED[key] = job
     except Exception:  # noqa: BLE001 - never queued: the next call tries again, on today's tile meanwhile
         with _LOCK:
             _DEFERRED.pop(key, None)
@@ -573,9 +578,12 @@ def _defer_unit(key: tuple, spec: dict, launch) -> Any:
 def _dropped(key: tuple) -> bool:
     """A queued key whose unit the deferred race no longer holds (an unload or a failed load cancelled it): the next
     call queues it again."""
+    job = _DEFERRED.get(key)
     try:
         from . import diffusion_int8_cutlass_defer as defer
-        if defer.pending(key[0]):
+
+        # its own job, not any job on the card: requeuing one cancelled key must not hide the others
+        if (not job.cancelled) if job is not None else defer.pending(key[0]):
             return False
     except Exception:  # noqa: BLE001
         return False

@@ -452,3 +452,20 @@ def test_time_ms_checks_the_stop_between_rounds(monkeypatch):
     with pytest.raises(race._Preempted):
         race._time_ms(torch, fns, stop)
     assert len(rounds) == 2
+
+
+def test_every_cancelled_key_is_queued_again_by_the_next_load(env):
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    calls = ((4118, 256, 512), (4118, 384, 512))
+    defer.render_begin()
+    with defer.allow():
+        for m, n, k in calls:
+            _call(env, m, n, k)
+    defer.cancel()
+    defer.render_end()
+    assert _idle_done() and env["launches"] == []
+    _, got = _render(env, calls)
+    assert got == [None, None] and race.report()["deferred"] == 4
+    assert _idle_done()
+    _, got = _render(env, calls)
+    assert got == [FAST, FAST]
