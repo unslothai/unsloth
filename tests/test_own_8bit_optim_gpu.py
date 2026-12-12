@@ -253,8 +253,8 @@ print("OUT " + json.dumps(out))
 @ROCM_ONLY
 def test_rocm_routes_adam_within_rounding_of_bitsandbytes():
     """ROCm: bitsandbytes' 8-bit Adam launches one slow kernel per weight, so Adam / AdamW take Unsloth's Triton
-    launch there too. Not bitwise (bitsandbytes' ROCm build rounds differently): every weight stays within rounding
-    of bitsandbytes' own kernel over 60 steps (NaN gradients, bf16 / fp16 / fp32 weights, 8-bit and 32-bit state,
+    launch there too. 8-bit state matches bitsandbytes' ROCm kernel bitwise; weights are not bitwise (IEEE division and
+    square root): every weight stays within rounding of bitsandbytes' own kernel over 60 steps (NaN gradients, bf16 / fp16 / fp32 weights, 8-bit and 32-bit state,
     paged state)."""
     out = _run_body()
     print(json.dumps(out, indent = 1))
@@ -263,7 +263,9 @@ def test_rocm_routes_adam_within_rounding_of_bitsandbytes():
     for name, row in rows.items():
         assert sum(row["routed_off"].values()) == 0, (name, row)
         assert sum(row["routed_on"].values()) > 0, (name, row)
-        for dtype, shape, differing, ulps, _, rel, nonfinite in row["detail"]:
+        for dtype, shape, differing, ulps, states, rel, nonfinite in row["detail"]:
+            # 8-bit state (codes, absmax) depends on the gradients only: bitwise equal to bitsandbytes' ROCm kernel
+            assert len(states) <= 2 or all(states), (name, dtype, shape, states)
             assert rel <= ROCM_MAX_REL[dtype] and nonfinite == 0, (
                 name,
                 dtype,
