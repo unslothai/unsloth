@@ -30,10 +30,13 @@ def _all_to_all(x, scatter_dim, gather_dim, group):
             f"Unsloth: Ulysses cannot split dim {scatter_dim} of size {x.shape[scatter_dim]} "
             f"across {world} ranks."
         )
-    send = torch.stack(x.chunk(world, dim = scatter_dim), dim = 0)
+    # [..., N * c, ...] -> [N, ..., c, ...]: a view, not a copy, when the input is already rank major (one row).
+    send = x.unflatten(scatter_dim, (world, -1)).movedim(scatter_dim, 0).contiguous()
     recv = torch.empty_like(send)
     dist.all_to_all_single(recv, send, group = group)
-    return torch.cat(recv.unbind(0), dim = gather_dim)
+    del send
+    # [N, ..., c, ...] -> [..., N * c, ...]; again a view when ranks and chunks are adjacent in memory.
+    return recv.movedim(0, gather_dim).flatten(gather_dim, gather_dim + 1).contiguous()
 
 
 class _AllToAll(torch.autograd.Function):
