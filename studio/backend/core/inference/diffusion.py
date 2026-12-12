@@ -216,8 +216,10 @@ from .diffusion_small_host import (
     download_first_enabled as small_host_download_first,
     engaged_on as small_host_engaged_on,
     host_commit_mib,
+    host_ram_check_disabled,
     host_ram_mib,
     resolve_snapshot_dir,
+    small_host_disabled,
     small_host_forced,
     small_host_ineligible,
     snapshot_weights_complete,
@@ -16927,9 +16929,22 @@ class DiffusionBackend:
         can_engage = small_host_ineligible(dtype, device = device) is None and (
             force or small_host_forced() or (available is not None and not lora_active)
         )
+        # discrete ROCm converts on the host (APU = unified memory); a selected variant is read as stored
+        refuse_rocm = (
+            device == "rocm" and variant is None and not rocm_is_integrated(_load_device(target))
+        )
         if (
             fetch is not None
-            and can_engage
+            # a cold discrete ROCm load is sized too, or its first load skips the refusal
+            and (
+                can_engage
+                or (
+                    refuse_rocm
+                    and available is not None
+                    and not small_host_disabled()
+                    and not host_ram_check_disabled()
+                )
+            )
             and small_host_download_first()
             and (
                 snapshot is None
@@ -16949,10 +16964,6 @@ class DiffusionBackend:
             return None
         # pre-built components (hosted fp8 encoder, prequant denoiser) are not loaded here
         comps = small_host_components(stored_components(snapshot), tuple(pipe_kwargs))
-        # discrete ROCm converts on the host (APU = unified memory); a selected variant is read as stored
-        refuse_rocm = (
-            device == "rocm" and variant is None and not rocm_is_integrated(_load_device(target))
-        )
         if refuse_rocm:
             # the route never engages here, so the cast cache supplies these components already converted
             comps = small_host_components(comps, cast_cached)

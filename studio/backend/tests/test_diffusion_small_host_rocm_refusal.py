@@ -178,3 +178,64 @@ def test_pipeline_load_with_a_cast_cached_dit_prices_only_the_encoder(monkeypatc
         monkeypatch, tmp_path, "rocm", False, POD_AVAILABLE, cast_cached = ("transformer",)
     )
     assert d.refuse is None and d.dense_host_mib == int(7672 * 1.15)
+
+
+@pytest.mark.parametrize("integrated, fetches", [(False, 1), (True, 0)])
+def test_a_cold_discrete_rocm_load_downloads_first_so_it_can_be_refused(
+    monkeypatch, tmp_path, integrated, fetches
+):
+    from core.inference import diffusion as dif
+
+    calls = []
+    monkeypatch.setattr(
+        dif, "resolve_snapshot_dir", lambda source, _: tmp_path if source == tmp_path else None
+    )
+    monkeypatch.setattr(dif, "host_ram_mib", lambda: (POD_TOTAL, POD_AVAILABLE))
+    monkeypatch.setattr(dif, "host_commit_mib", lambda: None)
+    monkeypatch.setattr(dif, "pread_available", lambda: False)
+    monkeypatch.setattr(dif, "stored_components", lambda snapshot: dict(ZIMAGE))
+    monkeypatch.setattr(dif, "rocm_is_integrated", lambda device = None: integrated, raising = False)
+    target = types.SimpleNamespace(device = "cuda", backend = "rocm", torch_device = "cuda")
+
+    def decide():
+        return dif.DiffusionBackend()._small_host_decision(
+            "org/uncached-model",
+            {},
+            target,
+            torch.float16,
+            lora_active = False,
+            fetch = lambda: calls.append(1) or tmp_path,
+        )
+
+    if fetches:
+        with pytest.raises(RuntimeError, match = "Not enough system RAM to load this model"):
+            decide()
+    else:
+        decide()
+    assert len(calls) == fetches
+
+
+@pytest.mark.parametrize("env", [sh.HOST_RAM_CHECK_ENV, sh.SMALL_HOST_ENV])
+def test_a_cold_discrete_rocm_load_with_the_check_off_does_not_download_first(
+    monkeypatch, tmp_path, env
+):
+    from core.inference import diffusion as dif
+
+    calls = []
+    monkeypatch.setenv(env, "0")
+    monkeypatch.setattr(dif, "resolve_snapshot_dir", lambda source, _: None)
+    monkeypatch.setattr(dif, "host_ram_mib", lambda: (POD_TOTAL, POD_AVAILABLE))
+    monkeypatch.setattr(dif, "rocm_is_integrated", lambda device = None: False, raising = False)
+    target = types.SimpleNamespace(device = "cuda", backend = "rocm", torch_device = "cuda")
+    assert (
+        dif.DiffusionBackend()._small_host_decision(
+            "org/uncached-model",
+            {},
+            target,
+            torch.float16,
+            lora_active = False,
+            fetch = lambda: calls.append(1),
+        )
+        is None
+    )
+    assert calls == []
