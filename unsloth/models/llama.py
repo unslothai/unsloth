@@ -4627,6 +4627,8 @@ class FastLlamaModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        # get_peft_model and the trainer re-plan (and promote) only a swap "auto" planned.
+        _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
@@ -5110,6 +5112,7 @@ class FastLlamaModel:
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
             prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs),
+            auto = _offload_layers_auto,
             token = token,
             revision = revision,
             cache_dir = kwargs.get("cache_dir"),

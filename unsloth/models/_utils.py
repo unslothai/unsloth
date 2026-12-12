@@ -16242,8 +16242,11 @@ def attach_offload_layers(
     load_in_4bit,
     skip_modules = (),
     prefetch_depth = 2,
+    auto = False,
     **hub_kwargs,
 ):
+    """`auto`: the count came from offload_layers = "auto", so get_peft_model and the trainer may re-plan it
+    (as finish_block_swap_load marks it)."""
     if saved is None:
         return None
     layers = find_decoder_layers(model)
@@ -16292,6 +16295,8 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if auto and swapper is not None:
+        model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
 
 
