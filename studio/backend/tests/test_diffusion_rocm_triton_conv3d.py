@@ -386,6 +386,41 @@ def test_pack_cache_never_pins_the_source_weight(shape, getter, cache):
     P.clear_conv3d_weight_pack_caches()
 
 
+@pytest.mark.parametrize("same_parameter", [True, False])
+def test_recycled_conv3d_pack_address(monkeypatch, same_parameter):
+    import gc
+    import weakref
+
+    pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import _prepack as pack
+
+    monkeypatch.setattr(pack, "_PACK_CACHE_3D_3X3X3", pack._LRUPackCache())
+    shape = (8, 8, 3, 3, 3)
+    slot = bytearray(8 * 8 * 27 * 4)
+
+    def view():
+        return torch.frombuffer(slot, dtype = torch.float32).view(shape)
+
+    a = torch.nn.Parameter(view(), requires_grad = False)
+    a.data.fill_(1)
+    previous = weakref.ref(a.untyped_storage())
+    first = pack.get_or_make_weight_pack_3x3x3(a)[0]
+    ptr, version = a.data_ptr(), a._version
+    a.data = torch.zeros_like(a)
+    gc.collect()
+    assert previous() is None
+    b = a if same_parameter else torch.nn.Parameter(torch.empty_like(a), requires_grad = False)
+    b.data = view()
+    b.data.fill_(5)
+    assert (b.data_ptr(), b._version) == (ptr, version)
+    got = pack.get_or_make_weight_pack_3x3x3(b)[0]
+    assert not torch.equal(got, first)
+    assert torch.equal(got, pack.prepack_oidhw_to_3x3x3(b)[0])
+    assert pack.get_or_make_weight_pack_3x3x3(b)[0] is got
+    b.add_(1)
+    assert pack.get_or_make_weight_pack_3x3x3(b)[0] is not got
+
+
 def test_memory_estimate_counts_winograd_buffers(monkeypatch):
     pytest.importorskip("triton")
     from core.inference.rocm_triton_conv3d import conv3d as real
