@@ -361,7 +361,7 @@ def test_cpu_route_two_rank_ulysses_trains_packed_documents(mode, tmp_path):
         assert out.returncode == 0, out.stderr[-6000:]
     results = [_result(out) for out in outs]
     if all("skip" in res for res in results):
-        pytest.skip(results[0]["skip"])
+        pytest.skip(reason = f"no packed batch reaches CP on this stack: {results[0]['skip']}")
     for res in results:
         assert res["manager"] is not None and "ulysses" in res["manager"]["backend"], res
         assert res["error"] is None, res
