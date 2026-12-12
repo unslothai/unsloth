@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DeepSeek-V3.2 Ulysses indexer: top-k positions of a sequence up to 2 ** 16 long are gathered as two bytes each
-and come back as the same int32 positions. CPU gloo ranks."""
-
 import os
 import tempfile
 import types
@@ -82,7 +79,7 @@ def _indexer_worker(rank, world):
         short = UD._v32_global_topk(*args)
         short_bytes = sent[-1]
         limit = getattr(UD, "_SHORT_POSITIONS_MAX", None)
-        UD._SHORT_POSITIONS_MAX = 0  # every position as int32, the old payload
+        UD._SHORT_POSITIONS_MAX = 0
         try:
             wide = UD._v32_global_topk(*args)
         finally:
@@ -99,7 +96,7 @@ def _indexer_worker(rank, world):
 
 
 def _boundary_worker(rank, world):
-    # Every position of a 2 ** 16 sequence on each rank, permuted per rank: bit 15 set for half of them.
+    # Half the values have bit 15 set, so they are negative as int16.
     full_seq = 1 << 16
     assert UD._position_dtype(full_seq) == torch.int16
     assert UD._position_dtype(full_seq + 1) == torch.int32

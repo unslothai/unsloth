@@ -331,7 +331,6 @@ def ulysses_deepseek_v4_forward(
     return output, None
 
 
-# Indexer positions of a sequence up to this long fit 16 bits, which halves their gather.
 _SHORT_POSITIONS_MAX = 1 << 16
 
 
@@ -340,8 +339,7 @@ def _position_dtype(full_seq):
 
 
 def _all_gather_positions(local, group):
-    """All-gather [B, S_local, K] positions along dim 1 as int32. int16 holds the low 16 bits of a position
-    below 2 ** 16; it travels as bytes (gloo and NCCL have no int16 collective) and is zero-extended back."""
+    """All-gather positions as int32; int16 goes as bytes (gloo/NCCL lack int16 collectives), zero-extended back."""
     world = dist.get_world_size(group)
     if local.dtype != torch.int16:
         gathered = [torch.empty_like(local) for _ in range(world)]
@@ -389,7 +387,6 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_t = k_full.transpose(-1, -2).float().unsqueeze(1)  # [B, 1, D, S]
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
-    # Every index is a position below full_seq here (future fill-ins included; -1 is set later).
     position_dtype = _position_dtype(full_seq)
     chunk = max(1, _attn_chunk() // 4)
     q_start = rank * local_seq
