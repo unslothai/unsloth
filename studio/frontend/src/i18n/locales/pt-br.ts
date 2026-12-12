@@ -3182,6 +3182,11 @@ export const ptBR = {
         dismissNotice: "Dispensar",
         unusableDevice: "inutilizável",
         unknownDevice: "GPU desconhecida",
+        otherVendorNote:
+          "Também nesta máquina. O PyTorch {backend} instalado não consegue treinar nelas.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "não serve para treino",
+        runsGguf: "executa o chat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} usados",

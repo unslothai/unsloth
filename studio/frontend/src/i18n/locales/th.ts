@@ -3249,6 +3249,11 @@ export const th = {
         dismissNotice: "ปิด",
         unusableDevice: "ใช้งานไม่ได้",
         unknownDevice: "GPU ที่ไม่รู้จัก",
+        otherVendorNote:
+          "มีอยู่ในเครื่องนี้ด้วย PyTorch สำหรับ {backend} ที่ติดตั้งไว้ไม่สามารถเทรนบน GPU เหล่านี้ได้",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "ใช้เทรนไม่ได้",
+        runsGguf: "รันแชท GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "ใช้ไป {value}",

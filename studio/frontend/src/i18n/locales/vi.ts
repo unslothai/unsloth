@@ -3370,6 +3370,11 @@ export const vi = {
         dismissNotice: "Bỏ qua",
         unusableDevice: "không dùng được",
         unknownDevice: "GPU không xác định",
+        otherVendorNote:
+          "Cũng có trên máy này. PyTorch {backend} đã cài không thể huấn luyện trên các GPU này.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "không dùng để huấn luyện",
+        runsGguf: "chạy trò chuyện GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "Đã dùng {value}",

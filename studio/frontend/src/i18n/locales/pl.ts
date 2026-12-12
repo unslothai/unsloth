@@ -3403,6 +3403,11 @@ export const pl = {
         dismissNotice: "Odrzuć",
         unusableDevice: "bezużyteczny",
         unknownDevice: "Nieznany GPU",
+        otherVendorNote:
+          "Również w tym komputerze. Zainstalowany PyTorch {backend} nie może na nich trenować.",
+        vendorDevice: "GPU {vendor}",
+        notTrainable: "nie do trenowania",
+        runsGguf: "uruchamia czat GGUF",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "Użyte: {value}",

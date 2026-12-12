@@ -3122,6 +3122,11 @@ export const zhCN = {
         dismissNotice: "关闭",
         unusableDevice: "不可用",
         unknownDevice: "未知 GPU",
+        otherVendorNote:
+          "本机还有以下 GPU。已安装的 {backend} 版 PyTorch 无法在这些 GPU 上训练。",
+        vendorDevice: "{vendor} GPU",
+        notTrainable: "不可用于训练",
+        runsGguf: "运行 GGUF 聊天",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "已用 {value}",

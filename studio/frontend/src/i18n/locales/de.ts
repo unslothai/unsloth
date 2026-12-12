@@ -3204,6 +3204,11 @@ export const de = {
         dismissNotice: "Ausblenden",
         unusableDevice: "nicht nutzbar",
         unknownDevice: "Unbekannte GPU",
+        otherVendorNote:
+          "Ebenfalls in diesem Rechner. Das installierte {backend}-PyTorch kann darauf nicht trainieren.",
+        vendorDevice: "{vendor}-GPU",
+        notTrainable: "nicht zum Training",
+        runsGguf: "führt GGUF-Chat aus",
         deviceWithIndex: "GPU {index}",
         vramUtilization: "VRAM",
         used: "{value} belegt",
