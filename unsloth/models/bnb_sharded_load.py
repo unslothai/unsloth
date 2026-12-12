@@ -13,9 +13,24 @@ import torch
 __all__ = [
     "bnb4_quantization",
     "is_linear4bit",
+    "meta_load_kwargs",
     "quantized_weights",
     "prequantized_skeleton",
 ]
+
+
+def meta_load_kwargs(kwargs):
+    """Hub kernels off on meta (kernelize refuses it); drop kernel_config, since 5.24 forces use_kernels on when set."""
+    kwargs = {k: v for k, v in kwargs.items() if k != "kernel_config"}
+    try:
+        import transformers
+        from packaging.version import Version
+        if Version(transformers.__version__) < Version("4.53.0"):
+            return kwargs
+    except Exception:
+        return kwargs
+    return dict(kwargs, use_kernels = False)
+
 
 _STAT_SUFFIXES = (
     "absmax",
@@ -198,6 +213,7 @@ def prequantized_skeleton(original, cls, name, args, kwargs, config, state_dict)
             "low_cpu_mem_usage",
         )
     }
+    kwargs = meta_load_kwargs(kwargs)
     with torch.random.fork_rng(devices = []), _no_missing_key_init():
         loaded = original(
             cls, None, *args, config = config, state_dict = state_dict, device_map = "meta", **kwargs

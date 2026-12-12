@@ -239,6 +239,79 @@ def test_resume_from_weights_only_checkpoint_matches_uninterrupted(quant):
     assert projector.update_proj_gap == optimizer.state[weight]["projector"].update_proj_gap == 4
 
 
+def _projected_optimizer(weight, quant, weight_decay):
+    group = {"params": [weight], "rank": 4, "update_proj_gap": 2, "quant": quant}
+    group.update(queue_size = 2, cos_threshold = 0.0, weight_decay = weight_decay)
+    return _adamw_mod.QGaLoreAdamW8bit([group], lr = 1e-2)
+
+
+@pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
+@pytest.mark.parametrize("quant", [True, False])
+def test_projected_step_keeps_the_weight_storage_instead_of_a_copy(quant):
+    """The low-rank swap holds the original weight by reference, not a clone."""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    requires_bnb_optimizer(device)
+    torch.manual_seed(0)
+    weight = nn.Parameter(torch.randn(128, 64, device = device))
+    optimizer = _projected_optimizer(weight, quant, weight_decay = 0.1)
+    seen = []
+    update_step = optimizer.update_step
+
+    def spy(group, p, gindex, pindex):
+        seen.append((p._saved_data.data_ptr(), p.data.data_ptr()))
+        return update_step(group, p, gindex, pindex)
+
+    optimizer.update_step = spy
+    for i in range(3):
+        torch.manual_seed(i)
+        weight.grad = torch.randn(weight.shape, device = device)
+        before = weight.data.data_ptr()
+        optimizer.step()
+        saved_ptr, zeros_ptr = seen[-1]
+        assert saved_ptr == before != zeros_ptr
+        assert weight.data.data_ptr() == before
+
+
+@pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
+def test_failed_projected_step_restores_the_untouched_weight_then_retries_exactly():
+    """An OOM in the 8-bit update (auto_find_batch_size) leaves state intact; the retry matches bitwise."""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    requires_bnb_optimizer(device)
+    torch.manual_seed(0)
+    init = torch.randn(128, 64, device = device)
+    grads = [torch.randn(128, 64, device = device) for _ in range(3)]
+
+    def run(fail_at):
+        weight = nn.Parameter(init.clone())
+        optimizer = _projected_optimizer(weight, False, weight_decay = 0.1)
+        update_step = optimizer.update_step
+        calls = {"n": 0}
+
+        def flaky(group, p, gindex, pindex):
+            calls["n"] += 1
+            if calls["n"] == fail_at:
+                raise torch.OutOfMemoryError("out of memory (simulated)")
+            return update_step(group, p, gindex, pindex)
+
+        optimizer.update_step = flaky
+        for i, grad in enumerate(grads):
+            torch.manual_seed(i)
+            weight.grad = grad.clone()
+            before = weight.detach().clone()
+            try:
+                optimizer.step()
+            except torch.OutOfMemoryError:
+                assert torch.equal(weight, before)
+                assert torch.equal(weight.grad, grad)
+                assert optimizer.param_groups[0]["weight_decay"] == 0.1
+                assert not hasattr(weight, "_saved_data")
+                torch.manual_seed(i)
+                optimizer.step()
+        return weight.detach()
+
+    assert torch.equal(run(fail_at = 2), run(fail_at = 0))
+
+
 # ======================================================================
 # Projector tests
 # ======================================================================
@@ -800,8 +873,35 @@ class _TwoBranchBlock(nn.Module):
         return (self.k_proj if self.use_k else self.q_proj)(x)
 
 
+def test_keep_grid_ignores_rounding_at_the_end_codes():
+    # (0 - z) * s / s + z is -1.9e-6 in float32 here: still the grid, so a requant must keep it.
+    s = torch.tensor([[0.0007148456643335521]])
+    z = torch.tensor([[22.0]])
+    w = torch.cat([(0 - z) * s, (255 - z) * s, (100 - z) * s], dim = 1)
+    assert float((w.amin() / s + z).item()) < 0
+    # Candidates within _GRID_SLACK but not equal to (s, z), so only a kept grid returns (s, z).
+    candidate_s, candidate_z = s * (1 + 2**-10), z - 1
+    scales, zeros = _projector_mod._keep_grid(w, candidate_s, candidate_z, s, z, 255)
+    assert torch.equal(scales, s) and torch.equal(zeros, z)
+    off = torch.cat([w, (-1 - z) * s], dim = 1)
+    wider = ((off.amax() - off.amin()) / 255).reshape(1, 1)
+    scales, _ = _projector_mod._keep_grid(off, wider, z, s, z, 255)
+    assert torch.equal(scales, wider) and not torch.equal(scales, s)
+
+
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
-def test_weight_quant_unrouted_weights_return_to_placeholders():
+@pytest.mark.parametrize("threads", [1, 4, 16])
+def test_weight_quant_unrouted_weights_return_to_placeholders(threads):
+    # Trained values, and so their grids, depend on the intra-op thread count (4 on CI runners).
+    previous = torch.get_num_threads()
+    torch.set_num_threads(threads)
+    try:
+        _unrouted_weights_return_to_placeholders()
+    finally:
+        torch.set_num_threads(previous)
+
+
+def _unrouted_weights_return_to_placeholders():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     requires_bnb_optimizer(device)
     torch.manual_seed(0)
@@ -811,13 +911,15 @@ def test_weight_quant_unrouted_weights_return_to_placeholders():
     assert weight.shape == (1,)
     optimizer = _adamw_mod.QGaLoreAdamW8bit(groups, lr = 1e-2)
     weight.grad = None
+    q_data = weight._q_data.clone()
     model.use_k = False
     model(torch.randn(2, 32, device = device)).square().sum().backward()
     assert weight.shape == (32, 32)
-    q_data = weight._q_data.clone()
+    dense = weight.detach().clone()
     optimizer.step()
     assert weight.shape == (1,)
     assert torch.equal(weight._q_data, q_data)
+    assert torch.equal(_adamw_mod._dequantized(weight), dense)
 
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")

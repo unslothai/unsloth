@@ -11,6 +11,7 @@ import {
   normalizeParallelCapabilities,
   normalizeParallelPlan,
   normalizeRunParallel,
+  layoutExample,
   overrideIssue,
   parallelRequestFields,
   planSummary,
@@ -59,7 +60,10 @@ const planBody = {
     per_gpu_gb: { single: 6.1, ddp: 6.1, fsdp2: 3.9 },
   },
   is_moe: false,
-  warnings: [],
+  warnings: [
+    "The model needs about 6.1 GB per GPU, which may not fit; FSDP2 shards it.",
+  ],
+  notes: ["These GPUs differ; data parallel runs at the pace of the slowest."],
   modes: [
     {
       mode: "tp",
@@ -102,6 +106,12 @@ test("plan parses the resolved mode, the per-GPU estimate of that mode, and the 
   assert.deepEqual(plan.gpuIds, [0, 1]);
   assert.equal(plan.perGpuGb, 6.1);
   assert.equal(plan.error, null);
+  assert.deepEqual(plan.notes, [
+    "These GPUs differ; data parallel runs at the pace of the slowest.",
+  ]);
+  assert.equal(plan.warnings.length, 1);
+  const { notes: _omit, ...older } = planBody;
+  assert.deepEqual(normalizeParallelPlan(older)?.notes, []);
   const refused = normalizeParallelPlan({
     ...planBody,
     mode: "tp",
@@ -122,7 +132,7 @@ test("plan parses the resolved mode, the per-GPU estimate of that mode, and the 
   assert.equal(normalizeParallelPlan({ ...planBody, mode: "zero3" }), null);
 });
 
-test("the summary leads with whether the model fits one GPU", () => {
+test("the summary names the mode, not a fit the planner may not have checked", () => {
   const plan = normalizeParallelPlan(planBody);
   assert.ok(plan);
   assert.deepEqual(planSummary(plan), {
@@ -135,8 +145,10 @@ test("the summary leads with whether the model fits one GPU", () => {
   );
   assert.match(
     en,
-    /ddp: "Model fits one GPU: data parallel on \{count\} GPUs"/,
+    /ddp: "Each GPU trains a full copy: data parallel on \{count\} GPUs"/,
   );
+  // FSDP2 picked by hand for a small model must not claim the model is too big for one GPU.
+  assert.doesNotMatch(en, /too big for one GPU/);
 });
 
 test("single and layer_split are one process, so the GPU count comes from gpu_ids", () => {
@@ -199,6 +211,13 @@ test("browser-side override checks mirror parallel_gpu_ids", () => {
       { enabled: true, mode: "single", gpuIds: null, spec: "" },
       all,
     ),
+    null, // every GPU ticked: the backend trains on the freest one
+  );
+  assert.equal(
+    overrideIssue(
+      { enabled: true, mode: "single", gpuIds: [1, 2], spec: "" },
+      all,
+    ),
     "studio.gpus.error.singleNeedsOne",
   );
   assert.equal(
@@ -223,6 +242,55 @@ test("browser-side override checks mirror parallel_gpu_ids", () => {
     ),
     "studio.gpus.error.customSpec",
   );
+});
+
+test("the layout example is one every run accepts (data parallel over every GPU)", () => {
+  assert.equal(layoutExample(2), "dp=2");
+  assert.equal(layoutExample(3), "dp=3");
+  assert.equal(layoutExample(4), "dp=4");
+  assert.equal(layoutExample(8), "dp=8");
+});
+
+test("the plan request carries packing, which decides pipeline parallel", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const fields = hook.slice(
+    hook.indexOf("const PLAN_FIELDS"),
+    hook.indexOf("] as const"),
+  );
+  assert.match(fields, /"packing"/);
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(key, /s\.packing/);
+});
+
+test("the plan request names a GGUF selection, so the backend sizes the GGUF", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const fields = hook.slice(
+    hook.indexOf("const PLAN_FIELDS"),
+    hook.indexOf("] as const"),
+  );
+  assert.match(fields, /"model_format"/);
+  assert.match(fields, /"model_local_path"/);
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(key, /s\.modelFormat/);
+  assert.match(key, /s\.modelLocalPath/);
 });
 
 test("ticking every GPU again returns to 'all GPUs' (null)", () => {
@@ -310,5 +378,59 @@ test("a refused choice shows only the refusal, not the mode it resolved to", () 
   assert.match(
     line,
     /\{!plan\.error && \(\s*<div className="flex flex-wrap items-center gap-2">/,
+  );
+});
+
+test("Auto offload becomes Off beside a layout that cannot block swap, a typed count is kept", async () => {
+  const { offloadForLayout } = await import("../src/features/training/lib/parallel-plan.ts");
+  for (const fields of [
+    { parallel_mode: "fsdp2" as const },
+    { parallel_mode: "tp" as const },
+    { parallel_mode: "pp" as const },
+    { parallel_mode: "cp" as const },
+    { parallel_mode: "ep" as const },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,tp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp=1,cp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=true" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,tp_size=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,ep_size=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp_size=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp_shard=2" },
+  ]) {
+    assert.equal(offloadForLayout("auto", fields), 0, JSON.stringify(fields));
+    assert.equal(offloadForLayout(8, fields), 8, JSON.stringify(fields));
+  }
+  for (const fields of [
+    {},
+    { parallel_mode: "auto" as const },
+    { parallel_mode: "single" as const },
+    { parallel_mode: "layer_split" as const },
+    { parallel_mode: "ddp" as const },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=0" },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=off,tp_size=1" },
+  ]) {
+    assert.equal(offloadForLayout("auto", fields), "auto", JSON.stringify(fields));
+  }
+});
+
+test("row-sharded embedding is sent only when opted in under FSDP2", () => {
+  const four = normalizeParallelCapabilities(capabilitiesBody(4));
+  const on = { enabled: true, gpuIds: null, spec: "", rowShardedEmbedding: true };
+  assert.deepEqual(parallelRequestFields({ ...on, mode: "fsdp2" }, four), {
+    parallel_mode: "fsdp2",
+    fsdp2_row_sharded_embedding: true,
+  });
+  assert.deepEqual(parallelRequestFields({ ...on, mode: "ddp" }, four), {
+    parallel_mode: "ddp",
+  });
+  assert.deepEqual(
+    parallelRequestFields({ ...on, mode: "fsdp2", rowShardedEmbedding: false }, four),
+    { parallel_mode: "fsdp2" },
+  );
+  assert.deepEqual(
+    parallelRequestFields({ ...on, mode: "fsdp2", enabled: false }, four),
+    { parallel_mode: "auto" },
   );
 });

@@ -372,3 +372,18 @@ def test_low_vram_never_runs_the_denoiser_whole_for_a_request(_learned, monkeypa
     assert _request(low) is None
     monkeypatch.setenv(dm.LOW_VRAM_PROMOTE_ENV, "1")
     assert _request(low) is not None
+
+
+def test_whole_module_offload_clears_a_graph_free_placement(monkeypatch):
+    """A graph-free group placement replaced by whole-module offload no longer keeps CUDA graphs off."""
+    flat = _klein_above_floor(monkeypatch)
+    refined, _ = _priced(monkeypatch, 12544, flat, steps = 4, card = "rtx_pro_6000")
+    import torch
+
+    pipe = types.SimpleNamespace(transformer = types.SimpleNamespace(dtype = torch.bfloat16))
+    setattr(pipe, dm.PLANNED_GRAPHS_OFF_ATTR, True)
+    pipe._unsloth_peak_identity = ("flux.2-klein", "bf16|graphs:off", "default")
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: _card_probe("b200"))
+    assert dm.prefer_whole_module_offload(pipe, refined, steps = 4).offload_policy == dm.OFFLOAD_MODEL
+    assert not dm.planned_graphs_off(pipe)
+    assert pipe._unsloth_peak_identity[1] == "bf16|graphs:on"

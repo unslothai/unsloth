@@ -493,7 +493,6 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra, match in (
         ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
         ({"fsdp2": True}, "fsdp2_cp"),
-        ({"router_aux_loss": True}, "router auxiliary loss"),
         ({"compile": "block"}, "no numeric parity"),
         ({"attention": "sdpa"}, "no numeric parity"),
         ({"mode": "qlora"}, "4-bit experts"),
@@ -501,6 +500,19 @@ def test_gpt_oss_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     ):
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
+    # The router aux loss under cp has its own gloo parity for full and lora (850983b8e3); expert LoRA has none.
+    aux = caps.Query(**{**kw, "router_aux_loss": True})
+    status, cell = caps.cell_status(aux)
+    if expert_lora:
+        assert status != "supported", cell
+        with pytest.raises(NotImplementedError, match = "no numeric parity"):
+            caps.check(aux)
+    else:
+        assert status == "supported" and (
+            "test_cp_router_aux_gloo.py::test_family_router_aux_loss_under_cp_matches_one_process"
+            f"[gpt_oss-{mode}-plain" in cell.parity
+        ), cell
+        caps.check(aux)
 
 
 def test_gpt_oss_evidence_ids_are_real_parity_cases():
@@ -867,3 +879,55 @@ def test_legacy_layout_through_query_from_reaches_its_cell(layout, clean_env):
     assert cell.name.startswith(_LEGACY_LAYOUTS[layout][1])
     clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
     caps.check_layout(layout_ns, transformers.Trainer, model, args)
+
+
+def _qwen4_exp_pp(**kw):
+    base = dict(
+        trainer = "sft",
+        family = "qwen4_exp",
+        moe = True,
+        hybrid = True,
+        multimodal = True,
+        mode = "lora",
+        expert_lora = True,
+        pp = 2,
+        pp_schedule = "1f1b",
+        compile = "block",
+        torch = (2, 13),
+    )
+    base.update(kw)
+    return caps.Query(**base)
+
+
+@pytest.mark.parametrize("schedule", ["1f1b", "gpipe"])
+def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, clean_env):
+    query = _qwen4_exp_pp(pp_schedule = schedule)
+    status, cell = caps.cell_status(query)
+    assert (
+        status == "supported" and cell.name.endswith(", block compile") and not cell.missing()
+    ), cell
+    assert "qwen4_exp_lora_experts_aux_off_gpipe" in cell.parity
+    assert cell.compile.startswith("tests/test_pp_block_compile_qwen4exp_nccl.py::"), cell.compile
+    clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
+    caps.check(query)
+    status, eager = caps.cell_status(_qwen4_exp_pp(pp_schedule = schedule, compile = "eager"))
+    assert status == "supported" and eager.compile.startswith("eager:"), eager
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"torch": (2, 12)},
+        {"pp": 4},
+        {"expert_lora": False},
+        {"router_aux_loss": True},
+        {"family": "qwen4_moe"},
+        {"family": "qwen3_5_moe"},
+        {"memory": "gc"},
+    ],
+)
+def test_qwen4_exp_pp_under_block_compile_outside_the_measured_cell_stays_refused(kw, clean_env):
+    query = _qwen4_exp_pp(**kw)
+    assert caps.cell_status(query)[0] != "supported", kw
+    with pytest.raises(NotImplementedError):
+        caps.check(query)

@@ -124,12 +124,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 full run, plus 3.11 for the files with a pre-3.12 sys.version_info branch.
-        #
-        # Shards root at `tests/` and differ only in ignores: `--ignore=FILE` does not filter explicit arguments.
-        # `rest` is the remainder, so new files land in exactly one shard (test_ci_backend_pytest_shards.py).
-        # Ranges balance the 1500 s backstop: a-k hit it on 2026-10-23, g-r on 2026-11-09 (g-l ~40%, m-r ~60%),
-        # a-f on 2026-11-13, so test_diffusion* (~60% of a-f) has its own shard.
+        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
+        # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
+        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1500 s backstop;
+        # test_diffusion* split out.
         include:
           - python: '3.13'
             scope: full
@@ -201,12 +199,8 @@ jobs:
             studio/backend/requirements/*.txt
 
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Bound apt retries; 25 minutes covers both calls' 1450s worst case.
-        #
-        # Background: apt (system packages) and the pip install below (this job's
-        # Python) touch nothing in common, so the ~10 s of apt overlaps the ~80 s of
-        # pip. Collected right before the first pytest step, which is the first thing
-        # that needs bwrap.
+        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case; apt overlaps pip
+        # and is collected before the first bwrap-dependent pytest step.
         id: bubblewrap
         background: true
         timeout-minutes: 25
@@ -242,8 +236,7 @@ jobs:
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
           # No uv.toml or user config may add an index or change how it resolves.
           UV_NO_CONFIG: '1'
-          # The tests here never had uv on PATH; installed into a separate target and called by
-          # path, it stays invisible to them.
+          # Installed to a separate target and called by path, so uv stays off PATH for tests.
           UV: ${{ runner.temp }}/uv-tool/bin/uv
         run: |
           python -m pip install --upgrade pip
@@ -254,9 +247,8 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 deletes torch config keys when undoing monkeypatch.setattr (reads the old value
-          # from __dict__, which torch's ConfigModule does not use), breaking every later config read.
-          # soundfile + librosa, or the no-torchcodec decode test silently skips.
+          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without
+          # soundfile and librosa the no-torchcodec decode test silently skips.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchaudio<2.11'
           # Tracks pyproject.toml's cap.
@@ -286,12 +278,14 @@ jobs:
         # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.
         # --timeout-method=thread: the default SIGALRM handler never runs while a test is blocked in C code (a lock,
         # a collective, a native wait), so the shard sat at 99% until the outer timeout and named nothing. The thread
-        # method dumps every stack and ends the worker, and xdist reports the test it was running.
+        # method ends the worker, but under xdist its stack dump is lost, so faulthandler_timeout (fd 2, which reaches
+        # the log) dumps the stacks 30 s earlier. --max-worker-restart=0: a loadgroup/loadfile replacement worker is
+        # handed one work unit and never runs it (xdist 3.8), so a crash wedged the shard; now it fails, naming the test.
         #
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
           timeout --signal=INT --kill-after=60 1500 \
-          python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --timeout=330 --timeout-method=thread \
+          python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             --ignore=tests/test_studio_api.py \
             --ignore=tests/test_streaming_stripper.py \
             --ignore=tests/test_llama_cpp_wait_for_vram_settle.py \
@@ -307,10 +301,12 @@ jobs:
             --ignore=tests/test_media_auto_switch.py \
             --ignore=tests/test_pr5624_regressions.py \
             --ignore=tests/test_web_tools_overlap.py \
+            --ignore=tests/test_diffusion_int8_cutlass_quick_race.py \
+            --ignore=tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
+            --ignore=tests/test_diffusion_int8_cutlass_priced_race.py \
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that cannot share a worker
-        # The twelve serial files, one process.
         if: matrix.scope == 'full' && matrix.shard == 'a-f'
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
@@ -329,16 +325,57 @@ jobs:
             tests/test_profile_stats.py \
             tests/test_media_auto_switch.py \
             tests/test_pr5624_regressions.py \
-            tests/test_web_tools_overlap.py
+            tests/test_web_tools_overlap.py \
+            tests/test_diffusion_int8_cutlass_quick_race.py \
+            tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
+            tests/test_diffusion_int8_cutlass_priced_race.py
 
-      - name: Decision model training tests
+      - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
-        # without it. trl stays at Studio's pin, which keeps datasets at the studio.txt version.
+        # without it (it skipped these cases). trl stays at Studio's pin, which keeps datasets at the studio.txt version.
+        # The drafter and progress-callback tests need this step's unsloth_zoo and trl pin too.
         if: matrix.scope == 'full' && matrix.shard == 'a-f'
         working-directory: studio/backend
         run: |
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
-          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py
+          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
+            tests/test_drafter_effective_labels.py \
+            tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
+
+      - name: Backend tests that need unsloth_zoo
+        # The suite above runs before unsloth_zoo is installed, so their unsloth_zoo cases (completion
+        # masking, marker checks, token preview, training pricing) skipped there. The step above installed it.
+        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        working-directory: studio/backend
+        env:
+          # unsloth is not installed; the drafter capability probe imports it in a child process.
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/test_completion_masking.py \
+            tests/test_audio_vlm_completion_masking.py \
+            tests/test_completion_marker_check.py \
+            tests/test_response_template_markers.py \
+            tests/test_chat_eos_template_refresh.py \
+            tests/test_dataset_preview_role_aliases.py \
+            tests/test_token_preview.py \
+            tests/test_token_preview_gguf.py \
+            tests/test_inkling2_studio_training.py \
+            tests/test_gguf_training_pricing.py \
+            tests/test_hf_xet_fallback.py \
+            tests/test_diffusion_lm_studio.py \
+            tests/test_drafter_training.py \
+            tests/test_training_fp8_lora_gemm_stats.py \
+            tests/test_load_download_repos_mapper.py
+
+      - name: Studio vs Core parity on tiny models
+        # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
+        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        working-directory: studio/backend
+        run: |
+          torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          pip install 'bitsandbytes>=0.45' "$torchao_spec"
+          python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
 
       - name: Pre-3.12 branches, on the newest interpreter that takes them
         if: matrix.scope == 'floor-spot-check'
@@ -408,22 +445,69 @@ jobs:
               --ignore=tests/kaggle
               --ignore=tests/security
               --ignore-glob=tests/test_[dimsu]*.py
+              --ignore-glob=tests/test_cpu*.py
+              --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
+              --ignore-glob=tests/test_ge*.py
+              --ignore-glob=tests/test_gra*.py
+              --ignore-glob=tests/test_to*.py
+              --ignore-glob=tests/test_w*.py
+              --ignore-glob=tests/test_y*.py
+              --ignore-glob=tests/test_layer_major_ga*.py
+              --ignore-glob=tests/test_bnb*.py
+              --ignore-glob=tests/test_qat*.py
+              --ignore-glob=tests/test_fle*.py
+              --ignore-glob=tests/test_off*.py
+              --ignore-glob=tests/test_pef*.py
+              --ignore-glob=tests/test_lor*.py
+              --ignore-glob=tests/test_pyt*.py
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
-          # The catch-all then ran 1213 to 2092 s of its 2100 s cap on 2026-10-29 (median about
-          # 1750 s), and was interrupted after passing on a slow runner. Measured per file, the
-          # diffusion, kaggle and security folders plus top-level test_d/i/m/s/u files are about
-          # half of it. No *gloo* or fsdp2 file starts with d, i, m, s or u, so the glob cannot
-          # take a file another shard also names (tests/test_ci_repo_cpu_shards.py checks it).
-          - shard: rest-2
+          # Split from rest at its 2100 s cap.
+          - shard: rest-3
             selection: >-
               tests/diffusion
               tests/kaggle
-              tests/security
-              tests/test_[dimsu]*.py
+              tests/test_cpu*.py
+              tests/test_dp*.py
+              tests/test_gc_skip_auto_dist_c*.py
+              tests/test_ge*.py
+              tests/test_gra*.py
+              tests/test_m[!u]*.py
+              tests/test_sh*.py
+              tests/test_to*.py
+              tests/test_w*.py
+              tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
+          # Gloo files starting with d, i, m, s or u run here, in rest-3 or (test_mu*) rest-4, not in distributed-cpu-ci.yml;
+          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
+          # Collection order is the order xdist hands tests out. The multi-process gloo files (Muon
+          # DDP / FSDP2, Ulysses, DDP) go first, so the light files fill the other workers while they
+          # run; listed last they ran nearly alone for 7-11 minutes and pushed the shard past 2100 s.
+          - shard: rest-2
+            selection: >-
+              tests/test_[iu]*.py
+              tests/test_d[!p]*.py
+              tests/security
+              tests/test_s[!h]*.py
+          # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
+          # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
+          # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
+          # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
+          # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
+          # Muon DDP / FSDP2 gloo files go first, as in rest-2 before.
+          - shard: rest-4
+            selection: >-
+              tests/test_mu*.py
+              tests/test_layer_major_ga*.py
+              tests/test_bnb*.py
+              tests/test_qat*.py
+              tests/test_fle*.py
+              tests/test_off*.py
+              tests/test_pef*.py
+              tests/test_lor*.py
+              tests/test_pyt*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -443,7 +527,7 @@ jobs:
             studio/backend/requirements/*.txt
 
       # node and uv are optional; dependent suites self-skip without them.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -516,7 +600,7 @@ jobs:
         # globals. The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
         run: |
           timeout --signal=INT --kill-after=60 2100 \
-          python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --timeout=330 --timeout-method=thread \
+          python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
       - name: Hardware-spoof tests (state-sensitive, run in isolation)
@@ -596,8 +680,7 @@ jobs:
           [ "$found" -gt 0 ] || { echo "::error::no shell tests discovered under tests/sh"; exit 1; }
           export suite_logs
           suite_logs=$(mktemp -d "$RUNNER_TEMP/shell-suites.XXXXXX")
-          # Each suite already owns its fixtures. Keep its output and exit status
-          # separate, then collect every result even when another suite fails.
+          # Suites own fixtures; keep output and status apart; collect all even on failure.
           failed=0
           printf '%s\0' "${suites[@]}" | xargs -0 -P 4 -n 1 bash -c '
               s=$1

@@ -86,7 +86,7 @@ def research_call(monkeypatch):
         return asyncio.run(
             supervisor._stream_completion(
                 run,
-                [{"role": "user", "content": "Return only JSON."}],
+                kwargs.pop("messages", [{"role": "user", "content": "Return only JSON."}]),
                 json_mode = kwargs.pop("json_mode", True),
                 report_progress = False,
                 **kwargs,
@@ -172,8 +172,8 @@ def test_the_npu_refusal_permits_the_prompt_only_retry(research_call):
     assert research_call.revoked == [1]
 
 
-def _completion():
-    chunk = {"choices": [{"delta": {"content": '{"ok": true}'}, "finish_reason": "stop"}]}
+def _completion(content = '{"ok": true}'):
+    chunk = {"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]}
     return httpx.Response(200, text = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
 
 
@@ -195,6 +195,113 @@ def test_supported_json_mode_keeps_the_format(research_call, provider):
     assert json.loads(research_call.complete()[0]) == {"ok": True}
     assert len(sent) == 1
     assert sent[0]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.parametrize(
+    "phase,provider,uses_schema",
+    [
+        ("planning", False, True),
+        ("decision", False, False),
+        ("planning", True, False),
+    ],
+)
+def test_marco_plan_schema_is_scoped_to_local_planning(research_call, phase, provider, uses_schema):
+    config = research_call.run["config"]
+    config["model"] = r"C:\models\Marco-DeepResearch-8B-Q4_K_M.gguf"
+    config["budgets"]["maxSteps"] = 3
+    if provider:
+        config["inferenceRequest"] = {
+            "providerType": "openai",
+            "providerId": "connection",
+            "externalModel": "Marco-DeepResearch-8B",
+        }
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content))
+        return _completion()
+
+    research_call.install(httpx.MockTransport(serve))
+    research_call.complete(phase = phase)
+
+    response_format = sent[0]["response_format"]
+    if uses_schema:
+        assert response_format["type"] == "json_schema"
+        schema = response_format["json_schema"]["schema"]
+        assert schema["required"] == ["title", "steps"]
+        steps = schema["properties"]["steps"]
+        assert (steps["minItems"], steps["maxItems"]) == (1, 3)
+        assert steps["items"]["required"] == ["title", "query"]
+    else:
+        assert response_format == {"type": "json_object"}
+
+
+def test_marco_plan_schema_retries_when_local_grammar_is_unavailable(research_call):
+    config = research_call.run["config"]
+    config["model"] = "ATH-MaaS/Marco-DeepResearch-8B"
+    config["budgets"]["maxSteps"] = 3
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, json = _REFUSAL) if len(sent) == 1 else _completion()
+
+    research_call.install(httpx.MockTransport(serve))
+    assert json.loads(research_call.complete(phase = "planning")[0]) == {"ok": True}
+    first, retry = sent
+    assert first.pop("response_format")["type"] == "json_schema"
+    assert first == retry
+
+
+@pytest.mark.parametrize(
+    "phase,loaded_model,use_grammar",
+    [
+        ("synthesis", "Marco-DeepResearch-8B-Q4_K_M.gguf", True),
+        ("synthesis_recovery", "Marco-DeepResearch-8B-Q4_K_M.gguf", True),
+        ("synthesis", "Qwen3-8B.gguf", False),
+        ("synthesis", None, False),
+        ("decision", "Marco-DeepResearch-8B-Q4_K_M.gguf", False),
+    ],
+)
+def test_marco_report_requires_the_final_report_prefix(
+    monkeypatch, research_call, phase, loaded_model, use_grammar
+):
+    research_call.run["config"]["model"] = "Marco-DeepResearch-8B-Q4_K_M"
+    monkeypatch.setattr(
+        inference_route,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(is_loaded = bool(loaded_model), model_identifier = loaded_model),
+    )
+    messages = [
+        {"role": "system", "content": "Write the report."},
+        {"role": "user", "content": "Research question and evidence."},
+    ]
+    sent = []
+    report = (
+        f"{research_runs._REPORT_BOUNDARY_MARKER}\n# Tag syntax\nUse `</think>` to close the block."
+    )
+
+    def serve(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        content = report
+        for stop in body.get("stop", []):
+            content = content.split(stop, 1)[0]
+        return _completion(content)
+
+    research_call.install(httpx.MockTransport(serve))
+    content, _, _, _ = research_call.complete(phase = phase, json_mode = False, messages = messages)
+    assert "Use `</think>` to close the block." in content
+    body = sent[0]
+    if use_grammar:
+        assert f'"{research_runs._REPORT_BOUNDARY_MARKER}\\n# "' in body["grammar"]
+        assert body["enable_thinking"] is False
+        assert body["messages"][0]["content"].startswith(messages[0]["content"])
+        assert "The evidence gathering is complete." in body["messages"][0]["content"]
+    else:
+        assert "grammar" not in body
+        assert "enable_thinking" not in body
+        assert body["messages"] == messages
 
 
 @pytest.mark.parametrize(
@@ -483,7 +590,7 @@ def test_planning_after_fallback_still_validates_before_saving(monkeypatch, rese
     run.update(threadId = "thread", userMessageId = "message")
     run["config"]["budgets"]["maxSteps"] = 3
     monkeypatch.setattr(
-        research_runs, "_research_question_context", lambda *args: ("Research MLX JSON", "[]")
+        research_runs, "_research_question_context", lambda *args: ("Research MLX JSON", "[]", "")
     )
     saved = []
 

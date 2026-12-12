@@ -97,6 +97,56 @@ def _case_fp16_clip(rank, world, tmp, max_norm):
     }
 
 
+def _case_bf16_clip_transient(
+    rank,
+    world,
+    tmp,
+    norm_type,
+    dtype = torch.bfloat16,
+):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    epn = _epn()
+    tpn = epn._tpn()
+    tpn._SQUARE_SUM_CHUNK = 1 << 12
+    g = torch.Generator().manual_seed(20 + rank)
+    expert = _tagged(epn, torch.zeros(7, 5000, dtype = dtype))
+    if rank == 0:
+        expert.grad = torch.randn(expert.shape, generator = g).to(dtype)
+    shared = torch.nn.Parameter(torch.zeros(9000, dtype = dtype))
+    shared.grad = torch.randn(9000, generator = torch.Generator().manual_seed(99)).to(dtype)
+    before = (
+        None if expert.grad is None else expert.grad.double().clone(),
+        shared.grad.double().clone(),
+    )
+    largest = [0]
+
+    class Track(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(t, torch.Tensor) and t.dtype == torch.float32:
+                    largest[0] = max(largest[0], t.numel())
+            return out
+
+    with Track():
+        norm = float(epn.ep_clip_grad_norm_([expert, shared], 1.0, norm_type = norm_type))
+    return {
+        "norm": norm,
+        "before": before,
+        "after": (None if expert.grad is None else expert.grad.double(), shared.grad.double()),
+        "largest_fp32": largest[0],
+        "numel": (expert.numel(), shared.numel()),
+        "file": epn.__file__,
+    }
+
+
 def _ep_shard(epn, world, rank, E, H):
     import torch.distributed as dist
 
@@ -242,7 +292,10 @@ def _case_budget_replicas(rank, world, tmp, ep):
         out = {}
         for k, p in model.named_parameters():
             if p.grad is not None:
-                g = epn._gather_expert(p, group, p.grad) if getattr(p, epn._EP, None) else p.grad
+                layout = getattr(p, epn._EP, None)
+                # A per-expert module (transformers 4.x ModuleList experts) is whole on its rank: nothing to gather.
+                stacked = layout is not None and layout[0] not in ("4bit", "list")
+                g = epn._gather_expert(p, group, p.grad) if stacked else p.grad
                 out[k] = g.detach().clone()
         model.zero_grad(set_to_none = True)
         return out
@@ -285,6 +338,30 @@ def _case_nonfinite_scaler(rank, world, tmp, ep):
         trainer.accelerator.backward(torch.zeros((), requires_grad = True) * 1)
         out[name] = all(bool(torch.isfinite(p.grad).all()) for _, p in epn._ep_params(model))
     return out
+
+
+def _case_nonfinite_no_expert_grads(rank, world, tmp):
+    """fp16 GradScaler: rank 0 has an inf expert gradient, rank 1 no expert gradient at all (none of its experts
+    was routed to) and a finite shared one. Every rank must skip the step, or the shared weights diverge."""
+    epn = _epn()
+    holder = torch.nn.Module()
+    holder.expert = _tagged(epn, torch.zeros(3, 4))
+    holder.shared = torch.nn.Parameter(torch.ones(5))
+    if rank == 0:
+        holder.expert.grad = torch.zeros(3, 4)
+        holder.expert.grad[1, 2] = float("inf")
+    holder.shared.grad = torch.full((5,), 0.5)
+    optimizer = torch.optim.SGD(holder.parameters(), lr = 1.0)
+    scaler = torch.amp.GradScaler("cpu", init_scale = 1.0)
+    scaler.scale(torch.ones(()))  # creates the scale, as scaler.scale(loss) does before backward
+    epn._sync_nonfinite(holder, None)
+    scaler.step(optimizer)
+    scaler.update()
+    return {
+        "stepped": not torch.equal(holder.shared.detach(), torch.ones(5)),
+        "scale": float(scaler.get_scale()),
+        "file": epn.__file__,
+    }
 
 
 def _worker(rank, world, tmp, case, timeout, kwargs):
@@ -414,6 +491,13 @@ def test_nonfinite_sync_only_under_an_enabled_grad_scaler():
     assert [r["enabled"] for r in results] == [False] * 4, results
 
 
+def test_nonfinite_sync_skips_the_step_on_a_rank_without_expert_grads():
+    results = _spawn("_case_nonfinite_no_expert_grads", world = 2, timeout = 20)
+    _ok(results)
+    assert [r["stepped"] for r in results] == [False, False], results
+    assert results[0]["scale"] == results[1]["scale"] == 0.5, results  # both scalers backed off
+
+
 @pytest.mark.parametrize("tokens", [0, 1, 7, 64])
 @pytest.mark.parametrize("ep", [2, 3, 8])
 def test_destination_mask_is_the_one_hot_mask(tokens, ep):
@@ -488,3 +572,32 @@ def test_ep_wrappers_keep_the_wrapped_signature():
     want = inspect.signature(block.forward)
     epn._guard_bypass(block, types.SimpleNamespace(calls = 0))
     assert inspect.signature(block.forward) == want
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float64])
+@pytest.mark.parametrize("norm_type", [2.0, 3.0, float("inf")])
+def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type, dtype):
+    results = _spawn(
+        "_case_bf16_clip_transient", world = 2, timeout = 60, norm_type = norm_type, dtype = dtype
+    )
+    _ok(results)
+    expert0, shared = results[0]["before"]
+    assert results[1]["before"][0] is None
+    if norm_type == float("inf"):
+        total = max(float(expert0.abs().max()), float(shared.abs().max()))
+    else:
+        total = float(
+            (expert0.abs().pow(norm_type).sum() + shared.abs().pow(norm_type).sum())
+            ** (1.0 / norm_type)
+        )
+    coef = min(1.0, 1.0 / (total + 1e-6))
+    for r in results:
+        assert r["norm"] == pytest.approx(total, rel = 1e-5), (r["norm"], total)
+        for before, after in zip(r["before"], r["after"]):
+            if before is not None:
+                torch.testing.assert_close(
+                    after, (before * coef).to(dtype).double(), rtol = 1e-2, atol = 0
+                )
+    if norm_type == 2.0 and dtype == torch.bfloat16:
+        for r in results:
+            assert r["largest_fp32"] <= 1 << 12, (r["largest_fp32"], r["numel"])

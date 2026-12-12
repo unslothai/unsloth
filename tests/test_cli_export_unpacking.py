@@ -114,7 +114,6 @@ def test_an_export_run_leaves_sys_path_as_it_found_it(runner: CliRunner, tmp_pat
             app, ["export", str(ckpt), str(tmp_path / "out"), "--format", "lora"]
         )
         assert result.exit_code == 0, result.output
-        # Non-vacuous: the run did put studio/backend on sys.path, which the restore has to undo.
         assert backend_dir in sys.path and backend_dir not in clean
     assert sys.path == before
 
@@ -213,3 +212,48 @@ def test_cli_export_forwards_hf_token_to_checkpoint_load(
 
     assert result.exit_code == 0, f"CLI error:\n{result.output}"
     assert _FakeExportBackend.last_load.get("hf_token") == "hf_cli_token"
+
+
+@pytest.mark.parametrize("format_flag", ["merged-16bit", "merged-4bit", "gguf", "lora"])
+@pytest.mark.parametrize("destination", ["result", "./result", "nested/result", "../sibling"])
+def test_relative_destination_is_resolved_from_the_working_directory(
+    cli_app: typer.Typer,
+    runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    format_flag: str,
+    destination: str,
+) -> None:
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(cli_app, ["export", str(ckpt), destination, "--format", format_flag])
+
+    assert result.exit_code == 0, result.output
+    expected = (project / destination).resolve()
+    assert _FakeExportBackend.last_call["kwargs"]["save_directory"] == str(expected)
+
+
+def test_absolute_and_home_destinations_still_resolve(
+    cli_app: typer.Typer, runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(tmp_path)
+
+    runner.invoke(cli_app, ["export", str(ckpt), str(tmp_path / "abs")])
+    assert _FakeExportBackend.last_call["kwargs"]["save_directory"] == str(
+        (tmp_path / "abs").resolve()
+    )
+
+    runner.invoke(cli_app, ["export", str(ckpt), "~/models/out"])
+    assert _FakeExportBackend.last_call["kwargs"]["save_directory"] == str(
+        (home / "models" / "out").resolve()
+    )

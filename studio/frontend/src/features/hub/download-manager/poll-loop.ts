@@ -241,6 +241,10 @@ function markPollFailure(key: string, rt: JobRuntime): void {
   });
 }
 
+function rememberUpdateTarget(key: string, job: ManagedDownload): void {
+  if (job.updateCachePath) runtimeRegistry.updateTargets.set(key, job.updateCachePath);
+}
+
 export function finalize(
   key: string,
   outcome: Terminal,
@@ -278,6 +282,7 @@ export function finalize(
       etaSeconds: 0,
       error: null,
     });
+    runtimeRegistry.updateTargets.delete(key);
     notify(job, "onComplete", bytes);
     scheduleRemoval(key, COMPLETE_LINGER_MS);
   } else if (outcome === "cancelled") {
@@ -287,6 +292,7 @@ export function finalize(
       etaSeconds: 0,
       error: null,
     });
+    rememberUpdateTarget(key, job);
     notify(job, "onCancelled", 0);
     scheduleRemoval(key, CANCELLED_LINGER_MS);
   } else {
@@ -301,6 +307,7 @@ export function finalize(
       bytesPerSec: 0,
       etaSeconds: 0,
     });
+    rememberUpdateTarget(key, job);
     notify(job, "onError", 0);
     // A retryable failure stays listed until dismissed or retried; the linger only ends its inventory row.
     if (isRetryableDownload(job)) scheduleRetention(key, ERROR_LINGER_MS);
@@ -795,6 +802,11 @@ export async function startJob(
       : opts.adopt && existing?.downloadDir !== undefined
         ? { downloadDir: existing.downloadDir }
         : {}),
+    ...(req.updateCachePath
+      ? { updateCachePath: req.updateCachePath }
+      : opts.adopt && existing?.updateCachePath
+        ? { updateCachePath: existing.updateCachePath }
+        : {}),
     ...(req.engramPrecision
       ? { engramPrecision: req.engramPrecision }
       : req.engramPrecision === undefined && opts.adopt && existing?.engramPrecision
@@ -808,6 +820,7 @@ export async function startJob(
   });
 
   if (!opts.adopt) {
+    runtimeRegistry.updateTargets.delete(key);
     let result;
     try {
       result = await apiStart(req, mode === TRANSPORT.XET, hfToken);

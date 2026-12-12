@@ -5,7 +5,7 @@
 
 import re
 
-from .cells import wrapped_messages
+from .cells import typed_csv_columns, wrapped_messages
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -161,24 +161,30 @@ def _detect_conversation_column(
 
 
 def is_plain_text_dataset(dataset) -> bool:
-    """One column of non-blank strings: raw text, whatever the column is called (prepare_raw_text_dataset renames it)."""
+    """One string column, any name; blank and null cells are skipped unless typed CSV columns exist."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is not None and len(list(column_names)) != 1:
         return False
-    rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
-    if not rows:
-        return False
-    return all(_is_single_string_row(row) for row in rows)
-
-
-def _is_single_string_row(row) -> bool:
-    if not isinstance(row, dict) or len(row) != 1:
-        return False
-    value = next(iter(row.values()))
-    if not isinstance(value, str) or not value.strip() or _is_image_value(value):
-        return False
-    # A column of media paths still needs its other roles mapped.
-    return not value.strip().lower().endswith(_AUDIO_EXTENSIONS) and not _is_video_value(value)
+    has_text = False
+    for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
+        if not isinstance(row, dict) or len(row) != 1:
+            return False
+        value = next(iter(row.values()))
+        if value is not None and not isinstance(value, str):
+            return False
+        text = (value or "").strip()
+        if not text:
+            if typed_csv_columns(dataset):
+                return False
+            continue
+        if (
+            _is_image_value(value)
+            or text.lower().endswith(_AUDIO_EXTENSIONS)
+            or _is_video_value(value)
+        ):
+            return False
+        has_text = True
+    return has_text
 
 
 def detect_dataset_format(dataset):
@@ -616,6 +622,7 @@ def detect_multimodal_dataset(dataset):
 
     image_keywords = [
         "image",
+        "images",
         "img",
         "pixel",
         "jpg",
@@ -1148,10 +1155,11 @@ def detect_vlm_dataset_structure(dataset):
         if not has_image_placeholder:
             continue
         image_col = None
-        for col in column_names:
+        # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
+        for col in sample:
             if col == chat_col:
                 continue
-            if _keyword_in_column("image", col) or _keyword_in_column("img", col):
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
                 image_col = col
                 break
         if image_col:

@@ -35,7 +35,14 @@ export function validateTrainingModelCandidate(
     return { ok: false, reasonKey: "studio.modelPicker.reasonEmptyId" };
   }
   if (candidate.modelFormat === "gguf" || isGgufLike(id)) {
-    return { ok: false, reasonKey: "studio.modelPicker.reasonGguf" };
+    if (!candidate.capabilities?.canTrain) {
+      return {
+        ok: false,
+        reasonKey: "studio.modelPicker.reasonGguf",
+        reasonText: candidate.capabilities?.trainBlockReason ?? undefined,
+      };
+    }
+    return { ok: true };
   }
   if (ADAPTER_ARTIFACT_PATTERN.test(id)) {
     return { ok: false, reasonKey: "studio.modelPicker.reasonAdapter" };

@@ -1151,6 +1151,39 @@ def test_deleting_the_base_row_targets_the_artifact_mirror_copy(monkeypatch, tmp
     assert resolve("Tongyi-MAI/Z-Image", None) is None
 
 
+def test_reveal_of_the_base_row_opens_the_copy_it_was_listed_from(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    import routes.models as rm
+    from hub.services.models import cache_inventory
+    from hub.utils import hf_cache_state
+    from utils.paths import path_utils
+
+    root = tmp_path / "hub"
+    fp8 = _cache_repo(root, _FP8_REPO, {**_FOLDERS, **_DENOISER})
+    base = _cache_repo(root, "Qwen/Qwen-Image-2.1-Turbo", {**_FOLDERS, **_DENOISER})
+    scans = [SimpleNamespace(repos = [fp8, base])]
+    monkeypatch.setattr(cache_inventory, "all_hf_cache_scans", lambda: scans)
+    monkeypatch.setattr(rm, "_all_hf_cache_scans", lambda: scans)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **_kw: [root])
+    monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
+    revealed = []
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", revealed.append)
+
+    for cached in (fp8, base):
+        revealed.clear()
+        asyncio.run(
+            rm.reveal_cached_model(
+                repo_id = "Qwen/Qwen-Image-2.1-Turbo",
+                variant = None,
+                cache_path = str(cached.repo_path),
+                current_subject = "x",
+            )
+        )
+        assert revealed == [cached.revisions[0].snapshot_path]
+
+
 def test_the_delete_route_passes_the_mirror_id_to_the_destructive_step(monkeypatch, tmp_path):
     import asyncio
 

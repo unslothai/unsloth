@@ -343,6 +343,78 @@ def test_phase_trains_saves_and_reports(fake_zoo, tmp_path):
     )
 
 
+@pytest.mark.parametrize("strategy, label", [("mtp", "MTP head"), ("eagle3", "EAGLE-3")])
+def test_legacy_worker_step_survives_its_followup_status(strategy, label):
+    from core.training.training import TrainingBackend
+
+    backend = TrainingBackend()
+    step_message = f"Training drafter ({label}): step 5/10"
+    backend._handle_event(
+        {
+            "type": "drafter_progress",
+            "state": "training",
+            "strategy": strategy,
+            "step": 5,
+            "total_steps": 10,
+            "loss": 0.25,
+            "top1": 0.5,
+        }
+    )
+    backend._handle_event({"type": "status", "message": step_message})
+    assert backend._progress.status_message == step_message
+    assert backend._progress.drafter == {
+        "state": "training",
+        "strategy": strategy,
+        "step": 5,
+        "total_steps": 10,
+        "loss": 0.25,
+        "top1": 0.5,
+    }
+    backend._handle_event({"type": "status", "message": f"Training drafter ({label}): saving"})
+    assert backend._progress.drafter is None
+
+
+def test_worker_reports_batches_and_steps_to_legacy_status_readers(fake_zoo, tmp_path):
+    import torch
+    from core.training.training import TrainingBackend
+
+    drafter, trainer = fake_zoo
+    trainer.tokenizer = types.SimpleNamespace(pad_token_id = 0, eos_token_id = 1)
+    trainer.model.generate = lambda input_ids, **kw: torch.cat(
+        (input_ids, torch.full((len(input_ids), 2), 7)), dim = 1
+    )
+    events = _Queue()
+    result = drafter.run_drafter_phase(
+        trainer,
+        _config(data_source = "regenerate", max_examples = 10),
+        str(tmp_path),
+        events,
+        lambda q, msg: q.put({"type": "status", "message": msg}),
+    )
+    assert result and result["examples"] == 10
+    backend = TrainingBackend()
+    batch_counts = []
+    step_counts = []
+    stream = iter(events)
+    for event in stream:
+        backend._handle_event(event)
+        if event["type"] != "drafter_progress" or event["state"] not in ("generating", "training"):
+            continue
+        status = next(stream)
+        assert status["type"] == "status" and status["message"] == event["message"]
+        counters = backend._progress.drafter.copy()
+        backend._handle_event(status)
+        assert backend._progress.drafter == counters
+        if event["state"] == "generating":
+            assert counters["step"] == counters["completed_prompts"]
+            assert counters["total_steps"] == counters["total_prompts"]
+            batch_counts.append((counters["completed_prompts"], counters["total_prompts"]))
+        else:
+            step_counts.append(counters["step"])
+    assert batch_counts == [(0, 10), (8, 10), (10, 10)]
+    assert step_counts and step_counts[0] == 0 and step_counts[-1] > 0
+
+
 def test_phase_failure_keeps_the_fine_tune(fake_zoo, tmp_path):
     drafter, trainer = fake_zoo
     (tmp_path / "adapter_model.safetensors").write_bytes(b"sft")
@@ -789,9 +861,18 @@ def test_regenerated_rows_stay_within_max_seq_length():
     short = [ord(c) for c in "<u>hi</u><a>ok"]
     long = [ord(c) for c in "<u>" + "x" * 40 + "</u><a>ok"]
     rows = [{"input_ids": r, "labels": list(r)} for r in (short, long)]
-    out = regenerate_examples(_Model(), tok, rows, batch_size = 1, max_seq_length = 32)
-    assert len(out) == 1 and len(out[0]["input_ids"]) == 32  # the long prompt has no room left
-    assert asked == [32 - len("<u>hi</u><a>")]
+    progress = []
+    out = regenerate_examples(
+        _Model(),
+        tok,
+        rows + rows + rows,
+        batch_size = 2,
+        max_seq_length = 32,
+        on_progress = lambda done, total: progress.append((done, total)),
+    )
+    assert len(out) == 3 and all(len(row["input_ids"]) == 32 for row in out)
+    assert asked == [32 - len("<u>hi</u><a>")] * 2
+    assert progress == [(0, 3), (2, 3), (3, 3)]
 
 
 def test_regenerate_finds_prompts_in_dataset_template_rows():

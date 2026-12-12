@@ -3,8 +3,9 @@
 
 """Bit-identical one-kernel RoPE for FLUX.3's eager attention; off via UNSLOTH_DIFFUSION_FLUX3_FUSED_ROPE=0.
 
-Reuses the FLUX.2 kernel (fp32 products and sum, no FMA contraction) on the fp32 Q / K norm outputs. Compiled blocks
-keep stock, so only eager renders change: before a deferred compile, with LoRA, and speed ``off``.
+Reuses the FLUX.2 kernel (fp32 products and sum, no FMA contraction) on the fp32 Q / K norm outputs, on CUDA and ROCm
+(where UNSLOTH_DIFFUSION_FUSED_ROPE=0 also turns it off). Compiled blocks keep stock, so only eager renders change:
+before a deferred compile, with LoRA, and speed ``off``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import threading
 from typing import Any
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX3_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX3_FUSED_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_flux3"
@@ -50,9 +52,17 @@ def wanted(device: Any = "cuda") -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if not str(device).startswith("cuda") or is_rocm_torch(torch):
+    if not str(device).startswith("cuda"):
+        return False
+    # ROCm runs the same kernel FLUX.1 / FLUX.2 get there (diffusion_rocm_fused), under that switch too.
+    if is_rocm_torch(torch) and _rocm_rope_off():
         return False
     return _kernel() is not None
+
+
+def _rocm_rope_off() -> bool:
+    from .diffusion_rocm_fused import FUSED_ROPE_ENV, _mode
+    return _mode(FUSED_ROPE_ENV) == "off"
 
 
 def _eligible(
@@ -105,11 +115,9 @@ def _fused_apply_rotary_emb(
     use_real_unbind_dim: int = -1,
     sequence_dim: int = 2,
 ):
-    import torch
-
     stock = _STOCK.get(_ATTR) or _ORIGINAL[0]
     # Checked before _kernel(): Dynamo graph-breaks on Triton's import path, so a compiled block stays whole on stock.
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return stock(
             x,
             freqs_cis,

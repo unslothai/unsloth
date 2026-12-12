@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
   ACCOUNT_CHROME_KEYS,
   ACCOUNT_DATABASES,
@@ -169,6 +170,7 @@ test("switch removes every content prefix and preserves only listed chrome and u
   assert.deepEqual(b.removed.sort(), [...content, BROWSER_ACCOUNT_FENCE_KEY].sort());
   for (const key of ACCOUNT_CHROME_KEYS)
     assert.equal(b.data.get(key), "chrome");
+  assert.ok(ACCOUNT_CHROME_KEYS.has("unsloth_system_languages"));
   assert.equal(b.data.get("unrelated"), "keep");
   assert.equal(b.data.get("unsloth_web_update_dismissed:pip:1"), "keep");
   for (const prefix of [SEEN_KEY_PREFIX, UNSEEN_KEY_PREFIX]) {
@@ -236,6 +238,7 @@ test("a username created again as a different account inherits nothing", async (
   );
   b.data.set("chat-draft:1", "first alice");
   b.data.set("unsloth_hf_token", "first alice");
+  b.data.set("unsloth_sidebar_collapse", '{"state":{"collapsedKeys":["project:private"]}}');
   const deletedOnFirstLogin = b.deleted.length;
   const changed = await transitionBrowserAccount(
     { username: "alice", accountId: "a2" },
@@ -246,6 +249,7 @@ test("a username created again as a different account inherits nothing", async (
   assert.equal(changed, true);
   assert.equal(b.data.has("chat-draft:1"), false);
   assert.equal(b.data.has("unsloth_hf_token"), false);
+  assert.equal(b.data.has("unsloth_sidebar_collapse"), false);
   assert.deepEqual(b.deleted.slice(deletedOnFirstLogin), [
     ...ACCOUNT_DATABASES,
   ]);
@@ -690,6 +694,27 @@ test("chat preferences survive account switches without being shared", async () 
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("an account's global system prompt is not kept in the browser after switching away", async () => {
+  const { GLOBAL_SYSTEM_PROMPT_KEY } = await import(
+    "../src/features/chat/stores/global-system-prompt-store.ts"
+  );
+  const b = browserWith({
+    [BROWSER_ACCOUNT_KEY]: browserAccountMarker({ username: "alice", accountId: "alice-id" }),
+    [GLOBAL_SYSTEM_PROMPT_KEY]: JSON.stringify({ state: { systemPrompt: "SECRET" }, version: 0 }),
+  });
+  await transitionBrowserAccount({ username: "bob", accountId: "bob-id" }, "/chat", () => {}, b.browser);
+  assert.ok([...b.data.values()].every((value) => !value.includes("SECRET")));
+});
+
+test("Reset preferences clears the global system prompt", async () => {
+  const { GLOBAL_SYSTEM_PROMPT_KEY } = await import(
+    "../src/features/chat/stores/global-system-prompt-store.ts"
+  );
+  const source = readFileSync(new URL("../src/features/settings/tabs/general-tab.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("const PREFS_KEYS");
+  assert.ok(source.slice(start, source.indexOf("];", start)).includes(`"${GLOBAL_SYSTEM_PROMPT_KEY}"`));
 });
 
 test("chat preference snapshots follow account IDs, including rename and recreation", async () => {

@@ -53,6 +53,8 @@ export interface ParallelPlan {
   reason: string | null;
   perGpuGb: number | null;
   warnings: string[];
+  /** Host facts (mixed GPUs), shown muted; warnings are risks of this run. */
+  notes: string[];
   modes: ParallelModeAvailability[];
   error: ParallelPlanError | null;
 }
@@ -72,10 +74,12 @@ export interface ParallelOverride {
   gpuIds: number[] | null;
   /** Only sent with "custom", e.g. "dp=2,tp=2". */
   spec: string;
+  rowShardedEmbedding?: boolean;
 }
 
 export interface ParallelRequestFields {
   parallel_mode?: ParallelModeChoice;
   parallel_spec?: string;
   gpu_ids?: number[];
+  fsdp2_row_sharded_embedding?: boolean;
 }

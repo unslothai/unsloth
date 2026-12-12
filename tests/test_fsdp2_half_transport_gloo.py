@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in 16-bit gradient transport for native FSDP2's float32 reduce-scatter, on two and three gloo ranks.
+"""16-bit gradient transport for native FSDP2's float32 reduce-scatter, on two and three gloo ranks.
 
 With 16-bit compute and reduce_dtype float32, the installed comm moves 16-bit gradients as 16-bit and adds them
 in float32. The sharded float32 gradients must equal FSDP2's own reduce-scatter on every rank: bitwise at two
@@ -83,9 +83,11 @@ def _grads(rank, world, dtype, transport, w):
 
     install_half_transport_reduce = _reduce_module().install_half_transport_reduce
 
-    os.environ["UNSLOTH_FSDP2_REDUCE_TRANSPORT"] = (
-        _per_rank(w["transport"], rank) if transport else "off"
-    )
+    value = _per_rank(w["transport"], rank) if transport else "off"
+    if value is None:
+        os.environ.pop("UNSLOTH_FSDP2_REDUCE_TRANSPORT", None)
+    else:
+        os.environ["UNSLOTH_FSDP2_REDUCE_TRANSPORT"] = value
     os.environ["UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB"] = _per_rank(w["piece_mib"], rank)
     features = w["features"]
     model = _model(features, w["hidden"])
@@ -338,13 +340,62 @@ def test_unused_param_padding_keeps_the_stock_collective(tmp_path):
 @requires_custom_reduce_scatter
 def test_float32_compute_carries_nothing(tmp_path):
     n_ref, n_new, calls, fallbacks, bitwise, _ = _run(tmp_path, 2, "float32")
-    assert (n_ref, n_new, calls, fallbacks) == (
-        0,
-        3,
-        0,
-        3,
-    )  # float32 gradients: no 16-bit gradients to move
+    assert (n_ref, n_new, calls, fallbacks) == (0, 0, 0, 0)
     assert bitwise
+
+
+@requires_custom_reduce_scatter
+@pytest.mark.parametrize("transport", [None, "auto"])
+def test_default_carries_float16_on_two_ranks(tmp_path, transport):
+    n_ref, n_new, calls, fallbacks, bitwise, max_rel = _run(
+        tmp_path, 2, "float16", micro = 2, transport = transport
+    )
+    assert (n_ref, n_new, calls, fallbacks) == (0, 3, 6, 0)
+    assert bitwise, max_rel
+
+
+@requires_custom_reduce_scatter
+@pytest.mark.parametrize(
+    "world, dtype_name", [(2, "bfloat16"), (3, "float16"), (3, "bfloat16"), (2, "float32")]
+)
+def test_default_leaves_other_layouts_stock(tmp_path, world, dtype_name):
+    n_ref, n_new, calls, fallbacks, bitwise, max_rel = _run(
+        tmp_path, world, dtype_name, micro = 2, transport = None
+    )
+    assert (n_ref, n_new, calls, fallbacks) == (0, 0, 0, 0)
+    assert bitwise if world == 2 else max_rel == 0.0, max_rel
+
+
+@requires_custom_reduce_scatter
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_kill_switch_keeps_the_stock_collective(tmp_path, value):
+    n_ref, n_new, calls, fallbacks, bitwise, max_rel = _run(
+        tmp_path, 2, "float16", micro = 2, transport = value
+    )
+    assert (n_new, calls, fallbacks) == (0, 0, 0)
+    assert bitwise, max_rel
+
+
+@requires_custom_reduce_scatter
+def test_mixed_auto_and_on_agree_auto(tmp_path):
+    (tmp_path / "bf16").mkdir()
+    (tmp_path / "fp16").mkdir()
+    _, n_new, calls, _, bitwise, _ = _run(
+        tmp_path / "bf16", 2, "bfloat16", micro = 2, transport = ["on", None]
+    )
+    assert (n_new, calls) == (0, 0) and bitwise
+    _, n_new, calls, fallbacks, bitwise, _ = _run(
+        tmp_path / "fp16", 2, "float16", micro = 2, transport = ["on", None]
+    )
+    assert (n_new, calls, fallbacks) == (3, 6, 0) and bitwise
+
+
+@requires_custom_reduce_scatter
+def test_mixed_auto_and_off_agree_off(tmp_path):
+    _, n_new, calls, fallbacks, bitwise, _ = _run(
+        tmp_path, 2, "float16", micro = 2, transport = [None, "off"]
+    )
+    assert (n_new, calls, fallbacks) == (0, 0, 0) and bitwise
 
 
 def _avg_worker(rank, world, rendezvous, out):
@@ -439,19 +490,83 @@ def test_wide_source_gradient_is_not_carried():
     assert not accepts([], torch.bfloat16)
 
 
-def test_switch_is_opt_in(monkeypatch):
-    enabled = _reduce_module().half_transport_enabled
+def test_switch_modes(monkeypatch):
+    module = _reduce_module()
     monkeypatch.delenv("UNSLOTH_FSDP2_REDUCE_TRANSPORT", raising = False)
-    assert not enabled()
-    for value in ("off", "0", "auto_typo", ""):
+    assert module.half_transport_mode() == "auto" and module.half_transport_enabled()
+    for value in ("auto", "", " AUTO "):
         monkeypatch.setenv("UNSLOTH_FSDP2_REDUCE_TRANSPORT", value)
-        assert not enabled(), value
+        assert module.half_transport_mode() == "auto", value
+    for value in ("off", "0", "false", "no", "auto_typo"):
+        monkeypatch.setenv("UNSLOTH_FSDP2_REDUCE_TRANSPORT", value)
+        assert module.half_transport_mode() == "off" and not module.half_transport_enabled(), value
     for value in ("on", "1", "true", "ON"):
         monkeypatch.setenv("UNSLOTH_FSDP2_REDUCE_TRANSPORT", value)
-        assert enabled(), value
+        assert module.half_transport_mode() == "on" and module.half_transport_enabled(), value
+
+
+def test_eligibility_by_mode_dtype_and_world():
+    module = _reduce_module()
+    eligible = module._eligible
+    auto, on = module._AUTO, module._ON
+    assert eligible(auto, torch.float16, 2)
+    assert not eligible(auto, torch.bfloat16, 2)
+    assert not eligible(auto, torch.float16, 3)
+    assert not eligible(auto, torch.float32, 2) and not eligible(on, torch.float32, 2)
+    assert eligible(on, torch.bfloat16, 2) and eligible(on, torch.float16, 4)
+    assert not eligible(module._OFF, torch.float16, 2) and not eligible(on, torch.float16, 1)
+
+
+def test_static_grad_dtype_reads_the_policy_before_lazy_init():
+    static = _reduce_module()._static_grad_dtype
+
+    def group(
+        param_dtype,
+        reduce_dtype,
+        *dtypes,
+        frozen = (),
+    ):
+        params = [
+            SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1, dtype = d)))
+            for d in dtypes
+        ] + [
+            SimpleNamespace(
+                sharded_param = torch.nn.Parameter(torch.empty(1, dtype = d), requires_grad = False)
+            )
+            for d in frozen
+        ]
+        mp = SimpleNamespace(param_dtype = param_dtype, reduce_dtype = reduce_dtype)
+        return SimpleNamespace(mp_policy = mp, fsdp_params = params)
+
+    assert static(group(torch.float16, torch.float32, torch.float32)) == torch.float16
+    assert static(group(None, torch.float32, torch.bfloat16)) == torch.bfloat16
+    assert static(group(None, torch.float32, torch.float32)) is None
+    assert static(group(torch.float16, None, torch.float32)) is None
+    assert static(group(None, torch.float32, torch.bfloat16, torch.float32)) is None
+    assert (
+        static(group(None, torch.float32, torch.float16, frozen = (torch.float32,))) == torch.float16
+    )
 
 
 @pytest.mark.parametrize("value", ["bad", "nan", "inf", "-inf", "1e308", "0", "-5"])
 def test_invalid_piece_budget_uses_default(monkeypatch, value):
     monkeypatch.setenv("UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB", value)
     assert _reduce_module()._piece_bytes() == 32 * 2**20
+
+
+def test_static_grad_dtype_reads_per_param_policy():
+    policy = SimpleNamespace(param_dtype = torch.float16, reduce_dtype = torch.float32)
+    trainable = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)), mp_policy = policy)
+    frozen = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1), requires_grad = False))
+    static = _reduce_module()._static_grad_dtype
+    assert static(SimpleNamespace(fsdp_params = [frozen, trainable])) == torch.float16
+    # Older torch: the group holds the policy.
+    group = SimpleNamespace(
+        mp_policy = policy,
+        fsdp_params = [SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)))],
+    )
+    assert static(group) == torch.float16
+    # A float16 reduce dtype on any trainable param keeps the stock collective.
+    half_reduce = SimpleNamespace(param_dtype = torch.float16, reduce_dtype = torch.float16)
+    other = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)), mp_policy = half_reduce)
+    assert static(SimpleNamespace(fsdp_params = [trainable, other])) is None

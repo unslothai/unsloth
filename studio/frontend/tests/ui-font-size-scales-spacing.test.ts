@@ -55,7 +55,7 @@ test("every tailwind spacing utility goes through it", () => {
 
 test("a measured cutoff moves with the box it measures", () => {
   // min-h-9 scales, so a fixed 44px threshold misreads an empty chip field as wrapped.
-  const chips = readSrc("features/recipe-studio/components/chip-input.tsx");
+  const chips = readSrc("components/chip-input.tsx");
   assert.match(chips, /element\.clientHeight > 44 \* uiSpaceScale/);
   assert.match(chips, /\}, \[values\.length, draft, uiSpaceScale\]\);/);
 });
@@ -298,7 +298,7 @@ test("the plain stylesheets' controls follow the scale", () => {
 test("a scaled minimum never outgrows its own cap", () => {
   // CSS lets min win over max, so a scaled minimum must be capped too.
   for (const [file, cap] of [
-    ["features/chat/chat-settings-sheet.tsx", "48dvh"],
+    ["features/chat/components/system-prompt-editor-dialog.tsx", "48dvh"],
     ["features/model-picker/components/chat-template-editor-dialog.tsx", "50dvh"],
   ] as const) {
     assert.ok(
