@@ -84,8 +84,12 @@ def test_wan_ti2v_5b_pins_the_filter_on_nvidia(monkeypatch, cap):
 def test_cuda_arch_lists_never_match_a_rocm_device(monkeypatch):
     # FLUX.1 / Qwen-Image list CUDA capabilities only: a gfx1151 card stays on inductor's pick.
     _on_rocm(monkeypatch, "gfx1151")
-    for name in ("flux.1", "qwen-image", "z-image"):
+    for name in ("flux.1", "qwen-image"):
         assert cc.family_filters_reductions(_family(name)) is False
+    # Z-Image names gfx1151 itself (its W8A8 build raced there); another RDNA card keeps inductor's pick.
+    assert cc.family_filters_reductions(_family("z-image")) is True
+    _on_rocm(monkeypatch, "gfx1100")
+    assert cc.family_filters_reductions(_family("z-image")) is False
 
 
 def test_gfx_names_match_case_and_suffix_insensitively(monkeypatch):

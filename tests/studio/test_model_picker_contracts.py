@@ -629,7 +629,19 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "variantVisionHint," in picker
     assert "visionByRepo: ReadonlyMap<string, boolean>" in picker
     assert "pinnedQuantValidation.visionByRepo.get(entry.repoId) === false" in picker
-    assert picker.count("isVision: pinnedVisionHint") >= 2
+    # Both the pinned row's select and its configure carry the hint: as two literals, or (#22442) one shared
+    # configMeta that both calls pass.
+    shared = any(
+        "isVision: pinnedVisionHint," in body
+        for body in re.findall(
+            r"const configMeta: ModelSelectorChangeMeta = \{(.*?)\n    \};", picker, re.S
+        )
+    )
+    assert picker.count("isVision: pinnedVisionHint") >= 2 or (
+        shared
+        and "onSelect(entry.repoId, configMeta)" in picker
+        and "modelConfigTarget(entry.repoId, configMeta)" in picker
+    )
     assert "isVision: sole.hasVision === false ? false : undefined," in picker
     assert "cachedRepo?.has_vision === false" not in picker
 
@@ -735,7 +747,8 @@ def test_a_local_quant_short_a_shard_is_not_selectable():
     """A local folder has no download to resume, so a partial quant is disabled and refused."""
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert "const unusableLocal = isLocalPath && v.partial === true;" in picker
-    assert "disabled={unusableLocal}" in picker
+    # Other reasons may disable the row too (#22442's Strata lookup tables); a partial local quant always does.
+    assert re.search(r"disabled=\{unusableLocal(\s*\|\|[^}]*)?\}", picker)
     assert "incomplete" in picker
 
 

@@ -80,12 +80,14 @@ export function openHtmlInBrowser({
   name,
   code,
   view = "preview",
+  diff,
   refetch,
 }: {
   key: string;
   name: string;
   code: string;
   view?: FileViewMode;
+  diff?: string;
   /** Re-reads the file from the chat folder; the tab's Reload uses it. */
   refetch?: () => Promise<Blob>;
 }): void {
@@ -94,6 +96,7 @@ export function openHtmlInBrowser({
     blob: new Blob([code], { type: "text/html" }),
     name,
     contentType: "text/html",
+    diff,
     key: `html:${key}`,
     refetch,
   });

@@ -171,7 +171,7 @@ ROUTE_ERRORS = [
     (
         "chat",
         {"prompt": "hi"},
-        {CHAT: _no_model("No model loaded. Call POST /inference/load first.", 400, "llm")},
+        {CHAT: _no_model("No model loaded. Call POST /models/load first.", 400, "llm")},
         ("starts", "[not_loaded kind=llm] No model loaded. (HTTP 400) "),
         ("ends", "Load a chat model with load_model first; list_models shows the downloaded ones."),
     ),

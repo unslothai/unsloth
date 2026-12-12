@@ -53,6 +53,8 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       allow_tools: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       allow_mcp: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      tool_calls_paused: true,
       available: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
@@ -76,6 +78,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     defaultAutoStart: true,
     allowTools: true,
     allowMcp: true,
+    toolCallsPaused: true,
     available: true,
     managedBy: "settings",
     canStart: false,
@@ -370,4 +373,5 @@ test("the permissions default to off when the server does not report them", () =
   );
   assert.equal(s.allowTools, false);
   assert.equal(s.allowMcp, false);
+  assert.equal(s.toolCallsPaused, false);
 });

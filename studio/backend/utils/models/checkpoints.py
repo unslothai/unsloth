@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -175,7 +176,7 @@ def _store_loss(cache_id: str, key: tuple, loss) -> None:
 
 
 def _read_checkpoint_loss(checkpoint_path: Path) -> Optional[float]:
-    """Read the latest training loss from trainer_state.json's log_history, or None."""
+    """Read the latest log_history loss, or MLX's final scalar loss if finite."""
     trainer_state = checkpoint_path / "trainer_state.json"
     if not own_entry(trainer_state):
         return None
@@ -194,6 +195,12 @@ def _read_checkpoint_loss(checkpoint_path: Path) -> Optional[float]:
                 if isinstance(entry, dict) and "loss" in entry:
                     loss = entry["loss"]
                     break
+            if loss is None:
+                history = state.get("train_loss_history")
+                if isinstance(history, list) and history:
+                    entry = history[-1]
+                    if type(entry) in (int, float) and math.isfinite(entry):
+                        loss = entry
             # A write during the read changes the stat, so that read is not cached.
             if _stat_key(os.fstat(f.fileno())) == key:
                 _store_loss(cache_id, key, loss)

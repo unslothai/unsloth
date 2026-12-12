@@ -126,6 +126,16 @@ const useGlobalSystemPromptStore: any = {
 };
 
 // Browser use off: the count must match a turn that offers no browser tools.
+// An ordinary chat: no character run, as for every chat these cases build.
+async function prepareCharacterRun(_args: any): Promise<any> {
+  return null;
+}
+async function prepareCharacterCountRun(_raw: any, _threadId: any, _messages: any): Promise<any> {
+  return null;
+}
+function isKnownCharacterChat(_threadId: any): boolean {
+  return false;
+}
 function browserAgentToolsForTurn(): string[] {
   return [];
 }
@@ -325,10 +335,21 @@ def test_the_recount_sends_the_reasoning_mode_the_completion_would(seed_patch, e
 def test_the_request_path_clamps_the_effort_the_same_way():
     """Both payloads have to clamp against the loaded template's levels, or the count
     sends a level the backend drops and prices the template default instead."""
+    import re
+
     src = " ".join(read(ADAPTER).split())
+    # Any extra argument (#22271 added the model's own effort default) is fine as long as
+    # both sites pass the same store fields; one site drifting is what this guards.
+    calls = re.findall(
+        r"clampReasoningEffortToLevels\( (reasoningEffort, reasoningEffortLevels,[^()]*)\)", src
+    )
+    assert len(calls) == 2, (
+        "expected the request build and the token recount to clamp the local effort against "
+        f"the loaded levels, found {len(calls)} such calls: {calls}"
+    )
     assert (
-        src.count("clampReasoningEffortToLevels( reasoningEffort, reasoningEffortLevels, )") == 2
-    ), "the request build and the token recount must clamp from the same store fields"
+        calls[0] == calls[1]
+    ), f"the request build and the token recount must clamp from the same store fields: {calls}"
 
 
 RAG_ON = (

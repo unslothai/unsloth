@@ -1117,6 +1117,8 @@ class AudioCppBackend:
             raise RuntimeError(f"{model.display_name} needs a reference clip to clone.")
         emotion = audio_inputs.get("emotion") if clone.emotion_audio else None
         request_options = {name: _option_string(value) for name, value in options.items()}
+        if clone.reference_option:
+            request_options[clone.reference_option] = str(reference)
         body: dict[str, Any] = {"model": server.model_id}
         spoken = speech_input(model, text)
         description = str(instructions or "").strip()
@@ -1127,7 +1129,8 @@ class AudioCppBackend:
             body["text"] = spoken
         else:
             body["input"] = spoken
-        body["voice_ref"] = str(reference)
+        if not clone.reference_option:
+            body["voice_ref"] = str(reference)
         if emotion:
             body["audio"] = str(emotion)
         transcript = str(reference_text or "").strip()

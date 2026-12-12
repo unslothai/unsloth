@@ -110,7 +110,7 @@ def test_float8_names_and_gates_unchanged():
 
 
 def test_every_recipe_is_well_formed():
-    gpu_classes = {"sm75", "sm80", "sm89", "sm90", "sm100", "sm120", "rocm"}
+    gpu_classes = {"sm75", "sm80", "sm89", "sm90", "sm100", "sm120", "rocm", "rocm_gfx12"}
     for name, r in P.RECIPES.items():
         assert r.kind in ("dtype", "float8_training", "qat", "frozen_base"), name
         assert r.status in ("shipped", "planned", "refused"), name

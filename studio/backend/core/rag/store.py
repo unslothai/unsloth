@@ -14,6 +14,7 @@ import sqlite3
 import struct
 import sys
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -68,10 +69,61 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced scripts
+# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) and kana voicing marks stay split: CJK becomes bigrams.
+_UNSPACED_OR_SELECTOR = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
+    "\uaa60-\uaadf\ufe00-\ufe0f]"
+)
+
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
+
+
+def _class(chars) -> str:
+    # Ranges, not ~2000 literals: sre scans a literal list per non-word character.
+    runs = []
+    for c in sorted(map(ord, chars)):
+        if runs and runs[-1][1] == c - 1:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    return "".join(re.escape(chr(a)) + ("-" + re.escape(chr(b)) if b > a else "") for a, b in runs)
+
+
+_MARKS = [
+    c
+    for c in map(chr, range(0x20000))
+    if unicodedata.category(c) in ("Mn", "Mc")
+    and not _UNSPACED_OR_SELECTOR.match(c)
+    and not _CJK_RUN.match(c)
+]
+_TOKEN = re.compile(f"\\w[\\w{_class(_MARKS)}]*", re.UNICODE)
+_NON_LATIN_MARK = re.compile("[%s]" % _class(c for c in _MARKS if not "\u0300" <= c <= "\u036f"))
+# NFC leaves these decomposed (e.g. nukta letters), so an index may hold either spelling.
+_EXCLUDED = {
+    unicodedata.normalize("NFD", c): c
+    for c in map(chr, range(0x20000))
+    if len(unicodedata.normalize("NFC", c)) > 1
+}
+_EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
+_FRAGMENT = re.compile(r"[^\W_]+")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
+
+
+def _spellings(word: str) -> list[str]:
+    if word.isascii():
+        return [word]
+    nfd = unicodedata.normalize("NFD", word)
+    if not _NON_LATIN_MARK.search(nfd):
+        return [word]
+    composed = _EXCLUDED_RE.sub(lambda m: _EXCLUDED[m.group()], nfd)
+    # unicode61 splits at marks, so spellings with one fragment sequence are one phrase; a repeat doubles its bm25.
+    # Its Unicode 6.1 tables keep newer astral marks inside tokens, so those words keep every spelling.
+    by_fragments = {}
+    for s in (word, unicodedata.normalize("NFC", word), nfd, composed):
+        by_fragments.setdefault(tuple(_FRAGMENT.findall(s)) if max(s) <= "\uffff" else s, s)
+    return list(by_fragments.values())
 
 
 def _terms(token: str) -> list[str]:
@@ -80,7 +132,7 @@ def _terms(token: str) -> list[str]:
         if i % 2:
             terms.extend(" ".join(part[j : j + 2]) for j in range(max(1, len(part) - 1)))
         elif part:
-            terms.append(part)
+            terms.extend(_spellings(part))
     return terms
 
 
@@ -123,7 +175,7 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     if _HAS_DIGIT.search(token):
         # A bare number needs LENGTH to be a name, else "answer in 2 sentences" filters the archive on "2".
         return bool(_HAS_LETTER.search(token)) or len(token) >= 3
-    return len(token) >= 3 and token.upper() in raw_tokens
+    return len(token) >= 3 and token.upper() != token and token.upper() in raw_tokens
 
 
 def conversation_match_queries(query: str) -> list[str]:
@@ -144,7 +196,9 @@ def conversation_match_queries(query: str) -> list[str]:
     permissive = _or_terms(content)
     if not identifiers:
         return [permissive]
-    focused = " OR ".join('"' + " ".join(rag_db.fts_text(t).split()) + '"' for t in identifiers)
+    focused = " OR ".join(
+        '"' + " ".join(rag_db.fts_text(s).split()) + '"' for t in identifiers for s in _spellings(t)
+    )
     return [focused] if focused == permissive else [focused, permissive]
 
 

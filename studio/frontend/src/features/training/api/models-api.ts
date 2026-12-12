@@ -42,6 +42,7 @@ interface BackendTrainingDefaults {
   lora_base_precision?: string;
   full_finetuning_precision?: string;
   qat_scheme?: string | null;
+  offload_expert_lora_lower_rank?: boolean;
   offload_optimizer_state?: boolean;
   async_checkpoint?: boolean;
   vision_image_size?: number | string | null;

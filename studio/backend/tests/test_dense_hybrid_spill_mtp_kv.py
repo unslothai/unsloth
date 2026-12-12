@@ -127,7 +127,7 @@ def test_a_spilled_dense_hybrid_steps_kv_and_keeps_mtp(tmp_path, monkeypatch):
     assert kvstep._flag(cmd, "--fit") == "on", cmd
     assert kvstep._kv(cmd) == ("q8_0", "q8_0"), cmd
     assert kvstep._flag(cmd, "--spec-type") == "draft-mtp", cmd
-    assert kvstep._flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_MOE_MTP_DRAFT_N_MAX), cmd
+    assert kvstep._flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_DENSE_MTP_DRAFT_N_MAX), cmd
     assert backend.spec_fallback_reason is None
 
 

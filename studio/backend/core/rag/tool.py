@@ -291,23 +291,26 @@ def _prioritize_named_documents(
     return (preferred + [hit for hit in hits if hit.chunk_id not in seen])[:limit]
 
 
-def _project_sources_for_overview(conn, query, project_id, limit):
-    if not project_id or limit < 2:
+def _documents_for_overview(conn, query, kb_id, project_id, limit):
+    if limit < 2:
         return []
-    requested_size = requested_document_set_size(query, project = True)
-    if requested_size is None:
-        return []
-    documents = [
-        document
-        for document in store.list_documents(conn, project_scope(project_id))
-        if document["status"] == "completed" and document["num_chunks"]
-    ]
-    if not 1 < len(documents) <= limit or requested_size not in (0, len(documents)):
-        return []
-    return documents
+    for scope_id, scope, project in ((project_id, project_scope, True), (kb_id, kb_scope, False)):
+        if not scope_id:
+            continue
+        requested_size = requested_document_set_size(query, project = project)
+        if requested_size is None:
+            continue
+        documents = [
+            document
+            for document in store.list_documents(conn, scope(scope_id))
+            if document["status"] == "completed" and document["num_chunks"]
+        ]
+        if 1 < len(documents) <= limit and requested_size in (0, len(documents)):
+            return documents
+    return []
 
 
-def _cover_project_sources(conn, documents, candidates, ranked, limit):
+def _cover_documents(conn, documents, candidates, ranked, limit):
     missing = {document["id"]: document for document in documents}
     rows = store_rows(conn, candidates)
     selected = []
@@ -346,8 +349,10 @@ def search_knowledge_base_with_sources(
     pool = limit if scope_conversation_id else _candidate_pool(mode, limit)
     conn = rag_db.get_connection()
     try:
-        documents = _project_sources_for_overview(
-            conn, query, None if scope_conversation_id else scope_project_id, limit
+        documents = (
+            []
+            if scope_conversation_id
+            else _documents_for_overview(conn, query, scope_kb_id, scope_project_id, limit)
         )
         if documents:
             pool = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
@@ -361,7 +366,7 @@ def search_knowledge_base_with_sources(
             min_score = min_score,
         )
         ranked = retrieval.filter_min_score(hits, min_score)
-        hits = _cover_project_sources(conn, documents, hits, ranked, limit) if documents else ranked
+        hits = _cover_documents(conn, documents, hits, ranked, limit) if documents else ranked
         if not scope_conversation_id:
             hits = _prioritize_named_documents(
                 conn, scope, query, hits, limit, ranked, {d["id"] for d in documents}
@@ -398,7 +403,7 @@ def search_for_autoinject(
     # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
     conn = rag_db.get_connection()
     try:
-        documents = _project_sources_for_overview(conn, query, scope_project_id, k)
+        documents = _documents_for_overview(conn, query, scope_kb_id, scope_project_id, k)
         pool = _candidate_pool(mode, k)
         hits = retrieval.retrieve_hybrid(
             conn,
@@ -414,7 +419,7 @@ def search_for_autoinject(
             else [h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score]
         )
         if documents:
-            admitted = _cover_project_sources(conn, documents, hits, admitted[:k], k)
+            admitted = _cover_documents(conn, documents, hits, admitted[:k], k)
         if min_dense_score is not None and not admitted and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (

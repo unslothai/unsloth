@@ -202,3 +202,36 @@ def test_sharded_state_pricing_keeps_float32_momentum(tmp_path, gpu, monkeypatch
     assert fn(p) == p.numel() * 4
     explicit = S.state_bytes_fn("muon", model, options = {"momentum_8bit": True}, **kw)
     assert explicit(p) < p.numel() * 4
+
+
+@pytest.mark.parametrize(
+    "shape, dtype, env, quantized",
+    [
+        ((1024, 1024), torch.float32, {}, True),
+        ((1024, 1000), torch.float32, {}, False),
+        ((1024, 1024), torch.bfloat16, {}, False),
+        ((1024, 1024), torch.bfloat16, {"UNSLOTH_BF16_STOCHASTIC_ROUNDING": "0"}, True),
+        ((1024, 1024), torch.float32, {"UNSLOTH_MUON_FSDP2_OWNER": "0"}, False),
+        ((8, 256, 512), torch.float32, {"UNSLOTH_MUON_FSDP2_OWNER": "0"}, True),
+        ((8, 256, 512), torch.bfloat16, {}, False),
+    ],
+)
+def test_sharded_8bit_pricing_matches_eligibility(
+    tmp_path, gpu, monkeypatch, shape, dtype, env, quantized
+):
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_default_state_size_eligible", os.path.join(_OPT, "state_size.py")
+    )
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    monkeypatch.setattr(S._sibling("muon"), "_on_gpu", lambda p: True)
+    for key in ("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "UNSLOTH_MUON_FSDP2_OWNER"):
+        monkeypatch.delenv(key, raising = False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    model = _Tiny()
+    p = torch.nn.Parameter(torch.zeros(shape, dtype = dtype))
+    for kw in ({"world": 4}, {"sharded": True}):
+        cost = S.state_bytes_fn("muon", model, options = {"momentum_8bit": True}, **kw)(p)
+        full = S.state_bytes_fn("muon", model, options = {"momentum_8bit": False}, **kw)(p)
+        assert (cost < full) == quantized, (kw, cost, full)

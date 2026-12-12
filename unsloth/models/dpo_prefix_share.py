@@ -151,8 +151,9 @@ def _layer_params(causal_lm) -> Optional[int]:
     try:
         hidden = int(config.hidden_size)
         heads = int(config.num_attention_heads)
-        kv_heads = int(getattr(config, "num_key_value_heads", None) or heads)
-        head_dim = int(getattr(config, "head_dim", None) or hidden // heads)
+        from ..utils.per_layer_config import kv_heads_and_head_dim
+
+        kv_heads, head_dim = map(int, kv_heads_and_head_dim(config, heads, hidden))
         inter = int(config.intermediate_size)
     except Exception:
         return None

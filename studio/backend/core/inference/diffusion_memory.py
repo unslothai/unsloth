@@ -933,6 +933,8 @@ def _wrap_cpu_offload_hook(
                     pinned / 2**30,
                     type(mod).__name__,
                 )
+            if pinned:
+                trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
         layout = state.get("pin_layout") if onload and _fast_upload_enabled() else None
         prior_to = mod.__dict__.get("to")
         if layout and prior_to is not None and not getattr(prior_to, _DTYPE_ONLY_TO_ATTR, False):
@@ -1100,6 +1102,55 @@ def _rss_anon_mib() -> Optional[int]:
     return None
 
 
+def _is_denoiser_class(name: str) -> bool:
+    """A diffusers denoiser class name (``WanTransformer3DModel``, ``UNet2DConditionModel``); encoders and VAEs not."""
+    name = str(name or "")
+    return name.startswith("UNet") or ("Transformer" in name and name.endswith("Model"))
+
+
+# "0": the pageable copies a first-onload pin replaced stay in the heap until the render's end trim.
+PIN_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_PIN_HEAP_TRIM"
+# Below this a pin freed too little heap to be worth a trim inside the render.
+_PIN_HEAP_TRIM_MIN_BYTES = 256 << 20
+
+
+def trim_host_heap_after_pin(
+    pinned_bytes: int,
+    label: str,
+    logger: Any = None,
+) -> bool:
+    """Return the pageable host copies a first-onload pin just replaced to the OS. glibc keeps them (most weights
+    are under its mmap threshold) until the render's end trim: Wan 2.2 5B held its 4.6 GiB int8 DiT twice, pageable and
+    pinned, beside Inductor's workers through the first render. Tensors untouched; never raises."""
+    if _env_off(PIN_HEAP_TRIM_ENV) or int(pinned_bytes or 0) < _PIN_HEAP_TRIM_MIN_BYTES:
+        return False
+    if _is_denoiser_class(label):
+        # Its first onload opens the first step, where the CUDA-graph race times eager against replay; its large
+        # weights were mmapped chunks glibc already returned (a trim there freed 4-6 MiB on Wan 2.2 5B).
+        return False
+    try:
+        reclaim = _resolve_host_memory_reclaimer()
+        if reclaim is None:
+            return False
+        import time
+
+        before = _rss_anon_mib()
+        began = time.perf_counter()
+        reclaim()
+        took = time.perf_counter() - began
+        after = _rss_anon_mib()
+        if logger is not None and before is not None and after is not None:
+            logger.info(
+                "diffusion.memory: returned %d MiB of heap to the OS after pinning %s (%.0f ms)",
+                before - after,
+                label,
+                took * 1000,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
+
+
 def trim_host_heap_after_load(logger: Any = None) -> bool:
     """Return heap freed by a load to OS (glibc keeps it); tensors and pinned caches untouched."""
     if _env_off(LOAD_HEAP_TRIM_ENV):
@@ -1242,7 +1293,7 @@ class MemoryPlan:
 
     def as_public_dict(self) -> dict[str, Any]:
         return {
-            "requested_mode": self.requested_mode,
+            "requested_mode": plan_memory_mode(self),
             "offload_policy": self.offload_policy,
             "vae_tiling": self.vae_tiling,
             "vae_slicing": self.vae_slicing,
@@ -2794,6 +2845,23 @@ def _pipe_denoisers_hold_packed(pipe: Any) -> bool:
     return False
 
 
+def _pipe_denoisers_hold_native_int8(pipe: Any) -> bool:
+    """Whether a denoiser holds native int8 ``weight_q`` buffers (not parameters, so the packed check misses them)."""
+    try:
+        import torch
+        for name in ("transformer", "transformer_2", "unconditional_transformer"):
+            module = getattr(pipe, name, None)
+            buffers = getattr(module, "named_buffers", None)
+            if callable(buffers) and any(
+                key.rsplit(".", 1)[-1] == "weight_q" and b.dtype == torch.int8
+                for key, b in buffers()
+            ):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def plan_fits_total_capacity(plan: Any) -> bool:
     """Separates a free-memory dip from a too-small device; False on any missing input so unknown sizes keep current behaviour."""
     try:
@@ -2908,8 +2976,27 @@ def _unified_oversize_source() -> str:
     return f"{UNIFIED_OVERSIZE_ENV}=1"
 
 
+CGROUP_LIMIT_BASIS = "cgroup_limit"
+
+
+def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
+    """Capacity is the cgroup limit itself, not the limit minus usage."""
+    if memory.total_mib is None:
+        return memory
+    limit_mib = _cgroup_memory_limit_mib()
+    if limit_mib is None or int(limit_mib) >= int(memory.total_mib):
+        return memory
+    return replace(
+        memory, total_mib = int(limit_mib), free_mib = int(limit_mib), credit_basis = CGROUP_LIMIT_BASIS
+    )
+
+
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
+    return _cgroup_capped_capacity(_unified_capacity_memory(memory))
+
+
+def _unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     capacity = replace(memory, free_mib = memory.total_mib)
     if getattr(memory, "device", None) != "mps" or memory.metal_working_set_mib is None:
         return capacity
@@ -2948,7 +3035,12 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     if required <= int(budget):
         return None
     what = f"'{family}'" if family else "This model"
-    if free is None:
+    if getattr(memory, "credit_basis", None) == CGROUP_LIMIT_BASIS:
+        free_note = (
+            f"under this container's {int(memory.total_mib) / 1024:.0f} GB memory limit (cgroup), after "
+            "reserving room for the operating system"
+        )
+    elif free is None:
         free_note = "after reserving room for the operating system"
     elif getattr(memory, "metal_working_set_mib", None) is not None:
         free_note = (
@@ -3071,7 +3163,59 @@ _UNPRICED_REFERENCE_RESIDENT_REASON = (
 )
 
 
+FAST_FELL_BACK_TO_AUTO = "fast_fell_back_to_auto"
+
+
 def plan_diffusion_memory(
+    *,
+    target: Any,
+    device_memory: DeviceMemory,
+    requested_mode: Optional[str] = None,
+    **kwargs: Any,
+) -> MemoryPlan:
+    """A ``fast`` that cannot stay resident on one card takes ``auto``'s plan (marked), so it is never placed slower
+    than ``auto``: the auto-only post-load refinement applies to it too."""
+    plan = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = requested_mode, **kwargs
+    )
+    if plan.requested_mode != MEMORY_MODE_FAST:
+        return plan
+    single = plan.fallback_plan if plan.offload_policy == OFFLOAD_NONE else plan
+    if single is None or single.offload_policy == OFFLOAD_NONE:
+        return plan
+    auto = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
+    )
+    fast_reasons = tuple(
+        r.replace("; offloading", "") for r in single.reasons if r.startswith("fast requested")
+    )
+
+    def _as_fast(auto_plan: MemoryPlan) -> MemoryPlan:
+        return replace(
+            auto_plan,
+            estimates = {**auto_plan.estimates, FAST_FELL_BACK_TO_AUTO: 1},
+            reasons = fast_reasons
+            + ("fast falls back to the automatic placement",)
+            + auto_plan.reasons,
+            fallback_plan = None
+            if auto_plan.fallback_plan is None
+            else _as_fast(auto_plan.fallback_plan),
+        )
+
+    auto_single = auto.fallback_plan if auto.fallback_plan is not None else auto
+    if plan.offload_policy == OFFLOAD_NONE:
+        return replace(plan, fallback_plan = _as_fast(auto_single))
+    return _as_fast(auto)
+
+
+def plan_memory_mode(plan: Any) -> Optional[str]:
+    """The memory mode the user chose for ``plan``."""
+    if bool((getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)):
+        return MEMORY_MODE_FAST
+    return getattr(plan, "requested_mode", None)
+
+
+def _plan_diffusion_memory_one(
     *,
     target: Any,
     device_memory: DeviceMemory,
@@ -3956,7 +4100,13 @@ _MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
     "qwen-image-2.1": ({"default": 3212, "off": 4432}, 13600),
     # FLUX.2 klein 4B (7393 MiB DiT; not the 9B), 4 steps, sliced untiled decode: RTX 4090 2349, L4 2382-2409
     "flux.2-klein": ({"default": 2560}, 7800),
+    # Z-Image(-Turbo) (11735 MiB DiT), 8 steps, sliced untiled decode: L4 1995 learned; seeded at the family's measured
+    # untiled-decode worst (2666, _MEASURED_IMAGE_PEAK_MIB), so a fresh 24 GB load keeps part of its 7.3 GiB encoder
+    "z-image": ({"default": 2666}, 12000),
 }
+# Dense bf16 families whose encoders beside the resident transformer also take the wider room (free less the 10% slack,
+# as torchao denoisers do). Z-Image-Turbo on an L4: 5141 of 7480 MiB encoder resident, peak 19.8 of 22.5 GiB.
+_DENSE_BF16_WIDE_TE_FAMILIES = frozenset({"z-image"})
 
 
 # Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
@@ -4104,6 +4254,7 @@ def measured_image_runtime_mib(
     small_host_int8: bool = False,
     streamed: bool = False,
     small_host_dense: bool = False,
+    rocm_native_int8: bool = False,
 ) -> Optional[int]:
     """Measured runtime headroom for ``family`` at this size, or None (unmeasured: use the flat estimate).
     ``streamed``: use ``_MEASURED_STREAMED_IMAGE_PEAK_MIB`` (window excluded) where present.
@@ -4144,6 +4295,9 @@ def measured_image_runtime_mib(
         seed = _small_host_int8_seed_mib(
             family, speed_mode, int(dense_transformer_mib), max(2, int(compute_bytes or 2))
         )
+    elif rocm_native_int8 and dense_transformer_mib is not None and phase is None:
+        from .diffusion_rocm_discrete import rocm_native_int8_seed_mib
+        seed = rocm_native_int8_seed_mib(family, speed_mode)
     elif static_seed and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES:
         seed = _MEASURED_IMAGE_PEAK_MIB.get(str(family or "").lower())
         if streamed and phase is None and not _env_off(MEASURED_ACTIVATION_STREAMED_ENV):
@@ -4913,7 +5067,157 @@ def refine_plan_from_loaded_weights(
     **labels: Optional[str],
 ) -> MemoryPlan:
     """Re-place a streamed auto load from loaded weights, denoiser first; flat plan keeps encoders
-    resident once their floor fits; streamed encoders only if more denoiser stays resident."""
+    resident once their floor fits; streamed encoders only if more denoiser stays resident.
+
+    ``graphs="on"`` reads the envelope of both graph modes' learned peaks. A placement that leaves the denoiser
+    streamed never arms graphs where the guidance branches pair per streamed block (arm_graphs_after_placement), so
+    it is sized from the graph-free peak instead when that placement is still streamed (graphs then stay off) and
+    keeps more of the denoiser resident (or the graph-free peak needs more room); one the graph-free peak would make
+    fully resident keeps the graph envelope, since graphs would arm there."""
+    try:
+        pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if (
+        labels.get("graphs") == "on"
+        and not _env_off(GRAPHS_OFF_PLACEMENT_ENV)
+        and not _may_split_across_cards(plan)
+    ):
+        try:
+            on = _refine_chain(pipe, plan, family, speed_mode, None, labels)
+            if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
+                off_labels = {**labels, "graphs": "off"}
+                off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
+                # Where it keeps more of the denoiser resident, or where the graph-free whole-render (or, against a
+                # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
+                # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
+                # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
+                # small-host plan keeping its flat figure) never wins; one read from an unguided-only record never
+                # wins on residency over a guided envelope (guided renders would size from the flat estimate).
+                if (
+                    _headroom_mib(off) > 0
+                    and _denoiser_partly_streamed(off)
+                    and (
+                        (
+                            _resident_dit_mib(off) > _resident_dit_mib(on)
+                            and not (_cfg_off_only(off) and not _cfg_off_only(on))
+                        )
+                        # an unrefined graph envelope read no reserve (0 is not a 0 MiB reserve): residency decides
+                        or (_headroom_mib(on) > 0 and _headroom_mib(off) > _headroom_mib(on))
+                        or (
+                            _learned_peak(on)
+                            and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
+                        )
+                    )
+                ):
+                    # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
+                    setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
+                    labels = off_labels
+                    if logger is not None:
+                        logger.info(
+                            "diffusion.memory: placed from the graph-free peak (the denoiser stays "
+                            "streamed, so CUDA graphs stay off for this load)"
+                        )
+        except Exception as exc:  # noqa: BLE001 - keep the graph envelope
+            if logger is not None:
+                logger.debug("diffusion.memory: graph-free placement skipped (%s)", exc)
+    chosen = _refine_chain(pipe, plan, family, speed_mode, logger, labels)
+    return chosen
+
+
+# Set on a pipe placed from the graph-free learned peak: arm_graphs_after_placement then keeps graphs off.
+PLANNED_GRAPHS_OFF_ATTR = "_unsloth_planned_graphs_off"
+# 0 = always size a graphs-on load from the envelope of both graph modes (the pre-fix behaviour).
+GRAPHS_OFF_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_GRAPHS_OFF_PLACEMENT"
+
+
+def planned_graphs_off(pipe: Any) -> bool:
+    return bool(getattr(pipe, PLANNED_GRAPHS_OFF_ATTR, False))
+
+
+def _resident_dit_mib(plan: Any) -> int:
+    return int(getattr(plan, "resident_transformer_mib", None) or 0)
+
+
+def _headroom_mib(plan: Any) -> int:
+    """The whole-render reserve the placement was sized from (a streamed placement reads its streamed peak)."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(
+        est.get("measured_streamed_headroom_mib") or est.get("measured_runtime_headroom_mib") or 0
+    )
+
+
+def _denoise_headroom_mib(plan: Any) -> int:
+    """The reserve the resident denoiser groups were sized from: the denoise phase when split, else the whole render."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(est.get("measured_denoise_phase_headroom_mib") or _headroom_mib(plan))
+
+
+def _learned_peak(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_peak_mib"))
+
+
+def _cfg_off_only(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_cfg_off"))
+
+
+def _denoiser_partly_streamed(plan: Any) -> bool:
+    """The plan streams part of a loaded denoiser (some block groups stay off the card); an unrefined streamed plan
+    (no room for a resident group) streams all of it."""
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return False
+    if getattr(plan, "offload_policy", None) not in (OFFLOAD_GROUP, OFFLOAD_STREAMING):
+        return False
+    resident = int(getattr(plan, "resident_transformer_mib", None) or 0)
+    estimates = getattr(plan, "estimates", None) or {}
+    dit = estimates.get("loaded_transformer_mib") or estimates.get(
+        "small_host_loaded_transformer_mib"
+    )
+    if not dit:
+        return resident == 0
+    return resident < int(dit)
+
+
+def _may_split_across_cards(plan: Any) -> bool:
+    """A second card could take part of this load (refine_plan_for_multigpu sizes it from the same estimates, and a
+    resident split arms graphs): keep the graph envelope there."""
+    try:
+        from .diffusion_multigpu import current_selection  # noqa: PLC0415 - import cycle
+        selection = current_selection()
+        return selection is not None and bool(selection.secondaries)
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return True
+
+
+def graphs_off_when_streamed(pipe: Any) -> bool:
+    """True when a streamed placement of this pipe turns CUDA graphs off (arm_graphs_after_placement): offload graphs
+    disabled, or the guidance branches would pair per streamed block. Asked before placement, so only the checks
+    the offload hooks do not decide; a placement that still declines the pairing keeps graphs off
+    (``PLANNED_GRAPHS_OFF_ATTR``) rather than replay graphs above the reserve."""
+    try:
+        from . import diffusion_cuda_graph as cuda_graph  # noqa: PLC0415 - import cycle
+        from .diffusion_block_graph import block_graphs_requested  # noqa: PLC0415
+
+        if block_graphs_requested():
+            # opted-in per-block graphs arm on a streamed denoiser too, offload graphs off or not
+            return False
+        if not cuda_graph.offload_graphs_enabled():
+            return True
+        from .diffusion_cfg_batch import cfg_pair_decline_before_placement  # noqa: PLC0415
+
+        return cfg_pair_decline_before_placement(pipe) is None
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return False
+
+
+def _refine_chain(
+    pipe: Any,
+    plan: MemoryPlan,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    logger: Any,
+    labels: dict,
+) -> MemoryPlan:
     refined = _refine_plan_from_loaded_weights(
         pipe, plan, family = family, speed_mode = speed_mode, logger = logger, **labels
     )
@@ -5215,6 +5519,19 @@ def prefer_whole_module_offload(
         if calibrated:
             # the generate guard prices it as main's flat whole-module plan
             kept.pop("calibrated_headroom_mib", None)
+        try:
+            # whole-module offload replaces any graph-free group placement: graphs may arm on it, so the learned-peak
+            # key goes back to graphs:on (resolved to the engaged mode after placement)
+            if pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None):
+                identity = getattr(pipe, "_unsloth_peak_identity", None)
+                if identity and len(identity) >= 3:
+                    pipe._unsloth_peak_identity = (
+                        identity[0],
+                        with_label_part(str(identity[1]), "graphs", "on"),
+                        *identity[2:],
+                    )
+        except Exception:  # noqa: BLE001
+            pass
         return replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
@@ -5463,6 +5780,14 @@ def _refine_plan_from_loaded_weights(
         )
         if small_host_dense:
             static_seed = False
+        rocm_native_int8 = bool(
+            dense_mib is not None
+            and not fp8_stored
+            and not small_host_int8
+            and not small_host_dense
+            and bool(getattr(pipe, "_unsloth_rocm_native_int8_seed", False))
+            and _pipe_denoisers_hold_native_int8(pipe)
+        )
         quant = learned_peak_label(pipe, attention, model, vae, te, cache, graphs)
         try:
             pipe._unsloth_peak_identity = (family, quant, speed_mode)
@@ -5481,6 +5806,7 @@ def _refine_plan_from_loaded_weights(
             dense_bf16 = dense_bf16,
             small_host_int8 = small_host_int8,
             small_host_dense = small_host_dense,
+            rocm_native_int8 = rocm_native_int8,
         )
         if headroom is None:
             return plan
@@ -5502,6 +5828,7 @@ def _refine_plan_from_loaded_weights(
             measured_static_seed = static_seed,
             measured_dense_bf16 = dense_bf16,
             measured_small_host_int8 = small_host_int8,
+            measured_rocm_native_int8 = rocm_native_int8,
             measured_small_host_dense = small_host_dense,
             measured_learned_cfg_off = bool(cfg_off_only and learned),
             # tier / phase seed measured on text-to-image: unpriced references size flat (measured_request_extra_mib)
@@ -5727,8 +6054,16 @@ def _refine_plan_from_loaded_weights(
         if (
             whole_beside
             and te_room < encoders
-            # torchao only (slack measured there); an edit's encoder cut stays sized on the flat room
-            and dense_mib is None
+            # torchao, or a bf16 family measured there (the slack's source); an edit's cut stays on the flat room
+            and (
+                dense_mib is None
+                or (
+                    dense_bf16
+                    and str(family or "").lower() in _DENSE_BF16_WIDE_TE_FAMILIES
+                    # only at the DiT size the seed was measured on, learned peaks included
+                    and int(dit) <= _MEASURED_DENSE_BF16_TIER_PEAK_MIB[str(family or "").lower()][1]
+                )
+            )
             and not reference_cut
         ):
             wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
@@ -5856,6 +6191,65 @@ def _placed_on(tensor: Any, device_type: str, is_torchao: Callable[[Any], bool])
     return tensor.device.type == device_type
 
 
+# "0" copies resident groups straight from their host tensors on ROCm too; "1" stages them on any host (tests).
+ROCM_RESIDENT_STAGE_ENV = "UNSLOTH_ROCM_RESIDENT_COPY_STAGE"
+
+
+def _resident_copy_staged() -> bool:
+    raw = (os.environ.get(ROCM_RESIDENT_STAGE_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    torch = sys.modules.get("torch")
+    return torch is not None and is_rocm_torch(torch)
+
+
+def _resident_device_copy(src: Any, device: Any) -> Any:
+    """``src.to(device)``; on ROCm a pageable source goes through a transient clone. ROCm keeps the host pages of a
+    pageable copy locked while their mapping lives, and resident groups keep their checkpoint-mapping host tensors,
+    so later ``pin_memory`` calls fail while MemAvailable still counts those pages (MADV_DONTNEED does not unlock)."""
+    import torch
+
+    if (
+        getattr(src, "device", None) is not None
+        and src.device.type == "cpu"
+        and type(src) in (torch.Tensor, torch.nn.Parameter)
+        and _resident_copy_staged()
+        and not src.is_pinned()
+    ):
+        return src.detach().clone().to(device)
+    return src.to(device)
+
+
+def _undo_partial_resident_move(
+    module: Any, undo: list, arena: list, is_torchao: Callable[[Any], bool], go: Any, go_compat: Any
+) -> None:
+    for t, prev, host in reversed(undo):
+        try:
+            if is_torchao(t):
+                # a swap hands its source t's contents: never swap with the group's host copy itself
+                if prev is not None:
+                    go_compat.swap(t, prev, go)
+                elif host is not None:
+                    go_compat.restore(t, host, go)
+                else:
+                    go_compat.swap(t, t.detach().to("cpu"), go)
+            else:
+                t.data = (
+                    prev if prev is not None else host if host is not None else t.detach().to("cpu")
+                )
+        except Exception:  # noqa: BLE001
+            pass
+    if arena:
+        try:
+            from .diffusion_stable_arena import release_group_range
+            for member, members_tensors in arena:
+                release_group_range(module, member, members_tensors)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _keep_groups_resident(
     module: Any,
     room_mib: int,
@@ -5879,6 +6273,14 @@ def _keep_groups_resident(
             return 0
         top = [g for g in groups if getattr(g, "offload_leader", None) is module]
         ordered = top + [g for g in groups if getattr(g, "offload_leader", None) is not module]
+        if last is None:
+            # a restore re-pins in the order the placement chose
+            last = getattr(module, "_unsloth_resident_last", None)
+        else:
+            try:
+                module._unsloth_resident_last = last
+            except AttributeError:
+                pass
         if last is not None:
             ordered = [g for g in ordered if not last(g)] + [g for g in ordered if last(g)]
         from . import diffusion_go_compat as go_compat
@@ -5952,43 +6354,64 @@ def _keep_groups_resident(
             ):
                 # too large (a later, smaller group may still fit), or another release's group
                 continue
-            for member in closure:
-                cpu = getattr(member, "cpu_param_dict", None) or {}
-                members_tensors = _tensors(member)
-                placed: set = set()
-                if stable and onload.type == "cuda":
-                    # The step graph recorded the resident groups' addresses: a re-pin lands where the last one did.
-                    try:
-                        placed = pin_group_in_range(
-                            module,
-                            member,
-                            members_tensors,
-                            lambda t: not _placed_on(t, onload.type, is_torchao),
-                            lambda t, cpu = cpu: cpu.get(t, t),
-                            onload,
-                            go_compat.swap_fn(go) or go._swap_torchao_tensor,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - the stock move still places the group
-                        placed = set()
-                        # Unmap an empty range so the stock move below does not pay for a second copy.
+            undo: list = []
+            arena: list = []
+            try:
+                for member in closure:
+                    cpu = getattr(member, "cpu_param_dict", None) or {}
+                    members_tensors = _tensors(member)
+                    placed: set = set()
+                    if stable and onload.type == "cuda":
+                        # The step graph recorded the resident groups' addresses: a re-pin lands where the last one did.
                         try:
-                            from .diffusion_stable_arena import release_group_range
-                            release_group_range(module, member, members_tensors)
-                        except Exception:  # noqa: BLE001
-                            pass
-                        if logger is not None:
-                            logger.warning(
-                                "diffusion.memory: stable re-pin range unavailable (%s); the group moves the stock way",
-                                exc,
+                            placed = pin_group_in_range(
+                                module,
+                                member,
+                                members_tensors,
+                                lambda t: not _placed_on(t, onload.type, is_torchao),
+                                lambda t, cpu = cpu: cpu.get(t, t),
+                                onload,
+                                go_compat.swap_fn(go) or go._swap_torchao_tensor,
                             )
-                for t in members_tensors:
-                    if id(t) in placed or _placed_on(t, onload.type, is_torchao):
-                        continue
-                    moved = cpu.get(t, t).to(onload)
-                    if is_torchao(t):
-                        go_compat.swap(t, moved, go)
-                    else:
-                        t.data = moved
+                            if placed:
+                                arena.append((member, members_tensors))
+                                undo.extend(
+                                    (t, None, cpu.get(t))
+                                    for t in members_tensors
+                                    if id(t) in placed
+                                )
+                        except Exception as exc:  # noqa: BLE001
+                            placed = set()
+                            try:
+                                from .diffusion_stable_arena import release_group_range
+                                release_group_range(module, member, members_tensors)
+                            except Exception:  # noqa: BLE001
+                                pass
+                            if logger is not None:
+                                logger.warning(
+                                    "diffusion.memory: stable re-pin range unavailable (%s); the group moves the stock way",
+                                    exc,
+                                )
+                    for t in members_tensors:
+                        if id(t) in placed or _placed_on(t, onload.type, is_torchao):
+                            continue
+                        moved = _resident_device_copy(cpu.get(t, t), onload)
+                        if is_torchao(t):
+                            go_compat.swap(
+                                t, moved, go
+                            )  # ``moved`` now holds t's previous contents
+                            undo.append((t, moved, None))
+                        else:
+                            undo.append((t, t.data, None))
+                            t.data = moved
+            except Exception as exc:  # noqa: BLE001
+                _undo_partial_resident_move(module, undo, arena, is_torchao, go, go_compat)
+                if logger is not None:
+                    logger.warning(
+                        "diffusion.memory: a resident group did not fit (%s); it was moved back and keeps streaming",
+                        exc,
+                    )
+                break
             for i, member in enumerate(closure):
                 if getattr(member, "_unsloth_resident", False):
                     continue
@@ -6028,8 +6451,14 @@ def _keep_groups_resident(
 _VISION_SUBMODULES = ("visual", "vision_tower", "vision_model")
 
 
+# ``0`` keeps a streamed text encoder's groups resident in registration order (Qwen-VL: vision tower first).
+TE_VISION_LAST_ENV = "UNSLOTH_DIFFUSION_TE_VISION_LAST"
+
+
 def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
     """Predicate for offload groups under a vision tower (placed last: text prompts never run them); None if absent."""
+    if _env_off(TE_VISION_LAST_ENV):
+        return None
     try:
         vision: set = set()
         for name, sub in module.named_modules():
@@ -6044,6 +6473,15 @@ def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
 
         return _test
     except Exception:  # noqa: BLE001 - module order stands
+        return None
+
+
+def _cond_blocks_last(module: Any, device: Any) -> Optional[Callable[[Any], bool]]:
+    """FLUX.3 Base conditioning blocks run once per render (diffusion_cond_blocks): pinned after the per-step blocks."""
+    try:
+        from .diffusion_cond_blocks import resident_last_test
+        return resident_last_test(module, device)
+    except Exception:  # noqa: BLE001 - block order stands
         return None
 
 
@@ -7323,6 +7761,7 @@ EDIT_LOAD_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT"
 MEASURED_RESERVE_REFERENCE_INDEX = 14
 # Whether the small-host dense seed (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``) sized the load.
 MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX = 15
+MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX = 16
 
 
 def edit_load_placement_enabled() -> bool:
@@ -7599,6 +8038,10 @@ def _measured_request_extra_mib(
         len(reserve) > MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
         and reserve[MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX]
     )
+    sized["rocm_native_int8"] = bool(
+        len(reserve) > MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX
+        and reserve[MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX]
+    )
     need = measured_image_runtime_mib(family, speed_mode, **sized)
     learned = reserve[5] if len(reserve) > 5 else None
     # placed from a peak recorded without CFG: a request that runs it doubles the denoiser batch no measurement covers
@@ -7639,6 +8082,7 @@ def _measured_request_extra_mib(
             or need is None
             or sized["dense_bf16"]
             or sized["small_host_int8"]
+            or sized["rocm_native_int8"]
             or sized["small_host_dense"]
         )
         and (
@@ -7808,6 +8252,10 @@ def apply_memory_plan(
         pipe._unsloth_applied_plan = None
     except Exception:  # noqa: BLE001
         pass
+    # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
+    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+    share_pipeline_mapped_weights(pipe, logger)
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
@@ -8493,13 +8941,19 @@ def _pin_available_mib(available_mib: int) -> int:
         "no",
     ):
         return available_mib
+    limit = _cgroup_memory_limit_mib()
+    if limit is None:
+        # No enforcing limit: the caller's reading already is MemAvailable, which counts this page cache.
+        return available_mib
     try:
         from utils import host_memory
 
         headroom = host_memory.credited_cgroup_headroom_mib()
         if headroom is None:
             return available_mib
-        return int(host_memory.usable_mib(host_memory.system_available_mib(), headroom))
+        # Never above the limit the capacity reads (a looser ancestor level cannot lend more than that).
+        headroom = min(int(headroom), int(limit))
+        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom))
     except Exception:  # noqa: BLE001 - the uncredited reading still stands
         return available_mib
 
@@ -9674,6 +10128,46 @@ def _registered_pin(src: Any, device: Any = None) -> Any:
     return src.pin_memory()
 
 
+# "0": native Windows background pins go back to one torch pin per tensor, each rounded up to a power of two.
+BACKGROUND_PIN_SLABS_ENV = "UNSLOTH_DIFFUSION_BACKGROUND_PIN_SLABS"
+# "0": a Parameter tied across two offload groups (UMT5's 2 GiB embedding) is pinned once per group again.
+SHARE_TIED_PINS_ENV = "UNSLOTH_DIFFUSION_SHARE_TIED_PINS"
+
+
+def _background_slab_pins() -> bool:
+    """Native Windows only: Linux pins registered (exact) memory, WSL2 never pins streamed weights."""
+    if sys.platform != "win32" or _env_off(BACKGROUND_PIN_SLABS_ENV):
+        return False
+    from .diffusion_pinned_arena import pin_arena_enabled
+
+    return pin_arena_enabled()
+
+
+def _deferred_pin_mib(module: Any) -> int:
+    """Priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
+    if not _background_slab_pins():
+        return _module_host_mib(module)
+    from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes
+
+    gguf = _gguf_parameter_class()
+    try:
+        tensors = []
+        loose = 0
+        for sub in module.modules():
+            seen: set[int] = set()
+            for tensor in list(sub.parameters(recurse = False)) + list(sub.buffers(recurse = False)):
+                if id(tensor) in seen:
+                    continue
+                seen.add(id(tensor))
+                if gguf is not None and isinstance(tensor, gguf):
+                    loose += _pow2_ceil(tensor.numel() * tensor.element_size())
+                else:
+                    tensors.append(tensor)
+        return -(-(arena_reserved_bytes(tensors) + loose) // (1024 * 1024))
+    except Exception:  # noqa: BLE001 - priced as the per-tensor pin
+        return _module_host_mib(module)
+
+
 class _GroupPinner:
     """Pins a streamed module's offload groups on a worker thread, first block first.
 
@@ -9706,6 +10200,9 @@ class _GroupPinner:
         self.logger = logger
         self.pinned = 0
         self.copied = 0
+        # logical bytes served by a tied partner's pinned copy (``pinned`` still counts them, as the cap charged them)
+        self.shared_bytes = 0
+        self.arena = None
         self.waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self._stop = threading.Event()
@@ -9829,6 +10326,58 @@ class _GroupPinner:
             return need
         return min(need, max(0, int(cap) - int(self.pinned)))
 
+    def _tied_pin_sharer(self, arena: Any) -> Callable[[Any, Any, Callable[[Any], Any]], Any]:
+        """``pin(tensor, src, make)`` = ``make(src)``, except a Parameter tied across admitted groups reuses the first
+        group's pinned copy (or pending future), so both dicts hold one pinned tensor that lives while either does."""
+        import torch
+
+        def plain(tensor: Any, src: Any, make: Callable[[Any], Any]) -> Any:
+            return make(src)
+
+        if _env_off(SHARE_TIED_PINS_ENV):
+            return plain
+        owners: dict[int, int] = {}
+        for group in self.groups:
+            for tensor in list(group.cpu_param_dict):
+                if type(tensor) is torch.nn.Parameter:
+                    owners[id(tensor)] = owners.get(id(tensor), 0) + 1
+        tied = {key: n for key, n in owners.items() if n > 1}
+        if not tied:
+            return plain
+        shared: dict = {}
+
+        def pin(tensor: Any, src: Any, make: Callable[[Any], Any]) -> Any:
+            if (
+                id(tensor) not in tied
+                or type(src) is not torch.Tensor
+                or not src.is_contiguous()
+                or src.is_conj()
+                or src.is_neg()
+            ):
+                return make(src)
+            key = (id(tensor), src.storage_offset(), tuple(src.shape), src.stride(), src.dtype)
+            prior = shared.get(key)
+            # Same storage, offset and view: the same bytes. A replaced or re-snapshotted weight pins its own copy.
+            if (
+                prior is not None
+                and prior[0].untyped_storage().data_ptr() == src.untyped_storage().data_ptr()
+            ):
+                prior[2] -= 1
+                if prior[2] <= 1:
+                    shared.pop(key, None)  # every owner served: stop holding the pageable source
+                if arena is not None and arena.expected_bytes is not None:
+                    from .diffusion_pinned_arena import packable_bytes
+                    arena.expected_bytes = max(
+                        0, int(arena.expected_bytes) - packable_bytes((src,))
+                    )
+                self.shared_bytes += int(src.nbytes)
+                return prior[1]
+            job = make(src)
+            shared[key] = [src, job, tied[id(tensor)]]
+            return job
+
+        return pin
+
     def _capped_groups(self) -> list:
         if self.byte_cap is None:
             return list(self.groups)
@@ -9892,6 +10441,19 @@ class _GroupPinner:
             ):
                 torch.cuda.set_device(self.device)
             copies: dict = {}
+            arena = None
+            if not self.fast and _background_slab_pins():
+                from .diffusion_pinned_arena import PinnedArena, packable_bytes
+                arena = PinnedArena(
+                    expected_bytes = packable_bytes(
+                        src
+                        for group in self.groups
+                        for _t, src in self._unpinned(group)
+                        if type(src) is torch.Tensor
+                    )
+                )
+                self.arena = arena
+            pin = self._tied_pin_sharer(arena)
             if self.fast:
                 from concurrent.futures import ThreadPoolExecutor
 
@@ -9904,11 +10466,7 @@ class _GroupPinner:
                 )
                 for group in self.groups:
                     copies[id(group)] = [
-                        (
-                            tensor,
-                            src,
-                            self._submit(pool, src),
-                        )
+                        (tensor, src, pin(tensor, src, lambda s: self._submit(pool, s)))
                         for tensor, src in self._unpinned(group)
                     ]
             for group in self.groups:
@@ -9919,10 +10477,26 @@ class _GroupPinner:
                         (tensor, src, self._fast_result(future, src))
                         for tensor, src, future in copies.pop(id(group))
                     ]
-                else:
-                    # One pin per tensor, as the eager apply does; chunk views are slower to stream on LTX-2.3.
+                elif arena is not None:
+                    # GGUF keeps its own pin, which preserves the class
                     placed = [
-                        (tensor, src, src.pin_memory()) for tensor, src in self._unpinned(group)
+                        (
+                            tensor,
+                            src,
+                            pin(
+                                tensor,
+                                src,
+                                lambda s: arena.pin_plain(s)
+                                if type(s) is torch.Tensor
+                                else s.pin_memory(),
+                            ),
+                        )
+                        for tensor, src in self._unpinned(group)
+                    ]
+                else:
+                    placed = [
+                        (tensor, src, pin(tensor, src, lambda s: s.pin_memory()))
+                        for tensor, src in self._unpinned(group)
                     ]
                 cpu = group.cpu_param_dict
                 for tensor, src, pinned in placed:
@@ -9951,6 +10525,14 @@ class _GroupPinner:
                         self.label,
                         failed,
                     )
+                if self.fast:
+                    how = ", registered"
+                elif self.arena is not None:
+                    how = ", in %.2f GiB of slabs" % (self.arena.reserved_bytes / 2**30)
+                else:
+                    how = ""
+                if self.shared_bytes:
+                    how += ", %.1f GiB of it shared by tied groups" % (self.shared_bytes / 2**30)
                 self.logger.info(
                     "diffusion.memory: pinned %.1f GiB of %s host weights in the background in %.1f s "
                     "(onloads waited %.1f s%s)",
@@ -9958,7 +10540,7 @@ class _GroupPinner:
                     self.label,
                     time.perf_counter() - start,
                     self.waited_s,
-                    ", registered" if self.fast else "",
+                    how,
                 )
             except Exception:  # noqa: BLE001
                 pass
@@ -10528,8 +11110,8 @@ def _apply_group_offload(
             and "low_cpu_mem_usage" in _params
             and _background_pin_enabled(onload)
         )
-        # an up-front pin packs into slabs (_apply_group_offloading_packed); a deferred one pins per tensor
-        pin_mib = _module_host_mib if defer else _module_pin_mib
+        # up-front pins pack into slabs (_apply_group_offloading_packed); deferred ones too on native Windows
+        pin_mib = _deferred_pin_mib if defer else _module_pin_mib
         # Power-of-two pricing read Wan's 12.5 GiB UMT5 as 17 GiB, so it never pinned on 31-51 GiB hosts.
         exact_defer = defer and _video_exact_pins(pipe, onload, logger)
         if exact_defer:
@@ -10684,7 +11266,9 @@ def _apply_group_offload(
         if resident_transformer_mib:
             room = int(resident_transformer_mib)
             for module in streamed.values():
-                room -= _keep_groups_resident(module, room, onload, logger)
+                room -= _keep_groups_resident(
+                    module, room, onload, logger, last = _cond_blocks_last(module, onload)
+                )
         if defer_dit_pin:
             install_group_pin_wait()
             if logger is not None:
@@ -10740,7 +11324,10 @@ def _apply_group_offload(
                 installed += 1
                 _pin_vision_embedding_device(module)
                 if te_room > 0:
-                    te_room -= _keep_groups_resident(module, te_room, onload, logger)
+                    # vision tower last, as on the streaming tier: a text prompt never runs it, an edit streams it once
+                    te_room -= _keep_groups_resident(
+                        module, te_room, onload, logger, last = _vision_group_test(module)
+                    )
                 if getattr(pipe, "_unsloth_small_host", None):
                     from .diffusion_small_host import install_encoder_prefetch
                     install_encoder_prefetch(module, onload, logger)
@@ -11490,8 +12077,8 @@ def _apply_streaming_offload(
             and bool(getattr(pipe, _BACKGROUND_PIN_REQUEST_ATTR, False))
             and _background_pin_enabled(onload)
         )
-        # an up-front pin packs into slabs (_apply_group_offloading_packed); a deferred one pins per tensor
-        pin_mib = _module_host_mib if defer else _module_pin_mib
+        # up-front pins pack into slabs (_apply_group_offloading_packed); deferred ones too on native Windows
+        pin_mib = _deferred_pin_mib if defer else _module_pin_mib
         exact_defer = defer and _video_exact_pins(pipe, onload, logger)
         if exact_defer:
             _host_price = pin_mib
@@ -11665,7 +12252,9 @@ def _apply_streaming_offload(
             room = int(resident_transformer_mib)
             for module, offload_type in streamed.values():
                 if offload_type == "block_level":
-                    room -= _keep_groups_resident(module, room, onload, logger)
+                    room -= _keep_groups_resident(
+                        module, room, onload, logger, last = _cond_blocks_last(module, onload)
+                    )
         if resident_transformer_mib and resident_text_encoder_mib:
             te_room = int(resident_text_encoder_mib)
             for comp_name, (module, offload_type) in streamed.items():

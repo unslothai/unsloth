@@ -42,6 +42,7 @@ def packing_module(monkeypatch):
             monkeypatch.setitem(sys.modules, name, stub)
     monkeypatch.setitem(sys.modules, "unsloth.utils.packing", module)
     monkeypatch.delenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", raising = False)
+    monkeypatch.delenv("UNSLOTH_GRPO_SEQ_PACKING", raising = False)
 
 
 def _namespace():
@@ -52,6 +53,13 @@ def _namespace():
     namespace = {"os": os, "torch": torch, "UNSLOTH_ENABLE_LOGGING": False}
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return namespace
+
+
+def _probe_only(monkeypatch):
+    # transformers 4.x OPT is also refused statically (position_ids-blind _update_causal_mask).
+    import sys
+    packing = sys.modules["unsloth.utils.packing"]
+    monkeypatch.setattr(packing, "legacy_causal_mask_blocker", lambda model: None)
 
 
 def _trainer():
@@ -115,7 +123,15 @@ def test_opt_packed_documents_see_each_other():
     assert float((_packed_doc2(control, a, doc) - _packed_doc2(control, b, doc)).abs().max()) == 0.0
 
 
-def test_leaking_model_has_packing_refused():
+def _no_mask_hook(monkeypatch):
+    # A leaking model the position_ids mask hook cannot fix.
+    import sys
+    packing = sys.modules["unsloth.utils.packing"]
+    monkeypatch.setattr(packing, "_install_packed_mask_position_ids", lambda model: None)
+
+
+def test_leaking_model_has_packing_refused(monkeypatch):
+    _no_mask_hook(monkeypatch)
     model = _tiny("opt").train()
     _namespace()[HELPER](_trainer(), model)
     assert model.__dict__.get("_unsloth_seq_packing_nograd_ok") is False
@@ -134,14 +150,92 @@ def test_isolating_models_keep_packing(kind):
     assert not model.training
 
 
+def _tiny_hookable(model_type):
+    small = dict(vocab_size = 256, max_position_embeddings = 64)
+    extra = {
+        "opt": dict(
+            hidden_size = 32,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            ffn_dim = 64,
+            word_embed_proj_dim = 32,
+        ),
+        "afmoe": dict(
+            hidden_size = 32,
+            intermediate_size = 64,
+            moe_intermediate_size = 16,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 4,
+            head_dim = 8,
+            num_experts = 4,
+            num_experts_per_tok = 2,
+            num_dense_layers = 1,
+        ),
+        "xglm": dict(d_model = 32, num_layers = 2, attention_heads = 4, ffn_dim = 64, init_std = 0.5),
+        "biogpt": dict(
+            hidden_size = 32, num_hidden_layers = 2, num_attention_heads = 4, intermediate_size = 64
+        ),
+    }[model_type]
+    try:
+        config = transformers.AutoConfig.for_model(model_type, **small, **extra)
+    except (KeyError, ValueError):
+        pytest.skip(reason = f"{model_type} is not in this transformers version")
+    torch.manual_seed(0)
+    impl = "eager" if model_type == "xglm" else "sdpa"  # XGLM has no SDPA path
+    return transformers.AutoModelForCausalLM.from_config(config, attn_implementation = impl).float()
+
+
+@pytest.mark.parametrize("model_type", ["opt", "afmoe", "xglm", "biogpt"])
+def test_hooked_mask_keeps_packing_on(model_type):
+    # The probe must see the position_ids mask hook packed forwards run with, not the unhooked whole-row mask.
+    import sys
+
+    packing = sys.modules["unsloth.utils.packing"]
+    model = _tiny_hookable(model_type).train()
+    if packing.packing_boundary_blocker(model, (model.config.model_type,)) is not None:
+        pytest.skip(
+            reason = f"{model_type} is refused statically by the legacy causal mask check (transformers 4.x)"
+        )
+    namespace = _namespace()
+    assert namespace[PROBE](_trainer(), model) is True
+    namespace[HELPER](_trainer(), model)
+    assert packing.install_packed_mask_position_ids(model) >= 1
+    assert namespace[PROBE](_trainer(), model) is False
+    assert not any(flag in model.__dict__ for flag in FLAGS)
+    assert model.training
+
+
+def test_llama_gets_no_mask_hook():
+    import sys
+
+    packing = sys.modules["unsloth.utils.packing"]
+    model = _tiny("llama").train()
+    namespace = _namespace()
+    namespace[HELPER](_trainer(), model)
+    assert not any(getattr(m, "_unsloth_mask_position_ids_hooked", False) for m in model.modules())
+    assert not any(m._forward_pre_hooks or m._forward_hooks for m in model.modules())
+    assert packing.install_packed_mask_position_ids(model) == 0
+    assert not any(flag in model.__dict__ for flag in FLAGS)
+
+
+def test_packing_off_installs_no_mask_hook(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GRPO_SEQ_PACKING", "0")
+    model = _tiny("opt")
+    _namespace()[HELPER](_trainer(), model)
+    assert not any(getattr(m, "_unsloth_mask_position_ids_hooked", False) for m in model.modules())
+
+
 def test_kill_switch_keeps_the_old_behaviour(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "0")
+    _probe_only(monkeypatch)
     model = _tiny("opt")
     _namespace()[HELPER](_trainer(), model)
     assert not any(flag in model.__dict__ for flag in FLAGS)
 
 
 def test_probe_runs_once_per_model(monkeypatch):
+    _probe_only(monkeypatch)
     model = _tiny("opt")
     namespace = _namespace()
     calls = []

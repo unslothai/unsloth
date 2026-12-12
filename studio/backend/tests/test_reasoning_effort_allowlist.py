@@ -161,6 +161,32 @@ def test_gguf_effort_without_an_allowlist_passes_through():
     assert backend._request_reasoning_kwargs(False, None, None) == {"reasoning_effort": "low"}
 
 
+@pytest.mark.parametrize("off, hybrid", [("no_think", False), ("off", False), ("off", True)])
+def test_guarded_template_uses_its_off_spelling(off, hybrid):
+    if off == "no_think":
+        template = (
+            "{% if reasoning_effort is not defined %}{% set reasoning_effort = 'no_think' %}"
+            "{% elif reasoning_effort not in ['high', 'low', 'no_think'] %}"
+            "{% if reasoning_effort is none %}{{ raise_exception('none') }}"
+            "{% else %}{{ raise_exception('effort') }}{% endif %}{% endif %}"
+        )
+    else:
+        template = (
+            "{% if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') %}"
+            "{{ raise_exception('effort') }}{% endif %}"
+        )
+    backend = _gguf_backend(template + ("{{ enable_thinking }}" if hybrid else ""))
+    levels = ["low", "high"] if off == "no_think" else ["low", "high", "xhigh"]
+    assert backend.reasoning_effort_levels == levels
+    off_cases = [(False, "none", off), (False, None, off), (None, "none", off)]
+    for enabled, effort, expected in [*off_cases, (True, "high", "high")]:
+        kwargs = backend._request_reasoning_kwargs(enabled, effort)
+        thinking = expected == "high"
+        gate = {"enable_thinking": thinking} if hybrid else {}
+        assert kwargs == {"reasoning_effort": expected, **gate}
+        assert inference_routes._resolved_kwargs_think(backend, kwargs) == thinking
+
+
 # Inkling 2's effort dial and thinking channel; its template never reads enable_thinking.
 INKLING2_EFFORT_TEMPLATE = """
 {%- set effort_map = {"none": 0.0, "minimal": 0.1, "low": 0.2, "medium": 0.7, "high": 0.9} -%}

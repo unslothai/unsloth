@@ -73,6 +73,8 @@ from hub.utils.paths import (
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.utils import hf_env_offline
 from hub.services.models.common import (
+    _STRATA_PLE_FILENAMES,
+    _has_strata_ple_header,
     _is_imatrix_filename,
     _is_mmproj_filename,
     _is_mtp_drafter_path,
@@ -316,8 +318,10 @@ def _variant_requirement_may_be_forgotten() -> bool:
         return _VARIANT_REQUIREMENT_FORGOTTEN
 
 
-def _build_gguf_variant_requirements(siblings: list) -> dict[str, _GgufVariantRequirement]:
-    return build_gguf_variant_plans(siblings) or precision_folder_plans(siblings)
+def _build_gguf_variant_requirements(
+    siblings: list, repo_id: Optional[str] = None
+) -> dict[str, _GgufVariantRequirement]:
+    return build_gguf_variant_plans(siblings, repo_id) or precision_folder_plans(siblings)
 
 
 def gguf_variant_requirements(
@@ -365,7 +369,7 @@ def _fetch_gguf_variant_requirements(
             _variant_requirement_neg_cache_set(repo_key)
             return {}
         siblings = list(info.siblings)
-    requirements = _build_gguf_variant_requirements(siblings)
+    requirements = _build_gguf_variant_requirements(siblings, repo_id)
     if requirements:
         _variant_requirement_cache_set_many(repo_id, hf_token, requirements)
     _variant_requirement_neg_cache_clear(repo_key)
@@ -417,7 +421,7 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
             files_metadata = True,
             timeout = _HF_UPDATE_TIMEOUT_SECONDS,
         )
-        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings)) or {}
+        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings), repo_id) or {}
     except OfflineModeIsEnabled:
         return {}
     except Exception as e:
@@ -3135,9 +3139,24 @@ async def get_gguf_variants_answer(
             response = _with_remembered_engram(
                 repo_id, response, pinned_snapshot_for_request(repo_id, local_path)
             )
-        return VariantsAnswer(
+        answer = VariantsAnswer(
             response, answered_from[0], cache_authorized[0], variant_context_sources
         )
+        for variant in response.variants:
+            if Path(variant.filename).name.lower() not in _STRATA_PLE_FILENAMES:
+                continue
+            if not download_manifest.expected_path_is_safe(variant.filename):
+                continue
+            if variant.downloaded and answer.cache_authorized:
+                path = _local_variant_gguf(answer, repo_id, variant, local_path)
+                variant.is_strata_ple = bool(path and _has_strata_ple_header(Path(path)))
+            elif not variant.downloaded:
+                # Before download only the publisher's own root-level table names are known.
+                variant.is_strata_ple = (
+                    repo_id.lower() == "strata-engine/qwen4-35b-a3b-strata"
+                    and variant.filename.lower() in _STRATA_PLE_FILENAMES
+                )
+        return answer
 
     def _compute_response() -> GgufVariantsResponse:
         skip = is_local_path(repo_id) or not _is_valid_repo_id(repo_id)

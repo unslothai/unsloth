@@ -590,3 +590,23 @@ def test_the_exporter_refuses_a_memory_no_card_reads(tmp_path, mem):
     with pytest.raises(SystemExit):
         pre._main([str(src), "--mem-gib", mem, "--out", str(tmp_path / "out")])
     assert not (tmp_path / "out").exists()
+
+
+SHIPPED_DIR = pre._DIR
+
+
+@pytest.mark.parametrize("name", [p.name for p in sorted(SHIPPED_DIR.glob("*.json"))])
+def test_each_shipped_table_seeds_the_card_it_was_raced_on(monkeypatch, card, name):
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    c = doc["card"]
+    f = doc["key"].split("|")
+    ckey = "|".join(f[:2] + [f"power_w={c['power_w']}", f"driver={c['driver']}"] + f[3:])
+    assert pre.seed_key(ckey, c["mem_gib"]) == doc["key"]
+    monkeypatch.setattr(pre, "_DIR", SHIPPED_DIR)
+    monkeypatch.setattr(pre, "_mem_gib", lambda index: c["mem_gib"])
+    pre.tables.cache_clear()
+    table: dict = {}
+    _env(monkeypatch, table)
+    monkeypatch.setattr(g8, "_cut_cache_key", lambda index: ckey)
+    assert pre.seed(0, image_load = True) == len(doc["race"])
+    assert table[ckey] == doc["race"] and table[pre.provenance_key(ckey)]["table"] == name

@@ -311,7 +311,12 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-const KV_CACHE_DTYPE_DEFAULT = "f16";
+const KV_CACHE_DTYPE_AUTO = "auto";
+
+function kvCacheAutoLabel(inUse: string | null | undefined): string {
+  return inUse ? `Auto (${inUse})` : "Auto";
+}
+
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
   string
@@ -794,7 +799,12 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion);
+  // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const gpuContext = pinnableGpuContext(
+    gpuDevices,
+    isDiffusion,
+    !ggufOnManagedEngine(true, config.engine),
+  );
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
@@ -2248,6 +2258,7 @@ function GgufAdvancedSettings({
   focusParallelSlots: boolean;
   /** Null unless this page is the loaded model. */
   served: {
+    kvCacheDtype: string | null;
     parallelSlots: number | null;
     nBatch: number | null;
     nUbatch: number | null;
@@ -2267,7 +2278,11 @@ function GgufAdvancedSettings({
   const ubatchExceedsBatch =
     config.nUbatch != null && config.nUbatch > effectiveBatch;
   const showGpuPicker =
-    (pinnableGpuContext(gpuDevices, isDiffusion).ids?.length ?? 0) > 1;
+    (pinnableGpuContext(
+      gpuDevices,
+      isDiffusion,
+      !ggufOnManagedEngine(true, config.engine),
+    ).ids?.length ?? 0) > 1;
   return (
     <>
       {(!isDiffusion || showGpuPicker) && (
@@ -2277,14 +2292,15 @@ function GgufAdvancedSettings({
         <div className="flex min-w-0 items-center gap-1.5">
           <span className={LABEL_CLASS}>KV Cache Dtype</span>
           <InfoHint>
-            Lower KV cache precision to save VRAM, at some cost to quality. f16
-            is the default; q8_0 through iq4_nl are quantized.
+            Lower KV cache precision to save VRAM, at some cost to quality.
+            Auto normally uses f16 and may choose q8_0 to save VRAM. Pick f16
+            to always keep it; q8_0 through iq4_nl are quantized.
           </InfoHint>
         </div>
         <Select
-          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+          value={config.kvCacheDtype ?? KV_CACHE_DTYPE_AUTO}
           onValueChange={(v) =>
-            update({ kvCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v })
+            update({ kvCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v })
           }
         >
           <SelectTrigger
@@ -2296,9 +2312,10 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-              {KV_CACHE_DTYPE_DEFAULT}
+            <SelectItem value={KV_CACHE_DTYPE_AUTO}>
+              {kvCacheAutoLabel(served?.kvCacheDtype)}
             </SelectItem>
+            <SelectItem value="f16">f16</SelectItem>
             {kvCacheDtypeOptions(llamaBackend, config.kvCacheDtype).map((dtype) => (
               <SelectItem key={dtype} value={dtype}>
                 {dtype}
@@ -2413,15 +2430,16 @@ function GgufAdvancedSettings({
             <span className={LABEL_CLASS_WRAP}>Spec Decoding KV Cache Dtype</span>
             <InfoHint>
               KV cache precision for the draft model's own context, separate
-              from the KV Cache Dtype above. f16 is the default; quantizing it
-              saves VRAM on a drafter the target verifies anyway.
+              from the KV Cache Dtype above. Auto uses f16 (on Vulkan, the main
+              KV type); quantizing it saves VRAM on a drafter the target
+              verifies anyway.
             </InfoHint>
           </div>
           <Select
-            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_DEFAULT}
+            value={config.specDraftCacheDtype ?? KV_CACHE_DTYPE_AUTO}
             onValueChange={(v) =>
               update({
-                specDraftCacheDtype: v === KV_CACHE_DTYPE_DEFAULT ? null : v,
+                specDraftCacheDtype: v === KV_CACHE_DTYPE_AUTO ? null : v,
               })
             }
           >
@@ -2434,9 +2452,8 @@ function GgufAdvancedSettings({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-              <SelectItem value={KV_CACHE_DTYPE_DEFAULT}>
-                {KV_CACHE_DTYPE_DEFAULT}
-              </SelectItem>
+              <SelectItem value={KV_CACHE_DTYPE_AUTO}>Auto</SelectItem>
+              <SelectItem value="f16">f16</SelectItem>
               {kvCacheDtypeOptions(
                 llamaBackend,
                 config.specDraftCacheDtype,
@@ -3027,6 +3044,8 @@ export function ModelConfigPage({
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
   const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
+  const effectiveKv = useChatRuntimeStore((s) => s.loadedEffectiveKvCacheDtype);
+  const specFallbackReason = useChatRuntimeStore((s) => s.specFallbackReason);
   const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
   const loadedIsDiffusion = useChatRuntimeStore((s) => s.loadedIsDiffusion);
   const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
@@ -3053,6 +3072,7 @@ export function ModelConfigPage({
     (s) => s.loadedMlxKvQuantRequested,
   );
   const isActiveModel = loadedConfig != null;
+  const pleTable = target.meta.isStrataPle;
   const sharedVariantUnresolved = isRunConfigVariantUnresolved(target);
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
   const activeNativePathToken = useChatRuntimeStore(
@@ -3814,6 +3834,7 @@ export function ModelConfigPage({
   const runtimeGpuMemoryMode =
     runtimeConfig.gpuMemoryMode ?? gpuMemoryModeFallback;
   // Read the classification as a tri-state: an unclassified GGUF may be DiffusionGemma.
+  const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
@@ -3831,7 +3852,8 @@ export function ModelConfigPage({
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
           nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
-          cacheTypeKv: runtimeConfig.kvCacheDtype,
+          engramPrecision: runtimeConfig.engramPrecision ?? null,
+          cacheTypeKv: (pricingResident ? effectiveKv : null) ?? runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
             ? null
             : resolveEstimateContext(savedContextPin(config)),
@@ -3847,11 +3869,10 @@ export function ModelConfigPage({
           // Same substitution as applyPerModelConfigToRuntime: no per-model override sends null
           // (read as Auto) while the selector shows the global fallback, so a global Off row
           // charged an 11 GB DSpark sidecar.
-          speculativeType: resolveSpeculativeType(
-            runtimeConfig.speculativeType,
-            speculativeFallback,
-            targetIsMlx,
-          ),
+          speculativeType:
+            pricingResident && specFallbackReason
+              ? "off"
+              : resolveSpeculativeType(runtimeConfig.speculativeType, speculativeFallback, targetIsMlx),
           specDraftNMax: runtimeConfig.specDraftNMax,
           specDraftModel: targetIsMlx ? (runtimeConfig.specDraftModel ?? null) : null,
           specDraftCacheType: runtimeConfig.specDraftCacheDtype ?? null,
@@ -4573,6 +4594,9 @@ export function ModelConfigPage({
     if (sharedVariantUnresolved) {
       return;
     }
+    if (pleTable) {
+      return;
+    }
     if (budgetSettling) {
       return;
     }
@@ -4704,9 +4728,18 @@ export function ModelConfigPage({
                 />
               </button>
             )}
-            <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
-              {npuName ?? target.displayName}
-            </div>
+            {!npuName && target.nameTag ? (
+              <div data-config-title="" className="flex min-w-0 flex-1 items-baseline gap-1.5 text-ui-14 font-semibold leading-tight text-foreground">
+                <span className="truncate">{target.nameTag.name}</span>
+                <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground">
+                  {target.nameTag.tag}
+                </span>
+              </div>
+            ) : (
+              <div data-config-title="" className="min-w-0 flex-1 truncate text-ui-14 font-semibold leading-tight text-foreground">
+                {npuName ?? target.displayName}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -4871,6 +4904,8 @@ export function ModelConfigPage({
                 served={
                   isActiveModel
                     ? {
+                        kvCacheDtype:
+                          loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                         parallelSlots:
                           loadedConfig?.nParallel == null ? loadedParallelSlots : null,
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
@@ -4977,7 +5012,7 @@ export function ModelConfigPage({
           </>
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>
 
@@ -5056,25 +5091,27 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="dark"
-            type="button"
-            size="sm"
-            className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
-            disabled={
-              sharedVariantUnresolved ||
-              ((config.engine ?? "auto") !== "auto" && !engineReady) ||
-              stagedMetadataPending ||
-              budgetSettling ||
-              (!extraArgsLoadable && !sharedExtraArgsCleared) ||
-              sharedExtraArgsRefused ||
-              extraArgsHydrating ||
-              (isActiveModel && atBaseline && !budgetReloadRequired)
-            }
-            onClick={handleRun}
-          >
-            {primaryActionLabel}
-          </Button>
+          {!pleTable && (
+            <Button
+              variant="dark"
+              type="button"
+              size="sm"
+              className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+              disabled={
+                sharedVariantUnresolved ||
+                ((config.engine ?? "auto") !== "auto" && !engineReady) ||
+                stagedMetadataPending ||
+                budgetSettling ||
+                (!extraArgsLoadable && !sharedExtraArgsCleared) ||
+                sharedExtraArgsRefused ||
+                extraArgsHydrating ||
+                (isActiveModel && atBaseline && !budgetReloadRequired)
+              }
+              onClick={handleRun}
+            >
+              {primaryActionLabel}
+            </Button>
+          )}
           {/* Saves without loading; an edited Default becomes its custom setting. */}
           <Button
             type="button"

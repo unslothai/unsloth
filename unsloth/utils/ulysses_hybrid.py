@@ -146,6 +146,29 @@ def _packed_boundaries(kwargs, total, device):
     return built
 
 
+class _PeerExchange(torch.autograd.Function):
+    """all_to_all_single over a leading [peer] axis of equal splits; the same exchange is its own inverse."""
+
+    @staticmethod
+    def forward(ctx, send, group):
+        ctx.group = group
+        received = torch.empty_like(send)
+        dist.all_to_all_single(received, send, group = group)
+        return received
+
+    @staticmethod
+    def backward(ctx, grad):
+        return _PeerExchange.apply(grad.contiguous(), ctx.group), None
+
+
+def _exchange_mixer_inputs(pieces, group):
+    """pieces [B, T/N, N, w_i] -> [B, T, sum w_i], packed directly in wire order [N, B, T/N, sum w]."""
+    send = torch.cat([p.movedim(2, 0) for p in pieces], dim = -1)
+    if send.shape[0] > 1:
+        send = _PeerExchange.apply(send, group)
+    return send.transpose(0, 1).flatten(1, 2)
+
+
 def ulysses_gated_delta_forward(
     module,
     hidden_states,
@@ -186,8 +209,8 @@ def ulysses_gated_delta_forward(
     # Heads are contiguous per rank, so v head h keeps k head h // (num_v_heads // num_k_heads).
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, b, a)]
     widths = [p.shape[-1] for p in pieces]
-    mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
-    q, k, v, b, a = torch.split(mixed, widths, dim = -1)
+    mixed = _exchange_mixer_inputs(pieces, group)
+    del pieces, q, k, v
 
     weight = module.conv1d.weight.squeeze(1)
     bias = module.conv1d.bias
@@ -212,7 +235,14 @@ def ulysses_gated_delta_forward(
                 "Unsloth: Ulysses context parallelism with packing needs a gated delta rule kernel "
                 "that takes cu_seqlens (install flash-linear-attention or use unsloth_zoo's kernels)."
             )
-    mixed_qkv = torch.cat([q, k, v], dim = -1).transpose(1, 2)
+    qkv_width = sum(widths[:3])
+    if boundaries is not None and getattr(conv, "_unsloth_triton_causal_conv1d", False):
+        # Marked conv takes the q|k|v prefix of mixed as a strided view; other kernels may need dense rows.
+        mixed_qkv, b, a = torch.split(mixed, [qkv_width, widths[3], widths[4]], dim = -1)
+    else:
+        q, k, v, b, a = torch.split(mixed, widths, dim = -1)
+        mixed_qkv = torch.cat([q, k, v], dim = -1)
+    mixed_qkv = mixed_qkv.transpose(1, 2)
     if conv is None:
         mixed_qkv = F.conv1d(
             mixed_qkv.to(weight.dtype),
@@ -411,7 +441,7 @@ def ulysses_kimi_delta_forward(
 
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, f, b)]
     widths = [p.shape[-1] for p in pieces]
-    mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
+    mixed = _exchange_mixer_inputs(pieces, group)
     q, k, v, f, b = torch.split(mixed, widths, dim = -1)
 
     rows = torch.arange(rank * heads * dim, (rank + 1) * heads * dim, device = q.device)
@@ -783,7 +813,8 @@ def _chunked_masked_attention(
         # dk / dv sum over chunks: in 16-bit the error grows with the chunk count (1.5x dense at 64 chunks).
         key, value = key.float(), value.float()
     outs = []
-    for lo in range(0, total, rows):
+    # One split, not a slice per chunk: each slice's backward writes a full-length dq that autograd sums across chunks.
+    for lo, q_rows in zip(range(0, total, rows), query.split(rows, dim = 2)):
         hi = min(total, lo + rows)
         key_lo = 0
         if window is not None and window < total:
@@ -803,7 +834,7 @@ def _chunked_masked_attention(
             mask = _chunk_mask(lo, hi, key_lo, q.device, q.dtype, window, cu_seqlens)
             return attention_fn(shard, q, k.to(q.dtype), v.to(q.dtype), mask, **kwargs)[0]
 
-        args = (query[:, :, lo:hi], key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
         outs.append(checkpoint(run, *args, use_reentrant = False) if grad else run(*args))
     return torch.cat(outs, dim = 1)
 
@@ -859,16 +890,16 @@ def _flash_int32_groups(module, implementation, seq_info, cu, total, local_heads
     return groups
 
 
-def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups):
-    """Exact: documents attend only inside themselves."""
-    cu = kwargs["cu_seq_lens_q"]
+def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups, offsets):
+    """Exact: documents attend only inside themselves. `offsets` is the [2, N] Q / K cu_seqlens pair."""
     outs = []
     for first, end, start, stop, longest in groups:
-        group_cu = cu[first : end + 1] - start
+        # One subtraction keeps Q / K distinct tensors (Flash rejects a duplicate input under compile).
+        group_cu = offsets[:, first : end + 1] - start
         group_kwargs = {
             **kwargs,
-            "cu_seq_lens_q": group_cu,
-            "cu_seq_lens_k": group_cu,
+            "cu_seq_lens_q": group_cu[0],
+            "cu_seq_lens_k": group_cu[1],
             "max_length_q": longest,
             "max_length_k": longest,
         }
@@ -948,19 +979,23 @@ def _ulysses_hf_attention(
 
     window = _sliding_window(module, kwargs)
     chunk_rows = 0
-    int32_groups = None
+    int32_groups = offsets = None
     if _is_flash(implementation):
         # Flash takes the window and the softcap as arguments, and documents as cu_seqlens.
         mask = None
         if cu_seqlens is not None:
-            from .packing import cover_padded_cu_seqlens
+            from .packing import cover_padded_cu_seqlens_qk
 
             # Padding to the cp multiple sits after the last document: its own segment. Host lengths, cached
             # per batch: no device read per layer.
-            cu, longest = cover_padded_cu_seqlens(seq_info, total)
-            cu = cu.to(device = query.device, dtype = torch.int32)
+            offsets, longest = cover_padded_cu_seqlens_qk(seq_info, total)
+            offsets = offsets.to(device = query.device, dtype = torch.int32)
+            cu = offsets[0]
             kwargs.update(
-                cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest
+                cu_seq_lens_q = cu,
+                cu_seq_lens_k = offsets[1],
+                max_length_q = longest,
+                max_length_k = longest,
             )
             # flash-attn < 2.8 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
             int32_groups = _flash_int32_groups(
@@ -991,7 +1026,9 @@ def _ulysses_hf_attention(
             chunk_rows,
         )
     elif int32_groups is not None:
-        out = _flash_document_groups(shard, query, key, value, attention_fn, kwargs, int32_groups)
+        out = _flash_document_groups(
+            shard, query, key, value, attention_fn, kwargs, int32_groups, offsets
+        )
     else:
         out, _ = attention_fn(shard, query, key, value, mask, **kwargs)
     # [B, T, H / N, D] -> [B, T / N, H, D]

@@ -55,6 +55,7 @@ test("a low-bit base replaces the QLoRA load", () => {
   for (const precision of [
     "fp8",
     "fp8_block",
+    "fp8_block_experts",
     "fp8_lora",
     "nvfp4",
     "mxfp4",

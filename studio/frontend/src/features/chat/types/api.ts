@@ -164,6 +164,7 @@ export interface ValidateModelResponse {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Stand-in for a redacted `cache_path`; API-key callers use it to target one copy. */
@@ -247,6 +248,7 @@ export interface LoadModelResponse {
   is_vision: boolean;
   is_lora: boolean;
   is_gguf?: boolean;
+  gguf_variant?: string | null;
   is_local_model?: boolean;
   /** Unknown-typed so an older backend cannot render "undefined GB"; see parseCarveoutAdvice. */
   carveout_advice?: unknown;
@@ -288,6 +290,7 @@ export interface LoadModelResponse {
   reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -456,6 +459,7 @@ export interface InferenceStatusResponse {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -580,6 +584,10 @@ export interface ApiMonitorEntry {
   ttft_ms?: number | null;
   tok_per_sec?: number | null;
   prompt_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas per second. */
+  live_tok_per_sec?: number | null;
+  /** Running rows only: streamed deltas so far. */
+  live_completion_tokens?: number | null;
   stop_reason?: string | null;
 }
 
@@ -647,6 +655,7 @@ export type OpenAIMessageContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } }
   | { type: "input_audio"; input_audio: { data: string }; studio_replay: true }
+  | { type: "video_url"; video_url: { url: string } }
   | OpenAIReasoningContentPart
   | OpenAIImageGenerationCallContentPart
   | ProviderCompactionContentPart;
@@ -685,6 +694,8 @@ export interface OpenAIChatCompletionsRequest {
   repetition_penalty?: number;
   presence_penalty?: number;
   seed?: number;
+  /** Stop sequences; character chats stop a reply at another speaker's line. */
+  stop?: string[];
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
@@ -706,6 +717,7 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
+  tool_choice?: "auto" | "none";
   mcp_enabled?: boolean;
   mcp_image?: string;
   studio_tool_history?: boolean;
@@ -740,6 +752,7 @@ export interface OpenAIChatCompletionsRequest {
   compaction_headroom_ratio?: number;
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
+  background_tool_calls?: boolean;
   session_id?: string;
   /** The user message that started this turn; keys the turn's file checkpoints for /rewind. */
   user_message_id?: string;
@@ -771,6 +784,7 @@ export interface OpenAIChatDelta {
   role?: string;
   /** Magistral streams structured content parts: read through extractDeltaText. */
   content?: string | unknown[] | null;
+  refusal?: string | null;
   tool_calls?: OpenAIToolCallPart[];
   extra_content?: Record<string, unknown>;
 }

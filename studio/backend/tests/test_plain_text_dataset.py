@@ -3,6 +3,8 @@
 
 """One string column is raw training text: the preview and the formatter must agree on it."""
 
+import csv
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +16,11 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
+from hub.services.datasets.local import _load_local_preview_slice  # noqa: E402
 from hub.utils import dataset_format  # noqa: E402
 from utils.datasets import format_detection  # noqa: E402
+from utils.datasets.cache_safe import load_dataset_cache_safe  # noqa: E402
+from utils.datasets.cells import csv_as_text_kwargs  # noqa: E402
 from utils.datasets.dataset_utils import format_and_template_dataset, format_dataset  # noqa: E402
 
 
@@ -39,6 +44,84 @@ def test_single_string_column_needs_no_mapping(column, is_vlm):
     assert result["columns"] == [column]
 
 
+@pytest.mark.parametrize(
+    "suffix, missing_document",
+    [
+        pytest.param("csv", None, id = "csv"),
+        pytest.param("jsonl", None, id = "jsonl"),
+        pytest.param("jsonl", " \t ", id = "jsonl_whitespace"),
+    ],
+)
+def test_raw_text_upload_with_one_missing_document_is_recognized(
+    tmp_path, suffix, missing_document
+):
+    path = tmp_path / f"documents.{suffix}"
+    documents = [
+        "Take the blue line downtown.",
+        missing_document,
+        "The last train leaves at midnight.",
+    ]
+    if suffix == "csv":
+        with path.open("w", encoding = "utf-8", newline = "") as file:
+            writer = csv.writer(file)
+            writer.writerow(["text"])
+            writer.writerows([text] for text in documents)
+    else:
+        path.write_text(
+            "".join(json.dumps({"text": text}) + "\n" for text in documents), encoding = "utf-8"
+        )
+
+    preview_rows, _ = _load_local_preview_slice(
+        dataset_path = path, train_split = "train", preview_size = 10
+    )
+    files = [str(path)]
+    dataset = load_dataset_cache_safe(
+        "csv" if suffix == "csv" else "json",
+        data_files = files,
+        split = "train",
+        **csv_as_text_kwargs(files),
+    )
+    assert len(preview_rows) == len(dataset) == len(documents)
+
+    preview = dataset_format.check_dataset_format(preview_rows)
+    trained = format_dataset(dataset)
+
+    assert (
+        preview["detected_format"],
+        trained["final_format"],
+        preview["requires_manual_mapping"],
+    ) == (
+        "raw",
+        "raw_text",
+        False,
+    )
+    assert trained["requires_manual_mapping"] is False
+    assert list(trained["dataset"]["text"]) == [documents[0], documents[2]]
+
+
+@pytest.mark.parametrize(
+    "rows, preview_format, training_format",
+    [
+        pytest.param('1\n""\n2\n', "unknown", "unknown", id = "blank"),
+        pytest.param("1\n2\n", "raw", "raw_text", id = "no_blank"),
+    ],
+)
+def test_numeric_csv_keeps_legacy_detection(tmp_path, rows, preview_format, training_format):
+    path = tmp_path / "numbers.csv"
+    path.write_text(f"text\n{rows}", encoding = "utf-8")
+
+    preview_rows, _ = _load_local_preview_slice(
+        dataset_path = path, train_split = "train", preview_size = 10
+    )
+    files = [str(path)]
+    dataset = load_dataset_cache_safe(
+        "csv", data_files = files, split = "train", **csv_as_text_kwargs(files)
+    )
+
+    assert dataset_format.check_dataset_format(preview_rows)["detected_format"] == preview_format
+    assert format_dataset(dataset)["final_format"] == training_format
+
+
 def test_text_column_keeps_detection_flags_for_other_branches():
     result = dataset_format.check_dataset_format(_text_dataset())
 
@@ -60,15 +143,19 @@ def test_media_named_text_column_is_not_routed_as_media():
     "rows",
     [
         pytest.param([{"text": "a", "id": 1}], id = "text_plus_metadata"),
-        pytest.param([{"text": "   "}], id = "blank_text"),
+        pytest.param([{"text": ""}, {"text": "   "}], id = "blank_text"),
+        pytest.param([{"text": None}, {"text": None}], id = "null_text"),
         pytest.param([{"text": 5}], id = "non_string_text"),
     ],
 )
 def test_other_shapes_still_require_mapping(rows):
-    result = dataset_format.check_dataset_format(Dataset.from_list(rows))
+    dataset = Dataset.from_list(rows)
+    preview = dataset_format.check_dataset_format(dataset)
+    trained = format_dataset(dataset)
 
-    assert result["detected_format"] == "unknown"
-    assert result["requires_manual_mapping"] is True
+    assert preview["detected_format"] == trained["final_format"] == "unknown"
+    assert preview["requires_manual_mapping"] is True
+    assert trained["requires_manual_mapping"] is True
 
 
 @pytest.mark.parametrize(
@@ -87,6 +174,12 @@ def test_plain_text_dataset_helper_rejects_other_shapes():
     assert (
         format_detection.is_plain_text_dataset(Dataset.from_list([{"text": "a", "id": 1}])) is False
     )
+
+
+def test_plain_text_dataset_helper_rejects_non_string_among_documents():
+    rows = [{"text": "document"}, {"text": None}, {"text": 0}]
+
+    assert format_detection.is_plain_text_dataset(rows) is False
 
 
 @pytest.mark.parametrize("column", ["text", "content"], ids = ["text", "content"])

@@ -219,6 +219,7 @@ def _worker_is_current(
 
 def remote_access_status(app_state) -> dict:
     from cloudflare_tunnel import get_studio_tunnel_control_token, get_studio_tunnel_status
+    from state.tool_policy import tool_calls_paused
 
     status = get_studio_tunnel_status()
     current = get_studio_tunnel_control_token()
@@ -280,6 +281,7 @@ def remote_access_status(app_state) -> dict:
         "auto_start": get_remote_access_auto_start(),
         "allow_tools": remote_access_allows_tools(),
         "allow_mcp": remote_access_allows_mcp(),
+        "tool_calls_paused": tool_calls_paused(),
         "available": ready and not is_colab and intent != "disabled",
         "managed_by": owner,
         "can_start": can_start,

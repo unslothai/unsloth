@@ -712,6 +712,7 @@ _HUB_SETTINGS_ENV = (
     "HF_DATASETS_SERVER",
     "NO_PROXY",
     "no_proxy",
+    "USE_HUB_KERNELS",
 )
 
 
@@ -990,6 +991,9 @@ def _isolate_auth_wal_keeper():
     auth_storage = sys.modules.get("auth.storage")
     if auth_storage is not None and auth_storage._wal_keeper is not before:
         auth_storage.close_wal_keeper()
+    if auth_storage is not None and hasattr(auth_storage, "close_auth_readers"):
+        # Pooled readers hold auth.db open, and Windows cannot delete an open file.
+        auth_storage.close_auth_readers()
 
 
 @pytest.fixture(autouse = True)

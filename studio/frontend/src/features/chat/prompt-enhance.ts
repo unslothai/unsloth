@@ -27,14 +27,21 @@ export const BUILT_IN_ENHANCE_OPTIONS: readonly PromptEnhanceOption[] = [
     name: "Improve",
     hint: "Spelling, punctuation and broken phrasing",
     instruction:
-      "Fix spelling, grammar, punctuation and broken phrasing. Keep the meaning, tone, language and roughly the same length. Do not add new requests.",
+      "Fix spelling, grammar, punctuation, and broken phrasing. Preserve the tone and approximate length. Don’t add requests or details.",
   },
   {
     id: "rephrase",
     name: "Rephrase",
     hint: "Clarify your goal, intent and key details",
     instruction:
-      "Rewrite it as a clear, well-structured prompt: state the goal and intent up front, then spell out the key details, constraints and expected output the draft implies. Keep every requirement the user gave and do not invent facts about them.",
+      "Rewrite for clarity and structure. Put the goal first, then organize the details, constraints, and expected output stated or implied in the draft. Preserve every requirement. Don’t invent facts or add requirements.",
+  },
+  {
+    id: "shorten",
+    name: "Shorten",
+    hint: "Slightly shorter, same meaning",
+    instruction:
+      "Make the prompt slightly shorter by cutting filler, repetition, and needless qualifiers. Preserve its meaning, tone, language, every request and constraint, and all meaningful details.",
   },
 ];
 

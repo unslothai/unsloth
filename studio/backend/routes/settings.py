@@ -3667,11 +3667,13 @@ def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
     return name == base or name in {f"{base}-gguf", f"{base}_gguf", f"{base}.gguf"}
 
 
-def _pick_downloadable_gguf(names: list[str]) -> Optional[list[str]]:
+def _pick_downloadable_gguf(
+    names: list[str], *, repo_id: Optional[str] = None
+) -> Optional[list[str]]:
     """Pick the loader's preferred GGUF, skipping torn split families."""
     from core.rag.embed_llama_server import LlamaServerBackend
 
-    _picked, files = LlamaServerBackend._pick_complete_gguf(names)
+    _picked, files = LlamaServerBackend._pick_complete_gguf(names, repo_id = repo_id)
     return files or None
 
 
@@ -3715,7 +3717,9 @@ def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[
         ):
             continue
         try:
-            files = _pick_downloadable_gguf(_list_repo_files_bounded(hit.id, hf_token))
+            files = _pick_downloadable_gguf(
+                _list_repo_files_bounded(hit.id, hf_token), repo_id = hit.id
+            )
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             continue
         if files:
@@ -3768,7 +3772,7 @@ def _remote_embedding_gguf_plan(
         except Exception:  # noqa: BLE001 - missing/gated repo: try the next
             continue
         try:
-            files = _pick_downloadable_gguf(names)
+            files = _pick_downloadable_gguf(names, repo_id = candidate)
         except Exception:  # noqa: BLE001 - unreadable listing: try the next
             files = None
         if files:
@@ -4564,6 +4568,7 @@ class RemoteAccessResponse(BaseModel):
     # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
     allow_tools: bool = False
     allow_mcp: bool = False
+    tool_calls_paused: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool
@@ -5337,6 +5342,8 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "api": False,
     "tasks": False,
     "translate": False,
+    "characters": False,
+    "monitor": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5381,6 +5388,8 @@ SidebarNavItemId = Literal[
     "api",
     "tasks",
     "translate",
+    "characters",
+    "monitor",
 ]
 
 
@@ -5893,6 +5902,7 @@ class TranslateHistoryEntryPayload(BaseModel):
     model: Optional[Annotated[str, Field(max_length = 512)]] = None
     # The page's dedupe key: dropping it would keep every retranslation as a new row.
     settings: Optional[_TranslateText] = None
+    clipped: Optional[bool] = None
 
     model_config = ConfigDict(populate_by_name = True)
 

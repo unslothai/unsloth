@@ -235,13 +235,16 @@ export function useIntentAwareAutoScroll(): {
       // Stabilizer state lives in this closure so it resets when the viewport remounts.
       let stabilizerPx = 0;
       let maxContentHeight = 0;
+      // A spacer, not el: viewport padding shrinks the sticky area and moves the turn rail.
+      const stabilizerStyle = (): CSSStyleDeclaration | undefined =>
+        el.querySelector<HTMLElement>(":scope > .aui-scroll-stabilizer")?.style;
 
       const releaseStabilizer = (): void => {
         if (stabilizerPx === 0) {
           return;
         }
         stabilizerPx = 0;
-        el.style.removeProperty("--aui-scroll-stabilizer");
+        stabilizerStyle()?.removeProperty("--aui-scroll-stabilizer");
       };
 
       const extendFollow = (): void => {
@@ -552,11 +555,11 @@ export function useIntentAwareAutoScroll(): {
       };
 
       // Keeps scrollHeight monotonic during the follow window: a finalizing code block briefly shrinks
-      // and the browser caps scrollTop. The shortfall goes into `--aui-scroll-stabilizer` padding.
+      // and the browser caps scrollTop. The shortfall goes into the `--aui-scroll-stabilizer` spacer.
       const stabilize = (): number => {
         const sh = el.scrollHeight;
         const currentContent = sh - stabilizerPx;
-        // Runs only: opening a thread shrinks too, and that padding stuck under the reply.
+        // Runs only: opening a thread shrinks too, and that spacer stuck under the reply.
         // `source` is null outside a thread runtime, where `aui.thread()` throws.
         const runSettling =
           aui.thread.source != null &&
@@ -580,14 +583,14 @@ export function useIntentAwareAutoScroll(): {
           maxContentHeight = currentContent;
           if (stabilizerPx !== 0) {
             stabilizerPx = 0;
-            el.style.removeProperty("--aui-scroll-stabilizer");
+            stabilizerStyle()?.removeProperty("--aui-scroll-stabilizer");
           }
           return currentContent;
         }
         const needed = Math.max(0, shrink);
         if (needed !== stabilizerPx) {
           stabilizerPx = needed;
-          el.style.setProperty("--aui-scroll-stabilizer", `${stabilizerPx}px`);
+          stabilizerStyle()?.setProperty("--aui-scroll-stabilizer", `${stabilizerPx}px`);
         }
         return currentContent + stabilizerPx;
       };

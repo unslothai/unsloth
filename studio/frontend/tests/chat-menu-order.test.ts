@@ -151,3 +151,24 @@ test("Reset to default greys out only while the menu is at its defaults", () => 
   assert.equal(plusMenuAtDefaults({ ...initial.pins, mcp: !initial.pins.mcp }, initial.order), false);
   assert.equal(plusMenuAtDefaults(initial.pins, [...initial.order].reverse()), false);
 });
+
+test("Enhance prompt is a Chat menu item under More, after Memory, with an empty-draft hint", () => {
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.enhancePrompt, false);
+  assert.equal(order[order.indexOf("memory") + 1], "enhancePrompt");
+  const saved = PLUS_MENU_ORDER.filter((id) => id !== "enhancePrompt");
+  const restored = normalizePlusMenuOrder(saved);
+  assert.equal(restored[restored.indexOf("memory") + 1], "enhancePrompt");
+  assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /id: "enhancePrompt",/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /enhancePrompt: enhancePromptNode,/);
+  assert.doesNotMatch(thread, /id === "savedPrompts" \? enhancePromptNode/);
+  assert.match(thread, /!composerHasText\s*\?\s*"Rewrites your message/);
+});
+
+test("Composer settings in the + menu opens Settings at the Chat menu section", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /openDialog\("chat", \{\s*scrollTarget: "chat-menu",/);
+  }
+  assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
+});

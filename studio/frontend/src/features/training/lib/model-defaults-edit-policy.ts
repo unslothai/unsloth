@@ -29,6 +29,7 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "offloadLayers",
   "offloadVramGb",
   "offloadVramGbPerDevice",
+  "offloadExpertLoraLowerRank",
   "prefetchDepth",
   "ggufInt8Base",
   "loraBasePrecision",

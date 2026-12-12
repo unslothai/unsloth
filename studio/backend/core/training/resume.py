@@ -175,6 +175,37 @@ def session_eta_seconds(
     return (elapsed_seconds / steps_done) * steps_remaining
 
 
+class SessionEta:
+    """Session ETA timed from the first logged step once a later one exists: the time up to that step
+    holds one-time work (dataset prep, compile, autotuning) that would otherwise be extrapolated."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._anchor: Optional[tuple[float, int]] = None
+
+    def __call__(
+        self, elapsed_seconds: Optional[float], step: int, start_step: int, total_steps: int
+    ) -> Optional[float]:
+        if elapsed_seconds is None:
+            return None
+        anchor = self._anchor
+        if anchor is not None and (step < anchor[1] or elapsed_seconds < anchor[0]):
+            # A new session (resume, restarted clock) reused this object without a reset.
+            anchor = self._anchor = None
+        if anchor is None:
+            if step > start_step:
+                self._anchor = (elapsed_seconds, step)
+            return session_eta_seconds(elapsed_seconds, step, start_step, total_steps)
+        steps_remaining = total_steps - step
+        if steps_remaining <= 0:
+            return None
+        if step == anchor[1]:
+            return session_eta_seconds(elapsed_seconds, step, start_step, total_steps)
+        return (elapsed_seconds - anchor[0]) / (step - anchor[1]) * steps_remaining
+
+
 def _trainer_state_step(trainer_state: Path) -> object:
     """global_step of a trainer_state.json; raises OSError / UnicodeDecodeError like read_text."""
     cache_id = ("trainer_state", str(trainer_state)) if scan_memo_active() else None

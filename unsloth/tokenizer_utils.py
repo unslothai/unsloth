@@ -15,6 +15,7 @@ from transformers import PreTrainedTokenizerFast
 from transformers import __version__ as transformers_version
 import re
 import os
+import functools
 import json
 import shutil
 import tempfile
@@ -23,6 +24,7 @@ from transformers.models.llama.modeling_llama import logger
 from peft import PeftModelForCausalLM
 import torch
 import collections
+import contextlib
 import numpy as np
 import gc
 import subprocess
@@ -290,8 +292,9 @@ _BACKEND_ROUNDTRIP_PROBE = "Hello world, this is a test."
 _BACKEND_IDS_PROBE = (
     "Hello world! def f(x): return x**2  # code\n你好 éè Αβγ 12345.678 नमस्ते दुनिया open(path):\n"
 )
-# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya).
-_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer",))
+# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya;
+# Qwen3.5+ loaded as Qwen2Tokenizer loses the \p{M} letter class, #21115).
+_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer"))
 
 
 def _backend_roundtrip(backend, text):
@@ -359,6 +362,17 @@ def _inferred_tokenizer_max_length(
         return None
 
 
+@functools.lru_cache(maxsize = 32)
+def _reference_probe(path, mtime_ns, size):
+    # mtime and size in the key: a rewritten file is re-read.
+    from tokenizers import Tokenizer
+
+    reference = Tokenizer.from_file(path)
+    ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
+    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
+    return ref_ok, ref_ids
+
+
 def _repair_one_tokenizer_backend(
     tokenizer,
     cache_dir = None,
@@ -374,12 +388,18 @@ def _repair_one_tokenizer_backend(
     if path is None:
         return False
     try:
+        stat = os.stat(path)
+        ref_ok, ref_ids = _reference_probe(path, stat.st_mtime_ns, stat.st_size)
+    except Exception:
+        return False
+    if not ref_ok:
+        return False
+    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
+        return False
+    try:
         from tokenizers import Tokenizer
         reference = Tokenizer.from_file(path)
     except Exception:
-        return False
-    ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
-    if not ref_ok:
         return False
     try:
         if backend.get_vocab(with_added_tokens = False) != reference.get_vocab(
@@ -387,9 +407,6 @@ def _repair_one_tokenizer_backend(
         ):
             return False
     except Exception:
-        return False
-    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
-    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
         return False
     saved = (backend.model, backend.normalizer, backend.pre_tokenizer, backend.decoder)
     try:
@@ -426,7 +443,13 @@ def _repair_tokenizer_backend_from_json(
     if tokenizer is None or os.environ.get("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "0") == "1":
         return tokenizer
     for obj in _tokenizer_objects(tokenizer):
-        if _repair_one_tokenizer_backend(obj, cache_dir = cache_dir, revision = revision):
+        backend = getattr(obj, "_tokenizer", None)
+        if backend is not None and getattr(obj, "_unsloth_tokenizer_json_checked", None) is backend:
+            continue
+        repaired = _repair_one_tokenizer_backend(obj, cache_dir = cache_dir, revision = revision)
+        if backend is not None:
+            obj._unsloth_tokenizer_json_checked = backend
+        if repaired:
             obj._unsloth_tokenizer_json_repaired = True
             getattr(logger, "warning_once", logger.warning)(
                 f"Unsloth: {type(obj).__name__} for {getattr(obj, 'name_or_path', '')} did not "
@@ -1106,6 +1129,7 @@ def _load_correct_tokenizer(
     fix_tokenizer = True,
     revision = None,
     config = None,
+    local_files_only = False,
 ):
     if IS_COLAB_ENVIRONMENT:
         cache_dir = cache_dir
@@ -1123,12 +1147,13 @@ def _load_correct_tokenizer(
         padding_side = padding_side,
         token = token,
         trust_remote_code = trust_remote_code,
+        local_files_only = local_files_only,
     )
     from .models.loader_utils import _resolved_revision
 
     # Only the AutoTokenizer loads take it; the repairs and _mark_loaded_revision keep the plain ref.
     revision_for_transformers = _resolved_revision(
-        tokenizer_name, revision, token, cache_dir = cache_dir
+        tokenizer_name, revision, token, local_files_only = local_files_only, cache_dir = cache_dir
     )
     _name_lower = tokenizer_name.lower()
     # These return the fast tokenizer unread by the slow one, so skip the slow load; the post-load fixes repair the fast backend.
@@ -1259,30 +1284,34 @@ def load_correct_tokenizer(
 ):
     # A GGUF repo with no tokenizer files: the tokenizer lives in the GGUF's metadata.
     from ._gguf_load import load_gguf_tokenizer_if_missing
+    from .models.loader_utils import _force_hf_offline
 
-    tokenizer = load_gguf_tokenizer_if_missing(
-        tokenizer_name,
-        gguf_file,
-        revision = revision,
-        token = token,
-        cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
-        local_files_only = local_files_only,
-        model_max_length = model_max_length,
-        padding_side = padding_side,
-        trust_remote_code = trust_remote_code,
-    )
-    if tokenizer is None:
-        tokenizer = _load_correct_tokenizer(
-            tokenizer_name = tokenizer_name,
+    # transformers < 5 still calls model_info() under local_files_only, so force offline too.
+    with _force_hf_offline() if local_files_only else contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(
+            tokenizer_name,
+            gguf_file,
+            revision = revision,
+            token = token,
+            cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
+            local_files_only = local_files_only,
             model_max_length = model_max_length,
             padding_side = padding_side,
-            token = token,
             trust_remote_code = trust_remote_code,
-            cache_dir = cache_dir,
-            fix_tokenizer = fix_tokenizer,
-            revision = revision,
-            config = config,
         )
+        if tokenizer is None:
+            tokenizer = _load_correct_tokenizer(
+                tokenizer_name = tokenizer_name,
+                model_max_length = model_max_length,
+                padding_side = padding_side,
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                fix_tokenizer = fix_tokenizer,
+                revision = revision,
+                config = config,
+                local_files_only = local_files_only,
+            )
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)

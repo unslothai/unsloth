@@ -410,6 +410,7 @@ function ApiMonitorPanel({
         {...{ [FIND_PORTAL_ATTRIBUTE]: "" }}
         ref={monitorRef}
         data-testid="api-monitor-panel"
+        data-floating-panel=""
         // Takes its own clicks over a macOS browser page (native-view.ts).
         data-native-clickable=""
         onPointerDownCapture={() => raisePanel("api-monitor")}
@@ -422,7 +423,7 @@ function ApiMonitorPanel({
         /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */
         className={cn(
           // transition-none: see floating-monitor.tsx (a drop must not flash at the start spot).
-          "menu-soft-surface glass-card pointer-events-auto absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
+          "menu-soft-surface glass-card pointer-events-auto modal-pe-live absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
           // The CSS corner until it has been measured, so the first paint
           // is the corner it has always opened in rather than the top left.
           layout ? "top-0 left-0 resize" : "bottom-0 right-0",
