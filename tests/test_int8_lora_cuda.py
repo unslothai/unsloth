@@ -178,16 +178,15 @@ def test_activation_codes_are_freed_with_their_input():
     x = torch.randn((2, M // 2, K), device = "cuda", dtype = torch.bfloat16)
     IL.clear_int8_lora_cache()
     IL.reset_int8_lora_stats()
-    q, s = IL.quantize_x(x[1])  # a view: the root is x
+    q, s = IL.quantize_x(x[1])
     IL.quantize_x(x[1])
     assert IL.INT8_LORA_STATS["x_quant_shared"] == 1
     codes = weakref.ref(q)
     del q, s
-    assert codes() is not None  # still cached while x lives
+    assert codes() is not None
     del x
     gc.collect()
     assert codes() is None and IL._XQ[0] is None
-    # a replaced entry dying does not drop its replacement
     a = torch.randn((M, K), device = "cuda", dtype = torch.bfloat16)
     b = torch.randn((M, K), device = "cuda", dtype = torch.bfloat16)
     IL.quantize_x(a)

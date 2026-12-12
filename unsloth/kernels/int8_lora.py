@@ -1023,9 +1023,7 @@ def _dgrad_mm(dyq, dys, wqt, delta, out_dtype):
 
 
 # One shared activation quantization: q / k / v (and gate / up) read the same X one after the other. Eager only:
-# the key is the identity of the root tensor X is a view of plus its version counter (bumped by every in-place
-# write through any view). The root is held weakly: when it is freed its codes go too (the id cannot be reused
-# while the entry lives), so the last layer's input and codes do not outlive the forward. Traced code always
+# keyed by root id and version (bumped by in-place writes); root held weakly, codes die with it. Traced code always
 # quantizes: buffer reuse inside a compiled graph would not bump a version counter. One entry, replaced by the
 # next different input.
 _XQ = [None]
