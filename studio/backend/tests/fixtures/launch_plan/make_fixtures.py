@@ -16,7 +16,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# key -> (repo, revision, files). Paths keep the repo layout, so sibling lookups (mmproj, MTP/) resolve.
+# Paths keep the repo layout so sibling lookups (mmproj, MTP/) resolve.
 MODELS = {
     "qwen4_35b_a3b_iq3xxs": (
         "unsloth/Qwen4-35B-A3B-GGUF",
@@ -78,7 +78,6 @@ class _Short(Exception):
 
 
 def _parse(buf: bytes, tensors: bool = False):
-    """Parse a GGUF prefix to (version, n_tensors, kvs, tensor infos, alignment); infos are raw bytes unless ``tensors``."""
     if buf[:4] != b"GGUF":
         raise ValueError("not a GGUF file")
     pos = [8]

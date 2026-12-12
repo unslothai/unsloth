@@ -71,7 +71,6 @@ def _ram_avail_gb(ram_gb):
 
 
 def cells(full = None):
-    """CI matrix: host RAM varies only on the sizes where it decides the plan. ``full`` gives the whole cross product."""
     if full is None:
         full = os.environ.get("LAUNCH_PLAN_FULL") == "1"
     out = []
@@ -315,7 +314,7 @@ def fake_gpu(cell):
     if vendor == "cpu" or not S:
         return vendor, None, 0, 0
     total = S * 1024 - S * 5
-    free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.7 GB
+    free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
     if vendor == "cuda":
         name, cc = CUDA_CARDS[S]
         spec = "%s|%d|%d|%s|595.99|13.2|%d|16|16" % (name, total, free, cc, cell["gen"])
@@ -411,7 +410,6 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     if osname == "win":
         sys.platform = "win32"
 
-    # Pre-import lazily loaded modules, learned from a throwaway forked cell (no state carried over).
     if group_cells and os.environ.get("LAUNCH_PLAN_NO_WARM") != "1":
         names_file = os.path.join(workdir, "lazy_modules.json")
         before = set(sys.modules)

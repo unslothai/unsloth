@@ -19,11 +19,11 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
-# One xdist worker builds the matrix once (a module fixture per worker would rebuild it on each).
+# One xdist worker: the module-scoped plan fixture then builds the matrix once.
 pytestmark = pytest.mark.xdist_group("launch_plan_guard")
 
 GIB = 1 << 30
-# Drafters that need recurrent rollback snapshots in llama.cpp (common_params_speculative::need_n_rs_seq).
+# Drafters needing recurrent rollback snapshots (llama.cpp need_n_rs_seq).
 ROLLBACK_SPEC = {
     "mtp",
     "draft-mtp",
@@ -87,7 +87,6 @@ def _launches(plan):
 
 
 def _spilled(plan, cell):
-    """The weights alone exceed the card: a spill no planner choice can avoid."""
     if not cell["vram_gb"]:
         return False
     return plan["facts"][cell["model"]]["weight_bytes"] > cell["vram_gb"] * GIB
@@ -141,7 +140,6 @@ def _micro_batch(argv, env):
 
 
 def _planner_has(symbol):
-    """Whether llama_cpp.py defines ``symbol``: a pending fix is detected without importing Studio here."""
     if os.environ.get("LAUNCH_PLAN_STRICT") == "1":
         return True
     with open(os.path.join(H.BACKEND, "core", "inference", "llama_cpp.py"), encoding = "utf-8") as f:
