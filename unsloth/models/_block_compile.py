@@ -2382,11 +2382,15 @@ def _gdn_chunk_adapter(original):
             ):
                 # Same torch path as below, inside one opaque op: a disabled call would break the graph.
                 _count_at_trace(_count_gdn_fp32)
+                # Trace-time constant: keep the forward's autograd graph only when a backward follows.
+                keep = int(
+                    torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v, g, beta))
+                )
                 if cu_seqlens is None:
-                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(q, k, v, g, beta, fp32_id)
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(q, k, v, g, beta, fp32_id, keep)
                 else:
                     out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(
-                        q, k, v, g, beta, fp32_id, cu_seqlens
+                        q, k, v, g, beta, fp32_id, keep, cu_seqlens
                     )
                 return out, None
             _count_at_trace(_count_gdn_fallback)

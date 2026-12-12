@@ -426,15 +426,24 @@ def _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens):
     return _FP32_FNS[fn_id](q, k, v, g, beta, **kwargs)[0]
 
 
+# Backward calls that had to run the torch path again (the forward's autograd graph was not kept).
+_FP32_RECOMPUTES = [0]
+
+
 def _autograd_inside_op():
-    # A custom op's body runs with the autograd keys excluded; the backward recompute needs them back.
+    # A custom op's body runs with the autograd keys (and, in a compiled graph's runtime, several more)
+    # excluded; recording a graph needs an eager dispatch state back. Autocast stays as it was.
     import contextlib
 
+    C = torch._C
+    exclude = C._dispatch_tls_local_exclude_set()
+    keep = C.DispatchKeySet(C.DispatchKey.Undefined)
+    for name in dir(C.DispatchKey):
+        key = getattr(C.DispatchKey, name)
+        if name.startswith("Autocast") and isinstance(key, C.DispatchKey) and exclude.has(key):
+            keep = keep | C.DispatchKeySet(key)
     stack = contextlib.ExitStack()
-    for name in ("AutogradFunctionality", "AutogradOther", "AutogradNestedTensor"):
-        key = getattr(torch._C.DispatchKey, name, None)
-        if key is not None:
-            stack.enter_context(torch._C._SetExcludeDispatchKeyGuard(key, False))
+    stack.enter_context(C._ForceDispatchKeyGuard(C._dispatch_tls_local_include_set(), keep))
     stack.enter_context(torch.enable_grad())
     return stack
 
@@ -449,10 +458,22 @@ try:
         g: torch.Tensor,
         beta: torch.Tensor,
         fn_id: int,
+        keep: int,
         cu_seqlens: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        with torch.no_grad():
-            return _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens).contiguous()
+        if not keep:
+            with torch.no_grad():
+                return _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens).contiguous()
+        # Training: record the torch path's autograd graph once and hang it on the output, which the
+        # backward receives; it then costs what the eager call did, with no second forward.
+        ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
+        with _autograd_inside_op():
+            ref = _fp32_scan(fn_id, *ins, cu_seqlens)
+        # A copy, so the graph hangs on a storage it does not itself hold (no reference cycle). The
+        # backward's saved output may be a new tensor object over the same storage.
+        out = ref.detach().clone(memory_format = torch.contiguous_format)
+        out.untyped_storage()._unsloth_fp32_graph = (ref, ins)
+        return out
 
     @_gdn_fp32.register_fake
     def _gdn_fp32_fake(
@@ -462,6 +483,7 @@ try:
         g,
         beta,
         fn_id,
+        keep,
         cu_seqlens = None,
     ):
         return v.new_empty(v.shape, dtype = q.dtype)
@@ -473,13 +495,20 @@ try:
         v: torch.Tensor,
         g: torch.Tensor,
         beta: torch.Tensor,
+        o: torch.Tensor,
         do: torch.Tensor,
         fn_id: int,
         cu_seqlens: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
+        graph = o.untyped_storage().__dict__.pop("_unsloth_fp32_graph", None)
+        if graph is not None:
+            out, ins = graph
+        else:
+            _FP32_RECOMPUTES[0] += 1
+            ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
+            with _autograd_inside_op():
+                out = _fp32_scan(fn_id, *ins, cu_seqlens)
         with _autograd_inside_op():
-            out = _fp32_scan(fn_id, *ins, cu_seqlens)
             grads = torch.autograd.grad(out, ins, do, allow_unused = True)
         return tuple(
             (torch.zeros_like(t) if grad is None else grad.to(t.dtype)).contiguous()
@@ -493,6 +522,7 @@ try:
         v,
         g,
         beta,
+        o,
         do,
         fn_id,
         cu_seqlens = None,
@@ -501,14 +531,14 @@ try:
 
     def _gdn_fp32_setup(ctx, inputs, output):
         q, k, v, g, beta, fn_id = inputs[:6]
-        cu_seqlens = inputs[6] if len(inputs) > 6 else None
-        ctx.save_for_backward(q, k, v, g, beta, cu_seqlens)
+        cu_seqlens = inputs[7] if len(inputs) > 7 else None
+        ctx.save_for_backward(q, k, v, g, beta, output, cu_seqlens)
         ctx.fn_id = fn_id
 
     def _gdn_fp32_backward(ctx, do):
-        q, k, v, g, beta, cu_seqlens = ctx.saved_tensors
-        grads = _gdn_fp32_bwd(q, k, v, g, beta, do.contiguous(), ctx.fn_id, cu_seqlens)
-        return (*grads, None, None)
+        q, k, v, g, beta, o, cu_seqlens = ctx.saved_tensors
+        grads = _gdn_fp32_bwd(q, k, v, g, beta, o, do.contiguous(), ctx.fn_id, cu_seqlens)
+        return (*grads, None, None, None)
 
     _gdn_fp32.register_autograd(_gdn_fp32_backward, setup_context = _gdn_fp32_setup)
 except Exception:

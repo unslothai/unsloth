@@ -18,6 +18,7 @@ from torch._dynamo.testing import CompileCounterWithBackend
 os.environ.setdefault("UNSLOTH_VENDORED_FLA_NO_AUTORUN", "1")
 
 from unsloth.models import _block_compile as B
+from unsloth.models import _gdn_op as G
 
 try:
     from unsloth_zoo.temporary_patches import fla_vendor
@@ -58,7 +59,7 @@ def scan(monkeypatch):
     monkeypatch.setitem(fla_vendor._rocm_fp32_state, "logged", False)
     monkeypatch.setattr(B, "_GDN_OP", [True])
     monkeypatch.setattr(B, "_gdn_fp32_faults", lambda q: q.dtype == torch.float32)
-    monkeypatch.setattr(B, "_GDN_STATS", B._GDN_STATS.copy())
+    monkeypatch.setattr(B, "_GDN_STATS", dict.fromkeys(B._GDN_STATS, 0))
     # As zoo installs it: behind torch.compiler.disable.
     public = torch.compiler.disable(fla_vendor._make_rocm_fp32_chunk_gated_delta_rule(_fla_kernel))
     torch._dynamo.reset()
@@ -116,6 +117,7 @@ def test_fp32_dense_compiles_fullgraph_as_one_frame(scan, backend):
     counter = CompileCounterWithBackend(backend)
     compiled = torch.compile(_block(scan), backend = counter, fullgraph = True, dynamic = True)
     eager = _block(scan)
+    recomputes = G._FP32_RECOMPUTES[0]
     for i, length in enumerate((8, 16, 24)):
         args = _inputs(2, length, i)
         ref_args = [t.detach().clone().requires_grad_() for t in args]
@@ -128,6 +130,8 @@ def test_fp32_dense_compiles_fullgraph_as_one_frame(scan, backend):
             torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
     # One graph, no recompile across lengths, and the log + counter ran eagerly inside the op.
     assert counter.frame_count == 1, counter.frame_count
+    # The backward reused the forward's autograd graph: no second forward.
+    assert G._FP32_RECOMPUTES[0] == recomputes
     assert B._GDN_STATS["fp32_torch"] >= 1 and B._GDN_STATS["fallback"] == 0
     assert fla_vendor._rocm_fp32_state["logged"]
 
@@ -151,6 +155,18 @@ def test_fp32_packed_compiles_fullgraph(scan):
             q, k, v, g = g, beta = beta, use_qk_l2norm_in_kernel = True, cu_seqlens = cu_seqlens
         )[0]
 
+    recomputes = G._FP32_RECOMPUTES[0]
     for i, cuts in enumerate(([0, 5, 12, 20], [0, 3, 3, 9, 20])):
         _check(call, 1, 20, torch.tensor(cuts, dtype = torch.int32), 10 + i)
     assert counter.frame_count == 1, counter.frame_count
+    assert G._FP32_RECOMPUTES[0] == recomputes
+
+
+def test_fp32_no_grad_keeps_no_graph(scan):
+    compiled = torch.compile(_block(scan), backend = "aot_eager", fullgraph = True, dynamic = True)
+    args = [t.detach() for t in _inputs(2, 8, 0)]
+    with torch.no_grad():
+        y = compiled(*args)
+    ref = _block(scan)(*args)
+    torch.testing.assert_close(y, ref.detach(), rtol = 1e-5, atol = 1e-5)
+    assert "_unsloth_fp32_graph" not in y.untyped_storage().__dict__ and not y.requires_grad
