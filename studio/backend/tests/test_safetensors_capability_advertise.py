@@ -1109,6 +1109,7 @@ QWEN4_LIKE_FLAGS = {
     "supports_preserve_thinking": True,
     "preserve_thinking_default": True,
     "reasoning_effort_default": "high",
+    "reasoning_prefix_groups": None,
     "supports_tools": False,
 }
 
