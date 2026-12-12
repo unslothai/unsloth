@@ -243,11 +243,7 @@ def _free_bytes(torch: Any, device: Any) -> int:
 
 
 def _hip_oom(exc: BaseException) -> bool:
-    """A HIP allocation refusal the Triton launcher (or HIP itself) reports as a plain RuntimeError.
-
-    Transient like torch.OutOfMemoryError: no verdict, no refusal, the shape stays retryable.
-    Mixed fault text (illegal access, assertion, launch failure) stays a fault.
-    """
+    """Transient HIP allocation refusal (plain RuntimeError): no verdict, the shape stays retryable."""
     if not isinstance(exc, RuntimeError):
         return False
     msg = str(exc).lower()
@@ -369,7 +365,6 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         except torch.OutOfMemoryError as exc:
             if not _hip_oom(exc.__cause__):
                 raise
-            # Launcher allocation refusal: MIOpen for this call, no verdict cached, retried on the next one.
             COUNTS["fallback_memory"] += 1
             return original(input, weight, bias)
         if not checked:
@@ -422,7 +417,6 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
             if _reraise(torch, exc):
                 raise
             if _hip_oom(exc):
-                # Transient launcher allocation refusal: MIOpen for this call only, the shape stays on Triton.
                 COUNTS["fallback_memory"] += 1
                 return original(input, weight, bias)
             _FAILED.add(key)

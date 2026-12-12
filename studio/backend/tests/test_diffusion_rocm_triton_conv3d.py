@@ -1211,17 +1211,14 @@ def test_hip_runtime_oom_keeps_live_conv_retryable(gpu, monkeypatch):
     with torch.no_grad():
         ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
         gpu.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
-        assert torch.equal(vae.conv(x), ref)  # this call on MIOpen
+        assert torch.equal(vae.conv(x), ref)
         assert not R._FAILED and R.COUNTS["fallback_memory"] == 1 and R.COUNTS["routed"] == 0
         gpu.fail = None
         assert torch.equal(vae.conv(x), ref)
         assert R.COUNTS["routed"] == 1 and R.COUNTS["fallback_error"] == 0
-        gpu.fail = torch.OutOfMemoryError(
-            "HIP out of memory"
-        )  # the allocator's own OOM still propagates
+        gpu.fail = torch.OutOfMemoryError("HIP out of memory")
         with pytest.raises(torch.OutOfMemoryError):
             vae.conv(x)
-        # A genuine launch fault still retires the shape to MIOpen.
         gpu.fail = RuntimeError("HIP error: launch failure")
         vae.conv(x)
         assert R._FAILED
@@ -1264,7 +1261,7 @@ def test_hip_runtime_oom_in_live_selfcheck_caches_no_verdict(gpu, monkeypatch):
     with torch.no_grad():
         ref = F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1)
         gpu.fail = RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
-        assert torch.equal(vae.conv(x), ref)  # this call on MIOpen
+        assert torch.equal(vae.conv(x), ref)
         assert not any(isinstance(k, tuple) and k[0] == "selfcheck" for k in R._STATE)
         assert R.COUNTS["fallback_memory"] == 1 and R.COUNTS["routed"] == 0
         gpu.fail = None
