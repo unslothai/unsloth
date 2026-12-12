@@ -4755,7 +4755,7 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
             )
         index = local_target.unsqueeze(-1)
         if torch.is_grad_enabled():
-            # Double backward: keep every op out of place so autograd can differentiate it.
+            # Double backward: keep ops out of place so autograd can differentiate them.
             # (z - m) - log_s: m + log_s would round log_s away on a confident row.
             log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
             p = torch.exp(log_p)
@@ -4766,15 +4766,12 @@ class _VocabParallelSoftmaxStats(torch.autograd.Function):
                 plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
                 grad = grad - plogp * grad_entropy.unsqueeze(-1)
         else:
-            # First order with an entropy grad (the logp-only case returned above): two private
-            # [rows, width] tiles instead of six. Same ops in the same order as the branch above,
-            # so dz is bitwise identical; 0 - x (not -x) keeps the sign of zero.
             log_p = z - m.unsqueeze(-1)
             log_p.sub_(log_s.unsqueeze(-1))
             p = torch.exp(log_p)
-            # log_p becomes p * (log p + H) * dH before p is scaled below.
             plogp = log_p.add_(entropy.unsqueeze(-1)).mul_(p)
             plogp.masked_fill_((p > 0).logical_not_(), 0.0).mul_(grad_entropy.unsqueeze(-1))
+            # 0 - x (not -x) keeps the sign of zero.
             if grad_logp is None:
                 grad = torch.sub(plogp.new_zeros(()), plogp, out = plogp)
             else:

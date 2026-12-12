@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""First-order entropy backward of the vocab-parallel softmax stats: bitwise equal to the
-out-of-place formula, close to a dense fp64 oracle, and at most two private tiles of scratch."""
-
 import os
 import sys
 import weakref
@@ -25,7 +22,6 @@ class _Ctx:
 
 
 def _reference_backward(z, m, log_s, entropy, logp, local_target, owned, grad_logp, grad_entropy):
-    """The out-of-place first-order formula this backward used before the scratch reuse."""
     log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
     p = torch.exp(log_p)
     index = local_target.unsqueeze(-1)
@@ -54,7 +50,6 @@ def _saved(
     lo = 0,
     vocab = None,
 ):
-    """Single-shard stats as forward saves them; lo / vocab place the tile inside a larger vocab."""
     width = z.shape[-1]
     vocab = vocab or width
     raw = target - lo
@@ -86,8 +81,8 @@ def _cases():
             z = torch.randn(23, width, generator = g) * scale
             target = torch.randint(0, width, (23,), generator = g)
             if width > 1:
-                z[2, 0] = z[2, -1] = 150.0  # tie
-                z[3, : width // 2] = float("-inf")  # underflow to p == 0
+                z[2, 0] = z[2, -1] = 150.0
+                z[3, : width // 2] = float("-inf")
                 target[3] = width - 1
             yield z, target
 
@@ -96,7 +91,7 @@ def _grads(n, seed):
     g = torch.Generator().manual_seed(seed)
     gl, ge = torch.randn(n, generator = g), torch.randn(n, generator = g)
     gl[::5], ge[::7] = 0.0, 0.0
-    ge[::5] = 0.0  # fully idle rows
+    ge[::5] = 0.0
     return gl, ge
 
 
@@ -180,8 +175,6 @@ def test_first_order_entropy_backward_matches_fp64_oracle():
 
 
 class _LiveBytes(TorchDispatchMode):
-    """Peak bytes of storages created by operators (inputs excluded)."""
-
     def __init__(self, inputs):
         super().__init__()
         self.inputs = {t.untyped_storage()._cdata for t in inputs if torch.is_tensor(t)}
