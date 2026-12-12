@@ -82,7 +82,6 @@ def _arch(
     sidecar_bytes = None,
     **load_kwargs,
 ):
-    """test_spilled_moe_auto_context._spilled_arch with a context request; ``sidecar_bytes`` sizes a dflash- file."""
     tmp_path.mkdir(parents = True, exist_ok = True)
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = True
@@ -277,7 +276,6 @@ def test_a_disabled_expert_cache_keeps_the_context(
 
 
 def _auto_dflash_spill(tmp_path, monkeypatch, **load_kwargs):
-    """A spilled Qwen4 where Auto promotes the DFlash sidecar (a predicted mild spill on CUDA)."""
     tmp_path.mkdir(parents = True, exist_ok = True)
     draft = tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf"
     draft.write_bytes(b"GGUF")
@@ -295,7 +293,6 @@ def _auto_dflash_spill(tmp_path, monkeypatch, **load_kwargs):
 def test_an_auto_promoted_dflash_spill_keeps_the_expert_cache_share(
     tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
 ):
-    # Auto picking the DFlash sidecar is still Auto: the cap applies as it does for MTP.
     on = _auto_dflash_spill(tmp_path / "on", monkeypatch)
     assert _flag(on, "--spec-type") == "draft-dflash", on
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")

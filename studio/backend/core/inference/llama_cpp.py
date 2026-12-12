@@ -5263,11 +5263,7 @@ _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 # PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
 # faster, with MTP n1 on top a further 5-18%.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
-# The share the Auto context search keeps on CUDA builds. 0.4 left 16-24 GB cards near a 0.6 share (96% decode hits).
-# 12-12, Studio's Auto DFlash n3 with 2 slots: RTX 5060 Ti 16 GB UD-IQ3_XXS 132K -> 64K decoded 6-14% faster (97.9%
-# hits) and RTX 3090 UD-Q4_K_XL 210K -> 153K 1-9% faster (97.3%), 8K prefill 1.3-1.5x on both. MTP cells: 5060 Ti 16 GB
-# UD-Q4_K_XL 152K -> 64K 11-46% faster (91.0%), RTX 3060 12 GB UD-IQ3_XXS 126K -> 32K d0 flat, 5-30% on the rest.
-# ROCm keeps 0.4 (unmeasured).
+# Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
 _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 # Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
@@ -34606,8 +34602,7 @@ class LlamaCppBackend:
                                         if (
                                             _qwen4_ctx_policy
                                             and not explicit_ctx
-                                            # A chosen drafter or none keeps today's plan; a drafter Auto
-                                            # promoted (the DFlash sidecar on a mild spill) is still Auto.
+                                            # Keyed on the request: a drafter Auto promoted still counts as Auto.
                                             and _spec_canon_requested == "auto"
                                             and not _extra_args_set_spec_type(extra_args)
                                             and len(ranked) == 1
