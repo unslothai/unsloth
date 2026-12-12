@@ -9855,8 +9855,7 @@ _SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 _MOE_CACHE_WEAK_LINK_MAX_GBPS = 8.0
 _MOE_CACHE_WEAK_LINK_MAX_SHARE = 0.15
 _MOE_CACHE_WEAK_LINK_MIN_DECODE_THREADS = 48
-# A looped Inkling-2's cache rides the all_moe gate below the 25% floor; on the same link and host it lost too
-# (RTX 5060 PCIe 3 x8, 64 threads, Inkling-2-Mini UD-Q4_K_XL at a 23% share: decode 2.3x, 8K prefill 0.85x).
+# Looped Inkling-2's cache lost to CPU experts below the 25% floor on that host (decode 2.3x, 8K prefill 0.85x; 23% share).
 _MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP = _MOE_CACHE_MIN_RESIDENT_SHARE
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 
@@ -9867,7 +9866,6 @@ def _moe_cache_loses_to_cpu_experts(
     decode_threads: Optional[int],
     max_share: float = _MOE_CACHE_WEAK_LINK_MAX_SHARE,
 ) -> bool:
-    """Whether a spilled MoE's CPU experts beat its expert cache (weak link, little resident, many threads); unpriceable = no."""
     return (
         resident_share is not None
         and resident_share < max_share
@@ -23003,8 +23001,7 @@ class LlamaCppBackend:
     def _moe_cache_weak_link_max_share(
         self, model_path: Optional[str], *, drafter: bool
     ) -> Optional[float]:
-        """Resident share below which a weak link hands the experts back to the CPU: Qwen4 at any spill, a
-        looped Inkling-2 on the all_moe gate without a drafter (measured cells only); None = never."""
+        """Weak-link resident-share bound; the Inkling-2 loop is measured only without a drafter."""
         if self._moe_cache_on_any_spill(model_path):
             return _MOE_CACHE_WEAK_LINK_MAX_SHARE
         if (
@@ -38029,7 +38026,6 @@ class LlamaCppBackend:
                             is not None
                             and _moe_share < _weak_link_max
                             and not self._llama_server_runs_on_rocm(binary)
-                            # Probed only for a small share: one nvidia-smi call.
                             and _moe_cache_loses_to_cpu_experts(
                                 _moe_share,
                                 (self._nvidia_host_link() or (None, None))[0],

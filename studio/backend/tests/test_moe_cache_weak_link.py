@@ -77,9 +77,7 @@ def test_host_link_failure_is_unpriceable(monkeypatch):
 @pytest.mark.parametrize(
     "share, link_gbps, threads, expected",
     [
-        # RTX 5060 8 GB, PCIe 3 x8, 64 threads, Inkling-2-Mini UD-Q4_K_XL: CPU experts won (decode 2.3x).
         (0.232, 7.88, 64, True),
-        # At or above the ordinary 25% floor the cache is not the all_moe extension's.
         (0.25, 7.88, 64, False),
         (0.232, 15.75, 64, False),
         (0.232, 7.88, 42, False),
@@ -92,7 +90,6 @@ def test_looped_inkling_cache_loses_below_the_all_moe_floor_on_a_weak_link(
         share, link_gbps, threads, max_share = lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP
     )
     assert got is expected
-    # The Qwen4 bound alone keeps the Inkling cache.
     assert lc._moe_cache_loses_to_cpu_experts(share, link_gbps, threads) is False
 
 
@@ -110,9 +107,7 @@ def _backend(arch, qwen4, all_moe):
         ("qwen4exp", True, False, False, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE),
         ("qwen4exp", True, False, True, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE),
         ("inkling2_loop", False, True, False, lc._MOE_CACHE_WEAK_LINK_MAX_SHARE_LOOP),
-        # A drafter changes the cache's traffic: not measured, keep the cache.
         ("inkling2_loop", False, True, True, None),
-        # Not on the all_moe gate (UNSLOTH_MOE_CACHE_ALL=off, unknown expert counts).
         ("inkling2_loop", False, False, False, None),
         ("gemma4", False, False, False, None),
         ("gpt_oss", False, True, False, None),
