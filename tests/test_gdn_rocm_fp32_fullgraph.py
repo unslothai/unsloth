@@ -170,3 +170,22 @@ def test_fp32_no_grad_keeps_no_graph(scan):
     ref = _block(scan)(*args)
     torch.testing.assert_close(y, ref.detach(), rtol = 1e-5, atol = 1e-5)
     assert "_unsloth_fp32_graph" not in y.untyped_storage().__dict__ and not y.requires_grad
+
+
+def test_fp32_training_output_is_the_scan_buffer(scan):
+    # Only the gradient edge is kept: the op returns the torch path's own output, no copy alive beside it.
+    assert G._edge_outputs()
+    fn_id = G.fp32_fn_id(scan.__wrapped__)
+    args = _inputs(2, 8, 0)
+    ref_args = [t.detach().clone().requires_grad_() for t in args]
+    y = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(*args, fn_id, 1)
+    handle, _ = y.untyped_storage().__dict__["_unsloth_fp32_graph"]
+    assert isinstance(handle, torch.autograd.graph.GradientEdge)
+    ref = _reference(ref_args, None)
+    dy = torch.randn(y.shape, generator = torch.Generator().manual_seed(1))
+    torch.autograd.backward(y, dy)
+    torch.autograd.backward(ref, dy)
+    assert "_unsloth_fp32_graph" not in y.untyped_storage().__dict__
+    torch.testing.assert_close(y, ref, rtol = 1e-5, atol = 1e-5)
+    for a, b in zip(args, ref_args):
+        torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)

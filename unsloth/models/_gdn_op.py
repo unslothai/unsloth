@@ -430,6 +430,19 @@ def _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens):
 _FP32_RECOMPUTES = [0]
 
 
+@functools.lru_cache(maxsize = 1)
+def _edge_outputs():
+    # torch.autograd.grad takes a GradientEdge as an output from torch 2.5.
+    try:
+        with _autograd_inside_op():
+            x = torch.ones(2, requires_grad = True)
+            edge = torch.autograd.graph.get_gradient_edge((x * 2.0).clone())
+            (grad,) = torch.autograd.grad(edge, x, torch.ones(2))
+        return bool(torch.equal(grad, torch.full((2,), 2.0)))
+    except Exception:
+        return False
+
+
 def _autograd_inside_op():
     # A custom op's body runs with the autograd keys (and, in a compiled graph's runtime, several more)
     # excluded; recording a graph needs an eager dispatch state back. Autocast stays as it was.
@@ -469,10 +482,17 @@ try:
         ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
         with _autograd_inside_op():
             ref = _fp32_scan(fn_id, *ins, cu_seqlens)
-        # A copy, so the graph hangs on a storage it does not itself hold (no reference cycle). The
-        # backward's saved output may be a new tensor object over the same storage.
-        out = ref.detach().clone(memory_format = torch.contiguous_format)
-        out.untyped_storage()._unsloth_fp32_graph = (ref, ins)
+        # The backward's saved output may be a new tensor object over the same storage, so the graph
+        # hangs on the storage. Keeping only ref's gradient edge returns ref's own buffer: no copy, and
+        # no reference cycle. Without edge outputs (torch < 2.5) a copy breaks the cycle instead.
+        if _edge_outputs() and ref._base is None and ref.is_contiguous():
+            out = ref.detach()
+            handle = torch.autograd.graph.get_gradient_edge(ref)
+        else:
+            out = ref.detach().clone(memory_format = torch.contiguous_format)
+            handle = ref
+        del ref
+        out.untyped_storage()._unsloth_fp32_graph = (handle, ins)
         return out
 
     @_gdn_fp32.register_fake
@@ -508,12 +528,16 @@ try:
             ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
             with _autograd_inside_op():
                 out = _fp32_scan(fn_id, *ins, cu_seqlens)
+        graph = None
         with _autograd_inside_op():
-            grads = torch.autograd.grad(out, ins, do, allow_unused = True)
-        return tuple(
-            (torch.zeros_like(t) if grad is None else grad.to(t.dtype)).contiguous()
-            for grad, t in zip(grads, ins)
-        )
+            grads = list(torch.autograd.grad(out, ins, do, allow_unused = True))
+        del out
+        # Drop each gradient once converted: at most one layout copy and its source are alive together.
+        for i, t in enumerate(ins):
+            grad, grads[i] = grads[i], None
+            grads[i] = (torch.zeros_like(t) if grad is None else grad.to(t.dtype)).contiguous()
+            del grad
+        return tuple(grads)
 
     @_gdn_fp32_bwd.register_fake
     def _gdn_fp32_bwd_fake(
