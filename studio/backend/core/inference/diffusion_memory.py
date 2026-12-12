@@ -10099,17 +10099,24 @@ def _deferred_pin_mib(module: Any) -> int:
     Slabs are priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
     if not _background_slab_pins():
         return _module_host_mib(module)
-    from .diffusion_pinned_arena import arena_reserved_bytes
+    from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes
 
+    gguf = _gguf_parameter_class()
     try:
         tensors = []
+        loose = 0
         for sub in module.modules():
             seen: set[int] = set()
             for tensor in list(sub.parameters(recurse = False)) + list(sub.buffers(recurse = False)):
-                if id(tensor) not in seen:
-                    seen.add(id(tensor))
+                if id(tensor) in seen:
+                    continue
+                seen.add(id(tensor))
+                # a GGUF weight keeps its own (power-of-two) pin in the pinner, outside the slabs
+                if gguf is not None and isinstance(tensor, gguf):
+                    loose += _pow2_ceil(tensor.numel() * tensor.element_size())
+                else:
                     tensors.append(tensor)
-        return -(-arena_reserved_bytes(tensors) // (1024 * 1024))
+        return -(-(arena_reserved_bytes(tensors) + loose) // (1024 * 1024))
     except Exception:  # noqa: BLE001 - priced as the per-tensor pin
         return _module_host_mib(module)
 

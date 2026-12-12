@@ -182,6 +182,20 @@ def test_a_tied_weight_is_priced_once_per_owning_submodule(monkeypatch):
     assert mem._deferred_pin_mib(net) == mem._deferred_pin_mib(untied)
 
 
+def test_a_gguf_weight_is_priced_at_its_own_power_of_two_pin(monkeypatch):
+    class FakeGGUF(torch.nn.Parameter):
+        pass
+
+    net = torch.nn.Module()
+    net.lin = torch.nn.Linear(3072, 3072, bias = False).to(torch.bfloat16)
+    net.q = torch.nn.Module()
+    net.q.weight = FakeGGUF(torch.zeros(9 << 20, dtype = torch.uint8), requires_grad = False)
+    monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.setattr(mem, "_gguf_parameter_class", lambda: FakeGGUF)
+    # the 18 MiB linear packs into a 32 MiB slab; the 9 MiB GGUF weight pins alone at 16 MiB
+    assert mem._deferred_pin_mib(net) == 32 + 16
+
+
 def test_the_video_pin_plan_reads_the_slab_price_on_windows(monkeypatch):
     # 7000 + 8000 MiB priced per tensor misses a 13000 MiB budget; packed (4400 + 5000) every module pins
     tests_dir = os.path.dirname(os.path.abspath(__file__))
