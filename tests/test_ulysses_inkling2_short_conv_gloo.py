@@ -139,7 +139,9 @@ def _entry(rank, world, init_file):
 @pytest.mark.parametrize("world", [2, 3, 4])
 def test_short_conv_matches_one_process(world):
     if "fork" not in mp.get_all_start_methods():
-        pytest.skip("needs the fork start method")
+        pytest.skip(
+            "gloo ranks share the toy modules through fork; spawn would re-import this test module"
+        )
     with tempfile.TemporaryDirectory() as d:
         mp.start_processes(
             _entry,
