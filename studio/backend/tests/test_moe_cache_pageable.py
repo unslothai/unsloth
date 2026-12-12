@@ -631,6 +631,9 @@ def test_a_cpu_drafter_reserves_its_private_kv_and_compute(monkeypatch):
     assert backend._cpu_draft_private_bytes(None, "draft.gguf") == 0
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert "draft_bytes = _rocm_copy_draft" in src
+    assert (
+        "_sidecar_fit_reserve_mib or 0" in src[src.index("draft_bytes = _rocm_copy_draft") :][:300]
+    )
 
 
 def test_an_unread_commit_leaves_the_copy_to_ram(tmp_path, _rocm_cache_env, monkeypatch):

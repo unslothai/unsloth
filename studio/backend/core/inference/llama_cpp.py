@@ -39989,7 +39989,9 @@ class LlamaCppBackend:
                             integrated_gpu_ids = _vulkan_igpu_ids,
                             is_vulkan_backend = is_vulkan_backend,
                             checkpoint_bytes = _rocm_copy_ckpt,
-                            draft_bytes = _rocm_copy_draft,
+                            # The fit margin keeps a GPU sidecar's VRAM free, so the launch price omits it.
+                            draft_bytes = _rocm_copy_draft
+                            + max(0, int(_sidecar_fit_reserve_mib or 0)) * 1024 * 1024,
                         )
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
                             _copy_peak,
