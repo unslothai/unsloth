@@ -3,7 +3,7 @@
 
 """Fused ``attn.qkv_proj`` LoRA rows land on the right heads, and a bad alpha is refused, in both H3 loaders.
 
-The raw MiniMax-H3 / H3-Image release stores fused qkv per head ``[h0: q k v, h1: q k v, ...]``; the Comfy-Org
+The raw MiniMax-H3 / H3-Image release stores fused qkv per head ``[h0: q k v, h1: q k v, ...]``; the single-file
 repack stores contiguous thirds ``[q_all; k_all; v_all]``. ai-toolkit, musubi-tuner and kohya trainers all train on
 the repack, so their qkv B rows are contiguous thirds. DiffSynth-Studio trains on the raw release and saves PEFT
 ``.lora_B.default`` names, so its rows are per head. Every 128-row block of B below carries its own index, and the

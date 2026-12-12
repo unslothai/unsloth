@@ -95,7 +95,7 @@ def h3_kohya_module(module: str) -> Optional[str]:
     return None
 
 
-# Raw H3 DiT reads fused qkv as [heads, 3, head_dim] (DiffSynth minimax_h3_dit.py); Comfy-Org repack as [3, heads, head_dim].
+# Raw H3 DiT reads fused qkv as [heads, 3, head_dim] (DiffSynth minimax_h3_dit.py); single-file repack as [3, heads, head_dim].
 _H3_HEAD_DIM = 128
 
 

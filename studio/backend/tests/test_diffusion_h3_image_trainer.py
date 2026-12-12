@@ -418,7 +418,7 @@ def test_training_sigmas_are_the_samplers_not_the_nominal_grid():
 
 def test_native_ai_toolkit_lora_names_merge_like_the_converted_weights():
     """A LoRA on MiniMax's native modules merged after conversion equals the converter applied to the native weight
-    with the LoRA merged first. ai-toolkit trains on the Comfy-Org repack, whose fused qkv is contiguous thirds, not
+    with the LoRA merged first. ai-toolkit trains on the single-file repack, whose fused qkv is contiguous thirds, not
     the raw release's per head rows, so its qkv B is merged into the repack layout of the weight; fc1 is [gate; value]
     in both."""
     torch = _stack()
