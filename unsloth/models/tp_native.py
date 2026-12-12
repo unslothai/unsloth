@@ -5968,7 +5968,8 @@ def tp_clip_grad_norm_(
 
 
 # Devices whose kernels cast mixed-dtype elementwise operands on the fly (no full-size fp32 copy).
-_DIRECT_SCALE_DEVICES = ("cuda",)
+# Not ROCm: its mixed fp16 * fp32 multiply turns -0.0 into +0.0 (gfx1151), so it keeps the copy.
+_DIRECT_SCALE_DEVICES = () if getattr(torch.version, "hip", None) else ("cuda",)
 
 
 def _scale_grads_(params, total, max_norm, eps):

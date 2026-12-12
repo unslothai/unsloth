@@ -279,7 +279,23 @@ def test_direct_scaling_allocates_no_fp32_copy(monkeypatch, dtype, strided):
         assert torch.equal(p.grad, g.float().mul_(coef).to(dtype)), (dtype, strided)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA scales 16-bit gradients directly")
+def test_rocm_keeps_the_fp32_copy(monkeypatch):
+    """ROCm reports device type "cuda" but its mixed-dtype fp16 multiply flips -0.0 to +0.0."""
+    assert tpn._DIRECT_SCALE_DEVICES == (() if torch.version.hip else ("cuda",))
+    monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
+    spec = importlib.util.spec_from_file_location(
+        "_tpn_rocm", os.path.join(REPO, "unsloth", "models", "tp_native.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "_tpn_rocm", module)
+    spec.loader.exec_module(module)
+    assert module._DIRECT_SCALE_DEVICES == ()
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or bool(getattr(torch.version, "hip", None)),
+    reason = "NVIDIA CUDA scales 16-bit gradients directly",
+)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_cuda_direct_scaling_is_bitwise_the_fp32_formula(dtype):
     bits = torch.arange(-32768, 32768, dtype = torch.int32).to(torch.int16).view(dtype)
