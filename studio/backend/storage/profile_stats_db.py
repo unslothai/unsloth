@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
-from core.inference.model_ids import display_model_name, public_model_id
+from core.inference.model_ids import _is_hub_repo_id, display_model_name, public_model_id
 from storage.api_usage_db import canonical_api_subject
 from storage.studio_db import count_chat_message_attachments, get_connection
 from utils.account_context import current_account_id
@@ -126,6 +126,11 @@ def _streaks(days: set[date], today: date) -> dict[str, Any]:
     return {"current": current_streak, "longest": longest, "lastActiveDay": _iso(last)}
 
 
+def _row_model_id(model_id: str) -> str:
+    # public_model_id cuts any *.gguf id to its stem, which would rename a Hub repo called org/name.gguf.
+    return model_id if _is_hub_repo_id(model_id) else public_model_id(model_id)
+
+
 def _model_label(model_id: str) -> str:
     """Last segment of the public id, e.g. ``unsloth/gpt-oss-20b`` -> ``gpt-oss-20b``."""
     cleaned = model_id.strip()
@@ -163,7 +168,7 @@ class _MessageFold:
 
     def note_model(self, model_id: str, tokens: int) -> None:
         # A local snapshot path and its repo id are the same model, so they share one row.
-        model_id = public_model_id(model_id)
+        model_id = _row_model_id(model_id)
         entry = self.models.setdefault(
             model_id, {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0}
         )
@@ -227,7 +232,7 @@ def _fold_api_usage(
         if on_usage is not None:
             on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
         if model_id:
-            model_id = public_model_id(model_id)
+            model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
                 model_id,
                 {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0},
