@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm gfx11, a float32 model: the first GDN call (and its self-check) is float32.
-
-fla's float32 kernels fault on gfx11, so the self-check must check the bfloat16 kernels the fast op
-runs; a float32 check fails and used to leave the float32 opaque op off, so fullgraph broke."""
+"""ROCm gfx11 float32 model: the first GDN self-check uses bfloat16, since fla's float32 kernels fault there."""
 
 import statistics
 import time
@@ -88,14 +85,12 @@ def toy_fp32_first(monkeypatch):
         return tuple(t.requires_grad_() for t in (x, g, beta))
 
     torch._dynamo.reset()
-    # A float32 model: the first call (eager setup, then the self-check) sees float32.
     layer(*inputs(2, 256, torch.float32)).mean().backward()
     yield block, layer, inputs, lambda *a: run(chunk_gated_delta_rule, *a, None), gen
     torch._dynamo.reset()
 
 
 def test_fp32_first_step_time(toy_fp32_first, record_property):
-    # Timing only, no routing assertion: runs on every revision for a like-for-like step time.
     block, layer, inputs, stock, gen = toy_fp32_first
     compiled = torch.compile(layer, backend = "inductor", dynamic = True)
     for _ in range(3):
@@ -145,7 +140,6 @@ def test_fp32_first_load_compiles_fullgraph(toy_fp32_first):
         for a, b in zip(args, ref_args):
             torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
     assert block._GDN_STATS["fp32_torch"] > fp32_before
-    # bfloat16 later in the same process still takes the fast op.
     op_before = block._GDN_STATS["op"]
     args = inputs(2, 256, torch.bfloat16)
     ref_args = tuple(t.detach().clone().requires_grad_() for t in args)

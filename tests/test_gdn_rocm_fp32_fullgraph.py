@@ -231,7 +231,6 @@ def test_fp32_under_nonreentrant_checkpoint(scan):
 
 
 def test_no_gfx11_registers_no_callable(monkeypatch):
-    # The registry lives for the process: without a gfx11 GPU an adapter must not pin its callable.
     import gc
     import weakref
 
@@ -259,7 +258,6 @@ def test_no_gfx11_registers_no_callable(monkeypatch):
 
 
 def test_fp32_first_self_check_uses_bf16_on_gfx11(monkeypatch):
-    # fla's float32 kernels fault on gfx11: the first self-check checks bfloat16 there, float32 elsewhere.
     class Mixer:
         num_v_heads = num_k_heads = HEADS
         head_k_dim = head_v_dim = DIM
