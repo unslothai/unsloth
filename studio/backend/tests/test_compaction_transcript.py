@@ -6,9 +6,16 @@ names it in the <carried_forward> block, next to search_conversation."""
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from core.inference import checkpoint, compaction_transcript, cut_thought
+
+try:
+    from ._symlinks import skip_without_symlinks
+except ImportError:
+    from _symlinks import skip_without_symlinks
 
 THREAD = "thread-transcript"
 
@@ -201,3 +208,23 @@ def test_temporary_chat_compaction_keeps_transcript_in_memory(conn, sandbox):
 
     assert result["conversation"] == fitted
     assert not list(sandbox.glob("transcript-*.md"))
+
+
+def test_a_planted_link_is_replaced_not_followed(sandbox, tmp_path_factory):
+    skip_without_symlinks(sandbox)
+    outside = tmp_path_factory.mktemp("outside") / "victim.txt"
+    outside.write_text("keep me", encoding = "utf-8")
+    path = compaction_transcript.path_for(THREAD)
+    os.symlink(outside, path)
+    assert compaction_transcript.write(THREAD, _branch()) == path
+    assert outside.read_text(encoding = "utf-8") == "keep me"
+    assert not os.path.islink(path)
+    assert "Now the revenue section." in open(path, encoding = "utf-8").read()
+    assert sorted(os.listdir(sandbox)) == [os.path.basename(path)]
+
+
+def test_rewriting_leaves_one_regular_file(sandbox):
+    path = compaction_transcript.write(THREAD, _branch())
+    assert compaction_transcript.write(THREAD, _branch()[:2]) == path
+    assert sorted(os.listdir(sandbox)) == [os.path.basename(path)]
+    assert "revenue" not in open(path, encoding = "utf-8").read()

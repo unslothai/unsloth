@@ -22,6 +22,7 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  Download01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -37,6 +38,7 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
@@ -96,6 +98,8 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  characters: () =>
+    import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
   personalization: () =>
     import("./tabs/personalization-tab").then((m) => ({
       default: m.PersonalizationTab,
@@ -115,6 +119,10 @@ const TAB_LOADERS = {
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
   knowledge: () =>
     import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
@@ -293,6 +301,16 @@ const TABS: TabDef[] = [
     icon: PersonalizationIcon,
   },
   {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
@@ -338,14 +356,15 @@ const TABS: TabDef[] = [
     icon: Cursor02Icon,
   },
   {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: MaskTheater02Icon,
+    badgeKey: "shell.navigation.newBadge",
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
-  },
-  {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
   },
   {
     id: "library",
@@ -382,6 +401,7 @@ export const SETTINGS_NAV_GROUPS: {
       "voice",
       "browser",
       "computer-use",
+      "characters",
       "keyboard-shortcuts",
     ],
   },
@@ -391,7 +411,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "library", "knowledge"],
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];
@@ -713,6 +733,7 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    characters: null,
     personalization: null,
     sandbox: null,
     browser: null,
@@ -722,6 +743,7 @@ export function SettingsDialog() {
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
     knowledge: null,
     "api-keys": null,
     "remote-lan": null,

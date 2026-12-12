@@ -36,6 +36,7 @@ from typing import Any, Optional
 
 from . import diffusion_int8_attention as _I8
 from . import diffusion_qwenimage21_attn as _Q21
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 DISPATCH_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_DISPATCH"
 _DIFFUSERS_DISPATCH = "diffusers.models.attention_dispatch"
@@ -90,10 +91,19 @@ AUTO_CUDA_ONLY = frozenset(
 # more than 2% faster end to end. gfx1151 Linux, against flash attention: Qwen-Image-2.1-Turbo 10.5% and Wan2.2-TI2V-5B
 # 6.7% faster; FLUX.3 Klein 2.3% slower and Z-Image-Turbo 1.8% faster stay off. gfx1151 Windows, against torch SDPA:
 # Qwen-Image-2.1-Turbo 3.8 to 4.9% faster; FLUX.3 Klein 1.8 to 3.1% (raced 1.9%), Z-Image-Turbo 1.6% (raced) and
-# Wan2.2-TI2V-5B 1.5% stay off.
+# Wan2.2-TI2V-5B 1.5% stay off. gfx1201 Linux (R9700), against AOTriton flash: Qwen-Image-2.1-Turbo 1024^2 attention
+# 2.77 vs 5.81 ms per call; Wan2.2-TI2V-5B's 6.9% gain is inside its 9.6% A/A noise, so it stays off.
 ROCM_AUTO_DITS: dict = {
     ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
     ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+    ("gfx1201", "linux"): frozenset(
+        {
+            "Flux3Transformer2DModel",
+            "Krea2Transformer2DModel",
+            "QwenImage21Transformer2DModel",
+            "ZImageTransformer2DModel",
+        }
+    ),
 }
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
@@ -381,12 +391,11 @@ def _note(outcome: str) -> None:
 
 def routed_dispatch_attention_fn(*args: Any, **kwargs: Any) -> Any:
     """diffusers' ``dispatch_attention_fn`` with the INT8 kernel for the calls of routed processors it can take."""
-    import torch
 
     backend = kwargs.get("backend")
     if isinstance(backend, Int8Route):
         kwargs["backend"] = backend.incumbent
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             # traced once per graph: the checks become guards
             reason = _reason(backend, args, kwargs)
         else:
@@ -881,6 +890,8 @@ def _install(
         floors: dict = {}
         impl = None
         for card in cards:
+            if rocm and not forced and family.get(id(m)) not in rocm_auto_dits(card):
+                continue  # each card of a mixed ROCm load keeps its own measured Auto table
             impl_here = I8.implementation(card, head_dim)
             if impl_here is None or (id(m) in cuda_only and impl_here != "cuda"):
                 continue

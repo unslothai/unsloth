@@ -175,6 +175,37 @@ def session_eta_seconds(
     return (elapsed_seconds / steps_done) * steps_remaining
 
 
+class SessionEta:
+    """Session ETA timed from the first logged step once a later one exists: the time up to that step
+    holds one-time work (dataset prep, compile, autotuning) that would otherwise be extrapolated."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._anchor: Optional[tuple[float, int]] = None
+
+    def __call__(
+        self, elapsed_seconds: Optional[float], step: int, start_step: int, total_steps: int
+    ) -> Optional[float]:
+        if elapsed_seconds is None:
+            return None
+        anchor = self._anchor
+        if anchor is not None and (step < anchor[1] or elapsed_seconds < anchor[0]):
+            # A new session (resume, restarted clock) reused this object without a reset.
+            anchor = self._anchor = None
+        if anchor is None:
+            if step > start_step:
+                self._anchor = (elapsed_seconds, step)
+            return session_eta_seconds(elapsed_seconds, step, start_step, total_steps)
+        steps_remaining = total_steps - step
+        if steps_remaining <= 0:
+            return None
+        if step == anchor[1]:
+            return session_eta_seconds(elapsed_seconds, step, start_step, total_steps)
+        return (elapsed_seconds - anchor[0]) / (step - anchor[1]) * steps_remaining
+
+
 def _trainer_state_step(trainer_state: Path) -> object:
     """global_step of a trainer_state.json; raises OSError / UnicodeDecodeError like read_text."""
     cache_id = ("trainer_state", str(trainer_state)) if scan_memo_active() else None
@@ -250,6 +281,96 @@ def _has_model_state(path: Path) -> bool:
     return False
 
 
+# Core tp / pp / ep Trainers keep per-rank optimizer state here and skip optimizer.pt past
+# UNSLOTH_PORTABLE_RESUME_MAX_GB or with UNSLOTH_PORTABLE_RESUME=0 (unsloth/models/portable_resume.py).
+_RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
+
+
+# tp_native.RANK_INVENTORY
+_RANK_INVENTORY = "ranks.json"
+
+
+def _inventory(path: Path) -> Optional[dict]:
+    """The JSON object at `path`; None when absent. An unreadable one reads as {} (an incomplete checkpoint)."""
+    try:
+        raw = path.read_text(encoding = "utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _has_rank_optimizer_state(path: Path) -> bool:
+    for name in _RANK_STATE_DIRS:
+        directory = path / name
+        try:
+            files = sorted(p.name for p in directory.iterdir() if p.name.endswith(".pt"))
+        except OSError:
+            continue
+        inventory = _inventory(directory / _RANK_INVENTORY)
+        if inventory is not None:
+            world = inventory.get("world")
+            if not isinstance(world, int) or isinstance(world, bool) or world < 1:
+                continue
+            expected = [f"rank{i:05d}.pt" for i in range(world)]
+        else:
+            expected = [f"rank{i:05d}.pt" for i in range(len(files))]
+        if files and files == expected:
+            if all(_valid_state_file(directory / f) for f in files):
+                return True
+    return False
+
+
+# Written by unsloth/models/fsdp2_native.py; an interrupted save leaves `.tmp-<step>` / `.old` siblings.
+_DCP_OPTIMIZER_DIR = "optimizer_dcp"
+
+
+# fsdp2_native.DCP_INVENTORY
+_DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
+def _is_dcp_dir(path: Path) -> bool:
+    try:
+        metadata = path / ".metadata"
+        if not (path.is_dir() and metadata.is_file() and metadata.stat().st_size > 0):
+            return False
+    except OSError:
+        return False
+    inventory = _inventory(path / _DCP_INVENTORY)
+    if inventory is None:
+        return True  # written before the inventory existed
+    files = inventory.get("files")
+    if not isinstance(files, dict) or not files:
+        return False
+    for name, size in files.items():
+        if not isinstance(name, str) or Path(name).name != name or not isinstance(size, int):
+            return False
+        try:
+            if (path / name).stat().st_size != size:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _has_dcp_optimizer_state(path: Path) -> bool:
+    directory = path / _DCP_OPTIMIZER_DIR
+    if _is_dcp_dir(directory):
+        return True
+    if os.path.lexists(directory):
+        return False  # Mirrors Core's resume: an incomplete optimizer_dcp/ hides the .tmp-/.old siblings.
+    try:
+        siblings = [p for p in path.iterdir() if p.name.startswith(_DCP_OPTIMIZER_DIR + ".tmp-")]
+    except OSError:
+        return False
+    return any(_is_dcp_dir(p) for p in siblings + [path / (_DCP_OPTIMIZER_DIR + ".old")])
+
+
 def is_resume_checkpoint_valid(
     path: Path,
     expected_step: Optional[int] = None,
@@ -266,7 +387,11 @@ def is_resume_checkpoint_valid(
         valid_bundle = (
             _has_model_state(path)
             # optimizer/scheduler state can be validly tensor-free (e.g. SGD without momentum).
-            and _valid_state_file(path / "optimizer.pt", require_tensor = False)
+            and (
+                _valid_state_file(path / "optimizer.pt", require_tensor = False)
+                or _has_rank_optimizer_state(path)
+                or _has_dcp_optimizer_state(path)
+            )
             and _valid_state_file(path / "scheduler.pt", require_tensor = False)
         )
         if backend is None and not valid_bundle:

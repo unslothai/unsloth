@@ -7,9 +7,10 @@ UNSLOTH_DIFFUSION_COND_BLOCKS=0 disables. Offloaded (CUDA): computed inside the 
 UNSLOTH_DIFFUSION_OFFLOAD_COND_CACHE=0 keeps stock. Modulation heads project one row per sample,
 not per token (any FLUX.3), UNSLOTH_DIFFUSION_FLUX3_COMPACT_MOD=0 restores per-token rows. With reference
 images the joint blocks take one row per span (image, references) instead of a per-token copy, bit-identical;
-UNSLOTH_DIFFUSION_FLUX3_SPAN_MOD=0 restores the per-token rows. Text-to-image renders on a resident denoiser cache the
-text stream too (its five blocks were 1.4-1.6% of a 1024^2 step on L4 / A100);
-UNSLOTH_DIFFUSION_FLUX3_TEXT_COND_CACHE=0 runs them every step again. Guided steps on a resident denoiser compute the
+UNSLOTH_DIFFUSION_FLUX3_SPAN_MOD=0 restores the per-token rows. Text-to-image renders cache the text stream too
+(its five blocks were 1.4-1.6% of a 1024^2 step on L4 / A100; an offloaded denoiser also stops streaming them per step);
+UNSLOTH_DIFFUSION_FLUX3_TEXT_COND_CACHE=0 runs them every step again. A streamed placement keeps the conditioning
+blocks resident last, after the per-step blocks; UNSLOTH_DIFFUSION_FLUX3_COND_RESIDENT_LAST=0 keeps block order. Guided steps on a resident denoiser compute the
 image prefix once and share it across both branches (also a block-offloaded one whose every group the placement kept
 resident at that call); UNSLOTH_DIFFUSION_FLUX3_IMAGE_PREFIX=0 disables"""
 
@@ -22,6 +23,7 @@ import weakref
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 COND_BLOCKS_ENV = "UNSLOTH_DIFFUSION_COND_BLOCKS"
 OFFLOAD_COND_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_COND_CACHE"
@@ -29,6 +31,7 @@ COMPACT_MOD_ENV = "UNSLOTH_DIFFUSION_FLUX3_COMPACT_MOD"
 SPAN_MOD_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_MOD"
 TEXT_COND_ENV = "UNSLOTH_DIFFUSION_FLUX3_TEXT_COND_CACHE"
 IMAGE_PREFIX_ENV = "UNSLOTH_DIFFUSION_FLUX3_IMAGE_PREFIX"
+COND_RESIDENT_LAST_ENV = "UNSLOTH_DIFFUSION_FLUX3_COND_RESIDENT_LAST"
 PREFIX_KWARG = "unsloth_prefix"
 _PREFIX_ATTR = "_unsloth_prefix_entry"
 _GUIDED_ATTR = "_unsloth_prefix_guided"
@@ -76,13 +79,15 @@ def image_prefix_enabled() -> bool:
 
 
 def _text_only(module: Any, offloaded: Optional[bool] = None) -> bool:
-    """Cache the text stream when there is no reference stream; offloaded denoisers keep stock (prefetch order)."""
+    """Cache the text stream when there is no reference stream; offloaded denoisers cache it as reference edits do."""
     flag = module.__dict__.get("_unsloth_cond_text_only")
     if flag is not None:
         return bool(flag)
+    if not text_cond_enabled():
+        return False
     if offloaded is None:
         offloaded = _offloaded_now(module)
-    return text_cond_enabled() and not offloaded
+    return not offloaded or offload_cache_enabled()
 
 
 def span_enabled() -> bool:
@@ -418,9 +423,7 @@ def _flux3_cached_forward(
             compact = True,
             target_temb = target_temb,
         )
-        if (
-            not torch.compiler.is_compiling()
-        ):  # a module int Dynamo would guard on: one recompile per call
+        if not _thread_compiling():  # a module int Dynamo would guard on: one recompile per call
             _stats(self)["compact"] = _stats(self).get("compact", 0) + 1
     encoder_hidden_states = unsloth_cond["txt_states"]
     txt_single_mod = unsloth_cond["txt_single_mod"]
@@ -630,6 +633,40 @@ def _conditioning_blocks(module: Any, has_cond: bool) -> list:
     return blocks
 
 
+def resident_last_test(module: Any, device: Any) -> Optional[Any]:
+    """Predicate placing a streamed FLUX.3 Base denoiser's once-per-render conditioning groups last in residency;
+    None wherever the offload cache cannot run them once (switches, flow map, forward drift, non-CUDA or ROCm)."""
+    if not (
+        _switch(COND_RESIDENT_LAST_ENV)
+        and enabled()
+        and text_cond_enabled()
+        and offload_cache_enabled()
+    ):
+        return None
+    if _applies(module) is not None:
+        return None
+    if (
+        type(module).forward is not _flux3_cached_forward
+        and _forward_sha(type(module)) not in _FLUX3_FORWARD_SHA
+    ):
+        return None
+    try:
+        import torch
+        if torch.device(device).type != "cuda" or is_rocm_torch(torch):
+            return None
+        inside = {id(m) for block in _conditioning_blocks(module, True) for m in block.modules()}
+    except Exception:  # noqa: BLE001 - unknown layout: block order stands
+        return None
+    if not inside:
+        return None
+
+    def _test(group: Any) -> bool:
+        members = list(getattr(group, "modules", None) or ())
+        return bool(members) and all(id(m) in inside for m in members)
+
+    return _test
+
+
 def _match_prefetch_order(module: Any, has_cond: bool, *, skipping: bool) -> None:
     """Keep the streamed prefetch on order when a hit skips (or a miss runs) the conditioning blocks."""
     from .diffusion_offload_prefetch import match_skipped_order
@@ -645,7 +682,7 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> Any:
     if args or kwargs.get(COND_KWARG) is not None or not module.__dict__.get("_unsloth_cond_live"):
         return None
     if (
-        torch.compiler.is_compiling()
+        _thread_compiling()
     ):  # a whole-model compile: identity cache and counters stay out of the graph
         return None
     if torch.is_grad_enabled() or kwargs.get("target_timestep") is not None:

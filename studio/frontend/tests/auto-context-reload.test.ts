@@ -124,6 +124,6 @@ test("Manual with fixed layers keeps the resident context only on a same-model A
 test("the memory estimate prices the fit for every Auto GGUF load", () => {
   assert.match(
     CONFIG_PAGE,
-    /resolveEstimateContext\(runtimeConfig\.customContextLength \?\? null\)/,
+    /resolveEstimateContext\(runtimeConfig\.customContextLength \?\? activeLoadedContext\)/,
   );
 });

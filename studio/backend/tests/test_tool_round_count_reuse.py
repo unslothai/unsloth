@@ -438,3 +438,11 @@ def test_no_prefetch_without_a_recost_to_overlap_or_a_fit_to_feed(monkeypatch, c
         context_overflow = None if case == "no_fit" else "truncate_oldest",
     )
     assert not server.paths(thread = "fit-count-prefetch")
+
+
+def test_no_prefetch_of_a_history_far_past_the_window(monkeypatch):
+    # The fit counts a newest window first, so a whole-history prefetch would only stall it (#21257).
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_countable_message", lambda self, m: 10**6)
+    server = _Server(monkeypatch)
+    _run_loop(monkeypatch, rounds = 2)
+    assert not server.paths(thread = "fit-count-prefetch")

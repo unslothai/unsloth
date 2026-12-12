@@ -18,15 +18,18 @@ _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_blo
 
 
 @pytest.fixture(autouse = True)
-def _block_env(monkeypatch):
+def _block_env(monkeypatch, tmp_path):
     for key in (
         "UNSLOTH_BLOCK_COMPILE",
         "UNSLOTH_COMPILE_DISABLE",
         "UNSLOTH_FORCE_FLOAT32",
         "UNSLOTH_BLOCK_CPP_WRAPPER",
         "UNSLOTH_BLOCK_CPP_WRAPPER_AFTER",
+        "UNSLOTH_BLOCK_CPP_WRAPPER_WARM",
     ):
         monkeypatch.delenv(key, raising = False)
+    # Warm-cache markers go to Inductor's cache dir: a fresh one per test, never the user's.
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor_cache"))
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
 
 

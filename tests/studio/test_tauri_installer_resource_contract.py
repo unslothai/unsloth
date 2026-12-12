@@ -59,3 +59,19 @@ def test_windows_upgrade_removes_the_installer_it_no_longer_ships() -> None:
         assert (
             'Delete "$INSTDIR\\install.sh"' in body
         ), f"{macro} must remove the install.sh a pre-split release left behind"
+
+
+def test_uninstall_deletes_models_only_when_ticked_and_never_on_update() -> None:
+    hooks = (REPO / "studio/src-tauri/windows/hooks.nsh").read_text(encoding = "utf-8")
+    body = hooks.split("!macro NSIS_HOOK_POSTUNINSTALL", 1)[1].split("!macroend", 1)[0]
+    update_gate = body.index("${If} $UpdateMode <> 1")
+    tick_gate = body.index("${If} $DeleteHfCacheCheckboxState = 1")
+    delete = body.index("!insertmacro UNSLOTH_DELETE_HF_CACHE")
+    assert update_gate < tick_gate < delete < body.index("${ElseIf}", tick_gate)
+    assert body.count("UNSLOTH_DELETE_HF_CACHE") == 1
+    template = (TAURI / "windows/installer.nsi").read_text(encoding = "utf-8")
+    assert "${BM_GETCHECK} 0 0 $DeleteHfCacheCheckboxState" in template
+    assert (
+        "BM_SETCHECK"
+        not in template.split("Function un.ConfirmShow", 1)[1].split("FunctionEnd", 1)[0]
+    )

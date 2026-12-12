@@ -131,7 +131,7 @@ def _host(
     return stubs, _fake_rocminfo(list(devices)) if devices else "rocminfo() { return 1; }"
 
 
-_REASON = "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but ROCm PyTorch can't be used here: "
+_REASON = "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but ROCm PyTorch can't be used here: "
 
 
 @pytest.mark.parametrize(

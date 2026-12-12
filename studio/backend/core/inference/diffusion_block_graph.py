@@ -7,6 +7,7 @@ hooks stay eager; static inputs shared since replays never overlap"""
 from __future__ import annotations
 
 import os
+import threading
 import traceback
 from collections import OrderedDict
 from typing import Any, Callable, Optional
@@ -21,6 +22,29 @@ def _step_recording() -> bool:
     except Exception:  # noqa: BLE001
         return False
     return step_recording()
+
+
+def _idle_race() -> bool:
+    try:
+        from .diffusion_batch_idle_race import racing
+    except Exception:  # noqa: BLE001
+        return False
+    return racing()
+
+
+# Cache misses the idle batch race ran eager: it only replays recordings a user's render made, since a warm-up or
+# recording on its render would hold up a request arriving meanwhile. diffusion_batch_race skips that size.
+_RACE_MISSES = [0]
+_RACE_MISSES_LOCK = threading.Lock()
+
+
+def _note_race_miss() -> None:
+    with _RACE_MISSES_LOCK:
+        _RACE_MISSES[0] += 1
+
+
+def race_misses() -> int:
+    return _RACE_MISSES[0]
 
 
 BLOCK_GRAPHS_ENV = "UNSLOTH_DIFFUSION_BLOCK_GRAPHS"
@@ -146,6 +170,11 @@ def _unwalk(key: tuple, tensors: Any) -> Any:
 
 def graph_key(obj: Any) -> tuple:
     return _walk(obj, [])
+
+
+def _note_seen_key(key: tuple) -> None:
+    from .diffusion_cuda_graph import note_seen_key
+    note_seen_key(key)
 
 
 def _refusal(key: tuple, kwargs: dict) -> Optional[str]:
@@ -515,6 +544,7 @@ class BlockGraph:
         if why:
             self.stats["refused_" + why] += 1
             return self._eager(args, kwargs)
+        _note_seen_key(key)
         placement = self.weights.placement(self.shared.device_index)
         if placement is None:
             self.stats["refused_host_weight"] += 1
@@ -547,6 +577,9 @@ class BlockGraph:
         if entry is None:
             if self.owner is not None and self.owner.scope_sealed():
                 self.stats["length_eager"] = self.stats.get("length_eager", 0) + 1
+                return self._eager(args, kwargs)
+            if _idle_race():
+                _note_race_miss()
                 return self._eager(args, kwargs)
             if full not in self.seen:
                 # First call at this layout and placement: run it for real (the warm-up), record on the next one.
@@ -595,8 +628,10 @@ class BlockGraph:
         from .diffusion_cuda_graph import (
             CaptureRefused,
             _capturing,
+            capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         torch = _torch()
@@ -624,6 +659,7 @@ class BlockGraph:
             with torch.cuda.stream(stream):
                 with _capturing():
                     before = torch.cuda.memory_reserved()
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         # Inside the try: a capture_begin that raised after taking the pool is abandoned too.
                         graph.capture_begin(pool = pool, capture_error_mode = "thread_local")
@@ -639,7 +675,7 @@ class BlockGraph:
                             graph.capture_end()
                     except BaseException as exc:
                         # Later blocks record into a fresh pool; this one stays with the graphs already in it.
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         if self.shared.pool == pool:
                             self.shared.pool = None
                         raise
@@ -653,6 +689,9 @@ class BlockGraph:
             self.stats["capture_refusals"] = self.stats.get("capture_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - a block that cannot record runs its compute for the load's life
+            if "already recording" not in str(exc):
+                # As GraphedForward: an error the failed recording left pending must not fail the eager compute.
+                settle_after_failed_capture()
             self._poison(exc)
             return None
         entry.slots = (slot, out_slot)
@@ -898,6 +937,7 @@ class SegmentGraph:
             return _NOT_HANDLED
         if _refusal(key, kwargs) or any(t.device.type != "cuda" for t in live):
             return _NOT_HANDLED
+        _note_seen_key(key)
         if torch.cuda.current_device() != self.shared.device_index or any(
             t.device.index != self.shared.device_index for t in live
         ):
@@ -931,6 +971,9 @@ class SegmentGraph:
         entry = self.cache.get(full)
         if entry is None and self.owner is not None and self.owner.scope_sealed():
             return _NOT_HANDLED  # its blocks run ungraphed too (BlockGraph.owner)
+        if entry is None and _idle_race():
+            _note_race_miss()  # neither records nor traces: its blocks miss too and run eager
+            return _NOT_HANDLED
         if entry is None and full in self.seen:
             entry = self._capture(full, live)
             if entry is None:
@@ -1071,9 +1114,11 @@ class SegmentGraph:
             CaptureRefused,
             _capturing,
             capture_device,
+            capture_stream_idle,
             note_capture,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         torch = _torch()
@@ -1096,6 +1141,7 @@ class SegmentGraph:
             with torch.cuda.stream(stream):
                 with _capturing():
                     before = torch.cuda.memory_reserved()
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         graph.capture_begin(pool = pool, capture_error_mode = "thread_local")
                         try:
@@ -1103,7 +1149,7 @@ class SegmentGraph:
                         finally:
                             graph.capture_end()
                     except BaseException as exc:
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         if self.shared.pool == pool:
                             self.shared.pool = None
                         raise
@@ -1115,6 +1161,8 @@ class SegmentGraph:
             self.stats["segment_refusals"] = self.stats.get("segment_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - this layout stays per block for the load's life
+            if "already recording" not in str(exc):
+                settle_after_failed_capture()
             self.capture_error = {"type": type(exc).__name__, "msg": str(exc)[:4000]}
             self.refused.add(full)
             self.stats["segment_fallbacks"] += 1

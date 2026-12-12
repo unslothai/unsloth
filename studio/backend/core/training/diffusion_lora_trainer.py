@@ -978,7 +978,16 @@ def run_diffusion_lora_training(
             catalog_path = _publish_to_lora_catalog(lora_path, cfg, done)
             if not stopped:
                 # Retire this run's own bundles so a later resume does not roll back to them.
-                retire_own_checkpoints(out_dir, preexisting_checkpoints, resumed_here = resumed_here)
+                try:
+                    retire_own_checkpoints(
+                        out_dir,
+                        preexisting_checkpoints,
+                        resumed_here = resumed_here,
+                        keep_completed = cfg.save_total_limit == 0,
+                    )
+                except OSError as exc:
+                    # The adapter is already saved; a failed archive move must not fail the run.
+                    _emit(on_event, "warning", message = f"Could not archive checkpoints: {exc}")
             elif not resumed_here:
                 # A lower-step partial would be outranked by the earlier run's leftovers.
                 discard_preexisting_checkpoints(out_dir, preexisting_checkpoints)
@@ -1083,9 +1092,17 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
         with TrainingDownloadProgress(on_event) as report:
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
+        import traceback
+
         # Emit both keys: the diffusion service reads ``message``, the generic worker reads ``error``.
         event_queue.put(
-            {"type": "error", "message": str(exc), "error": str(exc), "ts": time.time()}
+            {
+                "type": "error",
+                "message": str(exc),
+                "error": str(exc),
+                "stack": traceback.format_exc(limit = -20),
+                "ts": time.time(),
+            }
         )
 
 

@@ -3,6 +3,8 @@
 
 """LTX-2.5 low-RAM route on fp16-only GPUs: bf16 storage, float32 compute, decided before any download."""
 
+import sys
+
 import pytest
 import torch
 
@@ -21,12 +23,20 @@ _GIB = 1e9 / 1024**3
 # route: anonymous (float32 convolution companions, the encoder's float32 dense tensors, runtime) + the larger mapped
 # working set (int8 DiT file, or the encoder's int8 codes + connectors)
 _DENSE_PART = 2 * 13.1 - 23.9
-ROUTE_INT8_TE_GIB = (
+# Linux: the encoder worker keeps its bf16 input embedding (262144 x 3840) mapped instead of a float32 copy
+_EMBED_FP32_GB = 2 * 262144 * 3840 * 2 / 1e9
+ROUTE_INT8_TE_WIDE_TABLE_GIB = (
     2.82 * 2 + _DENSE_PART * 2 + 10.5 + max(25.11, 13.1 - _DENSE_PART + 6.34)
 ) * _GIB
+ROUTE_INT8_TE_GIB = ROUTE_INT8_TE_WIDE_TABLE_GIB - (
+    _EMBED_FP32_GB * _GIB if sys.platform.startswith("linux") else 0.0
+)
 ROUTE_DENSE_TE_GIB = (2.82 * 2 + 23.9 * 2 + 10.5 + 25.11) * _GIB
 # the dense bf16 DiT shards (an explicit "none", a LoRA to merge, the hosted read off) instead of the 25.1 GB file
-ROUTE_DENSE_DIT_GIB = (2.82 * 2 + _DENSE_PART * 2 + 10.5 + 42.0) * _GIB
+ROUTE_DENSE_DIT_WIDE_TABLE_GIB = (2.82 * 2 + _DENSE_PART * 2 + 10.5 + 42.0) * _GIB
+ROUTE_DENSE_DIT_GIB = ROUTE_DENSE_DIT_WIDE_TABLE_GIB - (
+    _EMBED_FP32_GB * _GIB if sys.platform.startswith("linux") else 0.0
+)
 # Speed "off" with both precisions unset: the dense encoder and the dense DiT
 ROUTE_DENSE_ALL_GIB = (2.82 * 2 + 23.9 * 2 + 10.5 + 42.0) * _GIB
 FP32_DENSE_TE_GIB = ((42.0 + 9.2) * 2 + 23.9 * 2) * _GIB
@@ -50,6 +60,8 @@ def host(monkeypatch):
         "UNSLOTH_DIFFUSION_SMALL_HOST",
         "UNSLOTH_DIFFUSION_HOST_RAM_CHECK",
         "UNSLOTH_DIFFUSION_HOST_RAM_LIMIT_MIB",
+        "UNSLOTH_DIFFUSION_TE_EMBED_HOST",
+        "UNSLOTH_DIFFUSION_TE_TRUNCATE",
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(tp, "te_prequant_sources_confirmed", lambda *a, **k: True)
@@ -109,6 +121,34 @@ def test_colab_t4_high_ram_host_takes_the_route(host, te):
             LTX25, _target(torch.float16), kind = "pipeline", text_encoder_quant = te
         ).dtype
         is torch.bfloat16
+    )
+
+
+@pytest.mark.parametrize(
+    "platform, env",
+    [
+        ("linux", None),
+        ("linux", "0"),
+        ("win32", None),
+        # truncation off keeps the tied lm_head, which widens the table at load
+        ("linux", "truncate_off"),
+    ],
+)
+def test_mapped_embedding_lowers_the_route_only_where_it_engages(host, monkeypatch, platform, env):
+    host(torch.float16, 51)
+    monkeypatch.setattr(sys, "platform", platform)
+    if env == "truncate_off":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_TE_TRUNCATE", "0")
+    elif env is not None:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_TE_EMBED_HOST", env)
+    need = _decide().need_mib / GIB
+    if platform == "linux" and env is None:
+        assert abs(need - (ROUTE_INT8_TE_WIDE_TABLE_GIB - _EMBED_FP32_GB * _GIB)) < 0.05
+    else:
+        assert abs(need - ROUTE_INT8_TE_WIDE_TABLE_GIB) < 0.05
+    # the dense encoder (from_pretrained widens it all) is priced as before everywhere
+    assert _decide(te = "none").need_mib == int(
+        lr.lowram_need_gb(LTX25, "none", None) * 1e9 / 1048576
     )
 
 
@@ -251,7 +291,7 @@ def test_dense_dit_is_priced_and_refused_on_51_gib(host, monkeypatch, case):
         monkeypatch.setenv("UNSLOTH_VIDEO_NATIVE_HOSTED", "0")
     else:
         monkeypatch.setenv("UNSLOTH_VIDEO_OFFLOAD_HOSTED_READ", "0")
-    assert abs(ROUTE_DENSE_DIT_GIB - 58.4) < 0.05
+    assert abs(ROUTE_DENSE_DIT_WIDE_TABLE_GIB - 58.4) < 0.05
     route = lr.decide_lowram(
         LTX25, _target(torch.float16), model_kind = "pipeline", text_encoder_quant = "int8", **kw
     )
@@ -452,3 +492,76 @@ def test_speed_off_keeps_an_unset_dit_dense_in_the_price_and_the_plan(host, tq):
         transformer_quant = "int8",
         speed_mode = "off",
     ).engaged
+
+
+# -- GGUF picks: the route serves the companions and the encoder; the GGUF DiT stays ---------------------------------
+
+# float32 load of a GGUF pick: companions widened + the float32 encoder worker; the GGUF DiT is the same on both loads
+GGUF_FP32_GB = 9.2 * 2 + 15.4
+
+
+def _decide_gguf(kind = "gguf", te = "int8"):
+    return lr.decide_lowram(LTX25, _target(torch.float16), model_kind = kind, text_encoder_quant = te)
+
+
+@pytest.mark.parametrize("host_gib", [12.7, 15.0, 29.0])
+def test_gguf_on_a_small_host_takes_the_route(host, host_gib):
+    host(torch.float16, host_gib)
+    route = _decide_gguf()
+    assert route.engaged and route.refusal is None
+    assert abs(route.fp32_need_mib - GGUF_FP32_GB * 1e9 / 1048576) < 2
+    # priced without the DiT: it is the same mapped GGUF file on either load
+    assert route.need_mib == int(lr.lowram_need_gb(LTX25, "int8", None, dit_gb = 0.0) * 1e9 / 1048576)
+    assert (
+        v._ltx25_lowram_target(LTX25, _target(torch.float16), kind = "gguf").dtype is torch.bfloat16
+    )
+
+
+def test_gguf_on_a_host_that_holds_the_float32_load_is_unchanged(host):
+    host(torch.float16, 51)
+    route = _decide_gguf()
+    assert not route.engaged and route.refusal is None
+    assert route.reason == "the float32 load fits host RAM"
+
+
+def test_gguf_never_reads_the_hosted_int8_dit(host, monkeypatch):
+    host(torch.float16, 12.7)
+    monkeypatch.setattr(v, "_ltx25_lowram_hosted_dit", lambda *a, **k: pytest.fail("pipeline-only"))
+    assert _decide_gguf().engaged
+
+
+def test_gguf_kill_switch_keeps_the_float32_load(host, monkeypatch):
+    host(torch.float16, 12.7)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SMALL_HOST", "0")
+    assert not _decide_gguf().engaged
+
+
+def test_single_file_and_pipeline_cells_are_unchanged(host):
+    host(torch.float16, 12.7)
+    assert _decide_gguf(kind = "single_file").reason == "a single_file load"
+    pipe = _decide_gguf(kind = "pipeline")
+    assert not pipe.engaged and pipe.refusal is not None
+
+
+def test_bfloat16_card_gguf_is_not_routed(host):
+    host(torch.bfloat16, 12.7)
+    route = lr.decide_lowram(
+        LTX25, _target(torch.bfloat16), model_kind = "gguf", text_encoder_quant = "int8"
+    )
+    assert not route.engaged and route.reason == "the GPU runs bfloat16"
+
+
+def test_gguf_dit_loads_at_float32_on_the_route():
+    # F32 AdaLN tables / norms / biases in the GGUF must not round through the bf16 storage dtype
+    assert lr.gguf_dit_dtype("gguf", torch.bfloat16, True) is torch.float32
+    assert lr.gguf_dit_dtype("gguf", torch.bfloat16, False) is torch.bfloat16
+    assert lr.gguf_dit_dtype("pipeline", torch.bfloat16, True) is torch.bfloat16
+    assert lr.gguf_dit_dtype("single_file", torch.float16, False) is torch.float16
+
+
+def test_the_ltx25_gguf_load_reads_the_dit_at_the_route_dtype():
+    import inspect
+
+    src = inspect.getsource(v.VideoBackend)
+    call = src[src.index("ltx25_transformer = load_ltx25_transformer(") :][:400]
+    assert "torch_dtype = gguf_dit_dtype(kind, dtype, lowram_target is not None)" in call

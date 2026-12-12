@@ -445,7 +445,13 @@ def test_rolling_ignores_a_checkpoint_saved_before_the_switch(
         if name != thread:
             _recall_chat(name)
         chunks, _, [sent[name]] = _bodies(
-            _SummarisingHandler, messages = later, thread_id = name, **_SMALL_TRIGGER, **_ROLLING
+            _SummarisingHandler,
+            messages = later,
+            thread_id = name,
+            # Only one thread has an archive yet; withhold recall so both fit the same prompt.
+            max_tool_calls_per_message = 0,
+            **_SMALL_TRIGGER,
+            **_ROLLING,
         )
         assert not _truncations(chunks)[0].get("checkpoint")
     # Recall differs (the switched thread's archive also holds its checkpoint); the window does not.
@@ -675,3 +681,96 @@ def test_a_tool_loop_fit_keeps_the_reference_before_its_request():
     fitted, truncation, _ = ri._fit_external_context(chat, payload, branch = branch, tool_loop = True)
     assert truncation and truncation.get("dropped_messages")
     assert any(m is reference for m in fitted)
+
+
+class _RefusesToolsHandler(_SummarisingHandler):
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) or b"{}"
+        body = json.loads(raw)
+        if not body.get("tools"):
+            self.rfile = io.BytesIO(raw)
+            super().do_POST()
+            return
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        payload = json.dumps({"error": {"message": "a-model does not support tools"}}).encode()
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def test_compact_survives_a_server_that_refuses_the_recall_tool(
+    rag_home, rag_conn, stub_embeddings, _tool_loop_runs, monkeypatch
+):
+    import routes.inference as ri
+
+    thread = "thread-evict-manual-refused-tools"
+    chat = _recall_chat(thread)
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: True)
+    chunks, _, chats = _bodies(
+        _RefusesToolsHandler,
+        messages = chat,
+        thread_id = thread,
+        compact_context = True,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 200_000,
+        context_window = 256_000,
+        **_EVICT,
+    )
+    refused, resent = chats
+    assert refused.get("tools") and not resent.get("tools")
+    turns = [m for m in resent["messages"] if m["role"] != "system"]
+    assert len(turns) < len(chat) - 1
+    assert not [c for c in chunks if "error" in c]
+
+
+def test_a_replayed_checkpoint_recalls_inline_when_the_server_refuses_the_tool(
+    rag_home, rag_conn, stub_embeddings, _tool_loop_runs
+):
+    thread = "thread-evict-replay-refused-tools"
+    chat = _recall_chat(thread)
+    chunks, _, _ = _bodies(
+        _SummarisingHandler,
+        messages = chat,
+        thread_id = thread,
+        compact_context = True,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 200_000,
+        context_window = 256_000,
+        **_EVICT,
+    )
+    [truncation] = _truncations(chunks)
+    count = len(chat) - 1
+    studio_db.upsert_chat_message(
+        {
+            "id": f"{thread}-{count}",
+            "threadId": thread,
+            "role": "assistant",
+            "content": [{"type": "text", "text": "ok"}],
+            "metadata": {"custom": {"contextTruncation": truncation}},
+            "createdAt": count + 2,
+        }
+    )
+    later = [
+        *chat,
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "What was the phone number on that cardiology report?"},
+    ]
+    chunks, _, chats = _bodies(
+        _RefusesToolsHandler,
+        messages = later,
+        thread_id = thread,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 200_000,
+        context_window = 256_000,
+        **_EVICT,
+    )
+    refused, resent = chats
+    assert refused.get("tools") and not resent.get("tools")
+    assert len([m for m in resent["messages"] if m["role"] != "system"]) < len(later) - 1
+    assert "055 794 3321" in json.dumps(resent["messages"])
+    assert not [c for c in chunks if "error" in c]

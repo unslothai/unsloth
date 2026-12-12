@@ -40,9 +40,17 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "image_input_mappings_json",
         "oauth_client_id",
         "oauth_client_secret",
+        "oauth_callback_host",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
+    # OAuth rows from before the host was a choice used localhost.
+    conn.execute(
+        "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
+        " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
+    )
+    # DML, unlike the DDL above: a read-only first connection would roll it back on close.
+    conn.commit()
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS mcp_servers_builtin_id ON mcp_servers(builtin_id)"
     )
@@ -83,10 +91,13 @@ def create_server(
     image_input_mappings_json: Optional[str] = None,
     oauth_client_id: Optional[str] = None,
     oauth_client_secret: Optional[str] = None,
+    oauth_callback_host: Optional[str] = None,
 ) -> None:
-    from core.inference.mcp_client import validate_mcp_address
+    from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
     validate_mcp_address(url)
+    if use_oauth and not oauth_callback_host:
+        oauth_callback_host = DEFAULT_OAUTH_CALLBACK_HOST
     now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     try:
@@ -95,8 +106,9 @@ def create_server(
             INSERT INTO mcp_servers
                 (id, display_name, url, headers_json,
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
-                 image_input_mappings_json, oauth_client_id, oauth_client_secret)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 image_input_mappings_json, oauth_client_id, oauth_client_secret,
+                 oauth_callback_host)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -112,6 +124,7 @@ def create_server(
                 image_input_mappings_json,
                 oauth_client_id,
                 oauth_client_secret,
+                oauth_callback_host,
             ),
         )
         conn.commit()

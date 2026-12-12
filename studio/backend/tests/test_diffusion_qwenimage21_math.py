@@ -299,3 +299,33 @@ def test_qwen_image_21_1024_splits_below_the_mps_element_cap():
     assert rows < 4096 and rows * 32 * 4352 <= bounded.MPS_SCORE_ELEMENTS
     k = torch.empty(1, 2560, 32, 1, dtype = torch.bfloat16)
     assert bounded._query_rows(torch.empty(1, 2304, 32, 1, dtype = torch.bfloat16), k, 2**34) >= 2304
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_int8_routed_decode_is_not_split_below_the_route_floor(monkeypatch, routed):
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    from core.inference import diffusion_qwenimage21_rocm as R
+
+    monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(R, "_kernel_runs", lambda *a: True)
+    D._DECISIONS.clear()
+    route = D.Int8Route(None, 1024, torch.float32, 0, 8, "triton", cards = {0: 1024})
+    q, k, v = torch.randn(1, 1100, 2, 8), torch.randn(1, 1200, 2, 8), torch.randn(1, 1200, 2, 8)
+    calls = []
+
+    def dispatch(q, k, v, **kw):
+        calls.append(q.shape[1])
+        return q.new_zeros(q.shape)
+
+    dispatch._unsloth_int8_dispatch = True
+    bounded._bounded_attention(
+        q, k, v, dispatch, backend = route if routed else "native", parallel_config = None
+    )
+    D._DECISIONS.clear()
+    assert calls == ([1100] if routed else [512, 512, 76])
+
+
+def test_bounded_processor_stays_routable():
+    from core.inference import diffusion_int8_attention_dispatch as D
+    assert D._calls_dispatch(bounded._processor_class()())

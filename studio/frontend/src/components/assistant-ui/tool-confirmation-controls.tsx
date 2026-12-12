@@ -78,9 +78,13 @@ export function ToolConfirmationControls({
 
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [decided, setDecided] = useState(false);
-  const [pending, setPending] = useState<"allow" | "deny" | null>(null);
-  // "retry" can succeed on another press; "gone" means the backend no longer holds the approval.
-  const [failure, setFailure] = useState<"retry" | "gone" | null>(null);
+  const [manualPending, setPending] = useState<"allow" | "deny" | null>(null);
+  const [manualFailure, setFailure] = useState<"retry" | "gone" | null>(null);
+  const rememberedApproval = confirmation?.rememberedApproval;
+  const pending = rememberedApproval === "pending" ? "allow" : manualPending;
+  const failure = manualFailure ?? (
+    pending === null && rememberedApproval !== "pending" ? rememberedApproval ?? null : null
+  );
   const failed = failure !== null;
 
   // tool_start stores the approval before a reused card redraws: until the card names the approval's
@@ -189,10 +193,17 @@ export function ToolConfirmationControls({
     ...(computerAsk?.risks ?? []),
     ...(computerAsk?.apps ?? []).map((app) => t("computerUse.approval.newApp", { app })),
   ];
+  // Sent only on High; hidden for disclosure and computer-use cards.
+  const sandboxPaths = disclosure || computer ? undefined : confirmation?.sandboxPaths;
+  const sandboxGrants = sandboxPaths
+    ? [
+        ...sandboxPaths.read.map((path) => t("toolApproval.readOnly", { path })),
+        ...sandboxPaths.write.map((path) => t("toolApproval.writable", { path })),
+      ]
+    : [];
 
   if (!showControls) return null;
-  // Auto-approved tools resolve silently unless the post fails.
-  if ((autoAllowed || chatFullAccess) && !failed) return null;
+  if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -208,6 +219,13 @@ export function ToolConfirmationControls({
           {computerReasons.length > 0
             ? t("computerUse.approval.because", { reasons: computerReasons.join("; ") })
             : t("computerUse.approval.note")}
+        </p>
+      ) : null}
+      {sandboxPaths ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="sandbox-paths">
+          {sandboxGrants.length > 0
+            ? t("toolApproval.sandboxed", { paths: sandboxGrants.join(", ") })
+            : t("toolApproval.sandboxedNoPaths")}
         </p>
       ) : null}
       <Button

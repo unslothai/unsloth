@@ -625,6 +625,37 @@ def test_build_rag_autoinject_on_still_grounds_over_budget_doc_below_floor(rag_c
 
 
 @pytest.mark.parametrize("autoinject", [True, False])
+def test_build_rag_autoinject_lexical_mode_naming_the_attachment_still_retries_hybrid(
+    rag_conn, monkeypatch, autoinject
+):
+    scope = store.thread_scope("t1")
+    store.create_document(rag_conn, scope = scope, filename = "big.pdf", sha256 = "h1", document_id = "d1")
+    store.add_chunks(
+        rag_conn,
+        scope,
+        "d1",
+        [
+            _chunk("COVER", 0, source_page = 0, tokens = 60),
+            _chunk("ANSWER", 1, source_page = 1, tokens = 50_000),
+        ],
+        [[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]],
+    )
+    store.set_document_status(rag_conn, "d1", "completed", num_chunks = 2)
+    _encode_as_query(monkeypatch)
+
+    result = inf_tools.build_rag_autoinject(
+        _convo("What does big.pdf conclude"),
+        {
+            "thread_id": "t1",
+            "autoinject": autoinject,
+            "autoinject_min_score": 0.7,
+            "mode": "lexical",
+        },
+    )
+    assert "ANSWER" in _injected_text(result)
+
+
+@pytest.mark.parametrize("autoinject", [True, False])
 def test_build_rag_autoinject_lexical_mode_still_grounds_generic_request(
     rag_conn, monkeypatch, autoinject
 ):
@@ -692,9 +723,10 @@ def test_build_rag_autoinject_on_grounds_attachment_beside_project_hits(rag_conn
     assert injected.index("OVER_BUDGET_PASSAGE") < injected.index("PROJECT_PASSAGE")
 
 
+@pytest.mark.parametrize("request_text", ["Summarize this document", "Summarize big.pdf"])
 @pytest.mark.parametrize("autoinject", [True, False])
 def test_build_rag_autoinject_summary_of_long_attachment_leads_with_its_opening(
-    rag_conn, monkeypatch, autoinject
+    rag_conn, monkeypatch, autoinject, request_text
 ):
     from core.rag import embeddings
 
@@ -719,7 +751,7 @@ def test_build_rag_autoinject_summary_of_long_attachment_leads_with_its_opening(
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: len(_VEC))
 
     result = inf_tools.build_rag_autoinject(
-        _convo("Summarize this document"), {"thread_id": "t1", "autoinject": autoinject}
+        _convo(request_text), {"thread_id": "t1", "autoinject": autoinject}
     )
     injected = _injected_text(result)
     assert injected.index("Orbital Mechanics Handbook") < injected.index("Abstract:")
@@ -781,8 +813,9 @@ def _encode_as_query(monkeypatch):
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: len(_VEC))
 
 
+@pytest.mark.parametrize("request_text", ["Summarize this document", "Summarize big.pdf"])
 def test_build_rag_autoinject_opening_comes_from_the_matched_attachment_beside_project(
-    rag_conn, monkeypatch
+    rag_conn, monkeypatch, request_text
 ):
     tscope = store.thread_scope("t1")
     store.create_document(rag_conn, scope = tscope, filename = "big.pdf", sha256 = "h1", document_id = "d1")
@@ -793,7 +826,7 @@ def test_build_rag_autoinject_opening_comes_from_the_matched_attachment_beside_p
         [
             _chunk("BIG_TITLE", 0, source_page = 0, tokens = 60),
             _chunk("BIG_INTRO", 1, source_page = 1, tokens = 1000),
-            _chunk("MATCH_PASSAGE", 2, source_page = 2, tokens = 50_000),
+            _chunk("MATCH_PASSAGE summarize", 2, source_page = 2, tokens = 50_000),
         ],
         [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.6, 0.8, 0.0, 0.0]],
     )
@@ -812,7 +845,7 @@ def test_build_rag_autoinject_opening_comes_from_the_matched_attachment_beside_p
     _encode_as_query(monkeypatch)
 
     result = inf_tools.build_rag_autoinject(
-        _convo("Summarize this document"),
+        _convo(request_text),
         {
             "thread_id": "t1",
             "project_id": "p1",

@@ -20,6 +20,7 @@ import os
 import threading
 import types
 from typing import Any, Iterator, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 REFINER_CACHE_ENV = "UNSLOTH_H3_REFINER_CACHE"
 INPLACE_PACK_ENV = "UNSLOTH_H3_INPLACE_PACK"
@@ -61,9 +62,7 @@ def _forward_sha(cls: type) -> Optional[str]:
 
 
 def _compiling() -> bool:
-    import torch
-    is_compiling = getattr(getattr(torch, "compiler", None), "is_compiling", None)
-    return bool(is_compiling is not None and is_compiling())
+    return _thread_compiling()
 
 
 def _capturing() -> bool:

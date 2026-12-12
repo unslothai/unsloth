@@ -21,7 +21,10 @@ export function usePublishAccessUrls(enabled: boolean) {
       loadRemoteAccess()
         .then((next) => {
           if (cancelled) return;
-          usePlatformStore.setState({ cloudflareUrl: next.url });
+          usePlatformStore.setState({
+            cloudflareUrl: next.url,
+            toolCallsPaused: next.toolCallsPaused,
+          });
           settling = next.state === "starting" || next.state === "stopping";
           if (settling) {
             timer = window.setTimeout(readRemote, remoteAccessPollDelay(next));

@@ -27,6 +27,7 @@ export interface ProjectRecord {
   workingFolderStatus?: "ok" | "missing" | "replaced" | null;
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
+  sandboxWorkingFolder?: boolean;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -56,6 +57,8 @@ export interface ThreadRecord {
   modifiedAt?: number | null;
   /** The scheduled task whose run made this chat (server-set). */
   scheduledTaskId?: string | null;
+  sleepUntil?: number | null;
+  sleepEvent?: "run" | null;
   /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings
@@ -77,6 +80,7 @@ export interface ParsedConversation {
   title: string;
   threadId: string;
   messages: MessageRecord[];
+  branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;

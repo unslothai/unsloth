@@ -26,7 +26,13 @@ from test_image_concurrency import (  # noqa: E402,F401  (fixture)
 )
 
 CARD = "NVIDIA A100-SXM4-80GB"
-EXACT = {"promoted": True, "neighbour_exact": True, "replay_exact": True, "b_exact": True}
+EXACT = {
+    "promoted": True,
+    "neighbour_exact": True,
+    "replay_exact": True,
+    "b_exact": True,
+    "rows_exact": True,
+}
 
 
 @pytest.fixture(autouse = True)
@@ -116,6 +122,8 @@ def test_a_streamed_load_names_the_sizes_a_seeded_request_may_join_at(monkeypatc
 
 
 def test_a_seeded_size_must_also_pass_the_quality_gate(monkeypatch):
+    # Bit-exact rows would pass the gate alone; switch that off so a seeded size needs a G2c verdict.
+    monkeypatch.setenv(quality.BIT_EXACT_ENV, "0")
     streamed = _engine(offload_policy = "sequential", device_name = CARD)
     _verdicts(monkeypatch, {2: dict(EXACT, arm = "batched")})
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset(), "no G2c verdict"

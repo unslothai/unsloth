@@ -612,6 +612,16 @@ def test_installer_does_not_inherit_base_python_or_secrets(monkeypatch):
     assert env["UV_LINK_MODE"] == "copy"
 
 
+def test_installer_keeps_the_windows_system_variables_installers_need(monkeypatch):
+    for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT"):
+        monkeypatch.setenv(key, key.lower())
+    env = install.install_environment()
+    assert all(
+        env[key] == key.lower()
+        for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT")
+    )
+
+
 def test_only_driver_directories_survive_the_library_path(tmp_path):
     driver, runtime = tmp_path / "lib64-nvidia", tmp_path / "cuda" / "lib64"
     for folder, library in ((driver, "libcuda.so.1"), (runtime, "libcudart.so.13")):
@@ -1156,6 +1166,24 @@ def test_engine_override_only_applies_to_safetensors():
     assert normalize_model_override({"engine": "not-an-engine"}) == {}
 
 
+@pytest.mark.parametrize(
+    "engine, is_gguf", [("strata", True), ("tabbyapi", False), ("vllm", False)]
+)
+def test_a_managed_engine_auto_load_leaves_a_remembered_template_in_storage(engine, is_gguf):
+    from utils.openai_auto_switch_settings import (
+        normalize_model_override,
+        model_override_load_kwargs,
+    )
+
+    saved = normalize_model_override({"engine": engine, "chat_template_override": "{{ x }}"})
+    kwargs = model_override_load_kwargs(saved, is_gguf = is_gguf)
+
+    assert kwargs["engine"] == engine and "chat_template_override" not in kwargs
+    assert saved["chat_template_override"] == "{{ x }}"
+    default = model_override_load_kwargs({"chat_template_override": "{{ x }}"}, is_gguf = is_gguf)
+    assert default["chat_template_override"] == "{{ x }}"
+
+
 def test_orchestrator_dispatches_managed_generation_without_worker(peer):
     from core.inference.orchestrator import InferenceOrchestrator
 
@@ -1265,6 +1293,46 @@ def test_managed_load_launches_the_validated_local_path(monkeypatch):
     )
     assert args[args.index("--model") + 1] == "/mnt/c/models/foo"
     assert args[args.index("--served-model-name") + 1] == "C:\\models\\foo"
+
+
+def test_a_server_engine_gguf_load_records_the_build_it_serves(monkeypatch):
+    import threading as _threading
+    from types import SimpleNamespace
+    from core.inference import managed_engine, worker
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    class Engine:
+        context = 4096
+
+        def __init__(self, name):
+            pass
+
+        def start(self, *args, **kwargs):
+            pass
+
+        def alive(self):
+            return True
+
+    monkeypatch.setattr(managed_engine, "ManagedEngine", Engine)
+    monkeypatch.setattr(worker, "_run_security_gates", lambda *a, **k: True)
+    orchestrator = InferenceOrchestrator.__new__(InferenceOrchestrator)
+    orchestrator._managed_engine = None
+    orchestrator._subprocess_shutdown_lock = _threading.RLock()
+    orchestrator._shutdown_subprocess = lambda *args, **kwargs: True
+    orchestrator.models, orchestrator.loading_models = {}, set()
+    orchestrator.active_model_name, orchestrator.load_generation = None, 0
+    config = SimpleNamespace(
+        identifier = "unsloth/Qwen3.8-Flash-Next-GGUF",
+        path = "/cache/Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf",
+        is_local = True,
+        is_vision = False,
+        gguf_variant = "UD-Q4_K_XL",
+        gguf_hf_repo = "unsloth/Qwen3.8-Flash-Next-GGUF",
+    )
+    assert orchestrator._load_managed_engine("strata", config, 4096, [0], None, None, None, False)
+    entry = orchestrator.models["unsloth/Qwen3.8-Flash-Next-GGUF"]
+    assert entry["gguf_variant"] == "UD-Q4_K_XL"
+    assert entry["gguf_hf_repo"] == "unsloth/Qwen3.8-Flash-Next-GGUF"
 
 
 def test_validate_rejects_engine_settings_before_the_picker_unloads(monkeypatch, tmp_path):
@@ -1522,8 +1590,9 @@ def test_engine_start_reserves_a_share_of_the_card():
 
 
 @_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("nvcc", [False, True])
 @pytest.mark.parametrize("gpu_ids", [[1], [1, 0]])
-def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids, tmp_path):
+def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids, nvcc, tmp_path):
     import os
     import sys
     import time
@@ -1531,6 +1600,9 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
     from core.inference import managed_engine
 
     active(isolated)
+    if nvcc:
+        (isolated / "vllm" / "env-prior" / "cuda" / "bin").mkdir(parents = True)
+        (isolated / "vllm" / "env-prior" / "cuda" / "bin" / "nvcc").touch()
     monkeypatch.setattr(managed_engine, "gpu_memory_fraction", lambda *_: 0.8)
     engine = ManagedEngine("vllm")
 
@@ -1542,7 +1614,7 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
             "class Handler(BaseHTTPRequestHandler):\n"
             " def do_GET(self):\n"
             "  self.send_response(200); self.end_headers()\n"
-            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH')).encode())\n"
+            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH')).encode())\n"
             " def log_message(self, *args): pass\n"
             f"HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()\n"
         )
@@ -1586,11 +1658,14 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         assert engine.alive()
         import httpx
 
-        visible, cache_path, flashinfer_base, library_path = httpx.get(
+        visible, cache_path, flashinfer_base, library_path, path = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
         assert library_path == str(driver)
-        assert flashinfer_base == install.installed("vllm")["path"]
+        env_dir = install.installed("vllm")["path"]
+        assert flashinfer_base == env_dir
+        first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
+        assert path.split(os.pathsep)[: len(first)] == first
         assert visible == ",".join(map(str, gpu_ids))
         assert Path(cache_path).parent.parent == isolated / "vllm" / "cache"
         assert Path(cache_path).name == "triton"

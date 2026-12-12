@@ -26,6 +26,19 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
+# Inherited with Studio's default, so a spawned worker that sees the value as preset still strips it (#20432).
+AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
+
+
+def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
+    """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
+    if env.pop(AMD_SERIALIZE_COPY_MARKER_ENV, None) != "1":
+        return False
+    if env.get(AMD_SERIALIZE_COPY_ENV) != AMD_SERIALIZE_COPY_DEFAULT:
+        return False
+    del env[AMD_SERIALIZE_COPY_ENV]
+    return True
+
 
 def _installed_torch_version() -> Optional[str]:
     """The installed torch distribution's version string, read from metadata (torch is not imported)."""
@@ -85,6 +98,41 @@ def apply_windows_rocm_copy_serialize_default(
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
+        if env is os.environ:
+            env[AMD_SERIALIZE_COPY_MARKER_ENV] = "1"
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None
+
+
+def apply_windows_rocm_runtime_defaults(
+    environ: Optional[MutableMapping[str, str]] = None,
+    *,
+    platform: Optional[str] = None,
+    torch_version: Optional[Callable[[], Optional[str]]] = None,
+) -> list:
+    """Both defaults above, for processes that skip main.py (``core.inference`` calls this on import). Without them
+    a Windows gfx1151 Qwen-Image-2.1 render gave NaN latents on 3 of 4 renders. Returns the names it set; warns on
+    stderr if HIP already started (read once). Never raises."""
+    env = os.environ if environ is None else environ
+    names = [
+        name
+        for name in (
+            apply_windows_rocm_pal_defaults(env, platform = platform, torch_version = torch_version),
+            apply_windows_rocm_copy_serialize_default(
+                env, platform = platform, torch_version = torch_version
+            ),
+        )
+        if name
+    ]
+    try:
+        torch = sys.modules.get("torch")
+        if names and environ is None and torch is not None and torch.cuda.is_initialized():
+            print(
+                f"Unsloth: {', '.join(names)} set after the HIP runtime started; it applies from the next "
+                "process. Import core.inference (or set it) before the first GPU call.",
+                file = sys.stderr,
+            )
+    except Exception:  # noqa: BLE001 - a default must never stop the import
+        pass
+    return names

@@ -262,7 +262,11 @@ def _dpo_trainer(module, model, ref_model, fused, **overrides):
                 )
                 assert out is not None, "fused path declined a supported case"
                 return out
-            return DPOTrainer.concatenated_forward(self, model, batch, is_ref_model = is_ref_model)
+            out = DPOTrainer.concatenated_forward(self, model, batch, is_ref_model = is_ref_model)
+            if self.args.ld_alpha is not None and not is_ref_model:
+                # Legacy TRL splits LD-DPO at absolute positions; TRL 1.x counts within the completion.
+                out["chosen_logps"], out["rejected_logps"] = _trl1_ld_logps(self, model, batch)
+            return out
 
     trainer = Stub()
     loss_type = overrides.pop("loss_type", "sigmoid")
@@ -308,6 +312,36 @@ def _dpo_trainer(module, model, ref_model, fused, **overrides):
     trainer.args = types.SimpleNamespace(**args)
     trainer.__dict__.update(overrides)
     return trainer
+
+
+def _completion_logps(trainer, model, batch):
+    from trl.trainer.utils import flush_left
+
+    cb = trainer.concatenated_inputs(batch, padding_value = PAD)
+    input_ids = torch.cat((cb["prompt_input_ids"], cb["completion_input_ids"]), dim = 1)
+    attention_mask = torch.cat(
+        (cb["prompt_attention_mask"], cb["completion_attention_mask"]), dim = 1
+    )
+    completion = torch.cat(
+        (torch.zeros_like(cb["prompt_attention_mask"]), cb["completion_attention_mask"]), dim = 1
+    )
+    attention_mask, input_ids, completion = flush_left(attention_mask, input_ids, completion)
+    logits = model(input_ids = input_ids, attention_mask = attention_mask).logits
+    logps = torch.log_softmax(logits[:, :-1].double(), dim = -1)
+    logps = logps.gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+    return logps, completion[:, 1:].bool()
+
+
+def _trl1_ld_logps(trainer, model, batch):
+    logps, mask = _completion_logps(trainer, model, batch)
+    pos = mask.cumsum(dim = 1)
+    lens = mask.sum(dim = 1)
+    n = lens.shape[0] // 2
+    shared = torch.minimum(lens[:n], lens[n:]).repeat(2).unsqueeze(1)
+    front = (logps * (mask & (pos <= shared))).sum(dim = 1)
+    rear = (logps * (mask & (pos > shared))).sum(dim = 1)
+    out = front + trainer.args.ld_alpha * rear
+    return out[:n], out[n:]
 
 
 def _run(trainer, model, batch):
@@ -395,6 +429,68 @@ def test_dpo_matches_trl(dpo_module, monkeypatch, case, reference):
         else:
             assert HiddenStatesLlama.hidden_calls == 0
     _assert_same(*results)
+
+
+def _explicit_batch(prompt, chosen, rejected):
+    def rows(seqs, left):
+        width = max(len(x) for x in seqs)
+        ids = torch.full((len(seqs), width), PAD, dtype = torch.long)
+        mask = torch.zeros((len(seqs), width), dtype = torch.long)
+        for i, x in enumerate(seqs):
+            sl = slice(width - len(x), width) if left else slice(0, len(x))
+            ids[i, sl] = torch.tensor(x)
+            mask[i, sl] = 1
+        return ids, mask
+
+    batch = {}
+    for key, seqs, left in (
+        ("prompt", prompt, True),
+        ("chosen", chosen, False),
+        ("rejected", rejected, False),
+    ):
+        batch[f"{key}_input_ids"], batch[f"{key}_attention_mask"] = rows(seqs, left)
+    return batch
+
+
+@pytest.mark.parametrize("padding_free", [False, True])
+def test_ld_dpo_prompt_longer_than_completion(dpo_module, monkeypatch, padding_free):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _explicit_batch(
+        prompt = [[5, 6, 7, 8, 9, 10], [11, 12, 13, 14, 15, 16]],
+        chosen = [[20, 21], [22, 23, 24]],
+        rejected = [[30, 31, 32], [33, 34]],
+    )
+    model = _model(0)
+    trainer = _dpo_trainer(
+        dpo_module, model, _model(1), fused = True, ld_alpha = 0.5, padding_free = padding_free
+    )
+    out = trainer.concatenated_forward(model, batch)
+    with torch.no_grad():
+        want_chosen, want_rejected = _trl1_ld_logps(trainer, model, batch)
+    torch.testing.assert_close(out["chosen_logps"], want_chosen, rtol = 1e-9, atol = 1e-9)
+    torch.testing.assert_close(out["rejected_logps"], want_rejected, rtol = 1e-9, atol = 1e-9)
+    (out["chosen_logps"] - out["rejected_logps"]).sum().backward()
+    assert model.lm_head.weight.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize("key", ["rpo_alpha", "sft"])
+def test_nll_keeps_completion_token_id_zero(dpo_module, monkeypatch, key):
+    monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
+    batch = _explicit_batch(
+        prompt = [[5, 6], [7, 8, 9]],
+        chosen = [[0, 21, 0], [0, 0]],
+        rejected = [[30], [31, 32]],
+    )
+    model = _model(0)
+    extra = dict(rpo_alpha = 0.5) if key == "rpo_alpha" else dict(loss_type = ["sigmoid", "sft"])
+    trainer = _dpo_trainer(dpo_module, model, _model(1), fused = True, **extra)
+    out = trainer.concatenated_forward(model, batch)
+    with torch.no_grad():
+        logps, mask = _completion_logps(trainer, model, batch)
+        n = logps.shape[0] // 2
+        want = -logps[:n][mask[:n]].mean()
+    assert torch.isfinite(out["nll_loss"])
+    torch.testing.assert_close(out["nll_loss"], want, rtol = 1e-9, atol = 1e-9)
 
 
 def test_dpo_policy_equals_reference_gives_log2(dpo_module, monkeypatch):
