@@ -12,7 +12,9 @@ import pytest
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 if not hasattr(diffusers, "AutoencoderKLLTX2Video"):
-    pytest.skip("diffusers without LTX-2", allow_module_level = True)
+    pytest.skip(
+        reason = "installed diffusers predates AutoencoderKLLTX2Video", allow_module_level = True
+    )
 mod = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_ltx2")
 
 from core.inference import diffusion_vae_fused as F  # noqa: E402
@@ -128,9 +130,8 @@ def test_resnet_residual_chunk_released_before_the_next_conv(monkeypatch, causal
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_LTX2_EARLY_WRITEBACK", "0")
     with torch.inference_mode():
         old = fast(x, causal = causal)
-    assert (
-        max(live_at_conv) == 1
-    )  # the old order keeps the previous chunk's residual through the next conv
+    # the old order keeps the previous chunk's residual alive through the next conv
+    assert max(live_at_conv) == 1
     residuals.clear(), live_at_conv.clear()
     monkeypatch.delenv("UNSLOTH_VAE_FUSED_LTX2_EARLY_WRITEBACK")
     F.ENGAGED.clear()
