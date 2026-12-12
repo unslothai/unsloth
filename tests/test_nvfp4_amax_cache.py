@@ -561,9 +561,6 @@ def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
 
 @pytest.mark.parametrize("use_per_tensor_scale", [True, False])
 def test_torchao_fallback_stack_compiles_per_expert(monkeypatch, use_per_tensor_scale):
-    # torchao < 0.18 rejects a 3-D stack with an (E, 1, 1) scale. The per-expert fallback must run under
-    # torch.compile as well (it used to fall through to the rejected 3-D call there). Old torchao is emulated
-    # on any version: to_nvfp4 refuses 3-D input.
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor
     from torchao.prototype.qat import NVFP4FakeQuantizeConfig
 

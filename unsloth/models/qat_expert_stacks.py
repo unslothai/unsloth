@@ -100,8 +100,7 @@ def _qdq_2d_or_3d(w, quantizer):
         w = w.contiguous()
         q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
         if q is None and w.dim() == 3 and _torchao_rejects_3d_scale():
-            # torchao < 0.18 rejects a 3-D stack with an (E, 1, 1) scale: quantize per expert. torch.compile
-            # traces the loop too (the expert count of a parameter is static); torchao 0.18+ takes one call.
+            # torchao < 0.18 rejects a 3-D (E, 1, 1) scale; torch.compile traces this loop (expert count is static).
             return torch.stack(
                 [
                     NVFP4Tensor.to_nvfp4(
