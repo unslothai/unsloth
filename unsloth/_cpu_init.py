@@ -804,8 +804,7 @@ def _cpu_cp_requested(args, kwargs) -> bool:
 
 
 def _cpu_ulysses_collate(collator, examples):
-    # Keep the stock collator and its label masking. A module-level partial also
-    # survives pickling in DataLoader workers using spawn.
+    # Module-level, not a closure: the partial over it must pickle for spawn DataLoader workers.
     from .utils.packing import _mask_padding_free_boundary_labels
 
     batch = type(collator).torch_call(collator, examples)
@@ -871,8 +870,6 @@ def _install_cpu_context_parallel():
         init(self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
         if manager is not None and manager.backend == "ulysses":
-            # TRL emits restarting position_ids but no document lengths for BFD packs and padding-free
-            # batches. Carry the lengths before CP shards position_ids and shifts the targets.
             collator = getattr(self, "data_collator", None)
             config = getattr(self, "args", None)
             bfd = getattr(config, "packing", False) and getattr(
@@ -888,8 +885,7 @@ def _install_cpu_context_parallel():
                     and type(collator) is DataCollatorForLanguageModeling
                     and "torch_call" not in vars(collator)
                 ):
-                    # TRL >= 1.x keeps BFD rows apart for attention-only models; Ulysses takes one
-                    # flattened row with document lengths, as the GPU route's packing does.
+                    # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
                     collator.padding_free = True
                     collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
         if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
