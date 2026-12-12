@@ -4511,6 +4511,7 @@ _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
     ("nvtx_ranges", "UNSLOTH_NVTX"),
+    ("fp8_experts_keep_sm80", "UNSLOTH_FP8_EXPERTS_KEEP_SM80"),
 )
 
 

@@ -736,6 +736,14 @@ class TrainingStartRequest(BaseModel):
             "unless a profiler is attached"
         ),
     )
+    fp8_experts_keep_sm80: bool = Field(
+        False,
+        description = (
+            "On an A100 / A10 / RTX 30xx (sm80 / sm86), keep the routed experts of a block-FP8 MoE checkpoint in "
+            "FP8 for LoRA instead of dequantizing them to 16-bit (UNSLOTH_FP8_EXPERTS_KEEP_SM80). Saves memory but "
+            "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")

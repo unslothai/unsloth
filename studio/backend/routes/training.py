@@ -2696,6 +2696,7 @@ async def _admit_training_request(
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
         "nvtx_ranges": request.nvtx_ranges,
+        "fp8_experts_keep_sm80": request.fp8_experts_keep_sm80,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
