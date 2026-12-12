@@ -18,6 +18,7 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS claw_inbound (
         id TEXT PRIMARY KEY,
         update_key TEXT NOT NULL UNIQUE,
+        bot_id INTEGER,
         chat_id INTEGER NOT NULL,
         message_id INTEGER,
         text TEXT NOT NULL DEFAULT '',
@@ -71,6 +72,12 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(claw_inbound)")}
+    if "bot_id" not in columns:
+        conn.execute("ALTER TABLE claw_inbound ADD COLUMN bot_id INTEGER")
+
+
 @contextmanager
 def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     from storage import studio_db
@@ -78,6 +85,7 @@ def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     try:
         for statement in _SCHEMA:
             conn.execute(statement)
+        _migrate(conn)
         conn.commit()
         if begin:
             conn.execute(begin)
@@ -140,6 +148,7 @@ def _inbound_from_row(row: sqlite3.Row) -> dict:
 
 def add_inbound(
     update_key: str,
+    bot_id: Optional[int],
     chat_id: int,
     message_id: Optional[int],
     text: str,
@@ -152,11 +161,13 @@ def add_inbound(
     with connect() as conn:
         try:
             conn.execute(
-                "INSERT INTO claw_inbound (id, update_key, chat_id, message_id, text, files_json,"
-                " reply_to_json, sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO claw_inbound (id, update_key, bot_id, chat_id, message_id, text,"
+                " files_json, reply_to_json, sent_at, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     inbound_id,
                     update_key,
+                    bot_id,
                     chat_id,
                     message_id,
                     text,
@@ -172,12 +183,35 @@ def add_inbound(
     return _inbound_from_row(row)
 
 
-def queued_inbound() -> list[dict]:
+def queued_inbound(bot_id: Optional[int], chat_id: int) -> list[dict]:
+    """Queued messages received by this bot from this chat; another pairing's are never answered."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM claw_inbound WHERE status = 'queued' ORDER BY sent_at, created_at"
+            "SELECT * FROM claw_inbound WHERE status = 'queued' AND bot_id IS ? AND chat_id = ?"
+            " ORDER BY sent_at, created_at",
+            (bot_id, chat_id),
         ).fetchall()
     return [_inbound_from_row(row) for row in rows]
+
+
+def requeue_failed(
+    bot_id: Optional[int],
+    chat_id: int,
+    limit: int = 5,
+) -> int:
+    """/retry: the latest failed messages of this pairing go back to the queue for a new answer."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM claw_inbound WHERE status = 'failed' AND bot_id IS ? AND chat_id = ?"
+            " ORDER BY created_at DESC LIMIT ?",
+            (bot_id, chat_id, limit),
+        ).fetchall()
+        # A new answer, not the old one again: forget the turn that failed to deliver.
+        conn.executemany(
+            "UPDATE claw_inbound SET status = 'queued', turn_id = NULL WHERE id = ?",
+            [(row["id"],) for row in rows],
+        )
+    return len(rows)
 
 
 def mark_inbound(
@@ -400,6 +434,33 @@ def create_run(job_id: str, source: str, scheduled_for: Optional[int], status: s
     return _run_from_row(row)
 
 
+def request_run(job_id: str) -> Optional[dict]:
+    """Queue a manual run; None when the job already has one queued or running."""
+    with connect("BEGIN IMMEDIATE") as conn:
+        busy = conn.execute(
+            "SELECT 1 FROM claw_job_runs WHERE job_id = ? AND status IN ('queued', 'running')",
+            (job_id,),
+        ).fetchone()
+        if busy:
+            return None
+        run_id = str(uuid.uuid4())
+        conn.execute(
+            "INSERT INTO claw_job_runs (id, job_id, source, status, created_at)"
+            " VALUES (?, ?, 'manual', 'queued', ?)",
+            (run_id, job_id, now_ms()),
+        )
+        row = conn.execute("SELECT * FROM claw_job_runs WHERE id = ?", (run_id,)).fetchone()
+    return _run_from_row(row)
+
+
+def queued_runs() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM claw_job_runs WHERE status = 'queued' ORDER BY created_at"
+        ).fetchall()
+    return [_run_from_row(row) for row in rows]
+
+
 def start_run(run_id: str, thread_id: Optional[str]) -> None:
     with connect() as conn:
         conn.execute(
@@ -463,7 +524,7 @@ def fail_interrupted_runs() -> int:
     with connect() as conn:
         cur = conn.execute(
             "UPDATE claw_job_runs SET status = 'failed', error_code = 'interrupted',"
-            " finished_at = ? WHERE status IN ('queued', 'running')",
+            " finished_at = ? WHERE status = 'running'",
             (now_ms(),),
         )
         return cur.rowcount

@@ -57,12 +57,12 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _write_private(path: Path, data: str, mode: int) -> None:
-    """Atomic write (temp file, fsync, rename) at the given mode."""
+def _write_private(path: Path, data: str) -> None:
+    """Atomic write (temp file, fsync, rename). mkstemp creates the file readable by its owner
+    only (0600 on POSIX), and the rename keeps that; no chmod, which Windows Pythons lack."""
     path.parent.mkdir(parents = True, exist_ok = True)
     fd, tmp = tempfile.mkstemp(prefix = f".{path.name}.", dir = str(path.parent))
     try:
-        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding = "utf-8") as handle:
             handle.write(data)
             handle.flush()
@@ -98,7 +98,7 @@ def load_config(home: Optional[Path] = None) -> dict:
 def save_config(config: dict, home: Optional[Path] = None) -> Path:
     home = home or claw_home()
     path = home / CONFIG_FILE
-    _write_private(path, json.dumps(config, indent = 2, ensure_ascii = False) + "\n", 0o600)
+    _write_private(path, json.dumps(config, indent = 2, ensure_ascii = False) + "\n")
     return path
 
 
@@ -118,7 +118,7 @@ def load_token(home: Optional[Path] = None) -> Optional[str]:
 def save_token(token: str, home: Optional[Path] = None) -> Path:
     home = home or claw_home()
     path = home / SECRETS_FILE
-    _write_private(path, json.dumps({"telegram_bot_token": token.strip()}) + "\n", 0o600)
+    _write_private(path, json.dumps({"telegram_bot_token": token.strip()}) + "\n")
     return path
 
 

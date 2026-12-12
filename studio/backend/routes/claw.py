@@ -81,7 +81,6 @@ async def claw_start(
         return await _service(request).start(
             lease_id = payload.lease_id,
             owner_subject = current_subject,
-            base_url = str(request.base_url),
             model = payload.model,
             full_access = payload.full_access,
         )

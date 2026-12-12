@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -104,7 +105,7 @@ def seed_templates() -> list[str]:
     for name, text in TEMPLATES.items():
         path = root / name
         if not path.exists():
-            _write_private(path, text, 0o600)
+            _write_private(path, text)
             created.append(name)
     (root / "jobs").mkdir(exist_ok = True)
     return created
@@ -156,7 +157,7 @@ def _append_under(path: Path, heading: str, lines: list[str]) -> None:
         section = text[start:end].rstrip("\n")
         tail = "\n" + text[end:].lstrip("\n") if following else ""
         text = text[:start] + section + "\n" + block + "\n" + tail
-    _write_private(path, text, 0o600)
+    _write_private(path, text)
 
 
 def remember(fact: str, now: Optional[datetime] = None) -> tuple[bool, int]:
@@ -177,15 +178,7 @@ def append_history(entry: str) -> None:
     if not entry:
         return
     previous = path.read_text(encoding = "utf-8") if path.exists() else "# History\n"
-    _write_private(path, previous.rstrip("\n") + "\n\n" + entry + "\n", 0o600)
-    mirror = workspace_dir()
-    if mirror:
-        try:
-            (Path(mirror) / HISTORY_FILE).write_text(
-                path.read_text(encoding = "utf-8"), encoding = "utf-8"
-            )
-        except OSError:
-            pass
+    _write_private(path, previous.rstrip("\n") + "\n\n" + entry + "\n")
 
 
 # --- heartbeat ---------------------------------------------------------------------------------
@@ -225,7 +218,7 @@ def heartbeat_add(task: str) -> str:
         return "Error: task is empty."
     path = home() / HEARTBEAT_FILE
     if not path.exists():
-        _write_private(path, TEMPLATES[HEARTBEAT_FILE], 0o600)
+        _write_private(path, TEMPLATES[HEARTBEAT_FILE])
     if task in heartbeat_tasks():
         return f"Already active: {task}"
     _insert_in_section(path, "Active", f"- [ ] {task}")
@@ -263,7 +256,7 @@ def heartbeat_done(task: str, now: Optional[datetime] = None) -> str:
         if match and match.group(1) == " " and match.group(2) == chosen:
             del lines[index]
             break
-    _write_private(path, "\n".join(lines) + "\n", 0o600)
+    _write_private(path, "\n".join(lines) + "\n")
     stamp = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
     _insert_in_section(path, "Done", f"- [x] {chosen} (done {stamp})")
     return f"Marked done: {chosen}"
@@ -281,7 +274,7 @@ def _insert_in_section(path: Path, heading: str, line: str) -> None:
         body = text[match.end() : end].rstrip("\n")
         tail = text[end:]
         text = text[: match.end()] + body + "\n" + line + "\n" + ("\n" + tail if tail else "")
-    _write_private(path, text, 0o600)
+    _write_private(path, text)
 
 
 # --- jobs --------------------------------------------------------------------------------------
@@ -308,7 +301,7 @@ def write_job_goal(
 ) -> None:
     path = job_dir(slug) / "JOB.md"
     focus_text = (focus or "").strip() or "(none)"
-    _write_private(path, f"{goal.strip()}\n\n## Focus\n{focus_text}\n", 0o600)
+    _write_private(path, f"{goal.strip()}\n\n## Focus\n{focus_text}\n")
 
 
 def read_job_goal(slug: str) -> tuple[str, str]:
@@ -338,7 +331,7 @@ def write_job_state(slug: str, state: str) -> None:
             os.replace(current, directory / "STATE.prev.md")
         except OSError:
             pass
-    _write_private(current, (state or "").strip() + "\n", 0o600)
+    _write_private(current, (state or "").strip() + "\n")
 
 
 def log_job_run(slug: str, line: str) -> None:
@@ -366,6 +359,85 @@ def remove_job_files(slug: str) -> None:
 
 
 # --- the Claw project (tool workspace) ---------------------------------------------------------
+
+
+def write_new_file(rel: str, data: bytes) -> str:
+    """Create `rel` inside the workspace without following a link at any step and without
+    replacing anything: a taken name becomes name-1, name-2... Returns the path written.
+
+    The workspace is writable by sandboxed tools, so the backend never writes there by a plain
+    path (a planted symlink would redirect it); this is edit_file's confined create."""
+    import posixpath
+
+    from core.inference import file_history
+
+    root = workspace_dir()
+    if not root:
+        raise OSError("no workspace")
+    root = os.path.realpath(root)
+    folder, name = posixpath.split(rel)
+    stem, ext = os.path.splitext(name)
+    flags = (
+        os.O_CREAT
+        | os.O_EXCL
+        | os.O_WRONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    for attempt in range(1000):
+        candidate = name if attempt == 0 else f"{stem}-{attempt}{ext}"
+        target = posixpath.join(folder, candidate) if folder else candidate
+        dir_fd, leaf, _full = file_history._open_parent(root, target, create_dirs = True)
+        try:
+            try:
+                if dir_fd is not None:
+                    fd = os.open(leaf, flags, 0o644, dir_fd = dir_fd)
+                else:
+                    fd = os.open(leaf, flags, 0o644)
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            return target
+        finally:
+            if dir_fd is not None:
+                os.close(dir_fd)
+    raise OSError(f"no free name for {rel}")
+
+
+def read_file(rel: str, limit: int) -> Optional[bytes]:
+    """A workspace file's bytes, or None past `limit`. Links are never followed where the OS
+    allows (see write_new_file); elsewhere the opened file's real location must be inside."""
+    from core.inference import file_history
+    from utils.paths.path_utils import _opened_path
+
+    root = workspace_dir()
+    if not root:
+        raise OSError("no workspace")
+    root = os.path.realpath(root)
+    dir_fd, leaf, full = file_history._open_parent(root, rel, create_dirs = False)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(leaf, flags, dir_fd = dir_fd) if dir_fd is not None else os.open(leaf, flags)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        if dir_fd is None:
+            real = _opened_path(handle.fileno())
+            if real is None:
+                # By name, so it must still be the file that was opened.
+                real = os.path.realpath(full)
+                same = os.stat(real)
+                if (same.st_dev, same.st_ino) != (info.st_dev, info.st_ino):
+                    raise OSError("the file changed while it was opened")
+            if not Path(real).is_relative_to(root):
+                raise OSError("outside the workspace")
+        data = handle.read(limit + 1)
+    return None if len(data) > limit else data
 
 
 def ensure_project() -> dict:

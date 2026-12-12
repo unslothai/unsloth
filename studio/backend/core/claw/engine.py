@@ -129,6 +129,7 @@ async def run_turn(
     extra_fields: Optional[dict] = None,
     private_attrs: Optional[dict] = None,
     sampling: Optional[dict] = None,
+    claw_context: Any = None,
 ) -> TurnResult:
     """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed."""
     from fastapi import HTTPException
@@ -248,7 +249,15 @@ async def run_turn(
                         and int(getattr(reply, "status_code", 200)) < 400,
                     )
 
-            producer = asyncio.ensure_future(produce())
+            from core.claw import tools as claw_tools
+
+            # The task copies the context it is created in: only this request offers and runs
+            # the claw's tools.
+            token = claw_tools.activate(claw_context)
+            try:
+                producer = asyncio.ensure_future(produce())
+            finally:
+                claw_tools.deactivate(token)
             while not (await asyncio.wait({producer}, timeout = max(0.05, time_left())))[0]:
                 if not time_left():
                     raise TurnFailed(

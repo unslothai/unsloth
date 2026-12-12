@@ -58,14 +58,27 @@ def test_config_api_base_env_override(monkeypatch):
 
 
 def test_inbound_dedupes_redelivered_updates():
-    first = store.add_inbound("tg:1:10", 1, 10, "hi", [], None, 1000)
+    first = store.add_inbound("tg:7:10", 7, 1, 10, "hi", [], None, 1000)
     assert first is not None
-    assert store.add_inbound("tg:1:10", 1, 10, "hi", [], None, 1000) is None
-    assert [row["text"] for row in store.queued_inbound()] == ["hi"]
+    assert store.add_inbound("tg:7:10", 7, 1, 10, "hi", [], None, 1000) is None
+    assert [row["text"] for row in store.queued_inbound(7, 1)] == ["hi"]
     store.mark_inbound([first["id"]], "running")
-    assert store.queued_inbound() == []
+    assert store.queued_inbound(7, 1) == []
     assert store.requeue_running_inbound() == 1
-    assert len(store.queued_inbound()) == 1
+    assert len(store.queued_inbound(7, 1)) == 1
+
+
+def test_inbound_is_scoped_to_the_pairing():
+    mine = store.add_inbound("tg:7:1", 7, 1, 1, "mine", [], None, 1000)
+    other_chat = store.add_inbound("tg:7:2", 7, 2, 2, "other chat", [], None, 1001)
+    other_bot = store.add_inbound("tg:8:1", 8, 1, 1, "other bot", [], None, 1002)
+    assert [row["text"] for row in store.queued_inbound(7, 1)] == ["mine"]
+    for row in (mine, other_chat, other_bot):
+        store.mark_inbound([row["id"]], "failed", "turn-1")
+    assert store.requeue_failed(7, 2) == 1
+    assert [row["text"] for row in store.queued_inbound(7, 2)] == ["other chat"]
+    assert store.queued_inbound(7, 2)[0]["turnId"] is None  # answered anew, not from the old turn
+    assert store.queued_inbound(7, 1) == [] and store.queued_inbound(8, 1) == []
 
 
 def test_job_tool_add_update_pause_resume_delete():
@@ -97,9 +110,9 @@ def test_job_tool_add_update_pause_resume_delete():
     assert store.get_job("morning-news")["deliver"] == "always"
     assert "paused" in jobs.manage({"action": "disable", "name": "morning-news"}, tz)
     assert not store.get_job("morning-news")["enabled"]
-    assert "resumed" in jobs.manage({"action": "enable", "name": "dailyquote"}, tz)
+    assert "resumed" in jobs.manage({"action": "enable", "name": "morning-news"}, tz)
     assert "will run now" in jobs.manage({"action": "run_now", "name": "morning-news"}, tz)
-    assert store.get_job("morning-news")["nextRunAt"] <= store.now_ms()
+    assert [run["source"] for run in store.queued_runs()] == ["manual"]
     listing = jobs.manage({"action": "list"}, tz)
     assert listing.startswith("morning-news: daily 09:00")
     assert "deleted" in jobs.manage({"action": "remove", "name": "morning-news"}, tz)
@@ -141,29 +154,22 @@ def test_due_jobs_skip_a_job_already_running():
     assert store.last_run(job["id"])["outcome"] == "nothing"
 
 
-def test_claw_tools_offered_only_to_registered_threads(ws):
-    thread = str(uuid.uuid4())
-    assert tools.offered(thread) is None
-    assert tools.execute("remember", {"fact": "x"}, thread) is None
-    tools.register(thread, _context(ws))
+def test_claw_tools_offered_only_inside_a_claw_request(ws):
+    assert tools.offered() is None
+    assert tools.execute("remember", {"fact": "x"}) is None
+    token = tools.activate(_context(ws))
     try:
-        names = [t["function"]["name"] for t in tools.offered(thread)]
+        names = [t["function"]["name"] for t in tools.offered()]
         assert names == ["send_file", "remember", "job", "heartbeat", "claw_status"]
-        assert "not available" in tools.execute(
-            "job_done", {"notify": True, "message": "x"}, thread
-        )
+        assert "not available" in tools.execute("job_done", {"notify": True, "message": "x"})
     finally:
-        tools.unregister(thread)
-    job_thread = str(uuid.uuid4())
-    tools.register(job_thread, _context(ws, kind = "job", slug = "s"))
+        tools.deactivate(token)
+    token = tools.activate(_context(ws, kind = "job", slug = "s"))
     try:
-        assert [t["function"]["name"] for t in tools.offered(job_thread)] == [
-            "send_file",
-            "job_done",
-        ]
-        assert "not available" in tools.execute("job", {"action": "list"}, job_thread)
+        assert [t["function"]["name"] for t in tools.offered()] == ["send_file", "job_done"]
+        assert "not available" in tools.execute("job", {"action": "list"})
     finally:
-        tools.unregister(job_thread)
+        tools.deactivate(token)
 
 
 def _png(path: Path, colours: bool) -> None:
@@ -178,61 +184,59 @@ def _png(path: Path, colours: bool) -> None:
 
 def test_send_file_containment_and_flat_image_guard(ws, tmp_path):
     context = _context(ws)
-    thread = str(uuid.uuid4())
-    tools.register(thread, context)
+    token = tools.activate(context)
     try:
         _png(ws / "out" / "good.png", colours = True)
-        result = tools.execute("send_file", {"path": "out/good.png", "caption": "a plot"}, thread)
+        result = tools.execute("send_file", {"path": "out/good.png", "caption": "a plot"})
         assert result.startswith("Queued out/good.png (photo")
-        assert context.files == [
-            {"path": str((ws / "out" / "good.png").resolve()), "caption": "a plot"}
-        ]
-        assert "Already queued" in tools.execute("send_file", {"file": "out/good.png"}, thread)
+        [queued] = context.files
+        assert queued["caption"] == "a plot" and queued["source"] == "out/good.png"
+        # The upload reads a private copy outside the workspace, not the workspace file.
+        staged = Path(queued["path"])
+        assert ws.resolve() not in staged.resolve().parents
+        assert staged.read_bytes() == (ws / "out" / "good.png").read_bytes()
+        assert "Already queued" in tools.execute("send_file", {"file": "out/good.png"})
         _png(ws / "out" / "red.png", colours = False)
-        refused = tools.execute("send_file", {"path": "out/red.png"}, thread)
+        refused = tools.execute("send_file", {"path": "out/red.png"})
         assert refused.startswith("Not sent") and "#ff0000" in refused
-        assert tools.execute("send_file", {"path": "out/red.png"}, thread).startswith("Queued")
+        assert tools.execute("send_file", {"path": "out/red.png"}).startswith("Queued")
         outside = tmp_path / "secret.txt"
         outside.write_text("x")
-        blocked = tools.execute("send_file", {"path": str(outside)}, thread)
+        blocked = tools.execute("send_file", {"path": str(outside)})
         assert "outside the workspace" in blocked and "cp" in blocked
-        escape = tools.execute("send_file", {"path": "../secret.txt"}, thread)
+        escape = tools.execute("send_file", {"path": "../secret.txt"})
         assert "outside the workspace" in escape
-        missing = tools.execute("send_file", {"path": "out/nope.png"}, thread)
+        missing = tools.execute("send_file", {"path": "out/nope.png"})
         assert "does not exist" in missing and "out/good.png" in missing
         (ws / "link.txt").symlink_to(outside)
-        assert "outside the workspace" in tools.execute("send_file", {"path": "link.txt"}, thread)
+        assert "outside the workspace" in tools.execute("send_file", {"path": "link.txt"})
     finally:
-        tools.unregister(thread)
+        tools.deactivate(token)
 
 
-def test_send_file_full_access_copies_outside_files_in(ws, tmp_path):
+def test_send_file_full_access_sends_outside_files(ws, tmp_path):
     context = _context(ws, full_access = True)
-    thread = str(uuid.uuid4())
-    tools.register(thread, context)
+    token = tools.activate(context)
     try:
         outside = tmp_path / "report.pdf"
         outside.write_bytes(b"%PDF-1.4 test")
-        assert tools.execute("send_file", {"path": str(outside)}, thread).startswith("Queued")
-        assert Path(context.files[0]["path"]) == (ws / "out" / "report.pdf").resolve()
+        assert tools.execute("send_file", {"path": str(outside)}).startswith("Queued")
+        assert Path(context.files[0]["path"]).read_bytes() == b"%PDF-1.4 test"
     finally:
-        tools.unregister(thread)
+        tools.deactivate(token)
 
 
 def test_remember_appends_under_inbox_and_dedupes(ws):
     workspace.seed_templates()
-    thread = str(uuid.uuid4())
-    tools.register(thread, _context(ws))
+    token = tools.activate(_context(ws))
     try:
-        assert tools.execute("remember", {"fact": "Prefers English, no emoji."}, thread).startswith(
-            "Saved"
-        )
+        assert tools.execute("remember", {"fact": "Prefers English, no emoji."}).startswith("Saved")
         assert (
-            tools.execute("remember", {"text": "Prefers English, no emoji."}, thread)
+            tools.execute("remember", {"text": "Prefers English, no emoji."})
             == "Already in memory."
         )
     finally:
-        tools.unregister(thread)
+        tools.deactivate(token)
     text = (workspace.home() / "MEMORY.md").read_text()
     inbox = text.split("## Inbox", 1)[1]
     assert inbox.count("Prefers English, no emoji.") == 1
@@ -240,21 +244,18 @@ def test_remember_appends_under_inbox_and_dedupes(ws):
 
 def test_job_done_writes_state_once(ws):
     context = _context(ws, kind = "job", slug = "price-watch")
-    thread = str(uuid.uuid4())
-    tools.register(thread, context)
+    token = tools.activate(context)
     try:
-        assert "message is required" in tools.execute("job_done", {"notify": True}, thread)
+        assert "message is required" in tools.execute("job_done", {"notify": True})
         ok = tools.execute(
-            "job_done", {"notify": "false", "message": "", "state": "Checked up to 1e9."}, thread
+            "job_done", {"notify": "false", "message": "", "state": "Checked up to 1e9."}
         )
         assert ok.startswith("Recorded")
         assert context.job_done == {"notify": False, "message": "", "state": "Checked up to 1e9."}
         assert workspace.read_job_state("price-watch") == "Checked up to 1e9."
-        assert "already called" in tools.execute(
-            "job_done", {"notify": True, "message": "x"}, thread
-        )
+        assert "already called" in tools.execute("job_done", {"notify": True, "message": "x"})
     finally:
-        tools.unregister(thread)
+        tools.deactivate(token)
     workspace.write_job_state("price-watch", "second")
     assert (
         workspace.job_dir("price-watch") / "STATE.prev.md"
@@ -452,3 +453,136 @@ def test_replayed_tool_calls_are_verbatim_and_valid_json():
     assert [m["role"] for m in replay] == ["assistant", "tool", "tool", "tool", "assistant"]
     assert replay[1]["content"] == "y" * 5000 and replay[2]["content"] == "a b"
     assert replay[3]["content"] == "(no output)"
+
+
+def test_send_file_sends_what_was_checked_even_if_swapped_afterwards(ws, tmp_path):
+    """The agent may replace a queued file with a link to a secret before the upload."""
+    context = _context(ws)
+    token = tools.activate(context)
+    try:
+        (ws / "out" / "report.txt").write_text("the real report")
+        assert tools.execute("send_file", {"path": "out/report.txt"}).startswith("Queued")
+        secret = tmp_path / "secret.txt"
+        secret.write_text("TOKEN")
+        (ws / "out" / "report.txt").unlink()
+        (ws / "out" / "report.txt").symlink_to(secret)
+        assert Path(context.files[0]["path"]).read_text() == "the real report"
+    finally:
+        tools.deactivate(token)
+
+
+def test_claw_tools_need_the_claw_request_context(ws):
+    """A request naming a claw thread id gets nothing: only the claw's own request has the context."""
+    assert tools.offered() is None
+    assert tools.execute("send_file", {"path": "out/x.png"}) is None
+    assert tools.execute("remember", {"fact": "x"}) is None
+
+
+def test_job_names_must_match_exactly():
+    tz = "UTC"
+    jobs.manage(
+        {"action": "add", "name": "morning-news", "schedule": "daily 09:00", "goal": "news"}, tz
+    )
+    for action in ("delete", "pause", "update"):
+        reply = jobs.manage({"action": action, "name": "morning-nwes", "focus": "x"}, tz)
+        assert reply.startswith("Error: No job named 'morning-nwes'. Did you mean 'morning-news'?")
+    job = store.get_job("morning-news")
+    assert job is not None and job["enabled"]
+
+
+def test_run_queues_a_manual_run_even_when_paused():
+    tz = "UTC"
+    jobs.manage({"action": "add", "name": "price-watch", "schedule": "every 1h", "goal": "search"}, tz)
+    jobs.manage({"action": "pause", "name": "price-watch"}, tz)
+    before = store.get_job("price-watch")
+    reply = jobs.manage({"action": "run", "name": "price-watch"}, tz)
+    assert "will run now" in reply and "stays paused" in reply
+    queued = store.queued_runs()
+    assert [run["source"] for run in queued] == ["manual"]
+    assert "already running" in jobs.manage({"action": "run", "name": "price-watch"}, tz)
+    after = store.get_job("price-watch")
+    assert after["nextRunAt"] == before["nextRunAt"] and not after["enabled"]
+
+
+def test_private_writes_work_without_fchmod(monkeypatch):
+    """Windows Pythons before 3.13 have no os.fchmod."""
+    monkeypatch.delattr(os, "fchmod", raising = False)
+    path = claw_config.save_token("123:abc")
+    assert claw_config.load_token() == "123:abc"
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def _pdf_bytes(text: str) -> bytes:
+    import fitz
+
+    document = fitz.open()
+    document.new_page().insert_text((72, 72), text)
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+def test_uploads_never_replace_workspace_files(ws, monkeypatch):
+    from core.claw import service as claw_service
+
+    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
+    (ws / "inbox" / "d").mkdir(parents = True)
+    (ws / "inbox" / "d" / "report.pdf.txt").write_text("the owner's notes")
+    (ws / "inbox" / "d" / "report.pdf").write_text("an older upload")
+    saved = workspace.write_new_file("inbox/d/report.pdf", _pdf_bytes("quarterly numbers"))
+    assert saved == "inbox/d/report-1.pdf"
+    info = claw_service._describe_file(saved, (ws / saved).read_bytes(), "application/pdf")
+    assert (ws / "inbox" / "d" / "report.pdf.txt").read_text() == "the owner's notes"
+    assert (ws / "inbox" / "d" / "report.pdf").read_text() == "an older upload"
+    text_path = info["note"].split("Its text is in ")[1].split(".txt")[0] + ".txt"
+    assert text_path == "inbox/d/report-1.pdf.txt"
+    assert "quarterly numbers" in (ws / text_path).read_text()
+
+
+def test_backend_workspace_writes_and_reads_do_not_follow_links(ws, tmp_path, monkeypatch):
+    from core.claw import service as claw_service
+
+    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(b"\x89PNG private")
+    # A tool planted links: a folder link and a file link inside the workspace.
+    (ws / "inbox").symlink_to(outside, target_is_directory = True)
+    with pytest.raises(OSError):
+        workspace.write_new_file("inbox/d/a.txt", b"x")
+    assert sorted(p.name for p in outside.iterdir()) == ["secret.png"]
+    (ws / "pics").mkdir()
+    (ws / "pics" / "a.txt").symlink_to(outside / "secret.png")
+    assert workspace.write_new_file("pics/a.txt", b"new") == "pics/a-1.txt"
+    assert (outside / "secret.png").read_bytes() == b"\x89PNG private"
+    (ws / "pics" / "photo.png").symlink_to(outside / "secret.png")
+    with pytest.raises(OSError):
+        workspace.read_file("pics/photo.png", 1 << 20)
+    parts = claw_service._with_images(
+        "look", [{"path": "pics/photo.png", "mime": "image/png"}], str(ws)
+    )
+    assert parts == [{"type": "text", "text": "look"}]
+
+
+def test_history_stays_out_of_the_workspace(ws, monkeypatch):
+    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
+    (ws / workspace.HISTORY_FILE).symlink_to(ws.parent / "elsewhere.md")
+    workspace.append_history("- 2026-12-12: talked about the GPU cluster")
+    assert not (ws.parent / "elsewhere.md").exists()
+    assert "GPU cluster" in (workspace.home() / workspace.HISTORY_FILE).read_text()
+
+
+def test_workspace_read_checks_the_opened_file_without_nofollow(ws, tmp_path, monkeypatch):
+    """Where the OS has no O_NOFOLLOW (Windows), the opened file must still be inside."""
+    from core.inference import file_history
+
+    monkeypatch.setattr(workspace, "workspace_dir", lambda: str(ws))
+    monkeypatch.setattr(file_history, "DIR_FD_WALK", False)
+    monkeypatch.delattr(os, "O_NOFOLLOW")
+    (tmp_path / "private.png").write_bytes(b"private")
+    (ws / "pics").mkdir()
+    (ws / "pics" / "photo.png").symlink_to(tmp_path / "private.png")
+    (ws / "pics" / "mine.png").write_bytes(b"mine")
+    with pytest.raises(OSError):
+        workspace.read_file("pics/photo.png", 1 << 20)
+    assert workspace.read_file("pics/mine.png", 1 << 20) == b"mine"

@@ -14,15 +14,15 @@ import mimetypes
 import threading
 import time
 import uuid
-from pathlib import Path
-from typing import Any, Optional
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
 from core.claw import config as claw_config
 from core.claw import jobs, memory, prompt, store, workspace
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling, run_turn
-from core.claw.tools import ClawContext, register, unregister
+from core.claw.tools import ClawContext
 
 logger = get_logger(__name__)
 
@@ -32,6 +32,8 @@ OFFSET_STATE_KEY = "telegram_offset"
 LEASE_STATE_KEY = "lease"
 BOUNDARY_PREFIX = "boundary:"
 USAGE_PREFIX = "usage:"
+OUTBOX_KEY = "outbox"
+OUTBOX_RETRY_S = 20.0
 LAST_INBOUND_KEY = "last_inbound_ms"
 
 WATCHDOG_S = 120.0
@@ -84,7 +86,6 @@ class ClawService:
         self.bot_username = ""
         self.bot_id: Optional[int] = None
         self.owner_subject = ""
-        self.base_url = ""
         self.full_access = False
         self.last_error: Optional[str] = None
         self.strangers = 0
@@ -97,6 +98,8 @@ class ClawService:
         self._turn_active = False
         self._stop_requested = False
         self._background: set[asyncio.Task] = set()
+        self._outbox_lock = asyncio.Lock()
+        self._outbox_tried = 0.0
         self._turn_started = 0.0
         self._turn_acked = False
         self._events: collections.deque = collections.deque(maxlen = 500)
@@ -203,7 +206,6 @@ class ClawService:
         *,
         lease_id: str,
         owner_subject: str,
-        base_url: str,
         model: Optional[str] = None,
         full_access: bool = False,
     ) -> dict:
@@ -243,7 +245,6 @@ class ClawService:
             self.bot_username = me.get("username") or ""
             self.bot_id = me.get("id")
             self.owner_subject = owner_subject
-            self.base_url = base_url.rstrip("/")
             self.full_access = bool(full_access) or config.get("access") == "full"
             if model:
                 self.config["model"] = model
@@ -367,30 +368,176 @@ class ClawService:
             self.last_error = claw_config.redact(str(exc), self.token)
             self.emit("error", f"Could not send a notice: {self.last_error}")
 
-    async def deliver(self, text: str, files: list[dict], source: str) -> bool:
-        """Send markdown text then files to the owner; True when everything went out."""
+    async def deliver(
+        self,
+        text: str,
+        files: list[dict],
+        source: str,
+        inbound_ids: Optional[list[str]] = None,
+        job: Optional[dict] = None,
+    ) -> bool:
+        """Queue a message for the owner and send it; True when all of it went out now."""
+        entry_id = await self.enqueue(text, files, source, inbound_ids, job)
+        return (await self.flush_outbox()).get(entry_id) == "sent"
+
+    async def enqueue(
+        self,
+        text: str,
+        files: list[dict],
+        source: str,
+        inbound_ids: Optional[list[str]] = None,
+        job: Optional[dict] = None,
+    ) -> str:
+        """Record a message for the owner before anything is sent, so a crash or a Telegram
+        outage never loses it. It is bound to the bot and chat it was written for, split into
+        the chunks Telegram will receive, and sent in order with each chunk and file recorded as
+        it is accepted, so a retry neither repeats nor skips anything."""
+        from core.claw.telegram_format import render_chunks
+
+        entry = {
+            "id": str(uuid.uuid4()),
+            "source": source,
+            "bot_id": self.bot_id,
+            "chat_id": self.owner_chat,
+            "chunks": render_chunks(text) if text.strip() else [],
+            "chunks_sent": 0,
+            "files": [{**item, "sent": False} for item in files],
+            "inbound_ids": list(inbound_ids or []),
+            # A job finding: {"id", "delivered", "previous"} for undoing its repeat check if
+            # Telegram refuses it.
+            **({"job": job} if job else {}),
+        }
+        async with self._outbox_lock:
+            outbox = await asyncio.to_thread(store.get_state, OUTBOX_KEY, [])
+            outbox.append(entry)
+            await asyncio.to_thread(store.set_state, OUTBOX_KEY, outbox)
+        await self._settle_inbound(entry, "undelivered")
+        return entry["id"]
+
+    async def _settle_inbound(self, entry: dict, status: str) -> None:
+        if entry.get("inbound_ids"):
+            await asyncio.to_thread(store.mark_inbound, entry["inbound_ids"], status)
+
+    async def _send_entry(self, entry: dict, save: Callable[[], Any]) -> str:
+        """Send what is still unsent, recording each step Telegram accepts at once (each text
+        chunk, each upload, each caption overflow chunk), so a retry neither repeats nor skips
+        one. Returns 'sent', 'waiting' (Telegram is unreachable: try again later), 'refused'
+        (Telegram rejected part of the content; the rest still went out) or 'dropped' (written
+        for a bot or chat that is no longer paired)."""
+        from core.claw.telegram_format import render_chunks
+
         if self.client is None:
-            return False
-        ok = True
-        if text.strip():
+            return "waiting"
+        if entry.get("bot_id") != self.bot_id or entry.get("chat_id") != self.owner_chat:
+            return "dropped"
+        if await self._send_chunks(entry, entry, "chunks", "chunks_sent", "the text", save):
+            return "waiting"
+        for item in entry.get("files") or []:
+            name = Path(item["path"]).name
+            if not item.get("sent"):
+                overflow = ""
+                if not Path(item["path"]).exists():
+                    self._refused(entry, f"{name} is no longer available")
+                else:
+                    try:
+                        _, overflow = await self.client.upload_file(
+                            self.owner_chat, item["path"], item.get("caption") or None
+                        )
+                    except Exception as exc:
+                        if not self._is_refusal(exc):
+                            return self._waiting(entry, f"{name}: {exc}")
+                        self._refused(entry, f"{name}: {exc}")
+                item["sent"] = True
+                item["overflow"] = render_chunks(overflow) if overflow.strip() else []
+                await save()
+            label = f"the caption of {name}"
+            if await self._send_chunks(entry, item, "overflow", "overflow_sent", label, save):
+                return "waiting"
+        return "refused" if entry.get("refused") else "sent"
+
+    async def _send_chunks(
+        self, entry: dict, holder: dict, key: str, done_key: str, label: str, save: Callable
+    ) -> bool:
+        """Send holder[key][holder[done_key]:], one recorded chunk at a time; True when Telegram
+        could not be reached and the rest has to wait."""
+        chunks = holder.get(key) or []
+        while holder.get(done_key, 0) < len(chunks):
+            index = holder.get(done_key, 0)
             try:
-                await self.client.send_text(self.owner_chat, text)
+                await self.client.send_html_chunk(self.owner_chat, chunks[index])
             except Exception as exc:
-                ok = False
-                self.last_error = claw_config.redact(str(exc), self.token)
-                self.emit("error", f"Could not send the {source} text: {self.last_error}")
-        for item in files:
-            try:
-                await self.client.send_file(
-                    self.owner_chat, item["path"], item.get("caption") or None
+                if not self._is_refusal(exc):
+                    self._waiting(entry, str(exc))
+                    return True
+                self._refused(entry, f"part {index + 1} of {label}: {exc}")
+            holder[done_key] = index + 1
+            await save()
+        return False
+
+    @staticmethod
+    def _is_refusal(exc: Exception) -> bool:
+        from core.claw.channels.telegram import TelegramError
+        return isinstance(exc, TelegramError) and _permanent(exc)
+
+    def _waiting(self, entry: dict, error: str) -> str:
+        self.last_error = self._redact(error)
+        logger.warning("claw: delivery of %s failed: %s", entry.get("source"), self.last_error)
+        return "waiting"
+
+    def _refused(self, entry: dict, error: str) -> None:
+        self.last_error = self._redact(error)
+        entry.setdefault("refused", []).append(self.last_error)
+        logger.warning(
+            "claw: Telegram refused part of a %s: %s", entry.get("source"), self.last_error
+        )
+
+    def _redact(self, value: Any) -> str:
+        return claw_config.redact(str(value), self.token)
+
+    async def flush_outbox(self) -> dict[str, str]:
+        """Send queued messages in order, stopping at the first that has to wait. Returns each
+        handled entry's outcome by id; whatever still waits stays queued."""
+        outcomes: dict[str, str] = {}
+        settled: list[tuple[dict, str]] = []
+        async with self._outbox_lock:
+            outbox = await asyncio.to_thread(store.get_state, OUTBOX_KEY, [])
+
+            async def save() -> None:
+                await asyncio.to_thread(store.set_state, OUTBOX_KEY, outbox)
+
+            while outbox:
+                entry = outbox[0]
+                outcome = await self._send_entry(entry, save)
+                outcomes[entry["id"]] = outcome
+                if outcome == "waiting":
+                    await save()
+                    self._outbox_tried = time.monotonic()
+                    break
+                outbox.pop(0)
+                await save()
+                settled.append((entry, outcome))
+        for entry, outcome in settled:
+            if outcome == "sent":
+                await self._settle_inbound(entry, "done")
+                continue
+            await self._settle_inbound(entry, "failed")
+            await asyncio.to_thread(_forget_delivery, entry.get("job"))
+            if outcome == "refused":
+                again = (
+                    " Send /retry to generate the reply again." if entry.get("inbound_ids") else ""
                 )
-            except Exception as exc:
-                ok = False
-                error = claw_config.redact(str(exc), self.token)
-                self.last_error = error
-                self.emit("error", f"Could not send {Path(item['path']).name}: {error}")
-                await self.notify(f"[claw] Could not send {Path(item['path']).name}: {error}")
-        return ok
+                await self.notify(
+                    f"[claw] Telegram refused part of a {entry.get('source')}: "
+                    f"{'; '.join(entry.get('refused') or [])}.{again}"
+                )
+            else:
+                logger.warning(
+                    "claw: dropped a queued %s meant for an earlier pairing", entry.get("source")
+                )
+        return outcomes
+
+    async def outbox_waiting(self) -> int:
+        return len(await asyncio.to_thread(store.get_state, OUTBOX_KEY, []))
 
     async def _poll_loop(self) -> None:
         # Per bot: update ids of one bot mean nothing to another, and a stale higher offset would
@@ -402,6 +549,11 @@ class ClawService:
             try:
                 updates = await self.client.get_updates(offset, timeout = 30)
                 backoff = 1.0
+                # Telegram answers again: resend whatever could not be delivered earlier.
+                if time.monotonic() - self._outbox_tried > OUTBOX_RETRY_S:
+                    self._outbox_tried = time.monotonic()
+                    if await self.outbox_waiting():
+                        await self.flush_outbox()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -466,8 +618,9 @@ class ClawService:
         sent_ms = int(message.get("date") or time.time()) * 1000
         inbound = await asyncio.to_thread(
             store.add_inbound,
-            # Telegram redelivers an unacknowledged update with the same update_id.
-            f"tg:{update.get('update_id')}",
+            # Telegram redelivers an unacknowledged update with the same update_id (per bot).
+            f"tg:{self.bot_id}:{update.get('update_id')}",
+            self.bot_id,
             chat.get("id"),
             message.get("message_id"),
             text,
@@ -511,18 +664,19 @@ class ClawService:
         if not directory:
             return []
         day = time.strftime("%Y-%m-%d")
-        dest = Path(directory) / "inbox" / day
-        dest.mkdir(parents = True, exist_ok = True)
         saved = []
         for file_id, name, mime in targets:
             try:
-                path = await self.client.download_file(file_id, dest, name)
+                data, name = await self.client.download_bytes(file_id, name)
+                # Confined and never replacing: tools can write in the workspace too.
+                relative = await asyncio.to_thread(
+                    workspace.write_new_file, f"inbox/{day}/{name}", data
+                )
             except Exception as exc:
                 error = claw_config.redact(str(exc), self.token)
                 await self.notify(f"[claw] Could not download a file: {error}")
                 continue
-            info = await asyncio.to_thread(_describe_file, path, mime, directory)
-            saved.append(info)
+            saved.append(await asyncio.to_thread(_describe_file, relative, data, mime))
         return saved
 
     # --- the chat thread -----------------------------------------------------------------------
@@ -607,34 +761,49 @@ class ClawService:
 
     # --- model state -----------------------------------------------------------------------------
 
-    async def _api(
-        self,
-        method: str,
-        path: str,
-        body: Optional[dict] = None,
-        timeout: float = 30.0,
-    ) -> tuple[int, Any]:
-        import httpx
-        from auth.authentication import create_access_token
+    def _internal_request(self, path: str) -> Any:
+        """A request object for calling Studio's own route functions in-process, shaped like a
+        signed-in UI request. Nothing leaves the process, so no credential travels anywhere."""
+        from starlette.requests import Request
 
-        token = create_access_token(self.owner_subject, desktop = True)
-        async with httpx.AsyncClient(timeout = timeout) as http:
-            response = await http.request(
-                method,
-                self.base_url + path,
-                json = body,
-                headers = {"Authorization": f"Bearer {token}"},
-            )
-        try:
-            data = response.json()
-        except ValueError:
-            data = response.text
-        return response.status_code, data
+        from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
+        from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("ascii", "ignore"),
+            "query_string": b"",
+            "headers": [
+                (
+                    CURRENT_DATE_TIMEZONE_HEADER.lower().encode("latin-1"),
+                    self.timezone.encode("latin-1", "ignore"),
+                )
+            ],
+            "client": ("127.0.0.1", 0),
+            "server": ("127.0.0.1", 0),
+            "app": self.app,
+            "state": {"api_monitor_via_api_key": False, KEYLESS_ADMISSION_STATE_KEY: False},
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        return Request(scope, receive)
 
     async def model_state(self) -> dict:
         """{'ready': bool, 'loading': bool, 'model': str|None, 'context': int|None, 'vision': bool}."""
+        from routes.inference import inference_status
+
         try:
-            code, data = await self._api("GET", "/api/inference/status")
+            status = await inference_status(
+                current_subject = self.owner_subject, via_api_key = False, model = None
+            )
+            data = status.model_dump() if hasattr(status, "model_dump") else dict(status)
         except Exception as exc:
             return {
                 "ready": False,
@@ -643,14 +812,6 @@ class ClawService:
                 "context": None,
                 "vision": False,
                 "error": str(exc),
-            }
-        if code != 200 or not isinstance(data, dict):
-            return {
-                "ready": False,
-                "loading": False,
-                "model": None,
-                "context": None,
-                "vision": False,
             }
         configured = self.config.get("model")
         if configured and _is_connection(configured):
@@ -722,13 +883,28 @@ class ClawService:
         if variant:
             body["gguf_variant"] = variant
         self.emit("status", f"Loading {model}.")
+        from fastapi import HTTPException
+
+        from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
+        from hub.services.models.account_access import gpu_busy_error
+        from models.inference import LoadRequest
+        from routes.inference import load_model_gated
+
+        # What POST /load runs, without its padding for proxies: a slow load answers through a
+        # streaming body there, so only this await returns when the model is resident or failed.
         try:
-            code, data = await self._api("POST", "/api/inference/load", body, timeout = 3600)
+            await load_model_gated(
+                LoadRequest.model_validate(body),
+                self._internal_request("/api/inference/load"),
+                self.owner_subject,
+                user_initiated = True,
+            )
+        except GpuBusyForAnotherAccountError:
+            return False, _detail_text(gpu_busy_error().detail)
+        except HTTPException as exc:
+            return False, _detail_text(exc.detail)
         except Exception as exc:
-            return False, str(exc)
-        if code >= 400:
-            detail = data.get("detail") if isinstance(data, dict) else data
-            return False, str(detail)[:400]
+            return False, str(exc)[:400]
         return True, ""
 
     # --- the chat lane ---------------------------------------------------------------------------
@@ -739,7 +915,9 @@ class ClawService:
             self._lane_wake.clear()
             while self.running:
                 try:
-                    queued = await asyncio.to_thread(store.queued_inbound)
+                    queued = await asyncio.to_thread(
+                        store.queued_inbound, self.bot_id, self.owner_chat
+                    )
                     if not queued:
                         break
                     await self._chat_turn(queued)
@@ -857,6 +1035,9 @@ class ClawService:
         return int(value) if value else None
 
     async def _chat_turn(self, queued: list[dict]) -> None:
+        queued = await self._recover(queued)
+        if not queued:
+            return
         ids = [item["id"] for item in queued]
         turn_id = str(uuid.uuid4())
         await asyncio.to_thread(store.mark_inbound, ids, "running", turn_id)
@@ -907,7 +1088,7 @@ class ClawService:
                         await asyncio.sleep(delay)
                         continue
                     raise
-            await asyncio.to_thread(self._save_reply, thread_id, result, turn_id)
+            await asyncio.to_thread(self._save_reply, thread_id, result, turn_id, context.files)
             reply = _final_text(result.content)
             if not reply.strip() and not context.files:
                 reply = "(The model returned an empty reply.)"
@@ -915,8 +1096,7 @@ class ClawService:
                 reply += "\n\n[claw] The reply hit the length limit and was cut off."
             typing.cancel()
             progress.cancel()
-            await self.deliver(reply, context.files, "reply")
-            await asyncio.to_thread(store.mark_inbound, ids, "done")
+            delivered = await self.deliver(reply, context.files, "reply", inbound_ids = ids)
             usage = result.usage or {}
             if usage.get("prompt_tokens"):
                 # What the conversation occupied after this reply: /context falls back to it.
@@ -935,6 +1115,7 @@ class ClawService:
                 files = [Path(item["path"]).name for item in context.files],
                 tools = result.tool_names,
                 prompt_tokens = (result.usage or {}).get("prompt_tokens"),
+                delivered = delivered,
             )
             await self._maybe_consolidate(thread_id, result, state)
         except TurnFailed as failure:
@@ -1006,34 +1187,76 @@ class ClawService:
                 }
         messages = [{"role": "system", "content": system}, *history]
         model = self.config.get("model") if _is_connection(self.config.get("model")) else None
-        register(thread_id, context)
-        try:
-            return await run_turn(
-                self.app,
-                run_id = turn_id,
-                owner_subject = self.owner_subject,
-                messages = messages,
-                tool_fields = self._tool_fields(CHAT_TOOLS, state.get("vision", False)),
-                model = model,
-                timezone = self.timezone,
-                cancel_event = cancel,
-                timeout_s = self._chat_timeout_s(),
-                sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
-                extra_fields = {
-                    "thread_id": thread_id,
-                    "session_id": workspace.session_id(),
-                    "context_overflow": "truncate_oldest",
-                    "context_policy": "checkpoint",
-                    # The replayed calls came from Studio's own tool loop, not a client contract.
-                    **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
-                },
-            )
-        finally:
-            unregister(thread_id)
+        return await run_turn(
+            self.app,
+            run_id = turn_id,
+            owner_subject = self.owner_subject,
+            messages = messages,
+            tool_fields = self._tool_fields(CHAT_TOOLS, state.get("vision", False)),
+            model = model,
+            timezone = self.timezone,
+            cancel_event = cancel,
+            timeout_s = self._chat_timeout_s(),
+            sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
+            extra_fields = {
+                "thread_id": thread_id,
+                "session_id": workspace.session_id(),
+                "context_overflow": "truncate_oldest",
+                "context_policy": "checkpoint",
+                # The replayed calls came from Studio's own tool loop, not a client contract.
+                **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
+            },
+            claw_context = context,
+        )
 
-    def _save_reply(self, thread_id: str, result, turn_id: str) -> None:
+    async def _recover(self, queued: list[dict]) -> list[dict]:
+        """After a restart, messages already answered are not answered again: those whose reply
+        waits in the outbox are left to it, and those whose reply was saved but never queued get
+        that saved reply (with its files). Returns the messages that still need a turn."""
+        outbox = await asyncio.to_thread(store.get_state, OUTBOX_KEY, [])
+        waiting = {i for entry in outbox for i in entry.get("inbound_ids") or []}
+        pending = [item["id"] for item in queued if item["id"] in waiting]
+        if pending:
+            await asyncio.to_thread(store.mark_inbound, pending, "undelivered")
+            self._spawn(self.flush_outbox(), "claw-outbox")
+        queued = [item for item in queued if item["id"] not in waiting]
+        saved = await asyncio.to_thread(self._saved_reply, queued)
+        if saved is None:
+            return queued
+        turn_id, text, files = saved
+        answered = [item for item in queued if item.get("turnId") == turn_id]
+        await self.deliver(text, files, "reply", inbound_ids = [item["id"] for item in answered])
+        return [item for item in queued if item.get("turnId") != turn_id]
+
+    def _saved_reply(self, queued: list[dict]) -> Optional[tuple[str, str, list[dict]]]:
+        """(turn id, text, files) of the reply saved last in the thread when it answers an
+        interrupted turn of these messages, else None."""
+        from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
-        parts, metadata = answer_parts(result, {"turnId": turn_id})
+
+        turn_ids = {item.get("turnId") for item in queued} - {None}
+        if not turn_ids:
+            return None
+        thread_id = store.get_state(THREAD_STATE_KEY)
+        branch = _shown_branch(studio_db.list_chat_messages(thread_id)) if thread_id else []
+        last = branch[-1] if branch else None
+        if not last or last.get("role") != "assistant":
+            return None
+        source = (last.get("metadata") or {}).get("claw") or {}
+        if source.get("turnId") not in turn_ids:
+            return None
+        text = _final_text(prompt._text_of(last.get("content")))
+        files = [item for item in source.get("files") or [] if isinstance(item, dict)]
+        if not text.strip() and not files:
+            text = "(The model returned an empty reply.)"
+        return source["turnId"], text, files
+
+    def _save_reply(self, thread_id: str, result, turn_id: str, files: list[dict]) -> None:
+        from storage import studio_db
+
+        # The files go with the saved reply, so a restart before delivery can still send them.
+        source = {"turnId": turn_id, "files": [dict(item) for item in files]}
+        parts, metadata = answer_parts(result, source)
         studio_db.sync_chat_messages(
             thread_id,
             [
@@ -1144,8 +1367,19 @@ class ClawService:
     async def _jobs_loop(self) -> None:
         while self.running:
             try:
-                due = await asyncio.to_thread(store.due_jobs, store.now_ms())
                 limit = self._max_parallel({})
+                for queued in await asyncio.to_thread(store.queued_runs):
+                    job = await asyncio.to_thread(store.get_job_by_id, queued["jobId"])
+                    if job is None or job["id"] in self._job_tasks or len(self._job_tasks) >= limit:
+                        continue
+                    task = asyncio.create_task(
+                        self._run_job(job, "manual", queued), name = f"claw-job-{job['slug']}"
+                    )
+                    self._job_tasks[job["id"]] = task
+                    task.add_done_callback(
+                        lambda _t, job_id = job["id"]: self._job_tasks.pop(job_id, None)
+                    )
+                due = await asyncio.to_thread(store.due_jobs, store.now_ms())
                 for job in due:
                     if job["id"] in self._job_tasks or len(self._job_tasks) >= limit:
                         continue
@@ -1188,18 +1422,29 @@ class ClawService:
             following = None
         store.update_job(job["id"], nextRunAt = following)
 
-    async def _run_job(self, job: dict, source: str) -> None:
+    async def _run_job(
+        self,
+        job: dict,
+        source: str,
+        queued: Optional[dict] = None,
+    ) -> None:
         from storage import studio_db
 
         kind = job["kind"]
-        if kind == "heartbeat":
+        if kind == "heartbeat" and queued is None:
             tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
             if not tasks:
                 return
+        elif kind == "heartbeat":
+            tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
         previous = await asyncio.to_thread(store.last_run, job["id"])
-        run = await asyncio.to_thread(
-            store.create_run, job["id"], source, job.get("nextRunAt"), "running"
-        )
+        if queued is not None:
+            # A manual run asked for with /run or the job tool.
+            run = queued
+        else:
+            run = await asyncio.to_thread(
+                store.create_run, job["id"], source, job.get("nextRunAt"), "running"
+            )
         run_number = len(await asyncio.to_thread(store.list_runs, job["id"], 1000))
         thread_id = str(uuid.uuid4())
         started = store.now_ms()
@@ -1245,32 +1490,28 @@ class ClawService:
                 context.workspace,
             )
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-            register(thread_id, context)
-            try:
-                result = await self._job_turn(
-                    job, run["id"], messages, context, cancel, state_wait, thread_id
+            result = await self._job_turn(
+                job, run["id"], messages, context, cancel, state_wait, thread_id
+            )
+            if context.job_done is None and self.running:
+                nudge = [
+                    *messages,
+                    {
+                        "role": "assistant",
+                        "content": _final_text(result.content) or "(no reply)",
+                    },
+                    {
+                        "role": "user",
+                        "content": "You did not call job_done. Call job_done now with notify, "
+                        "message and state for this run. Do not start new work.",
+                    },
+                ]
+                nudged = await self._job_turn(
+                    job, run["id"] + "-nudge", nudge, context, cancel, state_wait, thread_id
                 )
-                if context.job_done is None and self.running:
-                    nudge = [
-                        *messages,
-                        {
-                            "role": "assistant",
-                            "content": _final_text(result.content) or "(no reply)",
-                        },
-                        {
-                            "role": "user",
-                            "content": "You did not call job_done. Call job_done now with notify, "
-                            "message and state for this run. Do not start new work.",
-                        },
-                    ]
-                    nudged = await self._job_turn(
-                        job, run["id"] + "-nudge", nudge, context, cancel, state_wait, thread_id
-                    )
-                    result.steps.extend(nudged.steps)
-                    if nudged.content.strip():
-                        result.content = nudged.content
-            finally:
-                unregister(thread_id)
+                result.steps.extend(nudged.steps)
+                if nudged.content.strip():
+                    result.content = nudged.content
             await asyncio.to_thread(self._save_job_chat, thread_id, user, result, run["id"])
             done = context.job_done
             if done is not None:
@@ -1340,6 +1581,7 @@ class ClawService:
                 "context_overflow": "truncate_oldest",
                 "context_policy": "rolling",
             },
+            claw_context = context,
         )
 
     def _save_job_chat(self, thread_id: str, user: str, result, run_id: str) -> None:
@@ -1407,13 +1649,20 @@ class ClawService:
                 if jobs.is_repeat(message, fresh.get("lastDelivered"), threshold) and not files:
                     outcome = f"{outcome}-repeat"
                 else:
+                    # Recorded before sending, so a finding still queued is not queued twice; a
+                    # refused one is forgotten again (_forget_delivery) and can go out next run.
+                    shown = message.strip()[:4000]
+                    await asyncio.to_thread(store.update_job, job["id"], lastDelivered = shown)
                     delivered = await self.deliver(
-                        header + message.strip(), files, f"job {job['slug']}"
+                        header + message.strip(),
+                        files,
+                        f"job {job['slug']}",
+                        job = {
+                            "id": job["id"],
+                            "delivered": shown,
+                            "previous": fresh.get("lastDelivered"),
+                        },
                     )
-                    if delivered:
-                        await asyncio.to_thread(
-                            store.update_job, job["id"], lastDelivered = message.strip()[:4000]
-                        )
         await asyncio.to_thread(
             store.finish_run,
             run["id"],
@@ -1481,9 +1730,7 @@ class ClawService:
             if not arg:
                 await self.notify(f"Usage: {command} NAME")
                 return
-            result = await asyncio.to_thread(
-                jobs.manage, {"action": command[1:], "name": arg}, tz, wake = self._jobs_wake.set
-            )
+            result = await asyncio.to_thread(jobs.manage, {"action": command[1:], "name": arg}, tz)
             if command in ("/run", "/resume"):
                 self._jobs_wake.set()
             await self.notify(result)
@@ -1495,10 +1742,22 @@ class ClawService:
             else:
                 await self.notify("Nothing is running.")
         elif command == "/retry":
-            count = await asyncio.to_thread(_requeue_failed)
+            # Failed messages run again; undelivered replies are resent as generated.
+            count = await asyncio.to_thread(store.requeue_failed, self.bot_id, self.owner_chat)
             if count:
                 self._lane_wake.set()
-            await self.notify(f"Retrying {count} message(s)." if count else "Nothing to retry.")
+            outcomes = await self.flush_outbox() if await self.outbox_waiting() else {}
+            still = await self.outbox_waiting()
+            resent = sum(1 for outcome in outcomes.values() if outcome == "sent")
+            parts = []
+            if outcomes or still:
+                parts.append(
+                    f"Resent {resent} undelivered message(s)"
+                    + (f"; {still} still waiting." if still else ".")
+                )
+            if count:
+                parts.append(f"Retrying {count} failed message(s).")
+            await self.notify(" ".join(parts) if parts else "Nothing to retry.")
         elif command == "/new":
             old = await asyncio.to_thread(self._ensure_thread)
             await asyncio.to_thread(self._new_thread)
@@ -1525,6 +1784,41 @@ class ClawService:
             await self.notify("Already paired.")
         else:
             await self.notify(f"Unknown command {command}.\n\n{HELP_TEXT}")
+
+    async def _count_tokens(self, body: dict, context: ClawContext) -> tuple[Optional[int], Any]:
+        """Studio's own count route, called in-process with the claw's tools active, so the
+        breakdown includes them as the next turn would send them."""
+        from fastapi import HTTPException
+
+        from core.claw import tools as claw_tools
+        from models.inference import ChatCountTokensRequest
+        from routes.inference import chat_count_tokens
+
+        token = claw_tools.activate(context)
+        try:
+            result = await chat_count_tokens(
+                ChatCountTokensRequest.model_validate(body),
+                current_subject = self.owner_subject,
+                request = self._internal_request("/api/inference/chat/count_tokens"),
+                via_api_key = False,
+            )
+        except HTTPException as exc:
+            logger.info("claw: token count refused (%s): %s", exc.status_code, exc.detail)
+            return exc.status_code, exc.detail
+        except Exception as exc:
+            logger.warning("claw: token count failed: %s", exc)
+            return None, str(exc)
+        finally:
+            claw_tools.deactivate(token)
+        if hasattr(result, "model_dump"):
+            return 200, result.model_dump()
+        if hasattr(result, "body") and hasattr(result, "status_code"):
+            # The route answers with a JSONResponse; the UI reads the same body.
+            try:
+                return result.status_code, json.loads(bytes(result.body))
+            except ValueError:
+                return result.status_code, None
+        return 200, result
 
     async def context_report(self) -> str:
         """The conversation's size as Studio's context meter counts it: the request the next turn
@@ -1559,13 +1853,7 @@ class ClawService:
         body.pop("nudge_tool_calls", None)
         counted, code = None, None
         if state.get("ready") and not self._turn_active:
-            register(thread_id, context)
-            try:
-                code, counted = await self._api("POST", "/api/inference/chat/count_tokens", body)
-            except Exception as exc:
-                code, counted = None, str(exc)
-            finally:
-                unregister(thread_id)
+            code, counted = await self._count_tokens(body, context)
         turns = sum(
             1
             for message in history
@@ -1639,6 +1927,26 @@ class ClawNotConfigured(Exception):
     pass
 
 
+def _detail_text(detail: Any) -> str:
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("detail") or detail
+    return str(detail)[:400]
+
+
+def _forget_delivery(job: Optional[dict]) -> None:
+    """A job message Telegram never took does not count as delivered for the repeat check."""
+    if not job:
+        return
+    current = store.get_job_by_id(job["id"])
+    if current and current.get("lastDelivered") == job.get("delivered"):
+        store.update_job(job["id"], lastDelivered = job.get("previous"))
+
+
+def _permanent(exc: Any) -> bool:
+    """Telegram refused the content itself (400 bad request, 413 too large): resending is useless."""
+    return getattr(exc, "code", 0) in (400, 403, 413)
+
+
 def _k(value: Optional[int]) -> str:
     if not value:
         return "?"
@@ -1647,16 +1955,6 @@ def _k(value: Optional[int]) -> str:
 
 def _share(used: int, window: Optional[int]) -> str:
     return f" ({used * 100 // window}%)" if window else ""
-
-
-def _requeue_failed() -> int:
-    with store.connect() as conn:
-        rows = conn.execute(
-            "SELECT id FROM claw_inbound WHERE status = 'failed' ORDER BY created_at DESC LIMIT 5"
-        ).fetchall()
-    ids = [row["id"] for row in rows]
-    store.mark_inbound(ids, "queued")
-    return len(ids)
 
 
 def _is_connection(model: Optional[str]) -> bool:
@@ -1675,32 +1973,30 @@ def _final_text(text: str) -> str:
     return prompt.strip_tool_notes(text)
 
 
-def _describe_file(path: Path, mime: Optional[str], workspace_root: str) -> dict:
-    """Saved file info and the note the model sees for it."""
-    relative = str(path.relative_to(workspace_root))
-    size = path.stat().st_size
-    mime = mime or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    info = {"name": path.name, "path": relative, "mime": mime, "bytes": size, "kind": "file"}
+def _describe_file(relative: str, data: bytes, mime: Optional[str]) -> dict:
+    """Saved file info and the note the model sees for it, from the bytes that were saved."""
+    name = PurePosixPath(relative).name
+    size = len(data)
+    mime = mime or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    info = {"name": name, "path": relative, "mime": mime, "bytes": size, "kind": "file"}
     human = f"{size / 1024:.0f} KB" if size < 1024 * 1024 else f"{size / (1024 * 1024):.1f} MB"
     if mime.startswith("image/"):
         info["kind"] = "image"
         info["note"] = f"[Image received, saved as {relative} ({human}).]"
-    elif mime == "application/pdf" or path.suffix.lower() == ".pdf":
+    elif mime == "application/pdf" or name.lower().endswith(".pdf"):
         info["kind"] = "pdf"
-        pages, text_path = _extract_pdf(path)
-        extra = (
-            f" Its text is in {Path(text_path).relative_to(workspace_root)}." if text_path else ""
-        )
+        pages, text_path = _extract_pdf(relative, data)
+        extra = f" Its text is in {text_path}." if text_path else ""
         info["note"] = (
             f"[PDF received, saved as {relative} ({pages or '?'} pages, {human}).{extra} It is not "
             "inlined: read the parts you need with terminal or python (for example grep, head, or a "
             "page range).]"
         )
-    elif _is_text(path, mime) and size <= TEXT_INLINE_BYTES:
+    elif _is_text(name, data, mime) and size <= TEXT_INLINE_BYTES:
         info["kind"] = "text"
-        content = path.read_text(encoding = "utf-8", errors = "replace")
+        content = data.decode("utf-8", errors = "replace")
         info["note"] = f'<attachment name="{relative}">\n{content}\n</attachment>'
-    elif _is_text(path, mime):
+    elif _is_text(name, data, mime):
         info["kind"] = "text"
         info["note"] = (
             f"[Text file received, saved as {relative} ({human}). It is too long to inline: search "
@@ -1711,14 +2007,14 @@ def _describe_file(path: Path, mime: Optional[str], workspace_root: str) -> dict
     return info
 
 
-def _is_text(path: Path, mime: str) -> bool:
+def _is_text(name: str, data: bytes, mime: str) -> bool:
     if mime.startswith("text/") or mime in (
         "application/json",
         "application/xml",
         "application/x-yaml",
     ):
         return True
-    if path.suffix.lower() in (
+    if PurePosixPath(name).suffix.lower() in (
         ".txt",
         ".md",
         ".csv",
@@ -1733,27 +2029,27 @@ def _is_text(path: Path, mime: str) -> bool:
         ".xml",
     ):
         return True
+    chunk = data[:4096]
     try:
-        chunk = path.read_bytes()[:4096]
         chunk.decode("utf-8")
-        return b"\x00" not in chunk
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return False
+    return b"\x00" not in chunk
 
 
-def _extract_pdf(path: Path) -> tuple[Optional[int], Optional[str]]:
+def _extract_pdf(relative: str, data: bytes) -> tuple[Optional[int], Optional[str]]:
+    """Page count and where the extracted text was saved, beside the PDF under a new name."""
     try:
         import fitz
-        with fitz.open(path) as document:
+        with fitz.open(stream = data, filetype = "pdf") as document:
             pages = document.page_count
-            text_path = path.with_suffix(path.suffix + ".txt")
-            with open(text_path, "w", encoding = "utf-8") as handle:
-                for index, page in enumerate(document):
-                    handle.write(f"\n\n=== page {index + 1} ===\n")
-                    handle.write(page.get_text())
-        return pages, str(text_path)
+            text = "".join(
+                f"\n\n=== page {index + 1} ===\n{page.get_text()}"
+                for index, page in enumerate(document)
+            )
+        return pages, workspace.write_new_file(f"{relative}.txt", text.encode("utf-8"))
     except Exception:
-        logger.exception("claw: PDF extraction failed for %s", path.name)
+        logger.exception("claw: PDF extraction failed for %s", PurePosixPath(relative).name)
         return None, None
 
 
@@ -1762,13 +2058,13 @@ def _with_images(text: str, images: list[dict], workspace_root: Optional[str]) -
     if not workspace_root:
         return parts
     for image in images[:4]:
-        path = Path(workspace_root) / image["path"]
         try:
-            if path.stat().st_size > IMAGE_INLINE_BYTES:
-                continue
-            data = base64.b64encode(path.read_bytes()).decode("ascii")
+            raw = workspace.read_file(image["path"], IMAGE_INLINE_BYTES)
         except OSError:
             continue
+        if raw is None:
+            continue
+        data = base64.b64encode(raw).decode("ascii")
         mime = image.get("mime") or "image/jpeg"
         parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
     return parts

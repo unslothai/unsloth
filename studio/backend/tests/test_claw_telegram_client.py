@@ -447,31 +447,26 @@ def _document_file_id(update: dict) -> str:
     return update["message"]["document"]["file_id"]
 
 
-def test_download_file_sanitizes_and_never_overwrites(fake, tmp_path):
+def test_download_gives_the_bytes_and_a_sanitized_name(fake, tmp_path):
     source = tmp_path / "report.pdf"
     source.write_bytes(b"%PDF-1.4 content")
     update = fake.inject_document(str(source), file_name = "../../etc/evil\x07name\u202e.pdf")
     file_id = _document_file_id(update)
-    dest = tmp_path / "inbox"
 
     async def body(client):
         given = update["message"]["document"]["file_name"]
-        first = await client.download_file(file_id, dest, given)
-        second = await client.download_file(file_id, dest, given)
-        fallback = await client.download_file(file_id, dest)
-        long_name = await client.download_file(file_id, dest, "y" * 300 + ".pdf")
-        dots = await client.download_file(file_id, dest, "...")
-        return first, second, fallback, long_name, dots
+        return [
+            await client.download_bytes(file_id, given),
+            await client.download_bytes(file_id),
+            await client.download_bytes(file_id, "y" * 300 + ".pdf"),
+            await client.download_bytes(file_id, "..."),
+        ]
 
-    first, second, fallback, long_name, dots = run(_with_client(fake, body))
-    assert first == dest / "evilname.pdf"
-    assert second == dest / "evilname-1.pdf"
-    assert fallback == dest / "report.pdf"
-    assert dots == dest / "report-1.pdf"
-    assert len(long_name.name) == 120 and long_name.name.endswith(".pdf")
-    for path in (first, second, fallback, long_name, dots):
-        assert path.parent == dest
-        assert path.read_bytes() == b"%PDF-1.4 content"
+    (data, first), (_, fallback), (_, long_name), (_, dots) = run(_with_client(fake, body))
+    assert data == b"%PDF-1.4 content"
+    assert first == "evilname.pdf"
+    assert fallback == dots == "report.pdf"
+    assert len(long_name) == 120 and long_name.endswith(".pdf")
 
 
 def test_download_refuses_files_over_20_mb(fake, tmp_path):
@@ -482,12 +477,11 @@ def test_download_refuses_files_over_20_mb(fake, tmp_path):
 
     async def body(client):
         with pytest.raises(TelegramError) as caught:
-            await client.download_file(file_id, tmp_path / "inbox")
+            await client.download_bytes(file_id)
         return caught.value
 
     error = run(_with_client(fake, body))
     assert error.code == 413 and "20 MB" in error.description
-    assert not (tmp_path / "inbox").exists()
 
 
 @pytest.mark.parametrize(

@@ -145,20 +145,6 @@ def _clean_filename(raw: Optional[str]) -> str:
     return f"{stem}{ext}" if stem else ""
 
 
-def _write_unique(dest_dir: Path, name: str, data: bytes) -> Path:
-    stem, ext = os.path.splitext(name)
-    for attempt in range(10000):
-        candidate = dest_dir / (name if attempt == 0 else f"{stem}-{attempt}{ext}")
-        try:
-            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            continue
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        return candidate
-    raise TelegramError("getFile", 0, f"no free file name for {name}")
-
-
 def _form_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -330,31 +316,40 @@ class TelegramClient:
         """Send a Markdown reply as HTML messages; a chunk Telegram cannot parse goes out as plain text."""
         sent: list[int] = []
         for chunk in render_chunks(markdown or ""):
-            params: dict[str, Any] = {
-                "chat_id": chat_id,
-                "text": chunk,
-                "parse_mode": "HTML",
-                "link_preview_options": {"is_disabled": True},
-            }
-            if reply_to is not None and not sent:
-                params["reply_parameters"] = {
-                    "message_id": reply_to,
-                    "allow_sending_without_reply": True,
-                }
-            try:
-                result = await self.call("sendMessage", params)
-            except TelegramError as exc:
-                if not exc.is_parse_error:
-                    raise
-                logger.warning("claw.telegram.html_rejected: %s", exc.description)
-                sent.extend(
-                    await self._send_plain_parts(
-                        chat_id, split_plain(plain_from_html(chunk)), reply_to if not sent else None
-                    )
-                )
-                continue
-            sent.append(int(result["message_id"]))
+            sent.extend(
+                await self.send_html_chunk(chat_id, chunk, reply_to = reply_to if not sent else None)
+            )
         return sent
+
+    async def send_html_chunk(
+        self,
+        chat_id: int,
+        chunk: str,
+        *,
+        reply_to: Optional[int] = None,
+    ) -> list[int]:
+        """Send one chunk from render_chunks; if Telegram cannot parse its HTML, as plain text."""
+        params: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+        }
+        if reply_to is not None:
+            params["reply_parameters"] = {
+                "message_id": reply_to,
+                "allow_sending_without_reply": True,
+            }
+        try:
+            result = await self.call("sendMessage", params)
+        except TelegramError as exc:
+            if not exc.is_parse_error:
+                raise
+            logger.warning("claw.telegram.html_rejected: %s", exc.description)
+            return await self._send_plain_parts(
+                chat_id, split_plain(plain_from_html(chunk)), reply_to
+            )
+        return [int(result["message_id"])]
 
     async def send_plain(self, chat_id: int, text: str) -> list[int]:
         return await self._send_plain_parts(chat_id, split_plain(text or ""), None)
@@ -396,6 +391,19 @@ class TelegramClient:
     ) -> int:
         """Upload a file as a photo, animation, video or document by its type and size; returns the
         message id. A caption that does not fit follows as a separate message."""
+        message_id, overflow = await self.upload_file(chat_id, path, caption)
+        if overflow:
+            await self.send_text(chat_id, overflow)
+        return message_id
+
+    async def upload_file(
+        self,
+        chat_id: int,
+        path: str | Path,
+        caption: Optional[str] = None,
+    ) -> tuple[int, str]:
+        """send_file without the follow-up: returns the message id and the Markdown of the caption
+        part that did not fit, for the caller to send (and record) on its own."""
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(str(path))
@@ -419,9 +427,7 @@ class TelegramClient:
                 "claw.telegram.photo_rejected, sending as a document: %s", exc.description
             )
             message_id = await self._upload("sendDocument", chat_id, path.name, data, caption_text)
-        if overflow:
-            await self.send_text(chat_id, overflow)
-        return message_id
+        return message_id, overflow
 
     @staticmethod
     def _method_for(path: Path, size: int) -> str:
@@ -457,13 +463,12 @@ class TelegramClient:
 
     # --- downloads ------------------------------------------------------------------------
 
-    async def download_file(
+    async def download_bytes(
         self,
         file_id: str,
-        dest_dir: Path,
         filename: Optional[str] = None,
-    ) -> Path:
-        """Download an inbound file into dest_dir under a sanitized, non-clashing name."""
+    ) -> tuple[bytes, str]:
+        """An inbound file's bytes and a sanitized name, for the caller to store where it decides."""
         info = await self.call("getFile", {"file_id": file_id})
         if not isinstance(info, dict):
             raise TelegramError("getFile", 0, "unexpected getFile result")
@@ -478,10 +483,7 @@ class TelegramClient:
                 "getFile", 400, "Telegram returned no file_path (the file may be too large)"
             )
         name = safe_filename(filename, PurePosixPath(str(file_path)).name)
-        data = await self._fetch(str(file_path))
-        dest_dir = Path(dest_dir)
-        dest_dir.mkdir(parents = True, exist_ok = True)
-        return await asyncio.to_thread(_write_unique, dest_dir, name, data)
+        return await self._fetch(str(file_path)), name
 
     async def _fetch(self, file_path: str) -> bytes:
         url = f"{self._base}/file/bot{self._token}/{quote(file_path, safe = '/')}"

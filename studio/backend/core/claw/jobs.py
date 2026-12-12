@@ -165,12 +165,12 @@ def _find(name: Any) -> dict:
     job = store.get_job(slug)
     if job is not None and job["kind"] == "job":
         return job
+    # Exact names only: guessing the closest job would let a typo delete or change another one.
     jobs = [j for j in store.list_jobs() if j["kind"] == "job"]
     close = difflib.get_close_matches(slug, [j["slug"] for j in jobs], n = 1, cutoff = 0.6)
-    if close:
-        return store.get_job(close[0])
+    hint = f" Did you mean '{close[0]}'?" if close else ""
     names = ", ".join(j["slug"] for j in jobs) or "none"
-    raise JobError(f"No job named '{slug}'. Jobs: {names}.")
+    raise JobError(f"No job named '{slug}'.{hint} Jobs: {names}.")
 
 
 def _schedule(text: Any, tz: str) -> dict:
@@ -318,10 +318,16 @@ def manage(
             workspace.remove_job_files(job["slug"])
             return f"Job '{job['slug']}' deleted."
         if action == "run":
-            store.update_job(job["id"], nextRunAt = store.now_ms())
+            # A manual run of its own, as Studio's Run now: the schedule and a pause stay as they are.
+            if store.request_run(job["id"]) is None:
+                return f"Job '{job['slug']}' is already running."
             if wake:
                 wake()
-            return f"Job '{job['slug']}' will run now. Its result is delivered when it finishes ({job['deliver']})."
+            paused = "" if job["enabled"] else " The job stays paused afterwards."
+            return (
+                f"Job '{job['slug']}' will run now. Its result is delivered when it finishes "
+                f"({job['deliver']}).{paused}"
+            )
         return (
             f"Error: unknown action '{args.get('action')}'. Use one of list, add, update, pause, "
             "resume, delete, run."

@@ -15907,7 +15907,7 @@ def execute_tool(
     if name in CLAW_TOOL_NAMES:
         from core.claw.tools import execute as execute_claw_tool
 
-        claw_result = execute_claw_tool(name, arguments, thread_id)
+        claw_result = execute_claw_tool(name, arguments)
         if claw_result is not None:
             return claw_result
 

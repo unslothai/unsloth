@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tools (send_file, remember, job, job_done, heartbeat, claw_status) and the registry that
-offers them only to threads the claw service is running right now.
+"""Claw tools (send_file, remember, job, job_done, heartbeat, claw_status), offered only to the
+claw's own requests.
 
 Offered from `routes.inference._select_request_tools` and executed from
-`core.inference.tools.execute_tool`, both keyed by the request's thread id, which only the claw
-service sets: an API client cannot get these tools.
+`core.inference.tools.execute_tool`, both through a context variable the claw sets around its own
+completion: no request field (a thread id, say) can make another request get these tools.
 """
 
 from __future__ import annotations
 
+import contextvars
 import os
-import shutil
-import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -43,25 +42,23 @@ class ClawContext:
     events: list[str] = field(default_factory = list)
 
 
-_lock = threading.Lock()
-_contexts: dict[str, ClawContext] = {}
+# Set by the claw around its own completion request only. Tasks and tool threads copy the context
+# they start in, so the request's tool selection and its tool calls see it; no request field can.
+_current: contextvars.ContextVar[Optional[ClawContext]] = contextvars.ContextVar(
+    "unsloth_claw_context", default = None
+)
 
 
-def register(thread_id: str, context: ClawContext) -> None:
-    with _lock:
-        _contexts[thread_id] = context
+def activate(context: Optional[ClawContext]) -> contextvars.Token:
+    return _current.set(context)
 
 
-def unregister(thread_id: str) -> None:
-    with _lock:
-        _contexts.pop(thread_id, None)
+def deactivate(token: contextvars.Token) -> None:
+    _current.reset(token)
 
 
-def context_for(thread_id: Optional[str]) -> Optional[ClawContext]:
-    if not thread_id:
-        return None
-    with _lock:
-        return _contexts.get(thread_id)
+def current() -> Optional[ClawContext]:
+    return _current.get()
 
 
 def _fn(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -164,9 +161,9 @@ CLAW_STATUS = _fn(
 TOOL_NAMES = frozenset({"send_file", "remember", "job", "job_done", "heartbeat", "claw_status"})
 
 
-def offered(thread_id: Optional[str]) -> Optional[list[dict]]:
-    """Tools for this thread, or None when it is not a running claw thread."""
-    context = context_for(thread_id)
+def offered() -> Optional[list[dict]]:
+    """Tools for the claw request being served, or None for any other request."""
+    context = current()
     if context is None:
         return None
     if context.kind == "chat":
@@ -176,14 +173,14 @@ def offered(thread_id: Optional[str]) -> Optional[list[dict]]:
     return [SEND_FILE, JOB_DONE]
 
 
-def execute(name: str, arguments: dict, thread_id: Optional[str]) -> Optional[str]:
-    """Run a claw tool; None when `name` is not a claw tool for this thread (so Studio's own run)."""
+def execute(name: str, arguments: dict) -> Optional[str]:
+    """Run a claw tool; None when `name` is not a claw tool or this is not a claw request."""
     if name not in TOOL_NAMES:
         return None
-    context = context_for(thread_id)
+    context = current()
     if context is None:
         return None
-    allowed = {tool["function"]["name"] for tool in offered(thread_id) or []}
+    allowed = {tool["function"]["name"] for tool in offered() or []}
     if name not in allowed:
         return f"Error: {name} is not available here."
     args = arguments if isinstance(arguments, dict) else {}
@@ -239,21 +236,24 @@ def _resolve(context: ClawContext, raw: str) -> tuple[Optional[Path], str]:
         hint = f" Files in the workspace: {', '.join(_listing(workspace))}." if workspace else ""
         return None, f"Error: {raw} does not exist.{hint}"
     inside = workspace is not None and (real == workspace or workspace in real.parents)
-    if not inside:
-        if not context.full_access:
-            return None, (
-                f"Error: {raw} is outside the workspace. Copy it into the workspace first "
-                f"(for example: cp '{raw}' out/) and call send_file with the new path."
-            )
-        if workspace is not None:
-            out = workspace / "out"
-            out.mkdir(exist_ok = True)
-            copy = out / real.name
-            shutil.copy2(real, copy)
-            real = copy
+    if not inside and not context.full_access:
+        return None, (
+            f"Error: {raw} is outside the workspace. Copy it into the workspace first "
+            f"(for example: cp '{raw}' out/) and call send_file with the new path."
+        )
     if not real.is_file():
         return None, f"Error: {raw} is not a file."
-    return real, ""
+    return path, ""
+
+
+def _stage(context: ClawContext, path: Path) -> Path:
+    """A private copy of exactly the file that passed the checks, made from one open handle that
+    refuses a symlink and is checked against the workspace (Studio's open-in-app staging). The
+    upload reads this copy, so swapping the workspace file afterwards changes nothing."""
+    from utils.paths.path_utils import _stage_for_open
+
+    root = None if context.full_access or not context.workspace else Path(context.workspace)
+    return _stage_for_open(path, root)
 
 
 def _listing(workspace: Optional[Path], limit: int = 12) -> list[str]:
@@ -300,25 +300,29 @@ def _send_file(context: ClawContext, args: dict) -> str:
     path, error = _resolve(context, str(raw))
     if path is None:
         return error
+    try:
+        path = _stage(context, path)
+    except (FileNotFoundError, OSError):
+        return f"Error: {raw} could not be read as a regular file inside the workspace."
     size = path.stat().st_size
     if size == 0:
         return f"Error: {raw} is empty."
     if size > MAX_SEND_BYTES:
         return f"Error: {raw} is {size // (1024 * 1024)} MB; Telegram accepts at most 50 MB. Compress or split it."
-    if path.suffix.lower() in PHOTO_EXTS and str(path) not in context.refused_images:
+    if path.suffix.lower() in PHOTO_EXTS and str(raw) not in context.refused_images:
         colour = _flat_colour(path)
         if colour:
-            context.refused_images.add(str(path))
+            context.refused_images.add(str(raw))
             return (
                 f"Not sent: {raw} is a single flat colour ({colour}), which usually means the "
                 "render failed. Check it (view_image if available) and fix it. Call send_file again "
                 "with the same path to send it anyway."
             )
-    if any(item["path"] == str(path) for item in context.files):
+    if any(item.get("source") == str(raw) for item in context.files):
         return f"Already queued: {raw}."
     if len(context.files) >= 10:
         return "Error: at most 10 files per reply."
-    context.files.append({"path": str(path), "caption": caption})
+    context.files.append({"path": str(path), "caption": caption, "source": str(raw)})
     kind = (
         "photo"
         if path.suffix.lower() in PHOTO_EXTS
