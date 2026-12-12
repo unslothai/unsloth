@@ -47,7 +47,11 @@ from hub.utils.hf_cache_state import (
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
 )
-from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    is_appledouble_metadata,
+    is_network_or_device_path,
+)
 
 # Inventory is invalidated explicitly on every app-driven cache mutation, so this TTL only bounds staleness from out-of-band edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -243,7 +247,8 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     if refs_dir.is_file():
         return None
     try:
-        entries = sorted(refs_dir.rglob("*"))
+        # exFAT holds a binary ._main beside refs/main; decoding it as a ref would lose the repo.
+        entries = drop_appledouble_metadata(sorted(refs_dir.rglob("*")))
     except OSError:
         return None
     for ref_path in entries:
@@ -256,6 +261,14 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
         # Ref names keep the platform-native separator huggingface_hub stores.
         refs_by_commit.setdefault(commit, set()).add(str(ref_path.relative_to(refs_dir)))
     return refs_by_commit
+
+
+def _refs_metadata_count(refs_dir: Path) -> int:
+    try:
+        entries = list(refs_dir.rglob("*")) if refs_dir.is_dir() else []
+    except OSError:
+        return 0
+    return len(entries) - len(drop_appledouble_metadata(entries))
 
 
 def _recover_repo_dropped_by_scan(
@@ -280,8 +293,8 @@ def _recover_repo_dropped_by_scan(
     blob_stats: dict[Path, object] = {}
     revisions: set[_RecoveredRevisionInfo] = set()
     dangling = dict(refs_by_commit)
-    # Entries that explain why upstream dropped the repo.
-    skipped = 0
+    # Entries that explain why upstream dropped the repo; refs/ Finder metadata read as a ref counts.
+    skipped = _refs_metadata_count(repo_dir / "refs")
     for snapshot in snapshot_entries:
         if snapshot.name in _CACHE_ENTRIES_TO_IGNORE:
             continue
@@ -1575,7 +1588,8 @@ def _manifest_denoiser_components(snapshot: Path) -> Optional[tuple[str, ...]]:
         return None
     found = []
     for key, value in manifest.items():
-        if not isinstance(key, str) or key.startswith("_"):
+        # A share key joined onto the snapshot would make Windows sign in to its host.
+        if not isinstance(key, str) or key.startswith("_") or is_network_or_device_path(key):
             continue
         name = key.lower()
         if name != "unet" and "transformer" not in name:
@@ -1870,18 +1884,19 @@ def is_gguf_repo_partial(
     return has_broken and not has_clean
 
 
-def repo_listing_partial(
+def repo_partial_verdicts(
     repo_id: str,
     repo_cache_dir: Path,
     *,
     variant_state = None,
-) -> bool:
-    """``is_snapshot_partial`` or ``is_gguf_repo_partial``, reused while the repo and Hub state are unchanged."""
+) -> tuple[bool, bool]:
+    """``(is_snapshot_partial, is_gguf_repo_partial)``, reused while the repo and Hub state are unchanged."""
 
-    def compute() -> bool:
-        return is_snapshot_partial(
-            "model", repo_id, repo_cache_dir, variant_state = variant_state
-        ) or is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state)
+    def compute() -> tuple[bool, bool]:
+        return (
+            is_snapshot_partial("model", repo_id, repo_cache_dir, variant_state = variant_state),
+            is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state),
+        )
 
     key = ("listing", repo_id, variant_state is None, is_snapshot_partial, is_gguf_repo_partial)
     return partial_verdict_cache.cached_verdict(key, repo_cache_dir, compute)

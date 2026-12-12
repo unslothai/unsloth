@@ -8,6 +8,7 @@ validators match exactly. ``UNSLOTH_DIFFUSION_ROCM_TUNABLEOP=tune`` also tunes o
 from __future__ import annotations
 
 import os
+import platform
 import re
 import threading
 import weakref
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TUNABLEOP_ENV = "UNSLOTH_DIFFUSION_ROCM_TUNABLEOP"
 # Measured archs only; widen with evidence.
@@ -42,8 +44,7 @@ _STATE: dict = {
 _TABLE_DIR = Path(__file__).resolve().parent / "rocm_gemm_tables"
 # Tables with this stem suffix also carry training GEMM rows (NT / NN).
 TRAIN_SUFFIX = "_train"
-# Tables were measured at torch's default hipBLASLt workspace; torch 2.11-2.14 drops a saved solution needing more
-# without falling back, which can leave the GEMM output unwritten.
+# Measured at torch's default hipBLASLt workspace; torch 2.11-2.14 can leave output unwritten.
 _WORKSPACE_ENVS = ("HIPBLASLT_WORKSPACE_SIZE", "CUBLASLT_WORKSPACE_SIZE")
 
 
@@ -68,11 +69,27 @@ def _validators(text: str) -> dict:
     return out
 
 
-def shipped_tables(arch: str, validators: dict) -> list:
-    """Tables whose validators all match: solution indices are only valid for the exact build that measured them."""
+# torch's validators name no OS: the Windows hip713 build matches the Linux table's validators but lacks its hipBLASLt
+# solution ids, so F.linear raised "Expected iter != ops_.end()" there.
+_TABLE_OS = {
+    "gfx1151_torch2.11.0_hip713_qwenimage21_flux3klein_1024_flux2klein4b_train.csv": "Linux",
+    "gfx1151_torch2.11.0_hip714_qwenimage21_flux3klein_1024.csv": "Windows",
+}
+
+
+def shipped_tables(
+    arch: str,
+    validators: dict,
+    system: Optional[str] = None,
+) -> list:
+    """Tables measured on this OS whose validators all match: solution ids are only valid for that exact build."""
     out = []
     want = {str(k): str(v) for k, v in validators.items()}
+    system = system or platform.system()
     for path in sorted(_TABLE_DIR.glob(f"{arch}_*.csv")):
+        measured_on = _TABLE_OS.get(path.name)
+        if measured_on is not None and measured_on != system:
+            continue
         try:
             have = _validators(path.read_text(encoding = "utf-8"))
         except (OSError, ValueError):
@@ -187,9 +204,8 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
     """Tune only on a call shaped like the previous one, so one-off shapes (first call, prefix prefill) never tune."""
     import torch
 
-    # A whole-module compile (a U-Net on the max tier) traces the hooks: the lock and the process-global switch break
-    # fullgraph, so a compiled call only reads the table and tuning stays with eager calls.
-    if torch.compiler.is_compiling():
+    # Whole-module compiles trace hooks: lock and global switch break fullgraph; tune eagerly.
+    if _thread_compiling():
         return
     key = _call_key(args, kwargs)
     with _LOCK:
@@ -206,7 +222,7 @@ def _pre(_module: Any, args: Any, kwargs: Any) -> None:
 
 def _post(_module: Any, _args: Any, _kwargs: Any, _out: Any) -> None:
     import torch
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return
     with _LOCK:
         if not _STATE["active"] or _STATE["depth"] == 0:

@@ -18,7 +18,6 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
-  ArrowReloadHorizontalIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Download01Icon,
@@ -35,6 +34,7 @@ import {
 import { DownloadProgressBar } from "./download-progress-bar";
 import { presentedProgress } from "./download-presentation";
 import { isRetryableDownload } from "./retry-download";
+import { ReloadIcon } from "@/lib/reload-icon";
 import { retryDownload } from "./retry-start";
 import {
   type PendingStart,
@@ -245,7 +245,7 @@ function DownloadRow({
                 )}
               >
                 <HugeiconsIcon
-                  icon={ArrowReloadHorizontalIcon}
+                  icon={ReloadIcon}
                   strokeWidth={1.75}
                   className="size-3.5"
                 />
@@ -372,7 +372,7 @@ export function DownloadManagerPanel({
               type="button"
               aria-label={headerLabel}
               onClick={() => setCollapsed(false)}
-              className="hub-download-fab pointer-events-auto modal-pe-live"
+              className="hub-download-fab pointer-events-auto modal-pe-live glass-card"
             >
               <HugeiconsIcon
                 icon={Download01Icon}
@@ -389,7 +389,7 @@ export function DownloadManagerPanel({
           </TooltipContent>
         </Tooltip>
       ) : (
-        <div className="hub-download-panel pointer-events-auto modal-pe-live flex min-h-0 w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden">
+        <div className="hub-download-panel pointer-events-auto modal-pe-live glass-card relative flex min-h-0 w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-edge-gain,1)),transparent)] py-2 pl-4 pr-3">
             <span className="min-w-0 flex-1 truncate text-ui-12p5 font-semibold text-foreground">
               {headerLabel}

@@ -304,6 +304,19 @@ def test_rate_limited_search_says_so_instead_of_leaking_the_exception(monkeypatc
     assert is_tool_error(result) is True
 
 
+def test_failed_search_explains_wrapped_dns_error(monkeypatch):
+    from ddgs.exceptions import DDGSException
+
+    error = DDGSException(
+        "DNSError: DNSError('error resolving DNS > DNS error: error response: Server Failure')"
+    )
+    result = _search_with_raising_ddgs(monkeypatch, DDGSException(error))
+    assert "DNS lookup failed" in result
+    assert "VPN" in result
+    assert "DNSError" not in result
+    assert is_tool_error(result)
+
+
 def test_search_timeout_reports_the_budget_it_exceeded(monkeypatch):
     from ddgs.exceptions import TimeoutException
     result = _search_with_raising_ddgs(monkeypatch, TimeoutException("timed out"))

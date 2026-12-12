@@ -101,6 +101,89 @@ def test_nothing_loaded_serves_from_the_studio_embedder(studio_embedder):
     assert payload["usage"] == {"prompt_tokens": 9, "total_tokens": 9}
 
 
+@pytest.mark.parametrize("resident", [False, True])
+def test_openai_token_arrays_decode_offline_for_both_embedders(studio_embedder, resident):
+    import httpx
+
+    seen = []
+
+    class Client:
+        async def post(self, _url, json, **_kwargs):
+            seen.append(json["input"])
+            return httpx.Response(200, json = {"data": [{"embedding": [1.0, 0.0]}]})
+
+        async def aclose(self):
+            return None
+
+    def encode(texts, **_kwargs):
+        seen.append(texts)
+        return _vectors(texts)
+
+    studio_embedder.setitem(sys.modules, "tiktoken", None)
+    studio_embedder.setattr(rag_embeddings, "encode", encode)
+    studio_embedder.setattr(inference_route, "_cancelable_nonstreaming_client", Client)
+    studio_embedder.setattr(
+        inference_route,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = resident,
+            is_embedding_gguf = resident,
+            base_url = "http://llama.test",
+            context_length = 512,
+            model_identifier = "org/E-GGUF",
+        ),
+    )
+    _call({"input": [3923, 374, 279, 4320, 30], "model": "text-embedding-ada-002"})
+    _call({"input": [[15339], [76460, 222]], "model": "text-embedding-3-small"})
+    assert seen == [["What is the answer?"], ["hello", "😀"]]
+
+
+@pytest.mark.parametrize("token_id", [-1, 100256, 2**40])
+def test_invalid_openai_embedding_token_ids_are_bad_requests(studio_embedder, token_id):
+    studio_embedder.setattr(
+        inference_route, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
+    )
+    error = _http_error({"input": [token_id], "model": "text-embedding-3-large"})
+    assert error.status_code == 400
+    assert error.detail == "Invalid OpenAI embedding token IDs."
+
+
+@pytest.mark.parametrize(
+    "model, raw",
+    [
+        ("org/embed-GGUF", [[3923, 374]]),
+        ("text-embedding-3-small", ["caption", [12, 34]]),
+        ("text-embedding-3-small", [[12, "caption", 34]]),
+        ("text-embedding-3-small", [{"content": [{"type": "text", "text": "caption"}]}]),
+    ],
+)
+def test_resident_embedder_keeps_native_inputs(studio_embedder, model, raw):
+    import httpx
+
+    class Client:
+        async def post(self, _url, json, **_kwargs):
+            assert json["input"] is raw
+            return httpx.Response(200, json = {"data": [{"embedding": [1.0, 0.0]}]})
+
+        async def aclose(self):
+            return None
+
+    studio_embedder.setattr(inference_route.account_access, "managed_account", lambda: False)
+    studio_embedder.setattr(inference_route, "_cancelable_nonstreaming_client", Client)
+    studio_embedder.setattr(
+        inference_route,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = True,
+            is_embedding_gguf = True,
+            base_url = "http://llama.test",
+            context_length = 512,
+            model_identifier = "org/E-GGUF",
+        ),
+    )
+    _call({"input": raw, "model": model})
+
+
 def test_chat_model_loaded_serves_from_the_studio_embedder(studio_embedder):
     started = []
     studio_embedder.setattr(
@@ -372,17 +455,134 @@ _OVERFLOW_LIMITS = [(4, 512), (512, 4)]
 
 def _resident_embedding_gguf(studio_embedder, client):
     studio_embedder.setattr(inference_route, "_cancelable_nonstreaming_client", client)
-    studio_embedder.setattr(
-        inference_route,
-        "get_llama_cpp_backend",
-        lambda: SimpleNamespace(
-            is_loaded = True,
-            is_embedding_gguf = True,
-            base_url = "http://llama.test",
-            context_length = 512,
-            model_identifier = "org/E-GGUF",
-        ),
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_embedding_gguf = True,
+        base_url = "http://llama.test",
+        context_length = 512,
+        model_identifier = "org/E-GGUF",
     )
+    studio_embedder.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    return backend
+
+
+_QWEN_EMBEDDING_REPO = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+
+
+@pytest.fixture
+def qwen_gguf_proxy(studio_embedder):
+    import httpx
+
+    vectors = [[3.0, 4.0] + [0.0] * 1021 + [12.0], [0.0, 5.0, 12.0] + [0.0] * 1020 + [5.0]]
+    payload = {
+        "object": "list",
+        "model": _QWEN_EMBEDDING_REPO,
+        "data": [
+            {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)
+        ],
+        "usage": {"prompt_tokens": 5, "total_tokens": 5},
+    }
+    upstream = SimpleNamespace(payload = payload, status = 200, forwarded = [])
+
+    class _Client:
+        async def post(self, _url, **kwargs):
+            upstream.forwarded.append(kwargs["json"])
+            return httpx.Response(upstream.status, content = json.dumps(upstream.payload))
+
+        async def aclose(self):
+            return None
+
+    backend = _resident_embedding_gguf(studio_embedder, _Client)
+    backend.hf_repo = _QWEN_EMBEDDING_REPO
+    backend.model_identifier = _QWEN_EMBEDDING_REPO
+    return upstream, backend
+
+
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+@pytest.mark.parametrize("dimensions", [None, 32, 128, 1023, 1024])
+def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimensions):
+    upstream, _ = qwen_gguf_proxy
+    native = [item["embedding"] for item in upstream.payload["data"]]
+    if encoding_format == "base64":
+        for item, vector in zip(upstream.payload["data"], native):
+            item["embedding"] = base64.b64encode(np.asarray(vector, dtype = "<f4").tobytes()).decode()
+    body = {
+        "model": f"{_QWEN_EMBEDDING_REPO}:Q8_0",
+        "input": ["alpha", "beta"],
+        "encoding_format": encoding_format,
+    }
+    if dimensions is not None:
+        body["dimensions"] = dimensions
+
+    response = _call(body)
+    assert "dimensions" not in upstream.forwarded[0]
+    if dimensions in (None, 1024):
+        assert response == upstream.payload
+        return
+    assert {**response, "data": upstream.payload["data"]} == upstream.payload
+    assert [row["index"] for row in response["data"]] == [0, 1]
+    for row, vector in zip(response["data"], native):
+        expected = np.asarray(vector[:dimensions])
+        result = row["embedding"]
+        if encoding_format == "base64":
+            result = np.frombuffer(base64.b64decode(result, validate = True), dtype = "<f4")
+        assert len(result) == dimensions
+        np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
+
+
+def test_qwen_gguf_loaded_from_cache_supports_shortening(
+    qwen_gguf_proxy, studio_embedder, tmp_path
+):
+    from hub.utils import hf_cache_state
+
+    _, backend = qwen_gguf_proxy
+    repo = tmp_path / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
+    blob = repo / "blobs" / "weights"
+    blob.parent.mkdir(parents = True)
+    blob.touch()
+    snapshot = repo / "snapshots" / "revision" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
+    snapshot.parent.mkdir(parents = True)
+    snapshot.symlink_to(blob)
+    studio_embedder.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors: [tmp_path])
+    backend.hf_repo = None
+    backend.model_identifier = backend.gguf_path = str(snapshot)
+
+    payload = _call({"input": ["alpha", "beta"], "dimensions": 128})
+    assert [len(row["embedding"]) for row in payload["data"]] == [128, 128]
+
+
+@pytest.mark.parametrize("dimensions", [0, 31, 1025, 128.0, "128", True])
+def test_qwen_gguf_rejects_unsupported_dimensions(qwen_gguf_proxy, dimensions):
+    error = _http_error({"input": ["alpha", "beta"], "dimensions": dimensions})
+    assert error.status_code == 400
+    assert "'dimensions' is not supported" in error.detail
+
+
+@pytest.mark.parametrize("hf_repo", [None, "other/Qwen3-Embedding-0.6B-GGUF"])
+def test_qwen_gguf_dimensions_require_the_loaded_models_source(qwen_gguf_proxy, hf_repo):
+    _, backend = qwen_gguf_proxy
+    backend.hf_repo = hf_repo
+    error = _http_error({"model": _QWEN_EMBEDDING_REPO, "input": "alpha", "dimensions": 128})
+    assert error.status_code == 400
+
+
+@pytest.mark.parametrize("bad_row", [[1.0] * 128, "not base64", [float("nan")] + [0.0] * 1023])
+def test_qwen_gguf_rejects_a_malformed_shortened_batch(qwen_gguf_proxy, bad_row):
+    upstream, _ = qwen_gguf_proxy
+    upstream.payload["data"][1]["embedding"] = bad_row
+    error = _http_error({"input": ["alpha", "beta"], "dimensions": 128})
+    assert error.status_code == 400
+
+
+def test_qwen_gguf_dimensions_keep_upstream_error(qwen_gguf_proxy):
+    upstream, _ = qwen_gguf_proxy
+    upstream.status = 503
+    upstream.payload = {"error": {"message": "model is loading"}}
+    response = asyncio.run(
+        inference_route.openai_embeddings(_Request({"input": "alpha", "dimensions": 128}), "tester")
+    )
+    assert response.status_code == 503
+    assert json.loads(response.body) == upstream.payload
 
 
 @pytest.mark.parametrize("ubatch, n_ctx", _OVERFLOW_LIMITS)
@@ -1251,6 +1451,63 @@ def test_local_path_aliases_match_case_exactly(studio_embedder, tmp_path):
     # An identity escapes the colons in its segments (a Windows path has one after the drive).
     segment = rag_config._escape_identity_segment(model_dir)
     assert inference_route._names_studio_embedder(f"sentence-transformers:{segment}")
+
+
+def test_a_connection_embedder_answers_to_its_configured_name(studio_embedder):
+    from storage import providers_db
+
+    ref = "connection:Scheduler/bge-m3"
+    server = {"id": "p-1", "provider_type": "custom", "display_name": "Scheduler"}
+    point_at = lambda url: studio_embedder.setattr(
+        providers_db, "list_providers", lambda: [{**server, "base_url": url}]
+    )
+    studio_embedder.setattr(rag_config, "effective_embedding_model", lambda: ref)
+    point_at("http://a.local:9000/v1")
+    assert inference_route._names_studio_embedder(ref) == ref
+    on_a = rag_embeddings.embedding_identity(ref)
+    assert inference_route._names_studio_embedder(on_a)
+    # A tag issued before tags carried the server still names this embedder.
+    assert inference_route._names_studio_embedder(rag_config.embedding_identity("connection", ref))
+    point_at("http://b.local:9000/v1")
+    assert inference_route._names_studio_embedder(on_a) is None
+    assert inference_route._names_studio_embedder("connection:Other/bge-m3") is None
+
+
+def test_a_redacted_connection_tag_from_before_the_upgrade_still_answers(studio_embedder):
+    from storage import providers_db
+
+    ref = "connection:Scheduler/BAAI/bge-m3"
+    studio_embedder.setattr(rag_config, "effective_embedding_model", lambda: ref)
+    studio_embedder.setattr(
+        providers_db,
+        "list_providers",
+        lambda: [
+            {
+                "id": "p-1",
+                "provider_type": "custom",
+                "display_name": "Scheduler",
+                "base_url": "http://a.local:9000/v1",
+            }
+        ],
+    )
+    legacy = rag_config.embedding_identity("connection", ref)
+    public = inference_route._public_embedding_identity(
+        legacy, ref, inference_route._public_embedding_name(ref)
+    )
+    assert public != legacy
+    assert inference_route._names_studio_embedder(public) == ref
+
+
+def test_a_connection_embedder_needs_a_session_that_may_use_saved_keys(studio_embedder):
+    studio_embedder.setattr(
+        rag_config, "effective_embedding_model", lambda: "connection:Scheduler/bge-m3"
+    )
+    studio_embedder.setattr(
+        inference_route, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
+    )
+    assert _call({"input": ["alpha"]})["data"][0]["embedding"] == [1.0, 0.0]
+    studio_embedder.setattr(inference_route, "_request_may_use_saved_provider_key", lambda r: False)
+    assert _http_error({"input": ["alpha"]}).status_code == 403
 
 
 def test_untagged_aliases_never_probe_the_backend(studio_embedder):

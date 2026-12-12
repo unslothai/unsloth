@@ -33,8 +33,7 @@ def test_the_qwen_image_21_block_is_registered_for_step_caching():
 
 
 def test_registration_is_idempotent_and_never_overwrites_diffusers_own():
-    """Upstream's metadata is authoritative; ours fills a gap until it lands, so a class diffusers
-    registers itself must be left exactly as it is, however many times this runs."""
+    """Idempotent: our fill-in never overwrites a block class that diffusers registers itself."""
     registry, _ = _registry_and_block()
     from diffusers.models.transformers.transformer_qwenimage import QwenImageTransformerBlock
 
@@ -50,8 +49,9 @@ def test_step_cache_probe_refuses_unregistered_blocks():
     from diffusers.hooks._helpers import TransformerBlockMetadata
 
     class _Block(torch.nn.Module):
-        def forward(self, x):
-            return x
+        # Must take ``hidden_states`` (the default stream name), or the argument check refuses it.
+        def forward(self, hidden_states):
+            return hidden_states
 
     class _Transformer(torch.nn.Module):
         def __init__(self):

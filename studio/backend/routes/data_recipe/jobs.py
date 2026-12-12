@@ -65,6 +65,7 @@ from models.data_recipe import (
     RecipePayload,
 )
 from utils.client_ip import client_ip
+from utils.content_disposition import attachment_disposition
 from utils.hf_endpoint import client_reachable_endpoint, get_hf_endpoint
 from utils.host_policy import dial_host, self_request_host
 from utils.temporary_file_response import TemporaryFileResponse
@@ -490,11 +491,15 @@ def _inject_local_providers(
         providers[i].pop("extra_headers", None)
         providers[i].pop("extra_body", None)
 
+    # Data Designer sends a provider-less model config to the first provider, which can be local.
+    first = providers[0] if isinstance(providers[0], dict) else {}
+    default_name = first.get("name")
+
     # llama-server's /v1/models ids can differ from the selection, so skip the health check.
     for mc in recipe.get("model_configs", []):
         if not isinstance(mc, dict):
             continue
-        if mc.get("provider") in local_names:
+        if (mc.get("provider") or default_name) in local_names:
             mc["skip_health_check"] = True
             if served:
                 mc["model"] = served
@@ -715,17 +720,6 @@ def job_dataset(
     }
 
 
-def _content_disposition_attachment(filename: str) -> str:
-    ascii_name = "".join(
-        ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\"} else "_" for ch in filename
-    )
-    if not ascii_name.strip("_"):
-        ascii_name = "dataset.jsonl"
-    from urllib.parse import quote
-
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
-
-
 _IN_MEMORY_DOWNLOAD_PAGE_SIZE = 10_000
 
 
@@ -912,7 +906,7 @@ def download_job_dataset(
         file_path,
         media_type = media_type,
         filename = download_name,
-        headers = {"Content-Disposition": _content_disposition_attachment(download_name)},
+        headers = {"Content-Disposition": attachment_disposition(download_name, "dataset.jsonl")},
         background = background_tasks,
     )
 

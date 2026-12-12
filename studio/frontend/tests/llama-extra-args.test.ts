@@ -110,11 +110,10 @@ test("a trailing lone backslash is kept, not treated as an error", () => {
 });
 
 test("an unquoted Windows path loses its separators, as in a shell", () => {
-  // POSIX escaping is intended; the hint warns Windows users about backslashes.
-  assert.deepEqual(
-    parseExtraArgs("--chat-template-file C:\\a\\b.jinja").tokens,
-    ["--chat-template-file", "C:ab.jinja"],
-  );
+  // POSIX escaping is intended; diagnoseExtraArgs warns when it eats a separator.
+  const unquoted = parseExtraArgs("--chat-template-file C:\\a\\b.jinja");
+  assert.deepEqual(unquoted.tokens, ["--chat-template-file", "C:ab.jinja"]);
+  assert.deepEqual([...unquoted.droppedBackslashIndices], [1]);
   assert.deepEqual(
     parseExtraArgs('--chat-template-file "C:\\a\\b.jinja"').tokens,
     ["--chat-template-file", "C:\\a\\b.jinja"],
@@ -123,6 +122,34 @@ test("an unquoted Windows path loses its separators, as in a shell", () => {
     parseExtraArgs("--chat-template-file 'C:\\a\\b.jinja'").tokens,
     ["--chat-template-file", "C:\\a\\b.jinja"],
   );
+});
+
+test("only a backslash before an ordinary character counts as dropped", () => {
+  const dropped = (input: string) => [
+    ...parseExtraArgs(input).droppedBackslashIndices,
+  ];
+  // Escaping a space, a quote or a backslash is the point of the backslash.
+  assert.deepEqual(dropped("--x a\\ b --y \\\"q\\' --z C:\\\\a"), []);
+  assert.deepEqual(dropped("--foo value \\\n  --bar other"), []);
+  assert.deepEqual(dropped("--x \\"), []);
+  // Quoted backslashes are kept, so nothing is lost.
+  assert.deepEqual(dropped("--x \"C:\\a\" --y 'C:\\b'"), []);
+  assert.deepEqual(dropped("--a C:\\x --b ok --c \\d"), [1, 5]);
+  // Whitespace the parser does not split on is ordinary, so its backslash is lost too.
+  assert.deepEqual(dropped("--x a\\\u00a0b"), [1]);
+});
+
+test("only single quotes keep both backslashes of a UNC path", () => {
+  const unc = "\\\\server\\share\\m.gguf";
+  assert.deepEqual(parseExtraArgs(`--model-draft '${unc}'`).tokens, [
+    "--model-draft",
+    unc,
+  ]);
+  // Double quotes still read \\ as an escaped backslash.
+  assert.deepEqual(parseExtraArgs(`--model-draft "${unc}"`).tokens, [
+    "--model-draft",
+    "\\server\\share\\m.gguf",
+  ]);
 });
 
 test("shell metacharacters are literal, because nothing here runs a shell", () => {

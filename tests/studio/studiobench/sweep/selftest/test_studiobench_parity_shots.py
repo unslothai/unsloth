@@ -469,12 +469,17 @@ NOT_GATED: dict[str, str] = {
     "studio/backend/core/inference/pricing.py": "cost figures, which the scene never renders",
     "studio/backend/core/inference/provider_model_capabilities.py": "OpenRouter and models.dev "
     "capability catalogs; studiobench registers a custom provider, which neither catalog describes",
+    "studio/backend/core/inference/openai_realtime_speech.py": "direct OpenAI speech models and "
+    "Realtime synthesis; studiobench registers a custom provider and never lists speech models",
     "studio/backend/utils/paths/storage_roots.py": "path helpers imported across the backend; "
     "providers.py only uses it to place the model catalog cache, which the scene never reads",
     "studio/backend/utils/utils.py": "generic helpers imported by most of the backend; gating on "
     "it would run this workflow on nearly every PR and defeat the filter",
     "studio/backend/utils/account_context.py": "request identity ContextVar imported across the "
     "backend; studiobench runs as the sole owner session, where it resolves to the legacy root",
+    "studio/backend/core/inference/model_catalog_snapshot.py": "generated table of bundled "
+    "catalog context windows; only cached_catalog_chat_context reads it, for scheduled task "
+    "memory sizing, which studiobench never runs, and its custom provider has no catalog entry",
 }
 
 

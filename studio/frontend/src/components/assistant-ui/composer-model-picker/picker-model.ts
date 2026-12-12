@@ -3,6 +3,13 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
+import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+} from "../../../lib/search-match.ts";
+
 export const FAVORITES_TAB = "favorites";
 export const RECOMMENDED_TAB = "recommended";
 export const DEVICE_TAB = "device";
@@ -116,6 +123,8 @@ export interface PickerRow {
   rank?: number;
   /** In the listing's own units. */
   updatedAt?: number;
+  /** Runs on that page: a pick opens it there instead of loading into Chat. */
+  media?: "audio" | "images" | "video";
 }
 
 export interface LoadedCopy {
@@ -143,19 +152,34 @@ export const DEVICE_SORT_DESC: Record<DeviceSort, boolean> = {
   size: true,
   name: false,
 };
-export type FormatFilter = "all" | "gguf" | "mlx" | "safetensors" | "npu";
+export type FormatFilter =
+  | "all"
+  | "gguf"
+  | "mlx"
+  | "safetensors"
+  | "npu"
+  | "media";
 export const FORMAT_FILTER_LABEL: Record<FormatFilter, string> = {
   all: "All",
   gguf: "GGUF",
   mlx: "MLX",
   safetensors: "Safetensors",
   npu: "NPU",
+  media: "Image/video gen",
 };
 
+export function isGenerationMedia(media: PickerRow["media"]): boolean {
+  return media === "images" || media === "video";
+}
+
 export function matchesFormat(
-  row: Pick<PickerRow, "format" | "kind">,
+  row: Pick<PickerRow, "format" | "kind" | "media">,
   filter: FormatFilter,
 ): boolean {
+  // Only their own filter lists them: they open on their own pages.
+  if (filter === "media" || isGenerationMedia(row.media)) {
+    return filter === "media" && isGenerationMedia(row.media);
+  }
   switch (filter) {
     case "all":
       return true;
@@ -182,6 +206,9 @@ export function sortDeviceRows<T extends PickerRow>(
     (b.updatedAt ?? -1) - (a.updatedAt ?? -1) ||
     rankOf(a) - rankOf(b) ||
     a.label.localeCompare(b.label);
+  // Load times are ms, inventory times seconds.
+  const recency = (row: T) =>
+    Math.max(lastLoaded(row), normalizeTimestamp(row.updatedAt) ?? -1);
   const sorted = [...rows].sort((a, b) => {
     if (key === "name") {
       return a.label.localeCompare(b.label);
@@ -192,7 +219,7 @@ export function sortDeviceRows<T extends PickerRow>(
         a.label.localeCompare(b.label)
       );
     }
-    return lastLoaded(b) - lastLoaded(a) || byDate(a, b);
+    return recency(b) - recency(a) || byDate(a, b);
   });
   return desc === DEVICE_SORT_DESC[key] ? sorted : sorted.reverse();
 }
@@ -203,10 +230,11 @@ export function modelVersion(id: string): number[] {
   return run ? run[0].split(/[.-]/).map(Number) : [];
 }
 
-/** Each connection's favorites first, then newest version first; ties keep the provider's order. */
+/** Each connection's favorites first, then last used, then newest version; ties keep the provider's order. */
 export function sortConnectedRows<T extends PickerRow>(
   rows: readonly T[],
   isFavorite: (row: T) => boolean = () => false,
+  lastUsed: (row: T) => number = () => -1,
 ): T[] {
   const at = new Map(rows.map((row, index) => [row, index]));
   const newer = (a: T, b: T) => {
@@ -225,6 +253,7 @@ export function sortConnectedRows<T extends PickerRow>(
       (a.providerName ?? "").localeCompare(b.providerName ?? "") ||
       a.tab.localeCompare(b.tab) ||
       Number(isFavorite(b)) - Number(isFavorite(a)) ||
+      lastUsed(b) - lastUsed(a) ||
       newer(a, b) ||
       (at.get(a) ?? 0) - (at.get(b) ?? 0),
   );
@@ -258,6 +287,17 @@ export function findChosenRow<T extends PickerRow>(
   );
 }
 
+const rowHaystacks = new WeakMap<PickerRow, string>();
+
+function rowHaystack(row: PickerRow): string {
+  let haystack = rowHaystacks.get(row);
+  if (haystack === undefined) {
+    haystack = compactSearchHaystack(row.label, row.id, row.providerName);
+    rowHaystacks.set(row, haystack);
+  }
+  return haystack;
+}
+
 export function filterRows<T extends PickerRow>(
   rows: readonly T[],
   tab: string,
@@ -266,25 +306,24 @@ export function filterRows<T extends PickerRow>(
   /** Rows a Hub search already matched (it expands maker aliases), kept without a text match. */
   matched?: (row: T) => boolean,
 ): T[] {
-  const q = norm(query);
   const seen = new Set<string>();
-  return rows.filter((row) => {
+  const inTab = rows.filter((row) => {
     if (tab === FAVORITES_TAB) {
       if (!isFavorite(row) || seen.has(norm(row.id))) {
         return false;
       }
       seen.add(norm(row.id));
-    } else if (row.tab !== tab && !row.groups?.includes(tab)) {
-      return false;
+      return true;
     }
-    return (
-      !q ||
-      matched?.(row) === true ||
-      norm(row.label).includes(q) ||
-      norm(row.id).includes(q) ||
-      norm(row.providerName).includes(q)
-    );
+    return row.tab === tab || row.groups?.includes(tab) === true;
   });
+  const terms = modelSearchTermsFor(query, inTab, rowHaystack);
+  return inTab.filter(
+    (row) =>
+      terms.length === 0 ||
+      matched?.(row) === true ||
+      compactHaystackHasTerms(rowHaystack(row), terms),
+  );
 }
 
 export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
@@ -299,14 +338,6 @@ export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
     out.push(row);
   }
   return out;
-}
-
-export function pinCoversId(pinned: readonly string[], id: string): boolean {
-  const base = norm(id);
-  return pinned.some((key) => {
-    const k = norm(key);
-    return k === base || k.startsWith(`${base}::`);
-  });
 }
 
 /** Favorites lists each pinned quant of a repo as its own row, as the header picker did. */
@@ -643,4 +674,24 @@ export function ejectTargetId(
   return row.loadedCopies?.every((c) => norm(c.id) !== norm(checkpoint))
     ? row.loadedId
     : undefined;
+}
+
+export function canUpdateGgufVariant(
+  row: Pick<PickerRow, "kind" | "format">,
+  variant: { update_available?: boolean } | undefined,
+  isGguf = true,
+): boolean {
+  if (!isGguf || variant?.update_available !== true) {
+    return false;
+  }
+  return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
+}
+
+export function quantUpdateCachePath(
+  variant: { cache_ref?: string | null; cache_path?: string | null },
+  repo: { cache_path?: string | null } | undefined,
+): string | undefined {
+  return (
+    variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
+  );
 }

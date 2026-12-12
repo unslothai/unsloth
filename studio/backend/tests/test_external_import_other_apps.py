@@ -1,0 +1,334 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import json
+import sqlite3
+
+import pytest
+
+import storage.studio_db as studio_db
+from core.external_import import dsh, gemini, jan, lmstudio, ollama, pi, run_import, thread_id_for
+
+from .test_external_import import _write
+from .test_external_import import client  # noqa: F401
+from .test_external_import_sources import isolated_project_workspaces  # noqa: F401
+
+_DAY = "2026-08-01"
+_GEMINI_SID = f"session-{_DAY}T10-00-abcd1234"
+
+
+def _home(monkeypatch, tmp_path, env):
+    home = tmp_path / env.lower()
+    monkeypatch.setenv(env, str(home))
+    return home
+
+
+def _json(path, data):
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_text(json.dumps(data))
+
+
+def _chat(source, sid):
+    thread = studio_db.get_chat_thread(thread_id_for(source, sid))
+    return thread, studio_db.list_chat_messages(thread["id"]) if thread else []
+
+
+def _texts(rows):
+    return [p.get("text") or p.get("result") for m in rows for p in m["content"]]
+
+
+def _imported(source, sid):
+    run_import(source)
+    return _texts(_chat(source, sid)[1])
+
+
+def _txt(text):
+    return {"type": "text", "text": text}
+
+
+def _say(role, text):
+    return {"type": "singleStep", "role": role, "content": [_txt(text)]}
+
+
+def _pick(*versions, selected = 0):
+    return {"versions": list(versions), "currentlySelected": selected}
+
+
+def _pi(eid, parent, role, content, **msg):
+    content = [_txt(content)] if isinstance(content, str) else content
+    message = {"role": role, "content": content, **msg}
+    return {"type": "message", "id": eid, "parentId": parent, "message": message}
+
+
+def _turn(mid, kind, content, **extra):
+    return {"id": mid, "timestamp": f"{_DAY}T10:00:01Z", "type": kind, "content": content, **extra}
+
+
+def _gemini_path(home):
+    return home / "tmp" / "app" / "chats" / f"{_GEMINI_SID}.jsonl"
+
+
+_GEMINI_HEAD = {"sessionId": "abcd1234", "startTime": "2026-08-01T10:00:00Z", "kind": "main"}
+
+
+def test_jan_threads_land_in_recents_with_tool_results(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_JAN_HOME")
+    thread = home / "threads" / "t1"
+    _json(thread / "thread.json", {"id": "t1", "title": "Rates", "updated": 1774089171.9})
+    call = {"type": "tool_call", "tool_call_id": "c1", "tool_name": "search", "input": {}}
+    ask = [{"type": "text", "text": {"value": "Rates?", "annotations": []}}]
+    answer = [{**call, "output": [{"text": "1.08"}]}, _txt({"value": "1 USD is 0.93 EUR."})]
+    _write(
+        thread / "messages.jsonl",
+        [
+            {"id": "m1", "role": "user", "created_at": 1774089172024, "content": ask},
+            {"id": "m2", "role": "assistant", "created_at": 1774089204135, "content": answer},
+        ],
+    )
+    (home / "threads" / ".deleting-t2").mkdir()
+    assert jan.SOURCE.session_count() == 1
+    assert run_import(jan.SOURCE).new_chats == 1
+    chat, rows = _chat(jan.SOURCE, "t1")
+    assert (chat["title"], chat["projectId"]) == ("Rates", None)
+    assert _texts(rows) == ["Rates?", "1.08", "1 USD is 0.93 EUR."]
+
+
+def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
+    harmony = "<|channel|>analysis<|message|>think<|end|><|start|>assistant<|channel|>final<|message|>Paris."
+    call = {"type": "toolCallRequest", "toolCallRequestId": "r1", "name": "f", "parameters": {}}
+    result = {"type": "toolCallResult", "toolCallRequestId": "r1", "content": "Paris"}
+    steps = [
+        {"type": "contentBlock", "style": {"type": "thinking"}, "content": [_txt("hmm")]},
+        {"type": "contentBlock", "content": [call, result, _txt(harmony)]},
+        {"type": "debugInfoBlock", "debugInfo": "x"},
+    ]
+    lyon = [{"type": "contentBlock", "content": [_txt("Lyon")]}]
+    first, second = ({"type": "multiStep", "role": "assistant", "steps": x} for x in (lyon, steps))
+    messages = [_pick(_say("user", "Capital of France?")), _pick(first, second, selected = 1)]
+    _json(
+        home / "conversations" / "Folder" / "17.conversation.json",
+        {"name": "France", "createdAt": 1757985544936, "messages": messages},
+    )
+    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "Paris", "Paris."]
+    assert _chat(lmstudio.SOURCE, "17")[0]["title"] == "France"
+
+
+def test_lmstudio_reimport_picks_up_a_switched_answer(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
+    path = home / "conversations" / "18.conversation.json"
+    answers = (_say("assistant", "Old"), _say("assistant", "New"))
+
+    def write(selected, *more):
+        messages = [_pick(_say("user", "Hi")), _pick(*answers, selected = selected), *more]
+        _json(path, {"name": "Pick", "messages": messages})
+
+    write(0)
+    run_import(lmstudio.SOURCE)
+    write(1)
+    assert "New" in _imported(lmstudio.SOURCE, "18")
+    write(1, _pick(_say("user", "Thanks")))
+    assert {"Old", "New", "Thanks"} <= set(_imported(lmstudio.SOURCE, "18"))
+
+
+def test_ollama_reads_the_desktop_database(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    home.mkdir()
+    conn = sqlite3.connect(home / "db.sqlite")
+    conn.executescript(
+        """
+        CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT, created_at TIMESTAMP, browser_state TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id TEXT, role TEXT, content TEXT, thinking TEXT,
+            created_at TIMESTAMP, updated_at TIMESTAMP, tool_result TEXT);
+        CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, message_id INTEGER, type TEXT, function_name TEXT,
+            function_arguments TEXT, function_result TEXT);
+        CREATE TABLE attachments (id INTEGER PRIMARY KEY, message_id INTEGER, filename TEXT, data BLOB);
+        INSERT INTO chats VALUES ('c1', 'Weather', '2026-08-01 10:00:00.123456789-07:00', NULL);
+        INSERT INTO messages VALUES (1, 'c1', 'user', 'Weather in Paris?', '', '2026-08-01 10:00:01', '2026-08-01 10:00:01', NULL);
+        INSERT INTO messages VALUES (2, 'c1', 'assistant', '', 'thinking', '2026-08-01 10:00:02', '2026-08-01 10:00:02', NULL);
+        INSERT INTO tool_calls VALUES (1, 2, 'function', 'weather', '{"city": "Paris"}', NULL);
+        INSERT INTO messages VALUES (3, 'c1', 'tool', '18C', '', '2026-08-01 10:00:03', '2026-08-01 10:00:03', NULL);
+        INSERT INTO messages VALUES (4, 'c1', 'assistant', 'It is 18C.', '', '2026-08-01 10:00:04', '2026-08-01 10:00:04', NULL);
+        """
+    )
+    conn.commit()
+    conn.close()
+    assert ollama.SOURCE.session_count() == 1
+    run_import(ollama.SOURCE)
+    chat, rows = _chat(ollama.SOURCE, "c1")
+    assert chat["title"] == "Weather"
+    assert [(m["role"], t) for m, t in zip(rows, _texts(rows))] == [
+        ("user", "Weather in Paris?"),
+        ("assistant", "18C"),
+        ("assistant", "It is 18C."),
+    ]
+
+
+def test_dsh_keeps_prompts_replies_and_results_and_skips_subagents(monkeypatch, tmp_path):
+    sessions = _home(monkeypatch, tmp_path, "DSH_HOME") / "sessions" / "--Users-me-app--"
+    head = {"type": "session", "id": "session-a", "createdAt": 1, "cwd": "/Users/me/app"}
+
+    def event(seq, kind, data):
+        return {"type": kind, "seq": seq, "time": 1790768620400 + seq, "data": data}
+
+    def user(seq, kind, text):
+        data = {"id": f"u{seq}", "role": "user", "source": {"kind": kind}, "content": [_txt(text)]}
+        return event(seq, "user/message", data)
+
+    ls = {"type": "tool-call", "id": "call_1", "name": "bash", "arguments": '{"command": "ls"}'}
+    reply = {"id": "a1", "role": "assistant", "content": [{"type": "reasoning", "text": "…"}, ls]}
+    result = {"id": "t1", "role": "tool", "toolCallId": "call_1", "content": [_txt("a.py")]}
+    _write(sessions / "session-a" / "session.v3.jsonl", [{**head, "version": 3}])
+    _write(
+        sessions / "session-a" / "session.v4.jsonl",
+        [
+            {**head, "version": 4, "isSeeded": False, "delegationDepth": 0},
+            user(1, "agents-md", "AGENTS"),
+            user(2, "user", "list files"),
+            event(3, "assistant/message", {"message": reply}),
+            event(4, "tool/result", {"message": result}),
+            event(5, "session/title", {"title": "List files"}),
+        ],
+    )
+    sub = {**head, "id": "session-b", "origin": "subagent", "delegationDepth": 1}
+    _write(sessions / "session-b" / "session.v4.jsonl", [sub])
+    assert dsh.SOURCE.session_count() == 1
+    run_import(dsh.SOURCE)
+    chat, rows = _chat(dsh.SOURCE, "session-a")
+    assert chat["title"] == "List files"
+    assert _texts(rows) == ["list files", "a.py"]
+    assert studio_db.get_chat_project(chat["projectId"])["name"] == "DeepSeek Harness · app"
+
+
+def _pi_session(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "PI_CODING_AGENT_DIR")
+    return home / "sessions" / "--Users-me-app--" / "2026-08-01T10-00-00-000Z_s1.jsonl"
+
+
+_PI_HEAD = {"type": "session", "version": 3, "id": "s1", "cwd": "/Users/me/app"}
+
+
+def test_pi_imports_the_active_branch(monkeypatch, tmp_path):
+    read = {"type": "toolCall", "id": "k", "name": "read", "arguments": {"path": "a"}}
+    hi = _pi("e1", None, "user", "")
+    hi["message"]["content"] = "Hi"
+    _write(
+        _pi_session(monkeypatch, tmp_path),
+        [
+            _PI_HEAD,
+            hi,
+            _pi("e2", "e1", "assistant", "Old reply"),
+            _pi("e3", "e1", "assistant", [read]),
+            _pi("e4", "e3", "toolResult", "file", toolCallId = "k"),
+            {"type": "session_info", "id": "e5", "parentId": "e4", "name": "Greeting"},
+            _pi("e6", "e5", "assistant", "New reply"),
+        ],
+    )
+    assert _imported(pi.SOURCE, "s1") == ["Hi", "file", "New reply"]
+    assert _chat(pi.SOURCE, "s1")[0]["title"] == "Greeting"
+
+
+def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    entries = [
+        _PI_HEAD,
+        _pi("e1", None, "user", "Hi"),
+        _pi("e2", "e1", "assistant", "Old reply"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries.append(_pi("e3", "e1", "assistant", "New reply"))
+    _write(path, entries)
+    assert "New reply" in _imported(pi.SOURCE, "s1")
+    entries += [_pi("e4", "e3", "user", "More"), _pi("e5", "e4", "assistant", "Done")]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries += [
+        _pi("e6", "e2", "user", "Back"),
+        _pi("e7", "e6", "assistant", "A"),
+        _pi("e8", "e7", "user", "B"),
+    ]
+    _write(path, entries)
+    assert sorted(_imported(pi.SOURCE, "s1")) == sorted(
+        ["Hi", "Old reply", "New reply", "More", "Done", "Back", "A", "B"]
+    )
+
+
+def test_pi_reimport_keeps_turns_before_a_later_regeneration(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    entries = [_PI_HEAD, _pi("u1", None, "user", "Hi"), _pi("a1", "u1", "assistant", "Old")]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries += [
+        _pi("b1", "u1", "assistant", "New"),
+        _pi("u2", "b1", "user", "More"),
+        _pi("b2", "u2", "assistant", "Dropped"),
+        _pi("c2", "u2", "assistant", "Kept"),
+    ]
+    _write(path, entries)
+    assert {"New", "More", "Kept"} <= set(_imported(pi.SOURCE, "s1"))
+
+
+def test_gemini_reimport_picks_up_a_rewound_answer(monkeypatch, tmp_path):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+    records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Old answer")]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    records += [{"$rewindTo": "g1"}, _turn("g2", "gemini", "New answer")]
+    _write(path, records)
+    assert "New answer" in _imported(gemini.SOURCE, _GEMINI_SID)
+    records += [_turn("u2", "user", "More"), _turn("g3", "gemini", "Done")]
+    _write(path, records)
+    assert {"New answer", "More", "Done"} <= set(_imported(gemini.SOURCE, _GEMINI_SID))
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"$patch": {"id": "g1", "content": "Complete answer"}},
+        _turn("g1", "gemini", "Complete answer"),
+    ],
+)
+def test_gemini_reimport_picks_up_a_completed_answer(monkeypatch, tmp_path, update):
+    path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
+    records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Partial")]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    _write(path, [*records, update])
+    texts = _imported(gemini.SOURCE, _GEMINI_SID)
+    assert "Complete answer" in texts and "Partial" not in texts
+
+
+def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
+    _json(home / "projects.json", {"projects": {"/Users/me/app": "app"}})
+    ls = {
+        "id": "c1",
+        "name": "run_shell_command",
+        "args": {"command": "ls"},
+        "result": [{"functionResponse": {"response": {"output": "a.py"}}}],
+    }
+    _write(
+        _gemini_path(home),
+        [
+            {**_GEMINI_HEAD, "projectHash": "h", "lastUpdated": "2026-08-01T10:05:00Z"},
+            _turn("u1", "user", [{"text": "list files"}]),
+            _turn("g1", "gemini", "wrong"),
+            {"$rewindTo": "g1"},
+            _turn("i1", "info", "Switched model"),
+            _turn("g2", "gemini", "Running ls", toolCalls = [ls], timestamp = f"{_DAY}T10:00:04Z"),
+            {"$set": {"summary": "List project files"}},
+        ],
+    )
+    assert _imported(gemini.SOURCE, _GEMINI_SID) == ["list files", "Running ls", "a.py"]
+    chat = _chat(gemini.SOURCE, _GEMINI_SID)[0]
+    assert chat["title"] == "List project files"
+    assert studio_db.get_chat_project(chat["projectId"])["name"] == "Gemini CLI · app"
+
+
+def test_an_app_with_only_setup_is_offered_for_import(monkeypatch, tmp_path, client):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
+    home.mkdir()
+    assert client.get("/api/import/gemini/status").json()["available"] is False
+    (home / "GEMINI.md").write_text("Answer briefly.")
+    assert client.get("/api/import/gemini/status").json() == {"available": True, "chats": 0}

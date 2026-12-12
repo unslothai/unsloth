@@ -407,6 +407,136 @@ test("pptx attachments keep hidden slides and the deck's slide numbers", async (
   );
 });
 
+test("pptx: scatter series keep their own X values in the viewer and in chat text", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const C = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  const cache = (tag: string, values: (string | number)[], from = 0) =>
+    `<c:${tag}><c:numRef><c:numCache>${values.map((v, i) => `<c:pt idx="${from + i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numCache></c:numRef></c:${tag}>`;
+  const ser = (name: string, x: [string, (string | number)[], number?] | null, y: [string, number[], number?]) =>
+    `<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx>${x ? cache(...x) : ""}${cache(...y)}</c:ser>`;
+  const deck = (plot: string) =>
+    zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+      "ppt/slides/slide1.xml": strToU8(
+        `<p:sld xmlns:p="${P}" xmlns:a="${A}" xmlns:r="${REL}"><p:cSld><p:spTree><p:graphicFrame><a:graphic><a:graphicData>` +
+          `<c:chart xmlns:c="${C}" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>`,
+      ),
+      "ppt/slides/_rels/slide1.xml.rels": rels(`<Relationship Id="rId2" Type="${REL}/chart" Target="../charts/chart1.xml"/>`),
+      "ppt/charts/chart1.xml": strToU8(`<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea>${plot}</c:plotArea></c:chart></c:chartSpace>`),
+    });
+  const chart = (zip: Uint8Array) => readPptx(zip).slides[0]?.boxes[0];
+  const table = (zip: Uint8Array) => chart(zip)?.table;
+  const scatter = (pilotX: number[] | null, productionX: number[], productionY: number[]) =>
+    deck(
+      `<c:scatterChart>${ser("Pilot", pilotX && ["xVal", pilotX], ["yVal", [10, 20]])}` +
+        `${ser("Production", ["xVal", productionX], ["yVal", productionY])}</c:scatterChart>`,
+    );
+
+  const own = scatter([1, 2], [100, 200], [50, 60]);
+  assert.deepEqual(table(own), [
+    ["", "Pilot"],
+    ["1", "10"],
+    ["2", "20"],
+    ["", "Production"],
+    ["100", "50"],
+    ["200", "60"],
+  ]);
+  assert.deepEqual(chart(own)?.headerRows, [0, 3]);
+  assert.equal(
+    await extractOfficeAttachmentText(new File([own], "deck.pptx"), "PPTX"),
+    "Slide 1\n\tPilot\n1\t10\n2\t20\n\tProduction\n100\t50\n200\t60",
+  );
+  assert.deepEqual(table(scatter(null, [100, 200], [50, 60])), table(own));
+
+  const sharedRows = [
+    ["", "Pilot", "Production"],
+    ["1", "10", "50"],
+    ["2", "20", "60"],
+  ];
+  assert.deepEqual(table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
+  assert.equal(chart(scatter([1, 2], [1, 2], [50, 60]))?.headerRows, undefined);
+  assert.deepEqual(table(scatter(null, [1, 2], [50, 60])), sharedRows);
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70])), [
+    ["", "Pilot", "Production"],
+    ["5", "10", "50"],
+    ["6", "20", "60"],
+    ["7", "", "70"],
+  ]);
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60]))?.at(-1), ["7", "", ""]);
+  assert.deepEqual(
+    table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
+    sharedRows,
+  );
+  const far = (values: number[], index: number) => Object.assign(values, { [index]: 9 });
+  assert.deepEqual(
+    table(
+      deck(
+        `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 1700)], ["yVal", far([10, 20], 1700)])}` +
+          `${ser("Production", ["xVal", far([1, 2], 1700)], ["yVal", far([50, 60], 1700)])}</c:scatterChart>`,
+      ),
+    ),
+    [...sharedRows, ["…"]],
+  );
+  // A category chart keeps the table's row limit, so a point past it cannot supply the labels.
+  assert.deepEqual(
+    table(
+      deck(
+        `<c:barChart>${ser("Bars", ["cat", ["Late"], 1700], ["val", [5], 1700])}</c:barChart>` +
+          `<c:lineChart>${ser("Line", ["cat", ["Q1", "Q2"]], ["val", [10, 20]])}</c:lineChart>`,
+      ),
+    ),
+    [["", "Bars", "Line"], ["Q1", "", "10"], ["Q2", "", "20"], ["…"]],
+  );
+
+  const many = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => i + offset);
+  const blocks = (pilot: number, production: number) =>
+    table(
+      deck(
+        `<c:scatterChart>${ser("Pilot", ["xVal", many(pilot)], ["yVal", many(pilot)])}` +
+          `${ser("Production", ["xVal", many(production, 0.5)], ["yVal", many(production)])}</c:scatterChart>`,
+      ),
+    )!;
+  const uneven = blocks(2000, 2);
+  assert.equal(uneven.length, 2004);
+  assert.deepEqual(uneven.at(-1), ["1.5", "1"]);
+  const cutLongest = blocks(3000, 2);
+  assert.equal(cutLongest.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(cutLongest.slice(-4), [["", "Production"], ["0.5", "0"], ["1.5", "1"], ["…"]]);
+  const cutSparse = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
+        `${ser("Production", ["xVal", many(200, 0.5)], ["yVal", many(200)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.deepEqual(cutSparse.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
+  assert.equal(cutSparse.length, 205);
+  // The rows that block gives up go to the other series: all 1500 Production points fit.
+  const freed = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
+        `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.equal(freed.length, 1505);
+  assert.deepEqual(freed.slice(-2), [["1499.5", "1499"], ["…"]]);
+  const blocked = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far(far([1, 2], 1250), 2400)], ["yVal", far(far([10, 20], 1250), 2400)])}` +
+        `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.deepEqual(blocked.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
+  assert.equal(blocked.length, 1505);
+  const cutBoth = blocks(3000, 3000);
+  assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);
+});
+
 test("sheet limits cap rows, columns and parsed sheets", () => {
   const cells = (r: number) => Array.from({ length: 5 }, (_, c) => `<c r="${"ABCDE"[c]}${r}"><v>${r}</v></c>`).join("");
   const rows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 1}">${cells(i + 1)}</row>`).join("");

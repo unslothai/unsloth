@@ -111,6 +111,7 @@ import {
   QUANT_OPTIONS,
   buildQuantSizeLabels,
   getEstimatedSize,
+  MOE_GGUF_ADAPTER_HINT,
   mergedFormatPayload,
 } from "./constants";
 import {
@@ -131,6 +132,7 @@ import {
   reapRequest,
   reapSummaryLabel,
 } from "./lib/reap";
+import { defaultGgufTarget, exportBaseModelLabel } from "./lib/gguf-run";
 import { Q4NX_GUIDE_STEPS } from "./lib/q4nx-source";
 import { exportRemoteCodeConsent } from "./lib/remote-code-consent";
 import {
@@ -257,16 +259,24 @@ export function ExportPage() {
   const [loraAsGguf, setLoraAsGguf] = useState(false);
   const [adapterFormat, setAdapterFormat] = useState<AdapterFormat>("mlx");
   const [loraGgufOuttype, setLoraGgufOuttype] = useState<string>("q8_0");
-  const [ggufTarget, setGgufTarget] = useState<"model" | "lora">("model");
+  const [chosenGgufTarget, setGgufTarget] = useState<"model" | "lora">(
+    "model",
+  );
 
   const hardware = useHardwareInfo();
   // On Mac, GGUF LoRA adapters ship through the LoRA method's toggle, not the GGUF method.
-  const isMacHost = usePlatformStore((s) => s.deviceType) === "mac";
+  const deviceType = usePlatformStore((s) => s.deviceType);
+  const isMacHost = deviceType === "mac";
+  const isWindowsHost = deviceType === "windows";
   const torchaoUnavailable = !hardware.torchaoExportSupported;
   const hasNvidia = hardware.cuda != null && hardware.rocm == null;
   // Only gray out on an authoritative unsupported response.
   const exportUnsupported =
     hardware.loaded && hardware.exportSupported === false;
+  // CPU-backend training host: only LoRA adapters export (LoRA Only, GGUF LoRA target).
+  const adapterExportOnly =
+    exportUnsupported && hardware.adapterExportSupported;
+  const ggufTarget = adapterExportOnly ? "lora" : chosenGgufTarget;
   const fullInstall = useFullInstallUpgrade();
   const canUpgrade = fullInstall !== null;
   const [fullInstallOpen, setFullInstallOpen] = useState(false);
@@ -448,8 +458,17 @@ export function ExportPage() {
     () => selectedModelData?.checkpoints ?? [],
     [selectedModelData],
   );
+  const moeExpertAdapter =
+    sourceMode === "checkpoint" &&
+    selectedModelData?.adapter_features?.moe_target_parameters === true;
 
   const baseModelName = selectedModelData?.base_model ?? "—";
+  const baseModelLabel = exportBaseModelLabel(
+    selectedModelData?.base_model,
+    selectedModelData?.gguf_base,
+  );
+  const ggufTrainedRun =
+    sourceMode === "checkpoint" && selectedModelData?.gguf_base != null;
   const isAdapter = !!selectedModelData?.peft_type;
   const isQuantized = !!selectedModelData?.is_quantized;
   // Checkpoint metadata is stale in "model" source mode, so ignore it there.
@@ -684,6 +703,21 @@ export function ExportPage() {
     setCheckpoint(null);
   }, [selectedModelIdx]);
 
+  // Per selected run, so a later click on Full model sticks.
+  const ggufRunDefaultRef = useRef<{ run: string | null; gguf: boolean }>({
+    run: null,
+    gguf: false,
+  });
+  useEffect(() => {
+    const previous = ggufRunDefaultRef.current;
+    if (previous.run === selectedModelIdx && previous.gguf === ggufTrainedRun)
+      return;
+    ggufRunDefaultRef.current = { run: selectedModelIdx, gguf: ggufTrainedRun };
+    setGgufTarget((current) =>
+      defaultGgufTarget(current, ggufTrainedRun, previous.gguf),
+    );
+  }, [selectedModelIdx, ggufTrainedRun]);
+
   // Declared after the reset effect so it runs last.
   useEffect(() => {
     if (sourceMode !== "checkpoint") return;
@@ -709,7 +743,7 @@ export function ExportPage() {
       setLoraAsGguf(false);
     }
     // The GGUF LoRA target only applies to an adapter checkpoint on a non-Mac host.
-    if ((!effectiveIsAdapter || isMacHost) && ggufTarget !== "model") {
+    if ((!effectiveIsAdapter || isMacHost) && chosenGgufTarget !== "model") {
       setGgufTarget("model");
     }
   }, [
@@ -717,7 +751,7 @@ export function ExportPage() {
     effectiveIsQuantized,
     exportMethod,
     isMacHost,
-    ggufTarget,
+    chosenGgufTarget,
     diffusionDisabledMethods,
     loraAsGguf,
   ]);
@@ -759,7 +793,30 @@ export function ExportPage() {
     }
   };
 
-  const estimatedSize = getEstimatedSize(exportMethod, quantLevels, fp16Bytes);
+  const estimateMethod =
+    exportMethod === "gguf" && ggufTarget === "lora" && effectiveIsAdapter
+      ? "lora"
+      : exportMethod;
+  // Expert LoRA scales with the expert count, so "~100 MB" would mislead.
+  const estimatedSize =
+    estimateMethod === "lora" && moeExpertAdapter
+      ? ""
+      : getEstimatedSize(
+          estimateMethod,
+          quantLevels,
+          fp16Bytes,
+          effectiveIsAdapter
+            ? {
+                params: selectedModelData?.adapter_params,
+                bytes: selectedModelData?.adapter_bytes,
+                rank: loraRank,
+                ggufOuttype:
+                  exportMethod === "gguf" || loraAsGguf
+                    ? loraGgufOuttype
+                    : null,
+              }
+            : null,
+        );
   const selectedExportSource =
     sourceMode === "checkpoint" ? checkpoint : selectedSourceModel;
   // Derived, not reset in an effect: an imatrix is calibrated for one model only.
@@ -777,6 +834,7 @@ export function ExportPage() {
       sourceBaseModelName,
       selectedModelIdx,
       checkpoint,
+      isWindowsHost ? "\\" : "/",
     );
     if (
       exportMethod === "gguf" &&
@@ -806,6 +864,7 @@ export function ExportPage() {
     checkpoint,
     exportMethod,
     isMacHost,
+    isWindowsHost,
     localMetaById,
     loraAsGguf,
     modelSource,
@@ -868,10 +927,13 @@ export function ExportPage() {
     exportMethod === "merged" &&
     selectedFormats.length > 1;
 
+  const exportBlocked =
+    exportUnsupported &&
+    !(adapterExportOnly && (exportMethod === "lora" || ggufAsLora));
   const canExport = !!(
     selectedExportSource &&
     exportMethod &&
-    !exportUnsupported &&
+    !exportBlocked &&
     !diffusionDisabledMethods.includes(exportMethod) &&
     !hubMultiFormat &&
     (exportMethod !== "gguf" || ggufAsLora || quantLevels.length > 0) &&
@@ -894,7 +956,7 @@ export function ExportPage() {
               : "—",
           },
           { label: "Checkpoint", value: checkpoint ?? "—" },
-          { label: "Base model", value: baseModelName },
+          { label: "Base model", value: baseModelLabel },
           {
             label: "Training",
             value: selectedModelData ? trainingMethodLabel : "—",
@@ -979,7 +1041,7 @@ export function ExportPage() {
     const source =
       sourceMode === "checkpoint" ? checkpoint : selectedSourceModel;
     if (!source || !exportMethod) return;
-    if (exportUnsupported) return;
+    if (exportBlocked) return;
     if (diffusionDisabledMethods.includes(exportMethod)) return;
     // REAP is on but the new source's MoE probe has not answered (or failed): never send it unpruned.
     if (reapPending || reapFailed || reapBlocked) return;
@@ -1092,7 +1154,7 @@ export function ExportPage() {
         checkpointLabel: selectedExportSource,
         methodLabel,
         method: effectiveMethod,
-        quantLevels,
+        quantLevels: ggufAsLora ? [] : quantLevels,
         mergedFormats: exportMethod === "merged" ? selectedFormats : [],
         destination,
         reapLabel,
@@ -1124,7 +1186,7 @@ export function ExportPage() {
     isMacHost,
     loraGgufOuttype,
     adapterFormat,
-    exportUnsupported,
+    exportBlocked,
     destination,
     saveDirectory,
     hfUsername,
@@ -1283,16 +1345,23 @@ export function ExportPage() {
                                           }),
                                         )
                                       : null;
+                                    const countLabel = `${m.checkpoints.length} checkpoint${m.checkpoints.length !== 1 ? "s" : ""}`;
                                     return (
                                       <SelectItem key={m.name} value={m.name}>
-                                        <span className="flex items-center gap-2">
-                                          {displayName}
-                                          <span className="text-muted-foreground text-xs">
-                                            {m.checkpoints.length} checkpoint
-                                            {m.checkpoints.length !== 1 ? "s" : ""}
+                                        <span
+                                          className="flex min-w-0 items-center gap-2"
+                                          title={[displayName, countLabel, timeStr]
+                                            .filter(Boolean)
+                                            .join(" · ")}
+                                        >
+                                          <span className="min-w-0 truncate">
+                                            {displayName}
+                                          </span>
+                                          <span className="shrink-0 text-muted-foreground text-xs">
+                                            {countLabel}
                                           </span>
                                           {timeStr && (
-                                            <span className="text-muted-foreground text-xs">
+                                            <span className="min-w-0 truncate text-muted-foreground text-xs">
                                               · {timeStr}
                                             </span>
                                           )}
@@ -1358,10 +1427,19 @@ export function ExportPage() {
                                       key={cp.path}
                                       value={cp.display_name}
                                     >
-                                      <span className="flex items-center gap-2">
-                                        {cp.display_name}
+                                      <span
+                                        className="flex min-w-0 items-center gap-2"
+                                        title={
+                                          cp.loss != null
+                                            ? `${cp.display_name} · loss: ${cp.loss.toFixed(4)}`
+                                            : cp.display_name
+                                        }
+                                      >
+                                        <span className="min-w-0 truncate">
+                                          {cp.display_name}
+                                        </span>
                                         {cp.loss != null && (
-                                          <span className="text-muted-foreground text-xs">
+                                          <span className="shrink-0 text-muted-foreground text-xs">
                                             loss: {cp.loss.toFixed(4)}
                                           </span>
                                         )}
@@ -1605,7 +1683,19 @@ export function ExportPage() {
                       chipTint="var(--chart-1)"
                     >
                       <div className="flex flex-col gap-6">
-                        {exportUnsupported && (
+                        {adapterExportOnly && (
+                          <Alert>
+                            <HugeiconsIcon
+                              icon={InformationCircleIcon}
+                              className="size-4"
+                            />
+                            <AlertTitle>Adapter export only</AlertTitle>
+                            <AlertDescription>
+                              {exportUnsupportedMessage}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                        {exportUnsupported && !adapterExportOnly && (
                           <Alert variant="destructive">
                             <HugeiconsIcon
                               icon={Alert02Icon}
@@ -1639,18 +1729,22 @@ export function ExportPage() {
                           value={exportMethod}
                           onChange={handleMethodChange}
                           disabledMethods={
-                            exportUnsupported
-                              ? ["merged", "lora", "gguf"]
-                              : isDecision
-                                ? ["merged", "lora"]
-                                : !effectiveIsAdapter && effectiveIsQuantized
-                                  ? ["merged", "lora", "gguf"]
-                                  : [
-                                      ...(effectiveIsAdapter
-                                        ? []
-                                        : (["lora"] as const)),
-                                      ...diffusionDisabledMethods,
-                                    ]
+                            adapterExportOnly &&
+                            effectiveIsAdapter &&
+                            !isDecision
+                              ? ["merged"]
+                              : exportUnsupported
+                                ? ["merged", "lora", "gguf"]
+                                : isDecision
+                                  ? ["merged", "lora"]
+                                  : !effectiveIsAdapter && effectiveIsQuantized
+                                    ? ["merged", "lora", "gguf"]
+                                    : [
+                                        ...(effectiveIsAdapter
+                                          ? []
+                                          : (["lora"] as const)),
+                                        ...diffusionDisabledMethods,
+                                      ]
                           }
                           disabledReason={
                             exportUnsupported
@@ -1829,7 +1923,7 @@ export function ExportPage() {
 
                         {exportMethod === "lora" &&
                           effectiveIsAdapter &&
-                          !exportUnsupported && (
+                          (!exportUnsupported || adapterExportOnly) && (
                             <div className="space-y-3">
                               <div className="space-y-2">
                                 <div className="text-sm font-medium">
@@ -1871,6 +1965,11 @@ export function ExportPage() {
                                       ? "Adapter weights only; pick the on-disk format below."
                                       : "Standard PEFT adapter files. Pair with the base model at inference."}
                                 </div>
+                                {loraAsGguf && moeExpertAdapter && (
+                                  <div className="text-xs text-muted-foreground">
+                                    {MOE_GGUF_ADAPTER_HINT}
+                                  </div>
+                                )}
                               </div>
 
                               {!loraAsGguf && isMacHost && (
@@ -1999,7 +2098,7 @@ export function ExportPage() {
                           )}
 
                         {exportMethod === "gguf" &&
-                          !exportUnsupported &&
+                          (!exportUnsupported || adapterExportOnly) &&
                           !decisionInfo && (
                             <div className="space-y-3">
                               {effectiveIsAdapter && !isMacHost && (
@@ -2014,8 +2113,13 @@ export function ExportPage() {
                                         ggufTarget === "model" ? "dark" : "outline"
                                       }
                                       size="sm"
+                                      disabled={adapterExportOnly}
                                       onClick={() => setGgufTarget("model")}
-                                      title="Merge the adapter into the base model, then quantize the full model to GGUF."
+                                      title={
+                                        adapterExportOnly
+                                          ? (exportUnsupportedMessage ?? undefined)
+                                          : "Merge the adapter into the base model, then quantize the full model to GGUF."
+                                      }
                                     >
                                       Full model
                                     </Button>
@@ -2036,6 +2140,11 @@ export function ExportPage() {
                                       ? "Converts the adapter to a GGUF LoRA (llama.cpp `--lora`). The base model stays separate."
                                       : "Merges the adapter into the base model, then quantizes the full model to GGUF."}
                                   </div>
+                                  {ggufTarget === "lora" && moeExpertAdapter && (
+                                    <div className="text-xs text-muted-foreground">
+                                      {MOE_GGUF_ADAPTER_HINT}
+                                    </div>
+                                  )}
                                 </div>
                               )}
 
@@ -2220,7 +2329,7 @@ export function ExportPage() {
                     {showPanel && (
                       <ExportRunPanel
                         exportMethod={exportMethod}
-                        quantLevels={quantLevels}
+                        quantLevels={ggufAsLora ? [] : quantLevels}
                         checkpoint={selectedExportSource}
                         baseModelName={sourceBaseModelName}
                         isAdapter={sourceMode === "checkpoint" && isAdapter}
@@ -2268,7 +2377,7 @@ export function ExportPage() {
                           })
                         }
                         aria-label="Scroll to export output"
-                        className="fixed bottom-6 right-6 z-30 flex size-10 items-center justify-center rounded-full bg-background/90 text-foreground shadow-md backdrop-blur transition-colors hover:bg-muted"
+                        className="glass-card fixed bottom-6 right-6 z-30 flex size-10 items-center justify-center rounded-full bg-background/90 text-foreground shadow-md backdrop-blur transition-colors hover:bg-muted"
                       >
                         <HugeiconsIcon
                           icon={ChevronDownStandardIcon}

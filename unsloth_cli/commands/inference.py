@@ -163,6 +163,12 @@ def inference(
         load_opts["speculative_type"] = speculative_type
     if spec_draft_n_max is not None:
         load_opts["spec_draft_n_max"] = spec_draft_n_max
+    from unsloth_cli._model_catalog import ollama_load_target, ollama_system_prompt
+
+    target = ollama_load_target(model)
+    if target != model and not system_prompt:
+        system_prompt = ollama_system_prompt(target)
+    model = target
     from unsloth_cli._npu import npu_model_path, npu_needs_studio_message
 
     # An NPU model runs inside Unsloth Studio, never in this process.
@@ -199,7 +205,7 @@ def inference(
                 repetition_penalty = repetition_penalty,
                 enable_thinking = think,
             )
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             if rank == 0:
                 typer.echo(f"Error: {exc}", err = True)
             raise typer.Exit(code = 1)

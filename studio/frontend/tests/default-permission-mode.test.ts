@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+
+import { installLocalStorageFake } from "./helpers/kit.ts";
+
+const browser = installLocalStorageFake();
+browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
+register("./thread-sampling-resolver.mjs", import.meta.url);
+
+const { threadRows } = await import(
+  "./helpers/store-stubs/chat-history-storage.ts"
+);
+const STORE = new URL(
+  "../src/features/chat/stores/chat-runtime-store.ts",
+  import.meta.url,
+).href;
+const { sanitizeThreadScopedSettings } = await import(
+  "../src/features/chat/utils/thread-scoped-settings.ts"
+);
+// biome-ignore format: a trailing comma inside typeof import() does not parse.
+type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
+
+const MODE_KEY = "unsloth_chat_permission_mode";
+const FULL_KEY = "unsloth_chat_full_access_saved";
+const CHAT = "chat-open-in-settings";
+
+async function load(name: string) {
+  const module = (await import(`${STORE}?scenario=${name}`)) as Runtime;
+  return Object.assign(() => module.useChatRuntimeStore.getState(), { module });
+}
+
+function open(
+  state: Awaited<ReturnType<typeof load>>,
+  threadId: string | null,
+): void {
+  state().setActiveThreadId(threadId);
+  state().applyThreadScopedSettings(
+    threadId,
+    threadId === null
+      ? null
+      : sanitizeThreadScopedSettings(threadRows.rows.get(threadId) ?? {}),
+  );
+}
+
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 900));
+}
+
+test("a level picked in Settings with a chat open becomes the default for new chats and restarts", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  browser.store.set(MODE_KEY, "off");
+  const state = await load("settings-default");
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "off");
+
+  state().setDefaultPermissionMode("auto");
+  await settle();
+  assert.equal(state().permissionMode, "auto", "applies to the open chat");
+  assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "auto");
+  assert.equal(browser.store.get(MODE_KEY), "auto", "saved as the default");
+
+  open(state, null);
+  assert.equal(state().permissionMode, "auto", "a new chat starts with it");
+
+  const restarted = await load("settings-default-restart");
+  assert.equal(
+    restarted().permissionMode,
+    "auto",
+    "the next launch starts with it",
+  );
+});
+
+test("a level picked in the composer stays with its chat", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  browser.store.set(MODE_KEY, "off");
+  const state = await load("composer-pick");
+  open(state, CHAT);
+
+  state().setPermissionMode("ask");
+  await settle();
+  assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "ask");
+  assert.equal(browser.store.get(MODE_KEY), "off", "the default does not move");
+});
+
+test("Full access is kept for the next launch as a local flag over the mirrored level", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, {});
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.delete(FULL_KEY);
+  const state = await load("settings-full");
+  open(state, CHAT);
+
+  state().setDefaultPermissionMode("full");
+  await settle();
+  assert.equal(state().permissionMode, "full");
+  assert.equal(
+    browser.store.get(MODE_KEY),
+    "ask",
+    "the mirrored level stays ask/auto/off",
+  );
+  assert.equal(browser.store.get(FULL_KEY), "true");
+
+  const restarted = await load("settings-full-restart");
+  assert.equal(restarted().permissionMode, "full");
+  assert.equal(restarted().bypassPermissions, true);
+  assert.equal(restarted().confirmToolCalls, false);
+  assert.equal(restarted().deepResearchEnabled, false);
+});
+
+test("Full access picked in the composer is also where the next launch starts", async () => {
+  threadRows.reset();
+  browser.store.set(MODE_KEY, "auto");
+  browser.store.delete(FULL_KEY);
+  const state = await load("composer-full");
+  open(state, null);
+
+  state().setPermissionMode("full");
+  await settle();
+  const restarted = await load("composer-full-restart");
+  assert.equal(restarted().permissionMode, "full");
+});
+
+test("leaving Full access, by a pick or by Deep Research, starts the next launch on the level beneath", async () => {
+  threadRows.reset();
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.set(FULL_KEY, "true");
+  const picked = await load("leave-by-pick");
+  assert.equal(picked().permissionMode, "full");
+  picked().setPermissionMode("auto");
+  await settle();
+  assert.equal(browser.store.get(FULL_KEY), undefined);
+  assert.equal((await load("leave-by-pick-restart"))().permissionMode, "auto");
+
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.set(FULL_KEY, "true");
+  const research = await load("leave-by-research");
+  research().setDeepResearchEnabled(true);
+  await settle();
+  assert.equal(browser.store.get(FULL_KEY), undefined);
+  assert.equal(
+    (await load("leave-by-research-restart"))().permissionMode,
+    "ask",
+  );
+});
+
+test("an install that turns multi-user forgets the saved Full access", async () => {
+  const { resetFullAccessForMultiUser } = await import(
+    "../src/lib/account-transition.ts"
+  );
+  browser.store.set(FULL_KEY, "true");
+  resetFullAccessForMultiUser(globalThis.localStorage);
+  assert.equal(browser.store.get(FULL_KEY), undefined);
+});
+
+test("a Settings pick while a chat's settings are still loading is the default once they land", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  browser.store.set(MODE_KEY, "off");
+  const state = await load("settings-during-pairing");
+  state().setActiveThreadId(CHAT);
+  state.module.beginThreadScopedPairing(CHAT);
+
+  state().setDefaultPermissionMode("ask");
+  state().applyThreadScopedSettings(
+    CHAT,
+    sanitizeThreadScopedSettings(threadRows.rows.get(CHAT) ?? {}),
+  );
+  await settle();
+  assert.equal(state().permissionMode, "ask", "the chat takes the pick");
+
+  open(state, null);
+  assert.equal(state().permissionMode, "ask", "and so does a new chat");
+});
+
+test("the store's copy of the login hint key matches login-client's", async () => {
+  const { LOGIN_MODE_HINT_KEY } = await import(
+    "../src/features/auth/login-client.ts"
+  );
+  const { FULL_ACCESS_LOGIN_HINT_KEY } = (await load("hint-key")).module;
+  assert.equal(FULL_ACCESS_LOGIN_HINT_KEY, LOGIN_MODE_HINT_KEY);
+});
+
+test("a restricted or multi-user hint keeps a saved Full access from being restored", async () => {
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.set(FULL_KEY, "true");
+  browser.store.set("unsloth.auth-login-mode.v1", "restricted");
+  const state = await load("restricted-restart");
+  assert.equal(state().permissionMode, "ask");
+  browser.store.delete("unsloth.auth-login-mode.v1");
+  browser.store.delete(FULL_KEY);
+});
+
+test("Reset preferences forgets a saved Full access and its banner choice", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const source = await readSrcAsync("features/settings/tabs/general-tab.tsx");
+  const start = source.indexOf("const PREFS_KEYS");
+  const list = source.slice(start, source.indexOf("];", start));
+  const { CHAT_FULL_ACCESS_SAVED_KEY, FULL_ACCESS_BANNER_HIDDEN_KEY } = (
+    await load("reset-keys")
+  ).module;
+  assert.ok(
+    list.includes(`"${CHAT_FULL_ACCESS_SAVED_KEY}"`),
+    "saved Full access survives a reset",
+  );
+  assert.ok(
+    list.includes(`"${FULL_ACCESS_BANNER_HIDDEN_KEY}"`),
+    "banner choice survives a reset",
+  );
+});
+
+test("Settings shows the saved default, and can save the open chat's own level as the default", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.delete(FULL_KEY);
+  const state = await load("settings-shows-default");
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "off", "the chat holds its own level");
+  assert.equal(
+    state.module.loadDefaultPermissionMode(),
+    "ask",
+    "Settings shows the default",
+  );
+
+  let seenOnNotify: string | undefined;
+  const stop = state.module.useChatRuntimeStore.subscribe(() => {
+    seenOnNotify ??= state.module.loadDefaultPermissionMode();
+  });
+  state().setDefaultPermissionMode("off");
+  stop();
+  assert.equal(seenOnNotify, "off", "saved before the store notifies Settings");
+  await settle();
+  assert.equal(browser.store.get(MODE_KEY), "off");
+  open(state, null);
+  assert.equal(state().permissionMode, "off", "a new chat starts with it");
+});
+
+test("Settings shows a live Full access even where it is not saved, and never where it is not allowed", async () => {
+  const { settingsPermissionMode } = (await load("settings-shown")).module;
+  assert.equal(
+    settingsPermissionMode("full", "ask", true),
+    "full",
+    "a multi-user owner's unsaved Full access",
+  );
+  assert.equal(
+    settingsPermissionMode("off", "ask", true),
+    "ask",
+    "otherwise the saved default",
+  );
+  assert.equal(
+    settingsPermissionMode("ask", "full", true),
+    "full",
+    "a saved Full access",
+  );
+  assert.equal(
+    settingsPermissionMode("full", "full", false),
+    "auto",
+    "not offered where it is not allowed",
+  );
+});
+
+test("the Full access banner shows above the composer of a conversation, not on the new chat page", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const source = await readSrcAsync("components/assistant-ui/thread.tsx");
+  const uses = [...source.matchAll(/<FullAccessBanner\b/g)].map((m) => m.index);
+  assert.equal(uses.length, 1);
+  const dock = source.indexOf("const ThreadComposerDock");
+  const welcome = source.indexOf("const ThreadWelcome");
+  assert.ok(uses[0] > dock && uses[0] < welcome, "inside the composer dock");
+  assert.match(
+    source.slice(uses[0] - 300, uses[0]),
+    /\{!threadIsEmpty && \(/,
+    "only once the chat has messages",
+  );
+});
+
+test("the Full access banner's Learn more opens the sandboxing docs", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const banner = await readSrcAsync("features/chat/full-access-banner.tsx");
+  assert.match(banner, /onClick=\{\(\) => openExternalLink\(SANDBOX_DOCS_URL\)\}/);
+  const { SANDBOX_DOCS_URL } = await import(
+    "../src/features/chat/sandbox-level.ts"
+  );
+  assert.equal(
+    SANDBOX_DOCS_URL,
+    "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth",
+  );
+});

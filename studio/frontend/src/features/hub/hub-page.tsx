@@ -23,6 +23,7 @@ import {
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
   hfModelFitsDevice,
+  isServedByMlx,
   loadScopedGpu,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
@@ -50,6 +51,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -118,7 +120,8 @@ import {
   isConfiguredHiddenModelId,
   isHiddenModelId,
 } from "./lib/hidden-models";
-import { inventoryRowMatches, tokenizeQuery } from "./lib/inventory-search";
+import { inventoryRowMatches } from "./lib/inventory-search";
+import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
 import { residentModelIdMatches } from "./lib/model-identity";
 import {
@@ -150,6 +153,7 @@ import {
   detectResultFormat,
   discoveryInventorySignature,
   hasRecommendedCheckpointLikes,
+  runsRecommendedFormat,
   isUnslothFinetunable,
   matchesHubCapability,
   matchesFormat,
@@ -171,7 +175,6 @@ import type {
   SelectedModelView,
 } from "./types";
 
-const NO_SEARCH_FILTERS: ModelSearchFilters = {};
 const UNSLOTH_UPLOADER: readonly HubUploader[] = ["unsloth"];
 
 const ALL_MODELS_VIEW_STORAGE_KEY = "unsloth.hub.allModelsView";
@@ -197,12 +200,20 @@ function matchesDiscoverFormat(
   browsing: boolean,
   diffusion: boolean,
   quantFormats: readonly string[],
+  runsMlx: boolean,
+  loadsCpuCheckpoints: boolean,
 ): boolean {
   if (format !== "recommended") {
     return matchesFormat(detectResultFormat(result), format);
   }
   if (diffusion) return matchesRecommendedDiffusion(result, quantFormats);
-  return matchesRecommendedBrowse(result, quantFormats, browsing);
+  return matchesRecommendedBrowse(
+    result,
+    quantFormats,
+    browsing,
+    runsMlx,
+    loadsCpuCheckpoints,
+  );
 }
 
 function withoutGgufTag(
@@ -257,6 +268,7 @@ class RunConfigOpenCoordinator {
 }
 
 const DEFAULT_DISCOVER_CHANNEL: ChannelId = "unsloth-trending";
+const FEED_TRENDING_CARDS = 20;
 const FEED_LIST_CHANNEL_ID: ChannelId = "unsloth-latest";
 
 type DiscoverMode = "feed" | "channel-list" | "search";
@@ -443,6 +455,10 @@ export function ModelsPage() {
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
+  const servesMlx = usePlatformStore((s) =>
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const hubSearch = useSearch({ from: "/hub" });
   const urlModel = hubSearch.model ?? null;
   const preferredGgufFile = hubSearch.file ?? null;
@@ -520,6 +536,13 @@ export function ModelsPage() {
             },
             {
               setCheckpoint: (checkpointId, ggufVariant) => {
+                // Another model's file grant would reload that file instead.
+                if (checkpointId !== store.params.checkpoint) {
+                  useChatRuntimeStore.setState({
+                    activeNativePathToken: null,
+                    activeNativePathExpiresAtMs: null,
+                  });
+                }
                 store.setCheckpoint(checkpointId, ggufVariant);
               },
               clearCheckpoint: () => {
@@ -792,8 +815,17 @@ export function ModelsPage() {
   const [discoverFetchIntent, setDiscoverFetchIntent] = useState(0);
   const [sortBrowseActive, setSortBrowseActive] = useState(false);
 
+  const catalogPaneRef = useRef<HTMLDivElement>(null);
+  const focusTabOnMount = useRef<ModelsTab | null>(null);
   const handleTabChange = useCallback(
     (next: ModelsTab) => {
+      // On compact screens the tab switch mounts the toolbar in the incoming pane.
+      focusTabOnMount.current =
+        isCompactViewport &&
+        next !== tab &&
+        document.activeElement?.closest('[data-tour="hub-tabs"]')
+          ? next
+          : null;
       setSortBrowseActive(false);
       // The filters control is Discover-only, so a hidden filter must not reapply on return.
       setSearchFilters({});
@@ -802,8 +834,29 @@ export function ModelsPage() {
       setFirstPickArmed(true);
       setModelsTab(next);
     },
-    [setModelsTab],
+    [isCompactViewport, setModelsTab, tab],
   );
+
+  useLayoutEffect(() => {
+    if (focusTabOnMount.current !== tab) return;
+    focusTabOnMount.current = null;
+    catalogPaneRef.current
+      ?.querySelector<HTMLButtonElement>('[data-tour="hub-tabs"] [aria-checked="true"]')
+      ?.focus({ preventScroll: true });
+  }, [tab]);
+
+  // Clearing the query can swap the NPU catalog out, remounting the compact toolbar's search field.
+  const focusSearchOnMount = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (focusSearchOnMount.current !== query) return;
+    focusSearchOnMount.current = null;
+    const input = catalogPaneRef.current?.querySelector<HTMLInputElement>(
+      'input[name="hub-search"]',
+    );
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+  }, [query]);
 
   const handleResourceTypeChange = useCallback(
     (next: ResourceTypeFilter) => {
@@ -964,14 +1017,14 @@ export function ModelsPage() {
     uploaderPick ?? (debouncedQuery.trim() ? HUB_UPLOADERS : UNSLOTH_UPLOADER);
   const ownerScope =
     uploaders.length === 1 && uploaders[0] === "unsloth" ? "unsloth" : "all";
-  // The publisher and config.json lookups are Hugging Face endpoints.
+  // The organization lookup is Hugging Face only.
   const searchFilters = useMemo(
     () =>
-      hubSource === "modelscope"
-        ? NO_SEARCH_FILTERS
-        : ownerScope === "all" && uploaders.length < HUB_UPLOADERS.length
-          ? { ...storedSearchFilters, uploaders: [...uploaders] }
-          : storedSearchFilters,
+      hubSource !== "modelscope" &&
+      ownerScope === "all" &&
+      uploaders.length < HUB_UPLOADERS.length
+        ? { ...storedSearchFilters, uploaders: [...uploaders] }
+        : storedSearchFilters,
     [hubSource, ownerScope, uploaders, storedSearchFilters],
   );
   const hasSearchFilters = hasModelSearchFilters(searchFilters);
@@ -1009,14 +1062,8 @@ export function ModelsPage() {
 
   const requestedSort: HfSortKey =
     isFeedMode && liveListChannel ? liveListChannel.sort : sortBy;
-  // ModelScope has neither a creation-date sort nor trending; its closest is last modified.
   const effectiveSort: HfSortKey =
-    hubSource === "modelscope" &&
-    (requestedSort === "createdAt" || requestedSort === "fresh")
-      ? "lastModified"
-      : isDatasetMode && requestedSort === "fresh"
-        ? "createdAt"
-        : requestedSort;
+    isDatasetMode && requestedSort === "fresh" ? "createdAt" : requestedSort;
   const effectiveDirection: HfSortDirection = isFeedMode ? "desc" : direction;
   // The format dropdown always filters the visible list, including the feed's "Latest" list, so
   // the default (Recommended) hides unrunnable checkpoints and picking a format changes the rows.
@@ -1034,7 +1081,7 @@ export function ModelsPage() {
   // A GGUF-tagged channel query would never fetch the FP8 / NVFP4 rows Recommended admits here.
   const widenRecommendedChannel =
     effectiveDiscoverFormat === "recommended" &&
-    checkpointQuantFormats.length > 0;
+    (checkpointQuantFormats.length > 0 || servesMlx || loadsCpuCheckpoints);
   const listChannel = useMemo<HfModelSearchChannel | null>(() => {
     if (!liveListChannel) return null;
     return {
@@ -1060,8 +1107,16 @@ export function ModelsPage() {
         searchBrowsing,
         isDiffusionResult(result),
         quantFormats,
+        servesMlx,
+        loadsCpuCheckpoints,
       );
-  }, [effectiveDiscoverFormat, searchBrowsing, quantFormatsKey]);
+  }, [
+    effectiveDiscoverFormat,
+    searchBrowsing,
+    quantFormatsKey,
+    servesMlx,
+    loadsCpuCheckpoints,
+  ]);
 
   const {
     results,
@@ -1227,6 +1282,8 @@ export function ModelsPage() {
           !hasQuery,
           isDiffusionRow(row),
           isDiffusionRow(row) ? diffusionQuantFormats : checkpointQuantFormats,
+          servesMlx,
+          loadsCpuCheckpoints,
         ) &&
         (deferredCapabilityFilters.length === 0 ||
           deferredCapabilityFilters.some(
@@ -1277,10 +1334,18 @@ export function ModelsPage() {
             !isHiddenModelId(row.id) &&
             !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id),
         )
-        .filter((row) => matchesFormat(row.result.isGguf, "gguf"))
-        // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
-        .filter(
-          (row) => isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result),
+        .filter((row) =>
+          matchesFormat(row.result.isGguf, "gguf")
+            ? // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
+              isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result)
+            : runsRecommendedFormat(
+                row.result,
+                isDiffusionRow(row)
+                  ? diffusionQuantFormats
+                  : checkpointQuantFormats,
+                servesMlx,
+                loadsCpuCheckpoints,
+              ),
         )
         // Same fit filter as the main Discover list, so the feed carousel honors the toggle too.
         .filter(
@@ -1288,8 +1353,13 @@ export function ModelsPage() {
             !fitOnDeviceOnly ||
             row.isAvailableOnDevice ||
             rowFitsDevice(row.result),
-        ),
+        )
+        .slice(0, FEED_TRENDING_CARDS),
     [
+      checkpointQuantFormats,
+      diffusionQuantFormats,
+      servesMlx,
+      loadsCpuCheckpoints,
       budgetFraction,
       rowFitsDevice,
       hubFeed.trending.results,
@@ -1322,8 +1392,20 @@ export function ModelsPage() {
   const selectionResults = isFeedMode ? feedResults : visibleResults;
 
   const inventoryTokens = useMemo(
-    () => (isDiscoverTab ? [] : tokenizeQuery(deferredDebouncedQuery)),
-    [isDiscoverTab, deferredDebouncedQuery],
+    () =>
+      isDiscoverTab
+        ? []
+        : modelSearchTerms(deferredDebouncedQuery, (typed) =>
+            [...effectiveCachedRows, ...effectiveLocalRows].some((row) =>
+              inventoryRowMatches(row, typed),
+            ),
+          ),
+    [
+      isDiscoverTab,
+      deferredDebouncedQuery,
+      effectiveCachedRows,
+      effectiveLocalRows,
+    ],
   );
   // Server rows already apply variant-aware infra hiding; optimistic rows are not confirmed.
   const isVisibleInventoryRow = useCallback(
@@ -1422,7 +1504,6 @@ export function ModelsPage() {
         deferredCapabilityFilters,
         deferredDatasetModalities,
         searchFilters,
-        // ModelScope drops searchFilters, but the dataset rows are filtered here either way.
         minRows,
         maxRows,
         inventoryCapabilities,
@@ -1582,6 +1663,11 @@ export function ModelsPage() {
   }, [navigate, allModelsView, isCompactViewport, runConfigOpenCoordinator]);
   const handleQueryChange = useCallback(
     (next: string) => {
+      focusSearchOnMount.current =
+        isCompactViewport &&
+        document.activeElement?.closest('[data-tour="hub-search"]')
+          ? next
+          : null;
       if (next.trim() === "") {
         const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
         setCapabilityFilters([]);
@@ -1615,7 +1701,7 @@ export function ModelsPage() {
       }
       setQuery(next);
     },
-    [query, urlSection, urlModel, urlNpu, navigate],
+    [isCompactViewport, query, urlSection, urlModel, urlNpu, navigate],
   );
 
   useEffect(() => {
@@ -2172,7 +2258,6 @@ export function ModelsPage() {
   const splitMode = showNpuCatalog || allModelsView === "split";
   const catalogCovered = detailOpen && !splitMode;
 
-  const catalogPaneRef = useRef<HTMLDivElement>(null);
   const splitWidth = useHubSplitWidth();
 
   const tour = useGuidedTourController({
@@ -2180,57 +2265,62 @@ export function ModelsPage() {
     steps: useMemo(() => buildHubTourSteps({ catalogCovered }), [catalogCovered]),
   });
 
+  const topBar = (
+    <HubTopBar>
+      <ModelsHeader
+        cachedCount={visibleCachedCount}
+        localCount={visibleLocalCount}
+        isDataset={isDatasetMode}
+        gpuLabel={gpuLabel}
+        gpuSharedLabel={gpuSharedLabel}
+        ramLabel={ramLabel}
+        coreLabel={coreLabel}
+        onTitleClick={handleResetToDiscover}
+      />
+      <ModelsToolbar
+        tab={tab}
+        onTabChange={handleTabChange}
+        query={query}
+        onQueryChange={handleQueryChange}
+        isLoading={isLoading}
+        sortBy={effectiveSort}
+        onSortChange={handleSortChange}
+        resourceType={resourceType}
+        onResourceTypeChange={handleResourceTypeChange}
+        formatFilter={formatFilter}
+        onFormatFilterChange={setFormatFilter}
+        searchFilters={storedSearchFilters}
+        onSearchFiltersChange={handlePopoverSearchFiltersChange}
+        uploaders={uploaders}
+        uploadersChanged={uploaderPick !== null}
+        onUploadersChange={handlePopoverUploadersChange}
+        onResetFilters={handleResetPopoverFilters}
+        capabilityFilters={capabilityFilters}
+        onCapabilityFiltersChange={handlePopoverCapabilitiesChange}
+        isolateFirstCapability={firstPickArmed}
+        datasetModalities={datasetModalities}
+        onDatasetModalitiesChange={handlePopoverModalitiesChange}
+        fitOnDeviceOnly={fitOnDeviceOnly}
+        onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
+        onManageLocalFolders={handleManageLocalFolders}
+        onFreeUpSpace={handleFreeUpSpace}
+        onOpenFineTune={() => handleOpenList("finetune")}
+        npuAvailable={npuSource !== undefined}
+        inventorySort={inventorySort}
+        onInventorySortChange={setInventorySort}
+        inventoryCapabilities={inventoryCapabilities}
+        onInventoryCapabilitiesChange={handleInventoryCapabilitiesChange}
+        isolateFirstInventoryCapability={inventoryFirstPickArmed}
+        onResetInventoryFilters={handleResetInventoryFilters}
+      />
+    </HubTopBar>
+  );
+  const scrollHeader = isCompactViewport ? topBar : null;
+
   return (
     <div className="hub-page flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-background">
       <GuidedTour {...tour.tourProps} />
-      <HubTopBar>
-        <ModelsHeader
-          cachedCount={visibleCachedCount}
-          localCount={visibleLocalCount}
-          isDataset={isDatasetMode}
-          gpuLabel={gpuLabel}
-          gpuSharedLabel={gpuSharedLabel}
-          ramLabel={ramLabel}
-          coreLabel={coreLabel}
-          onTitleClick={handleResetToDiscover}
-        />
-        <ModelsToolbar
-          tab={tab}
-          onTabChange={handleTabChange}
-          query={query}
-          onQueryChange={handleQueryChange}
-          isLoading={isLoading}
-          sortBy={effectiveSort}
-          onSortChange={handleSortChange}
-          resourceType={resourceType}
-          onResourceTypeChange={handleResourceTypeChange}
-          formatFilter={formatFilter}
-          onFormatFilterChange={setFormatFilter}
-          searchFilters={storedSearchFilters}
-          onSearchFiltersChange={handlePopoverSearchFiltersChange}
-          uploaders={uploaders}
-          uploadersChanged={uploaderPick !== null}
-          onUploadersChange={handlePopoverUploadersChange}
-          onResetFilters={handleResetPopoverFilters}
-          capabilityFilters={capabilityFilters}
-          onCapabilityFiltersChange={handlePopoverCapabilitiesChange}
-          isolateFirstCapability={firstPickArmed}
-          datasetModalities={datasetModalities}
-          onDatasetModalitiesChange={handlePopoverModalitiesChange}
-          fitOnDeviceOnly={fitOnDeviceOnly}
-          onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
-          onManageLocalFolders={handleManageLocalFolders}
-          onFreeUpSpace={handleFreeUpSpace}
-          onOpenFineTune={() => handleOpenList("finetune")}
-          npuAvailable={npuSource !== undefined}
-          inventorySort={inventorySort}
-          onInventorySortChange={setInventorySort}
-          inventoryCapabilities={inventoryCapabilities}
-          onInventoryCapabilitiesChange={handleInventoryCapabilitiesChange}
-          isolateFirstInventoryCapability={inventoryFirstPickArmed}
-          onResetInventoryFilters={handleResetInventoryFilters}
-        />
-      </HubTopBar>
+      {!isCompactViewport && topBar}
 
       <div
         className={cn(
@@ -2263,6 +2353,7 @@ export function ModelsPage() {
         >
           {showNpuCatalog ? (
             <NpuCatalogList
+              scrollHeader={scrollHeader}
               catalog={npuCatalog}
               query={query}
               onDevice={!isDiscoverTab}
@@ -2272,6 +2363,7 @@ export function ModelsPage() {
             />
           ) : (
             <ModelsCatalog
+              scrollHeader={scrollHeader}
               state={catalogState}
               pagination={catalogPagination}
               handlers={catalogHandlers}

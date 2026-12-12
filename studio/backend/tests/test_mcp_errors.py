@@ -228,7 +228,7 @@ def test_tool_guidance_survives_the_scrub():
 
 
 def test_a_routes_own_call_this_route_hint_is_dropped():
-    error = tool_error("No model loaded. Call POST /inference/load first.", "Load a chat model.")
+    error = tool_error("No model loaded. Call POST /models/load first.", "Load a chat model.")
     assert str(error) == "No model loaded. Load a chat model."
     # A path outside a route hint is scrubbed, not dropped.
     assert str(tool_error("Saved to /srv/mcp-sentinel/x.png")) == "Saved to <path>"

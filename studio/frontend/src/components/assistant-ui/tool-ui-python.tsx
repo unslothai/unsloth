@@ -10,17 +10,19 @@ import { Spinner } from "@/components/ui/spinner";
 import { SandboxFiles } from "./sandbox-files-view";
 import { isSandboxFileList, type SandboxFile } from "./sandbox-files";
 import {
+  BACKGROUND_TAIL_LINES,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
   preferSanitizedFullToolOutput,
+  useBackgroundTask,
   toolResultText,
-  useChatRuntimeStore,
   useChatPreferencesStore,
   useToolAwaitingApproval,
-  useToolOutputFor,
-  useToolPaneScope,
+  useToolOutput,
 } from "@/features/chat";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { useToolArgsStatus } from "@assistant-ui/react";
-import { memo } from "react";
+import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
+import { memo, useMemo } from "react";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { useSandboxImage } from "./use-sandbox-image";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
@@ -32,6 +34,7 @@ import {
 } from "./tool-fallback";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
+import { BackgroundTaskPanel } from "./background-task-panel";
 
 interface StructuredResult {
   text: string;
@@ -64,11 +67,13 @@ function PythonToolImage({
   filename: string;
 }) {
   // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
-  const { ref, state } = useSandboxImage(pythonToolImagePath(sessionId, filename));
+  const path = pythonToolImagePath(sessionId, filename);
+  const { ref, state } = useSandboxImage(path);
 
   return (
     <img
       ref={ref}
+      data-chat-sandbox-path={path}
       src={state.status === "loaded" ? state.url : undefined}
       alt={filename}
       loading="lazy"
@@ -107,17 +112,18 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   }
 
   // Prefer the fuller live stream over a truncated result; after a reload only the result remains.
-  const paneScope = useToolPaneScope();
-  const fullOutput = useToolOutputFor(
-    useChatRuntimeStore((s) => s.toolFullOutput),
-    paneScope,
-    toolCallId,
+  const fullOutput = useToolOutput("toolFullOutput", toolCallId);
+  const displayOutput = useMemo(
+    () => preferSanitizedFullToolOutput(fullOutput, output),
+    [fullOutput, output],
   );
-  const displayOutput = preferSanitizedFullToolOutput(fullOutput, output);
 
   // The gate opens only once the call parsed, so pending approval means the script is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCode && !awaitingApproval;
+  const taskLabel = isRunning ? null : backgroundTaskLabel(output);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);
   const collapseByDefault = useChatPreferencesStore(
     (state) => state.toolVisibility === "collapsed",
   );
@@ -137,6 +143,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
     // The script renders outside ToolFallbackContent so it stays visible on reopen, except with
     // tool calls set to collapsed; awaiting approval always shows it. Created files stay outside.
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
       awaitingApproval={awaitingApproval}
     >
@@ -144,6 +151,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
         toolName={firstLine ? `Python: ${firstLine}` : "Python"}
         status={status}
         icon={CodeGlyph}
+        suffix={taskLabel ? backgroundLookupSummary(background.lookup) : undefined}
       />
       {!collapseByDefault && scriptCell}
       <ToolFallbackContent>
@@ -164,6 +172,14 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
               {/* Live stdout streamed via tool_output SSE events. */}
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
+          ) : taskLabel ? (
+            <div className="border-t border-dashed">
+              <BackgroundTaskPanel
+                lookup={background.lookup}
+                refresh={background.refresh}
+                resultText={output}
+              />
+            </div>
           ) : displayOutput ? (
             <div className="mt-2 border-t border-dashed pt-2">
               <div className="flex items-center justify-between">

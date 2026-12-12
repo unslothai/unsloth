@@ -155,6 +155,7 @@ function generalTab(initialToken: string) {
     },
     "@/lib/time-format": {
       TIME_FORMAT_STORAGE_KEY: "unsloth_time_format",
+      TIME_ZONE_STORAGE_KEY: "unsloth_time_zone",
       setTimeFormat: noop,
       useTimeFormat: () => "system",
     },
@@ -213,6 +214,7 @@ function generalTab(initialToken: string) {
     "../components/desktop-update-control": componentStub,
     "../components/documents-rag-section": componentStub,
     "../components/language-select": componentStub,
+    "../components/time-zone-select": componentStub,
     "../components/download-speed-limit-row": componentStub,
     "../components/download-transport-row": componentStub,
     "../components/developer-mode-section": componentStub,
@@ -222,7 +224,9 @@ function generalTab(initialToken: string) {
     "../components/notification-frequency-select": componentStub,
     "../components/settings-row": componentStub,
     "../components/settings-section": componentStub,
+    "../components/spellcheck-language-row": componentStub,
     "../components/studio-version-section": componentStub,
+    "../use-desktop-app-version": { useDesktopAppVersion: noop },
     "../hooks/use-desktop-boolean-setting": {
       useDesktopBooleanSetting: () => ({
         error: null,

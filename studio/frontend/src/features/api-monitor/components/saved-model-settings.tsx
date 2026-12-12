@@ -11,6 +11,11 @@ import {
   fetchModelOverrides,
   putModelOverride,
 } from "@/features/model-picker/api/model-overrides";
+import {
+  type EngineStatus,
+  listEngines,
+} from "@/features/model-picker/api/engines";
+import { engineDisplayName } from "@/lib/managed-engine";
 import { forgetPerModelConfigsForOverrideKeys } from "@/features/model-picker/model-config/saved-run-settings";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -29,10 +34,13 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function describeOverride(override: ApiModelOverride): string[] {
+function describeOverride(
+  override: ApiModelOverride,
+  engines?: readonly EngineStatus[],
+): string[] {
   const parts: string[] = [];
   if (override.engine && override.engine !== "auto") {
-    parts.push(`engine ${override.engine}`);
+    parts.push(`engine ${engineDisplayName(override.engine, engines)}`);
   }
   if (override.engine_precision && override.engine_precision !== "auto") {
     parts.push(override.engine_precision);
@@ -128,6 +136,7 @@ function describeOverride(override: ApiModelOverride): string[] {
 export function SavedModelSettingsPanel(): ReactElement {
   const [overrides, setOverrides] = useState<ApiModelOverrides | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [engines, setEngines] = useState<EngineStatus[]>();
   const [errorRef, errorSingle] = useSingleLine<HTMLDivElement>();
   const [emptyRef, emptySingle] = useSingleLine<HTMLParagraphElement>();
   const [forgetting, setForgetting] = useState<ReadonlySet<string>>(
@@ -160,6 +169,19 @@ export function SavedModelSettingsPanel(): ReactElement {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let disposed = false;
+    void listEngines().then(
+      (rows) => {
+        if (!disposed) setEngines(rows);
+      },
+      () => {},
+    );
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   const forget = useCallback(
     async (overrideKey: string) => {
@@ -230,7 +252,7 @@ export function SavedModelSettingsPanel(): ReactElement {
       ) : (
         <ul className="elevated-card flex flex-col divide-y divide-border/60 overflow-hidden bg-card dark:divide-background">
           {entries.map(([modelId, override]) => {
-            const summary = describeOverride(override);
+            const summary = describeOverride(override, engines);
             return (
               <li
                 key={modelId}

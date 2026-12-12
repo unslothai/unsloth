@@ -328,6 +328,7 @@ def test_auto_policy(fx, monkeypatch, capability, mode, min_length, expected):
     monkeypatch.setattr(fx, "_capability", lambda device: capability)
     # NVIDIA capabilities: on a ROCm build torch.version.hip is set and auto keeps eager (test_auto_policy_keeps_rocm_eager).
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", _CUDA_VERSION)
     if mode is None:
         monkeypatch.delenv(fx.ENV, raising = False)
     else:
@@ -339,6 +340,33 @@ def test_auto_policy(fx, monkeypatch, capability, mode, min_length, expected):
     assert fx._wants_flex(1024, 1024, 0, 0, "cuda") is expected
     # Decode steps and cached continuations never take flex.
     assert fx._wants_flex(1, 1025, 1024, 0, "cuda") is False
+
+
+_CUDA_VERSION = str(torch.__version__).split("+")[0] + "+cu130"
+
+
+@pytest.mark.parametrize("mode,expected", [("auto", False), (None, False), ("1", True)])
+def test_auto_policy_keeps_sdk_wheel_eager(fx, monkeypatch, mode, expected):
+    # AMD SDK / Radeon wheels leave torch.version.hip unset; the ROCm tag is only in __version__.
+    monkeypatch.setattr(fx, "_capability", lambda device: (11, 5))
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0] + "+rocm7.14.0")
+    monkeypatch.delenv(fx.MIN_LEN_ENV, raising = False)
+    if mode is None:
+        monkeypatch.delenv(fx.ENV, raising = False)
+    else:
+        monkeypatch.setenv(fx.ENV, mode)
+    assert fx._wants_flex(1024, 1024, 0, 0, "cuda") is expected
+
+
+def test_sdk_wheel_compiles_flex_static(fx, monkeypatch):
+    compiles = []
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0] + "+rocm7.14.0")
+    monkeypatch.setattr(fx, "_COMPILED_FLEX", None)
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: compiles.append(kw) or fn)
+    fx._flex_function(torch.device("cuda", 0))
+    assert compiles == [{"dynamic": False}]
 
 
 @pytest.mark.parametrize("mode,expected", [("auto", False), (None, False), ("1", True)])
@@ -416,6 +444,7 @@ def test_auto_policy_mixed_cards_keep_eager(fx, monkeypatch):
     monkeypatch.setattr(fx, "_ALLOW_CPU", False)
     monkeypatch.delenv(fx.MIN_LEN_ENV, raising = False)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", _CUDA_VERSION)
     capability = {0: (8, 9), 1: (7, 5)}
     monkeypatch.setattr(fx, "_capability", lambda device: capability[device.index])
     model = _tiny(False)
@@ -439,6 +468,64 @@ def test_rocm_compiles_flex_with_static_shapes(fx, monkeypatch):
     monkeypatch.setattr(torch, "compile", lambda fn, **kw: calls.append(kw) or fn)
     for hip, expected in (("6.4.0", False), (None, None)):
         monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+        monkeypatch.setattr(
+            torch, "__version__", _CUDA_VERSION if hip is None else "2.11.0+rocm7.13.0"
+        )
         monkeypatch.setattr(fx, "_COMPILED_FLEX", None)
         fx._flex_function(torch.device("cuda", 0))
         assert calls[-1]["dynamic"] is expected
+
+
+def test_mask_interface_is_marked_eager_for_compiled_builders(fx):
+    # unsloth_zoo's compiled create_*_mask call transformers' uncompiled builder for a marked interface, so the
+    # torch.compiler.disable'd BlockMask builder below it no longer splits their graphs.
+    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
+    fx._register()
+    assert ALL_MASK_ATTENTION_FUNCTIONS[fx.ATTN_KEY]._unsloth_eager_mask_builder is True
+
+
+def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
+    # Under ATTN_KEY the residual still runs eager attention, so the message checkpoint must engage, exact to stock.
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_inkling2", _ROOT / "unsloth" / "models" / "inkling2.py"
+    )
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert fx.ATTN_KEY in m._MESSAGE_EAGER_ATTENTION
+    model = _tiny(True)
+    model.train()
+    assert fx.enable_inkling2_flex(model, verbose = False), fx._FAILED
+    assert model.config.text_config._attn_implementation == fx.ATTN_KEY
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    inputs, valid = _inputs("padded", 30)
+
+    def run():
+        saved = [0]
+
+        def pack(t):
+            saved[0] += t.numel() * t.element_size()
+            return t
+
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+            logits, grads = _forward_backward(model, inputs, valid)
+        return logits, grads, saved[0]
+
+    stock_logits, stock_grads, stock_saved = run()
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    calls = []
+    math = m._message_input_math
+    monkeypatch.setattr(m, "_message_input_math", lambda *a: calls.append(1) or math(*a))
+    # Short rows keep the stock residual under flex (the recompute only pays off on long rows).
+    run()
+    assert calls == []
+    monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS", "60")
+    fx.reset_stats()
+    logits, grads, saved = run()
+    # 6 message calls, each forward + recompute.
+    assert len(calls) == 12, len(calls)
+    assert fx.stats()["flex"] > 0
+    assert saved < stock_saved
+    assert torch.equal(logits, stock_logits)
+    assert grads.keys() == stock_grads.keys()
+    for n in stock_grads:
+        torch.testing.assert_close(grads[n], stock_grads[n], rtol = 0, atol = 0, equal_nan = True, msg = n)
