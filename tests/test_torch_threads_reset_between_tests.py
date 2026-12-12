@@ -41,6 +41,8 @@ def test_1_a_side_thread_widens_the_process_count():
 
 def test_2_the_next_test_starts_from_the_worker_share():
     if "main" not in _SEEN:
-        pytest.skip("runs after test_1 on the same worker")
+        pytest.skip(
+            reason = "needs test_1 to run first on this worker (selected alone or split by xdist)"
+        )
     assert torch.get_num_threads() == _SEEN["main"]
     assert _fresh_thread_count() == _SEEN["main"]
