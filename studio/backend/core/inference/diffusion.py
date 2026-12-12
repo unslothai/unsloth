@@ -7671,6 +7671,9 @@ class DiffusionBackend:
                     record.token,
                     free_card = functools.partial(self._free_card_for_replica, state = state),
                     track_cancel = self._track_replica_cancel,
+                    restore_card = functools.partial(
+                        self._restore_card_after_replica, state = state, primary = record.plan.primary
+                    ),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -7714,6 +7717,22 @@ class DiffusionBackend:
             if state is not None and current is not state:
                 raise RuntimeError("the load changed before the replica started")
             return collapse_split_onto_primary(current.pipe, ordinal)
+
+    def _restore_card_after_replica(
+        self,
+        ordinal: int,
+        moved: list[str],
+        state: Any = None,
+        primary: Optional[int] = None,
+    ) -> bool:
+        from .diffusion_card_replicas import restore_split_onto_secondary
+        with self._generate_lock, self._lock:
+            current = self._state
+            if current is None or (state is not None and current is not state) or primary is None:
+                return False
+            return restore_split_onto_secondary(
+                current.pipe, f"cuda:{int(primary)}", ordinal, moved
+            )
 
     def _open_card_replica_measure(self) -> None:
         with self._card_replicas_lock:
