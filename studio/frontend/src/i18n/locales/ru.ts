@@ -941,6 +941,12 @@ export const ru = {
     showInChat: "Показать в чате",
     download: "Скачать {name}",
     saveFailed: "Не удалось сохранить {name}.",
+    sortAndFilter: "Сортировка и фильтр",
+    allTypes: "Все типы",
+    editedOnly: "Только изменённые файлы",
+    edited: "Изменён",
+    changes: "Изменения",
+    resultCount: "{count} из {total}",
   },
   welcome: {
     goodToSeeYou: "Рады вас видеть",
@@ -1707,6 +1713,10 @@ export const ru = {
         openMcpServers: {
           label: "Серверы MCP",
           description: "Настроить серверы MCP для этого чата",
+        },
+        openChatFiles: {
+          label: "Файлы чата",
+          description: "Показать файлы этого чата",
         },
         logOut: {
           label: "Выйти",

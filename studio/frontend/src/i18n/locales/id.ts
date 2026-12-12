@@ -1037,6 +1037,12 @@ export const id = {
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
+    sortAndFilter: "Urutkan dan saring",
+    allTypes: "Semua jenis",
+    editedOnly: "Hanya file yang diedit",
+    edited: "Diedit",
+    changes: "Perubahan",
+    resultCount: "{count} dari {total}",
   },
   welcome: {
     goodToSeeYou: "Senang bertemu Anda",
@@ -1836,6 +1842,10 @@ export const id = {
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",
+        },
+        openChatFiles: {
+          label: "File chat",
+          description: "Tampilkan file di chat ini",
         },
         logOut: {
           label: "Keluar",

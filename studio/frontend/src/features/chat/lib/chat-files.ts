@@ -47,6 +47,10 @@ export type ChatFile = {
   dataUrl?: string;
   sizeBytes?: number;
   sandbox?: { sessionId: string; name: string };
+  /** Unified diffs from each edit_file receipt, oldest first. */
+  edits?: string[];
+  /** When the message that last named it was written, in ms. */
+  createdAt?: number;
 };
 
 /** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
@@ -66,6 +70,7 @@ type MessageLike = {
   id: string;
   role: string;
   content: readonly unknown[];
+  createdAt?: unknown;
 };
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
@@ -207,14 +212,33 @@ function uniqueName(
   return candidate;
 }
 
-type Found = Omit<ChatFile, "prompt">;
+type Found = Omit<ChatFile, "prompt" | "edits"> & { diff?: string };
 
 type EditReceipt = {
   editPath: string;
   sessionId?: string;
   messageId: string;
   location: ChatOutputLocation;
+  diff?: string;
+  createdAt?: number;
 };
+
+function messageTime(value: unknown): number | undefined {
+  const time =
+    value instanceof Date
+      ? value.getTime()
+      : typeof value === "string" || typeof value === "number"
+        ? new Date(value).getTime()
+        : Number.NaN;
+  return Number.isFinite(time) ? time : undefined;
+}
+
+/** The receipt's diff body; its first line is the "Edited name (n replacements)" summary. */
+function receiptDiff(text: unknown): string | undefined {
+  if (typeof text !== "string") return undefined;
+  const body = text.slice(text.indexOf("\n") + 1);
+  return text.includes("\n") && body.trim() ? body : undefined;
+}
 
 const messageCache = new WeakMap<object, (Found | EditReceipt)[]>();
 const promptCache = new WeakMap<MessageLike, FilePrompt>();
@@ -350,10 +374,11 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
         const path = editedFilePath(receipt, part.args);
         if (!path) return;
         const edit = { ...location, edited: true };
+        const diff = receiptDiff(wrapped?.text ?? result);
         if (receipt.startsWith("./") && wrapped?.sessionId) {
-          found.push(folderFile(wrapped.sessionId, path, message.id, edit));
+          found.push({ ...folderFile(wrapped.sessionId, path, message.id, edit), diff });
         } else {
-          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit });
+          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit, diff });
         }
         return;
       }
@@ -402,6 +427,10 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       });
     }
   });
+  const createdAt = messageTime(message.createdAt);
+  if (createdAt !== undefined) {
+    for (const file of found) file.createdAt = createdAt;
+  }
   messageCache.set(message, found);
   return found;
 }
@@ -449,8 +478,11 @@ export function collectChatFiles(
     if (previous && previous.prompt?.id !== prompt?.id) {
       files.delete(key);
     }
+    const { diff, ...rest } = file;
+    const edits = diff ? [...(previous?.edits ?? []), diff] : previous?.edits;
     const collected: ChatFile = {
-      ...file,
+      ...rest,
+      ...(edits ? { edits } : {}),
       id: previous?.id ?? file.id,
       // If the file came from the folder, assign its display name in folder order as usual.
       name: previous?.name || (
@@ -483,7 +515,14 @@ export function collectChatFiles(
               ? sessions.values().next().value
               : recorded;
             if (session && sessions?.has(session)) {
-              add(folderFile(session, file.editPath, file.messageId, file.location), prompt);
+              add(
+                {
+                  ...folderFile(session, file.editPath, file.messageId, file.location),
+                  diff: file.diff,
+                  createdAt: file.createdAt,
+                },
+                prompt,
+              );
             }
           } else {
             add(file, prompt);
@@ -512,7 +551,37 @@ export type ChatFileGroup = {
   promptId: string | null;
   promptText: string;
   files: ChatFile[];
+  /** One list sorted by name or size, not a prompt's files: shown without a heading. */
+  flat?: boolean;
 };
+
+export type ChatFileSort = "newest" | "oldest" | "name" | "size";
+
+function chatFileBytes(file: ChatFile): number {
+  return file.sizeBytes ?? file.text?.length ?? -1;
+}
+
+const NAME_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** Group by prompt for the time orders; one flat list for name and size. */
+export function arrangeChatFiles(
+  files: readonly ChatFile[],
+  query: string,
+  sort: ChatFileSort,
+  keep: (file: ChatFile) => boolean = () => true,
+): ChatFileGroup[] {
+  const kept = files.filter(keep);
+  if (sort === "newest" || sort === "oldest") {
+    return groupChatFiles(kept, query, sort === "newest");
+  }
+  const matched = groupChatFiles(kept, query, true).flatMap((group) => group.files);
+  matched.sort((a, b) =>
+    sort === "name"
+      ? NAME_ORDER.compare(a.name, b.name)
+      : chatFileBytes(b) - chatFileBytes(a) || NAME_ORDER.compare(a.name, b.name),
+  );
+  return matched.length ? [{ promptId: null, promptText: "", files: matched, flat: true }] : [];
+}
 
 export function groupChatFiles(
   files: readonly ChatFile[],

@@ -63,8 +63,14 @@ test("new inventories only build file groups and rows while the popover content 
         TooltipContent: children,
       },
       "radix-ui": { Tooltip: { Trigger: children } },
-      "../lib/chat-files": { groupChatFiles: group },
-      "../lib/chat-file-preview-source": { chatFilePreviewKind: inspect },
+      "../lib/chat-files": {
+        arrangeChatFiles: (files: ChatFile[], query: string) =>
+          group(files, query, true),
+      },
+      "../lib/chat-file-preview-source": {
+        chatFilePreviewKind: inspect,
+        chatFilePreviewSource: () => null,
+      },
       "@/components/assistant-ui/sandbox-download": {},
       "@/components/assistant-ui/sandbox-files": {},
       "@/components/assistant-ui/sandbox-upload": {},
@@ -75,10 +81,30 @@ test("new inventories only build file groups and rows while the popover content 
       "@/features/library": {
         formatSize: (bytes: number | null) =>
           bytes === null ? null : `${bytes} B`,
+        formatCardTime: () => "",
+        fileKind: () => "document",
+        SortRadio: () => null,
       },
+      "@/components/ui/dropdown-menu": {
+        DropdownMenu: children,
+        DropdownMenuCheckboxItem: children,
+        DropdownMenuContent: children,
+        DropdownMenuItem: children,
+        DropdownMenuLabel: children,
+        DropdownMenuSeparator: () => null,
+        DropdownMenuTrigger: children,
+      },
+      "@/components/assistant-ui/use-sandbox-image": {
+        useSandboxImage: () => ({
+          ref: { current: null },
+          state: { status: "idle" },
+        }),
+      },
+      "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
+      "../lib/match-ranges": { matchRanges: () => [] },
       "@/components/ui/button": { Button: "button" },
       "@/lib/sort-icon": { SortIcon: [] },
-      "@/features/settings": {},
+      "@/features/settings": { useShortcut: () => {} },
       "@/lib/native-files": {},
       "@/lib/toast": {},
       "@assistant-ui/react": {},
@@ -207,4 +233,15 @@ test("an HTML file opens as a rendered page with a code toggle", () => {
   assert.match(html, /<iframe/);
   assert.match(html, /aria-pressed="true"/);
   assert.match(html, /library\.preview\.code/);
+});
+
+test("an edited file opens on its changes, as a diff", () => {
+  const notes = file(5);
+  notes.name = "notes.md";
+  notes.kind = "file";
+  notes.sandbox = { sessionId: "chat", name: notes.name };
+  notes.edits = ["@@ -1 +1 @@\n-a\n+b"];
+  const html = renderPreview(notes);
+  assert.match(html, /data-language="diff"/);
+  assert.match(html, /chatFiles\.changes/);
 });

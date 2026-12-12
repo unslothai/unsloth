@@ -1044,6 +1044,12 @@ export const es419 = {
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se pudo guardar {name}.",
+    sortAndFilter: "Ordenar y filtrar",
+    allTypes: "Todos los tipos",
+    editedOnly: "Solo archivos editados",
+    edited: "Editado",
+    changes: "Cambios",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Me alegra verte",
@@ -1848,6 +1854,10 @@ export const es419 = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar los servidores MCP de este chat",
+        },
+        openChatFiles: {
+          label: "Archivos del chat",
+          description: "Mostrar los archivos de este chat",
         },
         logOut: {
           label: "Cerrar sesión",

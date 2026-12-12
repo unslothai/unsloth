@@ -941,6 +941,12 @@ export const ptBR = {
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",
+    sortAndFilter: "Ordenar e filtrar",
+    allTypes: "Todos os tipos",
+    editedOnly: "Somente arquivos editados",
+    edited: "Editado",
+    changes: "Alterações",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Que bom ver você",
@@ -1707,6 +1713,10 @@ export const ptBR = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",
+        },
+        openChatFiles: {
+          label: "Arquivos do chat",
+          description: "Mostrar os arquivos deste chat",
         },
         logOut: {
           label: "Sair",

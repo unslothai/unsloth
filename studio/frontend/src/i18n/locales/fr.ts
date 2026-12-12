@@ -942,6 +942,12 @@ export const fr = {
     showInChat: "Afficher dans la discussion",
     download: "Télécharger {name}",
     saveFailed: "Impossible d’enregistrer {name}.",
+    sortAndFilter: "Trier et filtrer",
+    allTypes: "Tous les types",
+    editedOnly: "Fichiers modifiés uniquement",
+    edited: "Modifié",
+    changes: "Modifications",
+    resultCount: "{count} sur {total}",
   },
   welcome: {
     goodToSeeYou: "Ravi de vous voir",
@@ -1714,6 +1720,10 @@ export const fr = {
         openMcpServers: {
           label: "Serveurs MCP",
           description: "Configurer les serveurs MCP de cette discussion",
+        },
+        openChatFiles: {
+          label: "Fichiers du chat",
+          description: "Afficher les fichiers de ce chat",
         },
         logOut: {
           label: "Se déconnecter",

@@ -18,6 +18,7 @@ import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   Cancel01Icon,
+  GitCompareIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -46,6 +47,8 @@ function Notice({ message }: { message: TranslationKey }) {
 }
 
 function PreviewImage({ file, source }: { file: ChatFile; source: string }) {
+  const t = useT();
+  const [zoomed, setZoomed] = useState(false);
   const inlineSource = file.sandbox ? null : source;
   const inlineTooLarge = useMemo(
     () =>
@@ -75,17 +78,33 @@ function PreviewImage({ file, source }: { file: ChatFile; source: string }) {
       className={cn(
         SURFACE,
         BODY_HEIGHT,
-        "bg-muted/50 grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center p-3",
+        "grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-muted/50",
+        zoomed ? "overflow-auto" : "place-items-center p-3",
       )}
     >
       {src && !message ? (
-        <img
-          src={src}
-          alt={file.name}
-          draggable={false}
-          className="size-full rounded-md object-contain"
-          onError={() => setFailedSrc(src)}
-        />
+        // Click toggles between fitting the panel and the image's own pixels.
+        <button
+          type="button"
+          aria-label={t(zoomed ? "imageViewer.zoomOut" : "imageViewer.zoomIn")}
+          aria-pressed={zoomed}
+          onClick={() => setZoomed((value) => !value)}
+          className={cn(
+            "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+            zoomed ? "m-auto cursor-zoom-out" : "size-full cursor-zoom-in",
+          )}
+        >
+          <img
+            src={src}
+            alt={file.name}
+            draggable={false}
+            className={cn(
+              "rounded-md",
+              zoomed ? "max-w-none" : "size-full object-contain",
+            )}
+            onError={() => setFailedSrc(src)}
+          />
+        </button>
       ) : (
         <Notice message={message ?? "common.loading"} />
       )}
@@ -129,14 +148,18 @@ function useFileText(file: ChatFile): TextState {
   return loaded;
 }
 
+type TextView = "preview" | "code" | "changes";
+
+const CODE_CLASS = "px-3 py-2.5 [&_[data-streamdown=code-block-header]]:hidden";
+
 function PreviewText({
   file,
   kind,
-  htmlView,
+  view,
 }: {
   file: ChatFile;
   kind: "html" | "text";
-  htmlView: "preview" | "code";
+  view: TextView;
 }) {
   const state = useFileText(file);
   const language =
@@ -145,7 +168,15 @@ function PreviewText({
       : (attachmentTextLanguage(file.sandbox?.name ?? file.name, null) ??
         "text");
   let body: ReactNode;
-  if (state.status === "loading") {
+  if (view === "changes" && file.edits?.length) {
+    body = (
+      <CodeSourceView
+        code={file.edits.join("\n")}
+        language="diff"
+        className={CODE_CLASS}
+      />
+    );
+  } else if (state.status === "loading") {
     body = <Notice message="common.loading" />;
   } else if (state.status === "failed") {
     body = (
@@ -157,7 +188,7 @@ function PreviewText({
         }
       />
     );
-  } else if (kind === "html" && htmlView === "preview") {
+  } else if (kind === "html" && view === "preview") {
     body = (
       <ArtifactHtmlFrame code={state.text} title={file.name} fill={true} />
     );
@@ -166,7 +197,7 @@ function PreviewText({
       <CodeSourceView
         code={state.text}
         language={language}
-        className="px-3 py-2.5 [&_[data-streamdown=code-block-header]]:hidden"
+        className={CODE_CLASS}
       />
     );
   }
@@ -234,8 +265,18 @@ export function ChatFilePreview({
 }) {
   const t = useT();
   const locale = useLocale();
-  const [htmlView, setHtmlView] = useState<"preview" | "code">("preview");
+  // An edited file opens on what changed; a page on its rendering.
+  const [view, setView] = useState<TextView>(() =>
+    file.edits?.length ? "changes" : "preview",
+  );
   if (kind === null) return null;
+  const edited = kind !== "image" && Boolean(file.edits?.length);
+  const shown: TextView =
+    view === "changes" && !edited
+      ? "preview"
+      : view === "preview" && kind !== "html"
+        ? "code"
+        : view;
   const source = kind === "image" ? chatFilePreviewSource(file) : null;
   if (kind === "image" && source === null) return null;
   // A rewrite keeps the id and URL; the new messageId remounts it to fetch again.
@@ -264,23 +305,36 @@ export function ChatFilePreview({
           )}
         </div>
         <div className="flex shrink-0 items-center">
+          {edited && (
+            <ViewButton
+              label={t("chatFiles.changes")}
+              active={shown === "changes"}
+              onClick={() => setView("changes")}
+            >
+              <HugeiconsIcon
+                icon={GitCompareIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            </ViewButton>
+          )}
+          {(kind === "html" || edited) && (
+            <ViewButton
+              label={t("library.preview.code")}
+              active={shown === "code"}
+              onClick={() => setView("code")}
+            >
+              <CodeToggleIcon className="size-4" />
+            </ViewButton>
+          )}
           {kind === "html" && (
-            <>
-              <ViewButton
-                label={t("library.preview.code")}
-                active={htmlView === "code"}
-                onClick={() => setHtmlView("code")}
-              >
-                <CodeToggleIcon className="size-4" />
-              </ViewButton>
-              <ViewButton
-                label={t("library.preview.preview")}
-                active={htmlView === "preview"}
-                onClick={() => setHtmlView("preview")}
-              >
-                <PlayIcon strokeWidth={1.75} className="size-4" />
-              </ViewButton>
-            </>
+            <ViewButton
+              label={t("library.preview.preview")}
+              active={shown === "preview"}
+              onClick={() => setView("preview")}
+            >
+              <PlayIcon strokeWidth={1.75} className="size-4" />
+            </ViewButton>
           )}
           {actions}
           <button
@@ -304,7 +358,7 @@ export function ChatFilePreview({
           key={bodyKey}
           file={file}
           kind={kind === "html" ? "html" : "text"}
-          htmlView={htmlView}
+          view={shown}
         />
       )}
       {count > 1 && (

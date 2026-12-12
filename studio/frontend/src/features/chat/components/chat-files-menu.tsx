@@ -21,33 +21,49 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
-import { isImeComposing } from "@/features/settings";
-import { formatSize } from "@/features/library";
-import { useLocale, useT } from "@/i18n";
+import { isImeComposing, useShortcut } from "@/features/settings";
+import {
+  SortRadio,
+  fileKind,
+  formatCardTime,
+  formatSize,
+} from "@/features/library";
+import { type TranslationKey, useLocale, useT } from "@/i18n";
 import {
   downloadFile,
   downloadUrl,
   isDownloadCancelled,
 } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
-import { SortIcon } from "@/lib/sort-icon";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import {
   BubbleChatIcon,
   Cancel01Icon,
   Download01Icon,
-  FolderDownloadIcon,
+  FilterMailIcon,
+  FolderDetailsReferenceIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type RefObject,
   useEffect,
   useImperativeHandle,
@@ -60,15 +76,19 @@ import { create } from "zustand";
 import { useChatProjectScope } from "../chat-project-scope";
 import {
   type ChatFile,
+  type ChatFileSort,
   type ChatFolder,
-  groupChatFiles,
+  arrangeChatFiles,
   scheduleChatFiles,
   settledMessageCount,
 } from "../lib/chat-files";
+import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import {
   type ChatFilePreviewKind,
   chatFilePreviewKind,
+  chatFilePreviewSource,
 } from "../lib/chat-file-preview-source";
+import { matchRanges } from "../lib/match-ranges";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { userPromptPreview } from "../utils/rewind";
 import {
@@ -215,15 +235,242 @@ function utf8Bytes(text: string): number {
   return bytes;
 }
 
-/** Sizes in the Library's own format, so a file reads the same on both. */
-function useFileSize(): (file: ChatFile) => string {
+/** Size and time in the Library's own formats, so a file reads the same on both. */
+function useFileMeta(): (file: ChatFile) => { size: string; time: string } {
   const t = useT();
   const locale = useLocale();
   return (file) => {
     const bytes =
       file.sizeBytes ?? (file.text != null ? utf8Bytes(file.text) : null);
-    return formatSize(bytes, locale, t) ?? "";
+    return {
+      size: formatSize(bytes, locale, t) ?? "",
+      time:
+        file.createdAt === undefined
+          ? ""
+          : formatCardTime(file.createdAt, locale),
+    };
   };
+}
+
+type TypeFilter =
+  | "all"
+  | "images"
+  | "videos"
+  | "audio"
+  | "documents"
+  | "spreadsheets"
+  | "presentations"
+  | "pdfs";
+
+// The Library's own type groups and labels.
+const TYPE_FILTERS: { value: Exclude<TypeFilter, "all">; label: TranslationKey }[] = [
+  { value: "images", label: "library.tabs.images" },
+  { value: "videos", label: "library.tabs.videos" },
+  { value: "audio", label: "library.tabs.audio" },
+  { value: "documents", label: "library.toolbar.documents" },
+  { value: "spreadsheets", label: "library.toolbar.spreadsheets" },
+  { value: "presentations", label: "library.toolbar.presentations" },
+  { value: "pdfs", label: "library.toolbar.pdfs" },
+];
+
+const SORTS: { value: ChatFileSort; label: TranslationKey }[] = [
+  { value: "newest", label: "projectsPage.newestFirst" },
+  { value: "oldest", label: "projectsPage.oldestFirst" },
+  { value: "name", label: "library.toolbar.sortName" },
+  { value: "size", label: "library.toolbar.sortSize" },
+];
+
+function typeOf(file: ChatFile): Exclude<TypeFilter, "all"> {
+  const kind =
+    file.kind === "image"
+      ? "image"
+      : fileKind({
+          name: file.sandbox?.name ?? file.name,
+          contentType: file.kind === "html" ? "text/html" : "",
+        });
+  switch (kind) {
+    case "image":
+      return "images";
+    case "video":
+      return "videos";
+    case "audio":
+      return "audio";
+    case "spreadsheet":
+      return "spreadsheets";
+    case "presentation":
+      return "presentations";
+    case "pdf":
+      return "pdfs";
+    default:
+      return "documents";
+  }
+}
+
+export type ChatFilesView = {
+  sort: ChatFileSort;
+  type: TypeFilter;
+  editedOnly: boolean;
+};
+
+const DEFAULT_VIEW: ChatFilesView = {
+  sort: "newest",
+  type: "all",
+  editedOnly: false,
+};
+
+function ViewMenu({
+  files,
+  view,
+  onChange,
+}: {
+  files: ChatFile[];
+  view: ChatFilesView;
+  onChange: (view: ChatFilesView) => void;
+}) {
+  const t = useT();
+  const present = new Set(files.map(typeOf));
+  const types = TYPE_FILTERS.filter(({ value }) => present.has(value));
+  const anyEdited = files.some((file) => file.edits?.length);
+  const label = t("chatFiles.sortAndFilter");
+  const changed =
+    view.sort !== DEFAULT_VIEW.sort ||
+    view.type !== DEFAULT_VIEW.type ||
+    view.editedOnly;
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipPrimitive.Trigger asChild={true}>
+          <DropdownMenuTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label={label}
+              className={cn(
+                CHAT_FILE_ICON_BUTTON,
+                "ms-auto data-open:bg-accent data-open:text-foreground",
+                changed && "bg-accent text-foreground",
+              )}
+            >
+              <HugeiconsIcon
+                icon={FilterMailIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            </button>
+          </DropdownMenuTrigger>
+        </TooltipPrimitive.Trigger>
+        <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+          {label}
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={4}
+        className="library-menu w-max min-w-44"
+        // Back to the search field, not the trigger: typing is what comes next.
+        onCloseAutoFocus={(event) => event.preventDefault()}
+      >
+        <DropdownMenuLabel className="px-3 pb-1 pt-2 font-normal text-muted-foreground">
+          {t("library.toolbar.sort")}
+        </DropdownMenuLabel>
+        {SORTS.map(({ value, label: sortLabel }) => (
+          <SortRadio
+            key={value}
+            label={t(sortLabel)}
+            checked={view.sort === value}
+            onSelect={() => onChange({ ...view, sort: value })}
+          />
+        ))}
+        {types.length > 1 && (
+          <>
+            <DropdownMenuSeparator className="mx-3" />
+            <DropdownMenuLabel className="px-3 pb-1 pt-2 font-normal text-muted-foreground">
+              {t("library.toolbar.fileType")}
+            </DropdownMenuLabel>
+            <SortRadio
+              label={t("chatFiles.allTypes")}
+              checked={view.type === "all"}
+              onSelect={() => onChange({ ...view, type: "all" })}
+            />
+            {types.map(({ value, label: typeLabel }) => (
+              <SortRadio
+                key={value}
+                label={t(typeLabel)}
+                checked={view.type === value}
+                onSelect={() => onChange({ ...view, type: value })}
+              />
+            ))}
+          </>
+        )}
+        {anyEdited && (
+          <>
+            <DropdownMenuSeparator className="mx-3" />
+            <DropdownMenuCheckboxItem
+              checked={view.editedOnly}
+              onCheckedChange={(checked) =>
+                onChange({ ...view, editedOnly: checked === true })
+              }
+            >
+              {t("chatFiles.editedOnly")}
+            </DropdownMenuCheckboxItem>
+          </>
+        )}
+        {changed && (
+          <>
+            <DropdownMenuSeparator className="mx-3" />
+            <DropdownMenuItem onSelect={() => onChange(DEFAULT_VIEW)}>
+              {t("library.toolbar.clearFilters")}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function Highlighted({ text, query }: { text: string; query: string }) {
+  const ranges = matchRanges(text, query);
+  if (!ranges.length) return <>{text}</>;
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start > at) parts.push(text.slice(at, start));
+    parts.push(
+      <mark key={start} className="bg-transparent font-semibold text-foreground">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    at = end;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
+function RowThumb({ file }: { file: ChatFile }) {
+  const source = chatFilePreviewSource(file);
+  const tooLarge = (file.sizeBytes ?? 0) > MAX_CHAT_IMAGE_BYTES;
+  const { ref, state } = useSandboxImage<HTMLSpanElement>(
+    file.sandbox && source && !tooLarge ? source : null,
+    undefined,
+    MAX_CHAT_IMAGE_BYTES,
+  );
+  const src =
+    state.status === "loaded" ? state.url : file.sandbox ? null : source;
+  const [failed, setFailed] = useState(false);
+  return (
+    <span ref={ref} className="grid size-4 shrink-0 place-items-center">
+      {src && !failed ? (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          onError={() => setFailed(true)}
+          className="size-4 rounded-[3px] object-cover"
+        />
+      ) : (
+        <ChatFileIcon file={file} />
+      )}
+    </span>
+  );
 }
 
 function useFileActions(file: ChatFile, onJump: JumpToMessage) {
@@ -284,19 +531,28 @@ function FileActions({
   );
 }
 
-function FileName({ name }: { name: string }) {
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return <>{name}</>;
+function FileName({ file, query }: { file: ChatFile; query: string }) {
+  const path = file.sandbox?.name ?? "";
+  const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+  const dot = file.name.lastIndexOf(".");
+  const stem = dot > 0 ? file.name.slice(0, dot) : file.name;
+  const extension = dot > 0 ? file.name.slice(dot) : "";
   return (
     <>
-      {name.slice(0, dot)}
-      <span className="text-muted-foreground">{name.slice(dot)}</span>
+      {folder && <span className="text-muted-foreground">{folder}</span>}
+      <Highlighted text={stem} query={query} />
+      {extension && (
+        <span className="text-muted-foreground">
+          <Highlighted text={extension} query={query} />
+        </span>
+      )}
     </>
   );
 }
 
 function ChatFileRow({
   file,
+  query,
   previewKind,
   active,
   onJump,
@@ -305,6 +561,7 @@ function ChatFileRow({
   cancelHover,
 }: {
   file: ChatFile;
+  query: string;
   previewKind: ChatFilePreviewKind | null;
   active: boolean;
   onJump: JumpToMessage;
@@ -315,7 +572,9 @@ function ChatFileRow({
   const t = useT();
   const { save, jump } = useFileActions(file, onJump);
   const imageId = previewKind === "image" ? file.id : null;
-  const size = useFileSize()(file);
+  const { size, time } = useFileMeta()(file);
+  const meta = [size, time].filter(Boolean).join(" · ");
+  const edited = Boolean(file.edits?.length);
   return (
     <li
       className={cn(
@@ -354,6 +613,13 @@ function ChatFileRow({
             void save();
           }
         }}
+        onKeyDown={(event) => {
+          // ⌘/Ctrl+Enter jumps to the message; plain Enter previews.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && jump) {
+            event.preventDefault();
+            jump();
+          }
+        }}
         className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         aria-description={
           previewKind !== null
@@ -363,10 +629,19 @@ function ChatFileRow({
               : undefined
         }
       >
-        <ChatFileIcon file={file} />
+        {previewKind === "image" ? (
+          <RowThumb file={file} />
+        ) : (
+          <ChatFileIcon file={file} />
+        )}
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm">
-          <FileName name={file.name} />
+          <FileName file={file} query={query} />
         </span>
+        {edited && (
+          <span className="shrink-0 text-xs text-muted-foreground [@media(hover:hover)]:group-focus-within/row:hidden [@media(hover:hover)]:group-hover/row:hidden">
+            {t("chatFiles.edited")}
+          </span>
+        )}
         {/* Shown on hover only, beside the actions it leaves room for. */}
         <span
           className={cn(
@@ -376,7 +651,7 @@ function ChatFileRow({
               : "me-[calc(30px*var(--ui-space-scale,1))]",
           )}
         >
-          {size}
+          {meta}
         </span>
       </button>
       <FileActions
@@ -400,25 +675,61 @@ function listItems(list: HTMLElement | null): HTMLElement[] {
   );
 }
 
+// Fades only the edges that have more list past them.
+const FADE_TOP =
+  "[mask-image:linear-gradient(to_bottom,transparent,black_16px)]";
+const FADE_BOTTOM =
+  "[mask-image:linear-gradient(to_top,transparent,black_16px)]";
+const FADE_BOTH =
+  "[mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%-16px),transparent)]";
+
+function useEdgeFade(list: RefObject<HTMLElement | null>, deps: unknown) {
+  const [edges, setEdges] = useState({ top: false, bottom: false });
+  const measure = () => {
+    const element = list.current;
+    if (!element) return;
+    const top = element.scrollTop > 1;
+    const bottom =
+      element.scrollTop + element.clientHeight < element.scrollHeight - 1;
+    setEdges((current) =>
+      current.top === top && current.bottom === bottom
+        ? current
+        : { top, bottom },
+    );
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the rows change.
+  useLayoutEffect(measure, [deps]);
+  const className =
+    edges.top && edges.bottom
+      ? FADE_BOTH
+      : edges.top
+        ? FADE_TOP
+        : edges.bottom
+          ? FADE_BOTTOM
+          : undefined;
+  return { className, measure };
+}
+
 function ChatFilesContents({
   files,
   onJump,
-  newestFirst,
-  toggleOrder,
+  view,
+  onViewChange,
   search,
   escapeHandler,
   open,
 }: {
   files: ChatFile[];
   onJump: JumpToMessage;
-  newestFirst: boolean;
-  toggleOrder: () => void;
+  view: ChatFilesView;
+  onViewChange: (view: ChatFilesView) => void;
   search: RefObject<HTMLInputElement | null>;
   escapeHandler: RefObject<((event: KeyboardEvent) => void) | null>;
   open: boolean;
 }) {
   const t = useT();
-  const fileSize = useFileSize();
+  const locale = useLocale();
+  const fileMeta = useFileMeta();
   const [query, setQuery] = useState("");
   const [previewId, setPreviewId] = useState<string | null>(null);
   const openedByHover = useRef(false);
@@ -428,9 +739,24 @@ function ChatFilesContents({
   const list = useRef<HTMLDivElement>(null);
   const previewPanel = useRef<HTMLDivElement>(null);
   const groups = useMemo(
-    () => groupChatFiles(files, query, newestFirst),
-    [files, query, newestFirst],
+    () =>
+      arrangeChatFiles(
+        files,
+        query,
+        view.sort,
+        (file) =>
+          (view.type === "all" || typeOf(file) === view.type) &&
+          (!view.editedOnly || Boolean(file.edits?.length)),
+      ),
+    [files, query, view],
   );
+  const shownCount = useMemo(
+    () => groups.reduce((sum, group) => sum + group.files.length, 0),
+    [groups],
+  );
+  const narrowed =
+    query.trim() !== "" || view.type !== "all" || view.editedOnly;
+  const fade = useEdgeFade(list, groups);
   const kinds = useMemo(() => {
     const byId = new Map<string, ChatFilePreviewKind | null>();
     for (const group of groups) {
@@ -485,6 +811,7 @@ function ChatFilesContents({
   const clearQuery = () => {
     selectPreview(null);
     setQuery("");
+    onViewChange({ ...view, type: "all", editedOnly: false });
     search.current?.focus();
   };
   // Hover browses images only: a page or a file being read stays put until clicked away.
@@ -557,9 +884,6 @@ function ChatFilesContents({
     event.preventDefault();
     next?.focus();
   };
-  const orderLabel = t(
-    newestFirst ? "projectsPage.newestFirst" : "projectsPage.oldestFirst",
-  );
 
   return (
     <div
@@ -594,31 +918,9 @@ function ChatFilesContents({
             {t("chatFiles.title")}
           </p>
           <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
-            {files.length}
+            {files.length.toLocaleString(locale)}
           </span>
-          <Tooltip>
-            <TooltipPrimitive.Trigger asChild={true}>
-              <button
-                type="button"
-                className={cn(CHAT_FILE_ICON_BUTTON, "ms-auto")}
-                onClick={toggleOrder}
-                aria-label={orderLabel}
-              >
-                <HugeiconsIcon
-                  icon={SortIcon}
-                  strokeWidth={1.75}
-                  className={cn("size-4", !newestFirst && "-scale-y-100")}
-                />
-              </button>
-            </TooltipPrimitive.Trigger>
-            <TooltipContent
-              side="bottom"
-              sideOffset={6}
-              className="tooltip-compact"
-            >
-              {orderLabel}
-            </TooltipContent>
-          </Tooltip>
+          <ViewMenu files={files} view={view} onChange={onViewChange} />
         </div>
         <label className="flex h-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 rounded-full bg-muted ps-3 pe-2">
           <HugeiconsIcon
@@ -648,10 +950,25 @@ function ChatFilesContents({
             placeholder={t("chatFiles.search")}
             className="h-full w-full min-w-0 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
           />
+          {narrowed && (
+            <output
+              aria-live="polite"
+              className="shrink-0 text-xs tabular-nums text-muted-foreground"
+            >
+              {t("chatFiles.resultCount", {
+                count: shownCount.toLocaleString(locale),
+                total: files.length.toLocaleString(locale),
+              })}
+            </output>
+          )}
           {query && (
             <button
               type="button"
-              onClick={clearQuery}
+              onClick={() => {
+                selectPreview(null);
+                setQuery("");
+                search.current?.focus();
+              }}
               className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
               aria-label={t("projectsPage.clearSearch")}
             >
@@ -665,10 +982,14 @@ function ChatFilesContents({
         </label>
         <div
           ref={list}
-          onScroll={cancelHover}
+          onScroll={() => {
+            cancelHover();
+            fade.measure();
+          }}
           onKeyDown={navigateRows}
           className={cn(
             "mt-2 min-h-0 max-h-80 overflow-y-auto overscroll-contain [@media(hover:hover)]:has-[li:hover]:[--chat-file-selection:transparent]",
+            fade.className,
             preview && "max-sm:max-h-[26dvh]",
           )}
         >
@@ -680,46 +1001,58 @@ function ChatFilesContents({
               <p className="text-sm text-muted-foreground">
                 {t("shell.commandPalette.noResults")}
               </p>
-              <Button type="button" variant="ghost" size="sm" onClick={clearQuery}>
-                {t("projectsPage.clearSearch")}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={clearQuery}
+              >
+                {t(
+                  query
+                    ? "projectsPage.clearSearch"
+                    : "library.toolbar.clearFilters",
+                )}
               </Button>
             </div>
           )}
-          {groups.map(({ promptId, promptText, files: groupFiles }) => {
+          {groups.map(({ promptId, promptText, files: groupFiles, flat }) => {
             const label =
               promptId === null
                 ? t("chatFiles.otherFiles")
                 : userPromptPreview(promptText) || t("rewind.attachmentOnly");
             return (
               <section
-                key={promptId === null ? "other" : `prompt:${promptId}`}
+                key={
+                  flat
+                    ? "flat"
+                    : promptId === null
+                      ? "other"
+                      : `prompt:${promptId}`
+                }
               >
-                <h3 className="px-3 py-2 text-xs text-muted-foreground">
-                  {promptId === null ? (
-                    <span className="block truncate">{label}</span>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-description={t("chatFiles.showInChat")}
-                      onClick={() => onJump(promptId)}
-                      className="flex max-w-full items-center gap-1.5 rounded-sm text-start transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      <HugeiconsIcon
-                        icon={BubbleChatIcon}
-                        strokeWidth={1.75}
-                        className="size-3.5 shrink-0"
-                      />
-                      <span dir="auto" className="truncate">
-                        {label}
-                      </span>
-                    </button>
-                  )}
-                </h3>
+                {!flat && (
+                  // Pinned while its files scroll under it.
+                  <h3 className="sticky top-0 z-[1] bg-popover px-3 py-2 text-xs text-muted-foreground">
+                    {promptId === null ? (
+                      <span className="block truncate">{label}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-description={t("chatFiles.showInChat")}
+                        onClick={() => onJump(promptId)}
+                        className="block max-w-full truncate rounded-sm text-start transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <span dir="auto">{label}</span>
+                      </button>
+                    )}
+                  </h3>
+                )}
                 <ul>
                   {groupFiles.map((file) => (
                     <ChatFileRow
                       key={file.id}
                       file={file}
+                      query={query}
                       previewKind={kinds.get(file.id) ?? null}
                       active={file.id === preview?.id}
                       onJump={onJump}
@@ -740,9 +1073,14 @@ function ChatFilesContents({
           className="min-h-0 min-w-0 border-t sm:relative sm:flex-1 sm:border-t-0 sm:border-e"
         >
           <ChatFilePreview
+            key={preview.id}
             file={preview}
             kind={previewKind}
-            meta={[chatFileExtension(preview).toUpperCase(), fileSize(preview)]
+            meta={[
+              chatFileExtension(preview).toUpperCase(),
+              fileMeta(preview).size,
+              fileMeta(preview).time,
+            ]
               .filter(Boolean)
               .join(" · ")}
             actions={<FileActions file={preview} onJump={onJump} />}
@@ -764,10 +1102,24 @@ export function ChatFilesMenu() {
   const [open, setOpen] = useState(false);
   // A new key per open resets search and preview without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
-  const [newestFirst, setNewestFirst] = useState(true);
+  const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
   const openedByTouch = useRef(false);
   const search = useRef<HTMLInputElement>(null);
   const escapeHandler = useRef<((event: KeyboardEvent) => void) | null>(null);
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setOpenCount((count) => count + 1);
+    }
+  };
+  useShortcut(
+    "openChatFiles",
+    () => {
+      openedByTouch.current = false;
+      changeOpen(!open);
+    },
+    { enabled: files.length > 0 },
+  );
   if (files.length === 0) {
     // Closed while empty, so the chat's next file does not pop the menu open.
     if (open) {
@@ -781,15 +1133,7 @@ export function ChatFilesMenu() {
   };
   const title = t("chatFiles.title");
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) {
-          setOpenCount((count) => count + 1);
-        }
-      }}
-    >
+    <Popover open={open} onOpenChange={changeOpen}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -802,7 +1146,7 @@ export function ChatFilesMenu() {
               }}
             >
               <HugeiconsIcon
-                icon={FolderDownloadIcon}
+                icon={FolderDetailsReferenceIcon}
                 strokeWidth={1.75}
                 className="size-icon"
               />
@@ -838,8 +1182,8 @@ export function ChatFilesMenu() {
         <ChatFilesContents
           files={files}
           onJump={jump}
-          newestFirst={newestFirst}
-          toggleOrder={() => setNewestFirst((value) => !value)}
+          view={view}
+          onViewChange={setView}
           search={search}
           escapeHandler={escapeHandler}
           open={open}

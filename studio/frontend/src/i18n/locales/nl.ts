@@ -1047,6 +1047,12 @@ export const nl = {
     showInChat: "Tonen in chat",
     download: "{name} downloaden",
     saveFailed: "Kan {name} niet opslaan.",
+    sortAndFilter: "Sorteren en filteren",
+    allTypes: "Alle typen",
+    editedOnly: "Alleen bewerkte bestanden",
+    edited: "Bewerkt",
+    changes: "Wijzigingen",
+    resultCount: "{count} van {total}",
   },
   welcome: {
     goodToSeeYou: "Fijn je te zien",
@@ -1853,6 +1859,10 @@ export const nl = {
         openMcpServers: {
           label: "MCP-servers",
           description: "MCP-servers voor deze chat configureren",
+        },
+        openChatFiles: {
+          label: "Chatbestanden",
+          description: "De bestanden in deze chat tonen",
         },
         logOut: {
           label: "Uitloggen",
