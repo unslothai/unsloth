@@ -7455,6 +7455,15 @@ class AudioGenerateRequest(ChatCompletionRequest):
     persist: bool = Field(
         True, description = "[x-unsloth] Keep the clip in Audio history. Read aloud sends false."
     )
+    voice: Optional[str] = Field(
+        None,
+        max_length = 200,
+        description = (
+            "[x-unsloth] A built-in speaker of the loaded model, one of its audio_voices in "
+            "/v1/models. Ignored when the model does not list it, when audio_options sets one, "
+            "and when voice_id names a saved voice."
+        ),
+    )
 
 
 class AudioRunInputs(BaseModel):

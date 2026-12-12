@@ -9,6 +9,7 @@ import { toast } from "@/lib/toast";
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 import {
   audioModelsFromCatalog,
+  builtinVoiceFor,
   loadedSpeechModelId,
 } from "../../settings/api/openai-model-catalog";
 import { encryptProviderApiKey } from "../api/providers-api";
@@ -315,7 +316,7 @@ function readAloudError(
     }
     useVoiceSettingsStore.getState().setTtsStudioVoiceId("");
     return new Error(
-      "The saved voice for read aloud no longer exists. Read aloud now uses the model's own voice.",
+      "The saved voice for read aloud no longer exists. Read aloud now uses the model's own voice, or the speaker picked for it in Settings → Voice.",
     );
   }
   if (voiceId && /can clone a voice/i.test(detail)) {
@@ -336,6 +337,23 @@ export async function generateStudioTtsAudio(
   const model = speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
+  // Read after the model resolves: a load can take minutes, and a speaker picked meanwhile applies.
+  const settings = useVoiceSettingsStore.getState();
+  if (model && !speechModel && model !== settings.ttsStudioLastModel) {
+    settings.setTtsStudioLastModel(model);
+  }
+  // A character's model is listed under its own path (ensureSpeechModel matches the listing on
+  // it), while a fresh load may answer with another id. Unnamed (an idle unload the server
+  // reloads by itself): the last named model's speaker. The server ignores a speaker the model
+  // it runs does not list, so a stale one is harmless. A saved voice wins, also one picked
+  // while the model loaded: picking it keeps the built-in entry.
+  const builtinVoice =
+    ttsStudioVoiceId || (!voiceId && settings.ttsStudioVoiceId)
+      ? ""
+      : builtinVoiceFor(
+          settings.ttsStudioBuiltinVoices,
+          speechModel ? speechModel.path : model || settings.ttsStudioLastModel,
+        );
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -347,6 +365,7 @@ export async function generateStudioTtsAudio(
       max_tokens: TTS_MAX_TOKENS,
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
+      ...(builtinVoice ? { voice: builtinVoice } : {}),
     }),
     signal,
   });

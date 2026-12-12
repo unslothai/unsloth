@@ -15,6 +15,8 @@ type ApiOpenAIModelList = {
     quant?: unknown;
     task?: unknown;
     audio_workflows?: unknown;
+    audio_voices?: unknown;
+    audio_family?: unknown;
   }[];
 };
 
@@ -31,6 +33,10 @@ export type AudioApiModel = {
   // text-to-speech also covers music models, which /v1/audio/speech serves too.
   task: AudioApiTask;
   workflows?: string[];
+  /** Built-in speakers a loaded TTS model offers, the names /audio/generate's voice accepts. */
+  voices?: string[];
+  /** Names the voices as the Audio page does (Kokoro's am_adam: Adam, American, male). */
+  family?: string;
 };
 
 const AUDIO_TASKS = new Set<string>([
@@ -81,10 +87,82 @@ export function audioModelsFromCatalog(body: unknown): AudioApiModel[] {
                   ),
                 }
               : {}),
+            ...(Array.isArray(entry.audio_voices)
+              ? {
+                  voices: entry.audio_voices.filter(
+                    (item): item is string => typeof item === "string" && item !== "",
+                  ),
+                }
+              : {}),
+            ...(typeof entry.audio_family === "string" && entry.audio_family
+              ? { family: entry.audio_family }
+              : {}),
           },
         ]
       : [],
   );
+}
+
+/** One key per speech model, so a choice stored under a listed id (which may carry a `:quant`
+ *  pin) is found again under the id a character names the model by. The pins are the quant
+ *  labels of GGUF_QUANT_RE in studio/backend/utils/gguf_names.py. */
+export function speechModelKey(model: string | null | undefined): string {
+  return (model ?? "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/:(?:ud-)?(?:(?:(?:mx|nv)fp|[ip]?t?q)\d[\w-]*|bf16|f16|f32)$/i, "")
+    .toLowerCase();
+}
+
+/** The built-in speaker the user picked for this speech model, or "" for its default. */
+export function builtinVoiceFor(
+  voices: Readonly<Record<string, string>> | null | undefined,
+  model: string | null | undefined,
+): string {
+  const key = speechModelKey(model);
+  const voice = key ? voices?.[key] : undefined;
+  return typeof voice === "string" ? voice : "";
+}
+
+/** Whose built-in speakers Settings lists, and which model a pick is stored under: the model that
+ *  speaks without a saved voice, else (none loaded) the one read aloud last used. */
+export function builtinVoiceTarget(
+  models: readonly AudioApiModel[],
+  lastModel: string,
+): { model: string | null; voices: string[]; family: string | null } {
+  const speaking = loadedSpeechModelId([...models], false);
+  const info = models.find((model) => model.id === speaking);
+  return {
+    model: speaking ?? (lastModel || null),
+    voices: info?.voices ?? [],
+    family: info?.family ?? null,
+  };
+}
+
+/** The Voice picker's value: a saved voice wins, then the stored built-in, else the model's own. */
+export function studioVoiceValue(savedVoiceId: string, builtinVoice: string): string {
+  if (savedVoiceId) return `saved:${savedVoiceId}`;
+  return builtinVoice ? `builtin:${builtinVoice}` : "model";
+}
+
+/** Store a Voice picker choice. A saved voice keeps the built-in entry (it wins while set);
+ *  a built-in or the model's own clears the saved voice. */
+export function applyStudioVoicePick(
+  value: string,
+  target: { model: string | null; family: string | null },
+  store: {
+    setTtsStudioVoiceId: (value: string) => void;
+    setTtsStudioBuiltinVoice: (model: string, voice: string, family?: string | null) => void;
+  },
+): void {
+  if (value.startsWith("saved:")) {
+    store.setTtsStudioVoiceId(value.slice("saved:".length));
+    return;
+  }
+  store.setTtsStudioVoiceId("");
+  if (!target.model) return;
+  const voice = value.startsWith("builtin:") ? value.slice("builtin:".length) : "";
+  store.setTtsStudioBuiltinVoice(target.model, voice, target.family);
 }
 
 /** A loaded TTS model that can "speak"; a saved voice prefers one that can "clone", which the

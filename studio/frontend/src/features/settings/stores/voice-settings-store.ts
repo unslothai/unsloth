@@ -19,6 +19,7 @@ import {
   migrateVoiceSettings,
 } from "./stt-model-catalog";
 import { syncSttDevicePreference } from "../api/stt-device";
+import { speechModelKey } from "../api/openai-model-catalog";
 
 export * from "./stt-model-catalog";
 export * from "./stt-context";
@@ -173,6 +174,21 @@ export interface VoiceSettingsState {
   /** Saved Audio voice id the "studio" engine speaks in; "" for the model's own voice. */
   ttsStudioVoiceId: string;
   setTtsStudioVoiceId: (value: string) => void;
+
+  /** Built-in speaker per speech model (speechModelKey), used when no saved voice is chosen. */
+  ttsStudioBuiltinVoices: Record<string, string>;
+  /** Each choice's model family, so Settings names a stored speaker while its model is unloaded. */
+  ttsStudioBuiltinFamilies: Record<string, string>;
+  /** "" goes back to the model's own default speaker. */
+  setTtsStudioBuiltinVoice: (
+    model: string,
+    voice: string,
+    family?: string | null,
+  ) => void;
+  /** The speech model read aloud last named: after an idle unload none is listed, and the
+   *  server reloads it unnamed, so this keeps its speaker. */
+  ttsStudioLastModel: string;
+  setTtsStudioLastModel: (value: string) => void;
 
   /** speechSynthesis voiceURI, or "default" for the system voice. */
   ttsVoiceURI: string;
@@ -369,6 +385,23 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       ttsStudioVoiceId: "",
       setTtsStudioVoiceId: (ttsStudioVoiceId) => set({ ttsStudioVoiceId }),
 
+      ttsStudioBuiltinVoices: {},
+      ttsStudioBuiltinFamilies: {},
+      setTtsStudioBuiltinVoice: (model, voice, family) =>
+        set((state) => {
+          const key = speechModelKey(model);
+          if (!key) return {};
+          const ttsStudioBuiltinVoices = { ...state.ttsStudioBuiltinVoices };
+          const ttsStudioBuiltinFamilies = { ...state.ttsStudioBuiltinFamilies };
+          if (voice) ttsStudioBuiltinVoices[key] = voice;
+          else delete ttsStudioBuiltinVoices[key];
+          if (voice && family) ttsStudioBuiltinFamilies[key] = family;
+          else delete ttsStudioBuiltinFamilies[key];
+          return { ttsStudioBuiltinVoices, ttsStudioBuiltinFamilies };
+        }),
+      ttsStudioLastModel: "",
+      setTtsStudioLastModel: (ttsStudioLastModel) => set({ ttsStudioLastModel }),
+
       ttsVoiceURI: "default",
       setTtsVoiceURI: (ttsVoiceURI) => set({ ttsVoiceURI }),
 
@@ -435,6 +468,13 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           ttsProviderModel: asString(saved?.ttsProviderModel, ""),
           ttsProviderVoice: asString(saved?.ttsProviderVoice, ""),
           ttsStudioVoiceId: asString(saved?.ttsStudioVoiceId, ""),
+          ttsStudioBuiltinVoices: normalizeModelMap(
+            saved?.ttsStudioBuiltinVoices,
+          ),
+          ttsStudioBuiltinFamilies: normalizeModelMap(
+            saved?.ttsStudioBuiltinFamilies,
+          ),
+          ttsStudioLastModel: asString(saved?.ttsStudioLastModel, ""),
           ttsVoiceURI: asString(saved?.ttsVoiceURI, "default"),
           ttsRate: clampNumber(saved?.ttsRate, 0.5, 2, 1),
           ttsPitch: clampNumber(saved?.ttsPitch, 0, 2, 1),
@@ -454,6 +494,17 @@ if (typeof window !== "undefined") {
 
 function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value ? value : fallback;
+}
+
+/** A saved per-model string map, rekeyed with speechModelKey and stripped of anything else. */
+function normalizeModelMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries: Record<string, string> = {};
+  for (const [model, entry] of Object.entries(value)) {
+    const key = speechModelKey(model);
+    if (key && typeof entry === "string" && entry) entries[key] = entry;
+  }
+  return entries;
 }
 
 function normalizeRecentDictations(value: unknown): RecentDictation[] {
