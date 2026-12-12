@@ -1142,8 +1142,10 @@ def fast_rms_layernorm_inference(
     variance = None,
 ):
     old_dtype = X.dtype
-    if XX is None:
-        XX = X.to(torch.float32)
+    has_scratch = XX is not None
+    if not has_scratch:
+        # The caller may still need X as a residual, including when X is already float32.
+        XX = X.to(torch.float32, copy = True)
         variance = XX.square().mean(-1, keepdim = True)
     else:
         XX.copy_(X)
@@ -1151,10 +1153,10 @@ def fast_rms_layernorm_inference(
     variance += self.variance_epsilon
     XX *= variance.rsqrt_()
 
-    if XX is None:
-        X = XX.to(old_dtype)
-    else:
+    if has_scratch:
         X.copy_(XX)
+    else:
+        X = XX.to(old_dtype)
 
     X *= self.weight
     return X
@@ -1177,7 +1179,10 @@ def add_rms_layernorm_inference(
     if add:
         X += residual
     residual.copy_(X)
-    return fast_rms_layernorm_inference(self, X, XX = XX, XX2 = XX2, variance = variance)
+    normed = fast_rms_layernorm_inference(self, X, XX = XX, XX2 = XX2, variance = variance)
+    if XX is None:
+        X.copy_(normed)
+    return X
 
 
 def fast_rms_layernorm_inference_gemma(
@@ -1942,7 +1947,7 @@ def LlamaModel_fast_forward(
         and _final_norm_weight.device.type != "meta"
     ):
         hidden_states = hidden_states.to(_final_norm_weight.device)
-    # The inference norms write in place, which breaks a later backward (#895).
+    # The inference norms use in-place intermediates that can break backward (#895).
     if use_cache and not hidden_states.requires_grad:
         if IS_FALCON_H1:
             hidden_states = fast_rms_layernorm_inference(self.final_layernorm, hidden_states)
