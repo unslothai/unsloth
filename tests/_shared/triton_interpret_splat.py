@@ -32,8 +32,8 @@ def splat_keeps_the_result_dtype() -> bool:
     builder = type(interp.interpreter_builder)
     original = builder.binary_op
 
-    def recording(self, lhs, rhs, op):
-        out = original(self, lhs, rhs, op)
+    def recording(self, lhs, rhs, op, *args, **kwargs):
+        out = original(self, lhs, rhs, op, *args, **kwargs)
         if op is np.bitwise_and:
             seen.append(out.data.dtype)
         return out
