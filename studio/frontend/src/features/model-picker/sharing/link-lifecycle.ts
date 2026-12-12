@@ -2,19 +2,25 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type ChatSearch, useChatRuntimeStore } from "@/features/chat";
+import { usePlatformStore } from "@/config/env";
 import { toast } from "@/lib/toast";
 import { modelConfigDraftKey } from "../model-config/model-config-draft";
 import {
   clearModelConfigHandoff,
   requestModelConfigHandoff,
 } from "../model-config/model-config-handoff";
+import { isServedByMlx } from "../model-config/per-model-config";
 import {
   RunConfigResolutionError,
   resolveCachedRunConfigTarget,
 } from "./cached-target";
 import { type RunConfigRequest, runConfigInbox } from "./inbox";
 import { cancelEditedRunConfigImport } from "./receive-link";
-import { resolveRunConfigTarget } from "./target";
+import {
+  MLX_MACHINE_ERROR,
+  resolveRunConfigTarget,
+  runConfigFormatError,
+} from "./target";
 
 export type RunConfigNavigation = {
   id: string;
@@ -32,7 +38,7 @@ type LinkContext = {
 const newChatId = (pending: RunConfigRequest) =>
   pending.newChatId === undefined ? pending.id : pending.newChatId;
 
-function isOpenable(
+function isLive(
   context: LinkContext,
 ): context is LinkContext & { pending: RunConfigRequest } {
   const { pending } = context;
@@ -41,8 +47,20 @@ function isOpenable(
       !pending.draftKey &&
       context.canOpen &&
       context.settingsHydrated &&
-      runConfigInbox.getSnapshot() === pending &&
-      (pending.selectedModel ?? pending.value.model ?? context.currentModel),
+      runConfigInbox.getSnapshot() === pending,
+  );
+}
+
+function isOpenable(
+  context: LinkContext,
+): context is LinkContext & { pending: RunConfigRequest } {
+  return (
+    isLive(context) &&
+    Boolean(
+      context.pending.selectedModel ??
+        context.pending.value.model ??
+        context.currentModel,
+    )
   );
 }
 
@@ -117,8 +135,18 @@ export function openRunConfigTarget(
     routeReady: boolean;
     hfToken?: string;
     inventoryVersion: number;
+    mlxRefused?: boolean;
   },
 ): (() => void) | undefined {
+  if (
+    context.mlxRefused &&
+    context.pending &&
+    runConfigInbox.getSnapshot() === context.pending
+  ) {
+    runConfigInbox.clear(context.pending.id);
+    toast.error(MLX_MACHINE_ERROR);
+    return;
+  }
   if (!isOpenable(context)) {
     return;
   }
@@ -159,11 +187,24 @@ export function openRunConfigTarget(
   if (!target) {
     return;
   }
-  if (!target.meta.isGguf) {
+  const platform = usePlatformStore.getState();
+  const formatError = runConfigFormatError(
+    pending.value,
+    target,
+    runtime,
+    !platform.fetched ||
+      platform.verdictStale ||
+      platform.detectionDeferred ||
+      isServedByMlx(
+        false,
+        platform.deviceType,
+        platform.chatOnlyReason,
+        platform.mlxInference,
+      ),
+  );
+  if (formatError) {
     runConfigInbox.clear(pending.id);
-    toast.error(
-      "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.",
-    );
+    toast.error(formatError);
     return;
   }
   const controller = new AbortController();

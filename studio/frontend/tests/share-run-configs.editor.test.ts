@@ -138,7 +138,7 @@ const { SharedRunConfigReview } = loadConfigUi().module;
 const review = (
   config: Partial<PerModelConfig> | null,
   props: Partial<Parameters<typeof SharedRunConfigReview>[0]> = {},
-  selection: { model?: string; ggufVariant?: string } = {},
+  selection: { model?: string; ggufVariant?: string; format?: "mlx" } = {},
 ) => {
   const draftConfig = { ...D, ...config };
   return SharedRunConfigReview({
@@ -179,9 +179,9 @@ test("links keep null, false, zero and empty values and drop native-only setting
     const merged = mergeSharedRunConfig(defaults, parsed.value.config);
     assert.deepEqual(merged, { ...defaults, ...patch });
   }
-  const native = { maxSeqLength: 8192, mlxKvQuant: "4" as const };
+  const native = { maxSeqLength: 8192, mlxInt8Prefill: true };
   const link = createRunConfigLink({ config: { nParallel: 2, ...native } });
-  assert.ok(!/maxSeqLength|mlxKv/.test(link));
+  assert.ok(!/maxSeqLength|mlxInt8/.test(link));
   const omitted = { nParallel: undefined, ...native };
   assert.deepEqual(mergeSharedRunConfig(defaults, omitted), defaults);
   const patch = { llamaExtraArgs: ["--metrics"] };
@@ -360,6 +360,9 @@ test("local sharing keeps the recipient's quant unless the sender includes it", 
   const shareable = shareDialog(D)();
   assert.equal(shareable.choice("variant")?.props.checked, true);
   assert.equal(shareable.value.ggufVariant, "Q4_K_M");
+  const legacy = { ...D, maxSeqLength: 8192, mlxKvQuant: "8" as const };
+  const { link } = shareDialog(legacy, { ...hubTarget, isGguf: false })();
+  assert.match(link, /format=mlx&customContextLength=8192&.*mlxKvQuant=8/);
 });
 
 test("share dialog defaults to Web only on loopback addresses", () => {
@@ -646,6 +649,8 @@ test("review identifies a linked repository or quant and explains possible downl
       }
     }
   }
+  const folder = text(review({}, {}, { ggufVariant: "4-bit", format: "mlx" }));
+  assert.ok(folder.includes("Precision folder selected by link") && folder.includes("If this folder isn’t on this device"));
 });
 
 const yes = () => true;
@@ -661,6 +666,7 @@ function linkEditor(runtime: object, inbox: Inbox) {
       "@/features/auth": { hasAuthToken: yes, mustChangePassword: no },
       "@/features/chat": { isExternalModelId: no, useChatRuntimeStore },
       "@/features/hub": { useHfTokenStore: no, useInventoryVersion: no },
+      "@/config/env": { usePlatformStore: no },
       "@tanstack/react-router": { useNavigate: no, useRouterState },
       "./inbox": { runConfigInbox: inbox },
       "./target": targets,

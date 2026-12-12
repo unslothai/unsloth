@@ -16,16 +16,22 @@ import {
   isExternalModelId,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { usePlatformStore } from "@/config/env";
 import { useHfTokenStore, useInventoryVersion } from "@/features/hub";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { isServedByMlx } from "../model-config/per-model-config";
 import { type RunConfigRequest, runConfigInbox } from "./inbox";
 import {
   type RunConfigNavigation,
   navigateRunConfig,
   openRunConfigTarget,
 } from "./link-lifecycle";
-import { isKnownNonGgufModel, isRunConfigModelInput } from "./target";
+import {
+  isKnownGgufModel,
+  isKnownNonGgufModel,
+  isRunConfigModelInput,
+} from "./target";
 
 export function SharedRunConfigLinkEditor({
   pending,
@@ -43,9 +49,21 @@ export function SharedRunConfigLinkEditor({
   const navigation = useRef<RunConfigNavigation | null>(null);
   const hfToken = useHfTokenStore((state) => state.token) || undefined;
   const inventoryVersion = useInventoryVersion();
+  const mlx = pending.value.format === "mlx";
+  const mlxRefused = usePlatformStore(
+    (s) =>
+      mlx &&
+      s.fetched &&
+      !s.verdictStale &&
+      !s.detectionDeferred &&
+      !isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
   const currentModel = useChatRuntimeStore((state) =>
     isExternalModelId(state.params.checkpoint) ||
-    isKnownNonGgufModel(state.params.checkpoint, state)
+    (mlx ? isKnownGgufModel : isKnownNonGgufModel)(
+      state.params.checkpoint,
+      state,
+    )
       ? ""
       : state.params.checkpoint,
   );
@@ -82,6 +100,7 @@ export function SharedRunConfigLinkEditor({
         routeReady,
         hfToken,
         inventoryVersion,
+        mlxRefused,
       }),
     [
       canOpen,
@@ -93,6 +112,7 @@ export function SharedRunConfigLinkEditor({
       routeReady,
       hfToken,
       inventoryVersion,
+      mlxRefused,
     ],
   );
 
@@ -104,7 +124,8 @@ export function SharedRunConfigLinkEditor({
     !pending.draftKey &&
     !pending.selectedModel &&
     !pending.value.model &&
-    !currentModel;
+    !currentModel &&
+    !mlxRefused;
   return (
     <Dialog
       open={chooseModel}
@@ -116,11 +137,11 @@ export function SharedRunConfigLinkEditor({
     >
       <DialogContent className="content-start gap-5">
         <DialogHeader>
-          <DialogTitle>Choose a GGUF model</DialogTitle>
+          <DialogTitle>Choose {mlx ? "an MLX" : "a GGUF"} model</DialogTitle>
           <DialogDescription>
-            This link contains settings without a model. Enter a Hugging Face
-            GGUF model ID, a local GGUF path on the machine running Unsloth, or
-            an Ollama reference to review the settings with that model.
+            {mlx
+              ? "This link contains MLX settings without a model. Enter a Hugging Face MLX model ID or a local MLX folder on the machine running Unsloth to review the settings with that model."
+              : "This link contains settings without a model. Enter a Hugging Face GGUF model ID, a local GGUF path on the machine running Unsloth, or an Ollama reference to review the settings with that model."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -138,12 +159,16 @@ export function SharedRunConfigLinkEditor({
               htmlFor="shared-run-model"
               className="block text-sm font-medium"
             >
-              GGUF model ID or local path
+              {mlx ? "MLX" : "GGUF"} model ID or local path
             </label>
             <Input
               id="shared-run-model"
               autoComplete="off"
-              placeholder="owner/model-GGUF or local GGUF path"
+              placeholder={
+                mlx
+                  ? "owner/model-MLX or local MLX folder"
+                  : "owner/model-GGUF or local GGUF path"
+              }
               value={modelInput}
               onChange={(event) => setModelInput(event.target.value)}
             />

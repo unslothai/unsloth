@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { DeepLinkHandler as Handler } from "../src/features/deep-links/deep-link-handler.tsx";
 import { createDeepLinkIntentGate } from "../src/features/deep-links/deep-link-intent.ts";
@@ -24,7 +25,7 @@ const { sharedExtraArgsError, validSharedExtraArgs } = await import(
 );
 const { diagnoseExtraArgs, extraArgsAreLoadable, formatExtraArgs } =
   await import("../src/features/model-picker/model-config/llama-extra-args.ts");
-const { SHARED_CONFIG_KEYS, mergeSharedRunConfig } = await import(
+const { mergeSharedRunConfig, sharedConfigKeys } = await import(
   "../src/features/model-picker/sharing/fields.ts"
 );
 const { DEFAULT_PER_MODEL_CONFIG } = await import(
@@ -72,9 +73,10 @@ function roundTrips(
   return url;
 }
 
+type MlxOnlyKey = "mlxKvQuant" | "mlxPleOffload" | "mlxExpertOffload";
 const fullConfig: Omit<
   typeof DEFAULT_PER_MODEL_CONFIG,
-  "chatTemplateOverride" | "tensorSplit" | "maxSeqLength" | "mlxKvQuant"
+  "chatTemplateOverride" | "tensorSplit" | "maxSeqLength" | MlxOnlyKey
 > = {
   customContextLength: 32768,
   kvCacheDtype: "q8_0",
@@ -206,14 +208,29 @@ test("link addresses: case-insensitive native hosts, one exact version, empty an
   }
 });
 
+const mlxConfig: Parameters<typeof createRunConfigLink>[0]["config"] = {
+  ...{ customContextLength: 32768, speculativeType: "eagle3", specDraftNMax: 4 },
+  ...{ nParallel: 2, reasoningBudget: 512, reasoningBudgetMessage: "" },
+  ...{ nBatch: 1024, nUbatch: 256, cacheRam: 0, disableVision: true },
+  ...{ mlxKvQuant: "tq-3.5", mlxPleOffload: 0.5, mlxExpertOffload: "off" },
+};
+
 test("every field, the complete payload and safe identities round-trip in browser and desktop links", () => {
   assert.deepEqual(
     Object.keys(fullConfig).sort(),
-    [...SHARED_CONFIG_KEYS].sort(),
+    [...sharedConfigKeys("gguf")].sort(),
+  );
+  assert.deepEqual(
+    Object.keys(mlxConfig).sort(),
+    [...sharedConfigKeys("mlx")].sort(),
   );
   for (const value of [
-    ...SHARED_CONFIG_KEYS.map((key) => ({
-      config: { [key]: fullConfig[key] },
+    ...sharedConfigKeys("gguf").map((key) => ({
+      config: { [key]: fullConfig[key as keyof typeof fullConfig] },
+    })),
+    ...sharedConfigKeys("mlx").map((key) => ({
+      ...{ model: "mlx-community/Model-4bit", ggufVariant: "4-bit" },
+      ...{ format: "mlx" as const, config: { [key]: mlxConfig[key] } },
     })),
     {
       model: "unsloth/Model-GGUF",
@@ -230,6 +247,50 @@ test("every field, the complete payload and safe identities round-trip in browse
     }
   }
   roundTrips({ ggufVariant: "weights/model .gguf", config: {} });
+});
+
+test("GGUF links read as they did before MLX links, and each format carries only its own settings", () => {
+  assert.equal(
+    createRunConfigLink({
+      model: "unsloth/Model-GGUF",
+      ggufVariant: "Q4_K_M",
+      config: fullConfig,
+    }),
+    "unsloth://run?v=1&model=unsloth%2FModel-GGUF&ggufVariant=Q4_K_M&customContextLength=32768&kvCacheDtype=q8_0&speculativeType=dspark&specDraftNMax=8&specDraftCacheDtype=q4_0&nParallel=4&reasoningBudget=0&reasoningBudgetMessage=&nBatch=2048&nUbatch=512&loadMode=mmap%2Bmlock&ctxCheckpoints=0&cacheRam=-1&tensorParallel=true&disableVision=false&engramPrecision=Q8_0&llamaExtraArgs=%5B%22--rope-scaling%22%2C%22yarn%22%2C%22--flash-attn%22%2C%22on%22%2C%22--no-warmup%22%5D&gpuMemoryMode=manual&gpuLayers=0&nCpuMoe=0&selectedGpuIds=%5B1%2C0%5D&selectedGpuIndexKind=physical",
+  );
+  assert.equal(
+    createRunConfigLink({ format: "mlx", config: { mlxKvQuant: "8" } }),
+    "unsloth://run?v=1&format=mlx&mlxKvQuant=8",
+  );
+  for (const link of [
+    "unsloth://run?v=1&mlxKvQuant=8",
+    "unsloth://run?v=1&format=mlx&gpuLayers=0",
+    "unsloth://run?v=1&format=gguf",
+    "unsloth://run?v=1&format=mlx&mlxPleOffload=1.5",
+    "unsloth://run?v=1&format=mlx&mlxKvQuant=%228bit%22",
+    "unsloth://run?v=1&speculativeType=eagle3",
+  ]) {
+    assert.equal(parseRunConfigLink(link).kind, "invalid", link);
+  }
+  assert.throws(
+    () => createRunConfigLink({ config: { speculativeType: "eagle3" } }),
+    /Speculative decoding/,
+  );
+  assert.equal(parseRunConfigLink("unsloth://run?v=1&speculativeType=eagle3&format=mlx").kind, "valid");
+  assert.match(
+    readFileSync(new URL("../src/features/model-picker/sharing/share-dialog.tsx", import.meta.url), "utf8"),
+    /: validSharedField\(format, key, config\[key\]\)/,
+  );
+  for (const [link, error] of [
+    ["unsloth://run?v=1&ggufVariant=..&format=mlx", "The MLX precision folder is invalid."],
+    ["unsloth://run?v=1&ggufVariant=..", "The GGUF variant is invalid."],
+  ]) {
+    assert.deepEqual(parseRunConfigLink(link), { kind: "invalid", error });
+  }
+  assert.equal(
+    createRunConfigLink({ config: { nParallel: 2, mlxExpertOffload: "off" } }),
+    "unsloth://run?v=1&nParallel=2",
+  );
 });
 
 test("GPU splits stay local, and importing a different GPU selection or automatic placement clears them", () => {

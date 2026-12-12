@@ -84,25 +84,34 @@ export function SharedRunConfigActions({
   );
 }
 
-function reviewTitle(changed: boolean, model?: string, ggufVariant?: string) {
+function reviewTitle(
+  changed: boolean,
+  model?: string,
+  ggufVariant?: string,
+  mlx = false,
+) {
   if (changed) {
     return "Settings changed by link";
   }
   if (model) {
     return "Model selected by link";
   }
-  return ggufVariant
-    ? "GGUF variant selected by link"
-    : "Link settings already match this editor";
+  if (!ggufVariant) {
+    return "Link settings already match this editor";
+  }
+  return mlx
+    ? "Precision folder selected by link"
+    : "GGUF variant selected by link";
 }
 
-function downloadNote(model?: string, ggufVariant?: string) {
+function downloadNote(model?: string, ggufVariant?: string, mlx = false) {
   if (model) {
     return "If the model isn’t on this device, loading downloads it from Hugging Face.";
   }
-  return ggufVariant
-    ? "If this variant isn’t on this device, loading downloads it."
-    : null;
+  if (!ggufVariant) {
+    return null;
+  }
+  return `If this ${mlx ? "folder" : "variant"} isn’t on this device, loading downloads it.`;
 }
 
 function savedSettingsNote(remember: boolean, hasSavedSettings: boolean) {
@@ -133,6 +142,7 @@ export function SharedRunConfigReview({
     return null;
   }
   const { changes: config, model, ggufVariant } = imported;
+  const mlx = imported.format === "mlx";
   const keys = SHARED_CONFIG_KEYS.filter((key) => Object.hasOwn(config, key));
   if (
     keys.some(
@@ -142,13 +152,13 @@ export function SharedRunConfigReview({
     return null;
   }
   const selection = [model, ggufVariant].filter(Boolean).join(" · ");
-  const download = downloadNote(model, ggufVariant);
+  const download = downloadNote(model, ggufVariant, mlx);
   return (
     <details open={true} className="group mb-5 border-b border-border pb-5">
       <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background [&::-webkit-details-marker]:hidden">
         <span className="flex min-h-8 min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground">
-            {reviewTitle(keys.length > 0, model, ggufVariant)}
+            {reviewTitle(keys.length > 0, model, ggufVariant, mlx)}
           </span>
           {keys.length > 0 && (
             <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium tabular-nums text-muted-foreground dark:bg-muted">

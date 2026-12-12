@@ -5145,7 +5145,7 @@ export function ModelConfigPage({
           >
             Reset all
           </Button>
-          {target.isGguf && (
+          {(target.isGguf || (servedByMlx && !resolvedIsDiffusion)) && (
             <SharedRunConfigControls
               className="text-muted-foreground"
               target={target}
