@@ -812,3 +812,41 @@ def test_reverse_kl_frozen_half_head_scores_fp32_rows(beta, trainable, expect, m
     ids = torch.randint(0, V, (2, 3, 1))
     usd._student_support_logps(trainer, (None, head, (None, None, None)), hidden, ids)
     assert seen == [expect]
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("trainable", [False, True])
+def test_shift_only_saves_native_hidden_rows(monkeypatch, dtype, trainable):
+    # _GatheredLogits promotes each tile itself, so the support-shift route must not save an fp32
+    # copy of every hidden row (2x the 16-bit states) for backward.
+    monkeypatch.setattr(usd, "_gather_chunk", lambda n_rows, K, H: 3)
+    B, T, K = 2, 5, 6
+    g = torch.Generator().manual_seed(11)
+    hidden = (torch.randn(B, T, H, generator = g) * 0.5).to(dtype)
+    ids = torch.randint(-2, V + 2, (B, T, K), generator = g)
+    ids[0, 1, 2] = ids[0, 1, 0]
+    head = torch.nn.Linear(H, V, bias = True).to(dtype).requires_grad_(trainable)
+    trainer = SimpleNamespace(temperature = 0.8)
+    route = (None, head, (None, None, 3.0))
+    upstream = torch.randn(B, T, K, generator = g)
+
+    def run(x):
+        leaf = x.detach().clone().requires_grad_(True)
+        head.zero_grad(set_to_none = True)
+        saved = []
+        with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+            out = usd._support_shift(trainer, route, leaf, ids)
+        (out * upstream).sum().backward()
+        grads = [p.grad for p in head.parameters()] if trainable else []
+        return out.detach(), leaf.grad, grads, saved
+
+    out, grad_h, grads, saved = run(hidden)
+    assert not any(t.dtype == torch.float32 and t.shape == (B * T, H) for t in saved), [
+        (t.dtype, tuple(t.shape)) for t in saved
+    ]
+    # Same numbers as promoting every row up front.
+    ref, ref_h, ref_grads, _ = run(hidden.float())
+    assert torch.equal(out, ref)
+    assert torch.equal(grad_h, ref_h.to(dtype))
+    for a, b in zip(grads, ref_grads):
+        assert torch.equal(a, b)
