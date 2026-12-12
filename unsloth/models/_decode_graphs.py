@@ -223,6 +223,8 @@ class rl_generation:
         _TLS.rl_depth = getattr(_TLS, "rl_depth", 0) + 1
         if type(self) is rl_generation:
             _TLS.rollout_depth = getattr(_TLS, "rollout_depth", 0) + 1
+            if not _ROLLOUT_STOP_CHECK["tried"]:
+                install_rollout_stop_check()
         return self
 
     def __exit__(self, *exc):
@@ -235,6 +237,73 @@ class rl_generation:
 def rl_generating():
     """Whether this thread is in an RL trainer's generate() (rl_generation), not Studio scopes."""
     return getattr(_TLS, "rollout_depth", 0) > 0
+
+
+# transformers >= 5.17 can read the "every sequence finished?" flag one step late (DeferredStopCheck) so the
+# host never waits on the device between decode steps, but enables it only on MPS (5.27+: also a compiled CUDA
+# forward). RL rollouts on CUDA are device bound (graph replays), and the per-token read stalls the launch
+# queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.83-9.90 -> 9.71-9.72 s. The tokens returned are the
+# same; when every row stops on EOS one extra step runs (pad tokens, one more sampler draw) and is undone.
+# UNSLOTH_ROLLOUT_DEFERRED_STOP=0 keeps transformers' own choice.
+_ROLLOUT_STOP_CHECK = {"tried": False, "installed": False, "deferred": 0}
+
+
+def _rollout_deferred_stop_enabled():
+    return os.environ.get("UNSLOTH_ROLLOUT_DEFERRED_STOP", "1") != "0"
+
+
+def install_rollout_stop_check():
+    """Lets DeferredStopCheck defer on CUDA inside rl_generation(); a no-op without it (transformers < 5.17)."""
+    _ROLLOUT_STOP_CHECK["tried"] = True
+    try:
+        import inspect
+        from transformers.generation import utils as generation_utils
+    except Exception:
+        return False
+    cls = getattr(generation_utils, "DeferredStopCheck", None)
+    original = getattr(cls, "is_supported", None) if cls is not None else None
+    if original is None or not isinstance(
+        inspect.getattr_static(cls, "is_supported"), staticmethod
+    ):
+        return False
+    if getattr(original, "_unsloth_rollout_stop_check", False):
+        _ROLLOUT_STOP_CHECK["installed"] = True
+        return True
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        return False
+    if not {"device", "cache", "cache_is_returned", "is_assistant"} <= set(signature.parameters):
+        return False
+
+    def is_supported(*args, **kwargs):
+        if original(*args, **kwargs):
+            return True
+        if not rl_generating() or not _rollout_deferred_stop_enabled():
+            return False
+        try:
+            bound = signature.bind(*args, **kwargs).arguments
+        except TypeError:
+            return False
+        device = bound.get("device")
+        if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
+            return False
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step; transformers checks the same.
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
+        _ROLLOUT_STOP_CHECK["deferred"] += 1
+        return True
+
+    is_supported._unsloth_rollout_stop_check = True
+    is_supported.__wrapped__ = original
+    cls.is_supported = staticmethod(is_supported)
+    _ROLLOUT_STOP_CHECK["installed"] = True
+    return True
 
 
 # Native Windows CUDA capture is unverified: Studio default off there (=1 still forces).
