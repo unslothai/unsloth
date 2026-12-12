@@ -331,6 +331,30 @@ def ulysses_deepseek_v4_forward(
     return output, None
 
 
+_SHORT_POSITIONS_MAX = 1 << 16
+
+
+def _position_dtype(full_seq):
+    return torch.int16 if full_seq <= _SHORT_POSITIONS_MAX else torch.int32
+
+
+def _all_gather_positions(local, group):
+    """All-gather positions as int32; int16 goes as bytes (gloo/NCCL lack int16 collectives), zero-extended back."""
+    world = dist.get_world_size(group)
+    if local.dtype != torch.int16:
+        gathered = [torch.empty_like(local) for _ in range(world)]
+        dist.all_gather(gathered, local.contiguous(), group = group)
+        return torch.cat(gathered, dim = 1)
+    send = local.contiguous().view(torch.uint8)
+    gathered = [torch.empty_like(send) for _ in range(world)]
+    dist.all_gather(gathered, send, group = group)
+    batch, rows, k = local.shape
+    out = torch.empty((batch, rows * world, k), dtype = torch.int32, device = local.device)
+    for dst, part in zip(out.split(rows, dim = 1), gathered):
+        dst.copy_(part.view(torch.uint16).view(batch, rows, k))
+    return out
+
+
 @torch.no_grad()
 def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group, module):
     """DSA indexer top-k for this rank's queries against the *full* key sequence, then gathered.
@@ -363,6 +387,8 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_t = k_full.transpose(-1, -2).float().unsqueeze(1)  # [B, 1, D, S]
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
+    # Invariant for the int16 wire format: every index is in [0, full_seq); the -1 fill comes later.
+    position_dtype = _position_dtype(full_seq)
     chunk = max(1, _attn_chunk() // 4)
     q_start = rank * local_seq
 
@@ -375,12 +401,10 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
         q_pos = torch.arange(q_start + s, q_start + e, device = hidden_states.device)
         causal = q_pos[:, None] >= k_idx[None, :]
         index_scores = index_scores.masked_fill(~causal.unsqueeze(0), float("-inf"))
-        parts.append(index_scores.topk(topk, dim = -1).indices.to(torch.int32))
-    local_topk = torch.cat(parts, dim = 1).contiguous()
-
-    gathered = [torch.empty_like(local_topk) for _ in range(cp)]
-    dist.all_gather(gathered, local_topk, group = group)
-    return torch.cat(gathered, dim = 1)
+        parts.append(index_scores.topk(topk, dim = -1).indices.to(position_dtype))
+    local_topk = torch.cat(parts, dim = 1)
+    del parts
+    return _all_gather_positions(local_topk, group)
 
 
 def _sparse_mla_chunk(q, k, v, topk, q_start, scaling, dropout_p, training):
