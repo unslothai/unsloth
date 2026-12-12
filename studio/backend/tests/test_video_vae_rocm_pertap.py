@@ -287,7 +287,7 @@ def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, "AutoencoderKLLTX2Video", None)
     if cls is None:
-        pytest.skip("diffusers without AutoencoderKLLTX2Video")
+        pytest.skip(reason = "diffusers older than the LTX-2 VAE (no AutoencoderKLLTX2Video)")
     from core.inference.video_ltx2 import _VIDEO_VAE_CONFIG
 
     cfg = dict(_VIDEO_VAE_CONFIG)
@@ -302,7 +302,7 @@ def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
     try:
         vae = cls(**{k: v for k, v in cfg.items() if not k.startswith("_")}).eval()
     except TypeError as exc:
-        pytest.skip(f"diffusers LTX-2 VAE config drift: {exc}")
+        pytest.skip(reason = f"diffusers LTX-2 VAE constructor rejects the Studio config: {exc}")
     z = torch.randn(1, 8, 2, 2, 2)
     with torch.no_grad():
         ref = vae.decode(z, return_dict = False)[0]
@@ -436,7 +436,7 @@ def test_ltx2_decoder_edges_bit_identical(monkeypatch, engage_on_cpu, causal):
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, "AutoencoderKLLTX2Video", None)
     if cls is None:
-        pytest.skip("diffusers without AutoencoderKLLTX2Video")
+        pytest.skip(reason = "diffusers older than the LTX-2 VAE (no AutoencoderKLLTX2Video)")
     from core.inference.video_ltx2 import _VIDEO_VAE_CONFIG
 
     cfg = dict(_VIDEO_VAE_CONFIG)
@@ -452,7 +452,7 @@ def test_ltx2_decoder_edges_bit_identical(monkeypatch, engage_on_cpu, causal):
     try:
         vae = cls(**{k: v for k, v in cfg.items() if not k.startswith("_")}).eval()
     except TypeError as exc:
-        pytest.skip(f"diffusers LTX-2 VAE config drift: {exc}")
+        pytest.skip(reason = f"diffusers LTX-2 VAE constructor rejects the Studio config: {exc}")
     z = torch.randn(1, 8, 3, 2, 2)
     _set_platform(monkeypatch, "win32", "7.14", "2.11.0+rocm7.14.0")
     with torch.no_grad():
