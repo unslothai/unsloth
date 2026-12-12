@@ -145,6 +145,7 @@ def _verified(
         api,
         h3_task = None,
         readable = None,
+        **_,
     ):
         seen["readable"] = readable
         return real_hub(fam, quant, base, _Api(hub_names), h3_task, readable = readable)
@@ -159,6 +160,7 @@ def _verified(
         online = None,
         hf_token = None,
         readable = None,
+        **_,
     ):
         seen["readable"] = readable
         return "unsloth/LTX-2.5-FP8"
