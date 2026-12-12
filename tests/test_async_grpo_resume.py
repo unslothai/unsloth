@@ -391,10 +391,7 @@ def test_resume_does_not_generate_consumed_groups_again(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("case", ["iterable_dataset", "no_trl_rollout_state"])
 def test_saved_cursor_zero_is_ignored_when_trl_does_not_resume(tmp_path, monkeypatch, case):
-    # TRL restarts at prompt 0 as a fresh pass when it cannot reposition the worker. Our cursor is also 0 here (group 0
-    # never finished), which must not make the record apply: a streaming dataset has no len() for the skip loop, and a
-    # fresh pass regenerates every prompt.
-    # TRL warns about the restart through accelerate's logger, which needs an accelerate state this test never builds.
+    # TRL's restart warning goes through accelerate's logger, which this test never sets up.
     monkeypatch.setattr(async_module, "logger", __import__("logging").getLogger(__name__))
     Trainer = _trainer_class(True)
     _, _, ckpt, _ = _run(Trainer, tmp_path, monkeypatch, [1, 2, 3, 4, 5], step = 1)
