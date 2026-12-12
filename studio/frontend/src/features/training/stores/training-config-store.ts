@@ -3,10 +3,19 @@
 
 import {
   DEFAULT_HYPERPARAMS,
+  GRPO_DEFAULT_REWARDS,
+  GRPO_DEFAULT_SYSTEM_PROMPT,
+  GRPO_FORMAT_WARMUP_MIN_CONTEXT,
+  GRPO_FORMAT_WARMUP_STEPS,
+  GRPO_REASONING_REWARDS,
+  GRPO_REASONING_SYSTEM_PROMPT,
+  grpoWarmupCompletionFloor,
   LR_DEFAULT_DECISION_FULL,
   LR_DEFAULT_FULL,
   LR_DEFAULT_LORA,
+  RL_LEARNING_RATES,
 } from "@/config/training";
+import { usePlatformStore } from "@/config/env";
 import { getHfToken } from "@/features/hub/stores/hf-token-store";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -21,6 +30,7 @@ import {
   getModelConfig,
 } from "../api/models-api";
 import type { BackendModelConfig, DecisionCheckpoint } from "../api/models-api";
+import { isBaseModelName } from "../lib/base-model-name";
 import { cacheReferenceMatchesSelection } from "../lib/cache-reference";
 import { drafterStateFrom } from "../lib/drafter-config";
 import {
@@ -46,7 +56,15 @@ import {
   inferTrainingModelTypeFromFlags,
   resolveTrainingModelType,
 } from "../lib/model-type-capabilities";
+import {
+  effectiveTrainingObjective,
+  rlObjectiveSupported,
+} from "../lib/rl-roles";
 import { runConfigDraftSelections } from "../lib/run-config-draft";
+import {
+  type YamlRlSettings,
+  parseRunConfigRlSettings,
+} from "../lib/yaml-config";
 import { isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   DatasetCacheReferenceOptions,
@@ -168,6 +186,14 @@ function canReapplyModelDefaults(modelName: string): boolean {
 }
 
 const DEFAULT_DECISION_CHECKPOINT = "laya-multilingual";
+
+/** The learning rate SFT starts from for this method and model. */
+export function sftLearningRate(state: TrainingConfigState): number {
+  return state.trainingMethod === "full"
+    ? LR_DEFAULT_FULL
+    : (state.trainingMethodProvenance.modelAdapterLearningRate ??
+        LR_DEFAULT_LORA);
+}
 
 // Saved runs and YAML files carry it, but it is not a model default: switching models keeps it.
 function earlyStoppingPatienceFrom(value: unknown): number {
@@ -628,6 +654,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
+            // Model YAML LRs are SFT-tuned; keep the RL objective's rate.
+            const objective = effectiveTrainingObjective({
+              ...get(),
+              modelType: inferredModelType,
+              isEmbeddingModel: isEmbedding,
+              isVisionModel: !!modelDetails.is_vision,
+            });
+            const rlLearningRate =
+              shouldApplyTrainingDefaults && !isDecision && objective !== "sft"
+                ? { learningRate: RL_LEARNING_RATES[objective] }
+                : {};
             // Fill a copied CPT run's missing history, but preserve values captured by
             // any method transition the user made while this request was pending.
             // A switch from Full or CPT to LoRA/QLoRA made before this response used the generic rate: give it the recipe's.
@@ -661,6 +698,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             };
             const restoreStreaming =
               !isDecision &&
+              get().trainingObjective === "sft" &&
               settingsBeforeDecision?.datasetStreaming === true &&
               nextStreamingState.datasetSource === "huggingface" &&
               nextStreamingState.maxSteps > 0;
@@ -690,11 +728,14 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
 
             set({
               ...patch,
+              ...rlLearningRate,
               ...cptOverrides,
               ...cptTargetOverrides,
               ...deferredCompletionDefault,
               ...lateAdapterLearningRate,
-              ...(isDecision ? { datasetStreaming: false } : {}),
+              ...(isDecision
+                ? { datasetStreaming: false, trainingObjective: "sft" as const }
+                : {}),
               ...(restoreStreaming
                 ? {
                     ...streamingCompatiblePatch(nextStreamingState),
@@ -783,14 +824,20 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   set({ isLoadingModelDefaults: false });
                   return;
                 }
+                // An RL choice the model cannot use (embeddings, audio) leaves the run on SFT.
+                const currentObjective = effectiveTrainingObjective(get());
                 const lrPatch =
-                  !get().trainingMethodProvenance.learningRateManuallySet &&
-                  !modelConfigHasLR
-                    ? {
+                  get().trainingMethodProvenance.learningRateManuallySet ||
+                  (modelConfigHasLR && currentObjective === "sft")
+                    ? {}
+                    : {
                         learningRate:
-                          method === "full" ? LR_DEFAULT_FULL : LR_DEFAULT_LORA,
-                      }
-                    : {};
+                          currentObjective !== "sft"
+                            ? RL_LEARNING_RATES[currentObjective]
+                            : method === "full"
+                              ? LR_DEFAULT_FULL
+                              : LR_DEFAULT_LORA,
+                      };
                 const transition =
                   method !== get().trainingMethod
                     ? buildTrainingMethodPatch(get(), method)
@@ -1060,6 +1107,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         datasetEvalSplit: null,
         manualDatasetOptionsValid: true,
         datasetManualMapping: emptyManualMapping(),
+        rlRoleMapping: {},
         datasetSystemPrompt: "",
         datasetLabelMapping: {},
         datasetAdvisorNotification: null,
@@ -1243,6 +1291,14 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         ) {
           get().setTrainingMethod("lora");
         }
+        if (selectedModel && selectedModel !== previousModel) {
+          // As the notebooks do: the base-model GRPO notebook (Qwen3 4B Base) uses the reasoning
+          // format, the instruct ones do not. Still the user's switch after the pick.
+          const reasoning = isBaseModelName(selectedModel);
+          if (reasoning !== get().grpoReasoningFormat) {
+            get().setGrpoReasoningFormat(reasoning);
+          }
+        }
 
         if (!selectedModel) {
           _modelConfigController?.abort();
@@ -1418,10 +1474,22 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             patch.trainingMethodProvenance.trainOnCompletionsBeforeCpt =
               state.trainOnCompletions;
           }
+          // An RL objective keeps its own learning rate; the method's rate is an SFT default.
+          const effective = effectiveTrainingObjective(state);
+          const rlObjective =
+            trainingMethod !== "cpt" &&
+            effective !== "sft" &&
+            !state.trainingMethodProvenance.learningRateManuallySet
+              ? effective
+              : null;
           setUserEdit({
             ...patch,
             ...(patch.trainOnCompletions !== undefined
               ? { trainOnCompletionsDefaultPendingFor: null }
+              : {}),
+            ...(trainingMethod === "cpt" ? { trainingObjective: "sft" } : {}),
+            ...(rlObjective
+              ? { learningRate: RL_LEARNING_RATES[rlObjective] }
               : {}),
           });
         },
@@ -1482,6 +1550,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetEvalSplit: null,
             manualDatasetOptionsValid: true,
             datasetManualMapping: emptyManualMapping(),
+            rlRoleMapping: {},
             datasetSliceStart: null,
             datasetSliceEnd: null,
             isDatasetImage: null,
@@ -1511,6 +1580,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetEvalSplit: null,
             manualDatasetOptionsValid: true,
             datasetManualMapping: emptyManualMapping(),
+            rlRoleMapping: {},
             isDatasetImage: null,
             datasetTotalRows: null,
             isDatasetAudio: false,
@@ -1834,6 +1904,88 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ targetModules });
         },
         setS3Config: (s3Config) => setUserEdit({ s3Config }),
+        setTrainingObjective: (trainingObjective) => {
+          const state = get();
+          if (state.trainingObjective === trainingObjective) return;
+          if (
+            (state.trainingMethod === "cpt" || !rlObjectiveSupported(state)) &&
+            trainingObjective !== "sft"
+          ) {
+            return;
+          }
+          const patch: Partial<TrainingConfigState> = { trainingObjective };
+          // GRPO's KL coefficient may be 0; DPO and ORPO need a positive beta, so fall back to theirs.
+          if (trainingObjective !== "grpo" && state.rlBeta === 0) {
+            patch.rlBeta = null;
+          }
+          if (!state.trainingMethodProvenance.learningRateManuallySet) {
+            patch.learningRate =
+              trainingObjective === "sft"
+                ? sftLearningRate(state)
+                : RL_LEARNING_RATES[trainingObjective];
+          }
+          setUserEdit(patch);
+        },
+        setRlBeta: (rlBeta) => setUserEdit({ rlBeta }),
+        setRlMaxPromptLength: (rlMaxPromptLength) =>
+          setUserEdit({ rlMaxPromptLength }),
+        setRlRoleMapping: (rlRoleMapping) => setUserEdit({ rlRoleMapping }),
+        setGrpoNumGenerations: (grpoNumGenerations) =>
+          setUserEdit({ grpoNumGenerations }),
+        setGrpoMaxCompletionLength: (grpoMaxCompletionLength) =>
+          setUserEdit({ grpoMaxCompletionLength }),
+        setGrpoTemperature: (grpoTemperature) =>
+          setUserEdit({ grpoTemperature }),
+        setGrpoSystemPrompt: (grpoSystemPrompt) =>
+          setUserEdit({ grpoSystemPrompt }),
+        setGrpoEnableThinking: (grpoEnableThinking) =>
+          setUserEdit({ grpoEnableThinking }),
+        setGrpoVariant: (grpoVariant) => setUserEdit({ grpoVariant }),
+        setGrpoMaskTruncatedCompletions: (grpoMaskTruncatedCompletions) =>
+          setUserEdit({ grpoMaskTruncatedCompletions }),
+        setGrpoPythonRewardIsolation: (grpoPythonRewardIsolation) =>
+          setUserEdit({ grpoPythonRewardIsolation }),
+        setGrpoEpsilonHigh: (grpoEpsilonHigh) =>
+          setUserEdit({ grpoEpsilonHigh }),
+        setGrpoReasoningFormat: (grpoReasoningFormat) => {
+          // Swap the prompt and rewards only while they are still the other format's defaults.
+          const state = get();
+          const [from, to] = grpoReasoningFormat
+            ? [GRPO_DEFAULT_SYSTEM_PROMPT, GRPO_REASONING_SYSTEM_PROMPT]
+            : [GRPO_REASONING_SYSTEM_PROMPT, GRPO_DEFAULT_SYSTEM_PROMPT];
+          const [oldRewards, newRewards] = grpoReasoningFormat
+            ? [GRPO_DEFAULT_REWARDS, GRPO_REASONING_REWARDS]
+            : [GRPO_REASONING_REWARDS, GRPO_DEFAULT_REWARDS];
+          const sameRewards =
+            JSON.stringify(state.grpoRewards) === JSON.stringify(oldRewards);
+          setUserEdit({
+            grpoReasoningFormat,
+            ...(state.grpoSystemPrompt === from
+              ? { grpoSystemPrompt: to }
+              : {}),
+            ...(sameRewards ? { grpoRewards: [...newRewards] } : {}),
+            ...(grpoReasoningFormat ? { grpoEnableThinking: false } : {}),
+          });
+          const steps = !grpoReasoningFormat
+            ? 0
+            : state.grpoFormatWarmupSteps === 0 &&
+                state.contextLength >= GRPO_FORMAT_WARMUP_MIN_CONTEXT
+              ? GRPO_FORMAT_WARMUP_STEPS
+              : state.grpoFormatWarmupSteps;
+          get().setGrpoFormatWarmupSteps(steps);
+        },
+        setGrpoFormatWarmupSteps: (grpoFormatWarmupSteps) => {
+          // The warm-up's answers run to half the context; a lower cap would leave none of them.
+          const { grpoMaxCompletionLength: cap, contextLength } = get();
+          const floor = grpoWarmupCompletionFloor(contextLength);
+          setUserEdit({
+            grpoFormatWarmupSteps,
+            ...(grpoFormatWarmupSteps > 0 && cap !== null && cap < floor
+              ? { grpoMaxCompletionLength: floor }
+              : {}),
+          });
+        },
+        setGrpoRewards: (grpoRewards) => setUserEdit({ grpoRewards }),
         restoreRunConfig: (config) => {
           const selections = runConfigDraftSelections(config);
           const hyperparameters = mapBackendModelConfigToTrainingPatch({
@@ -1858,12 +2010,41 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ),
             ...drafterStateFrom(config.drafter),
           });
+          // RL runs keep their roles in custom_format_mapping, which selections read as chat roles.
+          const { trainingObjective, ...rl } = parseRunConfigRlSettings(config);
+          // MLX has no RL trainer: an RL run restores its other settings for SFT, without RL roles
+          // and with SFT's learning rate in place of the RL one.
+          const loadedAsSft =
+            trainingObjective !== "sft" &&
+            usePlatformStore.getState().deviceType === "mac";
+          if (loadedAsSft) {
+            setUserEdit({
+              trainingObjective: "sft",
+              datasetManualMapping: {},
+              learningRate: sftLearningRate(get()),
+            });
+          } else if (
+            trainingObjective !== "sft" &&
+            selections.modelType !== "decision" &&
+            get().trainingMethod !== "cpt"
+          ) {
+            setUserEdit({
+              ...rl,
+              trainingObjective,
+              rlRoleMapping: get().datasetManualMapping,
+              datasetManualMapping: {},
+              trainOnCompletions: false,
+              packing: false,
+              datasetStreaming: false,
+            });
+          }
           // Fetch capabilities without replacing the saved recipe.
           loadAndApplyModelDefaults(selections.selectedModel, {
             applyTrainingDefaults: false,
             keepModelSubfolder: true,
             fillMethodProvenance: true,
           });
+          return loadedAsSft ? trainingObjective : null;
         },
         reset: () => {
           trainingDatasetCacheRejections.reset();
@@ -1911,7 +2092,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             config.training ?? {},
             "early_stopping_patience",
           );
-          const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
+          const importsDrafter = Object.hasOwn(
+            config.training ?? {},
+            "drafter",
+          );
           setUserEdit((state) => {
             const importsCompletionsInCpt =
               state.trainingMethod === "cpt" &&
@@ -2001,4 +2185,31 @@ export function clearDeletedDataset(datasetName: string): boolean {
     default:
       return false;
   }
+}
+
+/** Applies a loaded YAML file. Its RL objective falls back to SFT, with the SFT learning rate,
+ * on a Mac or when the model can't train it (CPT, embedding, audio). */
+export function loadYamlTrainingConfig(
+  config: BackendModelConfig,
+  { trainingObjective, ...rl }: YamlRlSettings,
+  isMac: boolean,
+): "loaded" | "loadedAsSft" | "objectiveDropped" {
+  const store = useTrainingConfigStore.getState();
+  // Objective first: it swaps in the RL learning rate, which the file's own value then overrides.
+  store.setTrainingObjective(isMac ? "sft" : trainingObjective);
+  store.applyConfigPatch(config);
+  const dropped =
+    trainingObjective !== "sft" &&
+    useTrainingConfigStore.getState().trainingObjective !== trainingObjective;
+  if (dropped) {
+    // The file's learning rate is the RL one, far too low for SFT.
+    useTrainingConfigStore.setState({
+      learningRate: sftLearningRate(useTrainingConfigStore.getState()),
+    });
+    return isMac ? "loadedAsSft" : "objectiveDropped";
+  }
+  if (!isMac && Object.keys(rl).length > 0) {
+    useTrainingConfigStore.setState(rl);
+  }
+  return "loaded";
 }
