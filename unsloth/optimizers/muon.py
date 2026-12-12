@@ -853,7 +853,7 @@ def _zeropower_2d(
                 gram_matrix = ortho_grad @ ortho_grad.T
                 gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
                 if target is not None and step == ns_steps - 1:
-                    # A separate copy per expert slowed the next expert's matmuls by about 3% on L4.
+                    # Not a copy afterwards: copies between experts slowed the next expert's matmuls.
                     torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a, out = target)
                     return out
                 ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
@@ -1821,9 +1821,8 @@ class UnslothMuon(torch.optim.Optimizer):
                 if update.ndim == 2:
                     update = _zeropower_2d(update, coefficients, ns_steps, eps, dtype, fp16_acc)
                 elif type(update) is torch.Tensor and update.size(0) > 0 and not _compiling():
-                    # Write each expert's result into the stack as it finishes: a list of them plus the stacked
-                    # copy held two whole expert updates at once. A scratch update (Nesterov or 8-bit, never the
-                    # momentum buffer) of the result dtype is overwritten in place, so no second stack exists.
+                    # Fill the stack per expert (a list plus torch.stack held two expert updates); a scratch update,
+                    # never the momentum buffer, doubles as the stack.
                     scratch = eight or nesterov
                     stack = None
                     for i in range(update.size(0)):

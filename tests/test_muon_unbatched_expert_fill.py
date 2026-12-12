@@ -72,7 +72,6 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
         stack.grad = g.clone()
         a.step()
     assert most[0] == 0
-    # Every expert after the first writes its last Newton-Schulz step straight into its slice.
     assert direct[0] == len(grads) * (shape[0] - 1)
     monkeypatch.setattr(M, "_zeropower_2d", real)
     for g in grads:
@@ -81,6 +80,5 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
         b.step()
     assert torch.equal(stack.detach(), torch.stack([p.detach() for p in mats]))
     if not momentum_8bit:
-        # The momentum buffer is never the in-place scratch (Nesterov off steps on the buffer itself).
         buf = a.state[stack]["momentum_buffer"]
         assert torch.equal(buf, torch.stack([b.state[p]["momentum_buffer"] for p in mats]))
