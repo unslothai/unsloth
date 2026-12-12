@@ -284,7 +284,10 @@ def test_missing_linear_weight_uses_init_or_pipeline_placeholder(tmp_path):
     placeholder = nn.Parameter(torch.empty(0))
     model = Model(4, 4, device = "meta")
     tp._fill_from_checkpoint(
-        model, str(tmp_path), {}, torch.device("cpu"),
+        model,
+        str(tmp_path),
+        {},
+        torch.device("cpu"),
         lambda old, reader, key: placeholder if key is None else None,
         stacked_experts = True,
     )
