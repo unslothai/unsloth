@@ -309,6 +309,17 @@ async def managed_tool_chat(
         raise reject(
             "No native tool parser is configured for this model's chat template. Use Default for tool calling with this model."
         )
+    if tools_on or mcp_on:
+        from core.inference.tools import set_mcp_listing_context_tokens
+
+        # Size the MCP listing to the engine's window, as GGUF does, so a large catalog is searched, not sent whole.
+        set_mcp_listing_context_tokens(
+            backend._managed_engine.context,
+            payload.thread_id,
+            payload.messages,
+            payload.tool_choice,
+            getattr(payload, "mcp_image", None),
+        )
     tools = (
         await api._select_request_tools(
             payload,
