@@ -8075,8 +8075,7 @@ def grpo_update_SamplingParams(
         and "detokenize" not in generation_kwargs
         and not generation_kwargs.get("stop")
     ):
-        # Colocated rollouts only read token ids and numeric logprobs (rewards decode the ids themselves), so skip
-        # vLLM's incremental detokenizer and logprob token labels. Stop strings need the text, so they keep it.
+        # Colocated consumers read only token ids and logprobs; stop strings need text, so they keep detokenize.
         generation_kwargs["detokenize"] = False
     return generation_kwargs
 
@@ -10181,7 +10180,6 @@ def vllm_generation_init_patch():
             ):
 
                 def unsloth_sampling_params(*sp_args, **sp_kwargs):
-                    # Same token-only default grpo_update_SamplingParams applies when no vllm_sampling_params is set.
                     if not sp_args and "detokenize" not in sp_kwargs and not sp_kwargs.get("stop"):
                         sp_kwargs["detokenize"] = False
                     return original_sampling_params(*sp_args, **sp_kwargs)

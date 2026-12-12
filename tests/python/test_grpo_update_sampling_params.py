@@ -153,7 +153,6 @@ class DetokenizingSamplingParams(SamplingParams):
 
 
 def test_token_only_rollouts_skip_detokenize_by_default(helper):
-    # Colocated GRPO reads only token ids and numeric logprobs, so vLLM need not detokenize.
     result = helper(DetokenizingSamplingParams, _trl_generation_kwargs(), None)
     assert result["detokenize"] is False
     assert DetokenizingSamplingParams(**result).detokenize is False

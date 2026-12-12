@@ -572,7 +572,6 @@ def test_no_user_sampling_params_leaves_trl_untouched(monkeypatch):
 
 
 def test_colocated_rollouts_skip_detokenize(monkeypatch):
-    # TRL reads only token ids and numeric logprobs from colocated outputs; rewards decode the ids themselves.
     cls, module, self, log = _sampling_generation(monkeypatch, None)
     cls.generate(self, ["hello"])
     sent = _sent_sampling_params(log)
