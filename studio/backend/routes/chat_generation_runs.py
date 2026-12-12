@@ -441,9 +441,15 @@ async def create_chat_generation_run(
     sanitized = _sanitize_request(payload, request)
     # Large attachments can stall other requests if hashed on the event loop.
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
-    from routes.inference import _request_used_api_key
+    from core.inference.api_monitor import override_claim
+    from routes.inference import _enforce_token_limit, _request_used_api_key
 
     sanitized[db.API_MONITOR_ORIGIN_FIELD] = _request_used_api_key(request)
+    if await asyncio.to_thread(db.get_run_state, payload.runId) is None:
+        await _enforce_token_limit(request)
+        spent = getattr(getattr(request, "state", None), "token_limit_override", None)
+        if spent:
+            sanitized[db.TOKEN_LIMIT_OVERRIDE_FIELD] = spent
     if timezone_headers := _timezone_headers(request):
         sanitized[db.TIMEZONE_HEADERS_FIELD] = timezone_headers
     # Serialize with model lifecycle so a run never registers mid-swap.
@@ -472,6 +478,9 @@ async def create_chat_generation_run(
             raise HTTPException(status_code = 400, detail = str(exc)) from exc
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code = 409, detail = "Generation run conflicts") from exc
+        if created and (claim := override_claim()) is not None:
+            # The run now owns the spent override and refunds it if it never generates.
+            claim["spent"] = None
         supervisor = getattr(request.app.state, "chat_generation_supervisor", None)
         if supervisor is not None and run["status"] == "queued":
             supervisor.start(

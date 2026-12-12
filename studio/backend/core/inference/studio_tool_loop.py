@@ -441,6 +441,7 @@ class ToolLoopPolicy:
     on_withheld_tool_call: Callable[[], None] | None = None
     # Called when a provider turn ends; headerless only, it clears the stripper withheld-call flag, which the wire may not close if a turn ends on DONE alone.
     on_provider_turn_end: Callable[[], None] | None = None
+    on_pass_reported: Callable[[dict[str, Any]], None] | None = None
     # None keeps the request default (on); explicit booleans win.
     deduplicate_tool_calls: bool | None = None
     sandbox_level: str = "high"
@@ -1875,6 +1876,8 @@ async def _stream_with_studio_tools(
             context = _pass_context_tokens(turn.usage)
             if context > 0:
                 usage_totals["context_tokens"] = context
+            if policy.on_pass_reported is not None:
+                policy.on_pass_reported(dict(usage_totals))
 
         # Runs on each turn end: a [DONE]-only turn has no finish_reason to mark its boundary.
         if policy.on_provider_turn_end is not None:

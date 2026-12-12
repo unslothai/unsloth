@@ -1192,6 +1192,7 @@ async def generate_answer(
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
     from core.inference.llama_keepwarm import (
+        _RESPONSE_FAILED_SCOPE_KEY,
         InferenceActivityReservation,
         end_in_process_request,
         unattended_activity,
@@ -1199,7 +1200,10 @@ async def generate_answer(
     from fastapi.responses import StreamingResponse
 
     from models.inference import ChatCompletionRequest
+    from core.inference.api_monitor import override_claim_scope
+    from core.inference.token_limit import refund_if_unused
     from routes.inference import (
+        _enforce_token_limit,
         _loaded_slot_ident,
         _relay_split_thinking,
         _responses_should_parse_think_markers,
@@ -1351,41 +1355,45 @@ async def generate_answer(
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
                 reply = None
+                failed = True
+                claim = {"spent": None, "generated": False}
                 try:
-                    reply = await produce_openai_chat_completions(
-                        payload,
-                        request,
-                        task["ownerSubject"],
-                        cancel_on_disconnect = False,
-                    )
-                    if isinstance(reply, StreamingResponse):
-                        reply.body_iterator = _stamping_progress(
-                            reply.body_iterator,
-                            stamp_progress,
-                            # A connection run keeps its connection's name.
-                            serving if provider is None else None,
+                    with override_claim_scope(claim):
+                        await _enforce_token_limit(request)
+                        reply = await produce_openai_chat_completions(
+                            payload,
+                            request,
+                            task["ownerSubject"],
+                            cancel_on_disconnect = False,
                         )
-                        reply.body_iterator = _relay_split_thinking(
-                            reply.body_iterator,
-                            payload.stop,
-                            parse_thinking = (
-                                payload.enable_thinking is not False
-                                if provider is not None
-                                # The route's own rule: a model without reasoning keeps literal tags.
-                                else _responses_should_parse_think_markers(
-                                    payload, get_llama_cpp_backend()
-                                )
-                            ),
-                        )
-                        cancelled = cancel_event.is_set()
-                        reply = await _collected_reply(reply, payload.model, steps)
-                        # The route sets the cancel event when an in-band error ends the stream.
-                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
+                        if isinstance(reply, StreamingResponse):
+                            reply.body_iterator = _stamping_progress(
+                                reply.body_iterator,
+                                stamp_progress,
+                                serving if provider is None else None,
+                            )
+                            reply.body_iterator = _relay_split_thinking(
+                                reply.body_iterator,
+                                payload.stop,
+                                parse_thinking = (
+                                    payload.enable_thinking is not False
+                                    if provider is not None
+                                    else _responses_should_parse_think_markers(
+                                        payload, get_llama_cpp_backend()
+                                    )
+                                ),
+                            )
+                            cancelled = cancel_event.is_set()
+                            reply = await _collected_reply(reply, payload.model, steps)
+                            serving["failed"] = not cancelled and int(reply.status_code) >= 400
                     if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
                     if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
                         serving["loaded"] = _model_is_loaded(payload.model)
+                    failed = int(getattr(reply, "status_code", 200)) >= 400 or bool(
+                        request.scope.get(_RESPONSE_FAILED_SCOPE_KEY)
+                    )
                     return reply
                 finally:
                     end_in_process_request(
@@ -1393,6 +1401,7 @@ async def generate_answer(
                         answered = reply is not None
                         and int(getattr(reply, "status_code", 200)) < 400,
                     )
+                    await refund_if_unused(claim, failed = failed)
 
             producer = asyncio.ensure_future(produce())
             while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
@@ -1403,6 +1412,8 @@ async def generate_answer(
             except HTTPException as exc:
                 if refused:
                     raise RunFailed("model_busy") from None
+                if (exc.headers or {}).get("X-Unsloth-Token-Limit"):
+                    raise RunFailed(None, _error_text(exc.detail)) from None
                 if allow_switch and not _model_is_loaded(payload.model):
                     raise RunFailed("model_load_failed", _error_text(exc.detail)) from None
                 # Named kept model's refusal is not nothing-loaded, unless unloaded first.
