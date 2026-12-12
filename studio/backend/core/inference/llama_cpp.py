@@ -5258,6 +5258,17 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# Auto context for a spilled Qwen4 under the expert cache stops where its KV (and MTP) would leave the projected
+# cache under this share of the routed expert bytes, down to _REASONING_SLOT_CTX_FLOOR. RTX 3080 10 GB, UD-IQ3_XXS,
+# PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
+# faster, with MTP n1 on top a further 5-18%.
+_QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
+_QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
+# Once Auto traded context for the cache the embedded MTP head keeps the stock fit margin (RTX 4060 Ti 16 GB,
+# UD-Q4_K_XL: fit-target 512 beat 992 by 3-9% decode with the same text); where the cache is still under the share at
+# the context floor it drafts one token (RTX 3080, UD-IQ3_XXS at 32K: n1 1.14-1.44x no drafting, n2 behind n1 on
+# prose; at 16 GB above the floor n2 beat n1 on 4 of 5 prompts).
+_QWEN4_CACHE_CAPPED_MTP_DRAFT_N_MAX = 1
 # Flash-Next MTP lost to no drafting at resident expert shares 0.24-0.45 (b13069, expert cache). The 0.5 floor sits
 # above the worst loser; shares from 0.5 up to a full fit are unmeasured.
 _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
@@ -22923,6 +22934,54 @@ class LlamaCppBackend:
                 return ctx
         return floor
 
+    def _spilled_moe_cache_ctx(
+        self,
+        model_path: Optional[str],
+        ctx: int,
+        *,
+        floor: int,
+        n_gpus: int,
+        subset,
+        min_share: float,
+        subset_bytes: Callable[[int, Any], float],
+        budget_mib: Callable[[Any], float],
+        kv_bytes: Callable[[int], float],
+        mtp_bytes: Callable[[int], float],
+        cc_bytes: Callable[..., float],
+        unloaded_expert_bytes: int = 0,
+        step: int = 256,
+    ) -> tuple[int, Optional[float]]:
+        """Largest context in [min(ctx, floor), ctx] whose projected expert cache (the GPU budget minus dense
+        weights, KV, MTP and compute) holds min_share of the routed expert bytes, else the lower bound; with the share there."""
+        try:
+            scan = self._gguf_tensor_scan(model_path)
+        except Exception:
+            scan = None
+        experts = (int(scan[2]) if scan else 0) - max(0, int(unloaded_expert_bytes or 0))
+        dense = subset_bytes(n_gpus, subset) - experts
+        budget = budget_mib(subset) * 1024 * 1024
+        if ctx <= 0 or experts <= 0 or dense <= 0 or budget <= 0:
+            return ctx, None
+
+        def _share(c: int) -> float:
+            cache = budget - dense - kv_bytes(c) - mtp_bytes(c) - cc_bytes(c, n_gpus)
+            return max(0.0, cache) / experts
+
+        if _share(ctx) >= min_share:
+            return ctx, _share(ctx)
+        lo = min(ctx, floor)
+        if lo >= ctx or _share(lo) < min_share:
+            return lo, _share(lo)
+        lo_i, hi_i = lo // step, ctx // step
+        while hi_i - lo_i > 1:
+            mid = (lo_i + hi_i) // 2
+            if _share(mid * step) >= min_share:
+                lo_i = mid
+            else:
+                hi_i = mid
+        got = max(lo, lo_i * step)
+        return got, _share(got)
+
     def _target_kv_excludes_nextn(self) -> bool:
         """Whether target KV skips MTP blocks: hybrid recurrent yes; other archs only if listed in _TARGET_KV_EXCLUDES_NEXTN_ARCHS; unknown keeps all."""
         if not self._nextn_predict_layers:
@@ -30390,6 +30449,10 @@ class LlamaCppBackend:
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
             _spill_mtp_share: Optional[float] = None
+            # Set when Auto context stopped early to keep the expert cache share (_QWEN4_SPILL_MIN_CACHE_SHARE).
+            _spill_cache_cap: dict[str, Any] = {}
+            # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
+            _spill_cache_floor_kv: dict[str, bool] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
             _all_moe_raise_ok = False
@@ -31503,6 +31566,7 @@ class LlamaCppBackend:
                 _kv_step_chosen: Optional[str] = None
                 _kv_step_base_types = (cache_type_kv, _scratch_cache_type_kv)
                 _flashnext_kv_stepped = False
+                _cache_kv_stepped = False
                 _flashnext_ctx_cap = 0
                 # Probed GPUs reporting total 0: a pool shared with host RAM (APU, iGPU, SoC).
                 _shared_pool_gpus: set[int] = set()
@@ -34254,9 +34318,96 @@ class LlamaCppBackend:
                                                 if _flashnext_ctx_cap
                                                 else _f()
                                             )
+                                        if (
+                                            _qwen4_ctx_policy
+                                            and not explicit_ctx
+                                            # A chosen drafter or none keeps today's plan.
+                                            and _spec_canon == "auto"
+                                            and not _extra_args_set_spec_type(extra_args)
+                                            and len(ranked) == 1
+                                            and _moe_switch(_QWEN4_SPILL_CACHE_CTX_ENV) != "off"
+                                            # The cache pins the routed experts: on a host whose RAM cannot hold the
+                                            # GGUF it is mostly refused, and fewer tokens would buy no cache.
+                                            and (self._available_system_memory_mib() or 0)
+                                            * 1024
+                                            * 1024
+                                            >= model_size
+                                            and self._moe_cache_auto_eligible(
+                                                caps = server_caps,
+                                                gpu_memory_mode = gpu_memory_mode,
+                                                use_fit = True,
+                                                experts_on_host = not intent.cpu_fallback
+                                                and not _device_selection_is_cpu(
+                                                    extra_args, os.environ
+                                                ),
+                                                discrete_gpu = self._discrete_gpu_for_expert_spill(
+                                                    gpu_indices, _detected_gpus, _shared_gpu_ids
+                                                ),
+                                                gpu_indices = gpu_indices,
+                                                detected_gpus = _detected_gpus,
+                                                is_vulkan_backend = is_vulkan_backend,
+                                                tensor_parallel = tensor_parallel,
+                                                extra_args = extra_args,
+                                                env = os.environ,
+                                            )
+                                        ):
+                                            _cache_cap_of = functools.partial(
+                                                self._spilled_moe_cache_ctx,
+                                                model_path,
+                                                # Per slot, so the cap never costs a serving slot.
+                                                floor = _REASONING_SLOT_CTX_FLOOR
+                                                * max(1, n_parallel),
+                                                n_gpus = len(ranked),
+                                                subset = ranked,
+                                                min_share = _QWEN4_SPILL_MIN_CACHE_SHARE,
+                                                subset_bytes = _subset_ms,
+                                                budget_mib = lambda s: _pool_budget_mib(
+                                                    s, pin_fraction
+                                                ),
+                                                kv_bytes = _kv_bytes,
+                                                mtp_bytes = _mtp_bytes,
+                                                cc_bytes = _cc_bytes,
+                                                unloaded_expert_bytes = (
+                                                    self._unloaded_nextn_bytes(
+                                                        model_path, experts_only = True
+                                                    )
+                                                    if _nextn_unloaded
+                                                    else 0
+                                                ),
+                                            )
+
+                                            def _cache_capped(_f = _spilled_moe_ctx_at) -> int:
+                                                _want = _f()
+                                                _got, _share = _cache_cap_of(_want)
+                                                _spill_cache_cap.clear()
+                                                _spill_cache_floor_kv[cache_type_kv or "f16"] = (
+                                                    bool(
+                                                        _got < _want
+                                                        and _share is not None
+                                                        and _share < _QWEN4_SPILL_MIN_CACHE_SHARE
+                                                    )
+                                                )
+                                                if _got < _want:
+                                                    _spill_cache_cap.update(
+                                                        uncapped = _want, ctx = _got, share = _share
+                                                    )
+                                                return _got
+
+                                            _spilled_moe_ctx_at = _cache_capped
                                         _moe_ctx = _spilled_moe_ctx_at()
+                                        if _spill_cache_cap and not quiet:
+                                            logger.info(
+                                                "Auto context for a spilling MoE: %d tokens, not %d, so the expert "
+                                                "cache keeps about %d%% of the routed experts on the GPU (decode "
+                                                "reads the rest over PCIe). Set Context Length to raise it; %s=off "
+                                                "restores the larger Auto context.",
+                                                _spill_cache_cap["ctx"],
+                                                _spill_cache_cap["uncapped"],
+                                                round(100 * (_spill_cache_cap["share"] or 0.0)),
+                                                _QWEN4_SPILL_CACHE_CTX_ENV,
+                                            )
                                         if _moe_ctx > effective_ctx:
-                                            if not quiet:
+                                            if not quiet and not _spill_cache_cap:
                                                 logger.info(
                                                     "Auto context for a spilling MoE: %d tokens (routed experts "
                                                     "offload to host RAM first; the context takes at most %d%% of "
@@ -34266,8 +34417,10 @@ class LlamaCppBackend:
                                                 )
                                             _spilled_ctx_floor = effective_ctx
                                             effective_ctx = _moe_ctx
+                                            # The UI ceiling stays at the uncapped context: a user may raise it.
                                             max_available_ctx = max(
-                                                max_available_ctx or 0, _moe_ctx
+                                                max_available_ctx or 0,
+                                                _spill_cache_cap.get("uncapped", _moe_ctx),
                                             )
                                         _floor_t = min(
                                             _REASONING_SLOT_CTX_FLOOR,
@@ -34493,6 +34646,30 @@ class LlamaCppBackend:
                                     else None
                                 ),
                             )
+                            _cache_kv_stepped = False
+                            if (
+                                _kv_step_chosen is None
+                                and _qwen4_ctx_policy
+                                and not explicit_ctx
+                                and _spill_cache_floor_kv.get("f16")
+                                and "q8_0" in _kv_step_types
+                                and self._cuda_quant_kv_decodes_near_f16(
+                                    binary, gpu_ids = [g[0] for g in gpus]
+                                )
+                            ):
+                                _f16_reach = dict(_kv_step_reaches).get("f16", 0)
+                                _q8_reach = dict(_kv_step_reaches).get("q8_0") or _kv_step_reach(
+                                    "q8_0"
+                                )
+                                if 0 < _f16_reach <= _q8_reach:
+                                    # Both hold the capped context; q8_0 leaves the expert cache the VRAM f16 takes.
+                                    _kv_step_chosen = "q8_0"
+                                    _cache_kv_stepped = True
+                                    logger.info(
+                                        f"KV cache stepped to q8_0 (K and V) at the {_f16_reach:,}-token "
+                                        "Auto context: it holds the same tokens as f16 and leaves the "
+                                        "expert cache the VRAM f16 would take."
+                                    )
                             _kv_step_reach_by = {
                                 (None if _n == "f16" else _n): _c for _n, _c in _kv_step_reaches
                             }
@@ -34570,7 +34747,11 @@ class LlamaCppBackend:
                                     )
                             if _kv_step_chosen is not None:
                                 cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen
-                            if _kv_step_chosen is not None and not _flashnext_kv_stepped:
+                            if (
+                                _kv_step_chosen is not None
+                                and not _flashnext_kv_stepped
+                                and not _cache_kv_stepped
+                            ):
                                 _kv_step_why = ", ".join(
                                     f"{_t} plans {_c:,}" for _t, _c in _kv_step_reaches
                                 )
@@ -38602,6 +38783,18 @@ class LlamaCppBackend:
                 # buffer regrows past it after the first prompt, so keep that growth free too.
                 _regrowth_mib = 0
                 _regrowth_of = ("Inkling 2", "compute buffer's")
+                # Auto traded context for the expert cache and the cache is on: one drafted token, stock margin.
+                _cache_capped_live = bool(
+                    _spill_cache_cap
+                    and _moe_cache_candidate
+                    and _moe_cache_ram_ok
+                    and _placed_by_fitter
+                )
+                # At the context floor the cache is still under the share: drafts there take one token.
+                _cache_floor_live = bool(
+                    _cache_capped_live
+                    and (_spill_cache_cap.get("share") or 0.0) < _QWEN4_SPILL_MIN_CACHE_SHARE
+                )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
                     _spec_canon == "auto"
@@ -38630,7 +38823,7 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                elif _placed_by_fitter and not _spill_mtp_stands_down:
+                elif _placed_by_fitter and not _spill_mtp_stands_down and not _cache_capped_live:
                     _regrowth_mib = self._spilled_mtp_scratch_mib(
                         model_path, _spec_canon, mtp_draft_path, extra_args
                     )
@@ -39010,6 +39203,7 @@ class LlamaCppBackend:
                         self._moe_cache_on_any_spill(model_path) or _dense_spill_kv_stepped
                     )
                     and not _spill_mtp_stands_down,
+                    spill_cache_capped = _cache_floor_live,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
@@ -43489,6 +43683,7 @@ class LlamaCppBackend:
         drafter_moe_spill: bool = False,
         embedded_mtp_partial_offload: bool = False,
         embedded_mtp_spill_keeps: bool = False,
+        spill_cache_capped: bool = False,
         draft_device: Optional[str] = None,
         mtp_drafter_unloadable: bool = False,
         eagle3_draft_path: Optional[str] = None,
@@ -43974,6 +44169,12 @@ class LlamaCppBackend:
                 if self.n_moe_layers > 0
                 else _SPILLED_DENSE_MTP_DRAFT_N_MAX
             )
+            if (
+                spill_cache_capped
+                and self.n_moe_layers > 0
+                and not str(os.environ.get(_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV) or "").strip()
+            ):
+                spill_draft_n_max = _QWEN4_CACHE_CAPPED_MTP_DRAFT_N_MAX
             logger.info(
                 "Auto: keeping embedded MTP at --spec-draft-n-max %d while %s spill to host RAM.",
                 _resolved_draft_n_max(),
