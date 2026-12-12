@@ -215,7 +215,7 @@ def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
     got = H.golden_lines(plan["results"], plan["models_dir"])
-    with open(H.GOLDEN) as f:
+    with open(H.GOLDEN, encoding = "utf-8") as f:
         want = [ln.rstrip("\n") for ln in f if ln.strip() and not ln.startswith("#")]
     if got == want:
         return
