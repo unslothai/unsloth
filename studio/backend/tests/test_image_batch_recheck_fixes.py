@@ -114,6 +114,27 @@ def test_the_sdxl_seeded_allowance_holds_only_for_its_load(no_local_verdicts):
     )
 
 
+def test_the_sdxl_seeded_allowance_holds_only_at_its_measured_size(no_local_verdicts, monkeypatch):
+    from core.inference import diffusion as D
+    from core.inference import diffusion_batch_race
+
+    state = _state("sdxl", L4, memory_mode = "low_vram")
+    # A promoted, neighbour-exact (not bit-exact) race win at every size: only size 2 has a seeded verdict.
+    monkeypatch.setattr(diffusion_batch_race, "seeded_join_ok", lambda verdict: False)
+    won = {"promoted": True, "neighbour_exact": True, "path": "eager"}
+    monkeypatch.setattr(D, "_measured_sizes", lambda *a, **k: {2: won, 3: won, 4: won})
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    backend._state = state
+    monkeypatch.setattr(backend, "coalesce_batch_sizes", lambda *a, **k: frozenset({2, 3, 4}))
+    assert backend.coalesce_seeded_sizes(1024, 1024, None, 1) == frozenset({2})
+    assert not backend.coalesce_seeded_ok(1024, 1024, None, 1)
+    monkeypatch.setattr(backend, "coalesce_batch_sizes", lambda *a, **k: frozenset({2}))
+    assert backend.coalesce_seeded_ok(1024, 1024, None, 1)
+    assert quality.seeded_quality_ok(state, "eager", 2)
+    assert not quality.seeded_quality_ok(state, "eager", 3)
+    assert not quality.seeded_quality_ok(state, "eager", 4)
+
+
 def test_anima_row_fusion_reads_the_serving_load(monkeypatch, no_local_verdicts):
     from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
 
