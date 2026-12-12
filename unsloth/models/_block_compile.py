@@ -2318,6 +2318,7 @@ _GDN_STATS = {
     "routed": 0,
     "op": 0,
     "fallback": 0,
+    "fp32_torch": 0,
     "unrouted": 0,
     "conv_op": 0,
     "conv_torch": 0,
@@ -2334,6 +2335,10 @@ def _count_gdn_op(ctx = None):
 
 def _count_gdn_fallback(ctx = None):
     _GDN_STATS["fallback"] += 1
+
+
+def _count_gdn_fp32(ctx = None):
+    _GDN_STATS["fp32_torch"] += 1
 
 
 def _count_conv_op(ctx = None):
@@ -2378,8 +2383,17 @@ def _hub_forwarded_params(fn):
     return None
 
 
+def _gdn_fp32_fn_id(original):
+    try:
+        from . import _gdn_op
+        return None if _gdn_op._gdn_fp32 is None else _gdn_op.fp32_fn_id(original)
+    except Exception:
+        return None
+
+
 def _gdn_chunk_adapter(original):
     forwarded = _hub_forwarded_params(original)
+    fp32_id = _gdn_fp32_fn_id(original)
 
     # updated = (): the original's __dict__ carries torch.compiler.disable's marker.
     @functools.wraps(original, updated = ())
@@ -2421,6 +2435,33 @@ def _gdn_chunk_adapter(original):
                 )
             return out[0], None
         if _GDN_OP[0] and torch.compiler.is_compiling():
+            if (
+                fp32_id is not None
+                and _gdn_fp32_faults(q)
+                and g is not None
+                and beta is not None
+                and "tree_segment_parents" not in kwargs
+                and kwargs.get("use_qk_l2norm_in_kernel") is True
+                and all(
+                    value is None or value is False
+                    for key, value in kwargs.items()
+                    if key not in ("use_qk_l2norm_in_kernel", "cu_seqlens")
+                    and (forwarded is None or key in forwarded)
+                )
+            ):
+                # Same torch path as below, inside one opaque op: a disabled call would break the graph.
+                _count_at_trace(_count_gdn_fp32)
+                # Trace-time constant: keep the forward's autograd graph only when a backward follows.
+                keep = int(
+                    torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v, g, beta))
+                )
+                if cu_seqlens is None:
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(q, k, v, g, beta, fp32_id, keep)
+                else:
+                    out = torch.ops.unsloth.qwen3_5_gdn_fp32_torch(
+                        q, k, v, g, beta, fp32_id, keep, cu_seqlens
+                    )
+                return out, None
             _count_at_trace(_count_gdn_fallback)
         return original(q, k, v, g, beta, **kwargs)
 

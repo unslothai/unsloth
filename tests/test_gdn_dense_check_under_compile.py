@@ -226,10 +226,12 @@ def test_float32_on_rocm_gfx11_keeps_the_stock_path_after_a_bf16_check(
     x = torch.ones(1, 8, 4, dtype = torch.bfloat16, requires_grad = True)
     layer(x, cu_seqlens = torch.tensor([0, 4, 8], dtype = torch.int32)).sum().backward()
     wrapped = torch.compile(layer, backend = "aot_eager")
-    op, fallback = B._GDN_STATS["op"], B._GDN_STATS["fallback"]
+    op, fp32 = B._GDN_STATS["op"], B._GDN_STATS["fp32_torch"]
     _step(wrapped, 2, 8, packed = False)
     assert (B._GDN_STATS["op"] == op) == blocked
-    assert (B._GDN_STATS["fallback"] > fallback) == blocked
+    # The stock (zoo torch) function still runs, inside its own opaque op: no graph break.
+    assert (B._GDN_STATS["fp32_torch"] > fp32) == blocked
+    assert sum(counters["graph_break"].values()) == 0
     op = B._GDN_STATS["op"]
     x = torch.ones(2, 8, 4, dtype = torch.bfloat16, requires_grad = True)
     wrapped(x).sum().backward()

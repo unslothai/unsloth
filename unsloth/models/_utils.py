@@ -168,6 +168,7 @@ import textwrap
 import logging
 import warnings, subprocess, inspect, psutil, os, math
 import contextvars
+import types
 import collections.abc
 from unsloth_zoo.utils import Version, get_quant_type
 from importlib.metadata import version as importlib_version
@@ -7089,6 +7090,32 @@ def _fla_rocm_host_is_mixed():
         return False
 
 
+def _fla_rocm_own_hooks(tuner, original):
+    # Triton's and zoo's restore_value / reset_to_zero hooks close over the tuner that built them; a copy
+    # keeping them would save and restore through the original's restore_copies, so two architectures
+    # tuning at once could write one launch's buffer back into the other. Rebind them to the copy.
+    for name in ("pre_hook", "post_hook"):
+        hook = tuner.__dict__.get(name)
+        cells = getattr(hook, "__closure__", None)
+        if not cells:
+            continue
+        rebound, changed = [], False
+        for cell in cells:
+            try:
+                if cell.cell_contents is original:
+                    cell, changed = types.CellType(tuner), True
+            except ValueError:  # empty cell
+                pass
+            rebound.append(cell)
+        if changed:
+            fn = types.FunctionType(
+                hook.__code__, hook.__globals__, hook.__name__, hook.__defaults__, tuple(rebound)
+            )
+            fn.__kwdefaults__ = hook.__kwdefaults__
+            tuner.__dict__[name] = fn
+    tuner.restore_copies = {}
+
+
 def _fla_rocm_arch_tuner(self, args, kwargs):
     # Triton's key has no device: a shared tuner launches one architecture's config on the other.
     arch = _fla_rocm_device_arch(_fla_rocm_launch_device(args, kwargs))
@@ -7108,6 +7135,7 @@ def _fla_rocm_arch_tuner(self, args, kwargs):
             tuner.__dict__.pop(name, None)
         tuner.cache = copy.copy(self.cache)
         tuner.cache.clear()
+        _fla_rocm_own_hooks(tuner, self)
         tuner = tuners.setdefault(arch, tuner)
     elif type(tuner.cache) is not type(self.cache):
         # zoo swapped in its reuse cache after this architecture's first launch.
