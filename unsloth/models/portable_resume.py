@@ -916,9 +916,16 @@ def _named_from_positional(model, inner, state_dict):
     return {"state": state, "param_groups": param_groups}
 
 
-def as_named_state(model, inner, state_dict):
+def as_named_state(
+    model,
+    inner,
+    state_dict,
+    *,
+    packed_out = None,
+):
     """Collective: `state_dict` keyed by parameter name. A name-keyed one is returned as is; one GPU's int-keyed
-    one is mapped through the 1-GPU parameter order, its entries in torch Adam form (float32 moments)."""
+    one is mapped through the 1-GPU parameter order, its entries in torch Adam form (float32 moments). With
+    `packed_out` (a dict) and a torchao low-bit `inner`, the original packed moments land there by name."""
     if _is_named(state_dict) or not (state_dict.get("state") or state_dict.get("param_groups")):
         return state_dict
     named = _named_from_positional(model, inner, state_dict)
@@ -936,8 +943,23 @@ def as_named_state(model, inner, state_dict):
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
         None,
     )
+    keep_packed = packed_out is not None and _torchao_low_bit(inner)
     state = {}
     for name, entry in named["state"].items():
+        if keep_packed and isinstance(entry, dict):
+            # torchao's whole packed moments, before _normalize_entry makes them float32: requantizing that
+            # copy moves the block scales, so the caller copies each shard's exact codes back from these.
+            whole = {
+                k: v
+                for k, v in entry.items()
+                if k in _TORCHAO_MOMENTS
+                and type(v) is not torch.Tensor
+                and type(v).__module__.startswith("torchao.optim.")
+                and hasattr(v, "__tensor_flatten__")
+                and tuple(v.shape) == shapes.get(name)
+            }
+            if whole:
+                packed_out[name] = whole
         entry = _normalize_entry(entry, eps.get(name, 1e-8), adam = adam, stepped_on = stepped_on)
         if entry is None:
             raise RuntimeError(f"Unsloth: the optimizer state of {name} is not two Adam moments.")
